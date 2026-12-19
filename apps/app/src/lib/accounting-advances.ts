@@ -44,7 +44,11 @@ export function isCashOrBankPayoutAccount(accountCode: string): boolean {
 }
 
 export function normalizeMoneyInput(raw: string): string {
-  return raw.replace(/[\s,_]/g, '').trim();
+  const trimmed = raw.replace(/[\s_]/g, '').trim();
+  if (/^-?\d{1,3}(,\d{3})+$/.test(trimmed)) {
+    return trimmed.replace(/,/g, '');
+  }
+  return trimmed;
 }
 
 export function parseDecimalSafe(raw: string): InstanceType<typeof Decimal> | null {

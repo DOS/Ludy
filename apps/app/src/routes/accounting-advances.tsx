@@ -180,19 +180,23 @@ function NewAdvanceSheet({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
+  const wasOpenRef = useRef(false);
+  const createdAdvanceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setPartyId('');
-      setAdvanceDate(defaultDate);
-      setDueDate('');
-      setAmount('');
-      setPayoutAccount(cashBankAccounts[0]?.code ?? '1111');
-      setPurpose('');
-      setFieldErrors({});
-      setSubmitError(null);
-      setSubmittingMode(null);
-    }
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    createdAdvanceIdRef.current = null;
+    setPartyId('');
+    setAdvanceDate(defaultDate);
+    setDueDate('');
+    setAmount('');
+    setPayoutAccount(cashBankAccounts[0]?.code ?? '1111');
+    setPurpose('');
+    setFieldErrors({});
+    setSubmitError(null);
+    setSubmittingMode(null);
   }, [open, defaultDate, cashBankAccounts]);
 
   const validate = (): boolean => {
@@ -212,19 +216,24 @@ function NewAdvanceSheet({
     if (!validate()) return;
     setSubmittingMode(submitForApproval ? 'approve' : 'draft');
     try {
-      const created = await client.advanceRequests.create({
-        partyId,
-        advanceDate,
-        dueDate: dueDate || null,
-        amount: normalizeMoneyInput(amount),
-        payoutAccount,
-        purpose: purpose.trim(),
-        ...(legalEntityId ? { legalEntityId } : {}),
-      });
+      let advanceId = createdAdvanceIdRef.current;
+      if (!advanceId) {
+        const created = await client.advanceRequests.create({
+          partyId,
+          advanceDate,
+          dueDate: dueDate || null,
+          amount: normalizeMoneyInput(amount),
+          payoutAccount,
+          purpose: purpose.trim(),
+          ...(legalEntityId ? { legalEntityId } : {}),
+        });
+        advanceId = created.id;
+        createdAdvanceIdRef.current = advanceId;
+      }
       if (submitForApproval) {
         await client.inbox.request({
           command: 'finance.advance_request.approve',
-          input: { advanceId: created.id },
+          input: { advanceId },
           idempotencyKey: crypto.randomUUID(),
         });
       }
@@ -473,21 +482,25 @@ function NewExpenseClaimSheet({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
+  const wasOpenRef = useRef(false);
+  const createdClaimIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setKind(initialKind);
-      setAdvanceId(initialAdvance?.id ?? '');
-      setPartyId(initialAdvance?.partyId ?? '');
-      setClaimDate(defaultDate);
-      setTitle(initialAdvance ? t('newClaim.defaultSettleTitle', { name: initialAdvance.partyName }) : '');
-      setPayoutAccount(cashBankAccounts[0]?.code ?? '1111');
-      setLines([createEmptyClaimLine(defaultDate, expenseAccounts[0]?.code ?? '6422')]);
-      setAcknowledgeNonCashVatRisk(false);
-      setFieldErrors({});
-      setSubmitError(null);
-      setSubmittingMode(null);
-    }
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    createdClaimIdRef.current = null;
+    setKind(initialKind);
+    setAdvanceId(initialAdvance?.id ?? '');
+    setPartyId(initialAdvance?.partyId ?? '');
+    setClaimDate(defaultDate);
+    setTitle(initialAdvance ? t('newClaim.defaultSettleTitle', { name: initialAdvance.partyName }) : '');
+    setPayoutAccount(cashBankAccounts[0]?.code ?? '1111');
+    setLines([createEmptyClaimLine(defaultDate, expenseAccounts[0]?.code ?? '6422')]);
+    setAcknowledgeNonCashVatRisk(false);
+    setFieldErrors({});
+    setSubmitError(null);
+    setSubmittingMode(null);
   }, [open, initialKind, initialAdvance, defaultDate, cashBankAccounts, expenseAccounts, t]);
 
   const selectedAdvance = useMemo(
@@ -558,35 +571,40 @@ function NewExpenseClaimSheet({
     const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? partyId) : partyId;
     setSubmittingMode(submitForApproval ? 'approve' : 'draft');
     try {
-      const created = await client.expenseClaims.create({
-        partyId: effectivePartyId,
-        kind,
-        advanceId: kind === 'advance_settlement' ? advanceId : null,
-        claimDate,
-        title: title.trim(),
-        deltaMode,
-        payoutAccount: needsPayoutAccount ? payoutAccount : null,
-        lines: lines.map((line) => ({
-          expenseDate: line.expenseDate || claimDate,
-          description: line.description.trim(),
-          expenseAccount: line.expenseAccount,
-          amountNet: normalizeMoneyInput(line.amountNet || '0'),
-          vatAmount: normalizeMoneyInput(line.vatAmount || '0'),
-          vatDeductible: line.vatDeductible,
-          paymentMethod: line.paymentMethod,
-          vendorName: line.vendorName.trim() || null,
-          vendorTaxCode: line.vendorTaxCode.trim() || null,
-          invoiceSeries: line.invoiceSeries.trim() || null,
-          invoiceNumber: line.invoiceNumber.trim() || null,
-          invoiceDate: line.invoiceDate.trim() || null,
-        })),
-        ...(legalEntityId ? { legalEntityId } : {}),
-      });
+      let claimId = createdClaimIdRef.current;
+      if (!claimId) {
+        const created = await client.expenseClaims.create({
+          partyId: effectivePartyId,
+          kind,
+          advanceId: kind === 'advance_settlement' ? advanceId : null,
+          claimDate,
+          title: title.trim(),
+          deltaMode,
+          payoutAccount: needsPayoutAccount ? payoutAccount : null,
+          lines: lines.map((line) => ({
+            expenseDate: line.expenseDate || claimDate,
+            description: line.description.trim(),
+            expenseAccount: line.expenseAccount,
+            amountNet: normalizeMoneyInput(line.amountNet || '0'),
+            vatAmount: normalizeMoneyInput(line.vatAmount || '0'),
+            vatDeductible: line.vatDeductible,
+            paymentMethod: line.paymentMethod,
+            vendorName: line.vendorName.trim() || null,
+            vendorTaxCode: line.vendorTaxCode.trim() || null,
+            invoiceSeries: line.invoiceSeries.trim() || null,
+            invoiceNumber: line.invoiceNumber.trim() || null,
+            invoiceDate: line.invoiceDate.trim() || null,
+          })),
+          ...(legalEntityId ? { legalEntityId } : {}),
+        });
+        claimId = created.id;
+        createdClaimIdRef.current = claimId;
+      }
       if (submitForApproval) {
         await client.inbox.request({
           command: 'finance.expense_claim.approve',
           input: {
-            claimId: created.id,
+            claimId,
             acknowledgeNonCashVatRisk: evaluation.hasVatNonCashRisk ? acknowledgeNonCashVatRisk : false,
           },
           idempotencyKey: crypto.randomUUID(),
