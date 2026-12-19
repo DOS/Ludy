@@ -84,6 +84,26 @@ import {
 } from './handover-pack.ts';
 export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
 import {
+  projectSopPlaybookCommands,
+  projectSopPlaybookQueries,
+  sopPlaybookArchive,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+} from './sop-playbooks.ts';
+export {
+  sopPlaybookArchive,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+};
+import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
   projectTaskRecurrenceGet,
@@ -842,6 +862,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
   ...projectRetainerCommands,
+  ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
@@ -904,5 +925,6 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
   ...projectRetainerQueries,
+  ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

@@ -443,6 +443,24 @@ import {
   zProjectCalendarFeedView,
 } from './projects-calendar-feed.ts';
 import {
+  SOP_PLAYBOOK_CREATE_STEPS_OR_NOTE_ISSUE,
+  SOP_PLAYBOOK_UPDATE_EMPTY_ISSUE,
+  validSopPlaybookCreateInput,
+  validSopPlaybookUpdateInput,
+  zSopPlaybookArchiveInput,
+  zSopPlaybookCreateFields,
+  zSopPlaybookListInput,
+  zSopPlaybookListResult,
+  zSopPlaybookMutateResult,
+  zSopPlaybookPreviewFromNoteInput,
+  zSopPlaybookPreviewFromNoteResult,
+  zSopPlaybookRunNowInput,
+  zSopPlaybookRunNowResult,
+  zSopPlaybookRunsInput,
+  zSopPlaybookRunsResult,
+  zSopPlaybookUpdateFields,
+} from './projects-sop-playbooks.ts';
+import {
   zProjectScheduleAssistInput,
   zProjectScheduleAssistResult,
 } from './projects-schedule.ts';
@@ -1390,6 +1408,33 @@ export const projectsContract = {
       .input(zProjectRetainerRolloverCycleInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerRolloverCycleResult),
     advisor: oc.input(zProjectRetainerAdvisorInput).output(zProjectRetainerAdvisorResult),
+  },
+  sopPlaybooks: {
+    previewFromNote: oc
+      .input(zSopPlaybookPreviewFromNoteInput)
+      .output(zSopPlaybookPreviewFromNoteResult),
+    list: oc.input(zSopPlaybookListInput).output(zSopPlaybookListResult),
+    runs: oc.input(zSopPlaybookRunsInput).output(zSopPlaybookRunsResult),
+    create: oc
+      .input(
+        zSopPlaybookCreateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validSopPlaybookCreateInput, SOP_PLAYBOOK_CREATE_STEPS_OR_NOTE_ISSUE),
+      )
+      .output(zSopPlaybookMutateResult),
+    update: oc
+      .input(
+        zSopPlaybookUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validSopPlaybookUpdateInput, SOP_PLAYBOOK_UPDATE_EMPTY_ISSUE),
+      )
+      .output(zSopPlaybookMutateResult),
+    archive: oc
+      .input(zSopPlaybookArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zSopPlaybookMutateResult),
+    runNow: oc
+      .input(zSopPlaybookRunNowInput.extend({ idempotencyKey: zId }))
+      .output(zSopPlaybookRunNowResult),
   },
   mobile: {
     daily_brief: oc.input(zTeamworkMobileDailyBriefInput).output(zTeamworkMobileDailyBriefResult),

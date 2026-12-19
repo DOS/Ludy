@@ -4873,3 +4873,6 @@ export const zProjectHandoverPackSaveRetroToWikiResult = z.object({
   linkedToProject: z.boolean(),
 });
 export type ProjectHandoverPackSaveRetroToWikiResult = z.infer<typeof zProjectHandoverPackSaveRetroToWikiResult>;
+
+// Wave 31B Slice 1 (#10092): SOP Playbooks re-export.
+export * from './projects-sop-playbooks.ts';
