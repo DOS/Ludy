@@ -754,6 +754,43 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
     expect(secondDecide.status).toBe(409);
     expect(((await secondDecide.json()) as { code: string }).code).toBe('CHANGE_ORDER_ALREADY_DECIDED');
 
+    // Privacy guard: an internal decision recorded on a sent CO MUST NOT leak its internal decisionNote
+    // onto the unauthenticated Client Portal via portal_link_open_v2 (only approved_via = 'portal' projects decisionNote).
+    const sentThenInternalCo = (
+      await rt.execute<ProjectChangeOrderMutateResult>(
+        'projects.change_order.create',
+        { projectId, title: 'Phu luc gui cong roi quyet dinh noi bo', amountDelta: '900000.00', portalLinkId: link.id },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).changeOrder;
+    await rt.execute(
+      'projects.change_order.send_to_portal',
+      { projectId, changeOrderId: sentThenInternalCo.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'projects.change_order.record_internal_decision',
+      {
+        projectId,
+        changeOrderId: sentThenInternalCo.id,
+        decision: 'declined',
+        approvedVia: 'internal',
+        decisionNote: 'INTERNAL_STAFF_ONLY_NOTE_DO_NOT_LEAK',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const v2AfterDecisions = (await portalView(rt, { token })) as Extract<
+      ProjectPortalPublicView,
+      { requiresEmailOtp: false }
+    >;
+    expect(v2AfterDecisions.requiresEmailOtp).toBe(false);
+    const portalApprovedProj = v2AfterDecisions.changeOrders?.find((c) => c.id === sentCo.id);
+    const internalDecidedProj = v2AfterDecisions.changeOrders?.find((c) => c.id === sentThenInternalCo.id);
+    expect(portalApprovedProj?.decisionNote).toBe('Dong y phat sinh tieng Anh');
+    expect(internalDecidedProj?.approvedVia).toBe('internal');
+    expect(internalDecidedProj?.status).toBe('declined');
+    expect(internalDecidedProj?.decisionNote).toBeNull();
+
     // SQL CHECK enforces tainted = true forever.
     await expect(
       admin((c) =>

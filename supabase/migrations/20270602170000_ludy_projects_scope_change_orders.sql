@@ -1124,7 +1124,7 @@ BEGIN
         'scheduleDeltaDays', co.schedule_delta_days,
         'status', co.status,
         'approvedVia', co.approved_via,
-        'decisionNote', co.decision_note,
+        'decisionNote', CASE WHEN co.approved_via = 'portal' THEN co.decision_note ELSE NULL END,
         'decidedByName', co.decided_by_name,
         'decidedAt', CASE
           WHEN co.decided_at IS NOT NULL
