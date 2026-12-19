@@ -488,6 +488,7 @@ import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskB
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
+import { explainRecurringSalesBrief, recurringSalesBriefAi } from './finance-recurring-sales-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
 import { MonthEndReportCache } from './finance-month-end-cache.ts';
@@ -509,7 +510,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -1304,6 +1305,10 @@ export function createRpcHandler(
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
   const financeTaxCalendarBriefAi = taxCalendarBriefAi(
     conversationReader?.taxCalendarBrief ? { taxCalendarBrief: conversationReader.taxCalendarBrief.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const financeRecurringSalesBriefAi = recurringSalesBriefAi(
+    conversationReader?.recurringSalesBrief ? { recurringSalesBrief: conversationReader.recurringSalesBrief.bind(conversationReader) } : null,
     suggestionBudget(),
   );
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
@@ -9046,6 +9051,44 @@ export function createRpcHandler(
             const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceCoworker);
             return suggestEInvoiceDraft(draftAi, orgId, actor.userId, source, input);
           }),
+        ),
+      },
+      recurringSales: {
+        list: os.einvoice.recurringSales.list.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.list', input ?? {}, { actor, orgId })),
+        ),
+        get: os.einvoice.recurringSales.get.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.get', input, { actor, orgId })),
+        ),
+        summary: os.einvoice.recurringSales.summary.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.summary', input ?? {}, { actor, orgId })),
+        ),
+        brief: os.einvoice.recurringSales.brief.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const { lang, ...summaryInput } = input ?? {};
+            const summary = await runtime.query<RecurringSalesInvoiceSummary>(
+              'finance.recurring_sales_invoice.summary',
+              summaryInput,
+              { actor, orgId },
+            );
+            const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
+            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi');
+          }),
+        ),
+        create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.create', input, { actor, orgId })),
+        ),
+        update: os.einvoice.recurringSales.update.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.update', input, { actor, orgId })),
+        ),
+        setStatus: os.einvoice.recurringSales.setStatus.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.set_status', input, { actor, orgId })),
+        ),
+        delete: os.einvoice.recurringSales.delete.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.delete', input, { actor, orgId })),
+        ),
+        runPeriod: os.einvoice.recurringSales.runPeriod.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.run_period', input, { actor, orgId })),
         ),
       },
     },

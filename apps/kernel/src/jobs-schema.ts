@@ -92,6 +92,8 @@ export const QUEUES = {
   crmEnrichmentBatchScan: 'crm-enrichment-batch-scan',
   // Created by the period balance migration (20261101160000).
   periodBalanceVerify: 'finance-period-balance-verify',
+  // Created by the recurring sales invoices migration (20270602060000, #10100): daily 07:00 VN sweep creating unissued draft sales e-invoices.
+  financeRecurringSales: 'finance-recurring-sales',
   // Created by the notes core migration (20261103130000).
   notesMemberPurge: 'notes-member-purge',
   notesTrash: 'notes-trash',
@@ -309,6 +311,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.crmEnrichmentBatchSweep]: 'none',
   [QUEUES.crmEnrichmentBatchScan]: ['tenant_url'],
   [QUEUES.periodBalanceVerify]: 'none',
+  // Scans due recurring sales schedules and creates unissued e-invoice drafts in Postgres only; never calls external providers (#10100).
+  [QUEUES.financeRecurringSales]: 'none',
   [QUEUES.notesMemberPurge]: 'none',
   [QUEUES.notesTrash]: 'none',
   [QUEUES.notesRemind]: 'none',

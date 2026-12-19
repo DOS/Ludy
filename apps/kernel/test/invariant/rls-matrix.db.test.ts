@@ -200,9 +200,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_finance.employee_advance',
   'ludy_finance.expense_claim',
   'ludy_finance.expense_claim_line',
-  // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule and idempotent run tables. Land before their tables.
-  'ludy_finance.recurring_sales_invoice',
-  'ludy_finance.recurring_sales_invoice_run',
+  // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.

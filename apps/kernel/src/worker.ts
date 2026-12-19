@@ -86,6 +86,11 @@ import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type Nativ
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import {
+  FINANCE_RECURRING_SALES_CRON,
+  FINANCE_RECURRING_SALES_TZ,
+  sweepFinanceRecurringSales,
+} from './finance-recurring-sales-worker.ts';
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
@@ -1866,8 +1871,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       }
     }));
     await boss.schedule(QUEUES.periodBalanceVerify, PERIOD_BALANCE_VERIFY_CRON, null, { tz: RETENTION_TZ, missed: 'once', retryLimit: 0, expireInSeconds: 3600 });
+    await background.add(QUEUES.financeRecurringSales, () =>
+      boss.work<null>(QUEUES.financeRecurringSales, { batchSize: 1 }, async () => {
+        const created = await sweepFinanceRecurringSales({ runtime: deps.runtime, workerDb: deps.workerDb });
+        if (created > 0) console.log(`[finance-recurring-sales] generated ${created} draft(s)`);
+      }),
+    );
+    await boss.schedule(QUEUES.financeRecurringSales, FINANCE_RECURRING_SALES_CRON, null, {
+      tz: FINANCE_RECURRING_SALES_TZ,
+      missed: 'once',
+      expireInSeconds: 1800,
+    });
   } else {
     await dropCron(QUEUES.periodBalanceVerify);
+    await dropCron(QUEUES.financeRecurringSales);
   }
 
   // Inbox triage: tasks for the agents whose template subscribes to the event. The command reads the event from the

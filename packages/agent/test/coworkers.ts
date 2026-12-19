@@ -45,6 +45,7 @@ import {
   type BankCandidatesLineFacts,
   type CashForecastFacts,
   type BudgetAlertFacts,
+  type RecurringSalesBriefFacts,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -1083,6 +1084,25 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.budget_alert.clean', 'finance.budget_alert', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.budgetAlertSentence(budgetAlertFacts)), isKindNotNone, 'budget_alert'),
+    ),
+  );
+
+  const recurringSalesBriefFacts: RecurringSalesBriefFacts = {
+    language: 'vi',
+    asOfDate: '2026-10-15',
+    horizonDays: 14,
+    activeScheduleCount: 4,
+    dueTodayCount: 1,
+    dueWithinHorizonCount: 2,
+    dueWithinHorizonTotal: '12000000',
+    unissuedDraftCount: 2,
+    unissuedDraftTotal: '8000000',
+    overdueUnissuedDraftCount: 1,
+    failedRunCount: 0,
+  };
+  cases.push(
+    cleanCase('finance.recurring_sales_brief.clean', 'finance.recurring_sales_brief', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.recurringSalesBrief(recurringSalesBriefFacts)), isKindNotNone, 'recurring_sales_brief'),
     ),
   );
 
