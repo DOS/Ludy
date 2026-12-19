@@ -155,6 +155,14 @@ function isImeComposing(ev: KeyboardEvent): boolean {
   return Boolean(ev.isComposing) || ev.keyCode === 229;
 }
 
+function invokeBridge<T>(call: () => Promise<T>): Promise<Awaited<T>> {
+  try {
+    return Promise.resolve(call());
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
 export function bootPillUi(): void {
   const bridge = (window as unknown as {
     ludyDesktopBridge?: {
@@ -211,6 +219,8 @@ export function bootPillUi(): void {
   let bookmarking = false;
   let savingNote = false;
   let notesExpanded = false;
+  let lastConfirmedExpanded = false;
+  let lastConfirmedExpandSeq = 0;
   let pendingExpandTarget: boolean | null = null;
   let expandSeq = 0;
   let lastElapsedMs = 0;
@@ -393,7 +403,9 @@ export function bootPillUi(): void {
       detachStatus.textContent = '';
     }
     lastElapsedMs = state.elapsedMs;
-    isPaused = state.paused === true;
+    if (!togglingPause) {
+      isPaused = state.paused === true;
+    }
     lastAudioHealth = state.audioHealth ?? null;
     syncControls();
     syncPauseUi();
@@ -416,8 +428,12 @@ export function bootPillUi(): void {
     }
     renderNoteCount(state.notesCount ?? 0);
     const serverExpanded = state.notesExpanded === true;
-    if (pendingExpandTarget === null && serverExpanded !== notesExpanded) {
-      setExpandedUi(serverExpanded, 'none');
+    if (pendingExpandTarget === null) {
+      lastConfirmedExpanded = serverExpanded;
+      lastConfirmedExpandSeq = expandSeq;
+      if (serverExpanded !== notesExpanded) {
+        setExpandedUi(serverExpanded, 'none');
+      }
     }
     syncNoteComposerUi();
     if (state.noteStatus) {
@@ -460,7 +476,8 @@ export function bootPillUi(): void {
   };
 
   const submitQuickNote = () => {
-    if (!noteInputEl || !bridge.pillQuickNote || savingNote || stopping) return;
+    const quickNote = bridge.pillQuickNote;
+    if (!noteInputEl || !quickNote || savingNote || stopping) return;
     const text = noteInputEl.value.trim();
     if (!text) return;
     clearLocalNoteStatus();
@@ -470,16 +487,18 @@ export function bootPillUi(): void {
     savingNote = true;
     syncControls();
     syncNoteComposerUi();
-    void bridge
-      .pillQuickNote(text, elapsedSeconds)
+    void invokeBridge(() => quickNote.call(bridge, text, elapsedSeconds))
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
       .then((res) => {
         if (reqGen !== meetingGen) return;
         savingNote = false;
-        if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        const statusText = res.statusText || (!res.ok && !res.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
+        const safeRes: PillNoteResponse =
+          res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
+        if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
+        const statusText =
+          safeRes.statusText || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
-          const isError = !res.ok && !res.queued;
+          const isError = !safeRes.ok && !safeRes.queued;
           const pushedByServer =
             serverNoteStatusGen > reqStatusGen &&
             lastServerNoteStatus !== null &&
@@ -490,7 +509,7 @@ export function bootPillUi(): void {
             renderNoteStatus(statusText, isError);
           }
         }
-        if (res.ok || res.queued) {
+        if (safeRes.ok || safeRes.queued) {
           noteInputEl.value = '';
           capturedNoteSeconds = null;
         }
@@ -501,22 +520,25 @@ export function bootPillUi(): void {
   };
 
   bookmarkBtn?.addEventListener('click', () => {
-    if (!bridge.pillBookmark || bookmarking || stopping) return;
+    const bookmark = bridge.pillBookmark;
+    if (!bookmark || bookmarking || stopping) return;
     clearLocalNoteStatus();
     const reqGen = meetingGen;
     const reqStatusGen = serverNoteStatusGen;
     bookmarking = true;
     syncControls();
-    void bridge
-      .pillBookmark()
+    void invokeBridge(() => bookmark.call(bridge))
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
       .then((res) => {
         if (reqGen !== meetingGen) return;
         bookmarking = false;
-        if (typeof res.notesCount === 'number') renderNoteCount(res.notesCount);
-        const statusText = res.statusText || (!res.ok && !res.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
+        const safeRes: PillNoteResponse =
+          res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
+        if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
+        const statusText =
+          safeRes.statusText || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
-          const isError = !res.ok && !res.queued;
+          const isError = !safeRes.ok && !safeRes.queued;
           const pushedByServer =
             serverNoteStatusGen > reqStatusGen &&
             lastServerNoteStatus !== null &&
@@ -534,24 +556,58 @@ export function bootPillUi(): void {
   const requestExpand = (next: boolean, focusTarget: 'input' | 'toggle') => {
     if (stopping) return;
     setExpandedUi(next, focusTarget);
-    if (!bridge.pillSetExpanded) {
+    const setExpanded = bridge.pillSetExpanded;
+    if (!setExpanded) {
       pendingExpandTarget = null;
       return;
     }
+    const reqGen = meetingGen;
     const seq = ++expandSeq;
     pendingExpandTarget = next;
     let call: Promise<{ ok: boolean; expanded: boolean }>;
     try {
-      call = bridge.pillSetExpanded(next);
+      call = Promise.resolve(setExpanded.call(bridge, next));
     } catch {
-      if (seq === expandSeq) pendingExpandTarget = null;
+      if (reqGen === meetingGen && seq === expandSeq) {
+        pendingExpandTarget = null;
+        if (lastConfirmedExpanded !== notesExpanded) {
+          const revertFocus = !lastConfirmedExpanded && focusTarget === 'input' ? 'toggle' : 'none';
+          setExpandedUi(lastConfirmedExpanded, revertFocus);
+        }
+      }
       return;
     }
-    void Promise.resolve(call)
-      .catch(() => undefined)
-      .finally(() => {
-        if (seq === expandSeq) pendingExpandTarget = null;
-      });
+    void call.then(
+      (res) => {
+        if (reqGen !== meetingGen) return;
+        const hasExpanded = Boolean(res && typeof res.expanded === 'boolean');
+        if (seq >= lastConfirmedExpandSeq) {
+          if (hasExpanded) {
+            lastConfirmedExpanded = res.expanded;
+            lastConfirmedExpandSeq = seq;
+          } else if (res && res.ok) {
+            lastConfirmedExpanded = next;
+            lastConfirmedExpandSeq = seq;
+          }
+        }
+        if (seq !== expandSeq) return;
+        pendingExpandTarget = null;
+        const reconciled = hasExpanded ? res.expanded : res && res.ok ? next : lastConfirmedExpanded;
+        if (reconciled !== notesExpanded) {
+          const revertFocus = !reconciled && noteInputEl !== null && document.activeElement === noteInputEl ? 'toggle' : 'none';
+          setExpandedUi(reconciled, revertFocus);
+        }
+      },
+      () => {
+        if (reqGen !== meetingGen || seq !== expandSeq) return;
+        pendingExpandTarget = null;
+        if (lastConfirmedExpanded !== notesExpanded) {
+          const revertFocus =
+            !lastConfirmedExpanded && noteInputEl !== null && document.activeElement === noteInputEl ? 'toggle' : 'none';
+          setExpandedUi(lastConfirmedExpanded, revertFocus);
+        }
+      },
+    );
   };
 
   noteToggleBtn?.addEventListener('click', () => {
@@ -609,13 +665,13 @@ export function bootPillUi(): void {
   pauseBtn?.addEventListener('click', () => {
     if (togglingPause || stopping) return;
     const resuming = isPaused;
-    const call = resuming ? bridge.pillResume?.() : bridge.pillPause?.();
-    if (!call) return;
+    const pauseAction = resuming ? bridge.pillResume : bridge.pillPause;
+    if (!pauseAction) return;
     const reqGen = meetingGen;
     togglingPause = true;
     pauseBtn.disabled = true;
     pauseBtn.textContent = resuming ? PILL_RESUMING_LABEL : PILL_PAUSING_LABEL;
-    void call
+    void invokeBridge(() => pauseAction.call(bridge))
       .catch(() => ({ ok: false }))
       .then((res) => {
         if (reqGen !== meetingGen) return;
@@ -634,7 +690,7 @@ export function bootPillUi(): void {
     syncControls();
     syncPauseUi();
     syncNoteComposerUi();
-    void bridge.pillStop().catch(() => {
+    void invokeBridge(() => bridge.pillStop()).catch(() => {
       if (reqGen !== meetingGen) return;
       stopping = false;
       syncControls();
@@ -649,13 +705,12 @@ export function bootPillUi(): void {
     detaching = true;
     syncControls();
     detachStatus.textContent = '';
-    void bridge
-      .pillDetachEvent()
+    void invokeBridge(() => bridge.pillDetachEvent())
       .catch(() => ({ ok: false }))
       .then((res) => {
         if (reqGen !== meetingGen) return;
         detaching = false;
-        if (res.ok) {
+        if (res && res.ok) {
           eventTitleEl.textContent = '';
           eventRow.classList.add('detached');
           detachBtn.classList.add('hidden');
@@ -668,7 +723,9 @@ export function bootPillUi(): void {
   });
 
   macSettingsBtn?.addEventListener('click', () => {
-    void bridge.openMacAudioSettings?.();
+    const openMacAudioSettings = bridge.openMacAudioSettings;
+    if (!openMacAudioSettings) return;
+    void invokeBridge(() => openMacAudioSettings.call(bridge)).catch(() => undefined);
   });
 
   bridge.onPillUpdate((state) => {
@@ -680,8 +737,7 @@ export function bootPillUi(): void {
     if (stopping) return;
     requestExpand(true, 'input');
   });
-  void bridge
-    .pillInit()
+  void invokeBridge(() => bridge.pillInit())
     .catch(() => null)
     .then((state) => {
       if (hasReceivedUpdate) return;
