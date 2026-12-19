@@ -38,7 +38,7 @@ export function splitNoteLines(body: string): string[] {
 }
 
 export function hasRedactedNotes(body: string): boolean {
-  return hasRedactedMinutes([body]) || body.normalize('NFC').toLowerCase().includes(ERASED_NOTE_MARK);
+  return hasRedactedMinutes([body]) || body.replace(INVISIBLE, '').normalize('NFC').toLowerCase().includes(ERASED_NOTE_MARK);
 }
 
 interface NotesMinutesLoaded {
