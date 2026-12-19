@@ -439,8 +439,8 @@ export function formatBriefPrepPlainText(
           ? `Open deals (${customerName}):`
           : 'Open deals:'
         : customerName !== ''
-          ? `Cơ hội đang mở (${customerName}):`
-          : 'Cơ hội đang mở:';
+          ? `Deal đang mở (${customerName}):`
+          : 'Deal đang mở:';
     const closePrefix = locale === 'en' ? 'Expected close' : 'Dự kiến chốt';
     const formatted = dealLines.flatMap((line, index) => {
       const deal = facts.deals[index];

@@ -2,7 +2,7 @@
 // Adding a contact inside the deal form and a deal from the contact's panel (#3292), rendered on the server: the deal form
 // opened for a contact shows that contact and no way to change it, a plain deal form still searches, the inline group
 // asks for the fields of the party command and is not a form of its own (the deal form around it is one), and the contact's
-// panel offers "Thêm cơ hội" to a person who can edit and nothing to a viewer.
+// panel offers "Thêm deal" to a person who can edit and nothing to a viewer.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -91,12 +91,12 @@ describe('the inline new contact group', () => {
 });
 
 describe("the contact panel's deals", () => {
-  it('offers "Thêm cơ hội" to a person who can edit and nothing to a viewer', () => {
+  it('offers "Thêm deal" to a person who can edit and nothing to a viewer', () => {
     const editor = render(<ContactDeals contact={CONTACT} canEdit />);
-    expect(editor).toContain('aria-label="Thêm cơ hội cho Công ty ABC"');
+    expect(editor).toContain('aria-label="Thêm deal cho Công ty ABC"');
     const viewer = render(<ContactDeals contact={CONTACT} canEdit={false} />);
-    expect(viewer).not.toContain('Thêm cơ hội');
-    expect(viewer).toContain('Mở màn Cơ hội');
+    expect(viewer).not.toContain('Thêm deal');
+    expect(viewer).toContain('Mở màn Deals');
   });
 });
 
@@ -139,13 +139,13 @@ describe("the deals in the Inbox's contact panel (#3648)", () => {
     );
   }
 
-  it('lists the open deals with title, stage and amount, each title opening the deal, and "Thêm cơ hội"', () => {
+  it('lists the open deals with title, stage and amount, each title opening the deal, and "Thêm deal"', () => {
     const html = renderWith(<ContactDeals contact={CONTACT} canEdit openOnly />);
-    expect(html).toContain('Cơ hội đang mở');
+    expect(html).toContain('Deal đang mở');
     expect(html).toContain('>Gói kế toán năm</button>');
     expect(html).not.toContain('Gói cũ đã thắng');
     expect(html).toMatch(/15[.,]000[.,]000/);
-    expect(html).toContain('aria-label="Thêm cơ hội cho Công ty ABC"');
+    expect(html).toContain('aria-label="Thêm deal cho Công ty ABC"');
   });
 
   it("lists every deal on the contact's own screen", () => {

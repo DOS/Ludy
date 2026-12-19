@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The sales coworker's offers on a deal after its quote is sent or accepted (#3420), rendered on the server from a seeded cache: the move to "Báo giá" or to the won stage and
-// "Đặt giá trị cơ hội bằng tổng báo giá" show only where the rule says, never to a viewer, each with its own button and a way to dismiss it, and nothing is requested until a click.
+// "Đặt giá trị deal bằng tổng báo giá" show only where the rule says, never to a viewer, each with its own button and a way to dismiss it, and nothing is requested until a click.
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,7 +61,7 @@ describe('the offers on a deal after a quote (#3420)', () => {
     const html = render({ deal: dealAt(1), quotes: [quote()] });
     expect(html).toContain('data-testid="quote-deal-offers"');
     expect(html).toContain('Chuyển sang Báo giá');
-    expect(html).toContain('Đặt giá trị cơ hội bằng tổng báo giá');
+    expect(html).toContain('Đặt giá trị deal bằng tổng báo giá');
     expect(html.split('>Bỏ qua<').length - 1).toBe(2);
     expect(html).toContain('BG-2026-0001');
     expect(mutated).toEqual([]);
@@ -70,7 +70,7 @@ describe('the offers on a deal after a quote (#3420)', () => {
   it('offers no move to a deal already at "Báo giá", only the amount when it differs; and nothing when the deal holds the total', () => {
     const html = render({ deal: dealAt(3), quotes: [quote()] });
     expect(html).not.toContain('Chuyển sang');
-    expect(html).toContain('Đặt giá trị cơ hội bằng tổng báo giá');
+    expect(html).toContain('Đặt giá trị deal bằng tổng báo giá');
     expect(render({ deal: dealAt(3, { amount: '1650000.00' }), quotes: [quote()] })).not.toContain('quote-deal-offers');
   });
 
@@ -78,7 +78,7 @@ describe('the offers on a deal after a quote (#3420)', () => {
     const html = render({ deal: dealAt(3), quotes: [quote({ status: 'accepted' })] });
     expect(html).toContain('Chuyển sang Thắng');
     expect(html).toContain('Khách đã đồng ý báo giá BG-2026-0001');
-    expect(html).toContain('Đặt giá trị cơ hội bằng tổng báo giá');
+    expect(html).toContain('Đặt giá trị deal bằng tổng báo giá');
   });
 
   it('shows nothing for a closed deal, a draft quote or a viewer', () => {

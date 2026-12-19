@@ -38,8 +38,10 @@ const LazyQuoteProjectKickoffDialog = lazy(() =>
   })),
 );
 
-// What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or not), or a deal that exists.
-export type DealSheetTarget = { kind: 'new'; presetParty?: PartyChoice | null } | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
+// What the sheet shows: a new deal (for a customer already chosen, from a contact's panel, or pre-selected to a board stage), or a deal that exists.
+export type DealSheetTarget =
+  | { kind: 'new'; presetParty?: PartyChoice | null; initialStageId?: string | null }
+  | { kind: 'deal'; deal: Deal; focusQuotes?: boolean };
 
 export type DealSheetTab = 'details' | 'quotes' | 'activity';
 
@@ -121,7 +123,16 @@ export function DealSheet({ target, members, canEdit, onClose }: { target: DealS
         </SheetHeader>
         <SheetBody className="space-y-4">
           {deal === null ? (
-            <DealForm plain deal={null} members={members} presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null} onDone={onClose} />
+            <DealForm
+              key={target.kind === 'new' ? `new-${target.initialStageId ?? 'default'}-${target.presetParty?.id ?? ''}` : 'new'}
+              plain
+              deal={null}
+              members={members}
+              presetParty={target.kind === 'new' ? (target.presetParty ?? null) : null}
+              initialStageId={target.kind === 'new' ? (target.initialStageId ?? null) : null}
+              stages={stages.data}
+              onDone={onClose}
+            />
           ) : (
             <Tabs value={tab} onValueChange={(v) => setTab(v as DealSheetTab)}>
               <TabsList aria-label={t('sheet.tabsLabel')} className="scroll-fade-x w-full justify-start overflow-x-auto">

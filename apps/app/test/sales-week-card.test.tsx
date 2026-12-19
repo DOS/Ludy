@@ -82,7 +82,7 @@ describe('SalesWeekCard (AI-off CRM "Tuần rồi" block, #8181)', () => {
     const html = renderCard(SEEDED_SUMMARY, 'vi');
     expect(html).toContain('data-testid="crm-sales-week-card"');
     expect(html).toContain('Tuần rồi');
-    expect(html).toContain('5 liên hệ, 4 cơ hội, 6 báo giá (2 chốt), 2 đơn');
+    expect(html).toContain('5 liên hệ, 4 deal, 6 báo giá (2 chốt), 2 đơn');
     expect(html).toContain('35.000.000');
     expect(html).toContain('Facebook: 3, Zalo OA: 2');
     expect(html).toContain('6 gửi · 2 chốt');

@@ -26,7 +26,7 @@ import { DealSheet, type DealSheetTarget } from '../components/deal-sheet.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
 import { SalesWeekCard } from '../components/sales-week-card.tsx';
 import { SALES_PROCESS_ID } from '../components/sales-process-card.tsx';
-import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, PageHeader, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -314,9 +314,12 @@ export function DealsPage() {
     staleTime: 60_000,
   });
   const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
-  // An org with no deal sees one action, the empty state's: the header's "Thêm cơ hội" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
-  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' });
-  const noDeals = view === 'board' ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data) : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
+  // An org with no deal sees one action, the empty state's: the header's "Thêm deal" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
+  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' || view === 'reports' });
+  const noDeals =
+    view === 'board'
+      ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data)
+      : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
   // Snapshot unfiltered list rows for list-view KPIs so mobile/list view does not fire an extra crm.deals.board query.
   const [unfilteredRows, setUnfilteredRows] = useState<Deal[] | null>(null);
   useEffect(() => {
@@ -375,162 +378,169 @@ export function DealsPage() {
       lostTotal: lostTotal.toFixed(),
     };
   }, [plainBoard.data, unfilteredRows, rows]);
-  const toggleStatusKpi = (status: 'open' | 'won' | 'lost') => {
-    setBar((prev) => ({ ...EMPTY_DEAL_FILTER, status: prev.status === status && prev.close === '' ? '' : status }));
+  const openStatusKpi = (status: 'open' | 'won' | 'lost') => {
+    setBar({ ...EMPTY_DEAL_FILTER, status });
+    setSort(null);
     setViewClear((n) => n + 1);
+    setView(wideScreen() ? 'board' : 'list');
   };
-  const toggleOverdueKpi = () => {
-    setBar((prev) => ({ ...EMPTY_DEAL_FILTER, close: prev.close === 'overdue' ? '' : 'overdue' }));
+  const openOverdueKpi = () => {
+    setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue' });
+    setSort(null);
     setViewClear((n) => n + 1);
+    setView(wideScreen() ? 'board' : 'list');
   };
   const head = [t('columns.title'), t('columns.party'), t('columns.stage'), t('columns.amount'), t('columns.expectedClose'), t('columns.owner'), ...(canEdit ? [''] : [])];
   const stageList = stages.data ?? [];
 
   return (
-    <>
-      <PageHeader
-        title={t('title')}
-        subtitle={t('subtitle')}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Tabs value={view} onValueChange={(v) => setView(v as View)}>
-              <TabsList aria-label={t('view.label')}>
-                <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
-                <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
-                <TabsTrigger value="next" data-testid="next-steps-tab">
-                  {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
-            {view === 'next' && canEdit && !noDeals && (
-              <Button size="sm" className={PHONE_TARGET} onClick={() => setSheet({ kind: 'new' })}>
-                {t('add')}
-              </Button>
-            )}
-          </div>
-        }
-      />
+    <div
+      className={
+        view === 'board'
+          ? 'flex flex-col px-4 py-3 md:h-[calc(100dvh-3.5rem)] md:overflow-hidden md:px-6'
+          : 'px-4 py-3 md:px-6'
+      }
+    >
+      <ScreenTitle name={t('title')} />
+      <header className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('title')}</h1>
+          <Tabs className="max-w-full" value={view} onValueChange={(v) => setView(v as View)}>
+            <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
+              <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
+              <TabsTrigger value="list">{t('view.list')}</TabsTrigger>
+              <TabsTrigger value="next" data-testid="next-steps-tab">
+                {nextCount > 0 ? t('view.nextCount', { count: String(nextCount) }) : t('view.next')}
+              </TabsTrigger>
+              <TabsTrigger value="reports" data-testid="deals-reports-tab">
+                {t('view.reports')}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canManage && !noDeals && (view === 'board' || view === 'list') && (
+            <Link to="/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
+              {t('editStages')}
+            </Link>
+          )}
+          {canEdit && !noDeals && (
+            <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setSheet({ kind: 'new' })}>
+              {t('add')}
+            </Button>
+          )}
+        </div>
+      </header>
       {deepDealId !== null && dismissedDealId !== deepDealId && deepDealQuery.isError && (
         <ErrorText>{errorMessage(deepDealQuery.error)}</ErrorText>
       )}
       {view === 'next' ? (
         <DealNextSteps canEdit={canEdit} canManage={canManage} slug={slug} />
+      ) : view === 'reports' ? (
+        <div className="space-y-4" data-testid="deals-reports-panel">
+          <SalesWeekCard
+            onOpenDeal={(dealId) => {
+              setDismissedDealId(null);
+              void navigate({ to: '/$slug/deals', params: { slug }, search: { deal: dealId } });
+            }}
+          />
+          {kpi.ready && (
+            <StatStrip columns={4} data-testid="deals-stat-strip">
+              <StatCard
+                density="compact"
+                data-testid="deals-stat-open"
+                label={t('stats.openPipeline')}
+                value={<MoneyText>{formatMoney(kpi.openTotal, locale, 'VND')}</MoneyText>}
+                hint={t('stats.dealCount', { count: kpi.openCount })}
+                active={bar.status === 'open' && bar.close === ''}
+                onClick={() => openStatusKpi('open')}
+              />
+              <StatCard
+                density="compact"
+                data-testid="deals-stat-overdue"
+                label={t('stats.overdue')}
+                value={kpi.overdueCount}
+                active={bar.close === 'overdue'}
+                onClick={openOverdueKpi}
+              />
+              <StatCard
+                density="compact"
+                data-testid="deals-stat-won"
+                label={t('stats.wonRecent')}
+                value={<MoneyText>{formatMoney(kpi.wonTotal, locale, 'VND')}</MoneyText>}
+                hint={t('stats.dealCount', { count: kpi.wonCount })}
+                active={bar.status === 'won' && bar.close === ''}
+                onClick={() => openStatusKpi('won')}
+              />
+              <StatCard
+                density="compact"
+                data-testid="deals-stat-lost"
+                label={t('stats.lostRecent')}
+                value={kpi.lostCount}
+                hint={formatMoney(kpi.lostTotal, locale, 'VND')}
+                active={bar.status === 'lost' && bar.close === ''}
+                onClick={() => openStatusKpi('lost')}
+              />
+            </StatStrip>
+          )}
+        </div>
       ) : (
         <>
-      <SalesWeekCard
-        onOpenDeal={(dealId) => {
-          setDismissedDealId(null);
-          void navigate({ to: '/$slug/deals', params: { slug }, search: { deal: dealId } });
-        }}
-      />
-      {!noDeals && kpi.ready && (
-        <StatStrip columns={4} className="mb-4" data-testid="deals-stat-strip">
-          <StatCard
-            density="compact"
-            data-testid="deals-stat-open"
-            label={t('stats.openPipeline')}
-            value={<MoneyText>{formatMoney(kpi.openTotal, locale, 'VND')}</MoneyText>}
-            hint={t('stats.dealCount', { count: kpi.openCount })}
-            active={bar.status === 'open' && bar.close === ''}
-            onClick={() => toggleStatusKpi('open')}
-          />
-          <StatCard
-            density="compact"
-            data-testid="deals-stat-overdue"
-            label={t('stats.overdue')}
-            value={kpi.overdueCount}
-            active={bar.close === 'overdue'}
-            onClick={toggleOverdueKpi}
-          />
-          <StatCard
-            density="compact"
-            data-testid="deals-stat-won"
-            label={t('stats.wonRecent')}
-            value={<MoneyText>{formatMoney(kpi.wonTotal, locale, 'VND')}</MoneyText>}
-            hint={t('stats.dealCount', { count: kpi.wonCount })}
-            active={bar.status === 'won' && bar.close === ''}
-            onClick={() => toggleStatusKpi('won')}
-          />
-          <StatCard
-            density="compact"
-            data-testid="deals-stat-lost"
-            label={t('stats.lostRecent')}
-            value={kpi.lostCount}
-            hint={formatMoney(kpi.lostTotal, locale, 'VND')}
-            active={bar.status === 'lost' && bar.close === ''}
-            onClick={() => toggleStatusKpi('lost')}
-          />
-        </StatStrip>
-      )}
-      {!noDeals && (
-        <DealFilterBar
-          bar={bar}
-          setBar={setBar}
-          sort={sort}
-          setSort={setSort}
-          stages={stageList}
-          members={members}
-          view={view === 'board' ? 'board' : 'list'}
-          leading={
-            <div className="[&>div]:mb-0">
-              <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />
-            </div>
-          }
-          extra={
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {canManage && (
-                <Link to="/$slug/settings/sales" params={{ slug }} hash={SALES_PROCESS_ID} className={buttonVariants({ variant: 'link', size: 'sm' })}>
-                  {t('editStages')}
-                </Link>
+          {!noDeals && (
+            <DealFilterBar
+              bar={bar}
+              setBar={setBar}
+              sort={sort}
+              setSort={setSort}
+              stages={stageList}
+              members={members}
+              view={view === 'board' ? 'board' : 'list'}
+              leading={
+                <div className="[&>div]:mb-0">
+                  <ViewTabs scope={SCOPE} filters={filters} sort={sort} onApply={applyView} clearKey={viewClear} />
+                </div>
+              }
+            />
+          )}
+          {view === 'board' ? (
+            <DealBoard
+              members={members}
+              canEdit={canEdit}
+              onAdd={(stageId) => setSheet({ kind: 'new', ...(stageId ? { initialStageId: stageId } : {}) })}
+              onOpen={(deal) => setSheet({ kind: 'deal', deal })}
+              filters={applied.all.length > 0 ? applied : undefined}
+              onShowAll={(kind) => {
+                setBar(showAllClosed(kind));
+                setSort(null);
+                setViewClear((n) => n + 1);
+                setView('list');
+              }}
+            />
+          ) : deals.isPending || stages.isPending ? (
+            <TableSkeleton columns={6} />
+          ) : (deals.error || stages.error) && rows.length === 0 ? (
+            <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
+          ) : rows.length === 0 ? (
+            filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setSheet({ kind: 'new' })} />
+          ) : (
+            <>
+              <DataTable head={head} numeric={[3]} stacked>
+                {rows.map((d) => (
+                  <DealRow key={d.id} deal={d} hygiene={hygieneByParty.get(d.partyId) ?? null} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => setSheet({ kind: 'deal', deal: d })} />
+                ))}
+              </DataTable>
+              {deals.hasNextPage && (
+                <div className="mt-3">
+                  <Button variant="outline" size="sm" disabled={deals.isFetchingNextPage} onClick={() => void deals.fetchNextPage()}>
+                    {t('loadMore')}
+                  </Button>
+                </div>
               )}
-              {canEdit && (
-                <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setSheet({ kind: 'new' })}>
-                  {t('add')}
-                </Button>
-              )}
-            </div>
-          }
-        />
-      )}
-      {view === 'board' ? (
-        <DealBoard
-          members={members}
-          canEdit={canEdit}
-          onAdd={() => setSheet({ kind: 'new' })}
-          onOpen={(deal) => setSheet({ kind: 'deal', deal })}
-          filters={applied.all.length > 0 ? applied : undefined}
-          onShowAll={(kind) => {
-            setBar(showAllClosed(kind));
-            setSort(null);
-            setViewClear((n) => n + 1);
-            setView('list');
-          }}
-        />
-      ) : deals.isPending || stages.isPending ? (
-        <TableSkeleton columns={6} />
-      ) : (deals.error || stages.error) && rows.length === 0 ? (
-        <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
-      ) : rows.length === 0 ? (
-        filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setSheet({ kind: 'new' })} />
-      ) : (
-        <>
-          <DataTable head={head} numeric={[3]} stacked>
-            {rows.map((d) => (
-              <DealRow key={d.id} deal={d} hygiene={hygieneByParty.get(d.partyId) ?? null} stages={stageList} members={members} canEdit={canEdit} canDelete={d.canDelete} columns={head.length} onOpen={() => setSheet({ kind: 'deal', deal: d })} />
-            ))}
-          </DataTable>
-          {deals.hasNextPage && (
-            <div className="mt-3">
-              <Button variant="outline" size="sm" disabled={deals.isFetchingNextPage} onClick={() => void deals.fetchNextPage()}>
-                {t('loadMore')}
-              </Button>
-            </div>
+            </>
           )}
         </>
       )}
-        </>
-      )}
       {activeSheet && <DealSheet target={activeSheet} members={members} canEdit={canEdit} onClose={closeSheet} />}
-    </>
+    </div>
   );
 }

@@ -56,7 +56,7 @@ describe('a row of the contacts lists', () => {
     expect(html).toContain('href="tel:0901234567"');
     expect(html).toContain('>0901 234 567</a>');
     expect(html).toContain('href="mailto:khach@example.test"');
-    expect(html).toMatch(/data-label="Cơ hội mở"[^>]*>2</);
+    expect(html).toMatch(/data-label="Deal mở"[^>]*>2</);
     // No separate "Mở" button.
     expect(html).not.toMatch(/>Mở<\/button>/);
   });
@@ -65,7 +65,7 @@ describe('a row of the contacts lists', () => {
     const html = render('companies', company);
     expect(html).toContain('0123456780');
     expect(html).toMatch(/data-label="Người liên hệ"[^>]*>3</);
-    expect(html).toMatch(/data-label="Cơ hội mở"[^>]*>1</);
+    expect(html).toMatch(/data-label="Deal mở"[^>]*>1</);
     expect(html).not.toContain('tel:');
     expect(html).toContain('data-slot="company-avatar"');
   });
