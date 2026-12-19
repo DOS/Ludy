@@ -50,9 +50,7 @@ function createStaleSessionError(scope: string, epoch: number): QueryReasonError
   });
 }
 
-function isStaleSessionError(
-  err: QueryReasonError | null | undefined,
-): err is QueryReasonError {
+function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
   return Boolean(
     err && (err.isStaleSession === true || (err.message === 'stale-session' && !err.reason)),
   );
@@ -261,7 +259,7 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
   // Reset and recover cleanly when a prior stale-session abort error is observed on scope re-entry.
   useEffect(() => {
     const err = hitsQuery.error;
-    const stale = isStaleSessionError(err) ? err : null;
+    const stale = err && isStaleSessionError(err) ? err : null;
     staleQueryErrorRef.current = stale;
     if (!stale) {
       staleRetriedKeyRef.current = null;

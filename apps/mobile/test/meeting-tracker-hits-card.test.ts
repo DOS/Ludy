@@ -814,7 +814,7 @@ describe('MeetingTrackerHitsCard - session.subscribe teardown & stale-session re
 
   it('does not auto-reset on real non-stale errors', () => {
     queryHarness.state.isError = true;
-    queryHarness.state.error = makeReasonError('network', {
+    queryHarness.state.error = makeReasonError('offline', {
       scope: scopeFor(),
       epoch: 1,
     });
