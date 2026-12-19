@@ -388,3 +388,4 @@ export * from './finance-tax-calendar.ts';
 export * from './hr-notifications.ts';
 export * from './projects-messenger.ts';
 export * from './hr-stage39a.ts';
+export * from './projects-client-delivery-brief.ts';

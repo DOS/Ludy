@@ -276,6 +276,7 @@ function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit
                   key={`projects:${slug}:${contact.id}`}
                   partyId={contact.id}
                   slug={slug}
+                  canWrite={canEdit}
                 />
               )}
               <ContactConversations partyId={contact.id} />

@@ -593,6 +593,10 @@ import {
   zProjectPortalUpdateSaveDraftInput,
 } from './projects-portal.ts';
 import {
+  zProjectClientDeliveryBriefInput,
+  zProjectClientDeliveryBriefResult,
+} from './projects-client-delivery-brief.ts';
+import {
   zRoadmapAdminItem,
   zRoadmapAnnouncement,
   zRoadmapAnnouncementCreateInput,
@@ -1065,6 +1069,9 @@ export const projectsContract = {
     .output(zProjectCreateFromTemplateResult),
   byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
   byParty: oc.input(zProjectByPartyInput).output(zProjectByPartyResult),
+  clientDeliveryBrief: oc
+    .input(zProjectClientDeliveryBriefInput)
+    .output(zProjectClientDeliveryBriefResult),
   createFromCrmQuote: oc
     .input(
       zProjectCreateFromCrmQuoteFields
