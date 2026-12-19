@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import { createMeetingsCache, MAX_DETAIL_AGE_MS } from '../src/screens/meetings/cache.ts';
+import { createMeetingsCache, MAX_DETAIL_AGE_MS, truncateText } from '../src/screens/meetings/cache.ts';
 import type { MeetingDetail, MeetingListItem, MeetingResults } from '../src/screens/meetings/model.ts';
 import { MEETINGS_PAGE_LIMIT } from '../src/screens/meetings/model.ts';
 import { memoryStore, SERVER } from './helpers.ts';
@@ -304,4 +304,414 @@ describe('meetings persisted tenant-scoped read cache', () => {
       expect([...store.data.keys()].filter((key) => key.startsWith('ludy.meetings.cache.'))).toEqual([]);
     });
   }
+
+  it('aborts META_KEY commit and rolls back staged chunks when signal aborts or session deactivates during CLEANUP_KEY write (#10389)', async () => {
+    for (const mode of ['abort', 'session-inactive'] as const) {
+      const store = memoryStore();
+      const cache = createMeetingsCache(store, { now: () => NOW });
+      const m1 = makeMeetingListItem(1);
+      const m2 = makeMeetingListItem(2);
+
+      const first = await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+      expect(first?.meetings.map((m) => m.id)).toEqual([m1.id]);
+      const originalMeta = store.data.get('ludy.meetings.cache.meta.v1');
+      expect(originalMeta).toBeDefined();
+
+      const controller = new AbortController();
+      let sessionActive = true;
+      const realSet = store.set.bind(store);
+      let intercepted = false;
+      store.set = async (key: string, value: string) => {
+        await realSet(key, value);
+        if (!intercepted && key === 'ludy.meetings.cache.cleanup.v1') {
+          intercepted = true;
+          if (mode === 'abort') controller.abort();
+          else sessionActive = false;
+        }
+      };
+
+      const second = await cache.upsertList({
+        ...scope,
+        savedAt: NOW + 1000,
+        items: [m2],
+        signal: controller.signal,
+        isSessionStillActive: () => sessionActive,
+      });
+
+      expect(intercepted).toBe(true);
+      expect(second).toBeNull();
+      expect(store.data.get('ludy.meetings.cache.meta.v1')).toBe(originalMeta);
+      expect(store.data.get('ludy.meetings.cache.stage.v1')).toBeUndefined();
+      expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBeUndefined();
+      expect([...store.data.keys()].filter((key) => key.startsWith('ludy.meetings.cache.v1.2.'))).toEqual([]);
+
+      store.set = realSet;
+      const loaded = await cache.load(SERVER, 'org-alpha', 'user-1');
+      expect(loaded?.meetings.map((m) => m.id)).toEqual([m1.id]);
+    }
+  });
+
+  it('fails closed on corrupt KeyStore payloads without throwing in load(), upsertList(), or evictMeeting() (#10389)', async () => {
+    const m1 = makeMeetingListItem(1);
+    const m2 = makeMeetingListItem(2);
+    const d1 = makeMeetingDetail(m1);
+
+    const corruptPayloads: unknown[] = [
+      { meetings: [], details: [] },
+      { meetings: [null], details: {} },
+      { meetings: [{ ...m1, id: 123 }], details: {} },
+      { meetings: [{ ...m1, labels: null }], details: {} },
+      { meetings: [{ ...m1, labels: [42] }], details: {} },
+      { meetings: [], details: { [m1.id]: null } },
+      { meetings: [], details: { [m1.id]: { meetingId: m1.id, cachedAt: 'bad', meeting: d1, results: null } } },
+      { meetings: [], details: { [m1.id]: { meetingId: m1.id, cachedAt: NOW, meeting: null, results: null } } },
+      { meetings: [], details: { [m1.id]: { meetingId: m2.id, cachedAt: NOW, meeting: makeMeetingDetail(m2), results: null } } },
+      {
+        meetings: [],
+        details: {
+          [m1.id]: {
+            meetingId: m1.id,
+            cachedAt: NOW,
+            meeting: d1,
+            results: { draft: null, published: { summary: 'ok', decisions: null }, items: [] },
+          },
+        },
+      },
+      {
+        meetings: [],
+        details: {
+          [m1.id]: {
+            meetingId: m1.id,
+            cachedAt: NOW,
+            meeting: d1,
+            results: {
+              draft: null,
+              published: null,
+              items: [{ id: 'item-1', title: 'T', who: 'W', when: 'D', flags: [], positions: null, suggestion: null }],
+            },
+          },
+        },
+      },
+      {
+        meetings: [],
+        details: {
+          [m1.id]: {
+            meetingId: m1.id,
+            cachedAt: NOW,
+            meeting: d1,
+            results: {
+              draft: null,
+              published: null,
+              items: [{ id: 'item-1', title: 'T', who: 'W', when: 'D', flags: null, positions: [], suggestion: null }],
+            },
+          },
+        },
+      },
+      {
+        meetings: [],
+        details: {
+          __PROTO__: {
+            meetingId: '__proto__',
+            cachedAt: NOW,
+            meeting: { ...d1, id: '__proto__' },
+            results: null,
+          },
+        },
+      },
+    ];
+
+    for (const payload of corruptPayloads) {
+      const store = memoryStore();
+      const cache = createMeetingsCache(store, { now: () => NOW });
+      store.data.set(
+        'ludy.meetings.cache.meta.v1',
+        JSON.stringify({
+          v: 1,
+          gen: 1,
+          serverUrl: SERVER,
+          orgSlug: 'org-alpha',
+          userId: 'user-1',
+          savedAt: NOW,
+          chunks: 1,
+        }),
+      );
+      store.data.set('ludy.meetings.cache.v1.1.0', JSON.stringify(payload));
+
+      expect(await cache.load(SERVER, 'org-alpha', 'user-1')).toBeNull();
+      await expect(cache.evictMeeting({ ...scope, meetingId: m1.id })).resolves.toBeUndefined();
+      const recovered = await cache.upsertList({ ...scope, savedAt: NOW + 100, items: [m1] });
+      expect(recovered?.meetings.map((m) => m.id)).toEqual([m1.id]);
+      expect(recovered?.details).toEqual({});
+    }
+  });
+
+  it('normalizes mixed-case UUIDs across operations, preserves 7-day detail TTL in markActionItemAccepted, and skips no-op writes (#10389)', async () => {
+    const store = memoryStore();
+    let clock = 1_764_500_000_000;
+    const cache = createMeetingsCache(store, { now: () => clock });
+    const lowerId = '00000000-0000-4000-8000-00000000abcd';
+    const upperId = lowerId.toUpperCase();
+    const itemLowerId = '00000000-0000-4000-8000-00000000ef01';
+    const itemUpperId = itemLowerId.toUpperCase();
+
+    const mLower: MeetingListItem = { ...makeMeetingListItem(1), id: lowerId, labels: ['Khách hàng'] };
+    const mUpper: MeetingListItem = { ...mLower, id: upperId };
+    const resultsLower = makeResults(lowerId);
+    const firstItem = resultsLower.items[0];
+    if (!firstItem) throw new Error('expected fixture action item');
+    resultsLower.items = [{ ...firstItem, id: itemLowerId }];
+
+    const initialSavedAt = clock;
+    await cache.upsertList({ ...scope, savedAt: initialSavedAt, items: [mLower] });
+    // Upserting detail with uppercase UUID must update in place without duplicating list or detail entries.
+    const afterUpperDetail = await cache.upsertDetail({
+      ...scope,
+      savedAt: initialSavedAt,
+      meeting: makeMeetingDetail(mUpper),
+      results: resultsLower,
+    });
+    expect(afterUpperDetail?.meetings).toHaveLength(1);
+    expect(afterUpperDetail?.meetings[0]?.labels).toEqual(['Khách hàng']);
+    expect(Object.keys(afterUpperDetail?.details ?? {})).toEqual([upperId]);
+
+    // Upserting detail again with lowercase UUID replaces the uppercase key without leaving duplicates.
+    const afterLowerDetail = await cache.upsertDetail({
+      ...scope,
+      savedAt: initialSavedAt,
+      meeting: makeMeetingDetail(mLower),
+      results: resultsLower,
+    });
+    expect(afterLowerDetail?.meetings).toHaveLength(1);
+    expect(Object.keys(afterLowerDetail?.details ?? {})).toEqual([lowerId]);
+
+    // List refresh with uppercase UUID preserves the lowercase-keyed cached detail.
+    const afterRefresh = await cache.upsertList({ ...scope, savedAt: initialSavedAt + 1000, items: [mUpper] });
+    expect(Object.keys(afterRefresh?.details ?? {})).toEqual([lowerId]);
+
+    // Rename with uppercase UUID updates both list item and cached detail without duplicates or TTL reset.
+    clock += 3 * 24 * 60 * 60 * 1000;
+    const renamed = await cache.renameMeeting({
+      ...scope,
+      savedAt: clock,
+      meetingId: upperId,
+      title: 'Cuộc họp đã đổi tên',
+    });
+    expect(renamed?.meetings).toHaveLength(1);
+    expect(renamed?.meetings[0]?.title).toBe('Cuộc họp đã đổi tên');
+    expect(Object.keys(renamed?.details ?? {})).toEqual([lowerId]);
+    expect(renamed?.details[lowerId]?.meeting.title).toBe('Cuộc họp đã đổi tên');
+    expect(renamed?.details[lowerId]?.cachedAt).toBe(initialSavedAt);
+
+    // Accepting action item with uppercase UUIDs updates the item and preserves cachedAt (no #5828 TTL extension).
+    clock += 2 * 24 * 60 * 60 * 1000;
+    const taskId = '00000000-0000-4000-8000-000000009999';
+    const accepted = await cache.markActionItemAccepted({
+      ...scope,
+      savedAt: clock,
+      meetingId: upperId,
+      itemId: itemUpperId,
+      taskId,
+    });
+    expect(Object.keys(accepted?.details ?? {})).toEqual([lowerId]);
+    expect(accepted?.details[lowerId]?.results?.items[0]?.status).toBe('accepted');
+    expect(accepted?.details[lowerId]?.results?.items[0]?.taskId).toBe(taskId);
+    expect(accepted?.details[lowerId]?.cachedAt).toBe(initialSavedAt);
+
+    // No-op markActionItemAccepted (absent itemId) and renameMeeting (absent meetingId) skip KeyStore writes.
+    let setCalls = 0;
+    const realSet = store.set.bind(store);
+    store.set = async (key: string, value: string) => {
+      setCalls += 1;
+      await realSet(key, value);
+    };
+    const noopAccept = await cache.markActionItemAccepted({
+      ...scope,
+      savedAt: clock + 1000,
+      meetingId: upperId,
+      itemId: '00000000-0000-4000-8000-00000000dead',
+      taskId,
+    });
+    expect(noopAccept?.details[lowerId]?.cachedAt).toBe(initialSavedAt);
+    expect(setCalls).toBe(0);
+
+    const noopRename = await cache.renameMeeting({
+      ...scope,
+      savedAt: clock + 2000,
+      meetingId: '00000000-0000-4000-8000-00000000beef',
+      title: 'Không tồn tại',
+    });
+    expect(noopRename?.meetings[0]?.title).toBe('Cuộc họp đã đổi tên');
+    expect(setCalls).toBe(0);
+    store.set = realSet;
+
+    // Advancing past initialSavedAt + MAX_DETAIL_AGE_MS prunes the detail, confirming markActionItemAccepted did not reset TTL.
+    clock = initialSavedAt + MAX_DETAIL_AGE_MS + 1;
+    const expired = await cache.load(SERVER, 'org-alpha', 'user-1');
+    expect(expired?.details).toEqual({});
+  });
+
+  it('bounds truncateText output to <= max code units and never splits UTF-16 surrogate pairs (#10389)', async () => {
+    expect(truncateText(null, 10)).toBe('');
+    expect(truncateText('abcdef', 0)).toBe('');
+    expect(truncateText('abcdef', -5)).toBe('');
+    expect(truncateText('abcdef', Number.NaN)).toBe('');
+    expect(truncateText('abcdef', 1)).toBe('a');
+    expect(truncateText('abcdef', 2)).toBe('ab');
+    expect(truncateText('abcdef', 3)).toBe('abc');
+    expect(truncateText('abcdef', 4)).toBe('a...');
+    expect(truncateText('abcdefghijklmno', 10)).toBe('abcdefg...');
+
+    for (const [input, max, expected] of [
+      ['🎉abc', 1, ''],
+      ['a🎉b', 2, 'a'],
+      ['a🎉b', 3, 'a🎉'],
+      ['🎉bcde', 4, '...'],
+      ['a🎉bcde', 5, 'a...'],
+    ] as const) {
+      const out = truncateText(input, max);
+      expect(out).toBe(expected);
+      expect(out.length).toBeLessThanOrEqual(max);
+      expect(out.isWellFormed()).toBe(true);
+    }
+
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const m1 = makeMeetingListItem(1);
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+    // Place an emoji (2 UTF-16 code units) right across the 197-char ellipsis boundary for max=200.
+    const emojiTitle = `${'a'.repeat(196)}🎉zzzzz`;
+    const renamed = await cache.renameMeeting({ ...scope, savedAt: NOW + 1, meetingId: m1.id, title: emojiTitle });
+    const savedTitle = renamed?.meetings[0]?.title ?? '';
+    expect(savedTitle.length).toBeLessThanOrEqual(200);
+    expect(savedTitle.endsWith('...')).toBe(true);
+    expect(savedTitle.isWellFormed()).toBe(true);
+  });
+
+  it('does not reject committed writes when post-commit cleanup fails and retries pending cleanup on the next write (#10389)', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const m1 = makeMeetingListItem(1);
+    const m2 = makeMeetingListItem(2);
+    const m3 = makeMeetingListItem(3);
+
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+
+    const realRemove = store.remove.bind(store);
+    store.remove = async (key: string) => {
+      if (key.startsWith('ludy.meetings.cache.v1.1.')) {
+        throw new Error('transient keystore remove error');
+      }
+      await realRemove(key);
+    };
+
+    const second = await cache.upsertList({ ...scope, savedAt: NOW + 1000, items: [m2] });
+    expect(second?.meetings.map((m) => m.id)).toEqual([m2.id]);
+    expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBeDefined();
+    expect((await cache.load(SERVER, 'org-alpha', 'user-1'))?.meetings.map((m) => m.id)).toEqual([m2.id]);
+
+    // Once keystore removes succeed again, the next write flushes both gen 1 and gen 2 chunks.
+    store.remove = realRemove;
+    const third = await cache.upsertList({ ...scope, savedAt: NOW + 2000, items: [m3] });
+    expect(third?.meetings.map((m) => m.id)).toEqual([m3.id]);
+    expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBeUndefined();
+    expect([...store.data.keys()].filter((key) => key.startsWith('ludy.meetings.cache.v1.1.'))).toEqual([]);
+    expect([...store.data.keys()].filter((key) => key.startsWith('ludy.meetings.cache.v1.2.'))).toEqual([]);
+  });
+
+  it('removes META_KEY, STAGE_KEY, and CLEANUP_KEY fail-closed on full clear() even when KeyStore reads throw (#10389)', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const m1 = makeMeetingListItem(1);
+
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+    store.data.set('ludy.meetings.cache.stage.v1', JSON.stringify({ v: 1, gen: 2, chunks: 1 }));
+    store.data.set('ludy.meetings.cache.cleanup.v1', JSON.stringify([{ gen: 1, chunks: 1 }]));
+
+    store.failGet = true;
+    await expect(cache.clear()).resolves.toBeUndefined();
+
+    expect(store.data.get('ludy.meetings.cache.meta.v1')).toBeUndefined();
+    expect(store.data.get('ludy.meetings.cache.stage.v1')).toBeUndefined();
+    expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBeUndefined();
+
+    store.failGet = false;
+    expect(await cache.load(SERVER, 'org-alpha', 'user-1')).toBeNull();
+  });
+
+  it('restores prior CLEANUP_KEY entries when a late-staleness abort rolls back a staged write (#10389)', async () => {
+    const store = memoryStore();
+    const cache = createMeetingsCache(store, { now: () => NOW });
+    const m1 = makeMeetingListItem(1);
+    const m2 = makeMeetingListItem(2);
+
+    await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+    const priorCleanup = JSON.stringify([{ gen: 99, chunks: 1 }]);
+    store.data.set('ludy.meetings.cache.cleanup.v1', priorCleanup);
+
+    const controller = new AbortController();
+    const realSet = store.set.bind(store);
+    let aborted = false;
+    store.set = async (key: string, value: string) => {
+      await realSet(key, value);
+      if (!aborted && key === 'ludy.meetings.cache.cleanup.v1') {
+        aborted = true;
+        controller.abort();
+      }
+    };
+
+    const result = await cache.upsertList({
+      ...scope,
+      savedAt: NOW + 1000,
+      items: [m2],
+      signal: controller.signal,
+    });
+    expect(aborted).toBe(true);
+    expect(result).toBeNull();
+    expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBe(priorCleanup);
+    expect(store.data.get('ludy.meetings.cache.stage.v1')).toBeUndefined();
+    store.set = realSet;
+    expect((await cache.load(SERVER, 'org-alpha', 'user-1'))?.meetings.map((m) => m.id)).toEqual([m1.id]);
+  });
+
+  it('returns null instead of a pre-clear snapshot on no-op markActionItemAccepted or renameMeeting when clear() runs mid-read (#10389)', async () => {
+    for (const op of ['accept', 'rename'] as const) {
+      const store = memoryStore();
+      const cache = createMeetingsCache(store, { now: () => NOW });
+      const m1 = makeMeetingListItem(1);
+      await cache.upsertList({ ...scope, savedAt: NOW, items: [m1] });
+      await cache.upsertDetail({ ...scope, savedAt: NOW, meeting: makeMeetingDetail(m1), results: makeResults(m1.id) });
+
+      const startEpoch = cache.epoch();
+      const realGet = store.get.bind(store);
+      let cleared: Promise<void> | null = null;
+      store.get = async (key: string) => {
+        const value = await realGet(key);
+        if (cleared === null && key === 'ludy.meetings.cache.meta.v1') {
+          cleared = cache.clear();
+        }
+        return value;
+      };
+
+      const res =
+        op === 'accept'
+          ? await cache.markActionItemAccepted({
+              ...scope,
+              savedAt: NOW + 1000,
+              meetingId: m1.id,
+              itemId: '00000000-0000-4000-8000-00000000dead',
+              taskId: '00000000-0000-4000-8000-000000009999',
+              expectedEpoch: startEpoch,
+            })
+          : await cache.renameMeeting({
+              ...scope,
+              savedAt: NOW + 1000,
+              meetingId: '00000000-0000-4000-8000-00000000beef',
+              title: 'Không tồn tại',
+              expectedEpoch: startEpoch,
+            });
+      await cleared;
+      expect(cleared).not.toBeNull();
+      expect(res).toBeNull();
+    }
+  });
 });
