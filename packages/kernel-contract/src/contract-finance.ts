@@ -494,6 +494,14 @@ import {
   zUnusualEntriesExplanation,
 } from './finance-unusual-entries.ts';
 import {
+  zBankFeeSettlementCandidates,
+  zBankFeeSettlementCandidatesInput,
+  zBankFeeSettlementProposeInput,
+  zBankFeeSettlementProposeResult,
+  zBankMatchWithFeeInput,
+  zBankMatchWithFeeResult,
+} from './finance-bank-fee-settlement.ts';
+import {
   zFinanceQuarterSummary,
   zFinanceQuarterSummaryExplainAsk,
   zFinanceQuarterSummaryInput,
@@ -1713,6 +1721,11 @@ export const financeContractParts = {
     linkableVouchers: oc.input(z.object({ bankLineId: zId })).output(zBankLinkableVouchers),
     // Link an open bank statement line to an already-posted bank voucher (#8168). R1; owners, admins and members.
     linkVoucher: oc.input(zBankLinkVoucherInput).output(zBankLinkVoucherResult),
+    // Net-of-fee bank settlement (#10432, Wave 6B-1): deterministic candidate finder, R3 direct 1-click settlement
+    // posting balanced 3-line cash_voucher + journal_entry, and R1 proposal helper queuing human-approved Inbox cards.
+    feeSettlementCandidates: oc.input(zBankFeeSettlementCandidatesInput).output(zBankFeeSettlementCandidates),
+    matchWithFee: oc.input(zBankMatchWithFeeInput.extend({ idempotencyKey: zId })).output(zBankMatchWithFeeResult),
+    feeSettlementPropose: oc.input(zBankFeeSettlementProposeInput.extend({ idempotencyKey: zId })).output(zBankFeeSettlementProposeResult),
     // Soft-unlink a bank statement line from its linked voucher (#8168). R1; owners, admins and members.
     unlinkVoucher: oc.input(zBankUnlinkVoucherInput).output(zBankUnlinkVoucherResult),
   },
