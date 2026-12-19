@@ -367,6 +367,7 @@ export function bootSettingsUi(): void {
   let signedIn = false;
   let notificationsAvailable = false;
   let notesAvailable = false;
+  let lastServerRecordingHotkeysEnabled = false;
   let dirty = false;
   let activeScopeKey: string | null = null;
   let saveSeq = 0;
@@ -551,7 +552,7 @@ export function bootSettingsUi(): void {
       });
   };
 
-  const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean } = {}) => {
+  const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean; fromSave?: boolean } = {}) => {
     const nextScopeKey = scopeKeyFor(state);
     const scopeChanged = activeScopeKey !== nextScopeKey;
     const isSignedIn = Boolean(state.orgSlug);
@@ -561,6 +562,7 @@ export function bootSettingsUi(): void {
     if (resetTransientState) {
       dirty = false;
       busy = false;
+      lastServerRecordingHotkeysEnabled = false;
       saveSeq += 1;
       setError(null);
       clearStatus();
@@ -568,6 +570,8 @@ export function bootSettingsUi(): void {
     }
 
     const preserveEdits = options.preserveEdits === true && isSignedIn && !scopeChanged;
+    const prevServerRecordingHotkeysEnabled = lastServerRecordingHotkeysEnabled;
+    lastServerRecordingHotkeysEnabled = state.recordingHotkeysEnabled === true;
     currentPlatform = state.platform;
     signedIn = isSignedIn;
     notificationsAvailable = Boolean(state.notificationsAvailable);
@@ -596,7 +600,12 @@ export function bootSettingsUi(): void {
       if (state.shortcutError && !state.quickAddEnabled) {
         quickAddToggle.checked = false;
       }
-      if (recordingHotkeysToggle && state.recordingHotkeyError && state.recordingHotkeysEnabled === false) {
+      if (
+        recordingHotkeysToggle &&
+        state.recordingHotkeyError &&
+        state.recordingHotkeysEnabled === false &&
+        (options.fromSave === true || prevServerRecordingHotkeysEnabled)
+      ) {
         recordingHotkeysToggle.checked = false;
       }
     }
@@ -757,7 +766,7 @@ export function bootSettingsUi(): void {
       if (!res.ok) {
         if (validResState) {
           const resScope = scopeKeyFor(validResState);
-          renderState(validResState, { preserveEdits: dirty });
+          renderState(validResState, { preserveEdits: dirty, fromSave: true });
           if (resScope !== reqScope || !validResState.orgSlug) {
             return;
           }

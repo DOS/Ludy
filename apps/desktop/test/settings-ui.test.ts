@@ -1243,8 +1243,10 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       hLock.byId.get('recording-hotkeys-toggle')!.dispatch('change');
       expect(hLock.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
 
-      // 4b. When dirty (preserveEdits=true), recordingHotkeyError + recordingHotkeysEnabled=false
-      // rolls back recordingHotkeysToggle.checked = false (symmetric to quickAddToggle rollback).
+      // 4b. When dirty (preserveEdits=true):
+      // - Unsaved toggle ON while backend was already false is NOT clobbered by a background push.
+      // - Failed save rollback (fromSave=true) OR backend transition true -> false with recordingHotkeyError
+      //   rolls back recordingHotkeysToggle.checked = false (symmetric to quickAddToggle rollback).
       hLock.byId.get('notify-toggle')!.checked = true;
       hLock.byId.get('quick-add-toggle')!.checked = true;
       hLock.byId.get('quick-add-toggle')!.dispatch('change');
@@ -1261,8 +1263,47 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       );
       expect(hLock.byId.get('notify-toggle')!.checked).toBe(true);
       expect(hLock.byId.get('quick-add-toggle')!.checked).toBe(false);
-      expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(false);
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(true);
       expect(hLock.byId.get('recording-hotkeys-error')!.textContent).toContain('phím tắt ghi âm');
+
+      // Failed save returning recordingHotkeysEnabled=false + recordingHotkeyError rolls back checkbox even while dirty.
+      hLock.byId.get('settings-form')!.dispatch('submit');
+      saveDefs[2]!.resolve({
+        ok: false,
+        error: 'Không đăng ký được phím tắt ghi âm.',
+        state: makeState({
+          notificationsAvailable: true,
+          notesAvailable: true,
+          notificationsEnabled: false,
+          recordingHotkeysEnabled: false,
+          recordingHotkeyError: 'Không đăng ký được phím tắt ghi âm.',
+        }),
+      });
+      await flush();
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(false);
+      expect(hLock.byId.get('notify-toggle')!.checked).toBe(true);
+
+      // Backend rollback transition (true -> false with recordingHotkeyError) while dirty also syncs checkbox to false.
+      hLock.push(
+        makeState({
+          notificationsAvailable: true,
+          notesAvailable: true,
+          recordingHotkeysEnabled: true,
+          recordingHotkeyError: null,
+        }),
+      );
+      hLock.byId.get('recording-hotkeys-toggle')!.checked = true;
+      hLock.byId.get('recording-hotkeys-toggle')!.dispatch('change');
+      hLock.push(
+        makeState({
+          notificationsAvailable: true,
+          notesAvailable: true,
+          recordingHotkeysEnabled: false,
+          recordingHotkeyError: 'Không đăng ký được phím tắt ghi âm.',
+        }),
+      );
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(false);
+      expect(hLock.byId.get('notify-toggle')!.checked).toBe(true);
 
       // 5. Malformed nullish/non-object onSettingsState pushes are safely ignored without corrupting scope.
       expect(() => {
