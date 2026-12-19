@@ -231,9 +231,7 @@ export function PortalDocumentRequestsChecklist({
 
   const handleDragOver = (itemId: string, event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    if (dragActiveId !== itemId) {
-      setDragActiveId(itemId);
-    }
+    setDragActiveId(itemId);
   };
 
   const handleDragLeave = (itemId: string, event: DragEvent<HTMLDivElement>) => {
@@ -246,9 +244,7 @@ export function PortalDocumentRequestsChecklist({
     ) {
       return;
     }
-    if (dragActiveId === itemId) {
-      setDragActiveId(null);
-    }
+    setDragActiveId((prev) => (prev === itemId ? null : prev));
   };
 
   const handleDrop = (

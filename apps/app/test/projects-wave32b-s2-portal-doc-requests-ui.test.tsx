@@ -849,7 +849,7 @@ describe('Wave 32B S2 internal download helper & review queue UI', () => {
       ],
     };
 
-    const downloadCalls: Array<{ path: string; orgSlug?: string }> = [];
+    const downloadCalls: Array<{ path: string; orgSlug?: string | undefined }> = [];
     const savedFiles: string[] = [];
 
     const container = domHarness.installScopedDom();
