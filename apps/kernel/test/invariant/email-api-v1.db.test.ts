@@ -784,18 +784,34 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
       { actor: asUser(owner), orgId: orgA.orgId },
     );
 
-    // Seed a verified sender domain for Org A and verify production send uses `<fromLocalPart>@<verifiedDomain>`.
-    await admin((c) =>
-      c.query(
+    // Seed a verified sender domain for Org A (starts pending per b_sender_domain_guard, then verified)
+    // and verify production send uses `<fromLocalPart>@<verifiedDomain>`.
+    await admin(async (c) => {
+      await c.query(
         `INSERT INTO ludy_email.sender_domain (
-           org_id, domain, status, verify_token, dkim_selector, dkim_public_key,
-           txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, created_by
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
          )
-         VALUES ($1, 'mail.acme-test.example', 'verified', $2, 'ludy1', $3,
-                 true, true, true, true, now(), $4)`,
+         VALUES ($1, 'mail.acme-test.example', 'pending', $2, 'ludy1', $3, $4)`,
         [orgA.orgId, 'a'.repeat(32), 'A'.repeat(128), owner.userId],
-      ),
-    );
+      );
+      await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      try {
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  verified_at = now(),
+                  checked_at = now()
+            WHERE org_id = $1 AND domain = 'mail.acme-test.example'`,
+          [orgA.orgId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      }
+    });
 
     const tplSent = await apiPost(
       '/api/v1/email/send',

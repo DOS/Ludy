@@ -3,7 +3,7 @@
 -- External Email API v1 (ludy_email.api_daily_usage, template.api_slug, and
 -- orgless SECURITY DEFINER procedures, issue #10368).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(24);
+SELECT plan(26);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
