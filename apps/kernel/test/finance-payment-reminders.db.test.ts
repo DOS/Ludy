@@ -407,7 +407,8 @@ suite('customer payment reminders (#2488)', () => {
     const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
     expect(rendered.attachments).toHaveLength(1);
     expect(rendered.attachments?.[0]).toMatchObject({ filename: 'vietqr.png', contentType: 'image/png' });
-    expect(rendered.text).toContain('QR');
+    // The transfer note is random and may itself contain "QR" (#7116), so look for the QR wording without it.
+    expect(rendered.text.replaceAll(d.memo, '')).toContain('QR');
     expect(rendered.html).not.toMatch(/<img|https?:\/\//);
   });
 
@@ -425,7 +426,8 @@ suite('customer payment reminders (#2488)', () => {
     expect(payload.qr).toBeUndefined();
     const rendered = renderPaymentReminderMail(mail?.payload, { replyTo: null });
     expect(rendered.attachments).toBeUndefined();
-    expect(rendered.text).not.toContain('QR');
+    // The transfer note is random and may itself contain "QR" (#7116), so look for the QR wording without it.
+    expect(rendered.text.replaceAll(d.memo, '')).not.toContain('QR');
     expect(rendered.text).toContain('Số tài khoản: 6655443322');
     expect(rendered.text).toContain(`Nội dung chuyển khoản: ${d.memo}`);
   });
