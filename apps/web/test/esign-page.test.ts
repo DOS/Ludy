@@ -433,7 +433,7 @@ describe('Ludy eSign landing page (#4605, #5109, #5583, #5677, #5731, #6278, #67
               'Interactive pricing table: mandatory/optional multi-select rows (desc, unit, qty bounds, pre-VAT discount) live server-recalculated into VietQR/Tingee',
               'Zero-dependency iframe Embedded Signing SDK (per-org HTTPS allowlist; default blocks framing) & opt-in REST API send (owner/admin + MFA, no HR/meetings)',
               'Direct PDF, .docx & Google Docs import from Google Drive via narrow Google Picker (selected files only, zero broad Drive scopes)',
-              'Opt-in BYO Zalo OA ZNS & SMS OTP/push delivery with monthly cost caps & encrypted keys (off by default for $0 self-host, no HR/meetings)',
+              'Opt-in BYO Zalo OA ZNS & SMS OTP/push delivery with monthly cost caps & encrypted keys (off by default for zero-cost self-host, no HR/meetings)',
             ];
       for (const marker of packageMarkers) {
         expect(text, `${lang} missing live package marker "${marker}"`).toContain(marker);
