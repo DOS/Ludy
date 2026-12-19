@@ -159,7 +159,6 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setCachedAlerts(null);
     setQueuedItems([]);
     onPendingCountChange?.(0);
-    onAlertCountChange?.(0);
 
     if (!allowed || !userId) {
       setHydratingLocal(false);
@@ -211,7 +210,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [allowed, serverUrl, orgId, orgSlug, userId, onPendingCountChange, onAlertCountChange]);
+  }, [allowed, serverUrl, orgId, orgSlug, userId, onPendingCountChange]);
 
   // Apply deep links (/my-work, /projects, /notes).
   useEffect(() => {

@@ -206,7 +206,8 @@ describe('TeamworkMobileQuickBar SSR, mounted DOM, offline draft persistence, an
       'utf8',
     );
     expect(myWorkSrc).toContain('<TeamworkMobileQuickBar');
-    expect(myWorkSrc).toContain("writer && 'pb-24 md:pb-6'");
+    expect(myWorkSrc).toContain('pb-[calc(6rem+env(safe-area-inset-bottom))]');
+    expect(html).toContain('pb-[max(0.5rem,env(safe-area-inset-bottom))]');
   });
 
   it('persists draft across reload, shows offline banner while offline, and submits cleanly once online', async () => {

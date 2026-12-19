@@ -996,11 +996,10 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     await store.remove(ALERTS_STAGE_KEY);
   }
 
-  async function clearUnlocked(): Promise<void> {
+  async function clearMyWorkOnlyUnlocked(): Promise<void> {
     const meta = await readMeta();
     const staged = await readStage();
     await store.remove(META_KEY);
-    await store.remove(VERIFIED_ORG_KEY);
     if (meta) {
       highestGen = Math.max(highestGen, meta.gen);
       await removeChunks(meta.gen, meta.chunks);
@@ -1012,6 +1011,11 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
       }
     }
     await store.remove(STAGE_KEY);
+  }
+
+  async function clearUnlocked(): Promise<void> {
+    await clearMyWorkOnlyUnlocked();
+    await store.remove(VERIFIED_ORG_KEY);
     await clearAlertsOnlyUnlocked();
   }
 
@@ -1284,10 +1288,22 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           verified.serverUrl === serverUrl &&
           verified.orgId === orgId &&
           verified.userId === userId;
-        if (metaMatches || alertsMetaMatches || verifiedMatches) {
+        const myWorkShouldClear = metaMatches || (meta === null && verifiedMatches);
+        const alertsShouldClear = alertsMetaMatches || (alertsMeta === null && verifiedMatches);
+        if (myWorkShouldClear) {
           clearEpoch += 1;
+          if (metaMatches) {
+            await clearMyWorkOnlyUnlocked();
+          }
+        }
+        if (alertsShouldClear) {
           alertsClearEpoch += 1;
-          await clearUnlocked();
+          if (alertsMetaMatches) {
+            await clearAlertsOnlyUnlocked();
+          }
+        }
+        if (verifiedMatches) {
+          await store.remove(VERIFIED_ORG_KEY);
         }
       });
     },
