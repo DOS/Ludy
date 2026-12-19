@@ -173,6 +173,11 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/v1/email/messages/:id': { app: 'email', gate: 'sql', why: '#10368 (External Email API v1 message status: ludy_kernel.api_key_authenticate + ludy_email.api_v1_message_get + entitledTo -> opaque 404)' },
   // #10401 (Projects Wave 33B Slice 1, Step 0): pending Slice 1 PR moves /api/projects/portal/change-order/decide from 'pending' to 'sql'.
   '/api/projects/portal/change-order/decide': { app: 'projects', gate: 'pending', why: '#10401 (Wave 33B Slice 1 Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_change_order_decide gate org_app_on + entitlement -> opaque 404)' },
+  // #10369 (External Email API v1 Slice 2, Step 0): pending Slice 2 PR moves these 4 email:contacts routes from 'pending' to 'sql'.
+  '/api/v1/email/contacts/upsert': { app: 'email', gate: 'pending', why: '#10369 (External Email API v1 Slice 2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_contact_upsert + entitledTo -> opaque 404)' },
+  '/api/v1/email/subscriptions': { app: 'email', gate: 'pending', why: '#10369 (External Email API v1 Slice 2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_subscription_record + entitledTo -> opaque 404)' },
+  '/api/v1/email/audiences/:id/members': { app: 'email', gate: 'pending', why: '#10369 (External Email API v1 Slice 2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_audience_members_mutate + entitledTo -> opaque 404)' },
+  '/api/v1/email/sequences/:id/enroll': { app: 'email', gate: 'pending', why: '#10369 (External Email API v1 Slice 2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_sequence_enroll + entitledTo -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that
