@@ -276,6 +276,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.expense.delete',
       'projects.expense.propose_finance_voucher',
       'projects.expense.reset_rejected_proposal',
+      'projects.expense.unmark_billed',
       'projects.expense.update',
       'projects.github.apply_inbound_event',
       'projects.github.binding.save',

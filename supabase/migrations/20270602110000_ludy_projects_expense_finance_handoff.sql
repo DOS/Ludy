@@ -65,5 +65,5 @@ CREATE INDEX IF NOT EXISTS project_expense_voucher_handoff_status_idx
   ON ludy_projects.project_expense (org_id, project_id, voucher_handoff_status);
 
 CREATE INDEX IF NOT EXISTS project_expense_unbilled_billable_idx
-  ON ludy_projects.project_expense (org_id, project_id, billable, billed_at, incurred_on, id)
+  ON ludy_projects.project_expense (org_id, project_id, incurred_on, id)
   WHERE billable = true AND billed_at IS NULL;

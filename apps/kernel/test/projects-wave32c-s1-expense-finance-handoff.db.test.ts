@@ -468,7 +468,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     // 11. Expired proposal cannot be reset directly (guards against double-posting via kernel.proposal.resubmit),
     // but resubmitting from Inbox is followed cleanly through resubmitted_from chains for both rejection & approval.
     await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = $2`, [
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [
         env.orgId,
         reProposed.proposalId,
       ]),
@@ -556,7 +556,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       },
     );
     await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = $2`, [
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired', decided_at = now() WHERE org_id = $1 AND id = $2`, [
         env.orgId,
         proposedForApproveChain.proposalId,
       ]),
@@ -919,12 +919,25 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
 
     // 5c. Once the Finance e-invoice is issued, unmark_billed is strictly refused for both owner (409 ISSUED)
     //     and the restricted-le_scope project manager (409 UNVERIFIED)
-    await withAdmin((c) =>
-      c.query(`UPDATE ludy_finance.einvoice_draft SET state = 'issued' WHERE org_id = $1 AND id = $2`, [
-        env.orgId,
-        rebilled.financeInvoiceDraftId,
-      ]),
-    );
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(`SET LOCAL session_replication_role = replica`);
+        await c.query(
+          `UPDATE ludy_finance.einvoice_draft
+              SET state = 'issued',
+                  provider_ref = 'sbx-test',
+                  issued_number = 'C26TAA/1',
+                  issued_at = pg_catalog.now()
+            WHERE org_id = $1 AND id = $2`,
+          [env.orgId, rebilled.financeInvoiceDraftId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.expense.unmark_billed', {
         projectId: projId,

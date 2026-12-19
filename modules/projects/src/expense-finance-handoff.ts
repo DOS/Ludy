@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 32C Slice 1 (#10251): Project Expense & Pass-through Cost to Finance Handoff Engine.
-// Strict module boundaries: NEVER imports modules/finance and NEVER queries ludy_finance directly.
+// Strict module boundaries: NEVER imports modules/finance and NEVER queries Finance schema tables directly.
 // All cross-module Finance & Kernel proposal calls route through ctx.run / ctx.query gated by module status.
 import { sql } from 'kysely';
 import {
@@ -382,9 +382,7 @@ async function loadLatestProposalsByRootId(
     const journalEntryId =
       typeof rawResult?.journalEntryId === 'string' ? rawResult.journalEntryId : null;
     const voucherId =
-      journalEntryId !== null && typeof rawResult?.voucherId === 'string'
-        ? rawResult.voucherId
-        : null;
+      typeof rawResult?.voucherId === 'string' ? rawResult.voucherId : null;
     const voucherCode =
       voucherId !== null && zVoucherCode.safeParse(rawResult?.code).success
         ? (rawResult?.code as string)
@@ -429,7 +427,7 @@ function isProposalResettable(status: string, voided: boolean): boolean {
   return RESETTABLE_PROPOSAL_STATUSES.has(status) || (status === 'executed' && voided);
 }
 
-// Matches the RESTRICTIVE `le_scope` policy on `ludy_finance.einvoice_draft` (20261122110000):
+// Matches the RESTRICTIVE `le_scope` policy on Finance's `einvoice_draft` table (20261122110000):
 // when the caller's session has wildcard `'*'` in `ludy_kernel.ctx_le_scope()`, no legal entity
 // in this org is hidden by RLS, so a 404 from `finance.einvoice_draft.get` proves the draft was deleted.
 async function callerSeesEveryEntity(trx: QueryContext['trx']): Promise<boolean> {
@@ -863,7 +861,7 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
   access: WRITERS,
   // Intentionally omits `writes`: when Finance is enabled, calls nested `ctx.run('finance.einvoice_draft.save', ...)`,
   // which declares no `writes` of its own. Per packages/kernel-runtime/src/runtime.ts (#1710), a nested
-  // command without `writes` counts its table writes (`ludy_finance.einvoice_draft`) against its caller's
+  // command without `writes` counts its Finance table writes against its caller's
   // declared write set, and Projects must not declare Finance manifest tables.
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectExpenseCreatePassthroughInvoiceDraftResult> => {
@@ -1228,7 +1226,7 @@ export const projectExpenseUnmarkBilled = defineCommand({
         );
       }
 
-      // `ludy_finance.einvoice_draft` enforces RESTRICTIVE `le_scope` RLS, which turns out-of-scope
+      // Finance's `einvoice_draft` table enforces RESTRICTIVE `le_scope` RLS, which turns out-of-scope
       // drafts into 404 in `finance.einvoice_draft.get`. Require wildcard `le_scope` (`*`) before
       // treating 404 as deleted so a restricted project manager can never unmark an out-of-scope invoice.
       const seesEveryEntity = await callerSeesEveryEntity(ctx.trx);
@@ -1427,7 +1425,8 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
         ...new Set(
           expenses
             .map((e) => e.finance_invoice_draft_id)
-            .filter((id): id is string => typeof id === 'string'),
+            .filter((id): id is string => typeof id === 'string')
+            .map(canonicalUuid),
         ),
       ];
       if (draftIds.length > 0) {
@@ -1471,7 +1470,7 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
         ? proposalByRootId.get(canonicalUuid(e.finance_voucher_proposal_id))
         : undefined;
       const draft = e.finance_invoice_draft_id
-        ? draftById.get(e.finance_invoice_draft_id)
+        ? draftById.get(canonicalUuid(e.finance_invoice_draft_id))
         : undefined;
       const voucherVoided =
         proposal !== undefined &&
