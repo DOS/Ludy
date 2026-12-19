@@ -113,7 +113,10 @@ vi.mock('@ludy/ui/components/dialog', async () => {
 
 vi.mock('@ludy/ui/components/dropdown-menu', async () => {
   const { cloneElement, createContext, createElement: h, isValidElement, useContext } = await import('react');
-  const RadioCtx = createContext<{ value?: string; onValueChange?: (v: string) => void }>({});
+  const RadioCtx = createContext<{ value: string | undefined; onValueChange: ((v: string) => void) | undefined }>({
+    value: undefined,
+    onValueChange: undefined,
+  });
   const renderAs = (renderProp: unknown, props: Record<string, unknown>, children?: ReactNode) =>
     isValidElement(renderProp)
       ? cloneElement(renderProp as ReactElement<Record<string, unknown>>, props, children)

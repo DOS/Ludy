@@ -177,9 +177,10 @@ const sampleBoard: Board = {
 };
 
 function renderPageAt(search: string): string {
-  const prevWindow = globalThis.window;
+  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
+    writable: true,
     value: {
       location: { search, pathname: '/acme/deals', hash: '' },
       matchMedia: () => ({ matches: true }),
@@ -200,7 +201,11 @@ function renderPageAt(search: string): string {
       </QueryClientProvider>,
     );
   } finally {
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
+    if (prevDescriptor) {
+      Object.defineProperty(globalThis, 'window', prevDescriptor);
+    } else {
+      delete (globalThis as Record<string, unknown>)['window'];
+    }
   }
 }
 

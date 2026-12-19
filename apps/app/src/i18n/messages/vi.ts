@@ -19537,7 +19537,7 @@ export const vi = {
       forecastTitle: 'Dự báo doanh thu có trọng số',
       forecastHint: 'Tổng số tiền các deal đang mở nhân với xác suất thắng của giai đoạn.',
       columnForecast: 'Dự báo {probability}%: {amount}',
-      addInStage: 'Thêm deal vào giai đoạn {stage}',
+      addInStage: 'Thêm vào giai đoạn {stage}',
       openDetails: 'Mở chi tiết',
       moveToStage: 'Chuyển giai đoạn',
       totalLabel: 'Tổng',

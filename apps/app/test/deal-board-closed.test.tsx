@@ -130,7 +130,7 @@ describe('the layout and the empty state of the deal board (#3647, #10328)', () 
     // Open stage has + quick-add button and weighted forecast footer; closed stages do not have +.
     const openCol = column(html, 'Mới');
     expect(openCol).toContain('data-testid="deal-column-add"');
-    expect(openCol).toContain('aria-label="Thêm deal vào giai đoạn Mới"');
+    expect(openCol).toContain('aria-label="Thêm vào giai đoạn Mới"');
     expect(openCol).toContain('data-testid="deal-column-forecast"');
     expect(openCol).toContain('Tổng');
     expect(openCol).toContain('Dự báo (0%)');

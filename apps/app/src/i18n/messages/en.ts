@@ -19516,7 +19516,7 @@ export const en = {
       forecastTitle: 'Weighted revenue forecast',
       forecastHint: 'The open deals of each stage times the stage win probability.',
       columnForecast: 'Forecast at {probability}%: {amount}',
-      addInStage: 'Add deal in stage {stage}',
+      addInStage: 'Add to {stage}',
       openDetails: 'Open details',
       moveToStage: 'Move to stage',
       totalLabel: 'Total',
