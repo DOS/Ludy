@@ -81,6 +81,8 @@ const REFRESH_PARTIAL_ERROR =
   'Không thể làm mới toàn bộ danh sách lúc này; các mục đã tải vẫn được giữ nguyên.';
 const INIT_FAILED_ERROR =
   'Không thể tải trạng thái cửa sổ ghi âm, hãy bấm Làm mới hoặc thử lại.';
+const MAC_SETTINGS_OPEN_ERROR =
+  'Không thể mở Cài đặt âm thanh macOS. Hãy mở thủ công trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật.';
 const CONSENT_TITLE_MAX_CHARS = 200;
 const MINUTE_MS = 60_000;
 const IMMINENT_BEFORE_MS = 5 * 60_000;
@@ -150,7 +152,12 @@ export function cleanOfferedWindowTitle(
     if (!changed) break;
   }
 
-  cleaned = cleaned.slice(0, CONSENT_TITLE_MAX_CHARS).trim();
+  if (cleaned.length > CONSENT_TITLE_MAX_CHARS) {
+    cleaned = Array.from(cleaned.slice(0, CONSENT_TITLE_MAX_CHARS * 2))
+      .slice(0, CONSENT_TITLE_MAX_CHARS)
+      .join('');
+  }
+  cleaned = cleaned.toWellFormed().trim();
   if (!cleaned) return null;
   const lower = cleaned.toLowerCase();
   if (GENERIC_WINDOW_TITLES.has(lower)) return null;
@@ -390,6 +397,10 @@ export function bootConsentUi(): void {
   let summaryTemplateUserChanged = false;
   let submitting = false;
   let refreshSeq = 0;
+  let refreshing = false;
+  let copySeq = 0;
+  let openingMacSettings = false;
+  let macSettingsSeq = 0;
   let receivedPushedState = false;
   // Event ids the person already answered "Không phải" or "Đúng" for: the question is not asked again for them.
   const answeredSuggestions = new Set<string>();
@@ -478,7 +489,12 @@ export function bootConsentUi(): void {
     langToggle.textContent = noticeLang === 'vi' ? 'English' : 'Tiếng Việt';
   };
 
-  const clockOf = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const clockOf = (iso: string): string => {
+    if (typeof iso !== 'string' || iso.trim().length === 0) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  };
 
   const chosenAgendaId = (): string | undefined => agendaSelect.selectedOptions[0]?.dataset.agendaId;
 
@@ -492,6 +508,13 @@ export function bootConsentUi(): void {
 
   let pendingWindowTitle: string | null = null;
 
+  const clearWindowTitleFill = () => {
+    pendingWindowTitle = null;
+    windowTitleFillBtn?.removeAttribute?.('aria-label');
+    if (windowTitlePreview) windowTitlePreview.textContent = '';
+    windowTitleFillWrap?.classList.add('hidden');
+  };
+
   const syncWindowTitleFill = () => {
     const cleaned = cleanOfferedWindowTitle(selectedOfferedWindow());
     const differs = cleaned !== null && cleaned !== titleInput.value.trim();
@@ -503,8 +526,7 @@ export function bootConsentUi(): void {
       if (windowTitlePreview) windowTitlePreview.textContent = pendingWindowTitle;
       windowTitleFillWrap.classList.remove('hidden');
     } else {
-      if (windowTitlePreview) windowTitlePreview.textContent = '';
-      windowTitleFillWrap.classList.add('hidden');
+      clearWindowTitleFill();
     }
   };
 
@@ -523,6 +545,11 @@ export function bootConsentUi(): void {
     submitBtn.disabled = busy || blocker !== null;
     submitBtn.textContent = busy ? 'Đang chuẩn bị...' : 'Bắt đầu ghi âm';
     cancelBtn.disabled = busy;
+    refreshBtn.disabled = busy || refreshing;
+    if (quickTitleBtn) quickTitleBtn.disabled = busy;
+    if (windowTitleFillBtn) windowTitleFillBtn.disabled = busy;
+    suggestYes.disabled = busy;
+    suggestNo.disabled = busy;
     if (!startReadinessHint) return;
     if (!busy && blocker) {
       if (startReadinessHint.textContent !== blocker.message) {
@@ -552,8 +579,23 @@ export function bootConsentUi(): void {
     if (ask && suggested) {
       suggestTitle.textContent = suggested.title;
       const countdown = formatConsentAgendaCountdown(suggested.startsAt, suggested.endsAt);
-      const baseDetail = `${clockOf(suggested.startsAt)} đến ${clockOf(suggested.endsAt)}${suggested.joinHost ? `, ${suggested.joinHost}` : ''}`;
-      suggestDetail.textContent = countdown ? `${baseDetail} · ${countdown.label}` : baseDetail;
+      const startClock = clockOf(suggested.startsAt);
+      const endClock = clockOf(suggested.endsAt);
+      const timeRange =
+        startClock && endClock
+          ? `${startClock} đến ${endClock}`
+          : startClock
+            ? startClock
+            : endClock
+              ? `đến ${endClock}`
+              : '';
+      const joinHost = suggested.joinHost?.trim() ?? '';
+      const baseDetail = [timeRange, joinHost].filter((part) => part !== '').join(', ');
+      suggestDetail.textContent = countdown
+        ? baseDetail
+          ? `${baseDetail} · ${countdown.label}`
+          : countdown.label
+        : baseDetail;
       suggestBox.classList.remove('hidden');
     } else {
       suggestBox.classList.add('hidden');
@@ -681,9 +723,9 @@ export function bootConsentUi(): void {
         const opt = document.createElement('option');
         opt.value = String(idx);
         const countdown = formatConsentAgendaCountdown(ev.startsAt, ev.endsAt);
-        opt.textContent = countdown
-          ? `${clockOf(ev.startsAt)} - ${ev.title} (${countdown.label})`
-          : `${clockOf(ev.startsAt)} - ${ev.title}`;
+        const startClock = clockOf(ev.startsAt);
+        const baseLabel = startClock ? `${startClock} - ${ev.title}` : ev.title;
+        opt.textContent = countdown ? `${baseLabel} (${countdown.label})` : baseLabel;
         opt.dataset.title = ev.title;
         if (ev.id) opt.dataset.agendaId = ev.id;
         agendaSelect.appendChild(opt);
@@ -808,6 +850,7 @@ export function bootConsentUi(): void {
   };
   titleInput.addEventListener('input', handleTitleInput);
   quickTitleBtn?.addEventListener('click', () => {
+    if (submitting || current?.busy) return;
     const lang = resolveQuickTitleLanguage({
       meetingLangEnChecked: meetingLangEn?.checked === true,
       meetingLangViChecked: meetingLangVi?.checked === true,
@@ -821,6 +864,7 @@ export function bootConsentUi(): void {
     titleInput.focus?.();
   });
   windowTitleFillBtn?.addEventListener('click', () => {
+    if (submitting || current?.busy) return;
     if (!pendingWindowTitle) return;
     titleInput.value = pendingWindowTitle;
     handleTitleInput();
@@ -862,6 +906,7 @@ export function bootConsentUi(): void {
   agendaSelect.addEventListener('change', applyAgendaChoice);
 
   suggestYes.addEventListener('click', () => {
+    if (submitting || current?.busy) return;
     const id = current?.suggestedEventId;
     const option = id ? Array.from(agendaSelect.options).find((o) => o.dataset.agendaId === id) : undefined;
     if (id) answeredSuggestions.add(id);
@@ -876,6 +921,7 @@ export function bootConsentUi(): void {
   });
 
   suggestNo.addEventListener('click', () => {
+    if (submitting || current?.busy) return;
     if (current?.suggestedEventId) answeredSuggestions.add(current.suggestedEventId);
     renderSuggestion();
     agendaSelect.focus?.();
@@ -883,15 +929,17 @@ export function bootConsentUi(): void {
 
   langToggle.addEventListener('click', () => {
     noticeLang = noticeLang === 'vi' ? 'en' : 'vi';
+    copySeq += 1;
     copyStatus.textContent = '';
     copyStatus.classList.remove('is-error');
     renderNotice();
   });
 
   copyBtn.addEventListener('click', () => {
-    void bridge
-      .consentCopyNotice(noticeLang)
+    const seq = ++copySeq;
+    void callBridgePromise(() => bridge.consentCopyNotice(noticeLang))
       .then(() => {
+        if (seq !== copySeq) return;
         copyStatus.classList.remove('is-error');
         copyStatus.textContent =
           consentMethod.value === 'in_call_chat'
@@ -899,6 +947,7 @@ export function bootConsentUi(): void {
             : 'Đã sao chép thông báo. Sau khi dán vào khung chat, hãy chọn "Đã dán thông báo vào khung chat cuộc họp".';
       })
       .catch(() => {
+        if (seq !== copySeq) return;
         copyStatus.classList.add('is-error');
         copyStatus.textContent = 'Không sao chép được thông báo. Hãy thử lại hoặc tự chọn nội dung bên trên.';
       });
@@ -907,28 +956,34 @@ export function bootConsentUi(): void {
   refreshBtn.addEventListener('click', () => {
     if (submitting || current?.busy) return;
     const seq = ++refreshSeq;
-    refreshBtn.disabled = true;
+    refreshing = true;
     refreshBtn.setAttribute?.('aria-busy', 'true');
+    syncStartReadiness();
     if (!current) {
       void callBridgePromise(() => bridge.consentInit())
         .then((initial) => {
           if (seq !== refreshSeq) return;
-          refreshBtn.disabled = false;
+          refreshing = false;
           refreshBtn.removeAttribute?.('aria-busy');
-          if (receivedPushedState || submitting) return;
+          if (receivedPushedState || submitting) {
+            syncStartReadiness();
+            return;
+          }
           if (!initial) {
             showError(INIT_FAILED_ERROR);
+            syncStartReadiness();
             return;
           }
           renderState(initial);
         })
         .catch(() => {
           if (seq !== refreshSeq) return;
-          refreshBtn.disabled = false;
+          refreshing = false;
           refreshBtn.removeAttribute?.('aria-busy');
           if (!receivedPushedState) {
             showError(INIT_FAILED_ERROR);
           }
+          syncStartReadiness();
         });
       return;
     }
@@ -941,9 +996,12 @@ export function bootConsentUi(): void {
     void Promise.allSettled([windowsPromise, agendaPromise, linkTargetsPromise]).then(
       ([winsResult, agendaResult, targetsResult]) => {
         if (seq !== refreshSeq) return;
-        refreshBtn.disabled = false;
+        refreshing = false;
         refreshBtn.removeAttribute?.('aria-busy');
-        if (!current || submitting || current.busy) return;
+        if (!current || submitting || current.busy) {
+          syncStartReadiness();
+          return;
+        }
 
         const failedCount =
           (winsResult.status === 'rejected' ? 1 : 0) +
@@ -995,10 +1053,13 @@ export function bootConsentUi(): void {
 
   const resetPickers = () => {
     refreshSeq += 1;
-    refreshBtn.disabled = false;
+    refreshing = false;
+    copySeq += 1;
+    macSettingsSeq += 1;
     refreshBtn.removeAttribute?.('aria-busy');
     titleInput.value = '';
     joinUrlInput.value = '';
+    lastAudioSource = '';
     lastAutoFilledTitle = null;
     appliedPreselectId = null;
     answeredSuggestions.clear();
@@ -1018,7 +1079,7 @@ export function bootConsentUi(): void {
     clearValidationState();
     showError(null);
     renderSuggestion();
-    syncWindowTitleFill();
+    clearWindowTitleFill();
     syncOptionsSummary();
     syncStartReadiness();
   };
@@ -1031,7 +1092,28 @@ export function bootConsentUi(): void {
 
   cancelBtn.addEventListener('click', cancelConsent);
   macSettingsBtn?.addEventListener('click', () => {
-    void bridge.openMacAudioSettings?.();
+    const openSettings = bridge.openMacAudioSettings;
+    if (openingMacSettings || typeof openSettings !== 'function') return;
+    openingMacSettings = true;
+    const seq = ++macSettingsSeq;
+    macSettingsBtn.disabled = true;
+    macSettingsBtn.setAttribute?.('aria-busy', 'true');
+    void callBridgePromise(() => openSettings.call(bridge))
+      .then(() => {
+        if (seq !== macSettingsSeq) return;
+        if (errorBox.textContent === MAC_SETTINGS_OPEN_ERROR) {
+          showError(null);
+        }
+      })
+      .catch(() => {
+        if (seq !== macSettingsSeq) return;
+        showError(MAC_SETTINGS_OPEN_ERROR);
+      })
+      .finally(() => {
+        openingMacSettings = false;
+        macSettingsBtn.disabled = false;
+        macSettingsBtn.removeAttribute?.('aria-busy');
+      });
   });
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -1098,7 +1180,7 @@ export function bootConsentUi(): void {
 
     submitting = true;
     refreshSeq += 1;
-    refreshBtn.disabled = false;
+    refreshing = false;
     refreshBtn.removeAttribute?.('aria-busy');
     syncStartReadiness();
     try {
@@ -1135,7 +1217,7 @@ export function bootConsentUi(): void {
   bridge.onConsentState((state) => {
     receivedPushedState = true;
     refreshSeq += 1;
-    refreshBtn.disabled = false;
+    refreshing = false;
     refreshBtn.removeAttribute?.('aria-busy');
     renderState(state);
   });
