@@ -6,7 +6,7 @@
 // never auto-apply without explicit human line selection and confirmation.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { deviceCrypto } from '../../platform/crypto.ts';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
@@ -52,7 +52,7 @@ import {
   type WordReplaceValidationError,
 } from './model.ts';
 
-interface DraftWordReplaceModalProps {
+export interface DraftWordReplaceModalProps {
   visible: boolean;
   meetingId: string;
   segments: readonly MeetingTranscriptSegment[];
@@ -75,7 +75,20 @@ interface DraftWordReplaceModalProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  isStaleSession?: true;
+  scope?: string;
+  epoch?: number;
 };
+
+function createStaleSessionError(): QueryReasonError {
+  return Object.assign(new Error('stale-session'), {
+    isStaleSession: true as const,
+  });
+}
+
+function hasMatchingBoundUser(bound: string | null, userId: string | null): boolean {
+  return typeof userId === 'string' && userId.trim().length > 0 && bound === userId;
+}
 
 interface PreviewState {
   from: string;
@@ -190,36 +203,52 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   const [vyForTo, setVyForTo] = useState('');
   const [dismissedTokens, setDismissedTokens] = useState<ReadonlySet<string>>(() => new Set());
 
+  const hasDraftSegments = useMemo(
+    () => segments.some((seg) => seg.stage === 'draft'),
+    [segments],
+  );
+
+  const hasValidUserId = typeof userId === 'string' && userId.trim().length > 0;
+
+  const isOpen =
+    visible &&
+    hasValidUserId &&
+    canBulkReplaceDraftTranscript({
+      role,
+      isRecorder,
+      transcriptStage,
+      isReadOnly,
+      accessRevoked,
+      hasDraftSegments,
+    });
+
+  const lookalikesStatusQueryKey = useMemo(
+    () =>
+      ['meetings', 'word-lookalikes-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const visibleRef = useRef(visible);
+  const isOpenRef = useRef(isOpen);
   const scopeRef = useRef(currentScope);
   const onCloseRef = useRef(onClose);
+  const onReplacedRef = useRef(onReplaced);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey(deviceCrypto));
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
-  }, [currentScope]);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
+  const wipeModalState = useCallback(() => {
     actingRef.current = false;
     requestSeqRef.current += 1;
     idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
+    if (!mountedRef.current) return;
     setFromInput('');
     setToInput('');
     setPreviewState(null);
@@ -234,44 +263,75 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     setVyAnswer(null);
     setVyForTo('');
     setDismissedTokens(new Set());
-  }, [visible, currentScope]);
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      wipeModalState();
+    };
+  }, [wipeModalState]);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+  }, [currentScope]);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    onReplacedRef.current = onReplaced;
+  }, [onReplaced]);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+  }, [onScopeRevoked]);
+
+  useEffect(() => {
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onMeetingNotFound]);
+
+  useEffect(() => {
+    wipeModalState();
+  }, [visible, isOpen, currentScope, wipeModalState]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const stillValid =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        actingRef.current = false;
-        requestSeqRef.current += 1;
-        setPreviewing(false);
-        setApplying(false);
-        setVyLoading(false);
-        onCloseRef.current();
+        hasMatchingBoundUser(bound, userId);
+      if (!stillValid) {
+        void qc
+          .cancelQueries({ queryKey: lookalikesStatusQueryKey, exact: true })
+          .catch(() => undefined);
+        qc.removeQueries({ queryKey: lookalikesStatusQueryKey, exact: true });
+        wipeModalState();
+        if (mountedRef.current && visibleRef.current) {
+          onCloseRef.current();
+        }
       }
     });
-  }, [serverUrl, orgSlug, userId]);
-
-  const hasDraftSegments = useMemo(
-    () => segments.some((seg) => seg.stage === 'draft'),
-    [segments],
-  );
-
-  const isOpen =
-    visible &&
-    canBulkReplaceDraftTranscript({
-      role,
-      isRecorder,
-      transcriptStage,
-      isReadOnly,
-      accessRevoked,
-      hasDraftSegments,
-    });
+  }, [serverUrl, orgSlug, userId, qc, lookalikesStatusQueryKey, wipeModalState]);
 
   const segmentById = useMemo(
     () => new Map(segments.map((seg) => [seg.id, seg])),
@@ -286,7 +346,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       cur.status === 'active' &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      hasMatchingBoundUser(bound, userId)
     );
   }
 
@@ -303,21 +363,38 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     );
   }
 
-  const lookalikesStatusQueryKey = useMemo(
-    () =>
-      ['meetings', 'word-lookalikes-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
+  function reportScopedKernelError(
+    startEpoch: number,
+    err: unknown,
+    options?: { signal?: AbortSignal; activeScope?: string },
+  ): void {
+    if (options?.signal?.aborted) return;
+    if (options?.activeScope !== undefined && scopeRef.current !== options.activeScope) return;
+    if (!isSameReadableTenantSessionEpoch(startEpoch)) return;
+    void session.reportKernelError(err);
+  }
+
+  const currentSessionState = session.state();
+  const hasStrictSessionBinding =
+    currentSessionState.status === 'active' &&
+    !currentSessionState.readOnly &&
+    currentSessionState.serverUrl === serverUrl &&
+    currentSessionState.orgSlug === orgSlug &&
+    hasMatchingBoundUser(session.boundUserId(), userId);
 
   const lookalikesStatusQuery = useQuery<MeetingTranscriptWordLookalikesStatus, QueryReasonError>({
     queryKey: lookalikesStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw createStaleSessionError();
+      }
       const outcome = await loadWordLookalikesStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportScopedKernelError(startEpoch, err, { signal, activeScope }),
         },
         {
           meetingId,
@@ -328,49 +405,84 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
           aiEnabled,
         },
       );
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !isOpenRef.current ||
+        scopeRef.current !== activeScope ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw createStaleSessionError();
       }
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          scope: activeScope,
+          epoch: startEpoch,
         });
       }
       return outcome.value;
     },
-    enabled: isOpen && aiEnabled && !isReadOnly,
+    enabled: isOpen && aiEnabled && !isReadOnly && hasStrictSessionBinding,
     staleTime: 30_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
 
+  const vyStatus = lookalikesStatusQuery.data ?? null;
+  const vyStatusRef = useRef<MeetingTranscriptWordLookalikesStatus | null>(vyStatus);
+
+  useEffect(() => {
+    vyStatusRef.current = vyStatus;
+  }, [vyStatus]);
+
   useEffect(() => {
     const err = lookalikesStatusQuery.error;
-    if (!err) {
+    if (!err || err.isStaleSession === true) {
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
+      return;
+    }
+    if (!isOpen || !mountedRef.current) {
+      return;
+    }
+    const cur = session.state();
+    const bound = session.boundUserId();
+    const sessionValid =
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      hasMatchingBoundUser(bound, userId);
+    const errMatchesScope =
+      (err.scope === undefined || err.scope === currentScope) &&
+      (err.epoch === undefined || meetingsCache.epoch() === err.epoch);
+    if (!sessionValid || !errMatchesScope) {
       return;
     }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
-        onClose();
-        onScopeRevoked();
+        onCloseRef.current();
+        onScopeRevokedRef.current();
       }
-      return;
+    } else {
+      revokedErrRef.current = null;
     }
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
-        onClose();
-        onMeetingNotFound();
+        onCloseRef.current();
+        onMeetingNotFoundRef.current();
       }
+    } else {
+      notFoundErrRef.current = null;
     }
-  }, [lookalikesStatusQuery.error, onClose, onScopeRevoked, onMeetingNotFound]);
+  }, [lookalikesStatusQuery.error, isOpen, currentScope, serverUrl, orgSlug, userId]);
 
   function handleRequestClose() {
-    if (applying || previewing || vyLoading) return;
+    if (actingRef.current || applying || previewing || vyLoading) return;
     actingRef.current = false;
     requestSeqRef.current += 1;
     onClose();
@@ -386,6 +498,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     },
   ) {
     if (!isOpen || !mountedRef.current || actingRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantSessionEpoch(startEpoch)) return;
     const validated = buildTranscriptWordMatchesInput({ meetingId, rawFrom });
     if (!validated.ok) {
       setValidationError(wordValidationMessage(validated.reason));
@@ -393,7 +507,6 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
@@ -411,7 +524,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportScopedKernelError(startEpoch, err, { activeScope }),
         },
         {
           meetingId,
@@ -429,13 +542,13 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onClose();
-          onScopeRevoked();
+          onCloseRef.current();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onClose();
-          onMeetingNotFound();
+          onCloseRef.current();
+          onMeetingNotFoundRef.current();
           return;
         }
         setSubmitError(formatWordReplaceError(outcome));
@@ -478,6 +591,8 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
 
   async function handleConfirmReplace() {
     if (!isOpen || !mountedRef.current || actingRef.current || !previewState) return;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantSessionEpoch(startEpoch)) return;
 
     const built = buildTranscriptReplaceWordPayload({
       meetingId,
@@ -493,7 +608,6 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
     const snapshotPreview = previewState;
@@ -513,7 +627,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportScopedKernelError(startEpoch, err, { activeScope }),
         },
         {
           meetingId,
@@ -533,7 +647,11 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       if (!outcome.ok) {
         // Keep the same idempotencyKey on transient offline/network drops so a retry replays cleanly;
         // rotate on deterministic/domain/stale refusals before the recorder submits a revised batch.
-        if (outcome.reason !== 'offline') {
+        if (
+          outcome.reason !== 'offline' &&
+          isSameTenantEpoch(activeScope, startEpoch) &&
+          requestSeqRef.current === seq
+        ) {
           idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
         }
         if (
@@ -547,18 +665,18 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
             orgSlug,
             userId,
             meetingId,
-          });
+          }).catch(() => undefined);
           shouldReloadAfterDrift = true;
         }
         if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
             shouldReloadAfterDrift = false;
-            onClose();
-            onScopeRevoked();
+            onCloseRef.current();
+            onScopeRevokedRef.current();
           } else if (outcome.reason === 'not-found') {
             shouldReloadAfterDrift = false;
-            onClose();
-            onMeetingNotFound();
+            onCloseRef.current();
+            onMeetingNotFoundRef.current();
           } else {
             setSubmitError(formatWordReplaceError(outcome));
           }
@@ -569,8 +687,6 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         // Immediately evict offline `meetingsCache` and refresh draft transcript state so pre-edit
         // text never lingers offline, even if the modal unmounts or connectivity drops mid-request.
         if (isSameReadableTenantSessionEpoch(startEpoch)) {
-          const curSession = session.state();
-          const flippedOffline = curSession.status === 'active' && curSession.readOnly;
           await meetingsCache
             .evictMeeting({
               serverUrl,
@@ -580,17 +696,27 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
               expectedEpoch: startEpoch,
             })
             .catch(() => undefined);
-          await invalidateMeetingQueriesAfterWordReplace(qc, {
-            serverUrl,
-            orgSlug,
-            userId,
-            meetingId,
-            removeCachedMeetingData: flippedOffline,
-          });
-          await onReplaced({
-            segments: outcome.value.segments,
-            occurrences: outcome.value.occurrences,
-          });
+          if (isSameReadableTenantSessionEpoch(startEpoch)) {
+            const curSession = session.state();
+            const flippedOffline = curSession.status === 'active' && curSession.readOnly;
+            await invalidateMeetingQueriesAfterWordReplace(qc, {
+              serverUrl,
+              orgSlug,
+              userId,
+              meetingId,
+              removeCachedMeetingData: flippedOffline,
+            }).catch(() => undefined);
+          }
+          if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+            try {
+              await onReplacedRef.current({
+                segments: outcome.value.segments,
+                occurrences: outcome.value.occurrences,
+              });
+            } catch {
+              // Parent callback errors must not skip post-replace cleanup or leave the modal stuck.
+            }
+          }
         }
 
         if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
@@ -621,12 +747,20 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       }
     }
 
-    if (shouldRefetchCapped && isSameTenantEpoch(activeScope, startEpoch)) {
+    if (
+      shouldRefetchCapped &&
+      isSameTenantEpoch(activeScope, startEpoch) &&
+      requestSeqRef.current === seq
+    ) {
       await runPreview(snapshotPreview.from, {
         preserveAppliedBanner: true,
         fromVyCandidate: snapshotPreview.fromVyCandidate,
       });
-    } else if (shouldReloadAfterDrift && isSameTenantEpoch(activeScope, startEpoch)) {
+    } else if (
+      shouldReloadAfterDrift &&
+      isSameTenantEpoch(activeScope, startEpoch) &&
+      requestSeqRef.current === seq
+    ) {
       await runPreview(snapshotPreview.from, {
         preserveSelection: snapshotSelection,
         preserveSubmitError: true,
@@ -636,7 +770,18 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   }
 
   async function handleAskVyLookalikes() {
-    if (!isOpen || !aiEnabled || !mountedRef.current || actingRef.current) return;
+    if (
+      !isOpen ||
+      !aiEnabled ||
+      vyStatus?.available !== true ||
+      vyStatusRef.current?.available !== true ||
+      !mountedRef.current ||
+      actingRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantSessionEpoch(startEpoch)) return;
     const validated = buildTranscriptWordLookalikesInput({
       meetingId,
       rawFrom: fromInput,
@@ -648,7 +793,6 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
@@ -658,12 +802,14 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
     setVyAnswer(null);
     setDismissedTokens(new Set());
 
+    let revokedOrMissing = false;
+
     try {
       const outcome = await fetchWordLookalikeSuggestions(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportScopedKernelError(startEpoch, err, { activeScope }),
         },
         {
           meetingId,
@@ -677,19 +823,29 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         },
       );
 
+      if (!outcome.ok) {
+        if (
+          outcome.reason === 'module-disabled' ||
+          outcome.reason === 'auth' ||
+          outcome.reason === 'not-found'
+        ) {
+          revokedOrMissing = true;
+        }
+      }
+
       if (!isSameTenantEpoch(activeScope, startEpoch) || requestSeqRef.current !== seq) {
         return;
       }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onClose();
-          onScopeRevoked();
+          onCloseRef.current();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onClose();
-          onMeetingNotFound();
+          onCloseRef.current();
+          onMeetingNotFoundRef.current();
           return;
         }
         setVyError(formatWordReplaceError(outcome));
@@ -702,6 +858,15 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
         setVyError(t(lookalikeErrorCodeMessageKey(outcome.value.errorCode)));
       }
     } finally {
+      if (isSameReadableTenantSessionEpoch(startEpoch)) {
+        if (revokedOrMissing) {
+          qc.removeQueries({ queryKey: lookalikesStatusQueryKey, exact: true });
+        } else {
+          void qc
+            .invalidateQueries({ queryKey: lookalikesStatusQueryKey, exact: true })
+            .catch(() => undefined);
+        }
+      }
       if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
         if (mountedRef.current) {
@@ -712,7 +877,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   }
 
   function handleSelectVyCandidate(candidate: MeetingTranscriptWordLookalike) {
-    if (applying || previewing || vyLoading) return;
+    if (actingRef.current || applying || previewing || vyLoading) return;
     // Tapping a Vy look-alike candidate NEVER auto-applies: it populates the preview with every line
     // starting UNTICKED so the recorder explicitly inspects, selects, and confirms before applying.
     idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
@@ -733,7 +898,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   }
 
   function handleToggleSegment(match: MeetingTranscriptWordMatch) {
-    if (applying) return;
+    if (actingRef.current || applying || previewing || vyLoading) return;
     setValidationError(null);
     setSubmitError(null);
     setSelectedVersions((prev) => {
@@ -751,7 +916,6 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
   const previewSummary = previewState
     ? summarizeWordMatches(previewState.matches, selectedVersions)
     : null;
-  const vyStatus = lookalikesStatusQuery.data ?? null;
   const vyBlockedKey = vyStatus && !vyStatus.available ? vyBlockedStatusKey(vyStatus.reason) : null;
   const vyEstimateTokens =
     vyStatus?.available && vyStatus.estimate
@@ -798,6 +962,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
               accessibilityLabel={t('meetings.detail.wordReplace.fromLabel')}
               value={fromInput}
               onChangeText={(next) => {
+                if (actingRef.current || busy) return;
                 setFromInput(next);
                 setPreviewState(null);
                 setSelectedVersions(new Map());
@@ -830,6 +995,7 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
               accessibilityLabel={t('meetings.detail.wordReplace.toLabel')}
               value={toInput}
               onChangeText={(next) => {
+                if (actingRef.current || busy) return;
                 idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
                 setToInput(next);
                 setValidationError(null);
@@ -929,20 +1095,24 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                         disabled={
                           busy || previewSummary.selectedLines === previewSummary.totalLines
                         }
-                        onPress={() =>
+                        onPress={() => {
+                          if (actingRef.current || busy) return;
                           setSelectedVersions(
                             new Map(
                               previewState.matches
                                 .filter((m) => segmentById.has(m.segmentId))
                                 .map((m) => [m.segmentId, m.version]),
                             ),
-                          )
-                        }
+                          );
+                        }}
                       />
                       <SecondaryButton
                         label={t('meetings.detail.wordReplace.deselectAll')}
                         disabled={busy || previewSummary.selectedLines === 0}
-                        onPress={() => setSelectedVersions(new Map())}
+                        onPress={() => {
+                          if (actingRef.current || busy) return;
+                          setSelectedVersions(new Map());
+                        }}
                       />
                     </View>
                   ) : null}
@@ -1156,13 +1326,14 @@ export function DraftWordReplaceModal(props: DraftWordReplaceModalProps) {
                               { token: candidate.token },
                             )}
                             disabled={busy}
-                            onPress={() =>
+                            onPress={() => {
+                              if (actingRef.current || busy) return;
                               setDismissedTokens((prev) => {
                                 const next = new Set(prev);
                                 next.add(candidate.token);
                                 return next;
-                              })
-                            }
+                              });
+                            }}
                           />
                         </View>
                       </View>
