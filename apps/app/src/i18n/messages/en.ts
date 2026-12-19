@@ -29446,7 +29446,7 @@ export const en = {
       publishDisabledSummaryTooLong: 'Content exceeds the Client Portal character limit.',
       publishDisabledArchived: 'Archived projects cannot publish handover packs.',
       publishConfirmTitle: 'Confirm Client Portal publish',
-      publishConfirmDesc: 'This handover summary will be visible to clients on "{portal}". Internal margin, expenses, and retrospective notes are never exposed.',
+      publishConfirmDesc: 'This summary will be visible to clients on "{portal}". Internal margin, expenses, and retro notes stay hidden.',
       publishConfirmTitlePreview: 'Client-facing title: {title}',
       publishConfirmAction: 'Confirm publish',
       printPdfBtn: 'Print / Save PDF',

@@ -29469,7 +29469,7 @@ export const vi = {
       publishDisabledSummaryTooLong: 'Nội dung vượt quá giới hạn ký tự của Cổng khách hàng.',
       publishDisabledArchived: 'Dự án đã lưu trữ nên không thể công bố.',
       publishConfirmTitle: 'Xác nhận công bố lên Cổng khách hàng',
-      publishConfirmDesc: 'Bản bàn giao này sẽ hiển thị công khai trên liên kết "{portal}" cho khách hàng xem. Biên lợi nhuận nội bộ, chi phí và đúc kết nội bộ không bao giờ được gửi ra ngoài.',
+      publishConfirmDesc: 'Bản bàn giao sẽ hiển thị cho khách trên "{portal}". Biên lợi nhuận, chi phí và đúc kết nội bộ luôn được ẩn.',
       publishConfirmTitlePreview: 'Tiêu đề hiển thị với khách hàng: {title}',
       publishConfirmAction: 'Xác nhận công bố',
       printPdfBtn: 'In / Lưu PDF',
