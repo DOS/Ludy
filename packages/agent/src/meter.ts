@@ -269,6 +269,8 @@ export const AI_FEATURES = {
   'projects.handover_client_summary': 'projects',
   // Vy's internal project retrospective drafter (#10195, Wave 31C Slice 3): delivery metrics + manager-gated internal margin only (strictly excludes other users' private notes per ADR-0037), <<< >>> fenced text, deterministic AI-off fallback; draft-only, zero DB writes.
   'projects.handover_retro_draft': 'projects',
+  // Vy's on-demand SOP Playbook Bottleneck & Improvement Advisor (#10201, Wave 31B Slice 3): proposal-only, caller-RLS Wiki SOP gating (ADR-0037), <<< >>> fenced SOP markdown and step titles, link/injection guards, 100% deterministic AI-off fallback.
+  'projects.sop_advisor': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.

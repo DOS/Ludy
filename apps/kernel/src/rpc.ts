@@ -153,7 +153,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, SopPlaybookAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -411,6 +411,7 @@ import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from '
 import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
+import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
 import {
   buildTeamworkMobileDailyBriefSource,
   prepareTeamworkMobileDailyBrief,
@@ -1983,6 +1984,15 @@ export function createRpcHandler(
       ? {
           projectRetainerAdvisor:
             conversationReader.projectRetainerAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectSopAdvisorCoworker = projectSopAdvisorAi(
+    conversationReader?.projectSopAdvisor
+      ? {
+          projectSopAdvisor:
+            conversationReader.projectSopAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -12306,6 +12316,28 @@ export function createRpcHandler(
         update: os.projects.sopPlaybooks.update.handler(projectsCommand('projects.sop_playbook.update')),
         archive: os.projects.sopPlaybooks.archive.handler(projectsCommand('projects.sop_playbook.archive')),
         runNow: os.projects.sopPlaybooks.runNow.handler(projectsCommand('projects.sop_playbook.run_now')),
+        bottlenecks: os.projects.sopPlaybooks.bottlenecks.handler(
+          projectsQuery('projects.sop_playbook.bottlenecks'),
+        ),
+        vyAdviseImprovements: os.projects.sopPlaybooks.vyAdviseImprovements.handler(
+          ({ context, input }) =>
+            inProjects(context, async (orgId, actor) => {
+              const source = await runtime.query<SopPlaybookAdvisorInputs>(
+                'projects.sop_playbook.advisor_inputs',
+                input.maxRuns !== undefined
+                  ? { playbookId: input.playbookId, maxRuns: input.maxRuns }
+                  : { playbookId: input.playbookId },
+                { actor, orgId },
+              );
+              return prepareProjectSopAdvisor(
+                projectSopAdvisorCoworker,
+                orgId,
+                actor.userId,
+                source,
+                input.language ?? 'vi',
+              );
+            }),
+        ),
       },
       mobile: {
         daily_brief: os.projects.mobile.daily_brief.handler(({ context, input }) =>
