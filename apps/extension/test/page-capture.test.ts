@@ -96,11 +96,11 @@ describe('Quick Capture permissions and API client', () => {
     expect(parseTagsInput(Array.from({ length: 25 }, (_, i) => `t${i}`).join(','))).toHaveLength(20);
   });
 
-  it('sanitizes control, bidi, newline, and lone-surrogate chars in tags and counts code points (#10231)', () => {
-    const maxEmojiTag = '🚀'.repeat(CLIP_TAG_MAX);
-    const overEmojiTag = '🚀'.repeat(CLIP_TAG_MAX + 1);
+  it('sanitizes control, bidi, newline, and lone-surrogate chars in tags within server UTF-16 limits (#10231)', () => {
+    const maxEmojiTag = '🚀'.repeat(CLIP_TAG_MAX / 2);
+    const overEmojiTag = '🚀'.repeat(CLIP_TAG_MAX / 2 + 1);
     expect(parseTagsInput(`${maxEmojiTag}, ${overEmojiTag}`)).toEqual([maxEmojiTag]);
-    expect(parseTagsInput(' #tag\nwith\ttabs , \u202ehop\u0007\u0085 , \u2066\u0007\ud800 , ok\udfff ')).toEqual([
+    expect(parseTagsInput(' #tag\nwith\ttabs , \u202ehop\u0007\u0085 , \u2066\u0007\ud800 , ok\udfff , \ud800\u0007\udc00 ')).toEqual([
       'tag with tabs',
       'hop',
       'ok',
@@ -274,6 +274,10 @@ describe('HTML to Markdown conversion and escaping', () => {
       <p>After style with fake tags</p>
       <noscript><iframe src="https://example.com"><nav>No JS</noscript>
       <p>After noscript with fake tags</p>
+      <textarea><script>const hidden = 1;</textarea>
+      <p>After textarea with script tag</p>
+      <iframe><script>const frameHidden = 1;</iframe>
+      <p>After iframe with script tag</p>
       <nav><script>const closeNav = "</nav>";</script>Still in nav</nav>
       <p>After nav wrapping script</p>
     `;
@@ -293,13 +297,17 @@ describe('HTML to Markdown conversion and escaping', () => {
     expect(md).toContain('After style with fake tags');
     expect(md).not.toContain('No JS');
     expect(md).toContain('After noscript with fake tags');
+    expect(md).not.toContain('hidden');
+    expect(md).toContain('After textarea with script tag');
+    expect(md).not.toContain('frameHidden');
+    expect(md).toContain('After iframe with script tag');
     expect(md).not.toContain('Still in nav');
     expect(md).toContain('After nav wrapping script');
   });
 
   it('strips lone surrogates, C0/C1 controls, and bidi overrides from decoded entities and raw text (#10231)', () => {
     const html =
-      '<p>A&#55296;&#xD800;&#xDFFF;&#57343;&#0;&#x07;&#11;&#x1f;&#x7f;&#x85;&#159;&#x202A;&#x202E;&#x2066;&#x2069;&#x200E;&#x200F;&#x061C;B&#x1F680;\u202e\u0085\u0007\ud800C</p>' +
+      '<p>A&#55296;&#xD800;&#xDFFF;&#57343;&#0;&#x07;&#11;&#x1f;&#x7f;&#x85;&#159;&#x202A;&#x202E;&#x2066;&#x2069;&#x200E;&#x200F;&#x061C;B&#x1F680;\u202e\u0085\u0007\ud800\u0007\udc00\ud800&#x07;\udc00C</p>' +
       '<pre>line1&#10;line2</pre>';
     const md = htmlToMarkdown(html, 'https://example.com/');
     expect(md).toContain('AB🚀C');
@@ -320,40 +328,64 @@ describe('HTML to Markdown conversion and escaping', () => {
     expect(hasUnsafeControlOrBidi).toBe(false);
   });
 
-  it('clamps astral Unicode titles and bodies on code-point boundaries without splitting surrogate pairs (#10231)', () => {
-    const astralTitle = `${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀trailing\u202e\u0007`;
-    const astralBody = `${'a'.repeat(CLIP_BODY_MAX - 4)}🚀zzzzz`;
+  it('clamps astral Unicode titles and bodies within server UTF-16 caps without splitting surrogate pairs (#10231)', () => {
+    const straddlingTitle = `${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀trailing\u202e\u0007`;
+    const exactFitTitle = `${'a'.repeat(CLIP_TITLE_MAX - 2)}🚀trailing\u202e\u0007`;
+    const straddlingBody = `${'a'.repeat(CLIP_BODY_MAX - 4)}🚀zzzzz`;
+    const exactFitBody = `${'a'.repeat(CLIP_BODY_MAX - 5)}🚀zzzzz`;
 
-    const featureInput = NOTES_CLIP_FEATURE.toInput({
+    const featureStraddling = NOTES_CLIP_FEATURE.toInput({
       page: {
         url: 'https://example.com/astral',
-        title: astralTitle,
+        title: straddlingTitle,
         selectedText: `${'b'.repeat(CLIP_BODY_MAX - 1)}🚀extra\u202e`,
       },
     });
-    expect(featureInput.title).toBe(`${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀`);
-    expect(hasLoneSurrogate(String(featureInput.title))).toBe(false);
-    expect(featureInput.body).toBe(`${'b'.repeat(CLIP_BODY_MAX - 1)}🚀`);
-    expect(hasLoneSurrogate(String(featureInput.body))).toBe(false);
+    expect(featureStraddling.title).toBe('a'.repeat(CLIP_TITLE_MAX - 1));
+    expect(String(featureStraddling.title).length).toBeLessThanOrEqual(CLIP_TITLE_MAX);
+    expect(hasLoneSurrogate(String(featureStraddling.title))).toBe(false);
+    expect(featureStraddling.body).toBe('b'.repeat(CLIP_BODY_MAX - 1));
+    expect(String(featureStraddling.body).length).toBeLessThanOrEqual(CLIP_BODY_MAX);
+    expect(hasLoneSurrogate(String(featureStraddling.body))).toBe(false);
 
-    const mdAstral = htmlToMarkdown(`<p>${astralBody}</p>`, 'https://example.com/');
-    expect(mdAstral.endsWith('🚀...')).toBe(true);
-    expect(Array.from(mdAstral).length).toBe(CLIP_BODY_MAX);
-    expect(hasLoneSurrogate(mdAstral)).toBe(false);
+    const featureExact = NOTES_CLIP_FEATURE.toInput({
+      page: {
+        url: 'https://example.com/astral',
+        title: exactFitTitle,
+        selectedText: `${'b'.repeat(CLIP_BODY_MAX - 2)}🚀extra`,
+      },
+    });
+    expect(featureExact.title).toBe(`${'a'.repeat(CLIP_TITLE_MAX - 2)}🚀`);
+    expect(String(featureExact.title).length).toBe(CLIP_TITLE_MAX);
+    expect(hasLoneSurrogate(String(featureExact.title))).toBe(false);
+    expect(featureExact.body).toBe(`${'b'.repeat(CLIP_BODY_MAX - 2)}🚀`);
+    expect(String(featureExact.body).length).toBe(CLIP_BODY_MAX);
+    expect(hasLoneSurrogate(String(featureExact.body))).toBe(false);
+
+    const mdStraddling = htmlToMarkdown(`<p>${straddlingBody}</p>`, 'https://example.com/');
+    expect(mdStraddling).toBe(`${'a'.repeat(CLIP_BODY_MAX - 4)}...`);
+    expect(mdStraddling.length).toBeLessThanOrEqual(CLIP_BODY_MAX);
+    expect(hasLoneSurrogate(mdStraddling)).toBe(false);
+
+    const mdExact = htmlToMarkdown(`<p>${exactFitBody}</p>`, 'https://example.com/');
+    expect(mdExact.endsWith('🚀...')).toBe(true);
+    expect(mdExact.length).toBe(CLIP_BODY_MAX);
+    expect(hasLoneSurrogate(mdExact)).toBe(false);
 
     const clip = snapshotToClip({
       url: 'https://example.com/astral',
-      title: astralTitle,
+      title: exactFitTitle,
       selectedHtml: '',
       selectedText: '\u202e\u0007   ',
       contentHtml: '',
-      textFallback: astralBody,
+      textFallback: straddlingBody,
     });
     expect(clip).not.toBeNull();
-    expect(clip?.title).toBe(`${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀`);
+    expect(clip?.title).toBe(`${'a'.repeat(CLIP_TITLE_MAX - 2)}🚀`);
+    expect(clip?.title.length).toBeLessThanOrEqual(CLIP_TITLE_MAX);
     expect(hasLoneSurrogate(clip?.title ?? '')).toBe(false);
-    expect(clip?.body.endsWith('🚀...')).toBe(true);
-    expect(Array.from(clip?.body ?? '').length).toBe(CLIP_BODY_MAX);
+    expect(clip?.body).toBe(`${'a'.repeat(CLIP_BODY_MAX - 4)}...`);
+    expect(clip?.body.length).toBeLessThanOrEqual(CLIP_BODY_MAX);
     expect(hasLoneSurrogate(clip?.body ?? '')).toBe(false);
   });
 
@@ -364,10 +396,14 @@ describe('HTML to Markdown conversion and escaping', () => {
     expect(htmlToMarkdown('<a href="https://example.com/cli">Run <code>npm', 'https://example.com/')).toBe(
       '[Run `npm`](https://example.com/cli)',
     );
+    expect(htmlToMarkdown('<a href="https://example.com/pre"><pre>inline link code', 'https://example.com/')).toBe(
+      '[inline link code](https://example.com/pre)',
+    );
     expect(htmlToMarkdown('<p>Clean <b/><strong/><i/><em/><code/><pre/>text</b></strong></i></em></code></pre></p>')).toBe(
       'Clean text',
     );
     expect(htmlToMarkdown('<p><strong><b>Deep</b></strong> and <em><i>Tilt</i></em></p>')).toBe('**Deep** and *Tilt*');
+    expect(htmlToMarkdown('<p><b>a <code>b</b> c</code> d</p>')).toBe('**a `b c`** d');
     expect(htmlToMarkdown('<p>Unclosed <strong>bold and <em>italic')).toBe('Unclosed **bold and *italic***');
   });
 });
@@ -591,7 +627,12 @@ describe('Web Clipper opt-in execution boundary', () => {
     const executeSpy = vi.fn(async () => []);
     const executeScript = executeSpy as unknown as typeof chrome.scripting.executeScript;
 
-    for (const badTab of [{ id: -1, url: 'https://example.com' }, { id: 1.5, url: 'https://example.com' }, { id: Number.NaN }]) {
+    const badTabs: chrome.tabs.Tab[] = [
+      { id: -1, url: 'https://example.com' },
+      { id: 1.5, url: 'https://example.com' },
+      { id: Number.NaN },
+    ];
+    for (const badTab of badTabs) {
       expect(
         await captureActiveTab({
           permissions: { contains },

@@ -74,78 +74,38 @@ function stripLoneSurrogates(value: string): string {
   return out + value.slice(last);
 }
 
-function countCodePoints(value: string): number {
-  let count = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
-    }
-    count += 1;
+/** Truncates `value` to at most `maxUnits` UTF-16 code units without splitting a surrogate pair. */
+function clampCodePoints(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
   }
-  return count;
+  return value.slice(0, end);
 }
 
-/** Truncates `value` to at most `max` Unicode code points in linear time without splitting surrogate pairs. */
-function clampCodePoints(value: string, max: number): string {
-  if (max <= 0 || value.length === 0) return '';
-  if (value.length <= max) return value;
-  let count = 0;
-  let i = 0;
-  while (i < value.length && count < max) {
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i += 2;
-        count += 1;
-        continue;
-      }
-    }
-    i += 1;
-    count += 1;
-  }
-  return i >= value.length ? value : value.slice(0, i);
+function clampBodyWithEllipsis(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (maxUnits < 3) return clampCodePoints(value, maxUnits);
+  if (value.length <= maxUnits) return value;
+  return `${clampCodePoints(value, maxUnits - 3).trimEnd()}...`;
 }
 
-function clampBodyWithEllipsis(value: string, max: number): string {
-  if (max <= 0 || value.length === 0) return '';
-  if (max < 3) return clampCodePoints(value, max);
-  if (value.length <= max) return value;
-  const limit = max - 3;
-  let count = 0;
-  let i = 0;
-  let prefixEnd = 0;
-  while (i < value.length && count <= max) {
-    if (count === limit) prefixEnd = i;
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i += 2;
-        count += 1;
-        continue;
-      }
-    }
-    i += 1;
-    count += 1;
-  }
-  if (count <= max) return value;
-  return `${value.slice(0, prefixEnd).trimEnd()}...`;
-}
-
-/** Strips control characters, bidi override/isolate controls, and lone surrogates while collapsing inline whitespace. */
+/** Strips lone surrogates, control characters, and bidi override/isolate controls while collapsing inline whitespace. */
 function sanitizeInlineText(value: string): string {
-  return stripLoneSurrogates(
-    value.replace(WHITESPACE_RUN_RE, ' ').replace(UNSAFE_TEXT_RE, '').replace(/\s+/g, ' ').trim(),
-  );
+  return stripLoneSurrogates(value)
+    .replace(WHITESPACE_RUN_RE, ' ')
+    .replace(UNSAFE_TEXT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-/** Strips unsafe C0/C1 controls (preserving tab/LF/CR), bidi override/isolate controls, and lone surrogates. */
+/** Strips lone surrogates, unsafe C0/C1 controls (preserving tab/LF/CR), and bidi override/isolate controls. */
 function sanitizeMultilineText(value: string): string {
-  return stripLoneSurrogates(
-    value.replace(UNSAFE_TEXT_RE, (ch) => (ch === '\t' || ch === '\n' || ch === '\r' ? ch : '')),
+  return stripLoneSurrogates(value).replace(UNSAFE_TEXT_RE, (ch) =>
+    ch === '\t' || ch === '\n' || ch === '\r' ? ch : '',
   );
 }
 
@@ -188,7 +148,7 @@ export function parseTagsInput(raw: string): string[] {
   const seen = new Set<string>();
   for (const part of raw.split(',')) {
     const clean = sanitizeInlineText(part).replace(/^#+/, '').trim().toLowerCase();
-    if (!clean || countCodePoints(clean) > CLIP_TAG_MAX || seen.has(clean)) continue;
+    if (!clean || clean.length > CLIP_TAG_MAX || seen.has(clean)) continue;
     seen.add(clean);
     tags.push(clean);
     if (tags.length >= CLIP_TAGS_MAX) break;
@@ -251,7 +211,7 @@ const SKIP_TAGS = new Set([
 ]);
 
 const VOID_SKIP_TAGS = new Set(['input', 'embed']);
-const RAW_TEXT_SKIP_TAGS = new Set(['script', 'style', 'noscript']);
+const RAW_TEXT_SKIP_TAGS = new Set(['script', 'style', 'noscript', 'textarea', 'iframe']);
 
 const HEADING_LEVEL: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
 const BLOCK_BREAK_TAGS = new Set(['p', 'div', 'section', 'article', 'main', 'figure', 'figcaption', 'table', 'tr', 'dt', 'dd']);
@@ -333,7 +293,7 @@ function stripDelimited(input: string, open: string, close: string): string {
 /** Converts untrusted HTML into bounded, readable Markdown with only http/https links retained. */
 export function htmlToMarkdown(html: string, baseUrl: string | null = null): string {
   if (typeof html !== 'string' || html.trim() === '') return '';
-  let cleaned = html;
+  let cleaned = stripLoneSurrogates(html);
   let prev: string;
   do {
     prev = cleaned;
@@ -347,6 +307,8 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
   let codeDepth = 0;
   let boldDepth = 0;
   let italicDepth = 0;
+  let pendingCloseBold = false;
+  let pendingCloseItalic = false;
   let inBlockquote = false;
   let lastIndex = 0;
   let lastChar = '';
@@ -457,10 +419,18 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
 
     if (tag === 'pre') {
       if (!closing) {
-        if (!selfClosing && !inPre) {
+        if (!selfClosing && !inPre && linkStack.length === 0) {
           if (codeDepth > 0) {
             pushText('`');
             codeDepth = 0;
+            if (pendingCloseItalic) {
+              pushText('*');
+              pendingCloseItalic = false;
+            }
+            if (pendingCloseBold) {
+              pushText('**');
+              pendingCloseBold = false;
+            }
           }
           ensureLineBreak(2);
           pushText('```\n');
@@ -483,35 +453,51 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
         }
       } else if (codeDepth > 0) {
         codeDepth -= 1;
-        if (codeDepth === 0) pushText('`');
+        if (codeDepth === 0) {
+          pushText('`');
+          if (pendingCloseItalic) {
+            pushText('*');
+            pendingCloseItalic = false;
+          }
+          if (pendingCloseBold) {
+            pushText('**');
+            pendingCloseBold = false;
+          }
+        }
       }
       continue;
     }
 
     if (tag === 'strong' || tag === 'b') {
-      if (!inPre && codeDepth === 0) {
+      if (!inPre) {
         if (!closing) {
-          if (!selfClosing) {
+          if (!selfClosing && codeDepth === 0) {
             if (boldDepth === 0) pushText('**');
             boldDepth += 1;
           }
         } else if (boldDepth > 0) {
           boldDepth -= 1;
-          if (boldDepth === 0) pushText('**');
+          if (boldDepth === 0) {
+            if (codeDepth > 0) pendingCloseBold = true;
+            else pushText('**');
+          }
         }
       }
       continue;
     }
     if (tag === 'em' || tag === 'i') {
-      if (!inPre && codeDepth === 0) {
+      if (!inPre) {
         if (!closing) {
-          if (!selfClosing) {
+          if (!selfClosing && codeDepth === 0) {
             if (italicDepth === 0) pushText('*');
             italicDepth += 1;
           }
         } else if (italicDepth > 0) {
           italicDepth -= 1;
-          if (italicDepth === 0) pushText('*');
+          if (italicDepth === 0) {
+            if (codeDepth > 0) pendingCloseItalic = true;
+            else pushText('*');
+          }
         }
       }
       continue;
@@ -608,13 +594,15 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
     pushText('`');
     codeDepth = 0;
   }
-  if (italicDepth > 0) {
+  if (italicDepth > 0 || pendingCloseItalic) {
     pushText('*');
     italicDepth = 0;
+    pendingCloseItalic = false;
   }
-  if (boldDepth > 0) {
+  if (boldDepth > 0 || pendingCloseBold) {
     pushText('**');
     boldDepth = 0;
+    pendingCloseBold = false;
   }
   while (linkStack.length > 0) {
     const popped = linkStack.pop()!;
