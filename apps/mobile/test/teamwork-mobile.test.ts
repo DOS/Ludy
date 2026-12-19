@@ -141,7 +141,7 @@ function makeFakeClient(overrides?: {
 }): Pick<LudyClient, 'notes'> {
   return {
     notes: {
-      create: overrides?.noteCreate ?? vi.fn(async () => ({ id: NOTE_ID })),
+      create: overrides?.noteCreate ?? vi.fn(async () => ({ noteId: NOTE_ID })),
       todos: {
         myWork: overrides?.myWork ?? vi.fn(async () => ({
           todos: [],
@@ -150,9 +150,9 @@ function makeFakeClient(overrides?: {
           projectsAvailable: true,
           noSeatHint: false,
         })),
-        complete: overrides?.complete ?? vi.fn(async () => ({ todo: { id: TODO_1_ID }, nextOccurrence: null })),
-        reschedule: overrides?.reschedule ?? vi.fn(async () => ({ todos: [] })),
-        create: overrides?.todoCreate ?? vi.fn(async () => ({ id: TODO_1_ID })),
+        complete: overrides?.complete ?? vi.fn(async () => ({ todoId: TODO_1_ID, revision: 3 })),
+        reschedule: overrides?.reschedule ?? vi.fn(async () => ({ updated: 1, todos: [] })),
+        create: overrides?.todoCreate ?? vi.fn(async () => ({ todoId: TODO_1_ID })),
       },
     },
   } as unknown as Pick<LudyClient, 'notes'>;
@@ -250,6 +250,72 @@ describe('offline quick-capture queue persistence and idempotent sync', () => {
       { crypto, now: () => 1_760_000_999_000 },
     );
     expect(overflow).toEqual({ ok: false, reason: 'queue_full' });
+  });
+
+  it('rejects enqueue with queue_full when UTF-8 byte budget would overflow without silently dropping older drafts', async () => {
+    const store = memoryStore();
+    const crypto = counterCrypto();
+    const queue = createTeamworkCaptureQueue(store);
+
+    // 4000 Vietnamese characters (~11 KB UTF-8 each) will exceed the 51.2 KB chunk budget after ~4 items.
+    const longVietnameseBody = 'Ghi chú tiếng Việt dài '.repeat(170);
+    const addedIds: string[] = [];
+    let rejected = false;
+    for (let i = 0; i < 10; i += 1) {
+      const res = await queue.enqueue(
+        SCOPE_A,
+        { kind: 'note', title: `Note ${i}`, body: longVietnameseBody },
+        { crypto, now: () => 10_000 + i },
+      );
+      if (res.ok) {
+        addedIds.push(res.item.id);
+      } else {
+        expect(res.reason).toBe('queue_full');
+        rejected = true;
+        break;
+      }
+    }
+    expect(rejected).toBe(true);
+    expect(addedIds.length).toBeGreaterThan(0);
+    // Every previously accepted draft must remain intact in storage (zero silent truncation).
+    const persisted = await queue.load(SCOPE_A);
+    expect(persisted.map((i) => i.id).sort()).toEqual([...addedIds].sort());
+  });
+
+  it('skips a concurrently deleted item mid-flush instead of aborting as stale and clearing remaining items', async () => {
+    const store = memoryStore();
+    const crypto = counterCrypto();
+    const queue = createTeamworkCaptureQueue(store);
+
+    const first = await queue.enqueue(SCOPE_A, { kind: 'todo', title: 'First' }, { crypto, now: () => 1_000 });
+    const second = await queue.enqueue(SCOPE_A, { kind: 'todo', title: 'Second' }, { crypto, now: () => 2_000 });
+    const third = await queue.enqueue(SCOPE_A, { kind: 'todo', title: 'Third' }, { crypto, now: () => 3_000 });
+    expect(first.ok && second.ok && third.ok).toBe(true);
+    if (!first.ok || !second.ok || !third.ok) return;
+
+    const syncedTitles: string[] = [];
+    const client = makeFakeClient({
+      todoCreate: async (input) => {
+        const title = (input as { title: string }).title;
+        syncedTitles.push(title);
+        if (title === 'First') {
+          // User removes 'Second' while 'First' is in flight.
+          await queue.remove(SCOPE_A, second.item.id);
+        }
+        return { todoId: TODO_1_ID };
+      },
+    });
+
+    const result = await flushTeamworkCaptureQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      now: () => 10_000,
+    });
+    expect(result.stoppedReason).toBe('done');
+    expect(syncedTitles).toEqual(['First', 'Third']);
+    expect(result.syncedTodos).toBe(2);
+    expect(result.remainingCount).toBe(0);
   });
 
   it('flushes FIFO with identical idempotencyKey across transient reconnect retries and private visibility for notes', async () => {
@@ -648,8 +714,8 @@ describe('My Work grouping, date rollover, optimistic transitions, and RPC actio
     expect(canUseTeamwork('viewer')).toBe(false);
     expect(canUseTeamwork(null)).toBe(false);
 
-    const completeMock = vi.fn(async () => ({ todo: { id: TODO_1_ID }, nextOccurrence: null }));
-    const rescheduleMock = vi.fn(async () => ({ todos: [] }));
+    const completeMock = vi.fn(async () => ({ todoId: TODO_1_ID, revision: 3 }));
+    const rescheduleMock = vi.fn(async () => ({ updated: 1, todos: [] }));
     const myWorkMock = vi.fn(async () => ({
       todos: [],
       tasks: [],

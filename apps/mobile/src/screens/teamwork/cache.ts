@@ -576,13 +576,22 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
 
     clearScope(scope) {
       return serialize(async () => {
+        const serverUrl = scope.serverUrl.trim();
+        const orgId = scope.orgId.trim();
+        const userId = scope.userId.trim();
         const meta = await readMeta();
-        if (
-          meta &&
-          meta.serverUrl === scope.serverUrl.trim() &&
-          meta.orgId === scope.orgId.trim() &&
-          meta.userId === scope.userId.trim()
-        ) {
+        const verified = await readVerifiedOrg();
+        const metaMatches =
+          meta !== null &&
+          meta.serverUrl === serverUrl &&
+          meta.orgId === orgId &&
+          meta.userId === userId;
+        const verifiedMatches =
+          verified !== null &&
+          verified.serverUrl === serverUrl &&
+          verified.orgId === orgId &&
+          verified.userId === userId;
+        if (metaMatches || verifiedMatches) {
           clearEpoch += 1;
           await clearUnlocked();
         }

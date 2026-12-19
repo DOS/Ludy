@@ -379,6 +379,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
 
       <View style={styles.row}>
         <View
+          accessible
           style={[
             styles.card,
             {
@@ -405,6 +406,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
         </View>
 
         <View
+          accessible
           style={[
             styles.card,
             {
@@ -426,6 +428,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
         </View>
 
         <View
+          accessible
           style={[
             styles.card,
             {

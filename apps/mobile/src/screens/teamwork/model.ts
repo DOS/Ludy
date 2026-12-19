@@ -232,9 +232,17 @@ export function groupMyWorkItems(params: {
   tasks: readonly CachedMyWorkTask[];
   pendingCaptures?: readonly QueuedTeamworkCaptureItem[];
   todayIso: string;
+  timeZone?: string;
   projectIdFilter?: string | null;
 }): GroupedMyWork {
-  const { todos, tasks, pendingCaptures = [], todayIso, projectIdFilter = null } = params;
+  const {
+    todos,
+    tasks,
+    pendingCaptures = [],
+    todayIso,
+    timeZone = DEFAULT_TEAMWORK_TIME_ZONE,
+    projectIdFilter = null,
+  } = params;
   const buckets: Record<MyWorkSectionKey, MyWorkSectionBucket> = {
     overdue: emptyBucket('overdue'),
     today: emptyBucket('today'),
@@ -266,8 +274,26 @@ export function groupMyWorkItems(params: {
 
   for (const task of tasks) {
     if (projectIdFilter && task.projectId !== projectIdFilter) continue;
-    const group = task.due ? computeDueGroup(task.due, todayIso) : task.group;
-    buckets[group].tasks.push(task);
+    let taskDueYmd: string | null = null;
+    if (task.due) {
+      const trimmed = task.due.trim();
+      if (YMD_RE.test(trimmed)) {
+        taskDueYmd = trimmed;
+      } else {
+        const parsedMs = Date.parse(trimmed);
+        taskDueYmd = Number.isFinite(parsedMs) ? todayIsoInTimeZone(timeZone, parsedMs) : trimmed.slice(0, 10);
+      }
+    }
+    const group = taskDueYmd ? computeDueGroup(taskDueYmd, todayIso) : task.group;
+    const resolvedTask: CachedMyWorkTask =
+      taskDueYmd !== null
+        ? {
+            ...task,
+            group,
+            overdue: group === 'overdue' || (group === 'today' && task.overdue),
+          }
+        : task;
+    buckets[group].tasks.push(resolvedTask);
   }
 
   let totalOpenCount = 0;

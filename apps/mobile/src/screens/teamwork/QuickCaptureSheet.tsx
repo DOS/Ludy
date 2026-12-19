@@ -65,6 +65,8 @@ function formatValidationError(error: QuickCaptureValidationError): string {
   }
 }
 
+type DueDatePreset = 'none' | 'today' | 'tomorrow' | 'nextMonday';
+
 export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const {
     locale,
@@ -89,9 +91,18 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
   const [kind, setKind] = useState<OfflineCaptureKind>(defaultKind);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [dueOn, setDueOn] = useState<string | null>(quickDates.today);
+  const [duePreset, setDuePreset] = useState<DueDatePreset>('today');
   const [priority, setPriority] = useState<CachedTodoPriority>(4);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const resolvedDueOn =
+    duePreset === 'none'
+      ? null
+      : duePreset === 'today'
+        ? quickDates.today
+        : duePreset === 'tomorrow'
+          ? quickDates.tomorrow
+          : quickDates.nextMonday;
 
   useEffect(() => {
     setKind(defaultKind);
@@ -107,7 +118,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       kind,
       title,
       body,
-      dueOn: kind === 'todo' ? dueOn : null,
+      dueOn: kind === 'todo' ? resolvedDueOn : null,
       priority,
     });
     if (!validated.ok) {
@@ -125,7 +136,7 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
       setTitle('');
       setBody('');
       if (validated.kind === 'todo') {
-        setDueOn(quickDates.today);
+        setDuePreset('today');
         setPriority(4);
       }
     }
@@ -270,27 +281,27 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
             <View style={styles.actionsRow}>
               <ChoiceChip
                 label={t('teamwork.capture.dueNone')}
-                selected={dueOn === null}
+                selected={duePreset === 'none'}
                 disabled={submitting}
-                onPress={() => setDueOn(null)}
+                onPress={() => setDuePreset('none')}
               />
               <ChoiceChip
                 label={t('teamwork.capture.dueToday')}
-                selected={dueOn === quickDates.today}
+                selected={duePreset === 'today'}
                 disabled={submitting}
-                onPress={() => setDueOn(quickDates.today)}
+                onPress={() => setDuePreset('today')}
               />
               <ChoiceChip
                 label={t('teamwork.capture.dueTomorrow')}
-                selected={dueOn === quickDates.tomorrow}
+                selected={duePreset === 'tomorrow'}
                 disabled={submitting}
-                onPress={() => setDueOn(quickDates.tomorrow)}
+                onPress={() => setDuePreset('tomorrow')}
               />
               <ChoiceChip
                 label={t('teamwork.capture.dueNextMonday')}
-                selected={dueOn === quickDates.nextMonday}
+                selected={duePreset === 'nextMonday'}
                 disabled={submitting}
-                onPress={() => setDueOn(quickDates.nextMonday)}
+                onPress={() => setDuePreset('nextMonday')}
               />
             </View>
 
@@ -435,12 +446,14 @@ export function QuickCaptureSheet(props: QuickCaptureSheetProps) {
                 {item.retryable ? (
                   <SecondaryButton
                     label={t('teamwork.queue.retry')}
+                    accessibilityLabel={`${t('teamwork.queue.retry')}: ${item.title}`}
                     disabled={isOfflineOrReadOnly || syncingQueue || item.status === 'syncing'}
                     onPress={() => onRetryItem(item.id)}
                   />
                 ) : null}
                 <SecondaryButton
                   label={t('teamwork.queue.remove')}
+                  accessibilityLabel={`${t('teamwork.queue.remove')}: ${item.title}`}
                   disabled={syncingQueue && item.status === 'syncing'}
                   onPress={() => onRemoveItem(item.id)}
                 />

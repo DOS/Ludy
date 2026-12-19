@@ -218,7 +218,19 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         timeZone,
         onKernelError: (err) => void session.reportKernelError(err),
       });
-      if (!outcome.ok) return outcome;
+      if (!outcome.ok) {
+        if (
+          orgId &&
+          userId &&
+          (outcome.kind === 'forbidden' || outcome.kind === 'module-disabled' || outcome.kind === 'auth')
+        ) {
+          void teamworkCache.clearScope({ serverUrl, orgId, userId });
+          if (isScopeStillActive()) {
+            setCachedSnapshot(null);
+          }
+        }
+        return outcome;
+      }
       if (orgId && userId && isScopeStillActive()) {
         const snapshotData = toCachedMyWorkSnapshot({
           serverUrl,
@@ -252,13 +264,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           isScopeStillActive,
           onKernelError: (err) => void session.reportKernelError(err),
         });
-        if (!isScopeStillActive()) return;
+        if (!isScopeStillActive() || result.stoppedReason === 'stale') return;
         setQueuedItems(result.items);
         onPendingCountChange?.(result.items.length);
 
         if (result.syncedTodos > 0) {
-          void qc.invalidateQueries({ queryKey: ['teamwork', 'myWork', serverUrl, orgId] });
-          void myWorkQuery.refetch();
+          void qc.invalidateQueries({ queryKey: myWorkQueryKey });
         }
 
         if (options.showFeedback) {
@@ -276,12 +287,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             setCaptureFeedback({ tone: 'warn', text });
             setMyWorkFeedback({ tone: 'warn', text });
           } else if (result.stoppedReason === 'offline') {
-            const text = t('teamwork.capture.feedback.queuedOffline');
-            setCaptureFeedback({ tone: 'warn', text });
+            setCaptureFeedback({ tone: 'warn', text: t('teamwork.capture.feedback.queuedOffline') });
           } else if (result.stoppedReason === 'mfa') {
             setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+          } else if (result.stoppedReason === 'auth') {
+            setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
           } else if (result.stoppedReason === 'module_off') {
             setCaptureFeedback({ tone: 'danger', text: t('teamwork.moduleOff') });
+          } else if (result.remainingCount > 0 && result.items.some((item) => item.status === 'failed')) {
+            setCaptureFeedback({ tone: 'danger', text: t('teamwork.feedback.actionFailed') });
           }
         }
       } finally {
@@ -298,29 +312,33 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       isScopeStillActive,
       onPendingCountChange,
       qc,
-      serverUrl,
-      myWorkQuery,
+      myWorkQueryKey,
     ],
   );
 
   // Keep a ref to latest queued items so AppState listeners and one-shot reconnect flushes never loop.
   const queuedItemsRef = useRef<QueuedTeamworkCaptureItem[]>(queuedItems);
   queuedItemsRef.current = queuedItems;
+  const submittingRef = useRef(false);
 
   // Auto-flush pending captures once per online scope hydration or when transitioning from offline/read-only to online.
   const wasReadOnlyRef = useRef(isReadOnly);
   const autoFlushedScopeRef = useRef<string | null>(null);
   useEffect(() => {
+    if (isReadOnly) {
+      wasReadOnlyRef.current = true;
+      return;
+    }
+    if (!allowed || !orgId || !userId || hydratingLocal) return;
     const wasReadOnly = wasReadOnlyRef.current;
-    wasReadOnlyRef.current = isReadOnly;
-    if (!allowed || isReadOnly || !orgId || !userId || hydratingLocal) return;
+    wasReadOnlyRef.current = false;
     const scopeToken = `${serverUrl}|${orgId}|${orgSlug}|${userId}`;
     const pendingItems = queuedItemsRef.current;
     if (pendingItems.length === 0) {
       autoFlushedScopeRef.current = scopeToken;
       return;
     }
-    const transitionedOnline = wasReadOnly && !isReadOnly;
+    const transitionedOnline = wasReadOnly;
     const firstHydratedOnline = autoFlushedScopeRef.current !== scopeToken;
     if (!transitionedOnline && !firstHydratedOnline) return;
     autoFlushedScopeRef.current = scopeToken;
@@ -405,7 +423,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch });
       }
 
-      const nextOccurrenceDue = outcome.value.nextOccurrence?.dueOn ?? null;
+      const nextOccurrenceDue = outcome.value.nextDueOn ?? null;
       setMyWorkFeedback({
         tone: 'info',
         text: nextOccurrenceDue
@@ -474,10 +492,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }
 
   async function handleQuickCaptureSubmit(draft: QuickCaptureSubmitDraft): Promise<boolean> {
+    if (submittingRef.current) return false;
     if (!queueScope) {
       setCaptureFeedback({ tone: 'warn', text: t('teamwork.capture.syncScopeRequired') });
       return false;
     }
+    submittingRef.current = true;
     setSubmittingCapture(true);
     setCaptureFeedback(null);
     const startEpoch = teamworkCaptureQueue.epoch();
@@ -517,31 +537,51 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       onPendingCountChange?.(enqueued.items.length);
 
       if (!isReadOnly && orgId && userId) {
-        const flushed = await flushTeamworkCaptureQueue({
-          queue: teamworkCaptureQueue,
-          scope: queueScope,
-          client,
-          forceRetry: false,
-          isScopeStillActive,
-          onKernelError: (err) => void session.reportKernelError(err),
-        });
-        if (!isScopeStillActive()) return true;
+        setSyncingQueue(true);
+        let flushed;
+        try {
+          flushed = await flushTeamworkCaptureQueue({
+            queue: teamworkCaptureQueue,
+            scope: queueScope,
+            client,
+            forceRetry: false,
+            isScopeStillActive,
+            onKernelError: (err) => void session.reportKernelError(err),
+          });
+        } finally {
+          setSyncingQueue(false);
+        }
+        if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
         setQueuedItems(flushed.items);
         onPendingCountChange?.(flushed.items.length);
         if (flushed.syncedTodos > 0) {
-          void qc.invalidateQueries({ queryKey: ['teamwork', 'myWork', serverUrl, orgId] });
-          void myWorkQuery.refetch();
+          void qc.invalidateQueries({ queryKey: myWorkQueryKey });
         }
         if (flushed.syncedCount > 0 && flushed.remainingCount === 0) {
           setCaptureFeedback({ tone: 'info', text: t('teamwork.capture.feedback.synced') });
+        } else if (flushed.syncedCount > 0 && flushed.remainingCount > 0) {
+          setCaptureFeedback({
+            tone: 'warn',
+            text: t('teamwork.capture.feedback.flushPartial', {
+              synced: String(flushed.syncedCount),
+              remaining: String(flushed.remainingCount),
+            }),
+          });
         } else if (flushed.stoppedReason === 'mfa') {
           setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
+        } else if (flushed.stoppedReason === 'auth') {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.error.auth') });
         } else if (flushed.stoppedReason === 'module_off') {
           setCaptureFeedback({ tone: 'danger', text: t('teamwork.moduleOff') });
-        } else {
+        } else if (flushed.stoppedReason === 'offline' || flushed.stoppedReason === 'busy') {
           setCaptureFeedback({
             tone: 'warn',
             text: t('teamwork.capture.feedback.queuedOffline'),
+          });
+        } else {
+          setCaptureFeedback({
+            tone: 'danger',
+            text: t('teamwork.feedback.actionFailed'),
           });
         }
       } else {
@@ -552,6 +592,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       return true;
     } finally {
+      submittingRef.current = false;
       setSubmittingCapture(false);
     }
   }
@@ -605,9 +646,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         tasks: cachedSnapshot?.tasks ?? [],
         pendingCaptures: queuedItems,
         todayIso,
+        timeZone,
         projectIdFilter: activeProjectFilterId,
       }),
-    [cachedSnapshot, queuedItems, todayIso, activeProjectFilterId],
+    [cachedSnapshot, queuedItems, todayIso, timeZone, activeProjectFilterId],
   );
 
   if (!allowed) {
@@ -617,7 +659,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         <Banner tone="info">
           <Body>{t('teamwork.viewerBlocked')}</Body>
           {canSwitchOrg ? (
-            <SecondaryButton label={t('approvals.switchOrg')} onPress={onSwitchOrg} />
+            <SecondaryButton label={t('account.switchOrg')} onPress={onSwitchOrg} />
           ) : null}
         </Banner>
       </View>
@@ -628,6 +670,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     !isReadOnly && queryOutcome && !queryOutcome.ok && queryOutcome.kind !== 'offline'
       ? queryOutcome
       : null;
+  const accessBlocked =
+    blockingError !== null &&
+    (blockingError.kind === 'forbidden' ||
+      blockingError.kind === 'module-disabled' ||
+      blockingError.kind === 'auth');
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -636,55 +683,41 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           <View style={{ flex: 1 }}>
             <Title>{t('teamwork.title')}</Title>
           </View>
-          <PrimaryButton
-            label={t('teamwork.quickAddTrigger')}
-            accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
-            onPress={() => {
-              setCaptureDefaultKind('todo');
-              setSubTab('quick-capture');
-            }}
-          />
+          {!accessBlocked ? (
+            <PrimaryButton
+              label={t('teamwork.quickAddTrigger')}
+              accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
+              onPress={() => {
+                setCaptureDefaultKind('todo');
+                setSubTab('quick-capture');
+              }}
+            />
+          ) : null}
         </View>
 
-        <View style={styles.actionsRow} accessibilityRole="tablist">
-          <ChoiceChip
-            accessibilityRole="tab"
-            label={t('teamwork.tabs.myWork')}
-            selected={subTab === 'my-work'}
-            onPress={() => setSubTab('my-work')}
-          />
-          <ChoiceChip
-            accessibilityRole="tab"
-            label={
-              queuedItems.length > 0
-                ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
-                : t('teamwork.tabs.quickCapture')
-            }
-            selected={subTab === 'quick-capture'}
-            onPress={() => setSubTab('quick-capture')}
-          />
-        </View>
+        {!accessBlocked ? (
+          <View style={styles.actionsRow} accessibilityRole="tablist">
+            <ChoiceChip
+              accessibilityRole="tab"
+              label={t('teamwork.tabs.myWork')}
+              selected={subTab === 'my-work'}
+              onPress={() => setSubTab('my-work')}
+            />
+            <ChoiceChip
+              accessibilityRole="tab"
+              label={
+                queuedItems.length > 0
+                  ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
+                  : t('teamwork.tabs.quickCapture')
+              }
+              selected={subTab === 'quick-capture'}
+              onPress={() => setSubTab('quick-capture')}
+            />
+          </View>
+        ) : null}
       </View>
 
-      {subTab === 'quick-capture' ? (
-        <QuickCaptureSheet
-          locale={locale}
-          todayIso={todayIso}
-          defaultKind={captureDefaultKind}
-          items={queuedItems}
-          canSaveOffline={Boolean(queueScope)}
-          isOfflineOrReadOnly={isOfflineOrReadOnly}
-          submitting={submittingCapture}
-          syncingQueue={syncingQueue}
-          feedback={captureFeedback}
-          showCloseButton
-          onClose={() => setSubTab('my-work')}
-          onSubmit={handleQuickCaptureSubmit}
-          onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
-          onRetryItem={(itemId) => void handleRetryQueuedItem(itemId)}
-          onRemoveItem={(itemId) => void handleRemoveQueuedItem(itemId)}
-        />
-      ) : blockingError ? (
+      {blockingError && (accessBlocked || subTab !== 'quick-capture') ? (
         <View style={[styles.scrollContent, { flex: 1 }]}>
           <Banner tone="danger">
             <Body tone="danger">
@@ -713,11 +746,29 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                 />
               ) : null}
               {canSwitchOrg ? (
-                <SecondaryButton label={t('approvals.switchOrg')} onPress={onSwitchOrg} />
+                <SecondaryButton label={t('account.switchOrg')} onPress={onSwitchOrg} />
               ) : null}
             </View>
           </Banner>
         </View>
+      ) : subTab === 'quick-capture' ? (
+        <QuickCaptureSheet
+          locale={locale}
+          todayIso={todayIso}
+          defaultKind={captureDefaultKind}
+          items={queuedItems}
+          canSaveOffline={Boolean(queueScope)}
+          isOfflineOrReadOnly={isOfflineOrReadOnly}
+          submitting={submittingCapture}
+          syncingQueue={syncingQueue}
+          feedback={captureFeedback}
+          showCloseButton
+          onClose={() => setSubTab('my-work')}
+          onSubmit={handleQuickCaptureSubmit}
+          onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
+          onRetryItem={(itemId) => void handleRetryQueuedItem(itemId)}
+          onRemoveItem={(itemId) => void handleRemoveQueuedItem(itemId)}
+        />
       ) : (hydratingLocal || myWorkQuery.isPending) && !cachedSnapshot && queuedItems.length === 0 ? (
         <View style={[styles.scrollContent, { alignItems: 'center', paddingTop: 32 }]}>
           <ActivityIndicator accessibilityLabel={t('teamwork.loading')} />

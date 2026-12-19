@@ -300,25 +300,18 @@ function sanitizeItems(items: readonly QueuedTeamworkCaptureItem[]): QueuedTeamw
   return out;
 }
 
-function fitQueueChunks(items: readonly QueuedTeamworkCaptureItem[]): {
+function encodeQueueChunks(items: readonly QueuedTeamworkCaptureItem[]): {
+  fits: true;
   chunks: string[];
-  fitted: QueuedTeamworkCaptureItem[];
+} | {
+  fits: false;
 } {
-  let limit = items.length;
-  while (limit >= 0) {
-    const slice = items.slice(0, limit);
-    const json = JSON.stringify({ items: slice });
-    const chunks = splitUtf8Chunks(json, MAX_CHUNK_BYTES);
-    if (chunks.length <= MAX_CHUNKS) {
-      return { chunks, fitted: slice };
-    }
-    if (limit === 0) break;
-    limit = Math.floor(limit / 2);
+  const json = JSON.stringify({ items });
+  const chunks = splitUtf8Chunks(json, MAX_CHUNK_BYTES);
+  if (chunks.length > MAX_CHUNKS) {
+    return { fits: false };
   }
-  return {
-    chunks: splitUtf8Chunks(JSON.stringify({ items: [] }), MAX_CHUNK_BYTES),
-    fitted: [],
-  };
+  return { fits: true, chunks };
 }
 
 function chunkKey(gen: number, index: number): string {
@@ -404,18 +397,22 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
     scope: TeamworkQueueScope,
     items: readonly QueuedTeamworkCaptureItem[],
     guard?: QueueWriteGuard,
-  ): Promise<{ saved: boolean; fitted: QueuedTeamworkCaptureItem[] }> {
+  ): Promise<{ saved: true; items: QueuedTeamworkCaptureItem[] } | { saved: false; reason: 'stale' | 'too_large' }> {
     if (!hasValidScope(scope) || !isNonEmptyString(scope.orgSlug) || isGuardStale(guard)) {
-      return { saved: false, fitted: [] };
+      return { saved: false, reason: 'stale' };
     }
+
+    const sanitized = sanitizeItems(items);
+    const encoded = encodeQueueChunks(sanitized);
+    if (!encoded.fits) {
+      return { saved: false, reason: 'too_large' };
+    }
+    const { chunks } = encoded;
 
     const previous = await readMeta();
     const staged = await readStage();
     const nextGen = (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0) % 1_000_000) + 1;
     highestGen = nextGen;
-
-    const sanitized = sanitizeItems(items);
-    const { chunks, fitted } = fitQueueChunks(sanitized);
 
     if (staged && staged.gen !== previous?.gen) {
       await removeChunks(staged.gen, staged.chunks);
@@ -423,7 +420,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
 
     if (isGuardStale(guard)) {
       await store.remove(STAGE_KEY);
-      return { saved: false, fitted: [] };
+      return { saved: false, reason: 'stale' };
     }
 
     const nextStage: QueueStage = { v: QUEUE_VERSION, gen: nextGen, chunks: chunks.length };
@@ -436,7 +433,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
     if (isGuardStale(guard)) {
       await removeChunks(nextGen, chunks.length);
       await store.remove(STAGE_KEY);
-      return { saved: false, fitted: [] };
+      return { saved: false, reason: 'stale' };
     }
 
     const meta: QueueMeta = {
@@ -455,7 +452,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
     if (previous && previous.gen !== nextGen) {
       await removeChunks(previous.gen, previous.chunks);
     }
-    return { saved: true, fitted };
+    return { saved: true, items: sanitized };
   }
 
   async function loadUnlocked(scope: TeamworkQueueScope): Promise<QueuedTeamworkCaptureItem[]> {
@@ -501,7 +498,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
         );
         const persisted = await saveUnlocked(scope, recovered);
         recoveredScopes.add(sKey);
-        return persisted.saved ? persisted.fitted : recovered;
+        return persisted.saved ? persisted.items : recovered;
       }
       recoveredScopes.add(sKey);
       return items;
@@ -562,9 +559,9 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
           const nextItems = [item, ...current];
           const persisted = await saveUnlocked(scope, nextItems, guard);
           if (!persisted.saved) {
-            return { ok: false, reason: 'stale_epoch' };
+            return { ok: false, reason: persisted.reason === 'too_large' ? 'queue_full' : 'stale_epoch' };
           }
-          return { ok: true, item, items: persisted.fitted };
+          return { ok: true, item, items: persisted.items };
         } catch {
           return { ok: false, reason: 'storage_error' };
         }
@@ -577,7 +574,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
         const current = await loadUnlocked(scope);
         const filtered = current.filter((item) => item.id !== itemId);
         const persisted = await saveUnlocked(scope, filtered, guard);
-        return persisted.saved ? persisted.fitted : current;
+        return persisted.saved ? persisted.items : current;
       });
     },
 
@@ -590,7 +587,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
           return { saved: false, items: current };
         }
         const persisted = await saveUnlocked(scope, next.items, guard);
-        return { saved: persisted.saved, items: persisted.saved ? persisted.fitted : current };
+        return { saved: persisted.saved, items: persisted.saved ? persisted.items : current };
       });
     },
 
@@ -722,14 +719,19 @@ export async function flushTeamworkCaptureQueue(
         guard,
       );
       if (!markSyncing.saved) {
-        return {
-          syncedCount,
-          syncedTodos,
-          syncedNotes,
-          remainingCount: 0,
-          stoppedReason: 'stale',
-          items: [],
-        };
+        if (isStale()) {
+          return {
+            syncedCount,
+            syncedTodos,
+            syncedNotes,
+            remainingCount: 0,
+            stoppedReason: 'stale',
+            items: [],
+          };
+        }
+        // Candidate was concurrently removed by the user while flushing: skip and continue.
+        current = markSyncing.items;
+        continue;
       }
       current = markSyncing.items;
 
@@ -870,7 +872,7 @@ export async function flushTeamworkCaptureQueue(
           };
         }
 
-        const isModuleOff = code === 'MODULE_OFF' || status === 404;
+        const isModuleOff = code === 'MODULE_OFF';
         const updated = await queue.update(
           scope,
           (items) => ({
