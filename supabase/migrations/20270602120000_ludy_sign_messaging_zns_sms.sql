@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS ludy_sign.messaging_settings (
     sms_credential_key_id IS NULL
     OR pg_catalog.char_length(sms_credential_key_id) BETWEEN 1 AND 128
   ),
-  sms_credential_envelope bytea,
+  sms_credential_ciphertext bytea,
   sms_credential_hint text CHECK (
     sms_credential_hint IS NULL
     OR pg_catalog.char_length(sms_credential_hint) BETWEEN 1 AND 64
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS ludy_sign.messaging_settings (
   PRIMARY KEY (org_id, id),
   CONSTRAINT messaging_settings_org_unique UNIQUE (org_id),
   CONSTRAINT messaging_settings_sms_cred_pair CHECK (
-    (sms_credential_key_id IS NULL) = (sms_credential_envelope IS NULL)
+    (sms_credential_key_id IS NULL) = (sms_credential_ciphertext IS NULL)
   )
 );
 
@@ -211,6 +211,9 @@ CREATE INDEX IF NOT EXISTS messaging_delivery_org_month_channel_idx
 
 CREATE INDEX IF NOT EXISTS messaging_delivery_org_envelope_created_idx
   ON ludy_sign.messaging_delivery (org_id, envelope_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS messaging_delivery_org_signer_idx
+  ON ludy_sign.messaging_delivery (org_id, signer_id, created_at DESC);
 
 CREATE OR REPLACE FUNCTION ludy_sign.messaging_delivery_touch_updated_at()
 RETURNS trigger
@@ -584,7 +587,7 @@ BEGIN
        OR NOT v_settings.sms_enabled
        OR v_settings.sms_webhook_url IS NULL
        OR v_settings.sms_credential_key_id IS NULL
-       OR v_settings.sms_credential_envelope IS NULL
+       OR v_settings.sms_credential_ciphertext IS NULL
        OR v_settings.sms_monthly_cap <= 0 THEN
       RETURN pg_catalog.jsonb_build_object(
         'status', 'error',
@@ -839,7 +842,7 @@ BEGIN
           v_msg_settings.sms_enabled
           AND v_msg_settings.sms_webhook_url IS NOT NULL
           AND v_msg_settings.sms_credential_key_id IS NOT NULL
-          AND v_msg_settings.sms_credential_envelope IS NOT NULL
+          AND v_msg_settings.sms_credential_ciphertext IS NOT NULL
           AND v_msg_settings.sms_monthly_cap > 0
         );
         IF v_zns_otp_available OR v_sms_otp_available THEN

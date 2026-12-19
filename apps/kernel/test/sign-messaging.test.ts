@@ -7,8 +7,9 @@ import {
   zSignMessagingSettingsSaveInput,
   zSignPublicOtpRequestInput,
 } from '@ludy/kernel-contract';
+import { CredentialVault, generateVaultKey, parseVaultKey } from '@ludy/kernel-runtime';
 import { SIGN_MESSAGING_EXCLUDED_SOURCE_KINDS, signMessagingMonthKey } from '@ludy/mod-sign';
-import { aesCredentialBroker, noCredentialBroker } from '../src/credentials.ts';
+import { noCredentialBroker } from '../src/credentials.ts';
 import { assertWakeHostPublic } from '../src/mcp-wake-setup.ts';
 import { SIGN_SMS_WEBHOOK_PROVIDER, sealSignSmsWebhookSecret } from '../src/sign-messaging.ts';
 
@@ -35,13 +36,13 @@ describe('eSign Wave 35B ZNS & BYO SMS messaging (#10247)', () => {
 
   it('seals BYO SMS webhook secrets via CredentialBroker and refuses unconfigured broker', () => {
     const orgId = '00000000-0000-4000-8000-000000000001';
-    expect(() => sealSignSmsWebhookSecret(noCredentialBroker(), orgId, 'super-secret-value')).toThrow(
+    expect(() => sealSignSmsWebhookSecret(noCredentialBroker, orgId, 'super-secret-value')).toThrow(
       /CREDENTIAL_KEY/,
     );
 
-    const broker = aesCredentialBroker('k1', Buffer.alloc(32, 7));
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const sealed = sealSignSmsWebhookSecret(broker, orgId, 'my-sms-secret-9876');
-    expect(sealed.keyId).toBe('k1');
+    expect(sealed.keyId.length).toBeGreaterThan(0);
     expect(sealed.hint).toBe('sms_****9876');
     expect(sealed.envelopeBase64).not.toContain('my-sms-secret-9876');
 
@@ -59,7 +60,7 @@ describe('eSign Wave 35B ZNS & BYO SMS messaging (#10247)', () => {
   });
 
   it('validates backward-compatible public OTP request input and push notice contracts', () => {
-    const token = 'a'.repeat(48);
+    const token = 'A'.repeat(43);
     expect(zSignPublicOtpRequestInput.safeParse({ token }).success).toBe(true);
     expect(zSignPublicOtpRequestInput.safeParse({ token, channel: 'email' }).success).toBe(true);
     expect(zSignPublicOtpRequestInput.safeParse({ token, channel: 'zns' }).success).toBe(true);

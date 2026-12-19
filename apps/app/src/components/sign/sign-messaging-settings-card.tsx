@@ -32,7 +32,12 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
   const idPrefix = useId();
   const canEdit = canManageSignMessaging(role);
 
-  const settingsQuery = useQuery(orpc.sign.messagingSettings.get.queryOptions({ input: {} }));
+  const messagingGetOpts = orpc.sign?.messagingSettings?.get?.queryOptions({ input: {} });
+  const settingsQuery = useQuery({
+    queryKey: messagingGetOpts?.queryKey ?? ['sign.messaging_settings.get.unavailable'],
+    queryFn: messagingGetOpts?.queryFn ?? (async () => null),
+    enabled: Boolean(messagingGetOpts),
+  });
   const data = settingsQuery.data;
 
   const [znsEnabledDraft, setZnsEnabledDraft] = useState<boolean | undefined>(undefined);
@@ -52,32 +57,39 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
   const [pendingStepUpInput, setPendingStepUpInput] = useState<SignMessagingSettingsSaveInput | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const saveMutation = useMutation(
-    orpc.sign.messagingSettings.save.mutationOptions({
-      onSuccess: () => {
-        setZnsEnabledDraft(undefined);
-        setZnsConnDraft(undefined);
-        setZnsOtpTplDraft(undefined);
-        setZnsInviteTplDraft(undefined);
-        setZnsReminderTplDraft(undefined);
-        setZnsUnitCostDraft(undefined);
-        setZnsCapDraft(undefined);
-        setSmsEnabledDraft(undefined);
-        setSmsUrlDraft(undefined);
-        setSmsSecretDraft('');
-        setClearSecretDraft(false);
-        setSmsCapDraft(undefined);
-        setPendingStepUpInput(null);
-        setValidationError(null);
+  const saveMutationOpts = orpc.sign?.messagingSettings?.save?.mutationOptions({
+    onSuccess: () => {
+      setZnsEnabledDraft(undefined);
+      setZnsConnDraft(undefined);
+      setZnsOtpTplDraft(undefined);
+      setZnsInviteTplDraft(undefined);
+      setZnsReminderTplDraft(undefined);
+      setZnsUnitCostDraft(undefined);
+      setZnsCapDraft(undefined);
+      setSmsEnabledDraft(undefined);
+      setSmsUrlDraft(undefined);
+      setSmsSecretDraft('');
+      setClearSecretDraft(false);
+      setSmsCapDraft(undefined);
+      setPendingStepUpInput(null);
+      setValidationError(null);
+      if (orpc.sign?.messagingSettings?.get) {
         void queryClient.invalidateQueries({ queryKey: orpc.sign.messagingSettings.get.queryKey({ input: {} }) });
-        toast(t('savedToast'));
+      }
+      toast(t('savedToast'));
+    },
+    onError: (err, variables) => {
+      if (isStepUpRequired(err)) {
+        setPendingStepUpInput(variables);
+      }
+    },
+  });
+  const saveMutation = useMutation(
+    saveMutationOpts ?? {
+      mutationFn: async (_input: SignMessagingSettingsSaveInput) => {
+        throw new Error('sign.messaging_settings.save unavailable');
       },
-      onError: (err, variables) => {
-        if (isStepUpRequired(err)) {
-          setPendingStepUpInput(variables);
-        }
-      },
-    }),
+    },
   );
 
   if (settingsQuery.isPending) {

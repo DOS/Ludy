@@ -2992,11 +2992,6 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const actor = { type: 'system' as const, component: 'sign.messaging.zns' };
       const ctx = { actor, orgId };
       if (!(await deps.runtime.appOn(orgId, 'sign', { fresh: true }))) {
-        await deps.runtime.execute(
-          'sign.messaging.delivery_settle',
-          { deliveryId, status: 'failed', errorCode: 'APP_OFF', onlyUnclaimed: true },
-          ctx,
-        );
         return;
       }
       const payload = await deps.runtime.query<SignMessagingDeliveryReadResult | null>(
@@ -3042,16 +3037,35 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         );
         return;
       }
-      const claim = await deps.runtime.execute<{ claimed: boolean; otpCode: string | null; otpExpiresAt: string | null }>(
+      const claim = await deps.runtime.execute<{ claimed: boolean }>(
         'sign.messaging.delivery_claim',
         { deliveryId },
         ctx,
       );
       if (!claim.claimed) return;
+      let otpCode: string | null = null;
+      if (payload.kind === 'otp') {
+        const minted = payload.otpId
+          ? await deps.runtime.execute<{ code: string; expiresAt: string } | null>(
+              'sign.public.otp_mail_data',
+              { signerId: payload.signerId, otpId: payload.otpId },
+              ctx,
+            )
+          : null;
+        if (!minted?.code) {
+          await deps.runtime.execute(
+            'sign.messaging.delivery_settle',
+            { deliveryId, status: 'failed', errorCode: 'OTP_EXPIRED_BEFORE_SEND' },
+            ctx,
+          );
+          return;
+        }
+        otpCode = minted.code;
+      }
       const templateData: Record<string, string> =
-        payload.kind === 'otp' && claim.otpCode
+        payload.kind === 'otp' && otpCode
           ? {
-              otp: claim.otpCode,
+              otp: otpCode,
               doc_title: payload.docTitle,
               org_name: payload.orgName,
             }
@@ -3088,6 +3102,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<SignMessagingDeliverJob>(QUEUES.signSmsDeliver, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       if (!wakeBroker || wakeBroker.id === 'none') {
+        if (!(await deps.runtime.appOn(job.data.orgId, 'sign', { fresh: true }))) return;
         await deps.runtime.execute(
           'sign.messaging.delivery_settle',
           { deliveryId: job.data.deliveryId, status: 'failed', errorCode: 'SMS_NOT_CONFIGURED', onlyUnclaimed: true },

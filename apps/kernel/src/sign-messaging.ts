@@ -58,11 +58,6 @@ export async function runSignSmsDelivery(
   const ctx = { actor, orgId: job.orgId };
 
   if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
-    await deps.runtime.execute(
-      'sign.messaging.delivery_settle',
-      { deliveryId: job.deliveryId, status: 'failed', errorCode: 'APP_OFF', onlyUnclaimed: true },
-      ctx,
-    );
     return 'skipped';
   }
 
@@ -109,12 +104,34 @@ export async function runSignSmsDelivery(
     return 'failed';
   }
 
-  const claim = await deps.runtime.execute<{ claimed: boolean; otpCode: string | null; otpExpiresAt: string | null }>(
+  const claim = await deps.runtime.execute<{ claimed: boolean }>(
     'sign.messaging.delivery_claim',
     { deliveryId: job.deliveryId },
     ctx,
   );
   if (!claim.claimed) return 'skipped';
+
+  let otpCode: string | null = null;
+  let otpExpiresAt: string | null = null;
+  if (payload.kind === 'otp') {
+    const minted = payload.otpId
+      ? await deps.runtime.execute<{ code: string; expiresAt: string } | null>(
+          'sign.public.otp_mail_data',
+          { signerId: payload.signerId, otpId: payload.otpId },
+          ctx,
+        )
+      : null;
+    if (!minted?.code) {
+      await deps.runtime.execute(
+        'sign.messaging.delivery_settle',
+        { deliveryId: job.deliveryId, status: 'failed', errorCode: 'OTP_EXPIRED_BEFORE_SEND' },
+        ctx,
+      );
+      return 'failed';
+    }
+    otpCode = minted.code;
+    otpExpiresAt = minted.expiresAt;
+  }
 
   const body = JSON.stringify({
     deliveryId: payload.deliveryId,
@@ -124,9 +141,7 @@ export async function runSignSmsDelivery(
     signerName: payload.signerName,
     docTitle: payload.docTitle,
     orgName: payload.orgName,
-    ...(payload.kind === 'otp' && claim.otpCode
-      ? { otpCode: claim.otpCode, expiresAt: claim.otpExpiresAt }
-      : {}),
+    ...(payload.kind === 'otp' && otpCode ? { otpCode, expiresAt: otpExpiresAt } : {}),
   });
 
   let status: number | null = null;

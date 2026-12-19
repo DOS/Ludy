@@ -9420,8 +9420,8 @@ export interface SignMessagingDeliveryTable {
   status: Generated<string>;
   provider_msg_id: string | null;
   error_code: string | null;
-  claimed_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  settled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  claimed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -9441,7 +9441,7 @@ export interface SignMessagingSettingsTable {
   zns_monthly_cap_vnd: Generated<string>;
   sms_webhook_url: string | null;
   sms_credential_key_id: string | null;
-  sms_credential_envelope: Buffer | null;
+  sms_credential_ciphertext: Buffer | null;
   sms_credential_hint: string | null;
   sms_monthly_cap: Generated<number>;
   updated_by: string | null;

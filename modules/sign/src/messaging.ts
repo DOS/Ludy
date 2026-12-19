@@ -36,7 +36,6 @@ export const SIGN_MESSAGING_SMS_QUEUED_EVENT = 'sign.messaging.sms_queued';
 export const SIGN_MESSAGING_EXCLUDED_SOURCE_KINDS = new Set(['hr_contract', 'meeting_minutes']);
 
 const MESSAGING_VN_TIMEZONE = 'Asia/Ho_Chi_Minh';
-const OTP_TTL_MS = 10 * 60_000;
 
 export function signMessagingMonthKey(now: Date): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -236,7 +235,7 @@ const SIGN_MESSAGING_SETTINGS_WRITE = tableWrite(signManifest.tables, 'ludy_sign
   'zns_monthly_cap_vnd',
   'sms_webhook_url',
   'sms_credential_key_id',
-  'sms_credential_envelope',
+  'sms_credential_ciphertext',
   'sms_credential_hint',
   'sms_monthly_cap',
   'updated_by',
@@ -290,7 +289,7 @@ const signMessagingSettingsSave = defineCommand({
       ? null
       : hasNewSecret
         ? Buffer.from(input.smsCredentialEnvelopeBase64!, 'base64')
-        : (existing?.sms_credential_envelope ?? null);
+        : (existing?.sms_credential_ciphertext ?? null);
     const nextHint = input.clearSmsWebhookSecret
       ? null
       : hasNewSecret
@@ -390,7 +389,7 @@ const signMessagingSettingsSave = defineCommand({
           zns_monthly_cap_vnd: znsCapStr,
           sms_webhook_url: nextSmsUrl,
           sms_credential_key_id: nextKeyId,
-          sms_credential_envelope: nextEnvelope,
+          sms_credential_ciphertext: nextEnvelope,
           sms_credential_hint: nextHint,
           sms_monthly_cap: input.smsMonthlyCap,
           updated_by: userId,
@@ -414,7 +413,7 @@ const signMessagingSettingsSave = defineCommand({
           zns_monthly_cap_vnd: znsCapStr,
           sms_webhook_url: nextSmsUrl,
           sms_credential_key_id: nextKeyId,
-          sms_credential_envelope: nextEnvelope,
+          sms_credential_ciphertext: nextEnvelope,
           sms_credential_hint: nextHint,
           sms_monthly_cap: input.smsMonthlyCap,
           updated_by: userId,
@@ -583,7 +582,7 @@ const signEnvelopePushNotice = defineCommand({
         !settings?.sms_enabled ||
         !settings.sms_webhook_url ||
         !settings.sms_credential_key_id ||
-        !settings.sms_credential_envelope ||
+        !settings.sms_credential_ciphertext ||
         settings.sms_monthly_cap <= 0
       ) {
         throw new DomainError('SIGN_SMS_NOT_ENABLED', 403, 'Chưa bật hoặc chưa cấu hình BYO SMS cho tổ chức');
@@ -712,7 +711,7 @@ const signMessagingDeliveryRead = defineQuery({
       zns_reminder_template_id: string | null;
       sms_webhook_url: string | null;
       sms_credential_key_id: string | null;
-      sms_credential_envelope: Buffer | null;
+      sms_credential_ciphertext: Buffer | null;
     }>`
       SELECT
         d.id::text AS id,
@@ -739,7 +738,7 @@ const signMessagingDeliveryRead = defineQuery({
         ms.zns_reminder_template_id,
         ms.sms_webhook_url,
         ms.sms_credential_key_id,
-        ms.sms_credential_envelope
+        ms.sms_credential_ciphertext
       FROM ludy_sign.messaging_delivery d
       JOIN ludy_sign.envelope e
         ON e.org_id = d.org_id AND e.id = d.envelope_id
@@ -794,7 +793,7 @@ const signMessagingDeliveryRead = defineQuery({
       !row.sms_enabled ||
       !row.sms_webhook_url ||
       !row.sms_credential_key_id ||
-      !row.sms_credential_envelope
+      !row.sms_credential_ciphertext
     ) {
       return null;
     }
@@ -814,7 +813,7 @@ const signMessagingDeliveryRead = defineQuery({
       znsTemplateId: null,
       smsWebhookUrl: row.sms_webhook_url,
       smsCredentialKeyId: row.sms_credential_key_id,
-      smsCredentialEnvelopeBase64: Buffer.from(row.sms_credential_envelope).toString('base64'),
+      smsCredentialEnvelopeBase64: Buffer.from(row.sms_credential_ciphertext).toString('base64'),
     };
   },
 });
@@ -824,19 +823,13 @@ const signMessagingDeliveryClaim = defineCommand({
   input: z.strictObject({
     deliveryId: zId,
   }),
-  risk: 'R2',
+  risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  // May return a transient 6-digit OTP code strictly in memory to the outbound worker; never cache in idempotency_key.
-  noIdempotency: true,
   writes: [
-    tableWrite(signManifest.tables, 'ludy_sign', 'messaging_delivery', ['status', 'claimed_at', 'settled_at', 'error_code', 'updated_at']),
-    tableWrite(signManifest.tables, 'ludy_sign', 'signing_otp', ['otp_sha256', 'expires_at']),
+    tableWrite(signManifest.tables, 'ludy_sign', 'messaging_delivery', ['status', 'claimed_at', 'updated_at']),
   ],
-  handler: async (
-    ctx,
-    input,
-  ): Promise<{ claimed: boolean; otpCode: string | null; otpExpiresAt: string | null }> => {
+  handler: async (ctx, input): Promise<{ claimed: boolean }> => {
     assertSystem(ctx);
 
     const claimed = await ctx.trx
@@ -849,56 +842,20 @@ const signMessagingDeliveryClaim = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.deliveryId)
       .where('status', '=', 'queued')
-      .returning(['id', 'kind', 'signer_id', 'otp_id'])
+      .returning(['id', 'kind'])
       .executeTakeFirst();
 
     if (!claimed) {
-      return { claimed: false, otpCode: null, otpExpiresAt: null };
-    }
-
-    if (claimed.kind === 'otp') {
-      if (!claimed.otp_id) {
-        await ctx.trx
-          .updateTable('ludy_sign.messaging_delivery')
-          .set({ status: 'failed', error_code: 'OTP_ID_MISSING', settled_at: ctx.now, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', claimed.id)
-          .execute();
-        return { claimed: false, otpCode: null, otpExpiresAt: null };
-      }
-      const minExp = new Date(Math.max(ctx.now.getTime(), Date.now()) + OTP_TTL_MS);
-      const { rows } = await sql<{
-        data: { otpId: string; signerId: string; code: string; expiresAt: string } | null;
-      }>`
-        SELECT ludy_sign.public_otp_issue(
-          ${claimed.otp_id}::uuid,
-          ${minExp}::timestamptz,
-          ${ctx.now}::timestamptz
-        ) AS data
-      `.execute(ctx.trx);
-      const data = rows[0]?.data ?? null;
-      if (!data || data.signerId !== claimed.signer_id) {
-        await ctx.trx
-          .updateTable('ludy_sign.messaging_delivery')
-          .set({ status: 'failed', error_code: 'OTP_EXPIRED_BEFORE_SEND', settled_at: ctx.now, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', claimed.id)
-          .execute();
-        return { claimed: false, otpCode: null, otpExpiresAt: null };
-      }
-      ctx.audit({ deliveryId: claimed.id, kind: claimed.kind, claimed: true });
-      return { claimed: true, otpCode: data.code, otpExpiresAt: data.expiresAt };
+      return { claimed: false };
     }
 
     ctx.audit({ deliveryId: claimed.id, kind: claimed.kind, claimed: true });
-    return { claimed: true, otpCode: null, otpExpiresAt: null };
+    return { claimed: true };
   },
 });
 
 const signMessagingDeliverySettle = defineCommand({
   name: 'sign.messaging.delivery_settle',
-  runsWhenOff:
-    'records the final outcome of an eSign ZNS or SMS delivery so monthly cap accounting stays accurate when the app is switched off',
   input: z.strictObject({
     deliveryId: zId,
     status: z.enum(['sent', 'failed', 'unknown']),

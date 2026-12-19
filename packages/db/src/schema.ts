@@ -4044,6 +4044,24 @@ export type SignAnchorProviderKind = (typeof SIGN_ANCHOR_PROVIDER_KINDS)[number]
 export const SIGN_ANCHOR_STATUSES = ['pending', 'anchored', 'failed', 'skipped'] as const;
 export type SignAnchorStatus = (typeof SIGN_ANCHOR_STATUSES)[number];
 
+export const SIGN_MESSAGING_CHANNELS = ['zns', 'sms'] as const;
+export type SignMessagingChannel = (typeof SIGN_MESSAGING_CHANNELS)[number];
+
+export const SIGN_MESSAGING_KINDS = ['otp', 'invite', 'reminder'] as const;
+export type SignMessagingKind = (typeof SIGN_MESSAGING_KINDS)[number];
+
+export const SIGN_MESSAGING_STATUSES = ['queued', 'claimed', 'sent', 'failed', 'unknown'] as const;
+export type SignMessagingStatus = (typeof SIGN_MESSAGING_STATUSES)[number];
+
+export type SignMessagingDeliveryTable = Refine<
+  G.SignMessagingDeliveryTable,
+  {
+    channel: SignMessagingChannel;
+    kind: SignMessagingKind;
+    status: Generated<SignMessagingStatus>;
+  }
+>;
+
 export type SignEnvelopeAnchorReceiptTable = Refine<
   G.SignEnvelopeAnchorReceiptTable,
   {
@@ -4432,7 +4450,7 @@ type Refined = Tables<{
   'ludy_sign.folder': SignFolderTable;
   'ludy_sign.kyc_check': SignKycCheckTable;
   'ludy_sign.member_signature': SignMemberSignatureTable;
-  'ludy_sign.messaging_delivery': G.SignMessagingDeliveryTable;
+  'ludy_sign.messaging_delivery': SignMessagingDeliveryTable;
   'ludy_sign.messaging_settings': G.SignMessagingSettingsTable;
   'ludy_sign.org_stamp': SignOrgStampTable;
   'ludy_sign.playbook_check': SignPlaybookCheckTable;

@@ -180,18 +180,16 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
       },
     });
 
-    runtime = new Runtime({
-      db,
-      commands: [...kernelCmds, ...signCommands],
-      queries: [...kernelQrys, ...signQueries],
+    runtime = new Runtime(db, {
       manifests: TEST_MANIFESTS,
-    });
-    workerRuntime = new Runtime({
-      db: workerDb,
-      commands: [...kernelCmds, ...signCommands],
-      queries: [...kernelQrys, ...signQueries],
+    })
+      .register({ commands: kernelCmds, queries: kernelQrys })
+      .register({ commands: signCommands, queries: signQueries });
+    workerRuntime = new Runtime(workerDb, {
       manifests: TEST_MANIFESTS,
-    });
+    })
+      .register({ commands: kernelCmds, queries: kernelQrys })
+      .register({ commands: signCommands, queries: signQueries });
 
     await adminSql(
       `INSERT INTO ludy_kernel.tenant (org_id, slug, name, status) VALUES ($1, 'msg-org', 'Msg Org', 'active')`,
@@ -402,21 +400,26 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     });
     expect(znsReq).toMatchObject({ status: 'ok', sent: true, channel: 'zns', maskedPhone: '090****567' });
 
-    const del1 = await adminSql<{ id: string; status: string }>(
-      `SELECT id::text, status FROM ludy_sign.messaging_delivery WHERE org_id = $1 AND envelope_id = $2 AND channel = 'zns'`,
+    const del1 = await adminSql<{ id: string; status: string; otp_id: string }>(
+      `SELECT id::text, status, otp_id::text FROM ludy_sign.messaging_delivery WHERE org_id = $1 AND envelope_id = $2 AND channel = 'zns'`,
       [orgId, env1.envelopeId],
     );
     expect(del1.rows[0]?.status).toBe('queued');
     const deliveryId1 = del1.rows[0]!.id;
 
-    // Worker claims delivery -> mints 6-digit OTP in memory; onlyUnclaimed settle must NOT overwrite claimed row.
-    const claim1 = await workerRuntime.execute<{ claimed: boolean; otpCode: string | null }>(
+    // Worker claims delivery -> mints 6-digit OTP via sign.public.otp_mail_data; onlyUnclaimed settle must NOT overwrite claimed row.
+    const claim1 = await workerRuntime.execute<{ claimed: boolean }>(
       'sign.messaging.delivery_claim',
       { deliveryId: deliveryId1 },
       { actor: sysActor, orgId },
     );
     expect(claim1.claimed).toBe(true);
-    expect(claim1.otpCode).toMatch(/^\d{6}$/);
+    const minted1 = await workerRuntime.execute<{ code: string } | null>(
+      'sign.public.otp_mail_data',
+      { signerId: env1.signerId, otpId: del1.rows[0]!.otp_id },
+      { actor: sysActor, orgId },
+    );
+    expect(minted1?.code).toMatch(/^\d{6}$/);
 
     const skippedUnclaimed = await workerRuntime.execute<{ settled: boolean }>(
       'sign.messaging.delivery_settle',
@@ -435,7 +438,7 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     // Verify ZNS OTP -> ok: true and signing_event records otpChannel = 'zns'.
     const verify1 = await runtime.orgless(async (q) => {
       const { rows } = await sql<{ res: Record<string, unknown> }>`
-        SELECT ludy_sign.public_verify_otp(${env1.tokenHash}, ${claim1.otpCode!}, NULL, 'test-ua') AS res
+        SELECT ludy_sign.public_verify_otp(${env1.tokenHash}, ${minted1!.code}, NULL, 'test-ua') AS res
       `.execute(q);
       return rows[0]?.res ?? null;
     });
@@ -473,21 +476,26 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     });
     expect(smsReq).toMatchObject({ status: 'ok', sent: true, channel: 'sms' });
 
-    const delSms = await adminSql<{ id: string }>(
-      `SELECT id::text FROM ludy_sign.messaging_delivery WHERE org_id = $1 AND envelope_id = $2 AND channel = 'sms'`,
+    const delSms = await adminSql<{ id: string; otp_id: string }>(
+      `SELECT id::text, otp_id::text FROM ludy_sign.messaging_delivery WHERE org_id = $1 AND envelope_id = $2 AND channel = 'sms'`,
       [orgId, env2.envelopeId],
     );
-    const claimSms = await workerRuntime.execute<{ claimed: boolean; otpCode: string | null }>(
+    const claimSms = await workerRuntime.execute<{ claimed: boolean }>(
       'sign.messaging.delivery_claim',
       { deliveryId: delSms.rows[0]!.id },
       { actor: sysActor, orgId },
     );
     expect(claimSms.claimed).toBe(true);
-    expect(claimSms.otpCode).toMatch(/^\d{6}$/);
+    const mintedSms = await workerRuntime.execute<{ code: string } | null>(
+      'sign.public.otp_mail_data',
+      { signerId: env2.signerId, otpId: delSms.rows[0]!.otp_id },
+      { actor: sysActor, orgId },
+    );
+    expect(mintedSms?.code).toMatch(/^\d{6}$/);
 
     const verifySms = await runtime.orgless(async (q) => {
       const { rows } = await sql<{ res: Record<string, unknown> }>`
-        SELECT ludy_sign.public_verify_otp(${env2.tokenHash}, ${claimSms.otpCode!}, NULL, 'test-ua') AS res
+        SELECT ludy_sign.public_verify_otp(${env2.tokenHash}, ${mintedSms!.code}, NULL, 'test-ua') AS res
       `.execute(q);
       return rows[0]?.res ?? null;
     });
