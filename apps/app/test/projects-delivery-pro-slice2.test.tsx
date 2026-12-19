@@ -4,6 +4,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { renderLazyToStaticMarkup } from './render-lazy.ts';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -334,7 +335,7 @@ describe('Projects Delivery Pro Slice 2 CSV & UI (#6487, ADR-0065)', () => {
     expect(enHtml).toContain('Export CSV');
   });
 
-  it('renders Analytics tab inside ProjectDetailView and mounts ProjectDeliveryAnalyticsPanel when initialView is analytics', () => {
+  it('renders Analytics tab inside ProjectDetailView and mounts ProjectDeliveryAnalyticsPanel when initialView is analytics', async () => {
     const cycle = sampleCycle();
     const board: ProjectBoard = {
       project: {
@@ -377,7 +378,7 @@ describe('Projects Delivery Pro Slice 2 CSV & UI (#6487, ADR-0065)', () => {
       sampleAnalytics(),
     );
 
-    const html = renderToStaticMarkup(wrap('vi', <ProjectDetailView initialView="analytics" />));
+    const html = await renderLazyToStaticMarkup(wrap('vi', <ProjectDetailView initialView="analytics" />));
     expect(html).toContain('project-tabs-more-trigger');
     expect(html).toContain('data-active-tab="analytics"');
     expect(html).toContain('project-delivery-analytics-panel');

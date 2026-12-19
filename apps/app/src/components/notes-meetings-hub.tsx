@@ -4,7 +4,7 @@
 // for 1-click private Meeting Prep Note creation (100% deterministic, zero AI calls).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { AgendaEvent, MeetingListItem, NoteSummary, NoteVisibility, NotebookSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -21,7 +21,13 @@ import { buildMeetingPrepNoteDraft, findExistingMeetingPrepNote } from '../lib/n
 import { useDefaultMeetingNotebookPref } from '../lib/notes-nav-prefs.ts';
 import { toast } from '../lib/toast.ts';
 import { meetingsInstalled } from './linked-meetings.tsx';
-import { NoteTranscriptDialog, type NoteTranscriptDialogCreatedResult } from './notes/note-transcript-dialog.tsx';
+import type { NoteTranscriptDialogCreatedResult } from './notes/note-transcript-dialog.tsx';
+
+const LazyNoteTranscriptDialog = lazy(() =>
+  import('./notes/note-transcript-dialog.tsx').then((m) => ({
+    default: m.NoteTranscriptDialog,
+  })),
+);
 import { refreshNotes } from './notes-panel.tsx';
 import { ErrorText } from './ui.tsx';
 
@@ -389,21 +395,25 @@ export function NotesMeetingsHub({
       {saveSummary.error && <ErrorText>{errorMessage(saveSummary.error)}</ErrorText>}
       {createPrepNote.error && <ErrorText>{errorMessage(createPrepNote.error)}</ErrorText>}
 
-      <NoteTranscriptDialog
-        open={transcriptOpen}
-        onOpenChange={setTranscriptOpen}
-        slug={slug}
-        notebooks={notebooks}
-        defaultNotebookId={resolvedDefaultNotebookId}
-        onOpenNote={onOpenNote}
-        onCreated={(res) => {
-          if (onTranscriptNoteCreated) {
-            onTranscriptNoteCreated(res);
-          } else {
-            onOpenNote(res.noteId, { visibility: res.visibility, notebookId: res.notebookId });
-          }
-        }}
-      />
+      {transcriptOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteTranscriptDialog
+            open={transcriptOpen}
+            onOpenChange={setTranscriptOpen}
+            slug={slug}
+            notebooks={notebooks}
+            defaultNotebookId={resolvedDefaultNotebookId}
+            onOpenNote={onOpenNote}
+            onCreated={(res) => {
+              if (onTranscriptNoteCreated) {
+                onTranscriptNoteCreated(res);
+              } else {
+                onOpenNote(res.noteId, { visibility: res.visibility, notebookId: res.notebookId });
+              }
+            }}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }
