@@ -120,11 +120,6 @@ function TemplateForm({
 }) {
   const t = useTranslations('minutesTemplates');
   const focusLater = useFocusLater();
-  const submitting = useRef(false);
-  // The lock opens again once the save has finished (or failed), so a retry works.
-  useEffect(() => {
-    if (!pending) submitting.current = false;
-  }, [pending]);
   const idBase = template?.id ?? 'new';
   const [name, setName] = useState(template?.name ?? '');
   const [sections, setSections] = useState<DraftSection[]>(
@@ -160,8 +155,8 @@ function TemplateForm({
       }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!ready || pending || submitting.current) return;
-        submitting.current = true;
+        // The parent's own lock (a ref) closes the gap before React draws `pending`.
+        if (!ready || pending) return;
         onSubmit(name, sections);
       }}
     >
@@ -182,7 +177,7 @@ function TemplateForm({
           className="max-md:min-h-11"
           value={name}
           maxLength={TEMPLATE_NAME_MAX}
-          disabled={pending}
+          readOnly={pending}
           onChange={(e) => setName(e.target.value)}
         />
       </div>
@@ -253,7 +248,7 @@ function TemplateForm({
                 className="max-md:min-h-11"
                 value={s.title}
                 maxLength={SECTION_TITLE_MAX}
-                disabled={pending}
+                readOnly={pending}
                 aria-invalid={isDuplicateTitle || undefined}
                 aria-describedby={isDuplicateTitle ? `mt-dup-${idBase}-${i}` : undefined}
                 onChange={(e) => change(i, { title: e.target.value })}
@@ -275,7 +270,7 @@ function TemplateForm({
                 id={`mt-hint-${idBase}-${i}`}
                 value={s.hint}
                 maxLength={SECTION_HINT_MAX}
-                disabled={pending}
+                readOnly={pending}
                 rows={2}
                 onChange={(e) => change(i, { hint: e.target.value })}
               />
@@ -484,6 +479,7 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
   const mounted = useMounted();
   const [open, setOpen] = useState(false);
   const [round, setRound] = useState(0);
+  const creating = useRef(false);
   const create = useMutation({
     mutationFn: (v: { name: string; sections: DraftSection[] }) =>
       orpc.meetings.template.create.call({ name: v.name, sections: v.sections.map(({ title, hint }) => ({ title, hint })) }),
@@ -494,6 +490,9 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
       setRound((r) => r + 1);
       toast(t('created'), 'success');
       focusLater('mt-new-open');
+    },
+    onSettled: () => {
+      creating.current = false;
     },
   });
   if (activeCount >= TEMPLATES_ACTIVE_MAX) return <p className="mt-3 text-xs text-muted-foreground">{t('limit', { max: String(TEMPLATES_ACTIVE_MAX) })}</p>;
@@ -521,7 +520,11 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
       submitLabel={t('createSubmit')}
       pending={create.isPending}
       error={create.error}
-      onSubmit={(name, sections) => create.mutate({ name, sections })}
+      onSubmit={(name, sections) => {
+        if (creating.current) return;
+        creating.current = true;
+        create.mutate({ name, sections });
+      }}
       onCancel={() => {
         create.reset();
         setOpen(false);
