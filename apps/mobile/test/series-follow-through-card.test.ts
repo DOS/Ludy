@@ -525,7 +525,9 @@ function findCardBodyWithoutModal(node: ReactNode): ReactNode {
   const props = node.props as Record<string, unknown>;
   const children = props['children'];
   if (!Array.isArray(children)) return node;
-  return children.filter((child) => !(isValidElement(child) && child.type === stubComponents.Modal));
+  return children.filter(
+    (child) => !(isValidElement(child) && Object.is(child.type, stubComponents.Modal)),
+  );
 }
 
 function createCardDriver() {
