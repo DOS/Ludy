@@ -5498,3 +5498,140 @@ export const zProjectExpenseCostAuditResult = z.object({
   humanApprovalRequired: z.literal(true),
 });
 export type ProjectExpenseCostAuditResult = z.infer<typeof zProjectExpenseCostAuditResult>;
+
+// Wave 32A Slice 3 (#10315, docs/plan/cross-app-deep-linking.md section 6 Wave 2A):
+// Metered @Vy Scope-to-Plan Kickoff Advisor contracts.
+export const PROJECT_CRM_KICKOFF_PLAN_LINES_MAX = 30;
+export const PROJECT_CRM_KICKOFF_PLAN_MILESTONES_MAX = 12;
+export const PROJECT_CRM_KICKOFF_PLAN_TASKS_PER_MILESTONE_MAX = 4;
+export const PROJECT_CRM_KICKOFF_PLAN_TOTAL_TASKS_MAX = 36;
+export const PROJECT_CRM_KICKOFF_PLAN_RISKS_MAX = 6;
+export const PROJECT_CRM_KICKOFF_PLAN_ONBOARDING_MAX = 8;
+export const PROJECT_CRM_KICKOFF_PLAN_EXISTING_MILESTONES_MAX = 50;
+
+export const PROJECT_CRM_KICKOFF_PLAN_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'refused',
+  'empty',
+  'failed',
+  'forbidden',
+] as const;
+export type ProjectCrmKickoffPlanAiState = (typeof PROJECT_CRM_KICKOFF_PLAN_AI_STATES)[number];
+export const zProjectCrmKickoffPlanAiState = z.enum(PROJECT_CRM_KICKOFF_PLAN_AI_STATES);
+
+export const PROJECT_CRM_KICKOFF_PLAN_FALLBACK_REASONS = [
+  'ai_off',
+  'paused',
+  'budget',
+  'busy',
+  'refused',
+  'empty',
+  'failed',
+  'forbidden',
+] as const;
+export type ProjectCrmKickoffPlanFallbackReason = (typeof PROJECT_CRM_KICKOFF_PLAN_FALLBACK_REASONS)[number];
+export const zProjectCrmKickoffPlanFallbackReason = z.enum(PROJECT_CRM_KICKOFF_PLAN_FALLBACK_REASONS);
+
+export const PROJECT_CRM_KICKOFF_PLAN_RISK_SEVERITIES = ['low', 'medium', 'high'] as const;
+export type ProjectCrmKickoffPlanRiskSeverity = (typeof PROJECT_CRM_KICKOFF_PLAN_RISK_SEVERITIES)[number];
+export const zProjectCrmKickoffPlanRiskSeverity = z.enum(PROJECT_CRM_KICKOFF_PLAN_RISK_SEVERITIES);
+
+export const zProjectCrmKickoffPlanSourceInput = z
+  .strictObject({
+    projectId: zId.optional(),
+    quoteId: zId.optional(),
+    selectedLineNos: z.array(z.number().int().min(1)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.projectId === undefined && v.quoteId === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide at least one of projectId or quoteId',
+        path: ['projectId'],
+      });
+    }
+  });
+export type ProjectCrmKickoffPlanSourceInput = z.input<typeof zProjectCrmKickoffPlanSourceInput>;
+
+export const zProjectCrmKickoffPlanInput = z
+  .strictObject({
+    projectId: zId.optional(),
+    quoteId: zId.optional(),
+    selectedLineNos: z.array(z.number().int().min(1)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
+    language: z.enum(['vi', 'en']).default('vi'),
+  })
+  .superRefine((v, ctx) => {
+    if (v.projectId === undefined && v.quoteId === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide at least one of projectId or quoteId',
+        path: ['projectId'],
+      });
+    }
+  });
+export type ProjectCrmKickoffPlanInput = z.input<typeof zProjectCrmKickoffPlanInput>;
+
+export const zProjectCrmKickoffPlanTask = z.object({
+  title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX),
+  description: z.string().trim().max(1000).nullable(),
+  priority: zProjectTaskPriority,
+  dueOffsetDays: z.number().int().min(0).max(365),
+});
+export type ProjectCrmKickoffPlanTask = z.infer<typeof zProjectCrmKickoffPlanTask>;
+
+export const zProjectCrmKickoffPlanMilestone = z.object({
+  name: z.string().trim().min(1).max(PROJECT_MILESTONE_NAME_MAX),
+  description: z.string().trim().max(PROJECT_MILESTONE_DESCRIPTION_MAX).nullable(),
+  targetOffsetDays: z.number().int().min(0).max(365),
+  billableAmount: zProjectMilestoneBillableAmount.nullable(),
+  billingCurrency: zProjectBudgetCurrency,
+  sourceLineNos: z.array(z.number().int().min(1)).min(1).max(PROJECT_CRM_KICKOFF_PLAN_LINES_MAX),
+  tasks: z.array(zProjectCrmKickoffPlanTask).min(1).max(PROJECT_CRM_KICKOFF_PLAN_TASKS_PER_MILESTONE_MAX),
+});
+export type ProjectCrmKickoffPlanMilestone = z.infer<typeof zProjectCrmKickoffPlanMilestone>;
+
+export const zProjectCrmKickoffPlanRisk = z.object({
+  title: z.string().trim().min(1).max(160),
+  severity: zProjectCrmKickoffPlanRiskSeverity,
+  mitigation: z.string().trim().min(1).max(360),
+});
+export type ProjectCrmKickoffPlanRisk = z.infer<typeof zProjectCrmKickoffPlanRisk>;
+
+export const zProjectCrmKickoffPlanPlaybookRecommendation = z.object({
+  playbookId: zId,
+  name: z.string(),
+  cadence: z.string(),
+  stepCount: z.number().int().nonnegative(),
+  reason: z.string().trim().min(1).max(280),
+});
+export type ProjectCrmKickoffPlanPlaybookRecommendation = z.infer<
+  typeof zProjectCrmKickoffPlanPlaybookRecommendation
+>;
+
+export const zProjectCrmKickoffPlanResult = z.object({
+  projectId: zId.nullable(),
+  quoteId: zId,
+  quoteNumber: z.string(),
+  dealId: zId,
+  clientName: z.string().nullable(),
+  currency: zProjectBudgetCurrency,
+  language: z.enum(['vi', 'en']),
+  asOfDate: zLocalDate,
+  aiState: zProjectCrmKickoffPlanAiState,
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: zProjectCrmKickoffPlanFallbackReason.optional(),
+  tainted: z.boolean(),
+  humanApprovalRequired: z.literal(true),
+  truncatedLinesCount: z.number().int().nonnegative(),
+  existingMilestoneNames: z.array(z.string()).max(PROJECT_CRM_KICKOFF_PLAN_EXISTING_MILESTONES_MAX),
+  summary: z.string(),
+  milestones: z.array(zProjectCrmKickoffPlanMilestone).max(PROJECT_CRM_KICKOFF_PLAN_MILESTONES_MAX),
+  kickoffRisks: z.array(zProjectCrmKickoffPlanRisk).max(PROJECT_CRM_KICKOFF_PLAN_RISKS_MAX),
+  onboardingChecklist: z.array(z.string()).max(PROJECT_CRM_KICKOFF_PLAN_ONBOARDING_MAX),
+  recommendedPlaybook: zProjectCrmKickoffPlanPlaybookRecommendation.nullable(),
+});
+export type ProjectCrmKickoffPlanResult = z.infer<typeof zProjectCrmKickoffPlanResult>;

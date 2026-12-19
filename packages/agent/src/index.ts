@@ -97,6 +97,7 @@ export * from './project-cash-gap-brief.ts';
 export * from './project-retainer-advisor.ts';
 export * from './project-sop-advisor.ts';
 export * from './project-expense-cost-audit.ts';
+export * from './project-crm-kickoff.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';
 export * from './project-bulk-triage.ts';

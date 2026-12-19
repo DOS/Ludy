@@ -507,6 +507,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.overview',
       'projects.project.by_crm_source',
+      'projects.project.crm_kickoff_plan_source',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.extension_link_targets',

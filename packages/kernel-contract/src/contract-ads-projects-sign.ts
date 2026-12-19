@@ -264,6 +264,8 @@ import {
   zProjectRetainerUpdateConfigInput,
   zProjectBudgetHealthBriefInput,
   zProjectBudgetHealthBriefResult,
+  zProjectCrmKickoffPlanInput,
+  zProjectCrmKickoffPlanResult,
   zProjectTimeUpdateFields,
   validTimeLogRange,
   validTimeUpdateRange,
@@ -1513,6 +1515,7 @@ export const projectsContract = {
     daily_brief: oc.input(zTeamworkMobileDailyBriefInput).output(zTeamworkMobileDailyBriefResult),
   },
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
+  crmKickoffPlan: oc.input(zProjectCrmKickoffPlanInput).output(zProjectCrmKickoffPlanResult),
   expenses: {
     list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),
     create: oc
