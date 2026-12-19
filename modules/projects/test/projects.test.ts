@@ -603,7 +603,9 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.kickoff_from_note.') ||
         command.name.startsWith('projects.weekly_status.') ||
-        command.name === 'projects.handover_pack.save_retro_to_wiki'
+        command.name === 'projects.handover_pack.save_retro_to_wiki' ||
+        command.name === 'projects.expense.propose_finance_voucher' ||
+        command.name === 'projects.expense.create_passthrough_invoice_draft'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

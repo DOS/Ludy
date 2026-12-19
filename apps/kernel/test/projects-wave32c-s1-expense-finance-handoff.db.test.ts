@@ -928,6 +928,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
               SET state = 'issued',
                   provider_ref = 'sbx-test',
                   issued_number = 'C26TAA/1',
+                  submitted_at = pg_catalog.now(),
                   issued_at = pg_catalog.now()
             WHERE org_id = $1 AND id = $2`,
           [env.orgId, rebilled.financeInvoiceDraftId],
