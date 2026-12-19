@@ -35,7 +35,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -11812,6 +11812,39 @@ export function createRpcHandler(
             ...created,
             createdSopNoteIds: createdSopNotes.map((n) => n.id),
             createdSopNotes,
+          };
+        }),
+      ),
+      byCrmSource: os.projects.byCrmSource.handler(projectsQuery('projects.project.by_crm_source')),
+      createFromCrmQuote: os.projects.createFromCrmQuote.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          if (rest.enableClientPortal === true) {
+            // Generate capability token & hash at the RPC edge so plaintext tokens are never stored in idempotency_key.
+            // Omit idempotencyKey (mirroring projects.portal.linkCreate) so retries do not hit idempotency payload-hash
+            // mismatch while project_crm_quote_uq guarantees single-project uniqueness per quote.
+            const token = randomBytes(32).toString('base64url');
+            const portalTokenHash = sha256Hex(token);
+            const created = await runtime.execute<ProjectCreateFromCrmQuoteResult>(
+              'projects.project.create_from_crm_quote',
+              { ...rest, portalTokenHash },
+              { actor, orgId },
+            );
+            return {
+              ...created,
+              portalToken: created.portalLinkId ? token : null,
+              portalPath: created.portalLinkId ? `${PROJECT_PORTAL_PAGE_PREFIX}/${token}` : null,
+            };
+          }
+          const created = await runtime.execute<ProjectCreateFromCrmQuoteResult>(
+            'projects.project.create_from_crm_quote',
+            rest,
+            { actor, orgId, idempotencyKey },
+          );
+          return {
+            ...created,
+            portalToken: null,
+            portalPath: null,
           };
         }),
       ),
