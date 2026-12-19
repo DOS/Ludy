@@ -57,7 +57,11 @@ describe('Wave 32C Slice 1: expense Finance handoff decimal & FX helpers (#10251
       /lớn hơn hoặc bằng 1 đồng/,
     );
     expect(convertExpenseToInvoiceUnitPriceVnd('1500000.2500', 'VND', undefined)).toEqual({
-      unitPriceVnd: '1500000.2500',
+      unitPriceVnd: '1500000',
+      appliedRate: null,
+    });
+    expect(convertExpenseToInvoiceUnitPriceVnd('2500000.5000', 'VND', undefined)).toEqual({
+      unitPriceVnd: '2500001',
       appliedRate: null,
     });
     expect(() => convertExpenseToInvoiceUnitPriceVnd('1500000.2500', 'VND', '25000')).toThrowError(

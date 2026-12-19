@@ -17,6 +17,7 @@ import {
   zProjectExpensePassthroughHandoffInput,
   zProjectExpenseProposeFinanceVoucherInput,
   zProjectExpenseResetRejectedProposalInput,
+  zVoucherCode,
   type ProjectBudgetCurrency,
   type ProjectExpenseCategory,
   type ProjectExpenseCreatePassthroughInvoiceDraftResult,
@@ -177,18 +178,16 @@ export function convertExpenseToInvoiceUnitPriceVnd(
         'Chi phí bằng VND không sử dụng tỷ giá quy đổi',
       );
     }
-    const wholeDong = amountDec.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-    if (wholeDong.lessThanOrEqualTo(0)) {
+    const rounded = amountDec.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    const unitPriceVnd = rounded.toFixed(0);
+    if (rounded.lessThanOrEqualTo(0)) {
       throw new DomainError(
         'PROJECT_EXPENSE_INVALID_VND_AMOUNT',
         422,
         'Đơn giá hóa đơn VND phải lớn hơn hoặc bằng 1 đồng sau khi làm tròn',
       );
     }
-    const rounded = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
-    const unitPriceVnd = rounded.toFixed(4);
-    const intPart = unitPriceVnd.split('.')[0] ?? '';
-    if (intPart.length > EINVOICE_UNIT_PRICE_MAX_INT_DIGITS) {
+    if (unitPriceVnd.length > EINVOICE_UNIT_PRICE_MAX_INT_DIGITS) {
       throw new DomainError(
         'PROJECT_EXPENSE_INVALID_VND_AMOUNT',
         422,
@@ -289,18 +288,15 @@ function buildSuggestedPassthroughRef(projectId: string, now: Date): string {
   return `EXP-${projectId.slice(0, 8).toUpperCase()}-${dayCompact}`.slice(0, PROJECT_EXPENSE_INVOICE_REF_MAX);
 }
 
-interface InboxProposalLookupResult {
+interface ResolvedProposalRow {
   id: string;
   status: string;
   command: string;
   decidedAt: string | null;
   decisionNote: string | null;
-  voided?: boolean;
-  result: {
-    journalEntryId?: string;
-    voucherId?: string;
-    voucherCode?: string;
-  } | null;
+  journalEntryId: string | null;
+  voucherId: string | null;
+  voucherCode: string | null;
 }
 
 interface FinanceDraftLookupResult {
@@ -308,6 +304,127 @@ interface FinanceDraftLookupResult {
   state: string;
   total: string;
   issuedNumber?: string | null;
+}
+
+const MAX_RESUBMIT_CHAIN_DEPTH = 20;
+
+async function loadLatestProposalsByRootId(
+  trx: QueryContext['trx'],
+  orgId: string,
+  rootProposalIds: readonly string[],
+): Promise<Map<string, ResolvedProposalRow>> {
+  const uniqueIds = [...new Set(rootProposalIds.map(canonicalUuid))];
+  const byRoot = new Map<string, ResolvedProposalRow>();
+  if (uniqueIds.length === 0) return byRoot;
+
+  // Single batched recursive CTE over ludy_kernel.proposal (RLS enforces both org_id and le_scope).
+  // Follows kernel.proposal.resubmit chains (indexed uniquely by org_id, resubmitted_from) to the
+  // newest proposal in each chain without N+1 kernel.inbox.get lookups.
+  const { rows } = await sql<{
+    root_id: string;
+    id: string;
+    status: string;
+    command: string;
+    decided_at: Date | string | null;
+    decision_note: string | null;
+    result: unknown;
+  }>`
+    WITH RECURSIVE chain AS (
+      SELECT
+        p.id AS root_id,
+        p.id,
+        p.status,
+        p.command,
+        p.decided_at,
+        p.decision_note,
+        p.result,
+        0 AS depth,
+        ARRAY[p.id] AS path
+      FROM ludy_kernel.proposal p
+      WHERE p.org_id = ${orgId}::uuid
+        AND p.id = ANY(${uniqueIds}::uuid[])
+      UNION ALL
+      SELECT
+        c.root_id,
+        nxt.id,
+        nxt.status,
+        nxt.command,
+        nxt.decided_at,
+        nxt.decision_note,
+        nxt.result,
+        c.depth + 1 AS depth,
+        c.path || nxt.id AS path
+      FROM chain c
+      JOIN ludy_kernel.proposal nxt
+        ON nxt.org_id = ${orgId}::uuid
+       AND nxt.resubmitted_from = c.id
+      WHERE c.depth < ${MAX_RESUBMIT_CHAIN_DEPTH}
+        AND NOT (nxt.id = ANY(c.path))
+    )
+    SELECT DISTINCT ON (root_id)
+      root_id,
+      id,
+      status,
+      command,
+      decided_at,
+      decision_note,
+      result
+    FROM chain
+    ORDER BY root_id, depth DESC`.execute(trx);
+
+  for (const row of rows) {
+    const rawResult =
+      row.result !== null && typeof row.result === 'object'
+        ? (row.result as { journalEntryId?: unknown; voucherId?: unknown; code?: unknown })
+        : null;
+    const journalEntryId =
+      typeof rawResult?.journalEntryId === 'string' ? rawResult.journalEntryId : null;
+    const voucherId =
+      journalEntryId !== null && typeof rawResult?.voucherId === 'string'
+        ? rawResult.voucherId
+        : null;
+    const voucherCode =
+      voucherId !== null && zVoucherCode.safeParse(rawResult?.code).success
+        ? (rawResult?.code as string)
+        : null;
+    byRoot.set(canonicalUuid(row.root_id), {
+      id: row.id,
+      status: row.status,
+      command: row.command,
+      decidedAt: row.decided_at === null ? null : toIso(row.decided_at),
+      decisionNote: row.decision_note,
+      journalEntryId,
+      voucherId,
+      voucherCode,
+    });
+  }
+
+  return byRoot;
+}
+
+async function loadVoidedProposalIds(
+  ctx: Pick<QueryContext, 'query' | 'installed' | 'appEnabled'>,
+  executedProposalIds: readonly string[],
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(executedProposalIds.map(canonicalUuid))];
+  if (uniqueIds.length === 0 || !(await isFinanceActive(ctx))) {
+    return new Set();
+  }
+  try {
+    const lookup = await ctx.query<string[]>('finance.documents.voided_proposals', {
+      proposalIds: uniqueIds,
+    });
+    return new Set(lookup.status === 'ok' ? lookup.value.map(canonicalUuid) : []);
+  } catch (err) {
+    if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
+      return new Set();
+    }
+    throw err;
+  }
+}
+
+function isProposalResettable(status: string, voided: boolean): boolean {
+  return RESETTABLE_PROPOSAL_STATUSES.has(status) || (status === 'executed' && voided);
 }
 
 export const projectExpenseProposeFinanceVoucher = defineCommand({
@@ -550,30 +667,23 @@ export const projectExpenseResetRejectedProposal = defineCommand({
       );
     }
 
-    const previousProposalId = existing.finance_voucher_proposal_id;
-    let proposalStatus: string | null = null;
-    try {
-      const lookup = await ctx.query<InboxProposalLookupResult>('kernel.inbox.get', {
-        id: previousProposalId,
-      });
-      if (lookup.status === 'ok') {
-        proposalStatus = lookup.value.status;
-      }
-    } catch (err) {
-      if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
-        proposalStatus = null;
-      } else {
-        throw err;
-      }
-    }
+    const storedProposalId = existing.finance_voucher_proposal_id;
+    const latestByRoot = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, [storedProposalId]);
+    const latest = latestByRoot.get(canonicalUuid(storedProposalId));
+    const voidedIds =
+      latest?.status === 'executed' ? await loadVoidedProposalIds(ctx, [latest.id]) : new Set<string>();
+    const isVoided = latest !== undefined && voidedIds.has(canonicalUuid(latest.id));
 
-    if (proposalStatus === null || !RESETTABLE_PROPOSAL_STATUSES.has(proposalStatus)) {
+    if (latest === undefined || !isProposalResettable(latest.status, isVoided)) {
       throw new DomainError(
         'PROJECT_EXPENSE_PROPOSAL_NOT_RESETTABLE',
         409,
-        'Chỉ có thể đặt lại khi đề xuất Tài chính đã bị từ chối, hủy hoặc lỗi (đề xuất hết hạn có thể gửi lại trực tiếp từ Hộp thư duyệt)',
+        'Chỉ có thể đặt lại khi đề xuất Tài chính đã bị từ chối, hủy, lỗi hoặc chứng từ đã bị hủy bỏ (đề xuất hết hạn có thể gửi lại trực tiếp từ Hộp thư duyệt)',
       );
     }
+
+    const previousProposalId = latest.id;
+    const previousProposalStatus = isVoided ? 'voided' : latest.status;
 
     const cleared = await ctx.trx
       .updateTable('ludy_projects.project_expense')
@@ -585,7 +695,7 @@ export const projectExpenseResetRejectedProposal = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', existing.id)
-      .where('finance_voucher_proposal_id', '=', previousProposalId)
+      .where('finance_voucher_proposal_id', '=', storedProposalId)
       .returning('id')
       .executeTakeFirst();
 
@@ -607,26 +717,27 @@ export const projectExpenseResetRejectedProposal = defineCommand({
     ctx.audit({
       projectId: project.id,
       expenseId: expense.id,
+      storedProposalId,
       previousProposalId,
-      previousProposalStatus: proposalStatus,
+      previousProposalStatus,
     });
     await ctx.emit('projects.expense.finance_proposal_reset', {
       projectId: project.id,
       expenseId: expense.id,
       previousProposalId,
-      previousProposalStatus: proposalStatus,
+      previousProposalStatus,
     });
     await ctx.activity(
       'projects.project',
       project.id,
       'projects.expense.finance_proposal_reset',
-      'Đặt lại liên kết đề xuất Tài chính bị từ chối hoặc hết hạn cho khoản chi phí dự án',
+      'Đặt lại liên kết đề xuất Tài chính cho khoản chi phí dự án',
     );
 
     return {
       expense,
       previousProposalId,
-      previousProposalStatus: proposalStatus,
+      previousProposalStatus,
       marginSummary,
     };
   },
@@ -1060,7 +1171,6 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
 
     const financeEnabled = await isFinanceActive(ctx);
 
-    const proposalById = new Map<string, InboxProposalLookupResult>();
     const proposalIds = [
       ...new Set(
         expenses
@@ -1068,22 +1178,13 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
           .filter((id): id is string => typeof id === 'string'),
       ),
     ];
-    for (const proposalId of proposalIds) {
-      try {
-        const lookup = await ctx.query<InboxProposalLookupResult>('kernel.inbox.get', {
-          id: proposalId,
-        });
-        if (lookup.status === 'ok') {
-          proposalById.set(proposalId, lookup.value);
-        }
-      } catch (err) {
-        if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
-          // Proposal outside legal-entity scope or missing: degrade gracefully.
-        } else {
-          throw err;
-        }
-      }
-    }
+    const proposalByRootId = await loadLatestProposalsByRootId(ctx.trx, ctx.orgId, proposalIds);
+    const executedProposalIds = [...proposalByRootId.values()]
+      .filter((p) => p.status === 'executed')
+      .map((p) => p.id);
+    const voidedProposalIds = financeEnabled
+      ? await loadVoidedProposalIds(ctx, executedProposalIds)
+      : new Set<string>();
 
     const draftById = new Map<
       string,
@@ -1122,11 +1223,15 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
     const items: ProjectExpenseLiveFinanceStatusItem[] = expenses.map((e) => {
       const storedStatus = e.voucher_handoff_status as ProjectExpenseVoucherHandoffStatus;
       const proposal = e.finance_voucher_proposal_id
-        ? proposalById.get(e.finance_voucher_proposal_id)
+        ? proposalByRootId.get(canonicalUuid(e.finance_voucher_proposal_id))
         : undefined;
       const draft = e.finance_invoice_draft_id
         ? draftById.get(e.finance_invoice_draft_id)
         : undefined;
+      const voucherVoided =
+        proposal !== undefined &&
+        proposal.status === 'executed' &&
+        voidedProposalIds.has(canonicalUuid(proposal.id));
 
       let effectiveVoucherStatus: ProjectExpenseLiveFinanceStatusItem['effectiveVoucherStatus'] = 'none';
       if (e.finance_voucher_proposal_id === null && storedStatus === 'none') {
@@ -1165,21 +1270,21 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
         storedStatus !== 'posted' &&
         e.finance_voucher_proposal_id !== null &&
         proposal !== undefined &&
-        RESETTABLE_PROPOSAL_STATUSES.has(proposal.status);
+        isProposalResettable(proposal.status, voucherVoided);
 
       return {
         expenseId: e.id,
         voucherHandoffStatus: storedStatus,
         effectiveVoucherStatus,
-        financeVoucherProposalId: e.finance_voucher_proposal_id,
+        financeVoucherProposalId: proposal?.id ?? e.finance_voucher_proposal_id,
         proposalStatus: proposal?.status ?? null,
         proposalCommand: proposal?.command ?? null,
         proposalDecidedAt: proposal?.decidedAt ?? null,
         proposalDecisionNote: proposal?.decisionNote ?? null,
-        voucherId: proposal?.result?.voucherId ?? null,
-        voucherCode: proposal?.result?.voucherCode ?? null,
-        journalEntryId: proposal?.result?.journalEntryId ?? null,
-        voucherVoided: Boolean(proposal?.voided),
+        voucherId: proposal?.voucherId ?? null,
+        voucherCode: proposal?.voucherCode ?? null,
+        journalEntryId: proposal?.journalEntryId ?? null,
+        voucherVoided,
         canResetProposal,
         financeInvoiceDraftId: e.finance_invoice_draft_id,
         invoiceRef: e.invoice_ref,

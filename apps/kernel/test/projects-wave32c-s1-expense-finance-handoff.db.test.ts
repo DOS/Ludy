@@ -463,7 +463,8 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     expect(reProposed.proposalId).not.toBe(journalProposed.proposalId);
     expect(reProposed.vndAmount).toBe('1950000');
 
-    // 11. Expired proposal cannot be reset (guards against double-posting via kernel.proposal.resubmit)
+    // 11. Expired proposal cannot be reset directly (guards against double-posting via kernel.proposal.resubmit),
+    // but resubmitting from Inbox is followed cleanly through resubmitted_from chains for both rejection & approval.
     await withAdmin((c) =>
       c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = $2`, [
         env.orgId,
@@ -481,6 +482,109 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       proposalStatus: 'expired',
       canResetProposal: false,
     });
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.expense.reset_rejected_proposal', {
+        projectId,
+        expenseId: expJournal.expense.id,
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_PROPOSAL_NOT_RESETTABLE', status: 409 });
+
+    // 12. Expire -> resubmit -> reject successor -> live status & reset follow resubmitted_from chain
+    const resubmittedRejected = await execFull<{ proposalId: string }>(
+      env.orgId,
+      env.owner.userId,
+      'kernel.proposal.resubmit',
+      { id: reProposed.proposalId },
+    );
+    expect(resubmittedRejected.proposalId).not.toBe(reProposed.proposalId);
+
+    const liveResubmittedPending = await queryFull<ProjectExpenseLiveFinanceStatusResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.live_finance_status',
+      { projectId, expenseIds: [expJournal.expense.id] },
+    );
+    expect(liveResubmittedPending.items[0]).toMatchObject({
+      financeVoucherProposalId: resubmittedRejected.proposalId,
+      effectiveVoucherStatus: 'pending',
+      proposalStatus: 'pending',
+      canResetProposal: false,
+    });
+
+    await execFull(env.orgId, env.admin.userId, 'kernel.proposal.reject', {
+      id: resubmittedRejected.proposalId,
+      reason: 'Từ chối bản gửi lại để chỉnh sửa chi phí',
+    });
+
+    const liveResubmittedRejected = await queryFull<ProjectExpenseLiveFinanceStatusResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.live_finance_status',
+      { projectId, expenseIds: [expJournal.expense.id] },
+    );
+    expect(liveResubmittedRejected.items[0]).toMatchObject({
+      financeVoucherProposalId: resubmittedRejected.proposalId,
+      effectiveVoucherStatus: 'rejected',
+      proposalStatus: 'rejected',
+      canResetProposal: true,
+    });
+
+    const resetAfterResubmitReject = await execFull<ProjectExpenseResetRejectedProposalResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.reset_rejected_proposal',
+      { projectId, expenseId: expJournal.expense.id },
+    );
+    expect(resetAfterResubmitReject.previousProposalId).toBe(resubmittedRejected.proposalId);
+    expect(resetAfterResubmitReject.previousProposalStatus).toBe('rejected');
+    expect(resetAfterResubmitReject.expense.voucherHandoffStatus).toBe('none');
+    expect(resetAfterResubmitReject.expense.financeVoucherProposalId).toBeNull();
+
+    // 13. Expire -> resubmit -> approve successor -> live status reports posted with new proposal & journalEntryId
+    const proposedForApproveChain = await execFull<ProjectExpenseProposeFinanceVoucherResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.expense.propose_finance_voucher',
+      {
+        projectId,
+        expenseId: expJournal.expense.id,
+        mode: 'journal_voucher',
+        expenseAccount: '6422',
+        creditAccount: '3388',
+      },
+    );
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = $2`, [
+        env.orgId,
+        proposedForApproveChain.proposalId,
+      ]),
+    );
+    const resubmittedApproved = await execFull<{ proposalId: string }>(
+      env.orgId,
+      env.projLead.userId,
+      'kernel.proposal.resubmit',
+      { id: proposedForApproveChain.proposalId },
+    );
+    await execMfa(env.orgId, env.owner.userId, 'kernel.proposal.approve', {
+      id: resubmittedApproved.proposalId,
+      revision: 1,
+      acceptFailedChecks: true,
+    });
+
+    const liveResubmittedPosted = await queryFull<ProjectExpenseLiveFinanceStatusResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.live_finance_status',
+      { projectId, expenseIds: [expJournal.expense.id] },
+    );
+    expect(liveResubmittedPosted.items[0]).toMatchObject({
+      financeVoucherProposalId: resubmittedApproved.proposalId,
+      effectiveVoucherStatus: 'posted',
+      proposalStatus: 'executed',
+      canResetProposal: false,
+    });
+    expect(liveResubmittedPosted.items[0]?.journalEntryId).toBeTruthy();
+
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.expense.reset_rejected_proposal', {
         projectId,
