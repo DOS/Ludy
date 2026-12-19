@@ -67,13 +67,39 @@ interface NextMeetingCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  staleSession?: true;
+  epoch?: number;
+  scope?: string;
 };
+
+function createStaleSessionError(startEpoch: number, startScope: string): QueryReasonError {
+  return Object.assign(new Error('stale-session'), {
+    staleSession: true as const,
+    epoch: startEpoch,
+    scope: startScope,
+  });
+}
+
+function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
+  return Boolean(
+    err && (err.staleSession === true || (err.message === 'stale-session' && !err.reason)),
+  );
+}
+
+function isMatchingBoundUser(bound: string | null, expectedUserId: string | null): boolean {
+  return expectedUserId === null ? bound === null : bound === expectedUserId;
+}
 
 function formatNextActionError(outcome: {
   reason: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 }): string {
-  if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+  if (
+    outcome.reason === 'rate-limited' &&
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
+  ) {
     return t('meetings.detail.error.rateLimitedWait', {
       seconds: String(outcome.retryAfterSeconds),
     });
@@ -103,13 +129,24 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   const palette = usePalette();
   const qc = useQueryClient();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const normalizedMeetingId = meetingId.trim().toLowerCase();
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${normalizedMeetingId}`;
+
+  const eligible = canShowNextMeetingCard({
+    isRecorder,
+    role,
+    hasPublishedMinutes: Boolean(results?.published),
+    resultsRestricted,
+    accessRevoked,
+  });
 
   const [pickedDay, setPickedDay] = useState('');
   const [timeText, setTimeText] = useState('09:00');
   const [lengthMinutes, setLengthMinutes] = useState(60);
   const [inviteTitle, setInviteTitle] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [sharingMode, setSharingMode] = useState<'copy' | 'share' | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [confirmedResult, setConfirmedResult] = useState<NextMeetingConfirmed | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [shareFeedback, setShareFeedback] = useState<{
@@ -120,38 +157,130 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const shareActingRef = useRef(false);
+  const shareSeqRef = useRef(0);
+  const refreshingRef = useRef(false);
+  const refreshSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const eligibleRef = useRef(eligible);
+  const isReadOnlyRef = useRef(isReadOnly);
+  const accessRevokedRef = useRef(accessRevoked);
+  const resultsRestrictedRef = useRef(resultsRestricted);
   const userEditedLengthRef = useRef(false);
   const userEditedTitleRef = useRef(false);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
+  const staleQueryErrorRef = useRef<Error | null>(null);
+  const staleAutoRetriedErrRef = useRef<Error | null>(null);
+  const isFetchingRef = useRef(false);
+  const refetchRef = useRef<() => Promise<unknown>>(async () => undefined);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  function resetCardState() {
     actingRef.current = false;
+    shareActingRef.current = false;
+    refreshingRef.current = false;
     requestSeqRef.current += 1;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
+    shareSeqRef.current += 1;
+    refreshSeqRef.current += 1;
     userEditedLengthRef.current = false;
     userEditedTitleRef.current = false;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    staleAutoRetriedErrRef.current = null;
+    if (!mountedRef.current) return;
     setPickedDay('');
     setTimeText('09:00');
     setLengthMinutes(60);
     setInviteTitle('');
     setSubmitting(false);
+    setSharingMode(null);
+    setRefreshing(false);
     setConfirmedResult(null);
     setSubmitError(null);
     setShareFeedback(null);
+  }
+
+  function clearTransientOnlineState() {
+    actingRef.current = false;
+    refreshingRef.current = false;
+    requestSeqRef.current += 1;
+    refreshSeqRef.current += 1;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    if (!mountedRef.current) return;
+    setSubmitting(false);
+    setRefreshing(false);
+    setConfirmedResult(null);
+    setSubmitError(null);
+  }
+
+  function isSameActiveTenant(): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      isMatchingBoundUser(bound, userId)
+    );
+  }
+
+  function isSameOnlineTenant(): boolean {
+    const cur = session.state();
+    return isSameActiveTenant() && cur.status === 'active' && !cur.readOnly;
+  }
+
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      meetingsCache.epoch() === startEpoch &&
+      isSameActiveTenant()
+    );
+  }
+
+  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+    return meetingsCache.epoch() === startEpoch && isSameOnlineTenant();
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actingRef.current = false;
+      shareActingRef.current = false;
+      refreshingRef.current = false;
+      requestSeqRef.current += 1;
+      shareSeqRef.current += 1;
+      refreshSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    eligibleRef.current = eligible;
+    isReadOnlyRef.current = isReadOnly;
+    accessRevokedRef.current = accessRevoked;
+    resultsRestrictedRef.current = resultsRestricted;
+  }, [eligible, isReadOnly, accessRevoked, resultsRestricted]);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    resetCardState();
   }, [currentScope]);
+
+  useEffect(() => {
+    if (accessRevoked || resultsRestricted || !eligible) {
+      resetCardState();
+    }
+  }, [accessRevoked, resultsRestricted, eligible]);
+
+  useEffect(() => {
+    if (isReadOnly) {
+      clearTransientOnlineState();
+    }
+  }, [isReadOnly]);
 
   useEffect(() => {
     onScopeRevokedRef.current = onScopeRevoked;
@@ -162,43 +291,42 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
-      const sameOnlineTenant =
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const sameActiveTenant =
+        !epochChanged &&
         cur.status === 'active' &&
-        !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameOnlineTenant && mountedRef.current) {
-        actingRef.current = false;
-        requestSeqRef.current += 1;
-        setSubmitting(false);
+        isMatchingBoundUser(bound, userId);
+      if (!sameActiveTenant) {
+        resetCardState();
+      } else if (cur.readOnly) {
+        clearTransientOnlineState();
+        return;
+      }
+      const staleErr = staleQueryErrorRef.current;
+      if (
+        mountedRef.current &&
+        staleErr !== null &&
+        staleAutoRetriedErrRef.current !== staleErr &&
+        !isFetchingRef.current &&
+        eligibleRef.current &&
+        !accessRevokedRef.current &&
+        !resultsRestrictedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenant()
+      ) {
+        staleAutoRetriedErrRef.current = staleErr;
+        void refetchRef.current().catch(() => {});
       }
     });
   }, [serverUrl, orgSlug, userId]);
-
-  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
-  }
-
-  const eligible = canShowNextMeetingCard({
-    isRecorder,
-    role,
-    hasPublishedMinutes: Boolean(results?.published),
-    resultsRestricted,
-    accessRevoked,
-  });
 
   const statusQueryKey = useMemo(
     () => ['meetings', 'next-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -209,11 +337,33 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     queryKey: statusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (
+        signal?.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== startScope ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        isReadOnlyRef.current
+      ) {
+        throw createStaleSessionError(startEpoch, startScope);
+      }
       const outcome = await loadNextMeetingStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal?.aborted &&
+              mountedRef.current &&
+              scopeRef.current === startScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -222,14 +372,35 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
           accessRevoked,
         },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (
+        signal?.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== startScope ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        isReadOnlyRef.current
+      ) {
+        throw createStaleSessionError(startEpoch, startScope);
       }
       if (!outcome.ok) {
-        throw Object.assign(new Error(outcome.reason), {
+        const err: QueryReasonError = Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
+        throw err;
+      }
+      if (outcome.value.meetingId.trim().toLowerCase() !== normalizedMeetingId) {
+        const err: QueryReasonError = Object.assign(new Error('refused'), {
+          reason: 'refused' as const,
+          retryAfterSeconds: null,
+          epoch: startEpoch,
+          scope: startScope,
+        });
+        throw err;
       }
       return outcome.value;
     },
@@ -241,9 +412,45 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
 
   useEffect(() => {
     const err = statusQuery.error;
-    if (!err) {
+    staleQueryErrorRef.current = isStaleSessionError(err) ? err : null;
+    if (!isStaleSessionError(err)) {
+      staleAutoRetriedErrRef.current = null;
+    }
+    isFetchingRef.current = statusQuery.isFetching;
+    refetchRef.current = () => statusQuery.refetch();
+  }, [statusQuery.error, statusQuery.isFetching, statusQuery.refetch]);
+
+  useEffect(() => {
+    const err = statusQuery.error;
+    if (!err || isStaleSessionError(err)) {
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
+      return;
+    }
+    if (err.reason !== 'module-disabled' && err.reason !== 'auth') {
+      revokedErrRef.current = null;
+    }
+    if (err.reason !== 'not-found') {
+      notFoundErrRef.current = null;
+    }
+    if (
+      !mountedRef.current ||
+      !eligible ||
+      !eligibleRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current ||
+      resultsRestricted ||
+      resultsRestrictedRef.current ||
+      isReadOnly ||
+      isReadOnlyRef.current
+    ) {
+      return;
+    }
+    if (err.scope && err.scope !== scopeRef.current) {
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(errEpoch)) {
       return;
     }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
@@ -259,16 +466,38 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         onMeetingNotFoundRef.current();
       }
     }
-  }, [statusQuery.error]);
+  }, [
+    statusQuery.error,
+    currentScope,
+    eligible,
+    accessRevoked,
+    resultsRestricted,
+    isReadOnly,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
-  const status = statusQuery.data ?? null;
+  const status =
+    statusQuery.data && statusQuery.data.meetingId.trim().toLowerCase() === normalizedMeetingId
+      ? statusQuery.data
+      : null;
   const resolved = useMemo(
     () => (status ? resolveNextMeetingOptions(status) : { suggested: false, options: [] }),
     [status],
   );
 
   useEffect(() => {
-    if (!status) return;
+    if (
+      !status ||
+      !eligible ||
+      accessRevoked ||
+      resultsRestricted ||
+      isReadOnly ||
+      !isSameOnlineTenant()
+    ) {
+      return;
+    }
     if (!userEditedLengthRef.current) {
       setLengthMinutes(status.lengthMinutes);
     }
@@ -278,13 +507,29 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     const first = resolved.options[0];
     if (!first) {
       if (pickedDay !== '') setPickedDay('');
+      setConfirmedResult(null);
+      setSubmitError(null);
       return;
     }
     if (!resolved.options.some((o) => o.day === pickedDay)) {
       setPickedDay(first.day);
       setTimeText(formatNextMeetingClock(first.startMinute ?? status.startMinute));
+      setConfirmedResult(null);
+      setSubmitError(null);
     }
-  }, [status, resolved.options, pickedDay, meetingTitle]);
+  }, [
+    status,
+    resolved.options,
+    pickedDay,
+    meetingTitle,
+    eligible,
+    accessRevoked,
+    resultsRestricted,
+    isReadOnly,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
   const fallbackAgenda = useMemo(() => extractPublishedOpenAgendaItems(results), [results]);
 
@@ -292,10 +537,21 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     return null;
   }
 
-  const errorReason = statusQuery.isError ? (statusQuery.error.reason ?? null) : null;
+  const rawQueryError = statusQuery.isError ? statusQuery.error : null;
+  const isStaleQueryError =
+    rawQueryError !== null &&
+    (isStaleSessionError(rawQueryError) ||
+      (rawQueryError.scope !== undefined && rawQueryError.scope !== currentScope) ||
+      (typeof rawQueryError.epoch === 'number' &&
+        rawQueryError.epoch !== meetingsCache.epoch()));
+  const activeQueryError = rawQueryError && !isStaleQueryError ? rawQueryError : null;
+  const errorReason = activeQueryError?.reason ?? null;
   if (errorReason === 'module-disabled' || errorReason === 'auth' || errorReason === 'not-found') {
     return null;
   }
+
+  const shareActing = sharingMode !== null;
+  const refreshBusy = (statusQuery.isFetching && !statusQuery.isPending) || refreshing;
 
   const hasOptions = resolved.options.length > 0;
   const activeDay = resolved.options.some((o) => o.day === pickedDay)
@@ -317,36 +573,157 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     setShareFeedback(null);
   }
 
-  async function handleCopyText(text: string) {
-    if (!text) return;
-    const ok = await sharePort.copyText(text);
-    if (!mountedRef.current || scopeRef.current !== currentScope) return;
-    setShareFeedback(
-      ok
-        ? { tone: 'info', text: t('meetings.detail.next.copied') }
-        : { tone: 'danger', text: t('meetings.detail.next.copyFailed') },
+  function isStillValidShare(activeScope: string, startEpoch: number, seq: number): boolean {
+    return (
+      shareSeqRef.current === seq &&
+      eligibleRef.current &&
+      !accessRevokedRef.current &&
+      !resultsRestrictedRef.current &&
+      isSameTenantEpoch(activeScope, startEpoch)
     );
   }
 
+  async function handleCopyText(text: string) {
+    if (
+      !text ||
+      shareActingRef.current ||
+      !eligibleRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++shareSeqRef.current;
+    shareActingRef.current = true;
+    setSharingMode('copy');
+    setShareFeedback(null);
+
+    try {
+      const ok = await sharePort.copyText(text);
+      if (!isStillValidShare(activeScope, startEpoch, seq)) return;
+      setShareFeedback(
+        ok
+          ? { tone: 'info', text: t('meetings.detail.next.copied') }
+          : { tone: 'danger', text: t('meetings.detail.next.copyFailed') },
+      );
+    } catch {
+      if (isStillValidShare(activeScope, startEpoch, seq)) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.next.copyFailed') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        shareActingRef.current = false;
+        if (mountedRef.current) {
+          setSharingMode(null);
+        }
+      }
+    }
+  }
+
   async function handleShareText(text: string, title: string) {
-    if (!text) return;
-    const outcome = await sharePort.shareText({ title: title || undefined, message: text });
-    if (!mountedRef.current || scopeRef.current !== currentScope) return;
-    if (outcome === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.next.shared') });
+    if (
+      !text ||
+      shareActingRef.current ||
+      !eligibleRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current
+    ) {
       return;
     }
-    if (outcome === 'dismissed') {
-      setShareFeedback(null);
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
       return;
     }
-    await handleCopyText(text);
+    const seq = ++shareSeqRef.current;
+    shareActingRef.current = true;
+    setSharingMode('share');
+    setShareFeedback(null);
+
+    try {
+      const outcome = await sharePort.shareText({ title: title || undefined, message: text });
+      if (!isStillValidShare(activeScope, startEpoch, seq)) return;
+      if (outcome === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.next.shared') });
+        return;
+      }
+      if (outcome === 'dismissed') {
+        setShareFeedback(null);
+        return;
+      }
+      const ok = await sharePort.copyText(text);
+      if (!isStillValidShare(activeScope, startEpoch, seq)) return;
+      setShareFeedback(
+        ok
+          ? { tone: 'info', text: t('meetings.detail.next.copied') }
+          : { tone: 'danger', text: t('meetings.detail.next.copyFailed') },
+      );
+    } catch {
+      if (isStillValidShare(activeScope, startEpoch, seq)) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.next.copyFailed') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        shareActingRef.current = false;
+        if (mountedRef.current) {
+          setSharingMode(null);
+        }
+      }
+    }
+  }
+
+  async function handleRefreshStatus() {
+    if (
+      statusQuery.isFetching ||
+      refreshingRef.current ||
+      actingRef.current ||
+      !eligibleRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
+      isReadOnlyRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (
+      !mountedRef.current ||
+      scopeRef.current !== activeScope ||
+      !isSameOnlineTenantEpoch(startEpoch)
+    ) {
+      return;
+    }
+    const seq = ++refreshSeqRef.current;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    try {
+      await statusQuery.refetch();
+    } catch {
+      // Query errors are surfaced through statusQuery.error.
+    } finally {
+      if (scopeRef.current === activeScope && refreshSeqRef.current === seq) {
+        refreshingRef.current = false;
+        if (mountedRef.current) {
+          setRefreshing(false);
+        }
+      }
+    }
   }
 
   async function handleConfirmCalendarBlock() {
     if (
       !status ||
+      !eligible ||
+      !eligibleRef.current ||
       isReadOnly ||
+      isReadOnlyRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
       actingRef.current ||
       parsedMinute === null ||
       activeDay === ''
@@ -355,6 +732,13 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (
+      !mountedRef.current ||
+      scopeRef.current !== activeScope ||
+      !isSameOnlineTenantEpoch(startEpoch)
+    ) {
+      return;
+    }
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setSubmitting(true);
@@ -366,7 +750,16 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              requestSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -384,12 +777,17 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         !mountedRef.current ||
         scopeRef.current !== activeScope ||
         requestSeqRef.current !== seq ||
+        !eligibleRef.current ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        isReadOnlyRef.current ||
         !isSameOnlineTenantEpoch(startEpoch)
       ) {
         return;
       }
 
       if (!outcome.ok) {
+        setConfirmedResult(null);
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevokedRef.current();
           return;
@@ -403,27 +801,71 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
           outcome.reason === 'next-meeting-date-invalid' ||
           outcome.reason === 'next-meeting-slot-busy'
         ) {
-          void statusQuery.refetch();
+          try {
+            await statusQuery.refetch();
+          } catch {
+            // Query errors are surfaced through statusQuery.error.
+          }
         }
         return;
       }
 
       setConfirmedResult(outcome.value);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'agenda', serverUrl, orgSlug] }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
-      ]);
-      void statusQuery.refetch();
+      const userScopeKey = userId ?? '';
+      try {
+        await Promise.all([
+          qc.invalidateQueries({
+            queryKey: ['meetings', 'agenda', serverUrl, orgSlug, userScopeKey],
+          }),
+          qc.invalidateQueries({
+            queryKey: ['meetings', 'prep', serverUrl, orgSlug, userScopeKey],
+          }),
+        ]);
+      } catch {
+        // Best-effort cache invalidation: keep confirmed calendar result visible.
+      }
+      if (
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        eligibleRef.current &&
+        !accessRevokedRef.current &&
+        !resultsRestrictedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        try {
+          await statusQuery.refetch();
+        } catch {
+          // Query errors are surfaced through statusQuery.error.
+        }
+      }
+    } catch {
+      if (
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        eligibleRef.current &&
+        !accessRevokedRef.current &&
+        !resultsRestrictedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setConfirmedResult(null);
+        setSubmitError(t(safeMeetingErrorKey('refused')));
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && requestSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
-        setSubmitting(false);
+        if (mountedRef.current) {
+          setSubmitting(false);
+        }
       }
     }
   }
 
   // Loading state while fetching next-meeting status online.
-  if (!isReadOnly && statusQuery.isPending) {
+  if (!isReadOnly && (statusQuery.isPending || (isStaleQueryError && statusQuery.isFetching))) {
     return (
       <View
         style={[
@@ -433,7 +875,10 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
       >
         <SectionHeading>{t('meetings.detail.next.title')}</SectionHeading>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <ActivityIndicator color={palette.primary} />
+          <ActivityIndicator
+            accessibilityLabel={t('meetings.detail.next.refresh')}
+            color={palette.primary}
+          />
           <Body tone="muted">{t('meetings.detail.next.refresh')}</Body>
         </View>
       </View>
@@ -441,7 +886,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
   }
 
   // Calendar disconnected / no proposed slots / offline / load error: show 1-tap open-items agenda fallback when open items exist.
-  if (isReadOnly || statusQuery.isError || !status || !hasOptions) {
+  if (isReadOnly || activeQueryError !== null || !status || !hasOptions) {
     if (effectiveAgenda.length === 0) {
       return null;
     }
@@ -452,7 +897,7 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
     });
     const fallbackNote = isReadOnly
       ? t('meetings.detail.next.fallbackOfflineDesc')
-      : statusQuery.isError
+      : activeQueryError !== null
         ? t('meetings.detail.next.fallbackErrorDesc')
         : t('meetings.detail.next.fallbackDesc');
 
@@ -470,9 +915,9 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
           {!isReadOnly ? (
             <SecondaryButton
               label={t('meetings.detail.next.refresh')}
-              busy={statusQuery.isFetching && !statusQuery.isPending}
-              disabled={statusQuery.isFetching}
-              onPress={() => void statusQuery.refetch()}
+              busy={refreshBusy}
+              disabled={statusQuery.isFetching || refreshing || submitting}
+              onPress={() => void handleRefreshStatus()}
             />
           ) : null}
         </View>
@@ -491,12 +936,14 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         <View style={styles.actionsRow}>
           <SecondaryButton
             label={t('meetings.detail.next.copyAgenda')}
-            disabled={fallbackText === ''}
+            busy={sharingMode === 'copy'}
+            disabled={fallbackText === '' || shareActing}
             onPress={() => void handleCopyText(fallbackText)}
           />
           <SecondaryButton
             label={t('meetings.detail.next.shareAgenda')}
-            disabled={fallbackText === ''}
+            busy={sharingMode === 'share'}
+            disabled={fallbackText === '' || shareActing}
             onPress={() => void handleShareText(fallbackText, effectiveTitle)}
           />
         </View>
@@ -538,9 +985,9 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         </View>
         <SecondaryButton
           label={t('meetings.detail.next.refresh')}
-          busy={statusQuery.isFetching && !statusQuery.isPending}
-          disabled={statusQuery.isFetching || submitting}
-          onPress={() => void statusQuery.refetch()}
+          busy={refreshBusy}
+          disabled={statusQuery.isFetching || refreshing || submitting}
+          onPress={() => void handleRefreshStatus()}
         />
       </View>
 
@@ -724,12 +1171,14 @@ export function NextMeetingCard(props: NextMeetingCardProps) {
         />
         <SecondaryButton
           label={t('meetings.detail.next.copyInvite')}
-          disabled={inviteText === '' || submitting}
+          busy={sharingMode === 'copy'}
+          disabled={inviteText === '' || submitting || shareActing}
           onPress={() => void handleCopyText(inviteText)}
         />
         <SecondaryButton
           label={t('meetings.detail.next.shareInvite')}
-          disabled={inviteText === '' || submitting}
+          busy={sharingMode === 'share'}
+          disabled={inviteText === '' || submitting || shareActing}
           onPress={() => void handleShareText(inviteText, effectiveTitle)}
         />
       </View>
