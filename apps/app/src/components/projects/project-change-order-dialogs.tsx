@@ -55,7 +55,7 @@ import type { Locale } from '../../i18n/locale.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
-import { useSignAppEnabled } from '../../lib/cross-app-modules.ts';
+import { useCrossAppModuleEnabled } from '../../lib/cross-app-modules.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../../lib/projects.ts';
 import {
@@ -754,7 +754,8 @@ export function ProjectChangeOrderDecisionDialog({
   const idempotencyRef = useRef(createTimeEntryIdempotencyTracker());
 
   const isPrivateProject = project.visibility === 'private';
-  const queriedSignEnabled = useSignAppEnabled(
+  const queriedSignEnabled = useCrossAppModuleEnabled(
+    'sign',
     open && !isPrivateProject && signEnabledOverride === undefined,
   );
   const signEnabled = signEnabledOverride ?? queriedSignEnabled;

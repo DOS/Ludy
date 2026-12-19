@@ -277,13 +277,15 @@ suite('Wave 33B Slice 2: Change Orders Pending Client Today Alert (#10493)', () 
   it('enforces private-project isolation, archived/template exclusion, and cross-org isolation', async () => {
     const ownerA = await person('iso-owner-a');
     const adminA = await person('iso-admin-a');
+    const outsideMemberA = await person('iso-member-a');
     const ownerB = await person('iso-owner-b');
 
     const { orgId: orgA } = await createOrg(rt, asUser(ownerA.userId), 'Org A Isolation');
     await inviteAndJoin(orgA, ownerA.userId, adminA, 'admin');
+    await inviteAndJoin(orgA, ownerA.userId, outsideMemberA, 'member');
     const { orgId: orgB } = await createOrg(rt, asUser(ownerB.userId), 'Org B Isolation');
 
-    // Private project owned by ownerA (adminA is NOT a member)
+    // Private project owned by ownerA (outsideMemberA is NOT a member; ownerA/adminA have org-wide private bypass per #2604)
     const { projectId: privateProjectId } = await exec<{ projectId: string }>(
       orgA,
       ownerA.userId,
@@ -314,12 +316,18 @@ suite('Wave 33B Slice 2: Change Orders Pending Client Today Alert (#10493)', () 
 
     const staleNow = new Date(new Date(privSent.changeOrder.updatedAt).getTime() + 4 * DAY_MS).toISOString();
 
-    // ownerA sees private project's alert; adminA (not a member of private project) sees ZERO; ownerB (other org) sees ZERO
+    // ownerA and adminA see the private project's alert (org admin bypasses private projects per #2604),
+    // while outsideMemberA (not a member of the private project) and ownerB (other org) see ZERO.
     const ownerAItems = await query<TodayItem[]>(orgA, ownerA.userId, 'projects.today', { now: staleNow });
     expect(ownerAItems.find((i) => i.id === 'change-orders-pending-client')?.count).toBe(1);
 
     const adminAItems = await query<TodayItem[]>(orgA, adminA.userId, 'projects.today', { now: staleNow });
-    expect(adminAItems.find((i) => i.id === 'change-orders-pending-client')).toBeUndefined();
+    expect(adminAItems.find((i) => i.id === 'change-orders-pending-client')?.count).toBe(1);
+
+    const outsideMemberItems = await query<TodayItem[]>(orgA, outsideMemberA.userId, 'projects.today', {
+      now: staleNow,
+    });
+    expect(outsideMemberItems.find((i) => i.id === 'change-orders-pending-client')).toBeUndefined();
 
     const ownerBItems = await query<TodayItem[]>(orgB, ownerB.userId, 'projects.today', { now: staleNow });
     expect(ownerBItems.find((i) => i.id === 'change-orders-pending-client')).toBeUndefined();
