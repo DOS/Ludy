@@ -11,7 +11,8 @@ import type { ShareCheckAnswer, ShareCheckStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCurrentOrg } from '../lib/http-fetch.ts';
 import {
   copyDeliveryText,
   countShareCheckFlagsByCategory,
@@ -56,7 +57,13 @@ const TERMINAL_THROWN_ERROR_CODES = new Set<string>([
   'AI_STOPPED',
 ]);
 
-const currentOrgOf = (): string => (typeof getCurrentOrg === 'function' ? (getCurrentOrg() ?? '') : '');
+const currentOrgOf = (): string => {
+  try {
+    return typeof getCurrentOrg === 'function' ? (getCurrentOrg() ?? '') : '';
+  } catch {
+    return '';
+  }
+};
 
 const scopeOf = (meetingId: string, org: string): string => `${org}\0${meetingId}`;
 
@@ -66,9 +73,9 @@ function isTerminalShareCheckThrownError(error: unknown): boolean {
   if (typeof e.status === 'number' && TERMINAL_HTTP_STATUSES.has(e.status)) return true;
   if (typeof e.statusCode === 'number' && TERMINAL_HTTP_STATUSES.has(e.statusCode)) return true;
   const code =
-    typeof e.code === 'string' && e.code !== ''
+    typeof e.code === 'string' && e.code
       ? e.code
-      : typeof e.data?.code === 'string' && e.data.code !== ''
+      : typeof e.data?.code === 'string' && e.data?.code
         ? e.data.code
         : null;
   return code !== null && TERMINAL_THROWN_ERROR_CODES.has(code);

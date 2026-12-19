@@ -13,11 +13,11 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
+import { setCurrentOrg } from '../src/lib/http-fetch.ts';
 import { type FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const rpcState = vi.hoisted(() => ({
   client: null as unknown as import('@tanstack/react-query').QueryClient,
-  org: 'org-a' as string | null,
   writeCall: vi.fn<(input: { meetingId: string }) => Promise<ShareCheckAnswer>>(),
   copyCall: vi.fn<(text: string) => Promise<boolean>>(),
 }));
@@ -57,7 +57,6 @@ vi.mock('../src/lib/api.ts', async () => {
   return {
     orpc: node([]),
     queryClient: rpcState.client,
-    getCurrentOrg: () => rpcState.org,
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
   };
 });
@@ -247,7 +246,7 @@ describe('MeetingShareCheck & ShareCheckBody DOM hardening (#10320)', () => {
     rpcState.client.clear();
     rpcState.writeCall.mockReset();
     rpcState.copyCall.mockReset();
-    rpcState.org = 'org-a';
+    setCurrentOrg(null);
   });
   const mountedRoots: Root[] = [];
 
@@ -257,7 +256,7 @@ describe('MeetingShareCheck & ShareCheckBody DOM hardening (#10320)', () => {
     rpcState.client.clear();
     rpcState.writeCall.mockReset();
     rpcState.copyCall.mockReset();
-    rpcState.org = 'org-a';
+    setCurrentOrg('org-a');
     setActiveLocale('en');
   });
 
@@ -420,7 +419,7 @@ describe('MeetingShareCheck & ShareCheckBody DOM hardening (#10320)', () => {
     });
 
     // Switch org while request is still pending and rerender.
-    rpcState.org = 'org-b';
+    setCurrentOrg('org-b');
     await view.render(<MeetingShareCheck meetingId="m1" />);
 
     await act(async () => {
