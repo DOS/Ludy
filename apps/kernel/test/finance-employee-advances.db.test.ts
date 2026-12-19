@@ -86,7 +86,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     );
     return rt.execute(
       'kernel.proposal.approve',
-      { id: proposalId },
+      { id: proposalId, revision: 1 },
       { actor: asMfa(approver), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
   }
@@ -186,7 +186,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
             vatDeductible: true,
             paymentMethod: 'bank',
             vendorName: 'Vietnam Airlines',
-            vendorTaxCode: '0100107518',
+            vendorTaxCode: '0101234561',
             invoiceNumber: '0009911',
             invoiceDate: '2026-10-05',
           },
@@ -237,7 +237,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
           {
             expenseDate: '2026-10-15',
             description: 'Mua máy in văn phòng',
-            expenseAccount: '6423',
+            expenseAccount: '6422',
             amountNet: '5000000',
             vatAmount: '500000',
             vatDeductible: true,
@@ -368,7 +368,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
 
     await admin(async (c) => {
       await c.query('BEGIN');
-      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'company', 'NCC Thiết Bị XYZ')", [
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'NCC Thiết Bị XYZ')", [
         o.orgId,
         supplierPartyId,
       ]);
