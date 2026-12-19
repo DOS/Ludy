@@ -1641,6 +1641,7 @@ export function ProjectTimeTab({
           <ProjectExpensesCard
             slug={slug}
             projectId={projectId}
+            project={project}
             canManage={effectiveCanWrite && summary.canManageProject}
             canView={summary.canManageProject}
             projectCurrency={summary.projectCurrency}

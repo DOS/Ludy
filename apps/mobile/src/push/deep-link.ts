@@ -15,6 +15,9 @@ export interface HrDeepLinkRoute {
   timesheetPeriodId?: string;
   runId?: string;
   employeeId?: string;
+  focusKioskOffline?: boolean;
+  focusKioskHighSkew?: boolean;
+  focusKioskPin?: boolean;
 }
 
 export type TeamworkDeepLinkSection = 'my-work' | 'projects' | 'notes';
@@ -121,6 +124,27 @@ function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URL
         ...(runId ? { runId } : {}),
       };
     }
+    if (rawTab === 'kiosk_offline' || rawTab === 'kiosk-offline') {
+      return { kind: 'hr', orgSlug, tab: 'team', focusKioskOffline: true };
+    }
+    if (rawTab === 'kiosk_anomalies' || rawTab === 'kiosk-anomalies') {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'team',
+        focusKioskOffline: true,
+        focusKioskHighSkew: true,
+      };
+    }
+    if (rawTab === 'kiosk_pin' || rawTab === 'kiosk-pin') {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'attendance',
+        attendanceSection: 'checkin',
+        focusKioskPin: true,
+      };
+    }
     if (rawTab === '' || rawTab === 'checkin' || rawTab === 'shifts') {
       return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'checkin' };
     }
@@ -135,6 +159,27 @@ function routeHrPath(orgSlug: string, rest: readonly string[], searchParams: URL
     const rawTab = searchParams.get('tab')?.trim().toLowerCase() ?? '';
     if (rawTab === 'approvals') {
       return { kind: 'hr', orgSlug, tab: 'team' };
+    }
+    if (rawTab === 'kiosk_offline' || rawTab === 'kiosk-offline') {
+      return { kind: 'hr', orgSlug, tab: 'team', focusKioskOffline: true };
+    }
+    if (rawTab === 'kiosk_anomalies' || rawTab === 'kiosk-anomalies') {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'team',
+        focusKioskOffline: true,
+        focusKioskHighSkew: true,
+      };
+    }
+    if (rawTab === 'kiosk_pin' || rawTab === 'kiosk-pin') {
+      return {
+        kind: 'hr',
+        orgSlug,
+        tab: 'attendance',
+        attendanceSection: 'checkin',
+        focusKioskPin: true,
+      };
     }
     if (rawTab === 'corrections') {
       return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'corrections' };
@@ -306,6 +351,16 @@ export function parseNativePushRoute(data: unknown): NativePushRoute | null {
     switch (record.kind) {
       case 'hr.approval_waiting':
         return { kind: 'hr', orgSlug, tab: 'team' };
+      case 'hr.kiosk_offline_pending':
+        return { kind: 'hr', orgSlug, tab: 'team', focusKioskOffline: true };
+      case 'hr.kiosk_anomaly_review':
+        return {
+          kind: 'hr',
+          orgSlug,
+          tab: 'team',
+          focusKioskOffline: true,
+          focusKioskHighSkew: true,
+        };
       case 'hr.attendance_reminder':
       case 'hr.shift_published':
         return { kind: 'hr', orgSlug, tab: 'attendance', attendanceSection: 'checkin' };

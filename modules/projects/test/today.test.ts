@@ -3,7 +3,13 @@
 // Vietnam calendar day boundaries, vacant vs unassigned seat semantics, and TODAY_ITEMS_MAX capping.
 import { describe, expect, it } from 'vitest';
 import { TODAY_ITEMS_MAX, todayCoworkerKey, zTodayItems } from '@ludy/kernel-contract';
-import { projectsTodayItemsOf, STUCK_WAITING_DAYS, type ProjectTodayRow } from '../src/today.ts';
+import {
+  EXPENSE_MISSING_VOUCHER_STALE_DAYS,
+  projectsTodayItemsOf,
+  STUCK_WAITING_DAYS,
+  type ProjectTodayExpenseRow,
+  type ProjectTodayRow,
+} from '../src/today.ts';
 
 const ME = '0190c4a1-0000-7000-8000-000000000001';
 const OTHER = '0190c4a1-0000-7000-8000-000000000002';
@@ -391,5 +397,138 @@ describe('projects.today pure projection (#2596)', () => {
       title: { key: 'projects.blockingTasks', params: { count: 4 } },
       severity: 'warn',
     });
+  });
+
+  it('emits manager-only overdue expense missing-voucher and unbilled pass-through alerts (#10298)', () => {
+    expect(EXPENSE_MISSING_VOUCHER_STALE_DAYS).toBe(7);
+    const PROJECT_2 = '0190c4a1-0000-7000-8000-000000000102';
+    const expRow = (over: Partial<ProjectTodayExpenseRow> = {}): ProjectTodayExpenseRow => ({
+      expenseId: taskId(500),
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      amount: '1500000.0000',
+      currency: 'VND',
+      billable: true,
+      billedAt: null,
+      incurredOn: '2026-11-03', // exactly 7 days before NOW (2026-11-10 VN)
+      voucherHandoffStatus: 'none',
+      financeVoucherProposalId: null,
+      financeInvoiceDraftId: null,
+      ...over,
+    });
+
+    // Single project, single currency, Finance ON -> both alerts link to /projects/:id?view=time with decimal.js total
+    const singleItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member', // project owner (ownerUserId === ME)
+      now: NOW,
+      financeActive: true,
+      expenseRows: [
+        expRow({ expenseId: taskId(501), amount: '1500000.5000', billable: true }),
+        expRow({ expenseId: taskId(502), amount: '500000.2500', billable: false }),
+        // 6 days old (2026-11-04) -> NOT stale yet
+        expRow({ expenseId: taskId(503), incurredOn: '2026-11-04', amount: '9000000.0000', billable: true }),
+        // Already proposed -> excluded from missingVoucher, still counted in unbilledPassthrough
+        expRow({
+          expenseId: taskId(504),
+          amount: '250000.0000',
+          billable: true,
+          voucherHandoffStatus: 'proposed',
+          financeVoucherProposalId: taskId(901),
+        }),
+        // Already billed -> excluded from unbilledPassthrough, still missing voucher
+        expRow({
+          expenseId: taskId(505),
+          amount: '100000.0000',
+          billable: true,
+          billedAt: '2026-11-05T00:00:00.000Z',
+        }),
+      ],
+    });
+
+    expect(zTodayItems.safeParse(singleItems).success).toBe(true);
+    const missingVoucher = singleItems.find((i) => i.id === 'expenses-missing-voucher');
+    const unbilledPassthrough = singleItems.find((i) => i.id === 'expenses-unbilled-passthrough');
+    expect(missingVoucher).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'expenses-missing-voucher',
+      title: { key: 'projects.expensesMissingVoucher', params: { count: 3 } },
+      count: 3,
+      severity: 'warn',
+      amount: '2100000.75',
+      currency: 'VND',
+      href: `/projects/${PROJECT_ID}?view=time`,
+    });
+    expect(unbilledPassthrough).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'expenses-unbilled-passthrough',
+      title: { key: 'projects.expensesUnbilledPassthrough', params: { count: 2 } },
+      count: 2,
+      severity: 'warn',
+      amount: '1750000.50',
+      currency: 'VND',
+      href: `/projects/${PROJECT_ID}?view=time`,
+    });
+
+    // Finance OFF -> missingVoucher suppressed, unbilledPassthrough remains active
+    const financeOffItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'owner',
+      now: NOW,
+      financeActive: false,
+      expenseRows: [expRow({ expenseId: taskId(501), billable: true })],
+    });
+    expect(financeOffItems.find((i) => i.id === 'expenses-missing-voucher')).toBeUndefined();
+    expect(financeOffItems.find((i) => i.id === 'expenses-unbilled-passthrough')).toMatchObject({
+      count: 1,
+      amount: '1500000.00',
+      currency: 'VND',
+      href: `/projects/${PROJECT_ID}?view=time`,
+    });
+
+    // Multi-project + multi-currency -> omits amount/currency and links to /projects?view=portfolio
+    const multiItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'admin',
+      now: NOW,
+      financeActive: true,
+      expenseRows: [
+        expRow({ expenseId: taskId(501), projectId: PROJECT_ID, currency: 'VND', amount: '1000000.0000' }),
+        expRow({ expenseId: taskId(502), projectId: PROJECT_2, currency: 'USD', amount: '100.0000' }),
+      ],
+    });
+    const multiMissing = multiItems.find((i) => i.id === 'expenses-missing-voucher');
+    expect(multiMissing).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'expenses-missing-voucher',
+      title: { key: 'projects.expensesMissingVoucher', params: { count: 2 } },
+      count: 2,
+      severity: 'warn',
+      href: '/projects?view=portfolio',
+    });
+    expect(multiMissing?.amount).toBeUndefined();
+    expect(multiMissing?.currency).toBeUndefined();
+
+    // Ordinary non-managing member and viewer receive ZERO expense alerts
+    const nonManagerMemberItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      financeActive: true,
+      expenseRows: [expRow({ ownerUserId: ME })],
+    });
+    expect(nonManagerMemberItems).toEqual([]);
+
+    const viewerItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      financeActive: true,
+      expenseRows: [expRow({ ownerUserId: ME })],
+    });
+    expect(viewerItems).toEqual([]);
   });
 });

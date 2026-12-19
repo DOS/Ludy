@@ -19,6 +19,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'github_webhook_notice',
       'github_webhook_pending',
       'member_capacity',
+      'portal_document_request',
       'portal_feedback',
       'portal_link',
       'portal_otp',
@@ -180,6 +181,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_document_request', table: 'portal_document_request', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },
@@ -216,7 +218,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 184 commands and 107 queries with consistent module prefix', () => {
+  it('exports all 184 commands and 108 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -326,6 +328,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.milestone.sync_collection_from_event',
       'projects.milestone.update',
       'projects.milestone.update_billing',
+      'projects.portal.doc_request.create',
+      'projects.portal.doc_request.delete',
+      'projects.portal.doc_request.review',
       'projects.portal.feedback.convert_to_task',
       'projects.portal.feedback.reopen',
       'projects.portal.feedback.reply',
@@ -491,6 +496,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mobile.daily_brief_status',
       'projects.okr.linked_projects',
       'projects.okr.risk_brief_inputs',
+      'projects.portal.doc_request.download_meta',
+      'projects.portal.doc_request.list',
       'projects.portal.feedback.digest_source',
       'projects.portal.feedback.list',
       'projects.portal.feedback.reply_draft_source',
@@ -525,6 +532,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.sop_playbook.runs',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
+      'projects.task.bulk_triage_source',
       'projects.task.goal_alignment',
       'projects.task.list_sub_issues',
       'projects.task.recurrence.get',

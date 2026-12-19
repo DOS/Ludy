@@ -67,6 +67,7 @@ import {
   requestHrOpsExecutiveDigest,
 } from './ops-pulse-actions.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
+import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import {
   actionFeedBucketBadgeMessageKey,
   actionFeedBucketFilterMessageKey,
@@ -130,10 +131,11 @@ interface ActionFeedCardProps {
   locale: Locale;
   canOpenTeam: boolean;
   onNavigateHrTab?: (tab: 'team') => void;
+  onFocusKioskOffline?: (options: { filterHighSkew: boolean }) => void;
 }
 
 const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) {
-  const { item, locale, canOpenTeam, onNavigateHrTab } = props;
+  const { item, locale, canOpenTeam, onNavigateHrTab, onFocusKioskOffline } = props;
   const palette = usePalette();
   const daysHint = formatActionFeedDaysHint(item.daysRemaining, t);
   const navTarget = resolveActionFeedNavigation(item, { canOpenTeam });
@@ -182,6 +184,13 @@ const ActionFeedCard = memo(function ActionFeedCard(props: ActionFeedCardProps) 
         <SecondaryButton
           label={t(navTarget.buttonLabelKey)}
           onPress={() => onNavigateHrTab(navTarget.targetTab)}
+        />
+      ) : navTarget.kind === 'in-app-section' && onFocusKioskOffline ? (
+        <SecondaryButton
+          label={t(navTarget.buttonLabelKey)}
+          onPress={() =>
+            onFocusKioskOffline({ filterHighSkew: Boolean(navTarget.filterHighSkew) })
+          }
         />
       ) : (
         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -282,6 +291,9 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const [months, setMonths] = useState<HrExecutiveWindowMonths>(6);
   const [opsForbidden, setOpsForbidden] = useState(false);
   const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
+  const [kioskOfflineFocused, setKioskOfflineFocused] = useState(false);
+  const [kioskOfflineHighSkew, setKioskOfflineHighSkew] = useState(false);
+  const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
   const [appPhase, setAppPhase] = useState<'active' | 'inactive' | 'background'>(() =>
     AppState.currentState === 'active'
       ? 'active'
@@ -453,6 +465,8 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setMonths(6);
     setOpsForbidden(false);
     setBranchWindow(currentBranchCoverageWindow());
+    setKioskOfflineFocused(false);
+    setKioskOfflineHighSkew(false);
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setDigestBusy(false);
@@ -780,6 +794,7 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     setDigestError(null);
     setDigestNeedsMfa(false);
     setBranchWindow(currentBranchCoverageWindow());
+    setKioskOfflineRefreshSignal((prev) => prev + 1);
     void actionFeedQuery.refetch();
     void executiveQuery.refetch();
     void opsBranchSummaryQuery.refetch();
@@ -944,6 +959,15 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
     notifyScopeRevokedOnce,
   ]);
 
+  const handleFocusKioskOffline = useCallback((options: { filterHighSkew: boolean }) => {
+    setKioskOfflineFocused(true);
+    setKioskOfflineHighSkew(options.filterHighSkew);
+  }, []);
+
+  const handleKioskOfflineDecided = useCallback(() => {
+    void actionFeedQuery.refetch();
+  }, [actionFeedQuery.refetch]);
+
   const renderFeedItem = useCallback(
     ({ item }: { item: HrActionFeedItem }) => (
       <ActionFeedCard
@@ -951,9 +975,10 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
         locale={locale}
         canOpenTeam={canOpenTeam}
         onNavigateHrTab={onNavigateHrTab}
+        onFocusKioskOffline={handleFocusKioskOffline}
       />
     ),
-    [locale, canOpenTeam, onNavigateHrTab],
+    [locale, canOpenTeam, onNavigateHrTab, handleFocusKioskOffline],
   );
 
   const feedKeyExtractor = useCallback((item: HrActionFeedItem) => item.id, []);
@@ -1133,6 +1158,20 @@ export function HrOpsPulseSection(props: HrOpsPulseSectionProps) {
   const listFooter =
     !isAccessDenied && !isReadOnly ? (
       <View style={{ gap: 12, marginTop: 18 }}>
+        <HrKioskOfflineQueueSection
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          isActive={isActive}
+          isReadOnly={isReadOnly}
+          forceVisible={kioskOfflineFocused}
+          initialHighSkewOnly={kioskOfflineHighSkew}
+          refreshSignal={kioskOfflineRefreshSignal}
+          onScopeRevoked={notifyScopeRevokedOnce}
+          onDecided={handleKioskOfflineDecided}
+        />
+
         {hasOpsBranchCoverage ? (
           <View
             style={[

@@ -73,6 +73,61 @@ type QueryReasonError = Error & {
 
 const PARTY_SEARCH_DEBOUNCE_MS = 300;
 
+export type MeetingLinkSuggestionErrorDisplay =
+  | { kind: 'budget' }
+  | { kind: 'auth' }
+  | { kind: 'rate-limited'; retryAfterSeconds: number | null }
+  | { kind: 'failed' };
+
+/**
+ * Strict fail-closed user binding check for tenant/session fencing.
+ * Rejects `boundUserId === null` when a concrete `expectedUserId` is active.
+ */
+export function isStrictMeetingLinksUserMatch(
+  boundUserId: string | null,
+  expectedUserId: string | null,
+): boolean {
+  return (expectedUserId === null && boundUserId === null) || boundUserId === expectedUserId;
+}
+
+/**
+ * Identifies the internal `stale-session` sentinel thrown on tenant/epoch mismatch
+ * so UI error banners never flash fake red load errors during sign-out or switching.
+ */
+export function isStaleSessionQueryError(
+  error: { message?: string; reason?: MeetingActionFailureReason } | null | undefined,
+): boolean {
+  return error?.message === 'stale-session' && error.reason === undefined;
+}
+
+/**
+ * Classifies Vy link-suggestion query failures while preserving finite positive
+ * `retryAfterSeconds` countdowns for `rate-limited` responses.
+ */
+export function classifyMeetingLinkSuggestionError(
+  error:
+    | {
+        reason?: MeetingActionFailureReason;
+        retryAfterSeconds?: number | null;
+      }
+    | null
+    | undefined,
+): MeetingLinkSuggestionErrorDisplay {
+  if (error?.reason === 'ai-budget') {
+    return { kind: 'budget' };
+  }
+  if (error?.reason === 'auth') {
+    return { kind: 'auth' };
+  }
+  if (error?.reason === 'rate-limited') {
+    const raw = error.retryAfterSeconds;
+    const retryAfterSeconds =
+      typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.ceil(raw) : null;
+    return { kind: 'rate-limited', retryAfterSeconds };
+  }
+  return { kind: 'failed' };
+}
+
 export function MeetingLinksCard(props: MeetingLinksCardProps) {
   const {
     meetingId,
@@ -106,68 +161,6 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
   const [removingLinkId, setRemovingLinkId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
 
-  const mountedRef = useRef(true);
-  const actingRef = useRef(false);
-  const revokedErrRef = useRef<Error | null>(null);
-  const notFoundErrRef = useRef<Error | null>(null);
-  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-  const scopeRef = useRef(currentScope);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
-    actingRef.current = false;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
-    setPickerOpen(false);
-    setPickerTab('party');
-    setPartySearchText('');
-    setDebouncedPartyQuery('');
-    setProjectFilterText('');
-    setSuggestionsRequested(false);
-    setDismissedKeys(new Set());
-    setAddingKey(null);
-    setRemovingLinkId(null);
-    setFeedback(null);
-  }, [currentScope]);
-
-  useEffect(() => {
-    return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillValid =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        setPickerOpen(false);
-        setSuggestionsRequested(false);
-      }
-    });
-  }, [serverUrl, orgSlug, userId]);
-
-  useEffect(() => {
-    const trimmed = partySearchText.trim();
-    if (trimmed.length < PARTY_SEARCH_MIN_CHARS) {
-      setDebouncedPartyQuery('');
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (mountedRef.current) {
-        setDebouncedPartyQuery(trimmed);
-      }
-    }, PARTY_SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [partySearchText]);
-
   const canView = canViewMeetingLinks({ role });
   const canManage = canManageMeetingLinks({ isRecorder, role, isReadOnly: false });
   const vyAvailability = resolveVyLinkSuggestionsAvailability({
@@ -178,14 +171,132 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     isReadOnly,
   });
 
+  const mountedRef = useRef(true);
+  const actingRef = useRef(false);
+  const alertOpenRef = useRef(false);
+  const vyRefetchingRef = useRef(false);
+  const linksRefetchingRef = useRef(false);
+  const projectsRefetchingRef = useRef(false);
+  const suggestionsRequestedRef = useRef(false);
+  const opSeqRef = useRef(0);
+  const alertSeqRef = useRef(0);
+  const vyRefetchSeqRef = useRef(0);
+  const linksRefetchSeqRef = useRef(0);
+  const projectsRefetchSeqRef = useRef(0);
+  const canManageRef = useRef(canManage);
+  const isReadOnlyRef = useRef(isReadOnly);
+  const revokedErrRef = useRef<Error | null>(null);
+  const notFoundErrRef = useRef<Error | null>(null);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const scopeRef = useRef(currentScope);
+
+  function resetCardState() {
+    actingRef.current = false;
+    alertOpenRef.current = false;
+    vyRefetchingRef.current = false;
+    linksRefetchingRef.current = false;
+    projectsRefetchingRef.current = false;
+    suggestionsRequestedRef.current = false;
+    opSeqRef.current += 1;
+    alertSeqRef.current += 1;
+    vyRefetchSeqRef.current += 1;
+    linksRefetchSeqRef.current += 1;
+    projectsRefetchSeqRef.current += 1;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    if (!mountedRef.current) return;
+    setPickerOpen(false);
+    setPickerTab('party');
+    setPartySearchText('');
+    setDebouncedPartyQuery('');
+    setProjectFilterText('');
+    setSuggestionsRequested(false);
+    setDismissedKeys((prev) => (prev.size === 0 ? prev : new Set()));
+    setAddingKey(null);
+    setRemovingLinkId(null);
+    setFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actingRef.current = false;
+      alertOpenRef.current = false;
+      vyRefetchingRef.current = false;
+      linksRefetchingRef.current = false;
+      projectsRefetchingRef.current = false;
+      suggestionsRequestedRef.current = false;
+      opSeqRef.current += 1;
+      alertSeqRef.current += 1;
+      vyRefetchSeqRef.current += 1;
+      linksRefetchSeqRef.current += 1;
+      projectsRefetchSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    canManageRef.current = canManage;
+    isReadOnlyRef.current = isReadOnly;
+  }, [canManage, isReadOnly]);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    resetCardState();
+  }, [currentScope]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        isStrictMeetingLinksUserMatch(bound, userId);
+      if (!stillValid) {
+        resetCardState();
+      }
+    });
+  }, [serverUrl, orgSlug, userId]);
+
+  useEffect(() => {
+    const trimmed = partySearchText.trim();
+    if (trimmed.length < PARTY_SEARCH_MIN_CHARS) {
+      setDebouncedPartyQuery('');
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    const timer = setTimeout(() => {
+      if (isSameTenantEpoch(activeScope, startEpoch)) {
+        setDebouncedPartyQuery(trimmed);
+      }
+    }, PARTY_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [partySearchText, currentScope]);
+
   useEffect(() => {
     if (isReadOnly || !canManage) {
       setPickerOpen(false);
+      if (!canManage) {
+        alertOpenRef.current = false;
+        alertSeqRef.current += 1;
+      }
     }
   }, [isReadOnly, canManage]);
 
   useEffect(() => {
     if (vyAvailability !== 'available') {
+      suggestionsRequestedRef.current = false;
+      vyRefetchingRef.current = false;
+      vyRefetchSeqRef.current += 1;
       setSuggestionsRequested(false);
     }
   }, [vyAvailability]);
@@ -199,7 +310,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isStrictMeetingLinksUserMatch(bound, userId)
     );
   }
 
@@ -215,12 +326,34 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     reason: MeetingActionFailureReason;
     retryAfterSeconds?: number | null;
   }): string {
-    if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
+    if (
+      outcome.reason === 'rate-limited' &&
+      typeof outcome.retryAfterSeconds === 'number' &&
+      Number.isFinite(outcome.retryAfterSeconds) &&
+      outcome.retryAfterSeconds > 0
+    ) {
       return t('meetings.detail.error.rateLimitedWait', {
-        seconds: String(outcome.retryAfterSeconds),
+        seconds: String(Math.ceil(outcome.retryAfterSeconds)),
       });
     }
     return t(safeMeetingErrorKey(outcome.reason));
+  }
+
+  function formatSuggestionError(error: QueryReasonError | null | undefined): string {
+    const classified = classifyMeetingLinkSuggestionError(error);
+    switch (classified.kind) {
+      case 'budget':
+        return t('meetings.detail.links.vy.budgetNotice');
+      case 'auth':
+        return t('meetings.detail.error.forbidden');
+      case 'rate-limited':
+        return formatOutcomeError({
+          reason: 'rate-limited',
+          retryAfterSeconds: classified.retryAfterSeconds,
+        });
+      case 'failed':
+        return t('meetings.detail.links.vy.failedNotice');
+    }
   }
 
   const linksQueryKey = useMemo(
@@ -232,11 +365,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     queryKey: linksQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingLinks(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, role },
       );
@@ -283,10 +423,17 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     queryKey: linkTargetsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const targets = await loadMeetingLinkTargets({
         client,
         isOffline: isReadOnly,
-        onKernelError: (err) => void session.reportKernelError(err),
+        onKernelError: (err) => {
+          if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+            void session.reportKernelError(err);
+          }
+        },
       });
       if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
         throw new Error('stale-session');
@@ -303,11 +450,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     queryKey: ['meetings', 'link-party-search', serverUrl, orgSlug, userId ?? '', debouncedPartyQuery],
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await searchMeetingParties(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { query: debouncedPartyQuery, isRecorder, role, limit: 10 },
       );
@@ -339,11 +493,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     queryKey: ['meetings', 'link-party-deals', serverUrl, orgSlug, userId ?? '', linkedPartyKey],
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingPartyDeals(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { partyIds: linkedPartyIds, isRecorder, role },
       );
@@ -375,11 +536,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     queryKey: ['meetings', 'link-projects', serverUrl, orgSlug, userId ?? ''],
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingLinkableProjects(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { isRecorder, role },
       );
@@ -415,11 +583,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     queryKey: suggestionsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingLinkSuggestions(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { meetingId, isRecorder, role, hasTranscript, aiEnabled },
       );
@@ -449,15 +624,28 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     let matchedNotFound: Error | null = null;
     if (
       linksQuery.error &&
+      !isStaleSessionQueryError(linksQuery.error) &&
       (linksQuery.error.reason === 'module-disabled' || linksQuery.error.reason === 'auth')
     ) {
       matchedRevoked = linksQuery.error;
-    } else if (suggestionsQuery.error && suggestionsQuery.error.reason === 'module-disabled') {
+    } else if (
+      suggestionsQuery.error &&
+      !isStaleSessionQueryError(suggestionsQuery.error) &&
+      suggestionsQuery.error.reason === 'module-disabled'
+    ) {
       matchedRevoked = suggestionsQuery.error;
     }
-    if (linksQuery.error && linksQuery.error.reason === 'not-found') {
+    if (
+      linksQuery.error &&
+      !isStaleSessionQueryError(linksQuery.error) &&
+      linksQuery.error.reason === 'not-found'
+    ) {
       matchedNotFound = linksQuery.error;
-    } else if (suggestionsQuery.error && suggestionsQuery.error.reason === 'not-found') {
+    } else if (
+      suggestionsQuery.error &&
+      !isStaleSessionQueryError(suggestionsQuery.error) &&
+      suggestionsQuery.error.reason === 'not-found'
+    ) {
       matchedNotFound = suggestionsQuery.error;
     }
     if (matchedRevoked && matchedRevoked !== revokedErrRef.current) {
@@ -495,7 +683,9 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
   const availableProjects = useMemo(() => {
     const primary = projectsQuery.data;
     const fallbackTargets =
-      projectsQuery.isError && projectsQuery.error?.reason !== 'projects-module-disabled'
+      projectsQuery.isError &&
+      !isStaleSessionQueryError(projectsQuery.error) &&
+      projectsQuery.error?.reason !== 'projects-module-disabled'
         ? (linkTargetsQuery.data?.projects ?? []).map((p) => ({
             id: p.id,
             name: p.name,
@@ -554,9 +744,14 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
   }
 
   async function handleAddLink(kind: MeetingAddableLinkKind, targetId: string, displayName: string) {
-    if (actingRef.current || anyBusy || actionsDisabled || !canManage) return;
+    if (actingRef.current || alertOpenRef.current || anyBusy || actionsDisabled || !canManage) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const myOpSeq = opSeqRef.current + 1;
+    opSeqRef.current = myOpSeq;
     const opKey = `${kind}:${targetId}`;
     actingRef.current = true;
     setAddingKey(opKey);
@@ -567,7 +762,11 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -585,7 +784,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
         ) {
           await invalidateAfterLinkMutation(startEpoch);
         }
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== myOpSeq) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
@@ -597,7 +796,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
 
       // Always invalidate caches under tenant-session epoch even if screen unmounted mid-mutation.
       await invalidateAfterLinkMutation(startEpoch);
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== myOpSeq) return;
 
       const kindLabel = t(meetingLinkKindLabelKey(kind));
       if (kind === 'party') {
@@ -613,10 +812,14 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
           name: displayName || t('meetings.detail.links.unnamed'),
         }),
       });
+    } catch {
+      if (isSameTenantEpoch(activeScope, startEpoch) && opSeqRef.current === myOpSeq) {
+        setFeedback({ tone: 'danger', text: t('meetings.detail.links.loadError') });
+      }
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (opSeqRef.current === myOpSeq) {
         actingRef.current = false;
-        if (mountedRef.current) {
+        if (mountedRef.current && scopeRef.current === activeScope) {
           setAddingKey(null);
         }
       }
@@ -628,9 +831,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
     activeScope: string,
     startEpoch: number,
   ) {
-    if (!isSameTenantEpoch(activeScope, startEpoch) || actingRef.current || anyBusy || !canManage) {
+    if (
+      !isSameTenantEpoch(activeScope, startEpoch) ||
+      actingRef.current ||
+      anyBusy ||
+      !canManage ||
+      !canManageRef.current ||
+      isReadOnlyRef.current
+    ) {
       return;
     }
+    const myOpSeq = opSeqRef.current + 1;
+    opSeqRef.current = myOpSeq;
     actingRef.current = true;
     setRemovingLinkId(link.id);
     setFeedback(null);
@@ -640,7 +852,11 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -655,7 +871,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
         if (outcome.reason === 'link-not-found') {
           await invalidateAfterLinkMutation(startEpoch);
         }
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== myOpSeq) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
@@ -666,7 +882,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
       }
 
       await invalidateAfterLinkMutation(startEpoch);
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (!isSameTenantEpoch(activeScope, startEpoch) || opSeqRef.current !== myOpSeq) return;
 
       const kindLabel = t(meetingLinkKindLabelKey(link.kind));
       const name = link.displayName ?? t('meetings.detail.links.unnamed');
@@ -674,10 +890,14 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
         tone: 'info',
         text: t('meetings.detail.links.removedSuccess', { kind: kindLabel, name }),
       });
+    } catch {
+      if (isSameTenantEpoch(activeScope, startEpoch) && opSeqRef.current === myOpSeq) {
+        setFeedback({ tone: 'danger', text: t('meetings.detail.links.loadError') });
+      }
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (opSeqRef.current === myOpSeq) {
         actingRef.current = false;
-        if (mountedRef.current) {
+        if (mountedRef.current && scopeRef.current === activeScope) {
           setRemovingLinkId(null);
         }
       }
@@ -685,25 +905,72 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
   }
 
   function handleConfirmRemoveLink(link: ResolvedMeetingLink) {
-    if (!canManage || actionsDisabled || anyBusy || actingRef.current) return;
+    if (!canManage || actionsDisabled || anyBusy || actingRef.current || alertOpenRef.current) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     const kindLabel = t(meetingLinkKindLabelKey(link.kind));
     const name = link.displayName ?? t('meetings.detail.links.unnamed');
-    Alert.alert(
-      t('meetings.detail.links.removeConfirmTitle'),
-      t('meetings.detail.links.removeConfirmBody', { kind: kindLabel, name }),
-      [
-        { text: t('meetings.detail.links.removeCancel'), style: 'cancel' },
+    const myAlertSeq = alertSeqRef.current + 1;
+    alertSeqRef.current = myAlertSeq;
+    alertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertLock = () => {
+      if (alertSeqRef.current === myAlertSeq) {
+        alertOpenRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        t('meetings.detail.links.removeConfirmTitle'),
+        t('meetings.detail.links.removeConfirmBody', { kind: kindLabel, name }),
+        [
+          {
+            text: t('meetings.detail.links.removeCancel'),
+            style: 'cancel',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              releaseAlertLock();
+            },
+          },
+          {
+            text: t('meetings.detail.links.removeConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = alertSeqRef.current === myAlertSeq;
+              releaseAlertLock();
+              if (
+                !stillCurrentAlert ||
+                !mountedRef.current ||
+                !canManageRef.current ||
+                isReadOnlyRef.current ||
+                scopeRef.current !== activeScope ||
+                !isSameTenantSessionEpoch(startEpoch)
+              ) {
+                return;
+              }
+              void handleExecuteRemoveLink(link, activeScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.links.removeConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            void handleExecuteRemoveLink(link, activeScope, startEpoch);
+          cancelable: true,
+          onDismiss: () => {
+            if (handled) return;
+            handled = true;
+            releaseAlertLock();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      handled = true;
+      releaseAlertLock();
+    }
   }
 
   function handleDismissSuggestion(kind: 'party' | 'deal', targetId: string) {
@@ -717,14 +984,91 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
   }
 
   function handleRequestSuggestions() {
-    if (vyAvailability !== 'available' || actionsDisabled) return;
+    if (
+      vyAvailability !== 'available' ||
+      actionsDisabled ||
+      anyBusy ||
+      actingRef.current ||
+      alertOpenRef.current ||
+      suggestionsQuery.isFetching ||
+      vyRefetchingRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     setFeedback(null);
     if (!suggestionsRequested) {
+      if (suggestionsRequestedRef.current) return;
+      suggestionsRequestedRef.current = true;
       setSuggestionsRequested(true);
-    } else {
-      setDismissedKeys(new Set());
-      void suggestionsQuery.refetch();
+      return;
     }
+    const myRefetchSeq = vyRefetchSeqRef.current + 1;
+    vyRefetchSeqRef.current = myRefetchSeq;
+    vyRefetchingRef.current = true;
+    setDismissedKeys(new Set());
+    void (async () => {
+      try {
+        await suggestionsQuery.refetch();
+      } catch {
+        // TanStack Query tracks error state on suggestionsQuery.error.
+      } finally {
+        if (vyRefetchSeqRef.current === myRefetchSeq) {
+          vyRefetchingRef.current = false;
+        }
+      }
+    })();
+  }
+
+  function handleRetryLinks() {
+    if (isReadOnly || !hasLiveDetail || linksQuery.isFetching || linksRefetchingRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const mySeq = linksRefetchSeqRef.current + 1;
+    linksRefetchSeqRef.current = mySeq;
+    linksRefetchingRef.current = true;
+    void (async () => {
+      try {
+        await linksQuery.refetch();
+      } catch {
+        // Query error state is surfaced via linksQuery.error.
+      } finally {
+        if (linksRefetchSeqRef.current === mySeq) {
+          linksRefetchingRef.current = false;
+        }
+      }
+    })();
+  }
+
+  function handleRetryProjects() {
+    if (
+      isReadOnly ||
+      !hasLiveDetail ||
+      projectsQuery.isFetching ||
+      projectsRefetchingRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const mySeq = projectsRefetchSeqRef.current + 1;
+    projectsRefetchSeqRef.current = mySeq;
+    projectsRefetchingRef.current = true;
+    void (async () => {
+      try {
+        await projectsQuery.refetch();
+      } catch {
+        // Query error state is surfaced via projectsQuery.error.
+      } finally {
+        if (projectsRefetchSeqRef.current === mySeq) {
+          projectsRefetchingRef.current = false;
+        }
+      }
+    })();
   }
 
   const crmDisabledForSearch =
@@ -780,6 +1124,7 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
 
           {linksQuery.isError &&
           !isReadOnly &&
+          !isStaleSessionQueryError(linksQuery.error) &&
           linksQuery.error?.reason !== 'module-disabled' &&
           linksQuery.error?.reason !== 'auth' &&
           linksQuery.error?.reason !== 'not-found' ? (
@@ -796,7 +1141,9 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
               </Banner>
               <SecondaryButton
                 label={t('meetings.detail.links.retry')}
-                onPress={() => void linksQuery.refetch()}
+                busy={linksQuery.isFetching}
+                disabled={isReadOnly || !hasLiveDetail || linksQuery.isFetching}
+                onPress={handleRetryLinks}
               />
             </View>
           ) : null}
@@ -912,16 +1259,11 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
 
               {suggestionsRequested &&
               suggestionsQuery.isError &&
+              !isStaleSessionQueryError(suggestionsQuery.error) &&
               suggestionsQuery.error?.reason !== 'module-disabled' &&
               suggestionsQuery.error?.reason !== 'not-found' ? (
                 <Banner tone="warn">
-                  <Body tone="warning">
-                    {suggestionsQuery.error?.reason === 'ai-budget'
-                      ? t('meetings.detail.links.vy.budgetNotice')
-                      : suggestionsQuery.error?.reason === 'auth'
-                        ? t('meetings.detail.error.forbidden')
-                        : t('meetings.detail.links.vy.failedNotice')}
-                  </Body>
+                  <Body tone="warning">{formatSuggestionError(suggestionsQuery.error)}</Body>
                 </Banner>
               ) : null}
 
@@ -1152,16 +1494,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                         <Body tone="muted">{t('meetings.detail.links.partySearching')}</Body>
                       </View>
                     ) : partySearchQuery.isError ? (
-                      <Banner tone="danger">
-                        <Body tone="danger">
-                          {partySearchQuery.error?.reason
-                            ? formatOutcomeError({
-                                reason: partySearchQuery.error.reason,
-                                retryAfterSeconds: partySearchQuery.error.retryAfterSeconds,
-                              })
-                            : t('meetings.detail.links.loadError')}
-                        </Body>
-                      </Banner>
+                      isStaleSessionQueryError(partySearchQuery.error) ? null : (
+                        <Banner tone="danger">
+                          <Body tone="danger">
+                            {partySearchQuery.error?.reason
+                              ? formatOutcomeError({
+                                  reason: partySearchQuery.error.reason,
+                                  retryAfterSeconds: partySearchQuery.error.retryAfterSeconds,
+                                })
+                              : t('meetings.detail.links.loadError')}
+                          </Body>
+                        </Banner>
+                      )
                     ) : searchedPartyChoices.length === 0 ? (
                       <Body tone="muted">{t('meetings.detail.links.partyNoMatches')}</Body>
                     ) : (
@@ -1209,7 +1553,10 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                                 ) : null}
                               </View>
                               {busyThis ? (
-                                <ActivityIndicator color={palette.primary} />
+                                <ActivityIndicator
+                                  color={palette.primary}
+                                  accessibilityLabel={t('meetings.detail.links.linking')}
+                                />
                               ) : (
                                 <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primary }}>
                                   {t('meetings.detail.links.linkAction')}
@@ -1267,7 +1614,10 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                               {party.name}
                             </Text>
                             {busyThis ? (
-                              <ActivityIndicator color={palette.primary} />
+                              <ActivityIndicator
+                                color={palette.primary}
+                                accessibilityLabel={t('meetings.detail.links.linking')}
+                              />
                             ) : (
                               <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primary }}>
                                 {t('meetings.detail.links.linkAction')}
@@ -1297,16 +1647,18 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                       <Body tone="muted">{t('meetings.detail.links.dealLoading')}</Body>
                     </View>
                   ) : partyDealsQuery.isError ? (
-                    <Banner tone="danger">
-                      <Body tone="danger">
-                        {partyDealsQuery.error?.reason
-                          ? formatOutcomeError({
-                              reason: partyDealsQuery.error.reason,
-                              retryAfterSeconds: partyDealsQuery.error.retryAfterSeconds,
-                            })
-                          : t('meetings.detail.links.loadError')}
-                      </Body>
-                    </Banner>
+                    isStaleSessionQueryError(partyDealsQuery.error) ? null : (
+                      <Banner tone="danger">
+                        <Body tone="danger">
+                          {partyDealsQuery.error?.reason
+                            ? formatOutcomeError({
+                                reason: partyDealsQuery.error.reason,
+                                retryAfterSeconds: partyDealsQuery.error.retryAfterSeconds,
+                              })
+                            : t('meetings.detail.links.loadError')}
+                        </Body>
+                      </Banner>
+                    )
                   ) : (partyDealsQuery.data?.length ?? 0) === 0 ? (
                     <Body tone="muted">{t('meetings.detail.links.dealEmpty')}</Body>
                   ) : (
@@ -1357,7 +1709,10 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                               ) : null}
                             </View>
                             {busyThis ? (
-                              <ActivityIndicator color={palette.primary} />
+                              <ActivityIndicator
+                                color={palette.primary}
+                                accessibilityLabel={t('meetings.detail.links.linking')}
+                              />
                             ) : (
                               <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primary }}>
                                 {t('meetings.detail.links.linkAction')}
@@ -1387,22 +1742,26 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                       <Body tone="muted">{t('meetings.detail.links.projectLoading')}</Body>
                     </View>
                   ) : projectsQuery.isError && availableProjects.length === 0 ? (
-                    <View style={{ gap: 8 }}>
-                      <Banner tone="danger">
-                        <Body tone="danger">
-                          {projectsQuery.error?.reason
-                            ? formatOutcomeError({
-                                reason: projectsQuery.error.reason,
-                                retryAfterSeconds: projectsQuery.error.retryAfterSeconds,
-                              })
-                            : t('meetings.detail.links.loadError')}
-                        </Body>
-                      </Banner>
-                      <SecondaryButton
-                        label={t('meetings.detail.links.retry')}
-                        onPress={() => void projectsQuery.refetch()}
-                      />
-                    </View>
+                    isStaleSessionQueryError(projectsQuery.error) ? null : (
+                      <View style={{ gap: 8 }}>
+                        <Banner tone="danger">
+                          <Body tone="danger">
+                            {projectsQuery.error?.reason
+                              ? formatOutcomeError({
+                                  reason: projectsQuery.error.reason,
+                                  retryAfterSeconds: projectsQuery.error.retryAfterSeconds,
+                                })
+                              : t('meetings.detail.links.loadError')}
+                          </Body>
+                        </Banner>
+                        <SecondaryButton
+                          label={t('meetings.detail.links.retry')}
+                          busy={projectsQuery.isFetching}
+                          disabled={isReadOnly || !hasLiveDetail || projectsQuery.isFetching}
+                          onPress={handleRetryProjects}
+                        />
+                      </View>
+                    )
                   ) : (
                     <>
                       <Text style={[styles.meta, { color: palette.text, fontWeight: '600' }]}>
@@ -1465,7 +1824,10 @@ export function MeetingLinksCard(props: MeetingLinksCardProps) {
                                   {project.name}
                                 </Text>
                                 {busyThis ? (
-                                  <ActivityIndicator color={palette.primary} />
+                                  <ActivityIndicator
+                                    color={palette.primary}
+                                    accessibilityLabel={t('meetings.detail.links.linking')}
+                                  />
                                 ) : (
                                   <Text style={{ fontSize: 14, fontWeight: '600', color: palette.primary }}>
                                     {t('meetings.detail.links.linkAction')}

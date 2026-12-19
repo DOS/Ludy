@@ -453,6 +453,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
+  'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_link': ProjectsPortalLinkTable;
   'ludy_projects.portal_task': ProjectsPortalTaskTable;
@@ -8059,6 +8060,34 @@ export interface ProjectsMemberCapacityTable {
   max_active_tasks: number | null;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.portal_document_request */
+export interface ProjectsPortalDocumentRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  portal_link_id: string;
+  portal_task_id: string | null;
+  title: string;
+  description: string | null;
+  due_on: string | null;
+  status: Generated<string>;
+  reupload_note: string | null;
+  storage_key: string | null;
+  filename: string | null;
+  content_type: string | null;
+  size_bytes: string | null;
+  sha256: string | null;
+  uploaded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  uploader_name: string | null;
+  uploader_email_hash: string | null;
+  tainted: Generated<boolean>;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

@@ -9,6 +9,7 @@ import {
   PROJECT_TASK_PRIORITIES,
   validProjectTaskBulkUpdateInput,
   type ProjectBulkCustomFieldUpdateItem,
+  type ProjectBulkTriageProposal,
   type ProjectColumn,
   type ProjectCustomField,
   type ProjectCycle,
@@ -25,6 +26,11 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
+import {
+  ProjectBulkTriageVyProposalCard,
+  ProjectBulkTriageVyTrigger,
+  useProjectBulkTriageVy,
+} from './projects/project-bulk-triage-vy-panel.tsx';
 import {
   ProjectCustomFieldTypedControl,
   draftToCustomFieldWriteValue,
@@ -161,6 +167,7 @@ export function ProjectBulkActionBar({
   labels,
   customFields = [],
   cyclesEnabled,
+  projectArchived = false,
   onClearSelection,
 }: {
   slug: string;
@@ -173,6 +180,7 @@ export function ProjectBulkActionBar({
   labels: readonly ProjectLabel[];
   customFields?: readonly ProjectCustomField[] | undefined;
   cyclesEnabled: boolean;
+  projectArchived?: boolean | undefined;
   onClearSelection: () => void;
 }) {
   const t = useTranslations('projects');
@@ -301,6 +309,7 @@ export function ProjectBulkActionBar({
 
   return (
     <ProjectBulkActionBarSticky
+      slug={slug}
       projectId={projectId}
       selectedTaskIds={selectedTaskIds}
       columns={columns}
@@ -316,6 +325,7 @@ export function ProjectBulkActionBar({
       setPickedAction={setPickedAction}
       setPickedDraft={setPickedDraft}
       cyclesEnabled={cyclesEnabled}
+      projectArchived={projectArchived}
       draft={draft}
       setDraft={setDraft}
       submitError={submitError}
@@ -336,6 +346,7 @@ export function ProjectBulkActionBar({
 }
 
 function ProjectBulkActionBarSticky({
+  slug,
   projectId,
   selectedTaskIds,
   columns,
@@ -351,6 +362,7 @@ function ProjectBulkActionBarSticky({
   setPickedAction,
   setPickedDraft,
   cyclesEnabled,
+  projectArchived,
   draft,
   setDraft,
   submitError,
@@ -359,6 +371,7 @@ function ProjectBulkActionBarSticky({
   onApply,
   onClearSelection,
 }: {
+  slug: string;
   projectId: string;
   selectedTaskIds: readonly string[];
   columns: readonly ProjectColumn[];
@@ -374,6 +387,7 @@ function ProjectBulkActionBarSticky({
   setPickedAction: (action: 'set' | 'clear') => void;
   setPickedDraft: (draft: CustomFieldInputDraft) => void;
   cyclesEnabled: boolean;
+  projectArchived: boolean;
   draft: BulkDraftState;
   setDraft: Dispatch<SetStateAction<BulkDraftState>>;
   submitError: unknown;
@@ -390,6 +404,39 @@ function ProjectBulkActionBarSticky({
   const payload = buildBulkUpdatePayload(projectId, selectedTaskIds, draft);
   const openCycles = cycles.filter((c) => c.status !== 'completed');
   const labelChangesCount = draft.addLabelIds.length + draft.removeLabelIds.length;
+
+  const vyTriggerDisabled = overCap || isPending || projectArchived;
+  const vyTriage = useProjectBulkTriageVy({
+    slug,
+    projectId,
+    selectedTaskIds,
+    disabled: vyTriggerDisabled,
+  });
+
+  const stageProposalIntoDraft = (proposal: ProjectBulkTriageProposal) => {
+    setDraft((prev) => {
+      const nextAddLabelIds =
+        proposal.addLabelIds.length > 0
+          ? Array.from(new Set([...prev.addLabelIds, ...proposal.addLabelIds]))
+          : prev.addLabelIds;
+      const nextAddSet = new Set(nextAddLabelIds);
+      return {
+        ...prev,
+        ...(proposal.columnId !== null ? { columnId: proposal.columnId } : {}),
+        ...(proposal.priority !== null ? { priority: proposal.priority } : {}),
+        ...(proposal.issueType !== null ? { issueType: proposal.issueType } : {}),
+        ...(proposal.assigneePositionId !== null
+          ? { assigneeValue: proposal.assigneePositionId }
+          : {}),
+        ...(proposal.milestoneId !== null ? { milestoneValue: proposal.milestoneId } : {}),
+        ...(cyclesEnabled && proposal.cycleId !== null
+          ? { cycleValue: proposal.cycleId }
+          : {}),
+        addLabelIds: nextAddLabelIds,
+        removeLabelIds: prev.removeLabelIds.filter((id) => !nextAddSet.has(id)),
+      };
+    });
+  };
 
   const toggleAddLabel = (labelId: string) => {
     setDraft((prev) => {
@@ -416,14 +463,34 @@ function ProjectBulkActionBarSticky({
   };
 
   return (
-    <StickyActionBar
+    <div
       ref={barRef}
-      placement="sticky"
       role="region"
       aria-label={t('softwareMeta.bulk.regionLabel')}
       data-testid="project-bulk-action-bar"
-      className="rounded-xl border"
-      status={
+      className="sticky bottom-0 z-20 space-y-2"
+    >
+      <ProjectBulkTriageVyProposalCard
+        projectId={projectId}
+        selectedTaskIds={selectedTaskIds}
+        result={vyTriage.result}
+        actionError={vyTriage.actionError}
+        columns={columns}
+        seats={seats}
+        milestones={milestones}
+        cycles={cycles}
+        labels={labels}
+        cyclesEnabled={cyclesEnabled}
+        projectArchived={projectArchived}
+        isApplying={isPending}
+        onStageProposal={stageProposalIntoDraft}
+        onApplyProposal={onApply}
+        onDismiss={vyTriage.dismiss}
+      />
+      <StickyActionBar
+        placement="sticky"
+        className="static rounded-xl border"
+        status={
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">
             <Badge variant="brand" className="tabular-nums" data-testid="project-bulk-selected-count">
@@ -717,6 +784,12 @@ function ProjectBulkActionBarSticky({
           </Popover>
         )}
 
+        <ProjectBulkTriageVyTrigger
+          isPending={vyTriage.isPending}
+          disabled={vyTriggerDisabled}
+          onTrigger={vyTriage.trigger}
+        />
+
         <Button
           type="button"
           size="sm"
@@ -739,6 +812,7 @@ function ProjectBulkActionBarSticky({
           data-testid="bulk-clear-button"
           className="min-h-11 md:min-h-8"
           onClick={() => {
+            vyTriage.dismiss();
             setDraft(INITIAL_BULK_DRAFT);
             setSubmitError(null);
             onClearSelection();
@@ -748,6 +822,7 @@ function ProjectBulkActionBarSticky({
         </Button>
         </>
       }
-    />
+      />
+    </div>
   );
 }

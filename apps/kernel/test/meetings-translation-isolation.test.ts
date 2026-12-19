@@ -417,6 +417,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_recurring_sales_invoices.sql',
       // #10094 (HR Stage 38B S38B-1): org_purge restates the full table list adding ludy_hr.kiosk_offline_punch, employee_kiosk_pin, branch_qr_secret, and kiosk_device, preserving the meetings translation policy intact.
       'ludy_hr_stage38b_kiosk_rotating_qr.sql',
+      // #10250 (Projects Wave 32B Slice 1): org_purge restates the full table list adding ludy_projects.portal_document_request and unioning its storage keys into v_project_attachment_keys, preserving the meetings translation policy intact.
+      'ludy_projects_portal_document_requests.sql',
       // #10247 (eSign Wave 35B Slice 102): org_purge restates the full table list adding ludy_sign.messaging_delivery and ludy_sign.messaging_settings, preserving the meetings translation policy intact.
       'ludy_sign_messaging_zns_sms.sql',
     ]);

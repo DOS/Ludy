@@ -221,6 +221,14 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} gói dịch vụ định kỳ sắp đến hạn hoặc quá hạn gia hạn hợp đồng',
     en: '{count} retainer project(s) due or overdue for contract renewal',
   },
+  'projects.expensesMissingVoucher': {
+    vi: '{count} khoản chi phí dự án đã phát sinh quá 7 ngày chưa đề nghị hạch toán',
+    en: '{count} project expense(s) are over 7 days old without a Finance voucher proposal',
+  },
+  'projects.expensesUnbilledPassthrough': {
+    vi: '{count} khoản chi hộ dự án đã phát sinh quá 7 ngày chưa lập hóa đơn thu lại khách',
+    en: '{count} billable pass-through project expense(s) are over 7 days old and still unbilled',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

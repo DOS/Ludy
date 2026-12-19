@@ -339,6 +339,8 @@ import {
   zProjectTaskGoalAlignmentResult,
   zProjectTaskBulkUpdateFields,
   zProjectTaskBulkUpdateResult,
+  zProjectBulkTriageSuggestFields,
+  zProjectBulkTriageSuggestResult,
   zProjectIssueTemplatesListResult,
   zProjectIssueTemplateCreateInput,
   zProjectIssueTemplateUpdateFields,
@@ -493,6 +495,13 @@ import {
   zProjectIntakeFormRevokeInput,
   zProjectIntakeFormUpdateResult,
   zProjectIntakeFormUpdateRpcInput,
+  zProjectPortalDocRequestCreateInput,
+  zProjectPortalDocRequestDeleteInput,
+  zProjectPortalDocRequestDeleteResult,
+  zProjectPortalDocRequestListInput,
+  zProjectPortalDocRequestListResult,
+  zProjectPortalDocRequestMutateResult,
+  zProjectPortalDocRequestReviewInput,
   zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
@@ -1076,6 +1085,9 @@ export const projectsContract = {
           .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE),
       )
       .output(zProjectTaskBulkUpdateResult),
+    vyBulkTriageSuggest: oc
+      .input(zProjectBulkTriageSuggestFields.refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE))
+      .output(zProjectBulkTriageSuggestResult),
     setCustomField: oc
       .input(zProjectTaskSetCustomFieldInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskSetCustomFieldResult),
@@ -1649,6 +1661,20 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+    docRequests: {
+      list: oc
+        .input(zProjectPortalDocRequestListInput)
+        .output(zProjectPortalDocRequestListResult),
+      create: oc
+        .input(zProjectPortalDocRequestCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestMutateResult),
+      review: oc
+        .input(zProjectPortalDocRequestReviewInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestMutateResult),
+      delete: oc
+        .input(zProjectPortalDocRequestDeleteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestDeleteResult),
+    },
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),

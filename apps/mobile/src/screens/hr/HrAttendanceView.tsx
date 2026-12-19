@@ -13,6 +13,11 @@ import {
   View,
 } from 'react-native';
 import { deviceLocation, type LocationPort, type OneShotCoords } from '../../platform/location.ts';
+import {
+  deviceQrScanner,
+  extractAttendanceQrToken,
+  type QrScannerPort,
+} from '../../platform/qr-scanner.ts';
 import type { HrAttendanceSection } from '../../push/deep-link.ts';
 import { clientFor, session, t } from '../../runtime.ts';
 import {
@@ -34,7 +39,9 @@ import {
   submitHrCheckOut,
 } from './attendance-actions.ts';
 import { HrAttendanceCorrectionsSection } from './HrAttendanceCorrectionsSection.tsx';
+import { HrSelfKioskPinCard } from './HrSelfKioskPinCard.tsx';
 import { HrSelfTimesheetSection } from './HrSelfTimesheetSection.tsx';
+import { resolveAttendanceQrErrorMessageKey } from './kiosk-model.ts';
 import {
   attendanceAnomalyMessageKey,
   attendanceMethodMessageKey,
@@ -74,9 +81,11 @@ interface HrAttendanceViewProps {
   headerContent?: ReactNode;
   initialSection?: HrAttendanceSection | null;
   initialTimesheetPeriodId?: string | null;
+  initialFocusKioskPin?: boolean;
   onInitialSectionConsumed?: () => void;
   onScopeRevoked?: (reason: 'module-disabled' | 'auth' | 'not-linked' | 'forbidden') => void;
   locationPort?: LocationPort;
+  qrScannerPort?: QrScannerPort;
 }
 
 const CAPTURED_COORDS_MAX_AGE_MS = 60_000;
@@ -88,6 +97,26 @@ interface CapturedCoordsFix {
 
 function RowSeparator() {
   return <View style={{ height: 10 }} />;
+}
+
+function renderKioskAttendanceBadges(row: HrAttendanceLogView) {
+  const hasRotating = row.qrMode === 'rotating';
+  const hasBranch = Boolean(row.workLocationId);
+  const isOffline = row.offlineQueued === true;
+  if (!hasRotating && !hasBranch && !isOffline) return null;
+  return (
+    <>
+      {hasRotating ? (
+        <Badge tone="success" label={t('hr.kiosk.qr.rotatingVerifiedBadge')} />
+      ) : null}
+      {hasBranch ? (
+        <Badge tone="info" label={t('hr.kiosk.qr.branchConfirmedBadge')} />
+      ) : null}
+      {isOffline ? (
+        <Badge tone="warn" label={t('hr.kiosk.qr.offlineQueuedBadge')} />
+      ) : null}
+    </>
+  );
 }
 
 function renderGeofenceBadges(row: HrAttendanceLogView) {
@@ -185,9 +214,11 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     headerContent,
     initialSection = null,
     initialTimesheetPeriodId = null,
+    initialFocusKioskPin = false,
     onInitialSectionConsumed,
     onScopeRevoked,
     locationPort = deviceLocation,
+    qrScannerPort = deviceQrScanner,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -203,6 +234,17 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   const [note, setNote] = useState('');
   const [qrOpen, setQrOpen] = useState(false);
   const [qrToken, setQrToken] = useState('');
+  const [checkOutQrOpen, setCheckOutQrOpen] = useState(false);
+  const [checkOutQrToken, setCheckOutQrToken] = useState('');
+  const [scanningQr, setScanningQr] = useState(false);
+  const [qrScanNotice, setQrScanNotice] = useState<{
+    tone: 'info' | 'warn';
+    key: MessageKey;
+  } | null>(null);
+  const [kioskPinRefreshSignal, setKioskPinRefreshSignal] = useState(0);
+  const [kioskPinOpenSignal, setKioskPinOpenSignal] = useState<number>(() =>
+    initialFocusKioskPin ? 1 : 0,
+  );
   const [capturedFix, setCapturedFix] = useState<CapturedCoordsFix | null>(null);
   const [capturingGps, setCapturingGps] = useState(false);
   const [gpsNoticeKey, setGpsNoticeKey] = useState<MessageKey | null>(null);
@@ -252,6 +294,11 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setNote('');
     setQrOpen(false);
     setQrToken('');
+    setCheckOutQrOpen(false);
+    setCheckOutQrToken('');
+    setScanningQr(false);
+    setQrScanNotice(null);
+    setKioskPinOpenSignal(0);
     setCapturedFix(null);
     setCapturingGps(false);
     setGpsNoticeKey(null);
@@ -267,12 +314,15 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   }, [serverUrl, orgSlug, userId]);
 
   useEffect(() => {
-    if (initialSection || initialTimesheetPeriodId) {
-      setSection(initialSection ?? 'timesheet');
+    if (initialSection || initialTimesheetPeriodId || initialFocusKioskPin) {
+      setSection(initialSection ?? (initialTimesheetPeriodId ? 'timesheet' : 'checkin'));
       setSelectedTimesheetPeriodId(initialTimesheetPeriodId ?? null);
+      if (initialFocusKioskPin) {
+        setKioskPinOpenSignal((prev) => prev + 1);
+      }
       onInitialSectionConsumed?.();
     }
-  }, [initialSection, initialTimesheetPeriodId, onInitialSectionConsumed]);
+  }, [initialSection, initialTimesheetPeriodId, initialFocusKioskPin, onInitialSectionConsumed]);
 
   const attendanceQueryKey = useMemo(
     () => ['hr', 'attendance', serverUrl, orgSlug, userId ?? '', month] as const,
@@ -383,7 +433,9 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   });
 
   const todayShift = resolveTodayShiftBadge(shiftsQuery.data, uiState.today);
-  const pending = capturingGps || submittingKind !== null;
+  const pending = capturingGps || scanningQr || submittingKind !== null;
+  const parsedCheckInQr = useMemo(() => extractAttendanceQrToken(qrToken), [qrToken]);
+  const parsedCheckOutQr = useMemo(() => extractAttendanceQrToken(checkOutQrToken), [checkOutQrToken]);
   const logs = attendanceQuery.data?.logs ?? [];
   const summary = attendanceQuery.data?.summary ?? null;
   const geofencePolicy = uiState.geofencePolicy;
@@ -399,10 +451,60 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setNote('');
     setQrToken('');
     setQrOpen(false);
+    setCheckOutQrToken('');
+    setCheckOutQrOpen(false);
+    setQrScanNotice(null);
     setCapturedFix(null);
     setGpsNoticeKey(null);
     setTapReadinessNotice(null);
     setWifiBssid('');
+  }
+
+  async function handleScanQr(phase: 'checkin' | 'checkout') {
+    if (tapInFlightRef.current || pending || isReadOnly) return;
+    tapInFlightRef.current = true;
+    setScanningQr(true);
+    setQrScanNotice(null);
+    setActionError(null);
+    const callScope = scopeRef.current;
+    try {
+      const scanResult = await qrScannerPort.scanQrOnce();
+      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (scanResult.status === 'ok') {
+        const extracted = extractAttendanceQrToken(scanResult.rawValue);
+        if (!extracted.ok) {
+          setQrScanNotice({
+            tone: 'warn',
+            key:
+              extracted.reason === 'too-long'
+                ? 'hr.kiosk.qr.error.tooLong'
+                : 'hr.kiosk.qr.error.invalidFormat',
+          });
+          return;
+        }
+        if (phase === 'checkout') {
+          setCheckOutQrOpen(true);
+          setCheckOutQrToken(extracted.token);
+        } else {
+          setQrOpen(true);
+          setQrToken(extracted.token);
+        }
+        setQrScanNotice({ tone: 'info', key: 'hr.kiosk.qr.scannedReady' });
+        return;
+      }
+      if (scanResult.status === 'permission-denied') {
+        setQrScanNotice({ tone: 'warn', key: 'hr.kiosk.qr.permissionDenied' });
+      } else if (scanResult.status === 'unavailable') {
+        setQrScanNotice({ tone: 'info', key: 'hr.kiosk.qr.unavailable' });
+      } else if (scanResult.status === 'cancelled') {
+        setQrScanNotice({ tone: 'info', key: 'hr.kiosk.qr.cancelled' });
+      } else {
+        setQrScanNotice({ tone: 'warn', key: 'hr.kiosk.qr.scanError' });
+      }
+    } finally {
+      if (scopeRef.current === callScope) tapInFlightRef.current = false;
+      if (mountedRef.current && scopeRef.current === callScope) setScanningQr(false);
+    }
   }
 
   async function captureOneShotCoords(): Promise<OneShotCoords | null> {
@@ -484,8 +586,9 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
   }
 
   function handleActionOutcome(
-    outcome: { ok: true } | { ok: false; reason: HrActionFailureReason },
+    outcome: { ok: true } | { ok: false; reason: HrActionFailureReason; message?: string },
     kind: 'checkin' | 'checkout',
+    submittedQrToken?: string | null,
   ): boolean {
     if (outcome.ok) {
       resetAfterTapSuccess();
@@ -512,7 +615,11 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       onScopeRevoked?.(outcome.reason);
       return false;
     }
-    setActionError(t(hrFailureMessageKey(outcome.reason, phaseGeofence.isStrict ? 'strict' : 'advisory')));
+    if (outcome.reason === 'qr-invalid') {
+      setActionError(t(resolveAttendanceQrErrorMessageKey(outcome, submittedQrToken, kind)));
+    } else {
+      setActionError(t(hrFailureMessageKey(outcome.reason, phaseGeofence.isStrict ? 'strict' : 'advisory')));
+    }
     if (
       outcome.reason === 'already-checked-in' ||
       outcome.reason === 'already-checked-out' ||
@@ -528,9 +635,24 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
 
   async function submitCheckIn(method: 'web' | 'qr') {
     if (tapInFlightRef.current || pending || isReadOnly) return;
-    if (method === 'qr' && !qrToken.trim()) {
-      setActionError(t('hr.attendance.error.qrRequired'));
-      return;
+    let normalizedQrToken: string | undefined;
+    if (method === 'qr') {
+      if (!qrToken.trim()) {
+        setActionError(t('hr.attendance.error.qrRequired'));
+        return;
+      }
+      const extracted = extractAttendanceQrToken(qrToken);
+      if (!extracted.ok) {
+        setActionError(
+          t(
+            extracted.reason === 'too-long'
+              ? 'hr.kiosk.qr.error.tooLong'
+              : 'hr.kiosk.qr.error.invalidFormat',
+          ),
+        );
+        return;
+      }
+      normalizedQrToken = extracted.token;
     }
 
     tapInFlightRef.current = true;
@@ -553,7 +675,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
         },
         {
           method,
-          ...(method === 'qr' ? { qrToken } : {}),
+          ...(method === 'qr' && normalizedQrToken ? { qrToken: normalizedQrToken } : {}),
           note,
           coords: signal.coords,
           wifiSsid,
@@ -566,7 +688,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       if (!isScopeActive(callScope)) {
         return;
       }
-      handleActionOutcome(outcome, 'checkin');
+      handleActionOutcome(outcome, 'checkin', normalizedQrToken);
     } finally {
       if (scopeRef.current === callScope) tapInFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
@@ -575,6 +697,22 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
 
   async function handleCheckOut() {
     if (tapInFlightRef.current || pending || isReadOnly || !uiState.activeOpenLog) return;
+    let normalizedQrToken: string | undefined;
+    if (checkOutQrOpen && checkOutQrToken.trim().length > 0) {
+      const extracted = extractAttendanceQrToken(checkOutQrToken);
+      if (!extracted.ok) {
+        setActionError(
+          t(
+            extracted.reason === 'too-long'
+              ? 'hr.kiosk.qr.error.tooLong'
+              : 'hr.kiosk.qr.error.invalidFormat',
+          ),
+        );
+        return;
+      }
+      normalizedQrToken = extracted.token;
+    }
+
     tapInFlightRef.current = true;
     setActionError(null);
     setActionSuccess(null);
@@ -596,6 +734,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
         },
         {
           workDate: targetWorkDate,
+          ...(normalizedQrToken ? { qrToken: normalizedQrToken } : {}),
           note,
           coords: signal.coords,
           wifiSsid,
@@ -608,7 +747,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
       if (!isScopeActive(callScope)) {
         return;
       }
-      handleActionOutcome(outcome, 'checkout');
+      handleActionOutcome(outcome, 'checkout', normalizedQrToken);
     } finally {
       if (scopeRef.current === callScope) tapInFlightRef.current = false;
       if (mountedRef.current && scopeRef.current === callScope) setSubmittingKind(null);
@@ -649,6 +788,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     setActionError(null);
     setActionSuccess(null);
     setMfaFeedback(null);
+    setKioskPinRefreshSignal((prev) => prev + 1);
     void attendanceQuery.refetch();
     void shiftsQuery.refetch();
   }
@@ -841,6 +981,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                 </Body>
                 <View style={styles.actionsRow}>
                   <Badge tone="info" label={t(attendanceMethodMessageKey(uiState.activeOpenLog.checkInMethod))} />
+                  {renderKioskAttendanceBadges(uiState.activeOpenLog)}
                   {renderGeofenceBadges(uiState.activeOpenLog)}
                 </View>
               </Banner>
@@ -855,6 +996,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                 </Body>
                 <View style={styles.actionsRow}>
                   <Badge tone="info" label={t(attendanceMethodMessageKey(uiState.todayLog.checkInMethod))} />
+                  {renderKioskAttendanceBadges(uiState.todayLog)}
                   {renderGeofenceBadges(uiState.todayLog)}
                 </View>
               </View>
@@ -878,6 +1020,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                       ),
                     )}
                   />
+                  {renderKioskAttendanceBadges(uiState.todayLog)}
                   {renderGeofenceBadges(uiState.todayLog)}
                   {(uiState.todayLog.lateMinutes ?? 0) > 0 ? (
                     <Badge
@@ -1072,16 +1215,75 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
             ) : null}
 
             {uiState.canCheckOut ? (
-              <PrimaryButton
-                label={
-                  submittingKind === 'checkout' || (capturingGps && submittingKind === null)
-                    ? t('hr.attendance.action.checkingOut')
-                    : t('hr.attendance.action.checkOut')
-                }
-                busy={submittingKind === 'checkout' || capturingGps}
-                disabled={pending || isReadOnly}
-                onPress={() => void handleCheckOut()}
-              />
+              <View style={{ gap: 8 }}>
+                <PrimaryButton
+                  label={
+                    submittingKind === 'checkout' || (capturingGps && submittingKind === null)
+                      ? t('hr.attendance.action.checkingOut')
+                      : t('hr.attendance.action.checkOut')
+                  }
+                  busy={submittingKind === 'checkout' || capturingGps}
+                  disabled={pending || isReadOnly}
+                  onPress={() => void handleCheckOut()}
+                />
+                <SecondaryButton
+                  label={t('hr.kiosk.qr.checkOutQrToggle')}
+                  expanded={checkOutQrOpen}
+                  disabled={pending || isReadOnly}
+                  onPress={() => {
+                    setQrScanNotice(null);
+                    setCheckOutQrOpen((prev) => !prev);
+                  }}
+                />
+                {checkOutQrOpen ? (
+                  <View style={{ gap: 8 }}>
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('hr.kiosk.qr.checkOutQrHint')}
+                    </Text>
+                    <SecondaryButton
+                      label={scanningQr ? t('hr.kiosk.qr.scanning') : t('hr.kiosk.qr.scanCheckOutBtn')}
+                      busy={scanningQr}
+                      disabled={pending || isReadOnly}
+                      onPress={() => void handleScanQr('checkout')}
+                    />
+                    {qrScanNotice ? (
+                      <Body tone={qrScanNotice.tone === 'warn' ? 'warning' : 'muted'}>
+                        {t(qrScanNotice.key)}
+                      </Body>
+                    ) : null}
+                    <TextInput
+                      accessibilityLabel={t('hr.kiosk.qr.checkOutQrToggle')}
+                      value={checkOutQrToken}
+                      onChangeText={setCheckOutQrToken}
+                      maxLength={HR_ATTENDANCE_QR_TOKEN_MAX}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder={t('hr.kiosk.qr.manualPlaceholder')}
+                      placeholderTextColor={palette.muted}
+                      style={[
+                        styles.input,
+                        {
+                          borderColor: palette.border,
+                          color: palette.text,
+                          backgroundColor: palette.background,
+                        },
+                      ]}
+                    />
+                    {parsedCheckOutQr.ok ? (
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          tone={parsedCheckOutQr.mode === 'rotating' ? 'success' : 'info'}
+                          label={
+                            parsedCheckOutQr.mode === 'rotating'
+                              ? t('hr.kiosk.qr.modeRotatingBadge')
+                              : t('hr.kiosk.qr.modeStaticBadge')
+                          }
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
             ) : uiState.canCheckIn ? (
               <View style={{ gap: 8 }}>
                 <View style={styles.actionsRow}>
@@ -1101,14 +1303,28 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                     label={t('hr.attendance.action.checkInQrToggle')}
                     expanded={qrOpen}
                     disabled={pending || isReadOnly}
-                    onPress={() => setQrOpen((prev) => !prev)}
+                    onPress={() => {
+                      setQrScanNotice(null);
+                      setQrOpen((prev) => !prev);
+                    }}
                   />
                 </View>
 
                 {qrOpen ? (
                   <View style={{ gap: 8 }}>
+                    <SecondaryButton
+                      label={scanningQr ? t('hr.kiosk.qr.scanning') : t('hr.kiosk.qr.scanBtn')}
+                      busy={scanningQr}
+                      disabled={pending || isReadOnly}
+                      onPress={() => void handleScanQr('checkin')}
+                    />
+                    {qrScanNotice ? (
+                      <Body tone={qrScanNotice.tone === 'warn' ? 'warning' : 'muted'}>
+                        {t(qrScanNotice.key)}
+                      </Body>
+                    ) : null}
                     <Text style={[styles.meta, { color: palette.muted }]}>
-                      {t('hr.attendance.qr.label')}
+                      {t('hr.kiosk.qr.manualToggle')}
                     </Text>
                     <TextInput
                       accessibilityLabel={t('hr.attendance.qr.label')}
@@ -1117,7 +1333,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                       maxLength={HR_ATTENDANCE_QR_TOKEN_MAX}
                       autoCapitalize="none"
                       autoCorrect={false}
-                      placeholder={t('hr.attendance.qr.placeholder')}
+                      placeholder={t('hr.kiosk.qr.manualPlaceholder')}
                       placeholderTextColor={palette.muted}
                       style={[
                         styles.input,
@@ -1128,6 +1344,18 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
                         },
                       ]}
                     />
+                    {parsedCheckInQr.ok ? (
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          tone={parsedCheckInQr.mode === 'rotating' ? 'success' : 'info'}
+                          label={
+                            parsedCheckInQr.mode === 'rotating'
+                              ? t('hr.kiosk.qr.modeRotatingBadge')
+                              : t('hr.kiosk.qr.modeStaticBadge')
+                          }
+                        />
+                      </View>
+                    ) : null}
                     <PrimaryButton
                       label={
                         submittingKind === 'qr'
@@ -1165,6 +1393,19 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
               </Banner>
             ) : null}
           </View>
+
+          <HrSelfKioskPinCard
+            serverUrl={serverUrl}
+            orgSlug={orgSlug}
+            userId={userId}
+            locale={locale}
+            employeeStatus={employeeStatus}
+            isActive={isActiveTab && section === 'checkin'}
+            isReadOnly={isReadOnly}
+            openSignal={kioskPinOpenSignal}
+            refreshSignal={kioskPinRefreshSignal}
+            onScopeRevoked={onScopeRevoked}
+          />
 
           {summary ? (
             <View
@@ -1305,6 +1546,7 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
               <View style={styles.actionsRow}>
                 <Badge tone="info" label={t(attendanceMethodMessageKey(item.checkInMethod))} />
                 {item.shiftTemplateCode ? <Badge tone="info" label={item.shiftTemplateCode} /> : null}
+                {renderKioskAttendanceBadges(item)}
                 {renderGeofenceBadges(item)}
                 {item.anomalies.map((kind) => (
                   <Badge key={kind} tone="warn" label={t(attendanceAnomalyMessageKey(kind))} />

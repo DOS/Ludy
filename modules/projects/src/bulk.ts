@@ -5,20 +5,35 @@
 import { sql } from 'kysely';
 import { lockChartChanges } from '@ludy/kernel';
 import {
+  PROJECT_COLUMNS_MAX,
+  PROJECT_LABELS_MAX,
   PROJECT_TASK_LABELS_MAX,
+  PROJECT_TASK_TITLE_MAX,
   validProjectTaskBulkUpdateInput,
+  zProjectBulkTriageSuggestInput,
   zProjectTaskBulkUpdateInput,
+  type ProjectLabelColorToken,
   type ProjectTaskBulkUpdateResult,
   type ProjectTaskCard,
   type ProjectTaskIssueType,
   type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { loadCycle } from './cycles.ts';
 import { applyBulkCustomFieldUpdates } from './custom-fields.ts';
 import { validateProjectLabelIds } from './labels.ts';
 import { validateProjectMilestone } from './milestones.ts';
-import { WRITERS, assertNotArchived, assertTaskNotCheckedOut, loadProject, taskNotFound, userOf, type Trx } from './shared.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
+import {
+  WRITERS,
+  assertNotArchived,
+  assertTaskNotCheckedOut,
+  loadProject,
+  memberProfilesMap,
+  taskNotFound,
+  userOf,
+  type Trx,
+} from './shared.ts';
 
 type TaskStatus = ProjectTaskCard['status'];
 
@@ -312,4 +327,347 @@ export const projectTaskBulkUpdate = defineCommand({
   },
 });
 
+const BULK_TRIAGE_DESCRIPTION_MAX = 600;
+const BULK_TRIAGE_SEATS_MAX = 60;
+const BULK_TRIAGE_MILESTONES_MAX = 50;
+const BULK_TRIAGE_CYCLES_MAX = 30;
+
+function trimSourceText(value: string, max: number): string {
+  const cleaned = value.trim();
+  return cleaned.length <= max ? cleaned : cleaned.slice(0, max);
+}
+
+interface BulkTriageSourceTaskRow {
+  id: string;
+  project_task_id: string;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  tainted: boolean;
+  legal_entity_id: string | null;
+  assignee_position_id: string | null;
+  column_id: string | null;
+  priority: ProjectTaskPriority;
+  issue_type: ProjectTaskIssueType;
+  milestone_id: string | null;
+  cycle_id: string | null;
+  checked_out: boolean;
+}
+
+interface BulkTriageCandidatePositionRow {
+  id: string;
+  title: string;
+  holder_user_id: string | null;
+  holder_agent_id: string | null;
+}
+
+export interface ProjectTaskBulkTriageSourceTask {
+  taskId: string;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  columnId: string | null;
+  priority: ProjectTaskPriority;
+  issueType: ProjectTaskIssueType;
+  assigneePositionId: string | null;
+  milestoneId: string | null;
+  cycleId: string | null;
+  tainted: boolean;
+  checkedOut: boolean;
+  existingLabelIds: string[];
+  existingLabelCount: number;
+}
+
+export interface ProjectTaskBulkTriageSource {
+  projectId: string;
+  projectName: string;
+  cyclesEnabled: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  checkedOutCount: number;
+  tasks: ProjectTaskBulkTriageSourceTask[];
+  columns: Array<{ id: string; name: string; taskStatus: TaskStatus }>;
+  seats: Array<{ id: string; title: string; holderName: string | null; isAgent: boolean; onProject: boolean }>;
+  milestones: Array<{ id: string; name: string; status: string; targetOn: string | null }>;
+  cycles: Array<{ id: string; number: number; name: string; status: string }>;
+  labels: Array<{ id: string; name: string; colorToken: ProjectLabelColorToken }>;
+}
+
+/**
+ * Read-only context loader for Wave 32D Slice 3 (#10296): Metered @Vy Bulk Triage Helper.
+ * Enforces WRITERS access, non-archived project guard, caller RLS (project_visibility + le_scope),
+ * strict exact-count task batch verification (404 TASK_NOT_FOUND on any missing/foreign/out-of-scope ID),
+ * legal-entity seat filtering via the ludy_app-safe holder/le_scope predicate (matching userHolderCovers),
+ * and strict PII minimization (never exposes user emails, private notes, time rates, expenses, margin, or attachment bytes).
+ */
+export const projectTaskBulkTriageSource = defineQuery({
+  name: 'projects.task.bulk_triage_source',
+  input: zProjectBulkTriageSuggestInput,
+  access: WRITERS,
+  handler: async (ctx, input): Promise<ProjectTaskBulkTriageSource> => {
+    userOf(ctx.actor);
+    if (!ctx.role || !WRITERS.includes(ctx.role)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên viết mới dùng được gợi ý phân loại hàng loạt');
+    }
+
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(project);
+
+    const sortedTaskIds = [...input.taskIds].sort();
+    const { rows: taskRows } = await sql<BulkTriageSourceTaskRow>`
+      SELECT t.id,
+             pt.id AS project_task_id,
+             t.title,
+             t.description,
+             t.status,
+             t.tainted,
+             t.legal_entity_id,
+             t.assignee_position_id,
+             pt.column_id,
+             pt.priority,
+             pt.issue_type,
+             pt.milestone_id,
+             pt.cycle_id,
+             (
+               t.checkout_run_id IS NOT NULL
+               AND t.lock_expires_at IS NOT NULL
+               AND t.lock_expires_at > pg_catalog.now()
+             ) AS checked_out
+        FROM ludy_kernel.task t
+        JOIN ludy_projects.project_task pt
+          ON pt.org_id = t.org_id
+         AND pt.task_id = t.id
+       WHERE t.org_id = ${ctx.orgId}::uuid
+         AND pt.project_id = ${project.id}::uuid
+         AND t.id = ANY(${sortedTaskIds}::uuid[])
+       ORDER BY t.id ASC`.execute(ctx.trx);
+
+    if (taskRows.length !== sortedTaskIds.length) {
+      throw taskNotFound();
+    }
+
+    const projectTaskIds = taskRows.map((row) => row.project_task_id);
+    const labelLinkRows = await ctx.trx
+      .selectFrom('ludy_projects.project_task_label')
+      .select(['project_task_id', 'label_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('project_task_id', 'in', projectTaskIds)
+      .execute();
+
+    const labelsByProjectTaskId = new Map<string, string[]>();
+    for (const ptId of projectTaskIds) labelsByProjectTaskId.set(ptId, []);
+    for (const link of labelLinkRows) {
+      labelsByProjectTaskId.get(link.project_task_id)?.push(link.label_id);
+    }
+
+    const columnRows = await ctx.trx
+      .selectFrom('ludy_projects.project_column')
+      .select(['id', 'name', 'task_status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .orderBy('sort_key', 'asc')
+      .orderBy('id', 'asc')
+      .limit(PROJECT_COLUMNS_MAX)
+      .execute();
+
+    const milestoneRows = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select(['id', 'name', 'status', 'target_on'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('status', '<>', 'archived')
+      .orderBy('sort_key', 'asc')
+      .orderBy('id', 'asc')
+      .limit(BULK_TRIAGE_MILESTONES_MAX)
+      .execute();
+
+    const cycleRows = project.cycles_enabled
+      ? await ctx.trx
+          .selectFrom('ludy_projects.project_cycle')
+          .select(['id', 'number', 'name', 'status'])
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('status', 'in', ['active', 'upcoming'])
+          .orderBy('number', 'asc')
+          .orderBy('id', 'asc')
+          .limit(BULK_TRIAGE_CYCLES_MAX)
+          .execute()
+      : [];
+
+    const labelRows = await ctx.trx
+      .selectFrom('ludy_projects.project_label')
+      .select(['id', 'name', 'color_token'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .orderBy('name', 'asc')
+      .orderBy('id', 'asc')
+      .limit(PROJECT_LABELS_MAX)
+      .execute();
+
+    const distinctLegalEntityIds = [
+      ...new Set(taskRows.map((row) => row.legal_entity_id).filter((id): id is string => id !== null)),
+    ];
+
+    const positionRows: BulkTriageCandidatePositionRow[] =
+      distinctLegalEntityIds.length > 0
+        ? (
+            await sql<BulkTriageCandidatePositionRow>`
+              SELECT p.id, p.title, p.holder_user_id, p.holder_agent_id
+                FROM ludy_kernel.position p
+               WHERE p.org_id = ${ctx.orgId}::uuid
+                 AND p.status <> 'archived'
+                 AND NOT EXISTS (
+                   SELECT 1
+                     FROM pg_catalog.unnest(${distinctLegalEntityIds}::uuid[]) AS le(id)
+                    WHERE NOT (
+                      CASE
+                        WHEN p.holder_user_id IS NULL THEN
+                          '*' = ANY (p.le_scope) OR le.id::text = ANY (p.le_scope)
+                        ELSE
+                          COALESCE((
+                            SELECT m.role IN ('owner', 'admin')
+                                OR EXISTS (
+                                     SELECT 1
+                                       FROM ludy_kernel.role_assignment a
+                                      WHERE a.org_id = m.org_id
+                                        AND a.user_id = m.user_id
+                                        AND (a.legal_entity_id IS NULL OR a.legal_entity_id = le.id)
+                                   )
+                                OR ('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
+                                    AND NOT EXISTS (
+                                      SELECT 1
+                                        FROM ludy_kernel.role_assignment a
+                                       WHERE a.org_id = m.org_id
+                                         AND a.user_id = m.user_id
+                                    ))
+                              FROM ludy_kernel.tenant_member m
+                             WHERE m.org_id = ${ctx.orgId}::uuid
+                               AND m.user_id = p.holder_user_id
+                          ), false)
+                      END
+                    )
+                 )
+               ORDER BY p.title ASC, p.id ASC
+               LIMIT ${BULK_TRIAGE_SEATS_MAX}`.execute(ctx.trx)
+          ).rows
+        : await ctx.trx
+            .selectFrom('ludy_kernel.position')
+            .select(['id', 'title', 'holder_user_id', 'holder_agent_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('status', '<>', 'archived')
+            .orderBy('title', 'asc')
+            .orderBy('id', 'asc')
+            .limit(BULK_TRIAGE_SEATS_MAX)
+            .execute();
+
+    const holderUserIds = positionRows
+      .map((p) => p.holder_user_id)
+      .filter((id): id is string => id !== null);
+    const projectMemberIds = new Set<string>();
+    if (holderUserIds.length > 0) {
+      const projectMemberRows = await ctx.trx
+        .selectFrom('ludy_projects.project_member')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('user_id', 'in', holderUserIds)
+        .execute();
+      for (const m of projectMemberRows) {
+        projectMemberIds.add(m.user_id);
+      }
+    }
+    const profiles = await memberProfilesMap(ctx.trx, holderUserIds);
+
+    const holderAgentIds = positionRows
+      .map((p) => p.holder_agent_id)
+      .filter((id): id is string => id !== null);
+    const agentNames = new Map<string, string>();
+    if (holderAgentIds.length > 0) {
+      const agents = await ctx.trx
+        .selectFrom('ludy_kernel.agent')
+        .select(['id', 'display_name'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', holderAgentIds)
+        .execute();
+      for (const agent of agents) {
+        agentNames.set(agent.id, agent.display_name);
+      }
+    }
+
+    const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
+
+    const tasks: ProjectTaskBulkTriageSourceTask[] = taskRows.map((row) => {
+      const existingLabelIds = labelsByProjectTaskId.get(row.project_task_id) ?? [];
+      return {
+        taskId: row.id,
+        title: trimSourceText(row.title, PROJECT_TASK_TITLE_MAX),
+        description: row.description ? trimSourceText(row.description, BULK_TRIAGE_DESCRIPTION_MAX) : null,
+        status: row.status,
+        columnId: row.column_id,
+        priority: row.priority,
+        issueType: row.issue_type,
+        assigneePositionId: row.assignee_position_id,
+        milestoneId: row.milestone_id,
+        cycleId: row.cycle_id,
+        tainted: row.tainted,
+        checkedOut: row.checked_out === true,
+        existingLabelIds,
+        existingLabelCount: existingLabelIds.length,
+      };
+    });
+
+    const checkedOutCount = tasks.filter((t) => t.checkedOut).length;
+
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      cyclesEnabled: project.cycles_enabled,
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      checkedOutCount,
+      tasks,
+      columns: columnRows.map((c) => ({
+        id: c.id,
+        name: c.name,
+        taskStatus: c.task_status as TaskStatus,
+      })),
+      seats: positionRows.map((p) => {
+        // Strictly omit user emails for PII minimization (displayName or agent display_name only).
+        const holderName =
+          p.holder_user_id !== null
+            ? (profiles.get(p.holder_user_id)?.displayName ?? null)
+            : p.holder_agent_id !== null
+              ? (agentNames.get(p.holder_agent_id) ?? null)
+              : null;
+        return {
+          id: p.id,
+          title: p.title,
+          holderName,
+          isAgent: p.holder_agent_id !== null,
+          onProject: p.holder_user_id !== null && projectMemberIds.has(p.holder_user_id),
+        };
+      }),
+      milestones: milestoneRows.map((m) => ({
+        id: m.id,
+        name: m.name,
+        status: m.status,
+        targetOn: m.target_on ? String(m.target_on).slice(0, 10) : null,
+      })),
+      cycles: cycleRows.map((cy) => ({
+        id: cy.id,
+        number: cy.number,
+        name: cy.name,
+        status: cy.status,
+      })),
+      labels: labelRows.map((l) => ({
+        id: l.id,
+        name: l.name,
+        colorToken: l.color_token as ProjectLabelColorToken,
+      })),
+    };
+  },
+});
+
 export const projectBulkCommands = [projectTaskBulkUpdate];
+export const projectBulkQueries = [projectTaskBulkTriageSource];
