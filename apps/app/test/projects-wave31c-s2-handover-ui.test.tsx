@@ -476,6 +476,9 @@ describe('Wave 31C Slice 2: Handover Pack helpers & UI (#10194)', () => {
     expect(html).not.toContain(NOTE_1);
     expect(html).toContain('handover-saved-wiki-unavailable');
     expect(html).toContain('handover-print-pdf-btn');
+    // Default Wave 31C Slice 3 @Vy bars mount cleanly when custom slot overrides are omitted:
+    expect(html).toContain('project-handover-vy-bar-client');
+    expect(html).toContain('project-handover-vy-bar-retro');
   });
 
   it('renders HandoverPackPrintDialog strictly client-safe with ZERO internal margin, cost, or retro text', () => {

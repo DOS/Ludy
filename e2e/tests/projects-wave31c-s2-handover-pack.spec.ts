@@ -142,6 +142,7 @@ test('Wave 31C Slice 2 E2E: Client Handover Pack drawer, Wiki save, Portal publi
     await drawer.getByTestId('handover-generate-draft-btn').click();
     await expect(drawer.getByTestId('handover-pack-status-badge')).toContainText('Nháp', { timeout: 15_000 });
     await expect(drawer.getByTestId('handover-client-metrics')).toBeVisible();
+    await expect(drawer.getByTestId('project-handover-vy-bar-client')).toBeVisible();
 
     // Publish button must stay disabled with clear explanation until approved.
     await expect(drawer.getByTestId('handover-publish-portal-btn')).toBeDisabled();
@@ -169,6 +170,7 @@ test('Wave 31C Slice 2 E2E: Client Handover Pack drawer, Wiki save, Portal publi
     const drawer = page.getByTestId('project-handover-pack-drawer');
     await drawer.getByTestId('handover-tab-retro').click();
     await expect(drawer.getByTestId('handover-retro-tab-panel')).toBeVisible();
+    await expect(drawer.getByTestId('project-handover-vy-bar-retro')).toBeVisible();
 
     await drawer.getByTestId('handover-retro-went-well').fill(secretRetroWell);
     await drawer.getByTestId('handover-retro-improve').fill(secretRetroImprove);

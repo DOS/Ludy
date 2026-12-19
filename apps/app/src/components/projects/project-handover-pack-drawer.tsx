@@ -77,6 +77,7 @@ import { toast } from '../../lib/toast.ts';
 import { notesInstalled } from '../notes-panel.tsx';
 import { SafeRoadmapMarkdown } from '../roadmap-markdown.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../ui.tsx';
+import { ProjectHandoverVyBar } from './project-handover-vy-bar.tsx';
 
 const ZERO = money('0');
 
@@ -1831,6 +1832,34 @@ function ProjectHandoverPackDrawerContent({
   const isArchived = project.status === 'archived';
   const canGenerate = effectiveCanWrite && !isArchived && !generateDraftMutation.isPending;
 
+  const resolvedClientVySlot: HandoverPackVySlot =
+    clientVySlot !== undefined
+      ? clientVySlot
+      : (ctx) => (
+          <ProjectHandoverVyBar
+            mode="client"
+            projectId={ctx.projectId}
+            packId={ctx.pack.id}
+            slug={slug}
+            disabled={!ctx.canEditClientSummary}
+            onApplyClientSummary={(payload) => ctx.onApplyClientSummary(payload.clientSummaryMd)}
+          />
+        );
+
+  const resolvedRetroVySlot: HandoverPackVySlot =
+    retroVySlot !== undefined
+      ? retroVySlot
+      : (ctx) => (
+          <ProjectHandoverVyBar
+            mode="retro"
+            projectId={ctx.projectId}
+            packId={ctx.pack.id}
+            slug={slug}
+            disabled={!ctx.canEditRetro}
+            onApplyRetrospective={(payload) => ctx.onApplyRetro(payload)}
+          />
+        );
+
   const handleGenerateDraft = () => {
     if (!canGenerate) return;
     generateDraftMutation.mutate({
@@ -1971,7 +2000,7 @@ function ProjectHandoverPackDrawerContent({
                   canManage={effectiveCanManage}
                   canWrite={effectiveCanWrite}
                   livePortalLinks={livePortalLinks}
-                  clientVySlot={clientVySlot}
+                  clientVySlot={resolvedClientVySlot}
                   pendingClientDraft={pendingClientDraft}
                   onClearPendingClientDraft={() => setPendingClientDraft(null)}
                   initialPrintOpen={initialPrintOpen}
@@ -1992,7 +2021,7 @@ function ProjectHandoverPackDrawerContent({
                   canManage={effectiveCanManage}
                   canWrite={effectiveCanWrite}
                   notesEnabled={effectiveNotesEnabled}
-                  retroVySlot={retroVySlot}
+                  retroVySlot={resolvedRetroVySlot}
                   pendingRetroDraft={pendingRetroDraft}
                   onClearPendingRetroDraft={() => setPendingRetroDraft(null)}
                   onPackUpdated={handlePackUpdated}
