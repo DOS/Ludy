@@ -48,7 +48,7 @@ import {
   type OrgMemberSummary,
 } from './model.ts';
 
-interface MeetingBriefCardProps {
+export interface MeetingBriefCardProps {
   meetingId: string;
   meetingTitle: string;
   serverUrl: string;
@@ -86,10 +86,12 @@ function formatBriefActionError(outcome: {
 }): string {
   if (
     (outcome.reason === 'rate-limited' || outcome.reason === 'brief-busy') &&
-    outcome.retryAfterSeconds
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
   ) {
     return t('meetings.detail.error.rateLimitedWait', {
-      seconds: String(outcome.retryAfterSeconds),
+      seconds: String(Math.ceil(outcome.retryAfterSeconds)),
     });
   }
   return t(safeMeetingErrorKey(outcome.reason));
@@ -143,6 +145,7 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
   const [vyLoading, setVyLoading] = useState(false);
   const [vyAnswer, setVyAnswer] = useState<MeetingBriefAnswer | null>(null);
   const [vyError, setVyError] = useState<string | null>(null);
+  const [copyShareMode, setCopyShareMode] = useState<'copy' | 'share' | null>(null);
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -150,27 +153,42 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const copyShareBusyRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const shareSeqRef = useRef(0);
+  const sessionEpochRef = useRef(meetingsCache.epoch());
   const scopeRef = useRef(currentScope);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
-  const revokedErrRef = useRef<Error | null>(null);
-  const notFoundErrRef = useRef<Error | null>(null);
+  const factsRevokedErrRef = useRef<Error | null>(null);
+  const factsNotFoundErrRef = useRef<Error | null>(null);
+  const statusRevokedErrRef = useRef<Error | null>(null);
+  const statusNotFoundErrRef = useRef<Error | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      copyShareBusyRef.current = false;
+      requestSeqRef.current += 1;
+      shareSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     scopeRef.current = currentScope;
+    sessionEpochRef.current = meetingsCache.epoch();
     actingRef.current = false;
+    copyShareBusyRef.current = false;
     requestSeqRef.current += 1;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
+    shareSeqRef.current += 1;
+    factsRevokedErrRef.current = null;
+    factsNotFoundErrRef.current = null;
+    statusRevokedErrRef.current = null;
+    statusNotFoundErrRef.current = null;
     setVyLoading(false);
+    setCopyShareMode(null);
     setVyAnswer(null);
     setVyError(null);
     setShareFeedback(null);
@@ -187,6 +205,30 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
   }, [aiEnabled]);
 
   useEffect(() => {
+    if (isReadOnly) {
+      actingRef.current = false;
+      requestSeqRef.current += 1;
+      setVyLoading(false);
+      setVyAnswer(null);
+      setVyError(null);
+    }
+  }, [isReadOnly]);
+
+  useEffect(() => {
+    if (accessRevoked) {
+      actingRef.current = false;
+      copyShareBusyRef.current = false;
+      requestSeqRef.current += 1;
+      shareSeqRef.current += 1;
+      setVyLoading(false);
+      setCopyShareMode(null);
+      setVyAnswer(null);
+      setVyError(null);
+      setShareFeedback(null);
+    }
+  }, [accessRevoked]);
+
+  useEffect(() => {
     onScopeRevokedRef.current = onScopeRevoked;
   }, [onScopeRevoked]);
 
@@ -195,19 +237,33 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    sessionEpochRef.current = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== sessionEpochRef.current;
+      sessionEpochRef.current = curEpoch;
       const sameOnlineTenant =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameOnlineTenant && mountedRef.current) {
+        userId !== null &&
+        bound === userId;
+      if (!sameOnlineTenant) {
         actingRef.current = false;
+        copyShareBusyRef.current = false;
         requestSeqRef.current += 1;
-        setVyLoading(false);
+        shareSeqRef.current += 1;
+        if (mountedRef.current) {
+          setVyLoading(false);
+          setCopyShareMode(null);
+          setVyAnswer(null);
+          setVyError(null);
+          setShareFeedback(null);
+        }
       }
     });
   }, [serverUrl, orgSlug, userId]);
@@ -221,7 +277,24 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      userId !== null &&
+      bound === userId
+    );
+  }
+
+  function isStillValidCopyShare(activeScope: string, startEpoch: number, seq: number): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      shareSeqRef.current === seq &&
+      meetingsCache.epoch() === startEpoch &&
+      cur.status === 'active' &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      userId !== null &&
+      bound === userId
     );
   }
 
@@ -241,11 +314,18 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
     queryKey: factsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingBriefFacts(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameOnlineTenantEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -264,7 +344,7 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
       }
       return outcome.value;
     },
-    enabled: eligible && !isReadOnly && hasLiveDetail,
+    enabled: eligible && !isReadOnly && hasLiveDetail && userId !== null,
     staleTime: 5 * 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -279,6 +359,7 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
     eligible &&
     !isReadOnly &&
     aiEnabled &&
+    userId !== null &&
     facts !== null &&
     !facts.empty &&
     lines.length > 0;
@@ -287,11 +368,18 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
     queryKey: statusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingBriefStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameOnlineTenantEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           role,
@@ -317,26 +405,56 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
   });
 
   useEffect(() => {
-    const err = factsQuery.error ?? statusQuery.error;
+    const err = factsQuery.error;
     if (!err) {
-      revokedErrRef.current = null;
-      notFoundErrRef.current = null;
+      factsRevokedErrRef.current = null;
+      factsNotFoundErrRef.current = null;
       return;
     }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
-      if (revokedErrRef.current !== err) {
-        revokedErrRef.current = err;
+      factsNotFoundErrRef.current = null;
+      if (factsRevokedErrRef.current !== err) {
+        factsRevokedErrRef.current = err;
         onScopeRevokedRef.current();
       }
       return;
     }
+    factsRevokedErrRef.current = null;
     if (err.reason === 'not-found') {
-      if (notFoundErrRef.current !== err) {
-        notFoundErrRef.current = err;
+      if (factsNotFoundErrRef.current !== err) {
+        factsNotFoundErrRef.current = err;
         onMeetingNotFoundRef.current();
       }
+      return;
     }
-  }, [factsQuery.error, statusQuery.error]);
+    factsNotFoundErrRef.current = null;
+  }, [factsQuery.error]);
+
+  useEffect(() => {
+    const err = statusQuery.error;
+    if (!err) {
+      statusRevokedErrRef.current = null;
+      statusNotFoundErrRef.current = null;
+      return;
+    }
+    if (err.reason === 'module-disabled' || err.reason === 'auth') {
+      statusNotFoundErrRef.current = null;
+      if (statusRevokedErrRef.current !== err) {
+        statusRevokedErrRef.current = err;
+        onScopeRevokedRef.current();
+      }
+      return;
+    }
+    statusRevokedErrRef.current = null;
+    if (err.reason === 'not-found') {
+      if (statusNotFoundErrRef.current !== err) {
+        statusNotFoundErrRef.current = err;
+        onMeetingNotFoundRef.current();
+      }
+      return;
+    }
+    statusNotFoundErrRef.current = null;
+  }, [statusQuery.error]);
 
   const prepText = useMemo(
     () =>
@@ -361,18 +479,34 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (
+      !mountedRef.current ||
+      scopeRef.current !== activeScope ||
+      !isSameOnlineTenantEpoch(startEpoch)
+    ) {
+      return;
+    }
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setVyLoading(true);
     setVyError(null);
-    setVyAnswer(null);
+    setVyAnswer((prev) => (prev?.state === 'written' ? prev : null));
 
     try {
       const outcome = await writeMeetingBrief(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              scopeRef.current === activeScope &&
+              requestSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -401,42 +535,133 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
         setVyError(formatBriefActionError(outcome));
         return;
       }
+      if (outcome.value.state === 'failed') {
+        if (vyAnswer?.state === 'written') {
+          setVyError(t(briefRunErrorCodeKey(outcome.value.errorCode)));
+        } else {
+          setVyAnswer(outcome.value);
+        }
+        return;
+      }
       setVyAnswer(outcome.value);
+    } catch {
+      if (
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setVyError(t(safeMeetingErrorKey('network')));
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && requestSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
-        setVyLoading(false);
+        if (mountedRef.current) {
+          setVyLoading(false);
+        }
       }
     }
   }
 
   async function handleCopyPrep() {
-    if (!prepText) return;
-    const ok = await sharePort.copyText(prepText);
-    if (!mountedRef.current || scopeRef.current !== currentScope) return;
-    setShareFeedback(
-      ok
-        ? { tone: 'info', text: t('meetings.detail.brief.copiedPrep') }
-        : { tone: 'danger', text: t('meetings.detail.brief.copyPrepFailed') },
-    );
+    if (!eligible || !prepText || copyShareBusyRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    const cur = session.state();
+    const bound = session.boundUserId();
+    if (
+      !mountedRef.current ||
+      scopeRef.current !== activeScope ||
+      cur.status !== 'active' ||
+      cur.serverUrl !== serverUrl ||
+      cur.orgSlug !== orgSlug ||
+      userId === null ||
+      bound !== userId
+    ) {
+      return;
+    }
+    const seq = ++shareSeqRef.current;
+    copyShareBusyRef.current = true;
+    setCopyShareMode('copy');
+    setShareFeedback(null);
+
+    try {
+      const ok = await sharePort.copyText(prepText);
+      if (!isStillValidCopyShare(activeScope, startEpoch, seq)) return;
+      setShareFeedback(
+        ok
+          ? { tone: 'info', text: t('meetings.detail.brief.copiedPrep') }
+          : { tone: 'danger', text: t('meetings.detail.brief.copyPrepFailed') },
+      );
+    } catch {
+      if (isStillValidCopyShare(activeScope, startEpoch, seq)) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.brief.copyPrepFailed') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        copyShareBusyRef.current = false;
+        if (mountedRef.current) {
+          setCopyShareMode(null);
+        }
+      }
+    }
   }
 
   async function handleSharePrep() {
-    if (!prepText) return;
-    const outcome = await sharePort.shareText({
-      title: meetingTitle || t('meetings.detail.brief.title'),
-      message: prepText,
-    });
-    if (!mountedRef.current || scopeRef.current !== currentScope) return;
-    if (outcome === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.brief.sharedPrep') });
+    if (!eligible || !prepText || copyShareBusyRef.current) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    const cur = session.state();
+    const bound = session.boundUserId();
+    if (
+      !mountedRef.current ||
+      scopeRef.current !== activeScope ||
+      cur.status !== 'active' ||
+      cur.serverUrl !== serverUrl ||
+      cur.orgSlug !== orgSlug ||
+      userId === null ||
+      bound !== userId
+    ) {
       return;
     }
-    if (outcome === 'dismissed') {
-      setShareFeedback(null);
-      return;
+    const seq = ++shareSeqRef.current;
+    copyShareBusyRef.current = true;
+    setCopyShareMode('share');
+    setShareFeedback(null);
+
+    try {
+      const outcome = await sharePort.shareText({
+        title: meetingTitle || t('meetings.detail.brief.title'),
+        message: prepText,
+      });
+      if (!isStillValidCopyShare(activeScope, startEpoch, seq)) return;
+      if (outcome === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.brief.sharedPrep') });
+        return;
+      }
+      if (outcome === 'dismissed') {
+        setShareFeedback(null);
+        return;
+      }
+      const ok = await sharePort.copyText(prepText);
+      if (!isStillValidCopyShare(activeScope, startEpoch, seq)) return;
+      setShareFeedback(
+        ok
+          ? { tone: 'info', text: t('meetings.detail.brief.copiedPrep') }
+          : { tone: 'danger', text: t('meetings.detail.brief.copyPrepFailed') },
+      );
+    } catch {
+      if (isStillValidCopyShare(activeScope, startEpoch, seq)) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.brief.copyPrepFailed') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && shareSeqRef.current === seq) {
+        copyShareBusyRef.current = false;
+        if (mountedRef.current) {
+          setCopyShareMode(null);
+        }
+      }
     }
-    await handleCopyPrep();
   }
 
   // No fact, no card (matches web MeetingBrief behavior).
@@ -917,10 +1142,14 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
           <View style={styles.actionsRow}>
             <SecondaryButton
               label={t('meetings.detail.brief.copyPrep')}
+              busy={copyShareMode === 'copy'}
+              disabled={copyShareMode !== null}
               onPress={() => void handleCopyPrep()}
             />
             <SecondaryButton
               label={t('meetings.detail.brief.sharePrep')}
+              busy={copyShareMode === 'share'}
+              disabled={copyShareMode !== null}
               onPress={() => void handleSharePrep()}
             />
           </View>
@@ -998,7 +1227,7 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
                 </Banner>
               ) : null}
 
-              {!vyLoading && vyAnswer?.state === 'failed' ? (
+              {!vyLoading && !vyError && vyAnswer?.state === 'failed' ? (
                 <Banner tone="danger">
                   <Body tone="danger">{t(briefRunErrorCodeKey(vyAnswer.errorCode))}</Body>
                 </Banner>
@@ -1008,7 +1237,7 @@ export function MeetingBriefCard(props: MeetingBriefCardProps) {
                 <Body tone="muted">{t('meetings.detail.brief.vyNone')}</Body>
               ) : null}
 
-              {!vyLoading && vyAnswer?.state === 'written' ? (
+              {vyAnswer?.state === 'written' ? (
                 <View
                   style={{
                     borderWidth: 1,
