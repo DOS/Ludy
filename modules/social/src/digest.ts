@@ -23,7 +23,9 @@ import { createMailMessage } from '@ludy/kernel';
 import { DomainError, defineCommand, type CommandContext, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { approvalsInRound } from './domain/approval.ts';
 import { digestFor, emptyQueueDays, type DigestContent, type DigestReviewItem, type DigestWeekData } from './domain/digest.ts';
+import { hasListeningDigestActivity } from './domain/listening-digest.ts';
 import type { QueueSpec } from './domain/queue.ts';
+import { queryListeningDigestWindow } from './listening.ts';
 import { decisionsOf, fourEyesOn } from './policy.ts';
 import { SLOT_FREED } from './variants.ts';
 
@@ -56,6 +58,7 @@ interface DigestWeek {
   zone: string;
   isoWeek: string;
   due: boolean;
+  priorStart: Date;
   lastStart: Date;
   thisStart: Date;
   nextStart: Date;
@@ -67,7 +70,7 @@ interface DigestWeek {
 // The org's digest zone and week at the command's clock, by the scan's rule. Due only past Monday 08:00 local and when
 // the database's now(), the scan's clock, falls in the same ISO week of that zone.
 async function weekOf(ctx: CommandContext): Promise<DigestWeek> {
-  const { rows } = await sql<{ zone: string; iso_week: string; db_week: string; due: boolean; last_start: Date; this_start: Date; next_start: Date; this_monday: string; last_monday: string }>`
+  const { rows } = await sql<{ zone: string; iso_week: string; db_week: string; due: boolean; prior_start: Date; last_start: Date; this_start: Date; next_start: Date; this_monday: string; last_monday: string }>`
     WITH zones AS MATERIALIZED (SELECT z.name FROM pg_catalog.pg_timezone_names z),
     picked AS (
       SELECT coalesce(
@@ -80,6 +83,7 @@ async function weekOf(ctx: CommandContext): Promise<DigestWeek> {
            pg_catalog.to_char(h.local_at, 'IYYY-"W"IW') AS iso_week,
            pg_catalog.to_char(pg_catalog.timezone(h.zone, pg_catalog.now()), 'IYYY-"W"IW') AS db_week,
            h.local_at >= pg_catalog.date_trunc('week', h.local_at) + interval '8 hours' AS due,
+           pg_catalog.timezone(h.zone, pg_catalog.date_trunc('week', h.local_at) - interval '14 days') AS prior_start,
            pg_catalog.timezone(h.zone, pg_catalog.date_trunc('week', h.local_at) - interval '7 days') AS last_start,
            pg_catalog.timezone(h.zone, pg_catalog.date_trunc('week', h.local_at)) AS this_start,
            pg_catalog.timezone(h.zone, pg_catalog.date_trunc('week', h.local_at) + interval '7 days') AS next_start,
@@ -91,7 +95,17 @@ async function weekOf(ctx: CommandContext): Promise<DigestWeek> {
   if (!row) throw new Error('digest week not resolved');
   const monday = Date.UTC(Number(row.this_monday.slice(0, 4)), Number(row.this_monday.slice(5, 7)) - 1, Number(row.this_monday.slice(8, 10)));
   const days = Array.from({ length: 7 }, (_, i) => new Date(monday + i * 86_400_000).toISOString().slice(0, 10));
-  return { zone: row.zone, isoWeek: row.iso_week, due: row.due && row.iso_week === row.db_week, lastStart: row.last_start, thisStart: row.this_start, nextStart: row.next_start, days, lastMonday: row.last_monday };
+  return {
+    zone: row.zone,
+    isoWeek: row.iso_week,
+    due: row.due && row.iso_week === row.db_week,
+    priorStart: row.prior_start,
+    lastStart: row.last_start,
+    thisStart: row.this_start,
+    nextStart: row.next_start,
+    days,
+    lastMonday: row.last_monday,
+  };
 }
 
 // What happened last week and what is planned this week, on every channel of the org.
@@ -174,6 +188,11 @@ async function weekData(ctx: CommandContext, week: DigestWeek): Promise<DigestWe
       if (days.length > 0) emptyDays.push({ connectionId: q.channel_connection_id, days });
     }
   }
+  const listeningDigest = await queryListeningDigestWindow(ctx.trx, org, {
+    prevStart: week.priorStart,
+    windowStart: week.lastStart,
+    windowEnd: week.thisStart,
+  });
   return {
     channels,
     published: published.rows.map((r) => ({ variantId: r.variant_id, postId: r.post_id, connectionId: r.connection_id, text: textOf(r.title, r.body), removed: r.status === 'removed', metrics: r.metrics })),
@@ -181,6 +200,7 @@ async function weekData(ctx: CommandContext, week: DigestWeek): Promise<DigestWe
     planned: planned.rows.map((r) => ({ connectionId: r.connection_id, day: r.day })),
     days: week.days,
     emptyDays,
+    listening: hasListeningDigestActivity(listeningDigest) ? listeningDigest : null,
   };
 }
 
@@ -242,6 +262,36 @@ function payloadOf(content: DigestContent, org: { slug: string; name: string }, 
     },
     next: content.next,
     review: content.review ? { total: content.review.total, items: content.review.items.map((r) => ({ text: r.text, path: post(r.postId) })) } : null,
+    ...(content.listening
+      ? {
+          listening: {
+            total: content.listening.total,
+            prevTotal: content.listening.prevTotal,
+            totalDelta: content.listening.totalDelta,
+            sentiment: content.listening.sentiment,
+            negativeAndUrgent: content.listening.negativeAndUrgent,
+            prevNegativeAndUrgent: content.listening.prevNegativeAndUrgent,
+            negativeDelta: content.listening.negativeDelta,
+            reviewCount: content.listening.reviewCount,
+            avgRating: content.listening.avgRating,
+            prevAvgRating: content.listening.prevAvgRating,
+            ratingDelta: content.listening.ratingDelta,
+            unresolvedUrgentCount: content.listening.unresolvedUrgentCount,
+            topUrgentItems: content.listening.topUrgentItems.map((item) => ({
+              platform: item.platform,
+              itemKind: item.itemKind,
+              authorName: item.authorName,
+              snippet: item.snippet,
+              rating: item.rating,
+              sentiment: item.sentiment,
+            })),
+            topKeywords: content.listening.topKeywords,
+            topPlatforms: content.listening.topPlatforms,
+            path: `${base}/listening`,
+            urgentPath: `${base}/listening?sentiment=urgent_complaint`,
+          },
+        }
+      : {}),
   };
 }
 
