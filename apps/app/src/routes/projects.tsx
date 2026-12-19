@@ -31,7 +31,7 @@ import { Suspense, lazy, type ReactNode, useEffect, useRef, useState } from 'rea
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import {
@@ -282,7 +282,8 @@ import { useFormat } from '../i18n/provider.tsx';
 import type { TaskStatus } from '../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
-import { useCrmAppEnabled } from '../lib/cross-app-modules.ts';
+import { useCrmAppEnabled, useMessengerAppEnabled } from '../lib/cross-app-modules.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import {
   ISSUE_TYPE_ICON_NAME,
   PRIORITY_ICON_NAME,
@@ -1452,6 +1453,7 @@ export function ProjectDetailView({
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const signAppEnabled = useSignAppEnabled();
+  const messengerEnabled = useMessengerAppEnabled();
   const activeQueryClient = useQueryClient();
   const workViewContainerRef = useRef<HTMLDivElement>(null);
 
@@ -3708,6 +3710,21 @@ export function ProjectDetailView({
           )}
 
           <div className="order-2 flex shrink-0 items-center gap-1.5 md:order-3">
+            {messengerEnabled && (
+              <Link
+                to={messengerObjectThreadPath(slug, 'project', project.id) as never}
+                aria-label={t('messenger.discuss')}
+                data-testid="project-discuss-messenger-link"
+                className={cn(
+                  buttonVariants({ variant: 'outline', size: 'sm' }),
+                  'min-h-11 min-w-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0 md:min-w-0',
+                )}
+              >
+                <NavIcon name="messenger" className="size-3.5 shrink-0" />
+                <span className="hidden sm:inline">{t('messenger.discuss')}</span>
+              </Link>
+            )}
+
             <Button
               type="button"
               variant={handoverPackOpen ? 'secondary' : 'outline'}
