@@ -600,9 +600,6 @@ export const projectHandoverPackGenerateDraft = defineCommand({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertNotArchived(project);
-    if (project.is_template) {
-      throw new DomainError('PROJECT_TEMPLATE_FORBIDDEN', 422, 'Không thể tạo gói bàn giao cho mẫu dự án');
-    }
 
     const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
 
@@ -659,9 +656,9 @@ export const projectHandoverPackGenerateDraft = defineCommand({
       dueOn: m.targetOn,
       taskCount: m.taskCount,
       doneTaskCount: m.doneTaskCount,
-      acceptedAt: m.acceptedAt,
-      acceptanceCertificateCode: m.acceptanceCertificateCode,
-      acceptanceEnvelopeId: m.acceptanceEnvelopeId,
+      acceptedAt: m.acceptedAt ?? null,
+      acceptanceCertificateCode: m.acceptanceCertificateCode ?? null,
+      acceptanceEnvelopeId: m.acceptanceEnvelopeId ?? null,
     }));
 
     const snapshot: ProjectHandoverPackSnapshot = {

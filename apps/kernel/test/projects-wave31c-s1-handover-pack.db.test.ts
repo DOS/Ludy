@@ -9,7 +9,7 @@
 //   - Multi-tenant org_id + #2604 private-project RLS isolation, unsealed session fail-closed, DB triggers,
 //     member ON DELETE SET NULL, and PDPL find/erase redaction across text & JSONB columns.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -47,6 +47,10 @@ function vnToday(): string {
 function vnMonthStart(): string {
   const d = new Date(Date.now() + 7 * 60 * 60 * 1000);
   return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+function tokenSha256(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
 }
 
 suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal gate & wiki save (#10093)', () => {
@@ -314,6 +318,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       label: 'Cổng bàn giao Website Q4',
       allowClientFeedback: true,
       showDueDate: true,
+      tokenHash: tokenSha256('wave31c-portal-token'),
     });
     const pt1 = await exec<{ portalTask: { id: string } }>(org.orgId, owner.userId, 'projects.portal.task.add', {
       portalLinkId: portalLink.link.id,
@@ -792,7 +797,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       expect(unsealed.rows).toEqual([]);
       await c.query('ROLLBACK');
 
-      // 1) Template project rejects handover pack creation.
+      // 1) Template project rejects handover pack creation (404 at loadProject + 23514 at DB trigger).
       const tmplRes = await c.query<{ id: string }>(
         `INSERT INTO ludy_projects.project (org_id, name, is_template) VALUES ($1, 'Handover Template', true) RETURNING id`,
         [orgA.orgId],
@@ -803,7 +808,13 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
           projectId: tmplId,
           kind: 'completion',
         }),
-      ).rejects.toMatchObject({ code: 'PROJECT_TEMPLATE_FORBIDDEN', status: 422 });
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+      await expect(
+        c.query(
+          `INSERT INTO ludy_projects.project_handover_pack (org_id, project_id, kind) VALUES ($1, $2, 'completion')`,
+          [orgA.orgId, tmplId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
 
       // 2) Converting handover-pack-bearing project to template fails with 23514.
       await expect(
