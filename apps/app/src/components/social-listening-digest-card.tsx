@@ -2,7 +2,7 @@
 // Compact in-app Weekly Sentiment & Review Digest card for /$slug/social/listening (#10226).
 // Deterministic only: works 100% with AI off, zero coworker chat UI.
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type { SocialListeningWeeklyDigest } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -105,14 +105,12 @@ export function SocialListeningDigestCard({
   const locale: 'vi' | 'en' = localeRaw.startsWith('en') ? 'en' : 'vi';
   const f = useFormat();
   const [expanded, setExpanded] = useState(true);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
+  const digestKey = digest
+    ? `${locale}:${digest.windowStart}:${digest.windowEnd}:${digest.total}:${digest.unresolvedUrgentCount}`
+    : '';
+  const copied = copiedKey !== null && copiedKey === digestKey;
 
   const handleCopySummary = async () => {
     if (!digest) return;
@@ -120,12 +118,7 @@ export function SocialListeningDigestCard({
     try {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(summaryText);
-        setCopied(true);
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          setCopied(false);
-          copyTimerRef.current = null;
-        }, 2500);
+        setCopiedKey(digestKey);
       }
     } catch {
       // Clipboard unavailable in restricted contexts.

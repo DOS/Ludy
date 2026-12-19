@@ -5,6 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SocialListeningWeeklyDigest } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
+vi.mock('../src/lib/api.ts', () => ({
+  errorMessage: (e: unknown) => String(e),
+  takeOrgLeftNotice: () => null,
+}));
+
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {

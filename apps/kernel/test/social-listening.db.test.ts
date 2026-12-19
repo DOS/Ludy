@@ -833,8 +833,9 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     expect(digest.avgRating).toBe(2.8);
     expect(digest.prevAvgRating).toBe(4);
     expect(digest.ratingDelta).toBe(-1.2);
-    // 4 unresolved urgent/negative across open/acknowledged (urgentNewestId, urgentOlderId, negativeOpenId, negativeExtraId), excluding resolved.
-    expect(digest.unresolvedUrgentCount).toBe(4);
+    // 3 unresolved urgent/negative within the current 7d window (urgentNewestId, urgentOlderId, negativeOpenId),
+    // excluding resolved items and prior-window items (negativeExtraId from 9 days ago).
+    expect(digest.unresolvedUrgentCount).toBe(3);
     // Top 3 prioritizes urgent_complaint (newest first), then negative (newest first).
     expect(digest.topUrgentItems.map((item) => item.id)).toEqual([urgentNewestId, urgentOlderId, negativeOpenId]);
     expect(digest.topUrgentItems[0]?.authorName).toBe('Minh Khôi');
@@ -855,8 +856,8 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     expect(srcADigest.total).toBe(4);
     expect(srcADigest.prevTotal).toBe(1);
     expect(srcADigest.totalDelta).toBe(3);
-    expect(srcADigest.unresolvedUrgentCount).toBe(3);
-    expect(srcADigest.topUrgentItems.map((item) => item.id)).toEqual([urgentNewestId, negativeOpenId, negativeExtraId]);
+    expect(srcADigest.unresolvedUrgentCount).toBe(2);
+    expect(srcADigest.topUrgentItems.map((item) => item.id)).toEqual([urgentNewestId, negativeOpenId]);
 
     // 5. social.listening.item.get returns Org A's item and hides Org B's item (404).
     const fetched = await api.query<{ item: SocialListeningItem }>(

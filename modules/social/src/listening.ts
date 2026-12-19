@@ -917,6 +917,7 @@ export async function queryListeningDigestWindow(
     rating_sum: number;
     prev_review_count: number;
     prev_rating_sum: number;
+    unresolved_urgent_count: number;
   }>`
     SELECT
       count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz)::int AS total,
@@ -930,7 +931,12 @@ export async function queryListeningDigestWindow(
       count(rating) FILTER (WHERE published_at >= ${windowStart}::timestamptz)::int AS review_count,
       coalesce(sum(rating) FILTER (WHERE published_at >= ${windowStart}::timestamptz), 0)::int AS rating_sum,
       count(rating) FILTER (WHERE published_at < ${windowStart}::timestamptz)::int AS prev_review_count,
-      coalesce(sum(rating) FILTER (WHERE published_at < ${windowStart}::timestamptz), 0)::int AS prev_rating_sum
+      coalesce(sum(rating) FILTER (WHERE published_at < ${windowStart}::timestamptz), 0)::int AS prev_rating_sum,
+      count(*) FILTER (
+        WHERE published_at >= ${windowStart}::timestamptz
+          AND status IN ('open', 'acknowledged')
+          AND sentiment IN ('urgent_complaint', 'negative')
+      )::int AS unresolved_urgent_count
     FROM ludy_social.listening_item
     WHERE org_id = ${orgId}::uuid
       AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
@@ -940,15 +946,7 @@ export async function queryListeningDigestWindow(
 
   const agg = aggRows[0];
   const total = agg?.total ?? 0;
-
-  const { rows: unresolvedCountRows } = await sql<{ n: number }>`
-    SELECT count(*)::int AS n
-    FROM ludy_social.listening_item
-    WHERE org_id = ${orgId}::uuid
-      AND status = ANY(ARRAY['open', 'acknowledged']::text[])
-      AND sentiment IN ('urgent_complaint', 'negative')
-      ${sourceFilter}`.execute(trx);
-  const unresolvedUrgentCount = unresolvedCountRows[0]?.n ?? 0;
+  const unresolvedUrgentCount = agg?.unresolved_urgent_count ?? 0;
 
   let topUrgentRows: Array<{
     id: string;
@@ -979,6 +977,8 @@ export async function queryListeningDigestWindow(
       WHERE org_id = ${orgId}::uuid
         AND status = ANY(ARRAY['open', 'acknowledged']::text[])
         AND sentiment IN ('urgent_complaint', 'negative')
+        AND published_at >= ${windowStart}::timestamptz
+        AND published_at < ${windowEnd}::timestamptz
         ${sourceFilter}
       ORDER BY (CASE WHEN sentiment = 'urgent_complaint' THEN 0 ELSE 1 END) ASC, published_at DESC, id DESC
       LIMIT ${LISTENING_DIGEST_TOP_URGENT}::int`.execute(trx);
