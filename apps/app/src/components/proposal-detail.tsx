@@ -406,7 +406,7 @@ export function VoucherCard({
   const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo') });
   const pending = attribution?.pending ?? code === null;
   const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
-  const feeSettlement = voucher.feeSettlement;
+  const feeSettlement = voucher.lines.length === 1 ? voucher.feeSettlement : undefined;
   const feeControlAccount = voucher.lines[0]?.account ?? (isInflow(voucher.type) ? '131' : '331');
   const feeFormula = feeSettlement
     ? isInflow(voucher.type)

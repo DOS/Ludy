@@ -26,7 +26,7 @@ import {
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { accountLabel, type ChartAccount } from '../lib/accounts.ts';
-import { client, errorMessage, queryClient } from '../lib/api.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { useFormat } from '../i18n/provider.tsx';
@@ -41,7 +41,7 @@ export function formatInvoiceRef(series: string, number: string): string {
   return `${series ? `${series}/` : ''}${number}`;
 }
 
-export function isAllowedFeeAccountCode(code: string): boolean {
+function isAllowedFeeAccountCode(code: string): boolean {
   return ALLOWED_BANK_FEE_ACCOUNT_ROOTS.some((root) => code === root || code.startsWith(`${root}.`));
 }
 
@@ -50,28 +50,11 @@ export function isAllowedFeeAccountCode(code: string): boolean {
  * (6425, 6422, 6427, 6428, 635 and their sub-accounts), always keeping the suggested code selectable.
  */
 export function allowedFeeAccounts(accounts: readonly ChartAccount[], suggestedCode: string): ChartAccount[] {
-  const list = accounts.filter((a) => (a.active && isAllowedFeeAccountCode(a.code)) || a.code === suggestedCode);
-  if (list.length === 0) {
-    const fallback: ChartAccount[] = ALLOWED_BANK_FEE_ACCOUNT_ROOTS.map((code) => ({
-      code,
-      name: '',
-      parentCode: null,
-      rootCode: code,
-      active: true,
-      custom: false,
-    }));
-    if (suggestedCode && !fallback.some((a) => a.code === suggestedCode)) {
-      fallback.unshift({
-        code: suggestedCode,
-        name: '',
-        parentCode: null,
-        rootCode: suggestedCode,
-        active: true,
-        custom: true,
-      });
-    }
-    return fallback;
+  if (accounts.length === 0) {
+    const code = suggestedCode || '6425';
+    return [{ code, name: '', parentCode: null, rootCode: code, active: true, custom: false }];
   }
+  const list = accounts.filter((a) => (a.active && isAllowedFeeAccountCode(a.code)) || a.code === suggestedCode);
   if (suggestedCode && !list.some((a) => a.code === suggestedCode)) {
     return [
       {
@@ -216,7 +199,7 @@ export function BankFeeSettlementDialog({
       setSubmitError(null);
       setSubmitting(false);
     }
-  }, [candidate?.bankLineId, candidate?.documentId, candidate?.suggestedFeeAccount]);
+  }, [candidate?.bankLineId, candidate?.documentId]);
 
   const accountNameByCode = useMemo(
     () => new Map(accounts.map((a) => [a.code, a.name])),
@@ -259,7 +242,14 @@ export function BankFeeSettlementDialog({
         ...(legalEntityId ? { legalEntityId } : {}),
         idempotencyKey,
       });
-      await queryClient.invalidateQueries();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.bank.lines.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.bank.feeSettlementCandidates.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.bank.balanceCheck.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.bank.matchGroups.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.financeBooksHealth.summary.key() }),
+      ]);
       onSuccess(result, candidate);
       onOpenChange(false);
     } catch (err) {
@@ -280,7 +270,7 @@ export function BankFeeSettlementDialog({
       }}
     >
       <DialogContent
-        className="max-w-lg"
+        className="sm:max-w-lg"
         closeLabel={common('close')}
         {...(finalFocus ? { finalFocus } : {})}
         data-testid="bank-fee-settlement-dialog"

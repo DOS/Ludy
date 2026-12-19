@@ -336,6 +336,7 @@ export function previewVoucherJournal(
   voucher: {
     type: VoucherType;
     cashAccount: string;
+    description?: string | undefined;
     lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
     feeSettlement?: VoucherBankFeeSettlement | undefined;
   },
@@ -350,7 +351,7 @@ export function previewVoucherJournal(
     const feeAmount = normalizeAmount(fee.feeAmount);
     const invoiceOpenAmount = normalizeAmount(fee.invoiceOpenAmount);
     const feeMemo = options?.feeMemo?.trim() || 'Phí ngân hàng / cổng thanh toán';
-    const controlMemo = only.memo?.trim();
+    const controlMemo = only.memo?.trim() || voucher.description?.trim();
     const feeLine: VoucherJournalLine = {
       accountCode: fee.feeAccount,
       debit: feeAmount,

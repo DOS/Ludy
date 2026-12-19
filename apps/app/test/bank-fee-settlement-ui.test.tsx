@@ -191,6 +191,7 @@ describe('Wave 6B-2 net-of-fee helpers and journal preview (#10433)', () => {
   it('filters fee account options strictly to active allowlist roots and sub-accounts', () => {
     const options = allowedFeeAccounts(ACCOUNTS, '6425');
     expect(options.map((a) => a.code)).toEqual(['6422', '6425', '6425.1', '635']);
+    expect(allowedFeeAccounts([], '6425').map((a) => a.code)).toEqual(['6425']);
   });
 
   it('updates only the fee debit line when overriding the fee account in preview', () => {
@@ -361,7 +362,7 @@ describe('BankFeeSettlementDialog DOM interactions (#10433)', () => {
       feeAccount: '6422',
       legalEntityId: '00000000-0000-4000-8000-0000000000e1',
     });
-    expect(testState.invalidateCalls).toBe(1);
+    expect(testState.invalidateCalls).toBe(6);
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
 
