@@ -879,6 +879,8 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.retainerHoursCapOver',
       'projects.retainerHoursCapWarning',
       'projects.retainerRenewalDue',
+      'projects.expensesMissingVoucher',
+      'projects.expensesUnbilledPassthrough',
       'projects.more',
     ];
 

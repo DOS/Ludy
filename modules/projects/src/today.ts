@@ -14,6 +14,7 @@ import {
   zTodayItems,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
+  type ProjectExpenseVoucherHandoffStatus,
   type ProjectHealthStatus,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
@@ -44,7 +45,9 @@ const PROJECT_TODAY_BUDGET_LIMIT = 200;
 const PROJECT_TODAY_OKR_LIMIT = 200;
 const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
 const PROJECT_TODAY_RETAINER_LIMIT = 200;
+const PROJECT_TODAY_EXPENSE_ALERT_LIMIT = 500;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
+export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
 
@@ -54,6 +57,20 @@ export interface ProjectTodayRetainerRow {
   ownerUserId: string | null;
   burnStatus: ProjectRetainerBurnStatus;
   renewalStatus: ProjectRetainerRenewalStatus;
+}
+
+export interface ProjectTodayExpenseRow {
+  expenseId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  amount: string;
+  currency: ProjectBudgetCurrency;
+  billable: boolean;
+  billedAt: Date | string | null;
+  incurredOn: string;
+  voucherHandoffStatus: ProjectExpenseVoucherHandoffStatus;
+  financeVoucherProposalId: string | null;
+  financeInvoiceDraftId: string | null;
 }
 
 export interface ProjectTodayMilestoneBillingRow {
@@ -162,6 +179,8 @@ export function projectsTodayItemsOf(
     okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
     milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
     retainerRows?: readonly ProjectTodayRetainerRow[] | undefined;
+    expenseRows?: readonly ProjectTodayExpenseRow[] | undefined;
+    financeActive?: boolean | undefined;
   },
 ): TodayItem[] {
   const { userId, role, now } = options;
@@ -541,6 +560,103 @@ export function projectsTodayItemsOf(
     });
   }
 
+  // Deterministic 0-LLM PII-free overdue expense handoff alerts for managers/project owners (Wave 32C Slice 2, #10298).
+  // Emits counts and single-currency money totals only (never mixes VND/USD/EUR, zero expense/project free text).
+  {
+    const financeActive = options.financeActive === true;
+    const expenseStaleCutoffVn = vietnamToday(
+      new Date(Date.parse(`${todayVn}T00:00:00.000+07:00`) - EXPENSE_MISSING_VOUCHER_STALE_DAYS * DAY_MS),
+    );
+    let missingVoucherCount = 0;
+    const missingVoucherProjectIds = new Set<string>();
+    const missingVoucherCurrencies = new Set<ProjectBudgetCurrency>();
+    let missingVoucherTotalDec = money('0');
+
+    let unbilledPassthroughCount = 0;
+    const unbilledPassthroughProjectIds = new Set<string>();
+    const unbilledPassthroughCurrencies = new Set<ProjectBudgetCurrency>();
+    let unbilledPassthroughTotalDec = money('0');
+
+    for (const expRow of options.expenseRows ?? []) {
+      if (!canManageProject(role, userId, expRow.ownerUserId)) continue;
+      if (expRow.incurredOn > expenseStaleCutoffVn) continue;
+      const amountDec = money(expRow.amount);
+      if (!amountDec.isFinite() || amountDec.lessThanOrEqualTo(0)) continue;
+
+      if (
+        financeActive &&
+        expRow.voucherHandoffStatus === 'none' &&
+        expRow.financeVoucherProposalId === null
+      ) {
+        missingVoucherCount += 1;
+        missingVoucherProjectIds.add(expRow.projectId);
+        missingVoucherCurrencies.add(expRow.currency);
+        missingVoucherTotalDec = missingVoucherTotalDec.plus(amountDec);
+      }
+
+      if (expRow.billable && expRow.billedAt === null && expRow.financeInvoiceDraftId === null) {
+        unbilledPassthroughCount += 1;
+        unbilledPassthroughProjectIds.add(expRow.projectId);
+        unbilledPassthroughCurrencies.add(expRow.currency);
+        unbilledPassthroughTotalDec = unbilledPassthroughTotalDec.plus(amountDec);
+      }
+    }
+
+    if (missingVoucherCount > 0) {
+      const singleProjectId =
+        missingVoucherProjectIds.size === 1 ? ([...missingVoucherProjectIds][0] ?? null) : null;
+      const singleCurrency =
+        missingVoucherCurrencies.size === 1 ? ([...missingVoucherCurrencies][0] ?? null) : null;
+      const formattedTotal = missingVoucherTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+      const includeMoney =
+        singleCurrency !== null && missingVoucherTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+      prioritized.push({
+        priority: 1,
+        sortMs: -missingVoucherCount,
+        dedupeKey: 'expenses-missing-voucher',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'expenses-missing-voucher',
+          title: { key: 'projects.expensesMissingVoucher', params: { count: missingVoucherCount } },
+          count: missingVoucherCount,
+          severity: 'warn',
+          ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+
+    if (unbilledPassthroughCount > 0) {
+      const singleProjectId =
+        unbilledPassthroughProjectIds.size === 1 ? ([...unbilledPassthroughProjectIds][0] ?? null) : null;
+      const singleCurrency =
+        unbilledPassthroughCurrencies.size === 1 ? ([...unbilledPassthroughCurrencies][0] ?? null) : null;
+      const formattedTotal = unbilledPassthroughTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+      const includeMoney =
+        singleCurrency !== null && unbilledPassthroughTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+      prioritized.push({
+        priority: 1,
+        sortMs: -unbilledPassthroughCount,
+        dedupeKey: 'expenses-unbilled-passthrough',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'expenses-unbilled-passthrough',
+          title: { key: 'projects.expensesUnbilledPassthrough', params: { count: unbilledPassthroughCount } },
+          count: unbilledPassthroughCount,
+          severity: 'warn',
+          ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
 
@@ -786,8 +902,19 @@ export const projectsToday = defineQuery({
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
     const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
+    const financeActive =
+      ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+    const expenseStaleCutoffVn = vietnamToday(
+      new Date(Date.parse(`${todayVn}T00:00:00.000+07:00`) - EXPENSE_MISSING_VOUCHER_STALE_DAYS * DAY_MS),
+    );
+    const expenseConditionExpr = financeActive
+      ? sql<boolean>`(
+          (pe.voucher_handoff_status = 'none' AND pe.finance_voucher_proposal_id IS NULL)
+          OR (pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)
+        )`
+      : sql<boolean>`(pe.billable IS TRUE AND pe.billed_at IS NULL AND pe.finance_invoice_draft_id IS NULL)`;
 
-    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes, retainerRows] = await Promise.all([
+    const [rows, budgetAggRes, okrSlipRes, milestoneBillingRes, retainerRows, expenseAlertRes] = await Promise.all([
       base
         .select([
           't.id as taskId',
@@ -1128,6 +1255,47 @@ export const projectsToday = defineQuery({
         }
         return out;
       })(),
+
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 32C Slice 2, #10298).
+      // Private projects invisible to the caller never enter this read; non-managing members and viewers receive [].
+      sql<{
+        expense_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        amount: string;
+        currency: string;
+        billable: boolean;
+        billed_at: Date | string | null;
+        incurred_on: string;
+        voucher_handoff_status: string;
+        finance_voucher_proposal_id: string | null;
+        finance_invoice_draft_id: string | null;
+      }>`
+        SELECT
+          pe.id AS expense_id,
+          pe.project_id,
+          p.owner_user_id,
+          pe.amount::text AS amount,
+          pe.currency,
+          pe.billable,
+          pe.billed_at,
+          pe.incurred_on::text AS incurred_on,
+          pe.voucher_handoff_status,
+          pe.finance_voucher_proposal_id,
+          pe.finance_invoice_draft_id
+        FROM ludy_projects.project_expense pe
+        JOIN ludy_projects.project p
+          ON p.org_id = pe.org_id
+         AND p.id = pe.project_id
+        WHERE pe.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND pe.incurred_on <= ${expenseStaleCutoffVn}::date
+          AND ${isBudgetManagerExpr}
+          AND ${expenseConditionExpr}
+        ORDER BY pe.incurred_on ASC, pe.id ASC
+        LIMIT ${PROJECT_TODAY_EXPENSE_ALERT_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1202,6 +1370,20 @@ export const projectsToday = defineQuery({
       doneTaskCount: Number(r.done_task_count ?? 0),
     }));
 
+    const expenseRows: ProjectTodayExpenseRow[] = expenseAlertRes.rows.map((r) => ({
+      expenseId: r.expense_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      amount: r.amount,
+      currency: r.currency as ProjectBudgetCurrency,
+      billable: Boolean(r.billable),
+      billedAt: r.billed_at,
+      incurredOn: r.incurred_on,
+      voucherHandoffStatus: r.voucher_handoff_status as ProjectExpenseVoucherHandoffStatus,
+      financeVoucherProposalId: r.finance_voucher_proposal_id,
+      financeInvoiceDraftId: r.finance_invoice_draft_id,
+    }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -1210,6 +1392,8 @@ export const projectsToday = defineQuery({
       okrSlipRows,
       milestoneBillingRows,
       retainerRows,
+      expenseRows,
+      financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
   },
