@@ -12,6 +12,7 @@ import type {
   SocialListeningItemsSummary,
   SocialListeningItemsTrends,
   SocialListeningSource,
+  SocialListeningWeeklyDigest,
 } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -83,6 +84,34 @@ vi.mock('../src/lib/api.ts', async () => {
                 topPlatforms: [],
               };
               return { queryKey: path, queryFn: async () => trends };
+            }
+            if (key === 'social.listening.digest.weekly') {
+              const digest: SocialListeningWeeklyDigest = {
+                windowStart: '2026-12-12T00:00:00.000Z',
+                windowEnd: '2026-12-19T00:00:00.000Z',
+                total: state.items.length,
+                prevTotal: 0,
+                totalDelta: state.items.length,
+                sentiment: {
+                  positive: 0,
+                  neutral: 0,
+                  negative: 0,
+                  urgent_complaint: state.items.length,
+                  unclassified: 0,
+                },
+                negativeAndUrgent: state.items.length,
+                prevNegativeAndUrgent: 0,
+                negativeDelta: state.items.length,
+                reviewCount: state.items.length,
+                avgRating: state.items.length > 0 ? 1 : null,
+                prevAvgRating: null,
+                ratingDelta: null,
+                unresolvedUrgentCount: state.items.length,
+                topUrgentItems: [],
+                topKeywords: [],
+                topPlatforms: [],
+              };
+              return { queryKey: path, queryFn: async () => digest };
             }
             if (key === 'social.listening.sources.list') {
               const sources: SocialListeningSource[] = [];
