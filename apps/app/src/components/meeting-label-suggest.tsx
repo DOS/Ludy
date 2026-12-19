@@ -85,7 +85,6 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
   const suggestLockRef = useRef<number | null>(null);
   const writeLockRef = useRef<number | null>(null);
   const focusIntentRef = useRef<'pick' | 'dismiss' | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
   const chipsContainerRef = useRef<HTMLDivElement>(null);
   const runRef = useRef<HTMLButtonElement>(null);
   const dismissRef = useRef<HTMLButtonElement>(null);
@@ -152,7 +151,8 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
     onSuccess: (_done, vars) => {
       if (!isCurrentSuggestScope(vars.targetMeetingId, vars.epoch)) return;
       focusIntentRef.current = 'pick';
-      setTaken((now) => (now.includes(vars.label) ? now : [...now, vars.label]));
+      const addedKey = labelKey(vars.label);
+      setTaken((now) => (now.some((item) => labelKey(item) === addedKey) ? now : [...now, vars.label]));
       setSingleAdded(true);
     },
     onError: (err, vars) => {
@@ -180,6 +180,9 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
           failed.push(label);
         }
       }
+      if (added.length > 0) {
+        await refreshLabels(targetMeetingId);
+      }
       return { added, failed };
     },
     onMutate: (vars) => {
@@ -190,16 +193,18 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
       setBulkStatus(null);
     },
     onSuccess: (result, vars) => {
-      if (result.added.length > 0) {
-        void refreshLabels(vars.targetMeetingId);
-      }
       if (!isCurrentSuggestScope(vars.targetMeetingId, vars.epoch)) return;
       if (result.added.length > 0) {
         focusIntentRef.current = 'pick';
         setTaken((now) => {
           const next = [...now];
+          const seen = new Set(next.map(labelKey));
           for (const label of result.added) {
-            if (!next.includes(label)) next.push(label);
+            const key = labelKey(label);
+            if (!seen.has(key)) {
+              seen.add(key);
+              next.push(label);
+            }
           }
           return next;
         });
@@ -261,10 +266,14 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
 
   const existingLabels = (labelsData?.labels ?? []).map((l) => l.label);
   const existingKeys = new Set(existingLabels.map(labelKey));
+  const takenKeys = new Set(taken.map(labelKey));
   const answer = dismissed ? undefined : settledAnswer;
   const shown =
     answer?.state === 'suggested'
-      ? answer.labels.filter((l) => !taken.includes(l) && !existingKeys.has(labelKey(l)))
+      ? answer.labels.filter((l) => {
+          const key = labelKey(l);
+          return !takenKeys.has(key) && !existingKeys.has(key);
+        })
       : [];
   const bulkPlan = planBulkLabelAccept(existingLabels, shown, MEETING_LABELS_MAX);
 
@@ -300,21 +309,18 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
     hadChips.current = shown.length;
     if (filledByPick) return;
     const intent = focusIntentRef.current;
+    focusIntentRef.current = null;
     if (shown.length >= had && intent !== 'dismiss') return;
     const activeEl = typeof document !== 'undefined' ? (document.activeElement as Node | null) : null;
     const insideChips = Boolean(chipsContainerRef.current && activeEl && chipsContainerRef.current.contains(activeEl));
     if (intent === null && !insideChips) return;
-    focusIntentRef.current = null;
     if (shown.length > 0) dismissRef.current?.focus();
     else runRef.current?.focus();
   }, [shown.length, busy, filledByPick, dismissed]);
 
   useEffect(() => {
     if (!filledByPick) return;
-    const intent = focusIntentRef.current;
-    const activeEl = typeof document !== 'undefined' ? (document.activeElement as Node | null) : null;
-    const insideContainer = Boolean(containerRef.current && activeEl && containerRef.current.contains(activeEl));
-    if (intent !== 'pick' && !insideContainer) return;
+    if (focusIntentRef.current !== 'pick') return;
     focusIntentRef.current = null;
     doneRef.current?.focus();
   }, [filledByPick]);
@@ -347,14 +353,15 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
   };
 
   const handlePick = (label: string) => {
+    const key = labelKey(label);
     if (
       !mountedRef.current ||
       !eligibleRef.current ||
       fullRef.current ||
       suggestLockRef.current !== null ||
       writeLockRef.current !== null ||
-      taken.includes(label) ||
-      existingKeys.has(labelKey(label))
+      takenKeys.has(key) ||
+      existingKeys.has(key)
     ) {
       return;
     }
@@ -389,7 +396,6 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
   const handleDismiss = () => {
     if (writeLockRef.current !== null) return;
     suggestEpochRef.current += 1;
-    suggestLockRef.current = null;
     focusIntentRef.current = 'dismiss';
     setActiveSuggestEpoch(suggestEpochRef.current);
     setDismissed(true);
@@ -403,7 +409,7 @@ function MeetingLabelSuggestInner({ meetingId, isRecorder }: { meetingId: string
   };
 
   return (
-    <div ref={containerRef} className="space-y-2" data-testid="label-suggest">
+    <div className="space-y-2" data-testid="label-suggest">
       <div className="flex flex-wrap items-center gap-2">
         <Button
           ref={runRef}

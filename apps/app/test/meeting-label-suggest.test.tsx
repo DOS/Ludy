@@ -553,11 +553,103 @@ describe('MeetingLabelSuggest mounted DOM hardening (#10514)', () => {
     expect(view2.container.querySelector('[role="alert"]')).toBeNull();
     expect(document.activeElement).toBe(view2.container.querySelector('[data-testid="label-suggest-run"]'));
 
+    // While lateSuggest is still in flight, clicking run does not fire a duplicate metered Vy request.
+    const callsBeforeRetry = api.suggestCall.mock.calls.length;
+    await act(async () => {
+      clickNode(view2.container.querySelector('[data-testid="label-suggest-run"]'));
+      await flushMicrotasks();
+    });
+    expect(api.suggestCall).toHaveBeenCalledTimes(callsBeforeRetry);
+
     await act(async () => {
       lateSuggest.resolve(answer({ labels: ['Nhãn trễ không được hiện'] }));
       await flushMicrotasks();
     });
     expect(view2.container.querySelector('[data-testid="label-suggest-chips"]')).toBeNull();
+  });
+
+  it('stops bulkAdd mid-loop when isRecorder or AI status flips false', async () => {
+    seedMeeting(MEETING_1, { enabled: true, labels: [] });
+    const bulkFirst = createDeferred<unknown>();
+    api.suggestCall.mockResolvedValueOnce(answer({ labels: ['R1', 'R2', 'R3'] }));
+    api.addCall.mockReturnValueOnce(bulkFirst.promise);
+
+    const view = mount(<MeetingLabelSuggest meetingId={MEETING_1} isRecorder />);
+    await view.render();
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="label-suggest-run"]'));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="label-suggest-add-all"]'));
+      await flushMicrotasks();
+    });
+    expect(api.addCall).toHaveBeenCalledTimes(1);
+
+    // Revoke recorder access mid-loop and resolve first call -> R2 and R3 must never be sent.
+    await view.render(<MeetingLabelSuggest meetingId={MEETING_1} isRecorder={false} />);
+    await act(async () => {
+      bulkFirst.resolve({ ok: true });
+      await flushMicrotasks();
+    });
+    expect(api.addCall).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('[data-testid="label-suggest"]')).toBeNull();
+  });
+
+  it('moves focus to done status when bulkAdd fills the meeting to capacity, without stealing focus on background 5/5 refetch', async () => {
+    seedMeeting(MEETING_1, { enabled: true, labels: ['L1', 'L2', 'L3'] });
+    api.suggestCall.mockResolvedValueOnce(answer({ labels: ['L4', 'L5'] }));
+    const serverLabels = ['L1', 'L2', 'L3'];
+    api.addCall.mockImplementation(async ({ label }) => {
+      serverLabels.push(label);
+      seedMeeting(MEETING_1, { labels: [...serverLabels] });
+      return { ok: true };
+    });
+
+    const view = mount(<MeetingLabelSuggest meetingId={MEETING_1} isRecorder />);
+    await view.render();
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="label-suggest-run"]'));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="label-suggest-add-all"]'));
+      await flushMicrotasks();
+    });
+    const doneStatus = view.container.querySelector('[data-testid="label-suggest-added"]');
+    expect(doneStatus).not.toBeNull();
+    expect(doneStatus?.textContent).toContain('2');
+    expect(document.activeElement).toBe(doneStatus);
+
+    // Background 5/5 refetch on another meeting after picking 1 label must NOT steal focus from an external input.
+    seedMeeting(MEETING_2, { enabled: true, labels: ['B1', 'B2', 'B3'] });
+    api.suggestCall.mockResolvedValueOnce(answer({ labels: ['B4', 'B5'] }));
+    api.addCall.mockImplementationOnce(async () => {
+      seedMeeting(MEETING_2, { labels: ['B1', 'B2', 'B3', 'B4'] });
+      return { ok: true };
+    });
+
+    const externalInput = document.createElement('input') as unknown as FakeDomNode;
+    view.body.appendChild(externalInput);
+    await view.render(<MeetingLabelSuggest meetingId={MEETING_2} isRecorder />);
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="label-suggest-run"]'));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      clickNode(view.container.querySelectorAll('[data-testid="label-suggest-pick"]')[0]);
+      await flushMicrotasks();
+    });
+    externalInput.focus();
+    expect(document.activeElement).toBe(externalInput);
+
+    // Background refetch fills MEETING_2 to 5/5 while user is typing in externalInput -> focus stays on externalInput.
+    await act(async () => {
+      seedMeeting(MEETING_2, { labels: ['B1', 'B2', 'B3', 'B4', 'B5'] });
+      await flushMicrotasks();
+    });
+    expect(view.container.querySelector('[data-testid="label-suggest-added"]')).not.toBeNull();
+    expect(document.activeElement).toBe(externalInput);
   });
 
   it('invalidates scoped suggestStatus on Vy completion/refusal/error and scoped label list on writes', async () => {
