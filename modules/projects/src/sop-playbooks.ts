@@ -1135,11 +1135,16 @@ export const sopPlaybookRunNow = defineCommand({
         assertOrgManager(ctx);
       }
       if (input.targetProjectId !== undefined) {
+        if (isSystem) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Tác vụ tự động không được chỉ định dự án đích tùy ý ngoài phạm vi quy trình SOP',
+          );
+        }
         const explicitProject = await loadProject(ctx.trx, ctx.orgId, input.targetProjectId, false);
         assertNotArchived(explicitProject);
-        if (!isSystem) {
-          assertCanManage(ctx, explicitProject, userId!);
-        }
+        assertCanManage(ctx, explicitProject, userId!);
         previewTargetProject = explicitProject;
       } else {
         const visibility: ProjectVisibility = input.projectVisibility ?? 'org';

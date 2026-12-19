@@ -631,12 +631,29 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
     expect(dueIds).toContain(orgWide.playbook.id);
     expect(dueIds).not.toContain(futurePlaybook.playbook.id);
 
-    // 6) System worker actor can run_now; wrong system component is rejected 403
+    // 6) System worker actor can run_now; wrong system component or ad-hoc targetProjectId is rejected 403
     await expect(
       workerRt.execute(
         'projects.sop_playbook.run_now',
         { playbookId: orgWide.playbook.id, runKey: 'sys-bad', baseDateOn: '2026-05-04' },
         { actor: { type: 'system', component: 'worker:other' }, orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      workerRt.execute(
+        'projects.sop_playbook.run_now',
+        {
+          playbookId: orgWide.playbook.id,
+          runKey: 'sys-adhoc-target',
+          baseDateOn: '2026-05-04',
+          targetProjectId: privateProjectId,
+        },
+        {
+          actor: { type: 'system', component: 'worker:projects-sop-playbook' },
+          orgId: orgA.orgId,
+          idempotencyKey: randomUUID(),
+        },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 

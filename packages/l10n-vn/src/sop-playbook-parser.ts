@@ -262,8 +262,24 @@ function finalizeSteps(drafts: DraftStep[]): { steps: ParsedSopPlaybookStep[]; t
   return { steps, truncated };
 }
 
+function truncateUtf8Bytes(input: string, maxBytes: number): string {
+  // Fast path: every UTF-16 code unit encodes to at most 3 UTF-8 bytes (4 bytes per 2-unit surrogate pair).
+  if (input.length * 3 <= maxBytes) return input;
+  let bytes = 0;
+  let end = 0;
+  while (end < input.length) {
+    const cp = input.codePointAt(end)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const utf8Len = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + utf8Len > maxBytes) break;
+    bytes += utf8Len;
+    end += step;
+  }
+  return end === input.length ? input : input.slice(0, end);
+}
+
 function collectLines(markdown: string): RawLine[] {
-  const bounded = markdown.length > SOP_PARSER_MAX_INPUT_BYTES ? markdown.slice(0, SOP_PARSER_MAX_INPUT_BYTES) : markdown;
+  const bounded = truncateUtf8Bytes(markdown, SOP_PARSER_MAX_INPUT_BYTES);
   const lines = bounded.split(/\r?\n/);
   const out: RawLine[] = [];
   let fenceChar: '`' | '~' | null = null;
