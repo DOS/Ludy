@@ -95,7 +95,13 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     text: string;
   } | null>(null);
 
+  const [shareActing, setShareActing] = useState(false);
+  const [, setSessionTick] = useState(0);
+
   const mountedRef = useRef(true);
+  const shareActingRef = useRef(false);
+  const shareSeqRef = useRef(0);
+  const observedEpochRef = useRef(meetingsCache.epoch());
   const scopeRef = useRef(currentScope);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
@@ -123,9 +129,45 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     seenSigRef.current = null;
+    shareActingRef.current = false;
+    shareSeqRef.current += 1;
+    setShareActing(false);
     setSortBy('talkTime');
     setShareFeedback(null);
   }, [currentScope]);
+
+  // Session or cache epoch change (sign-out, org switch, revocation): wipe local state fail-closed.
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    observedEpochRef.current = observedEpoch;
+    return session.subscribe(() => {
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      observedEpochRef.current = curEpoch;
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        userId !== null &&
+        bound === userId;
+      if (!stillValid) {
+        revokedErrRef.current = null;
+        notFoundErrRef.current = null;
+        seenSigRef.current = null;
+        shareActingRef.current = false;
+        shareSeqRef.current += 1;
+        setShareActing(false);
+        setSortBy('talkTime');
+        setShareFeedback(null);
+      }
+      setSessionTick((n) => n + 1);
+    });
+  }, [serverUrl, orgSlug, userId]);
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -136,7 +178,8 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      userId !== null &&
+      bound === userId
     );
   }
 
@@ -171,13 +214,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
       if (!outcome.ok) {
         const err: QueryReasonError = new Error(outcome.reason);
         err.reason = outcome.reason;
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          revokedErrRef.current = err;
-          onScopeRevokedRef.current();
-        } else if (outcome.reason === 'not-found') {
-          notFoundErrRef.current = err;
-          onMeetingNotFoundRef.current();
-        }
+        // Revocation and not-found callbacks fire once, from the effect below.
         throw err;
       }
       return outcome.value;
@@ -191,6 +228,8 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   useEffect(() => {
     const err = styleQuery.error;
     if (!err || !err.reason || isReadOnly || accessRevoked) return;
+    if (!isSameOnlineTenantEpoch(observedEpochRef.current)) return;
+    if (scopeRef.current !== currentScope || !mountedRef.current) return;
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
@@ -202,7 +241,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
         onMeetingNotFoundRef.current();
       }
     }
-  }, [styleQuery.error, isReadOnly, accessRevoked]);
+  }, [styleQuery.error, isReadOnly, accessRevoked, currentScope]);
 
   useEffect(() => {
     if (!eligible || isReadOnly || !hasLiveDetail) return;
@@ -214,6 +253,7 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   }, [eligible, isReadOnly, hasLiveDetail, currentScope, transcriptSignature, qc, styleQueryKey]);
 
   async function handleCopyOrShare(mode: 'copy' | 'share') {
+    if (shareActingRef.current) return;
     const data = styleQuery.data;
     if (!data || data.speakers.length === 0) return;
     const text = formatSpeakingStylePlainText({
@@ -224,33 +264,55 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
     });
     if (!text) return;
     const activeScope = currentScope;
+    const startEpoch = meetingsCache.epoch();
+    shareActingRef.current = true;
+    shareSeqRef.current += 1;
+    const seq = shareSeqRef.current;
+    setShareActing(true);
     setShareFeedback(null);
-    if (mode === 'copy') {
-      const copied = await sharePort.copyText(text);
-      if (!mountedRef.current || scopeRef.current !== activeScope) return;
-      setShareFeedback(
-        copied
+    const live = () =>
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      meetingsCache.epoch() === startEpoch &&
+      shareSeqRef.current === seq;
+    let feedback: { tone: 'info' | 'danger'; text: string } | null = null;
+    try {
+      if (mode === 'copy') {
+        const copied = await sharePort.copyText(text);
+        feedback = copied
           ? { tone: 'info', text: t('meetings.detail.speakingStyle.copied') }
-          : { tone: 'danger', text: t('meetings.detail.speakingStyle.shareUnavailable') },
-      );
-      return;
+          : { tone: 'danger', text: t('meetings.detail.speakingStyle.shareUnavailable') };
+      } else {
+        const result = await sharePort.shareText({
+          title: t('meetings.detail.speakingStyle.title'),
+          message: text,
+        });
+        if (result === 'shared') {
+          feedback = { tone: 'info', text: t('meetings.detail.speakingStyle.shared') };
+        } else if (result === 'unavailable') {
+          feedback = { tone: 'danger', text: t('meetings.detail.speakingStyle.shareUnavailable') };
+        }
+      }
+    } catch {
+      feedback = { tone: 'danger', text: t('meetings.detail.speakingStyle.shareUnavailable') };
+    } finally {
+      if (shareSeqRef.current === seq) {
+        shareActingRef.current = false;
+        if (mountedRef.current) setShareActing(false);
+      }
     }
-    const result = await sharePort.shareText({
-      title: t('meetings.detail.speakingStyle.title'),
-      message: text,
-    });
-    if (!mountedRef.current || scopeRef.current !== activeScope) return;
-    if (result === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.speakingStyle.shared') });
-    } else if (result === 'unavailable') {
-      setShareFeedback({
-        tone: 'danger',
-        text: t('meetings.detail.speakingStyle.shareUnavailable'),
-      });
-    }
+    if (live()) setShareFeedback(feedback);
   }
 
-  if (!eligible) return null;
+  const cur = session.state();
+  const sessionMatches =
+    cur.status === 'active' &&
+    cur.serverUrl === serverUrl &&
+    cur.orgSlug === orgSlug &&
+    userId !== null &&
+    session.boundUserId() === userId;
+
+  if (!eligible || accessRevoked || !sessionMatches) return null;
   if ((!hasLiveDetail || isReadOnly) && !styleQuery.data) return null;
   if (!styleQuery.isPending && !styleQuery.isError && (!styleQuery.data || styleQuery.data.speakers.length === 0)) {
     return null;
@@ -297,15 +359,16 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
         </View>
       ) : styleQuery.isError ? (
         <View style={{ gap: 8 }}>
-          <Banner tone="danger">
-            <Body tone="danger">
-              {t(safeMeetingErrorKey(styleQuery.error.reason ?? 'refused'))}
-            </Body>
-          </Banner>
+          {styleQuery.error.reason ? (
+            <Banner tone="danger">
+              <Body tone="danger">{t(safeMeetingErrorKey(styleQuery.error.reason))}</Body>
+            </Banner>
+          ) : null}
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.prep.retry')}
-              disabled={isReadOnly}
+              disabled={isReadOnly || styleQuery.isFetching}
+              busy={styleQuery.isFetching}
               onPress={() => void styleQuery.refetch()}
             />
           </View>
@@ -424,10 +487,12 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
           <View style={styles.actionsRow}>
             <SecondaryButton
               label={t('meetings.detail.speakingStyle.copyButton')}
+              disabled={shareActing}
               onPress={() => void handleCopyOrShare('copy')}
             />
             <SecondaryButton
               label={t('meetings.detail.speakingStyle.shareButton')}
+              disabled={shareActing}
               onPress={() => void handleCopyOrShare('share')}
             />
           </View>
