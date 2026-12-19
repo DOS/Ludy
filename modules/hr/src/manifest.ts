@@ -290,7 +290,21 @@ export const hrManifest = defineModule({
       ),
       // Salted scrypt employee kiosk PIN credentials (#10094 Stage 38B S38B-1): definer-only MACHINERY, zero login-role grants, wiped on employee erasure.
       employee_kiosk_pin: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'kiosk_code', 'failed_attempts', 'locked_until', 'updated_by', 'created_at', 'updated_at'],
+        [
+          'org_id',
+          'id',
+          'legal_entity_id',
+          'employee_id',
+          'kiosk_code',
+          'failed_attempts',
+          'pending_attempts',
+          'pending_claimed_at',
+          'lockout_count',
+          'locked_until',
+          'updated_by',
+          'created_at',
+          'updated_at',
+        ],
         { pin_salt: 'sensitive', pin_hash: 'sensitive' },
       ),
       // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).

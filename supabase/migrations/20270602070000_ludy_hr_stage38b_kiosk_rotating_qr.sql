@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS ludy_hr.employee_kiosk_pin (
 CREATE INDEX IF NOT EXISTS employee_kiosk_pin_org_entity_idx
   ON ludy_hr.employee_kiosk_pin (org_id, legal_entity_id);
 
+CREATE INDEX IF NOT EXISTS employee_kiosk_pin_employee_fk_idx
+  ON ludy_hr.employee_kiosk_pin (org_id, legal_entity_id, employee_id);
+
 CREATE INDEX IF NOT EXISTS employee_kiosk_pin_entity_idx
   ON ludy_hr.employee_kiosk_pin (legal_entity_id, org_id);
 
@@ -321,6 +324,16 @@ CREATE INDEX IF NOT EXISTS kiosk_offline_punch_org_status_idx
 CREATE INDEX IF NOT EXISTS kiosk_offline_punch_org_employee_idx
   ON ludy_hr.kiosk_offline_punch (org_id, employee_id, device_recorded_at DESC);
 
+CREATE INDEX IF NOT EXISTS kiosk_offline_punch_device_fk_idx
+  ON ludy_hr.kiosk_offline_punch (org_id, legal_entity_id, kiosk_device_id);
+
+CREATE INDEX IF NOT EXISTS kiosk_offline_punch_employee_fk_idx
+  ON ludy_hr.kiosk_offline_punch (org_id, legal_entity_id, employee_id);
+
+CREATE INDEX IF NOT EXISTS kiosk_offline_punch_attendance_fk_idx
+  ON ludy_hr.kiosk_offline_punch (org_id, attendance_log_id)
+  WHERE attendance_log_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS kiosk_offline_punch_entity_idx
   ON ludy_hr.kiosk_offline_punch (legal_entity_id, org_id);
 
@@ -494,7 +507,7 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS attendance_log_org_kiosk_device_idx
-  ON ludy_hr.attendance_log (org_id, kiosk_device_id)
+  ON ludy_hr.attendance_log (org_id, legal_entity_id, kiosk_device_id)
   WHERE kiosk_device_id IS NOT NULL;
 
 DO $$
@@ -740,7 +753,7 @@ BEGIN
          AND g.work_location_id = NEW.work_location_id
          AND wl.archived_at IS NULL
     ) THEN
-      RAISE EXCEPTION 'self check-in work_location_id must match verified geofence or rotating branch QR or be null' USING ERRCODE = '23514';
+      RAISE EXCEPTION 'self check-in work_location_id must match verified geofence or be null (or match rotating branch QR)' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -3086,10 +3099,10 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) TO ludy_app;
 
 -- ============================================================================
--- 8. Org Purge Restatement (verbatim from 20270602050000_ludy_social_listening.sql
+-- 8. Org Purge Restatement (verbatim from 20270602060000_ludy_finance_employee_advances_and_claims.sql
 --    plus ludy_hr.kiosk_offline_punch, employee_kiosk_pin, branch_qr_secret, kiosk_device)
 -- ============================================================================
--- migration-lint: cross-module #10094 org_purge restates the full cross-module table list from 20270602050000_ludy_social_listening.sql to include ludy_hr.kiosk_offline_punch, ludy_hr.employee_kiosk_pin, ludy_hr.branch_qr_secret, and ludy_hr.kiosk_device
+-- migration-lint: cross-module #10094 org_purge restates the full cross-module table list from 20270602060000_ludy_finance_employee_advances_and_claims.sql to include ludy_hr.kiosk_offline_punch, ludy_hr.employee_kiosk_pin, ludy_hr.branch_qr_secret, and ludy_hr.kiosk_device
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -3383,6 +3396,10 @@ BEGIN
       UNION
       SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
       UNION
+      SELECT a.proposal_id FROM ludy_finance.employee_advance a WHERE a.org_id = v_org AND a.proposal_id IS NOT NULL
+      UNION
+      SELECT ec.proposal_id FROM ludy_finance.expense_claim ec WHERE ec.org_id = v_org AND ec.proposal_id IS NOT NULL
+      UNION
       SELECT e.source_id FROM ludy_finance.journal_entry e
       WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
       UNION
@@ -3455,6 +3472,16 @@ BEGIN
     UNION
     SELECT e.attachment_file_id FROM ludy_finance.tax_risk_explanation e WHERE e.org_id = v_org AND e.attachment_file_id IS NOT NULL);
   v_keep_file := v_keep_file || v_keep_signed_file;
+
+  DELETE FROM ludy_finance.expense_claim_line WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_claim_line', v_n);
+  DELETE FROM ludy_finance.expense_claim WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_claim', v_n);
+  DELETE FROM ludy_finance.employee_advance WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.employee_advance', v_n);
 
   DELETE FROM ludy_finance.recurring_expense_generation WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;

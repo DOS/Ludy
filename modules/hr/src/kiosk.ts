@@ -300,10 +300,10 @@ export const rotatingQrGet = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const parsed = zHrRotatingQrGet.parse(input);
     const { legalEntityId, isAdmin } = await resolveKioskLegalEntity(ctx, parsed.legalEntityId, callerUserId);
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, parsed.workLocationId ?? null);
     const workLocationId = parsed.workLocationId
       ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
       : null;
-    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, workLocationId);
 
     const rotationSeconds = parsed.rotationSeconds ?? null;
     let row:
@@ -387,10 +387,10 @@ export const rotatingQrRotate = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const parsed = zHrRotatingQrRotate.parse(input);
     const { legalEntityId, isAdmin } = await resolveKioskLegalEntity(ctx, parsed.legalEntityId, callerUserId);
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, parsed.workLocationId ?? null);
     const workLocationId = parsed.workLocationId
       ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
       : null;
-    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, workLocationId);
 
     const rotationSeconds = parsed.rotationSeconds ?? null;
     let row:
@@ -547,10 +547,10 @@ export const kioskDevicePair = defineCommand({
     const callerUserId = userOf(ctx.actor);
     const parsed = zHrKioskDevicePair.parse(input);
     const { legalEntityId, isAdmin } = await resolveKioskLegalEntity(ctx, parsed.legalEntityId, callerUserId);
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, parsed.workLocationId ?? null);
     const workLocationId = parsed.workLocationId
       ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
       : null;
-    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, workLocationId);
 
     const { rawToken, tokenSha256 } = mintKioskDeviceToken();
 
