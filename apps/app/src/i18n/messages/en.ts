@@ -43688,8 +43688,13 @@ export const en = {
       },
       expense: {
         create: 'Create a non-labor project expense',
+        create_passthrough_invoice_draft: 'Create a pass-through e-invoice draft for billable project expenses',
         delete: 'Delete a non-labor project expense',
         list: 'List non-labor project expenses',
+        live_finance_status: 'Read live Finance voucher and invoice draft status for project expenses',
+        passthrough_handoff: 'Preview unbilled pass-through project expenses for client invoicing',
+        propose_finance_voucher: 'Submit a Finance voucher or journal proposal for a project expense',
+        reset_rejected_proposal: 'Reset a rejected or expired Finance proposal link on a project expense',
         update: 'Update a non-labor project expense',
       },
       goal: {

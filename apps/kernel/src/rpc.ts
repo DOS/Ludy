@@ -12395,6 +12395,21 @@ export function createRpcHandler(
         create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
         update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
         delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+        proposeFinanceVoucher: os.projects.expenses.proposeFinanceVoucher.handler(
+          projectsCommand('projects.expense.propose_finance_voucher'),
+        ),
+        resetRejectedProposal: os.projects.expenses.resetRejectedProposal.handler(
+          projectsCommand('projects.expense.reset_rejected_proposal'),
+        ),
+        passthroughHandoff: os.projects.expenses.passthroughHandoff.handler(
+          projectsQuery('projects.expense.passthrough_handoff'),
+        ),
+        createPassthroughInvoiceDraft: os.projects.expenses.createPassthroughInvoiceDraft.handler(
+          projectsCommand('projects.expense.create_passthrough_invoice_draft'),
+        ),
+        liveFinanceStatus: os.projects.expenses.liveFinanceStatus.handler(
+          projectsQuery('projects.expense.live_finance_status'),
+        ),
       },
       handoverPack: {
         generateDraft: os.projects.handoverPack.generateDraft.handler(

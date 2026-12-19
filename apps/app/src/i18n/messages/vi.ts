@@ -43712,8 +43712,13 @@ export const vi = {
       },
       expense: {
         create: 'Ghi nhận khoản chi phí mới cho dự án',
+        create_passthrough_invoice_draft: 'Tạo bản nháp hóa đơn thu hộ cho chi phí dự án',
         delete: 'Xóa khoản chi phí của dự án',
         list: 'Xem danh sách chi phí thực tế của dự án',
+        live_finance_status: 'Xem trạng thái chứng từ và hóa đơn Finance của chi phí dự án',
+        passthrough_handoff: 'Tổng hợp chi phí thu hộ chưa lập hóa đơn của dự án',
+        propose_finance_voucher: 'Gửi đề xuất phiếu chi hoặc phiếu kế toán sang Tài chính cho chi phí dự án',
+        reset_rejected_proposal: 'Gỡ liên kết đề xuất Tài chính bị từ chối hoặc hết hạn của chi phí dự án',
         update: 'Cập nhật khoản chi phí của dự án',
       },
       goal: {
