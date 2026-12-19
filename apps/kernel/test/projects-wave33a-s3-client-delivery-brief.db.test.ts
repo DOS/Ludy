@@ -498,8 +498,8 @@ suite('Wave 33A Slice 3: Metered @Vy Client Account Delivery & Renewal Brief (#1
             generate: async () =>
               metered('projects.client_delivery_brief', async () => ({
                 output: {
-                  healthVerdict: 'at_risk',
-                  renewalReadiness: 'needs_attention',
+                  healthVerdict: 'at_risk' as const,
+                  renewalReadiness: 'needs_attention' as const,
                   summary:
                     'Tai khoan Cong ty Minh Anh co 2 du an (1 dang chay, 1 hoan thanh), can xu ly 1 tai lieu cong khach hang qua han truoc khi trao doi gia han.',
                   highlights: ['1 goi ban giao da xuat ban len cong khach hang.'],
