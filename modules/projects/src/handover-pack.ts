@@ -1230,14 +1230,17 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
 
     const isPrivateProject = project.visibility === 'private';
     let note: { noteId: string; revision: number } | null = null;
+    let alreadyLinkedToProject = false;
     if (existing.saved_wiki_note_id !== null) {
       let existingNoteRevision: number | null = null;
+      let existingNoteHasLink = false;
       try {
         const lookup = await ctx.query<{
           revision: number;
           deletedAt: string | null;
           visibility: 'private' | 'org';
           editableByOrg?: boolean;
+          links?: ReadonlyArray<{ targetType: string; targetId: string }>;
         }>('notes.note.get', {
           noteId: existing.saved_wiki_note_id,
         });
@@ -1246,6 +1249,8 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
           : lookup.status === 'ok' && lookup.value.visibility === 'org' && lookup.value.editableByOrg === true;
         if (lookup.status === 'ok' && lookup.value.deletedAt === null && visibilityMatches) {
           existingNoteRevision = lookup.value.revision;
+          existingNoteHasLink =
+            lookup.value.links?.some((l) => l.targetType === 'projects.project' && l.targetId === project.id) ?? false;
         }
       } catch (err) {
         if (!(err instanceof DomainError) || (err.code !== 'NOTE_NOT_FOUND' && err.code !== 'FORBIDDEN')) {
@@ -1272,6 +1277,7 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
         );
         if (updatedNote.status === 'ok') {
           note = updatedNote.value;
+          alreadyLinkedToProject = existingNoteHasLink;
         }
       }
     }
@@ -1287,16 +1293,19 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
       });
     }
 
-    const linked = await ctx.tryRun(
-      'notes.link.add',
-      { noteId: note.noteId, targetType: 'projects.project', targetId: project.id },
-      {
-        recover: (r) =>
-          r.code === 'NOTE_AUTHOR_ONLY' || r.code === 'NOTE_LINK_LIMIT' || r.code === 'NOTE_LINK_EXISTS',
-      },
-    );
-    const linkedToProject =
-      linked.status === 'ok' || (linked.status === 'refused' && linked.refusal.code === 'NOTE_LINK_EXISTS');
+    let linkedToProject = alreadyLinkedToProject;
+    if (!linkedToProject) {
+      const linked = await ctx.tryRun(
+        'notes.link.add',
+        { noteId: note.noteId, targetType: 'projects.project', targetId: project.id },
+        {
+          recover: (r) =>
+            r.code === 'NOTE_AUTHOR_ONLY' || r.code === 'NOTE_LINK_LIMIT' || r.code === 'NOTE_LINK_EXISTS',
+        },
+      );
+      linkedToProject =
+        linked.status === 'ok' || (linked.status === 'refused' && linked.refusal.code === 'NOTE_LINK_EXISTS');
+    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_handover_pack')

@@ -624,7 +624,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     expect(savedWiki.pack.savedWikiNoteId).toBe(savedWiki.noteId);
 
     // Verify Wiki note is shared with org, editableByOrg=true, tagged, linked to project, and has ZERO internal margin/cost numbers.
-    const recordPanel = await query<NoteRecordPanel>(org.orgId, owner.userId, 'notes.note.for_record', {
+    const recordPanel = await query<NoteRecordPanel>(org.orgId, owner.userId, 'notes.record.panel', {
       targetType: 'projects.project',
       targetId: projectId,
     });
