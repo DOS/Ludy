@@ -781,7 +781,7 @@ export async function flushTeamworkCaptureQueue(
                       ...i,
                       status: 'pending' as const,
                       retryable: true,
-                      nextRetryAt: null,
+                      nextRetryAt: now() + MAX_SYNC_BACKOFF_MS,
                       lastErrorCode: code ?? 'MFA_REQUIRED',
                       lastErrorMessage: message || null,
                       updatedAt: now(),

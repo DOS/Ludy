@@ -241,10 +241,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           savedAt: Date.now(),
           data: outcome.value,
         });
-        await teamworkCache.save(snapshotData, { expectedEpoch: startEpoch });
-        if (isScopeStillActive()) {
-          setCachedSnapshot({ v: 1, ...snapshotData });
-          setTodayIso(todayIsoInTimeZone(timeZone));
+        setCachedSnapshot({ v: 1, ...snapshotData });
+        setTodayIso(todayIsoInTimeZone(timeZone));
+        try {
+          await teamworkCache.save(snapshotData, { expectedEpoch: startEpoch });
+        } catch {
+          // Cache persistence is best-effort and must never hide fresh server data.
         }
       }
       return outcome;
@@ -424,7 +426,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         const nextSnap = applyTodoCompletedToSnapshot(cachedSnapshot, todo.id);
         setCachedSnapshot(nextSnap);
         const { v: _version, ...withoutVersion } = nextSnap;
-        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch });
+        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch }).catch(() => undefined);
       }
 
       const nextOccurrenceDue = outcome.value.nextDueOn ?? null;
@@ -479,7 +481,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         const nextSnap = applyTodoRescheduledToSnapshot(cachedSnapshot, todo.id, dueOn, todayIso);
         setCachedSnapshot(nextSnap);
         const { v: _version, ...withoutVersion } = nextSnap;
-        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch });
+        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch }).catch(() => undefined);
       }
 
       setMyWorkFeedback({
