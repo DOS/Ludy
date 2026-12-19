@@ -430,7 +430,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) recruiting and wage isol
     expect(journalCheck.status).toBe(200);
 
     await memberPage.goto(`/${slug}/overview`);
-    const nav = memberPage.getByRole('navigation', { name: 'Menu chính' });
+    const nav = memberPage.getByRole('navigation', { name: 'Ứng dụng' });
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
     await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {

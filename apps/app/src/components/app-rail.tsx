@@ -35,7 +35,8 @@ export function AppRail({
 }: AppRailProps) {
   const t = useTranslations('nav');
   const navigate = useNavigate();
-  const pathname = useLocation({ select: (s) => s.pathname });
+  const locationOrPath = useLocation({ select: (s) => s.pathname }) as string | { pathname?: string } | undefined;
+  const pathname = typeof locationOrPath === 'string' ? locationOrPath : (locationOrPath?.pathname ?? '');
   const [collapsed, setCollapsed] = useAppRailCollapsed();
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
