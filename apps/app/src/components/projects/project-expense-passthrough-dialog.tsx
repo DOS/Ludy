@@ -162,11 +162,9 @@ function ProjectExpensePassthroughDialogContent({
   const [submitted, setSubmitted] = useState<ProjectExpenseCreatePassthroughInvoiceDraftResult | null>(null);
   const validationSeqRef = useRef(0);
 
-  const normalizedSelectedIds = useMemo(
-    () => (selectedExpenseIds && selectedExpenseIds.length > 0 ? [...selectedExpenseIds] : undefined),
-    [selectedExpenseIds],
+  const [snapshotSelectedIds] = useState<string[] | undefined>(() =>
+    selectedExpenseIds && selectedExpenseIds.length > 0 ? [...selectedExpenseIds] : undefined,
   );
-  const selectedIdsKey = normalizedSelectedIds ? normalizedSelectedIds.join(',') : '';
 
   useEffect(() => {
     mountedRef.current = true;
@@ -175,7 +173,10 @@ function ProjectExpensePassthroughDialogContent({
     };
   }, []);
 
+  const prevProjectIdRef = useRef(projectId);
   useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
     idempotencyTrackerRef.current.rotate();
     setVatRate('8%');
     setClientPartyIdDraft(null);
@@ -185,7 +186,7 @@ function ProjectExpensePassthroughDialogContent({
     setLegalEntityId('');
     setValidationError(null);
     setSubmitted(null);
-  }, [projectId, selectedIdsKey]);
+  }, [projectId]);
 
   useEffect(() => {
     if (validationError) {
@@ -197,7 +198,7 @@ function ProjectExpensePassthroughDialogContent({
     ...orpc.projects.expenses.passthroughHandoff.queryOptions({
       input: {
         projectId,
-        ...(normalizedSelectedIds ? { expenseIds: normalizedSelectedIds } : {}),
+        ...(snapshotSelectedIds ? { expenseIds: snapshotSelectedIds } : {}),
       },
     }),
     retry: false,
@@ -256,7 +257,10 @@ function ProjectExpensePassthroughDialogContent({
         },
         {
           onSuccess: (res) => {
-            if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
+            if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) {
+              if (mountedRef.current) onOpenChange(false);
+              return;
+            }
             idempotencyTrackerRef.current.rotate();
             void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
             void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
@@ -295,7 +299,10 @@ function ProjectExpensePassthroughDialogContent({
       },
       {
         onSuccess: (res) => {
-          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
+          if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) {
+            if (mountedRef.current) onOpenChange(false);
+            return;
+          }
           idempotencyTrackerRef.current.rotate();
           void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
           void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });

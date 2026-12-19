@@ -343,7 +343,10 @@ function ProjectExpenseVoucherDialogContent({
 
     proposeMutation.mutate(payload, {
       onSuccess: (res) => {
-        if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) return;
+        if (getCacheEpoch(queryClient) !== originEpoch || !isSameOrgContext(originLiveOrg)) {
+          if (mountedRef.current) onOpenChange(false);
+          return;
+        }
         idempotencyTrackerRef.current.rotate();
         void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
         void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
