@@ -117,9 +117,12 @@ suite("This week's decisions and open items (#3949)", () => {
     const db = createDb(appPool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({ commands: [...kernelCommands, ...meetingsCommands], queries: [...kernelQueries({ inboundDomain: null }), ...meetingsQueries] });
     setSummaryEnabled(true);
-    for (const key of ['owner', 'rec', 'lan', 'other', 'solo1', 'solo2', 'solo3', 'solo4', 'solo5']) users[key] = await upsertIdentity(db, { issuer: 'digest', subject: key, email: `${key}@digest.test`, name: key });
+    for (const key of ['owner', 'rec', 'lan', 'other', 'solo1', 'solo2', 'solo3', 'solo4', 'solo5', 'solo6', 'solo7', 'solo8', 'solo9']) users[key] = await upsertIdentity(db, { issuer: 'digest', subject: key, email: `${key}@digest.test`, name: key });
     orgId = (await createOrg(runtime, asUser('owner'), 'Công ty Tổng Kết')).orgId;
-    await sqlAdmin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member')`, [orgId, users.rec, users.lan, users.other, users.solo1, users.solo2, users.solo3, users.solo4, users.solo5]);
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'), ($1, $6, 'member'), ($1, $7, 'member'), ($1, $8, 'member'), ($1, $9, 'member'), ($1, $10, 'member'), ($1, $11, 'member'), ($1, $12, 'member'), ($1, $13, 'member')`,
+      [orgId, users.rec, users.lan, users.other, users.solo1, users.solo2, users.solo3, users.solo4, users.solo5, users.solo6, users.solo7, users.solo8, users.solo9],
+    );
   }, 300_000);
 
   afterAll(async () => {
@@ -354,5 +357,174 @@ suite("This week's decisions and open items (#3949)", () => {
     expect(await digestStatusOf(deps(), orgId, asUser('rec'))).toMatchObject({ enabled: true, reason: null, estimate: { inputTokens: 3500 } });
     expect(modelCalls).toBe(0);
     expect((await resultRows()).length).toBe(runs);
+  });
+
+  it('includes meetings with NULL started_at using created_at within the Vietnam window (#10502)', async () => {
+    const recentId = randomUUID();
+    const olderId = randomUUID();
+    const recentCreated = await sqlAdmin<{ created_at: Date }>(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, 'Ghi chú nhập tay tuần này', 'vi', NULL, NULL, NULL, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365, now() - interval '2 days')
+       RETURNING created_at`,
+      [orgId, recentId, users.solo6],
+    );
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, 'Ghi chú nhập tay tuần trước', 'vi', NULL, NULL, NULL, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365, now() - interval '10 days')`,
+      [orgId, olderId, users.solo6],
+    );
+    await result(recentId, ['Chốt điều khoản giao hàng'], 'published');
+    await result(olderId, ['Chốt báo giá tháng trước'], 'published');
+
+    const week = await facts('solo6', 7);
+    expect(week.empty).toBe(false);
+    expect(week.cut).toBe(false);
+    expect(week.meetings.map((m) => m.title)).toEqual(['Ghi chú nhập tay tuần này']);
+    expect(week.meetings[0]?.startedAt).toBe(recentCreated.rows[0]?.created_at.toISOString());
+    expect(week.meetings[0]?.decisions).toEqual(['Chốt điều khoản giao hàng']);
+
+    const fortnight = await facts('solo6', 14);
+    expect(fortnight.meetings.map((m) => m.title)).toEqual(['Ghi chú nhập tay tuần này', 'Ghi chú nhập tay tuần trước']);
+  });
+
+  it('guards non-array decisions JSONB without raising Postgres 22023 (#10502)', async () => {
+    const badObjId = await meeting('Họp JSON đối tượng', 1, 'solo7', []);
+    const badScalarId = await meeting('Họp JSON chuỗi đơn', 1, 'solo7', []);
+    const goodId = await meeting('Họp hợp lệ cùng kỳ', 2, 'solo7', []);
+    await result(goodId, ['Chốt kế hoạch triển khai'], 'published');
+
+    const constraints = (
+      await sqlAdmin<{ conname: string; def: string }>(
+        `SELECT conname, pg_catalog.pg_get_constraintdef(oid) AS def
+         FROM pg_catalog.pg_constraint
+         WHERE conrelid = 'ludy_meetings.meeting_result'::regclass
+           AND contype = 'c'
+           AND pg_catalog.pg_get_constraintdef(oid) LIKE '%decisions%'`,
+      )
+    ).rows;
+    const indexes = (
+      await sqlAdmin<{ indexname: string; indexdef: string }>(
+        `SELECT indexname, indexdef
+         FROM pg_catalog.pg_indexes
+         WHERE schemaname = 'ludy_meetings'
+           AND tablename = 'meeting_result'
+           AND indexdef LIKE '%decisions%'`,
+      )
+    ).rows;
+    try {
+      for (const idx of indexes) {
+        await sqlAdmin(`DROP INDEX IF EXISTS ludy_meetings."${idx.indexname.replace(/"/g, '""')}"`);
+      }
+      for (const c of constraints) {
+        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result DROP CONSTRAINT "${c.conname.replace(/"/g, '""')}"`);
+      }
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+         VALUES ($1, $2, 'Tóm tắt', '{"malformed":true}'::jsonb, 'manual', 'published'),
+                ($1, $3, 'Tóm tắt', '"not-an-array"'::jsonb, 'manual', 'published')`,
+        [orgId, badObjId, badScalarId],
+      );
+
+      const out = await facts('solo7', 7);
+      expect(out).toMatchObject({ days: 7, cut: false, empty: false });
+      expect(out.meetings.map((m) => m.title)).toEqual(['Họp hợp lệ cùng kỳ']);
+      expect(out.meetings[0]?.decisions).toEqual(['Chốt kế hoạch triển khai']);
+    } finally {
+      await sqlAdmin(`DELETE FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id IN ($2, $3)`, [orgId, badObjId, badScalarId]);
+      for (const c of constraints) {
+        await sqlAdmin(`ALTER TABLE ludy_meetings.meeting_result ADD CONSTRAINT "${c.conname.replace(/"/g, '""')}" ${c.def}`);
+      }
+      for (const idx of indexes) {
+        await sqlAdmin(idx.indexdef);
+      }
+    }
+  });
+
+  it('paginates past 55 invisible/BOM/NBSP-only decision meetings without starving real meetings or falsely setting cut (#10502)', async () => {
+    const invisiblePayloads = [['\uFEFF'], ['\u00A0'], ['\u200B'], ['\u202E\u202C']];
+    await admin(async (c) => {
+      for (let i = 0; i < 55; i += 1) {
+        const id = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, $4, 'vi', now() - interval '1 day' - ($5 || ' seconds')::interval, now() - interval '1 day' + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
+          [orgId, id, users.solo8, `Họp ký tự ẩn ${i}`, String(i)],
+        );
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+           VALUES ($1, $2, 'Tóm tắt', $3::jsonb, 'manual', 'published')`,
+          [orgId, id, JSON.stringify(invisiblePayloads[i % invisiblePayloads.length])],
+        );
+      }
+      for (let i = 0; i < 51; i += 1) {
+        const id = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, $4, 'vi', now() - interval '1 day' - ($5 || ' seconds')::interval, now() - interval '1 day' + interval '30 minutes', 1800, $3, 'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, current_date + 365)`,
+          [orgId, id, users.solo9, `Họp toàn BOM ${i}`, String(i)],
+        );
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+           VALUES ($1, $2, 'Tóm tắt', $3::jsonb, 'manual', 'published')`,
+          [orgId, id, JSON.stringify(['\uFEFF\u00A0'])],
+        );
+      }
+    });
+    const realId = await meeting('Họp cũ có quyết định thật sau 55 họp rỗng', 5, 'solo8', []);
+    await result(realId, ['Quyết định không bị đói slot'], 'published');
+
+    const shown = await facts('solo8', 7);
+    expect(shown).toMatchObject({ days: 7, cut: false, empty: false });
+    expect(shown.meetings.map((m) => m.title)).toEqual(['Họp cũ có quyết định thật sau 55 họp rỗng']);
+    expect(shown.meetings[0]?.decisions).toEqual(['Quyết định không bị đói slot']);
+
+    // 51 invisible-only meetings with no real meeting must report empty=true and cut=false.
+    expect(await facts('solo9', 7)).toEqual({ days: 7, meetings: [], cut: false, empty: true });
+  });
+
+  it('rejects concurrent meetings.digest.start with 409 VY_RUN_BUSY while a digest run is live (#10502)', async () => {
+    const first = await runtime.execute<{ runId: string }>('meetings.digest.start', {}, { actor: asUser('solo6'), orgId });
+    try {
+      await expect(runtime.execute('meetings.digest.start', {}, { actor: asUser('solo6'), orgId })).rejects.toMatchObject({
+        code: 'VY_RUN_BUSY',
+        status: 409,
+      });
+
+      // runMeetingDigest maps VY_RUN_BUSY to DIGEST_BUSY without invoking the paid model.
+      expect(await recap('solo6', 7)).toMatchObject({ state: 'failed', errorCode: 'DIGEST_BUSY', sentences: [], dropped: 0 });
+      expect(modelCalls).toBe(0);
+
+      // The original live run must still be running (never superseded by RUN_SUPERSEDED).
+      const liveRow = (
+        await sqlAdmin<{ status: string; error_code: string | null }>(
+          `SELECT status, error_code FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND run_id = $2`,
+          [orgId, first.runId],
+        )
+      ).rows[0];
+      expect(liveRow).toEqual({ status: 'running', error_code: null });
+
+      // Another member in the same org is not blocked by solo6's live run.
+      const otherMemberRun = await runtime.execute<{ runId: string }>('meetings.digest.start', {}, { actor: asUser('solo7'), orgId });
+      await runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId: otherMemberRun.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, facts: 1, sentences: 0, dropped: 0 }) } },
+        { actor: asUser('solo7'), orgId },
+      );
+    } finally {
+      await runtime.execute(
+        'kernel.member_vy.result.store',
+        { runId: first.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, facts: 1, sentences: 0, dropped: 0 }) } },
+        { actor: asUser('solo6'), orgId },
+      );
+    }
+
+    // Once the live run closes, the member can start a fresh digest run again.
+    const next = await runtime.execute<{ runId: string }>('meetings.digest.start', {}, { actor: asUser('solo6'), orgId });
+    expect(next.runId).not.toBe(first.runId);
+    await runtime.execute(
+      'kernel.member_vy.result.store',
+      { runId: next.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, facts: 1, sentences: 0, dropped: 0 }) } },
+      { actor: asUser('solo6'), orgId },
+    );
   });
 });
