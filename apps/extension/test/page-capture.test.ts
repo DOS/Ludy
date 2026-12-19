@@ -135,6 +135,7 @@ describe('URL validation', () => {
       'https://example.com/\u061calm',
       'https://example.com/\ud800surrogate',
       'https://example.com/\udfffsurrogate',
+      `https://example.com/${'🚀'.repeat(200)}`,
       `https://example.com/${'a'.repeat(2100)}`,
     ]) {
       expect(validateClipUrl(bad), bad).toBeNull();

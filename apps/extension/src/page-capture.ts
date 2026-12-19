@@ -138,7 +138,9 @@ export function validateClipUrl(raw: string): string | null {
   }
   if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname.length === 0) return null;
   if (parsed.username !== '' || parsed.password !== '') return null;
-  return parsed.toString();
+  const normalized = parsed.toString();
+  if (normalized.length > CLIP_URL_MAX) return null;
+  return normalized;
 }
 
 /** Parses comma-separated tags from user input into lowercase deduplicated tags within server limits. */
