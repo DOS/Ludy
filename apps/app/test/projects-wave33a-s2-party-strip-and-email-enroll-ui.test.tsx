@@ -504,7 +504,7 @@ function makeEnrollOptions(
       partyId: PARTY_ID,
       partyName: 'Công ty TNHH Bình Minh',
       contactPointId: CONTACT_POINT_ID,
-      email: 'khachhang@binhminh.vn',
+      email: 'khachhang@example.com',
       erased: false,
       suppressed: false,
       suppressionScope: null,
@@ -523,37 +523,37 @@ function makeHandoverPack(): ProjectHandoverPack {
     status: 'approved',
     clientSummaryMd: '# Gói bàn giao hoàn tất\n\nĐã hoàn thành toàn bộ hạng mục.',
     retroWhatWentWell: 'Phối hợp nhịp nhàng.',
-    retroWhatToImprove: null,
+    retroWhatToImprove: '',
     retroActionItems: [],
     snapshot: {
       generatedAt: '2026-12-19T10:00:00.000Z',
+      kind: 'completion',
       project: {
         id: PROJECT_1_ID,
         name: 'Triển khai Website Bán hàng',
         status: 'done',
-        visibility: 'org',
+        billingMode: 'fixed_fee',
         startOn: '2026-11-01',
         targetOn: '2026-12-19',
-        clientPartyId: PARTY_ID,
-        clientPartyName: 'Công ty TNHH Bình Minh',
       },
-      tasks: { total: 10, done: 10, open: 0, overdue: 0 },
       milestones: [],
       hours: {
         totalLoggedHours: '42.00',
         billableHours: '40.00',
         nonBillableHours: '2.00',
-        unbilledBillableHours: '0.00',
-        invoicedBillableHours: '40.00',
+        budgetHours: '50.00',
+        hoursRemaining: '10.00',
+        hoursUtilizationPct: '80.00',
       },
       budget: null,
       retainer: null,
       portal: {
-        hasLiveLink: true,
         activeLinkId: null,
+        activeLinkLabel: null,
         deliverableCount: 2,
+        approvalRequiredCount: 2,
         approvedDeliverableCount: 2,
-        pendingDeliverableCount: 0,
+        changesRequestedCount: 0,
         deliverables: [],
       },
       internalMargin: null,
@@ -579,7 +579,7 @@ function makeContact(kind: 'person' | 'organization', id: string): Contact {
     taxCode: kind === 'organization' ? '0312345678' : null,
     address: 'TP. Hồ Chí Minh',
     phone: '0901234567',
-    email: 'lan@saomai.vn',
+    email: 'lan@example.com',
     jobTitle: kind === 'person' ? 'Giám đốc vận hành' : null,
     website: null,
     version: 1,
@@ -791,7 +791,7 @@ describe('Wave 33A Slice 2 ContactProjectsStrip (#10441)', () => {
     expect(html).toContain('data-testid="contact-projects-truncated"');
     expect(html).toContain('data-testid="vy-slot-test"');
     expect(html).toContain('data-count="7"');
-    expect(html).not.toContain('khachhang@binhminh.vn');
+    expect(html).not.toContain('khachhang@example.com');
     expect(html).not.toContain('VND');
   });
 
@@ -1087,7 +1087,7 @@ describe('Wave 33A Slice 2 ProjectHandoverEmailEnrollCard & Drawer integration (
                 partyId: PARTY_ID,
                 partyName: 'Công ty TNHH Bình Minh',
                 contactPointId: CONTACT_POINT_ID,
-                email: reason === 'no_email' || reason === 'erased' ? null : 'khachhang@binhminh.vn',
+                email: reason === 'no_email' || reason === 'erased' ? null : 'khachhang@example.com',
                 erased: reason === 'erased',
                 suppressed: reason === 'suppressed',
                 suppressionScope: reason === 'suppressed' ? 'marketing' : null,
@@ -1319,7 +1319,7 @@ describe('Wave 33A Slice 2 ProjectHandoverEmailEnrollCard & Drawer integration (
         partyId: PARTY_ID,
         partyName: 'Công ty TNHH Bình Minh',
         contactPointId: null,
-        email: 'moi@binhminh.vn',
+        email: 'moi@example.com',
         erased: false,
         suppressed: false,
         suppressionScope: null,
@@ -1341,7 +1341,7 @@ describe('Wave 33A Slice 2 ProjectHandoverEmailEnrollCard & Drawer integration (
             mode: 'human_attested_opt_in',
             params: {
               partyId: PARTY_ID,
-              email: 'moi@binhminh.vn',
+              email: 'moi@example.com',
               topicIds: [TOPIC_2_ID],
               consentBasis: 'in_person',
             },
@@ -1398,7 +1398,7 @@ describe('Wave 33A Slice 2 ProjectHandoverEmailEnrollCard & Drawer integration (
     expect(createCall.input).toMatchObject({
       partyId: PARTY_ID,
       name: 'Công ty TNHH Bình Minh',
-      email: 'moi@binhminh.vn',
+      email: 'moi@example.com',
       topicIds: [TOPIC_2_ID],
       consentBasis: 'in_person',
       consentSource: 'other',
@@ -1577,15 +1577,15 @@ describe('Wave 33A Slice 2 ProjectHandoverEmailEnrollCard & Drawer integration (
     );
 
     // Every ProjectHandoverEmailIneligibleReason has both VI and EN copy.
-    const viIneligible = (
-      (viProjects.handoverPack as Record<string, Record<string, Record<string, string>>>).emailEnroll
-    ).ineligible as Record<ProjectHandoverEmailIneligibleReason, string>;
-    const enIneligible = (
-      (enProjects.handoverPack as Record<string, Record<string, Record<string, string>>>).emailEnroll
-    ).ineligible as Record<ProjectHandoverEmailIneligibleReason, string>;
+    const viEmailEnroll = (viProjects.handoverPack as Record<string, unknown>).emailEnroll as {
+      ineligible: Record<ProjectHandoverEmailIneligibleReason, string>;
+    };
+    const enEmailEnroll = (enProjects.handoverPack as Record<string, unknown>).emailEnroll as {
+      ineligible: Record<ProjectHandoverEmailIneligibleReason, string>;
+    };
     for (const reason of PROJECT_HANDOVER_EMAIL_INELIGIBLE_REASONS) {
-      expect(viIneligible[reason].length).toBeGreaterThan(0);
-      expect(enIneligible[reason].length).toBeGreaterThan(0);
+      expect(viEmailEnroll.ineligible[reason].length).toBeGreaterThan(0);
+      expect(enEmailEnroll.ineligible[reason].length).toBeGreaterThan(0);
     }
   });
 });
