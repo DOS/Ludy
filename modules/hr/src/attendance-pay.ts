@@ -17,6 +17,7 @@ import {
 } from '@ludy/l10n-vn';
 import {
   HR_DEFAULT_WORKING_DAYS,
+  resolveEffectiveDayKind,
   tableWrite,
   vietnamToday,
   zHrAttendancePayPreviewAsk,
@@ -54,6 +55,7 @@ import {
   BRANCH_ALLOCATION_WRITE_COLUMNS,
   materializeDraftBranchAllocations,
 } from './branch-payroll-cost.ts';
+import { loadHolidayOverrides } from './holidays.ts';
 import { MANAGERS, userOf } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart } from './payroll-dates.ts';
@@ -414,7 +416,12 @@ async function computeRunAttendancePayPreviewData(
     const standardDays = snap?.standardDays ?? money(run.working_days).toDecimalPlaces(2).toFixed(2);
     const workedDays =
       snap?.workedDays ??
-      money(effectiveWorkedDaysForAllowances(run.working_days, existing))
+      money(
+        effectiveWorkedDaysForAllowances(run.working_days, {
+          ...existing,
+          attendanceWorkedDays: null,
+        }),
+      )
         .toDecimalPlaces(2)
         .toFixed(2);
     const lateCount = snap?.lateCount ?? 0;
@@ -797,18 +804,34 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       }
     }
 
-    const { preview, workedDaysByEmployee, computedBonusByLineId, empIdsWithLogs } =
+    const { preview, workedDaysByEmployee, computedBonusByLineId } =
       await computeRunAttendancePayPreviewData(ctx, payRun.id);
 
-    // Load active catalog allowances for locked pay lines that have attendance logs in the month
-    // or previously had attendanceWorkedDays synced (so removing all logs cleanly resets to standard days).
-    const allowanceRefreshEmpIds = [
-      ...new Set(
-        lines
-          .filter((l) => empIdsWithLogs.has(l.employee_id) || parseInputs(l.inputs).attendanceWorkedDays != null)
-          .map((l) => l.employee_id),
-      ),
-    ];
+    // Load active catalog allowances for locked pay lines that have an active attendance snapshot
+    // or previously had attendanceWorkedDays synced (so removing all logs or ending employment
+    // resets per-worked-day allowances using `working_days - unpaidLeaveDays - daysNotEmployed - bhxhDays`,
+    // never overpaying at full `payRun.working_days`).
+    const allowanceWorkedDays = new Map<string, string>(workedDaysByEmployee);
+    const allowanceRefreshEmpIds: string[] = [];
+    const seenRefreshEmp = new Set<string>();
+    for (const line of lines) {
+      const existingLine = parseInputs(line.inputs);
+      const hasSnap = workedDaysByEmployee.has(line.employee_id);
+      if (!hasSnap && existingLine.attendanceWorkedDays == null) continue;
+      if (!seenRefreshEmp.has(line.employee_id)) {
+        seenRefreshEmp.add(line.employee_id);
+        allowanceRefreshEmpIds.push(line.employee_id);
+      }
+      if (!hasSnap) {
+        allowanceWorkedDays.set(
+          line.employee_id,
+          effectiveWorkedDaysForAllowances(payRun.working_days, {
+            ...existingLine,
+            attendanceWorkedDays: null,
+          }),
+        );
+      }
+    }
     const catalogAllowancesByEmp = await loadActiveRecurringAllowancesByEmployee(
       ctx,
       allowanceRefreshEmpIds,
@@ -816,7 +839,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       payRun.month,
       {
         defaultWorkingDays: payRun.working_days,
-        workedDaysByEmployee,
+        workedDaysByEmployee: allowanceWorkedDays,
       },
     );
 
@@ -834,7 +857,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       const person = people.get(line.employee_id);
       if (!person) continue;
 
-      const hasLogs = empIdsWithLogs.has(line.employee_id);
+      const hasSnapshot = workedDaysByEmployee.has(line.employee_id);
       const existing = parseInputs(line.inputs);
       const resetThis = parsed.resetManualOverridesForLineId === line.id;
       const hasComputedBonus = computedBonusByLineId.has(line.id);
@@ -862,7 +885,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       let nextAllowancesFromCatalog = existing.allowancesFromCatalog;
       let nextAttendanceWorkedDays = existing.attendanceWorkedDays;
       let allowancesSkipped = false;
-      if (hasLogs || existing.attendanceWorkedDays != null) {
+      if (hasSnapshot || existing.attendanceWorkedDays != null) {
         const catalogList = catalogAllowancesByEmp.get(line.employee_id);
         const hasPerDayCatalog =
           catalogList !== undefined && catalogList.some((a) => a.calcBasis === 'per_worked_day');
@@ -873,7 +896,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
           if (hasPerDayCatalog || hadPerDayExisting || existing.attendanceWorkedDays != null) {
             nextAllowances = catalogList ?? [];
             nextAllowancesFromCatalog = true;
-            nextAttendanceWorkedDays = hasLogs ? (workedDaysByEmployee.get(line.employee_id) ?? null) : null;
+            nextAttendanceWorkedDays = hasSnapshot ? (workedDaysByEmployee.get(line.employee_id) ?? null) : null;
           }
         } else if (hasPerDayCatalog || hadPerDayExisting) {
           allowancesSkipped = true;
@@ -966,13 +989,14 @@ export const hrSelfAttendancePayGet = defineQuery({
     // Note: `computeMonthlyTimesheetSnapshots` reads owner/admin-only RLS tables (`payroll_leave_entry`, draft `payroll_run`),
     // so `hr.self.attendance_pay.get` reads only member-scoped tables directly. `payroll_run` returns `working_days`
     // under member RLS once approved/paid/closed and falls back to `HR_DEFAULT_WORKING_DAYS` while draft/absent.
-    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_employee')
-        .select(['home_location_id'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', selfEmp.id)
-        .executeTakeFirst(),
+    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows, holidayOverrides] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_hr.payroll_employee')
+          .select(['home_location_id', 'ended_on'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', selfEmp.id)
+          .executeTakeFirst(),
       ctx.trx
         .selectFrom('ludy_hr.payroll_run')
         .select(['working_days'])
@@ -1069,6 +1093,7 @@ export const hrSelfAttendancePayGet = defineQuery({
         .orderBy('created_at', 'asc')
         .orderBy('id', 'asc')
         .execute(),
+      loadHolidayOverrides(ctx.trx, ctx.orgId, selfEmp.legal_entity_id, start, end),
     ]);
 
     const shiftByDate = new Map<string, ShiftTemplateWindow>();
@@ -1089,6 +1114,7 @@ export const hrSelfAttendancePayGet = defineQuery({
       );
     }
 
+    const endedOn = empLocRow?.ended_on ? iso(empLocRow.ended_on) : null;
     let workedDaysDec = money('0');
     let lateCount = 0;
     let earlyLeaveCount = 0;
@@ -1096,18 +1122,23 @@ export const hrSelfAttendancePayGet = defineQuery({
 
     for (const r of logRows) {
       const workDate = iso(r.work_date);
+      if (endedOn !== null && workDate > endedOn) continue;
       if (r.status === 'missing_checkout' || r.worked_minutes === null) {
         missingCheckoutCount += 1;
         continue;
       }
       const mins = Math.max(0, Math.min(1440, r.worked_minutes));
-      if (r.status === 'present') {
-        workedDaysDec = workedDaysDec.plus('1');
-      } else if (r.status === 'half_day') {
-        workedDaysDec = workedDaysDec.plus('0.5');
-      } else if (r.status === 'adjusted') {
-        if (mins >= HALF_DAY_THRESHOLD_MINUTES) workedDaysDec = workedDaysDec.plus('1');
-        else if (mins > 0) workedDaysDec = workedDaysDec.plus('0.5');
+      // Mirror `computeEmployeeAttendanceRollup`: only `normal_day` logs accrue worked days
+      // (Sundays and statutory/org holidays count as rest/holiday overtime, not standard worked days).
+      if (resolveEffectiveDayKind(workDate, holidayOverrides) === 'normal_day') {
+        if (r.status === 'present') {
+          workedDaysDec = workedDaysDec.plus('1');
+        } else if (r.status === 'half_day') {
+          workedDaysDec = workedDaysDec.plus('0.5');
+        } else if (r.status === 'adjusted') {
+          if (mins >= HALF_DAY_THRESHOLD_MINUTES) workedDaysDec = workedDaysDec.plus('1');
+          else if (mins > 0) workedDaysDec = workedDaysDec.plus('0.5');
+        }
       }
 
       const adherence = computeShiftAdherence({

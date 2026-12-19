@@ -485,8 +485,13 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       graceLateMinutes: 5,
       graceEarlyMinutes: 5,
     });
-    for (let day = 1; day <= 20; day += 1) {
-      const dd = String(day).padStart(2, '0');
+    // Exact non-Sunday, non-holiday normal workdays for 2026-07, 2026-08, and 2026-10
+    const JUL_WORK_DAYS = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14] as const;
+    const AUG_WORK_DAYS = [1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 24] as const;
+    const OCT_WORK_DAYS = [1, 2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14] as const;
+
+    for (let idx = 0; idx < AUG_WORK_DAYS.length; idx += 1) {
+      const dd = String(AUG_WORK_DAYS[idx]!).padStart(2, '0');
       await adminPool.query(
         `INSERT INTO ludy_hr.shift_assignment (
            org_id, legal_entity_id, employee_id, shift_template_id, work_date, work_location_id, publish_status
@@ -498,12 +503,12 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
           empA,
           shiftTpl.id,
           `2026-08-${dd}`,
-          day <= 15 ? locQ1.id : locQ7.id, // empA floats to Q7 for 5 days (40h)!
+          idx < 15 ? locQ1.id : locQ7.id, // empA floats to Q7 for 5 days (40h)!
         ],
       );
     }
-    for (let day = 1; day <= 12; day += 1) {
-      const dd = String(day).padStart(2, '0');
+    for (let idx = 0; idx < 12; idx += 1) {
+      const dd = String(AUG_WORK_DAYS[idx]!).padStart(2, '0');
       await adminPool.query(
         `INSERT INTO ludy_hr.shift_assignment (
            org_id, legal_entity_id, employee_id, shift_template_id, work_date, work_location_id, publish_status
@@ -519,8 +524,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empA,
       month: '2026-07',
-      days: Array.from({ length: 12 }, (_, idx) => ({
-        day: idx + 1,
+      days: JUL_WORK_DAYS.map((day) => ({
+        day,
         workLocationId: locQ1.id,
       })),
     });
@@ -529,8 +534,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empB,
       month: '2026-07',
-      days: Array.from({ length: 12 }, (_, idx) => ({
-        day: idx + 1,
+      days: JUL_WORK_DAYS.map((day) => ({
+        day,
         workLocationId: locQ1.id,
       })),
     });
@@ -539,8 +544,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empC,
       month: '2026-07',
-      days: Array.from({ length: 12 }, (_, idx) => ({
-        day: idx + 1,
+      days: JUL_WORK_DAYS.map((day) => ({
+        day,
         workLocationId: locQ7.id,
       })),
     });
@@ -585,8 +590,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empA,
       month: '2026-08',
-      days: Array.from({ length: 20 }, (_, idx) => ({
-        day: idx + 1,
+      days: AUG_WORK_DAYS.map((day, idx) => ({
+        day,
         workLocationId: idx < 15 ? locQ1.id : locQ7.id,
         lateMinutes: idx === 0 ? 20 : 0,
       })),
@@ -596,8 +601,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empB,
       month: '2026-08',
-      days: Array.from({ length: 14 }, (_, idx) => ({
-        day: idx + 1,
+      days: AUG_WORK_DAYS.slice(0, 14).map((day) => ({
+        day,
         workLocationId: locQ1.id,
       })),
     });
@@ -606,8 +611,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empC,
       month: '2026-08',
-      days: Array.from({ length: 12 }, (_, idx) => ({
-        day: idx + 1,
+      days: AUG_WORK_DAYS.slice(0, 12).map((day, idx) => ({
+        day,
         workLocationId: locQ7.id,
         lateMinutes: idx < 2 ? 20 : 0,
       })),
@@ -1016,14 +1021,14 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       legalEntityId: o.defaultLeId,
       employeeId: empA,
       month: '2026-10',
-      days: Array.from({ length: 12 }, (_, idx) => ({ day: idx + 1, workLocationId: locQ1.id })),
+      days: OCT_WORK_DAYS.map((day) => ({ day, workLocationId: locQ1.id })),
     });
     await seedWorkedDays({
       orgId: o.orgId,
       legalEntityId: o.defaultLeId,
       employeeId: empB,
       month: '2026-10',
-      days: Array.from({ length: 12 }, (_, idx) => ({ day: idx + 1, workLocationId: locQ1.id })),
+      days: OCT_WORK_DAYS.map((day) => ({ day, workLocationId: locQ1.id })),
     });
     const octRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-10',
@@ -1037,6 +1042,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     const octLineB = octSheetSynced.lines.find((l) => l.employeeId === empB)!;
     expect(zHrPayrollInputs.parse(octLineA.inputs).attendanceBonus).toBe('1000000');
     expect(zHrPayrollInputs.parse(octLineA.inputs).attendanceBonusFromPolicy).toBe(true);
+    expect(zHrPayrollInputs.parse(octLineA.inputs).attendanceWorkedDays).toBe('12.00');
 
     // Set manual override on empB before archiving all policies
     await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
@@ -1065,6 +1071,39 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(octLineAAfter.attendanceBonusFromPolicy).toBe(true);
     expect(octLineBAfter.attendanceBonus).toBe('450000');
     expect(octLineBAfter.attendanceBonusFromPolicy).toBe(false);
+
+    // Removing all of empA's October logs after an earlier sync when empA has 3 unpaidLeaveDays
+    // MUST reset attendanceWorkedDays to null and price lunch at (22 - 3 = 19) * 70,000 = 1,330,000 (not full 22 days).
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: octLineA.id,
+      inputs: {
+        ...octLineAAfter,
+        unpaidLeaveDays: '3',
+      },
+    });
+    await adminPool.query(
+      `DELETE FROM ludy_hr.attendance_log
+        WHERE org_id = $1 AND employee_id = $2 AND work_date >= '2026-10-01' AND work_date <= '2026-10-31'`,
+      [o.orgId, empA],
+    );
+    const octPreviewNoLogs = await o.query<HrAttendancePayPreviewResult>(
+      o.owner,
+      'hr.payroll.attendance_pay.preview',
+      { runId: octRun.runId },
+    );
+    const octPrevA = octPreviewNoLogs.rows.find((r) => r.employeeId === empA)!;
+    expect(octPrevA.workedDays).toBe('19.00');
+    expect(octPrevA.computedPerDayAllowanceTotal).toBe('1330000');
+
+    await o.exec<HrRunSyncAttendancePayResult>(o.owner, 'hr.payroll.run.sync_attendance_pay', {
+      runId: octRun.runId,
+    });
+    const octSheetNoLogs = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: octRun.runId });
+    const octLineANoLogs = zHrPayrollInputs.parse(
+      octSheetNoLogs.lines.find((l) => l.employeeId === empA)!.inputs,
+    );
+    expect(octLineANoLogs.attendanceWorkedDays).toBeNull();
+    expect(octLineANoLogs.allowances.find((a) => a.code === 'lunch')?.amount).toBe('1330000');
 
     // 17. Legacy pre-snapshot approved run (non-draft run with zero frozen branch allocation rows)
     //     MUST NOT recompute a mutable live split; returns legacySnapshotMissing: true with empty branches.
