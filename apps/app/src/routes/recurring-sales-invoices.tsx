@@ -214,7 +214,8 @@ export function RecurringSalesInvoicesPage() {
   const statusMutation = useMutation({
     mutationFn: async (vars: { id: string; status: RecurringSalesInvoiceStatus }) => {
       setBusyScheduleId(vars.id);
-      return client.einvoice.recurringSales.setStatus({
+      const updateStatus = client.einvoice.recurringSales.setStatus;
+      return updateStatus({
         id: vars.id,
         status: vars.status,
         ...entityScopeInput,

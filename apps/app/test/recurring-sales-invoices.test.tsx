@@ -95,7 +95,7 @@ function makeSchedule(overrides: Partial<RecurringSalesInvoice> = {}): Recurring
       taxCode: '0312345678',
       name: 'Công ty TNHH An Khang',
       address: '123 Lê Lợi, Q.1, TP.HCM',
-      email: 'billing@ankhang.vn',
+      email: 'billing@example.com',
     },
     lines: [
       {

@@ -135,24 +135,23 @@ export function computeMonthlyEstimatedVnd(items: readonly RecurringSalesInvoice
   let sum = new Decimal(0);
   for (const item of items) {
     if (item.status !== 'active') continue;
-    let total: Decimal;
     try {
-      total = new Decimal(item.total);
+      const total = new Decimal(item.total);
+      if (item.cadence === 'monthly') {
+        sum = sum.plus(total);
+      } else if (item.cadence === 'quarterly') {
+        sum = sum.plus(total.div(3));
+      } else {
+        sum = sum.plus(total.div(12));
+      }
     } catch {
       continue;
-    }
-    if (item.cadence === 'monthly') {
-      sum = sum.plus(total);
-    } else if (item.cadence === 'quarterly') {
-      sum = sum.plus(total.div(3));
-    } else {
-      sum = sum.plus(total.div(12));
     }
   }
   return sum.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0);
 }
 
-function parseVatRateDecimal(vatRate: string): Decimal {
+function parseVatRateDecimal(vatRate: string) {
   const trimmed = vatRate.trim().toUpperCase();
   if (trimmed === 'KCT' || trimmed === 'KKKNT' || trimmed === '0%') return new Decimal(0);
   const pct = /^(\d+(?:\.\d+)?)%$/.exec(trimmed);
