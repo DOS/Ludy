@@ -443,7 +443,7 @@ const EXPLICIT_REVISION_VERDICT_RE =
   /\b(?:changes?\s+requested|requested?\s+(?:changes?|revisions?)|rejected(?:\s+the|\s+this)?)\b|(?:^|[^\p{L}])(?:yêu\s+cầu\s+chỉnh\s+sửa|từ\s+chối)(?=$|[^\p{L}])/iu;
 
 const ALL_REPLIED_CLAIM_RE =
-  /\b(?:all\s+(?:feedback|items?|messages?|reviewed\s+items?)?\s*(?:are\s+|have\s+been\s+|already\s+)?replied|no\s+unreplied|zero\s+unreplied|0\s+unreplied|none\s+unreplied)\b|(?:^|[^\p{L}])(?:tất\s+cả\s+(?:đều\s+)?(?:đã\s+(?:được\s+)?)?(?:phản\s+hồi|trả\s+lời)|không\s+(?:còn\s+)?(?:mục\s+nào\s+)?chưa\s+(?:trả\s+lời|phản\s+hồi)|0\s+(?:mục\s+)?chưa\s+(?:trả\s+lời|phản\s+hồi))(?=$|[^\p{L}])/iu;
+  /\b(?:all\s+(?:(?:reviewed|client|recent|latest)\s+)?(?:feedback(?:\s+items?)?|items?|messages?)\s*(?:(?:are|have\s+been|were)\s+)?(?:already\s+)?replied|no\s+unreplied|zero\s+unreplied|0\s+unreplied|none\s+unreplied)\b|(?:^|[^\p{L}])(?:tất\s+cả\s+(?:đều\s+)?(?:đã\s+(?:được\s+)?)?(?:phản\s+hồi|trả\s+lời)|không\s+(?:còn\s+)?(?:mục\s+nào\s+)?chưa\s+(?:trả\s+lời|phản\s+hồi)|0\s+(?:mục\s+)?chưa\s+(?:trả\s+lời|phản\s+hồi))(?=$|[^\p{L}])/iu;
 
 const NUMBER_WORDS: Readonly<Record<string, number>> = {
   zero: 0,

@@ -1679,7 +1679,7 @@ export function ProjectPortalPanelView({
                     hasFeedback={activeLink.feedback.length > 0}
                     tasks={tasks}
                     onUseDraftReply={(feedbackId, draftReply) => {
-                      const fb = activeLink.feedback.find((item) => item.id === feedbackId);
+                      const fb = activeLink.feedback?.find((item) => item.id === feedbackId);
                       const existingReply = (replyDrafts[feedbackId] ?? fb?.replyBody ?? '').trim();
                       if (existingReply.length > 0 && existingReply !== draftReply.trim()) {
                         setPendingReplyOverwrite({ feedbackId, draftReply });

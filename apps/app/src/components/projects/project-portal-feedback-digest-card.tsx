@@ -116,8 +116,8 @@ export function ProjectPortalFeedbackDigestCard({
         vars.reqSeq !== digestRequestSeqRef.current ||
         activeSelectionRef.current !== vars.reqSelectionKey ||
         !isSamePortalOrgEpochContext(queryClient, vars.orgEpochCtx) ||
-        data.projectId !== vars.projectId ||
-        data.portalLinkId !== vars.portalLinkId
+        data?.projectId !== vars.projectId ||
+        data?.portalLinkId !== vars.portalLinkId
       ) {
         return;
       }
@@ -417,7 +417,7 @@ export function ProjectPortalFeedbackDigestCard({
         )}
       </div>
 
-      {activeError && <ErrorText>{errorMessage(activeError)}</ErrorText>}
+      {activeError ? <ErrorText>{errorMessage(activeError)}</ErrorText> : null}
 
       {result && (
         <ProposalSurface
