@@ -129,7 +129,7 @@ const runtimeHarness = vi.hoisted(() => {
 
 const queryHarness = vi.hoisted(() => ({
   registeredStatus: null as RegisteredQuery | null,
-  invalidateQueries: vi.fn(async () => undefined),
+  invalidateQueries: vi.fn(async (_opts?: { queryKey?: readonly unknown[] }): Promise<void> => {}),
   statusState: {
     data: undefined as NextMeetingStatus | undefined,
     isPending: false,
@@ -662,7 +662,7 @@ beforeEach(() => {
 
   queryHarness.registeredStatus = null;
   queryHarness.invalidateQueries.mockReset();
-  queryHarness.invalidateQueries.mockImplementation(async () => undefined);
+  queryHarness.invalidateQueries.mockImplementation(async () => {});
   queryHarness.statusState = {
     data: makeStatus(),
     isPending: false,
@@ -835,7 +835,7 @@ describe('NextMeetingCard tenant-epoch wipe and strict boundUserId (#10229)', ()
   });
 
   it('wipes all card state and hides card when accessRevoked transitions to true', async () => {
-    actionsMock.confirmNextMeeting.mockResolvedValue({ ok: false, reason: 'network' });
+    actionsMock.confirmNextMeeting.mockResolvedValue({ ok: false, reason: 'refused' });
     const driver = createCardDriver();
     activeDriver = driver;
     const props = makeProps();
@@ -1100,7 +1100,7 @@ describe('NextMeetingCard stale-session suppression, fenced reportKernelError, a
     actionsMock.confirmNextMeeting.mockImplementation(
       async (deps: { onKernelError?: (err: unknown) => void }) => {
         deps.onKernelError?.(new Error('active-tenant-error'));
-        return { ok: false, reason: 'network' as const };
+        return { ok: false, reason: 'refused' as const };
       },
     );
     pressElement(findPrimaryButtonByLabel(tree, t('meetings.detail.next.confirm')));
