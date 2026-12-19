@@ -84,7 +84,20 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
   let orgSlug = '';
   let otherOrgId = '';
 
-  const users: Record<string, { userId: string; email: string }> = {};
+  interface TestUser {
+    userId: string;
+    email: string;
+  }
+  interface TestUsers {
+    owner: TestUser;
+    member: TestUser;
+    nameless: TestUser;
+    outsider: TestUser;
+    limited: TestUser;
+    otherOwner: TestUser;
+  }
+
+  let users!: TestUsers;
   let entityA = '';
   let entityB = '';
   let namedPosId = '';
@@ -107,13 +120,13 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
     }
   }
 
-  async function createPerson(tag: string, displayName: string | null): Promise<{ userId: string; email: string }> {
+  async function createPerson(tag: string, displayName: string | null): Promise<TestUser> {
     const email = `secret-${tag}-${randomUUID().slice(0, 8)}@w33c-bridge.test`;
     const userId = await upsertIdentity(db, {
       issuer: 'w33c-test',
       subject: randomUUID(),
       email,
-      ...(displayName !== null ? { name: displayName } : {}),
+      name: displayName,
     });
     if (displayName === null) {
       await withAdmin((c) =>
@@ -233,12 +246,14 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
 
     rpcFull = createRpcHandler(rtFull);
 
-    users.owner = await createPerson('owner', 'Minh Nguyen');
-    users.member = await createPerson('member', 'Lan Tran');
-    users.nameless = await createPerson('nameless', null);
-    users.outsider = await createPerson('outsider', 'Hai Le');
-    users.limited = await createPerson('limited', 'Quang Pham');
-    users.otherOwner = await createPerson('other-owner', 'Other Org Owner');
+    users = {
+      owner: await createPerson('owner', 'Minh Nguyen'),
+      member: await createPerson('member', 'Lan Tran'),
+      nameless: await createPerson('nameless', null),
+      outsider: await createPerson('outsider', 'Hai Le'),
+      limited: await createPerson('limited', 'Quang Pham'),
+      otherOwner: await createPerson('other-owner', 'Other Org Owner'),
+    };
 
     const created = await createOrg(rtFull, asUser(users.owner.userId), 'Wave 33C Messenger Bridge Org');
     orgId = created.orgId;
@@ -270,15 +285,15 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       ] as const) {
         await c.query(
           'INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)',
-          [orgId, users[key]!.userId, role],
+          [orgId, users[key].userId, role],
         );
       }
 
-      // Restrict `limited` to entityB only so entityA tasks are hidden by le_scope RLS.
+      // Restrict `limited` to entityA (default) only so entityB tasks are hidden by le_scope RLS.
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
-        [orgId, users.limited.userId, entityB, users.owner.userId],
+        [orgId, users.limited.userId, entityA, users.owner.userId],
       );
 
       namedPosId = (
@@ -490,10 +505,8 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       404,
     );
 
-    // MODULE_OFF when Messenger is disabled for the org via tenant.apps_off
-    await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'messenger') WHERE id = $1`, [orgId]),
-    );
+    // MODULE_OFF when Messenger is disabled for the org via kernel.org.set_app
+    await exec(orgId, users.owner.userId, 'kernel.org.set_app', { module: 'messenger', enabled: false });
     try {
       await expectDomainError(
         () =>
@@ -506,9 +519,7 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
         404,
       );
     } finally {
-      await withAdmin((c) =>
-        c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_remove(apps_off, 'messenger') WHERE id = $1`, [orgId]),
-      );
+      await exec(orgId, users.owner.userId, 'kernel.org.set_app', { module: 'messenger', enabled: true });
     }
 
     // Outsider cannot convert a message from a private channel they are not a member of (404 NOT_FOUND)
@@ -961,14 +972,22 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       assigneePositionId: null,
     });
 
-    // Bind openTask to entityA so `limited` (scoped only to entityB) cannot see it via le_scope RLS.
-    await withAdmin((c) =>
-      c.query('UPDATE ludy_kernel.task SET legal_entity_id = $1 WHERE org_id = $2 AND id = $3', [
-        entityA,
-        orgId,
-        openTask.taskId,
-      ]),
+    // Insert a task scoped to entityB (immutable on INSERT) and attach to orgProject so `limited`
+    // (restricted to entityA) cannot see it via le_scope RLS.
+    const entityBTaskId = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.task (org_id, title, source, created_by_type, legal_entity_id, status)
+             VALUES ($1, 'BI_MAT_ENTITY_B_TASK', 'human', 'user', $2, 'todo') RETURNING id`,
+            [orgId, entityB],
+          )
+        ).rows[0]!.id,
     );
+    await exec(orgId, users.owner.userId, 'projects.task.add', {
+      projectId: orgProject.projectId,
+      taskId: entityBTaskId,
+    });
 
     const missingId = randomUUID();
     const batchItems = [
@@ -980,6 +999,7 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       { kind: 'task' as const, id: openTask.taskId },
       { kind: 'task' as const, id: namelessAssigneeTask.taskId },
       { kind: 'task' as const, id: privTask.taskId },
+      { kind: 'task' as const, id: entityBTaskId },
       { kind: 'task' as const, id: missingId },
     ];
 
@@ -994,9 +1014,9 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
     if (orgCard?.kind === 'project') {
       expect(orgCard.name).toBe('Client Website Revamp');
       expect(orgCard.ownerDisplayName).toBe('Minh Nguyen');
-      expect(orgCard.openTaskCount).toBe(2);
+      expect(orgCard.openTaskCount).toBe(3);
       expect(orgCard.doneTaskCount).toBe(1);
-      expect(orgCard.totalTaskCount).toBe(3);
+      expect(orgCard.totalTaskCount).toBe(4);
       expect(orgCard.href).toBe(`/projects/${orgProject.projectId}`);
     }
     expect(ownerRes.items[1]!.card?.kind).toBe('project'); // owner sees private project
@@ -1021,7 +1041,8 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       expect(namelessCard.assigneeDisplayName).toBeNull();
     }
     expect(ownerRes.items[7]!.card?.kind).toBe('task'); // owner sees private task
-    expect(ownerRes.items[8]!.card).toBeNull(); // missing task -> null
+    expect(ownerRes.items[8]!.card?.kind).toBe('task'); // owner sees entityB task
+    expect(ownerRes.items[9]!.card).toBeNull(); // missing task -> null
 
     // Strict payload allow-list & zero financial/PII leakage across the entire response
     const serialized = JSON.stringify(ownerRes);
@@ -1049,20 +1070,23 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
     expect(outsiderRes.items[1]!.card).toBeNull();
     expect(outsiderRes.items[7]!.card).toBeNull();
 
-    // `limited` (restricted to entityB) gets card: null for entityA openTask, and orgProject counts exclude it!
+    // `limited` (restricted to entityA) sees entityA openTask, gets card: null for entityBTask,
+    // and orgProject counts exclude entityBTask!
     const limitedRes = await query<ProjectMessengerCardPreviewResult>(
       orgId,
       users.limited.userId,
       'projects.messenger.card_preview',
       { items: batchItems },
     );
-    expect(limitedRes.items[5]!.card).toBeNull();
+    expect(limitedRes.items[5]!.card?.kind).toBe('task');
+    expect(limitedRes.items[8]!.card).toBeNull();
+    expect(JSON.stringify(limitedRes)).not.toContain('BI_MAT_ENTITY_B_TASK');
     const limitedOrgCard = limitedRes.items[0]!.card;
     expect(limitedOrgCard?.kind).toBe('project');
     if (limitedOrgCard?.kind === 'project') {
-      expect(limitedOrgCard.openTaskCount).toBe(1);
+      expect(limitedOrgCard.openTaskCount).toBe(2);
       expect(limitedOrgCard.doneTaskCount).toBe(1);
-      expect(limitedOrgCard.totalTaskCount).toBe(2);
+      expect(limitedOrgCard.totalTaskCount).toBe(3);
     }
 
     // Rejects batches > 20 items

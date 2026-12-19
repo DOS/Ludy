@@ -40585,6 +40585,10 @@ export const en = {
       CONVERSATION_MISMATCH: 'Reply draft conversation does not match the source conversation.',
       DEAL_PARTY_CHANGED: 'The deal contact changed since this action bundle was staged.',
       UNVERIFIED_SENDER: 'The sender of this conversation is not verified yet.',
+      MESSENGER_MESSAGE_DELETED: 'This message was deleted and cannot be turned into a task.',
+      MESSENGER_PRIVATE_THREAD_NOTE_VISIBILITY: 'A thread from a private channel or direct message can only be saved as a private note.',
+      MESSENGER_THREAD_EMPTY: 'This message thread has no active content to save as a note.',
+      NOTE_PRIVATE_PROJECT_VISIBILITY: 'A note linked to a private project can only be saved as private.',
     },
     rules: {
       org_create_busy: 'You are creating several organizations at once. Try again later.',
@@ -40636,6 +40640,7 @@ export const en = {
         remove: 'Remove a member from a Messenger channel',
       },
       message: {
+        get: 'Read a single message in Messenger',
         list: 'List messages in a Messenger channel',
         send: 'Send a message in Messenger',
         vy_reply: 'Record an AI coworker reply in Messenger',
@@ -44382,6 +44387,7 @@ export const en = {
         delete: 'Move a note to the trash',
         from_meeting_procedure: 'Save a procedure from a meeting as a private note',
         from_meeting_summary: 'Save meeting summary as a note',
+        from_messenger_thread: 'Save a Ludy Messenger thread as a note',
         get: 'Read a note',
         import_enex: 'Import notes from Evernote (.enex)',
         install_sop_pack: 'Install starter SME SOP template pack',
@@ -44849,6 +44855,9 @@ export const en = {
         linked_projects: 'List caller-visible projects linked directly or via goals to Company OKRs',
         risk_brief_inputs: 'Aggregate caller-visible Company OKR delivery risk inputs from linked projects',
       },
+      messenger: {
+        card_preview: 'Load project and task preview cards for Ludy Messenger',
+      },
       task: {
         add: 'Add an existing task to a project',
         attachment: {
@@ -44861,6 +44870,7 @@ export const en = {
         bulk_update: 'Bulk update tasks in a project',
         create: 'Create a task in a project',
         create_sub_issue: 'Create a sub-issue under a project task',
+        from_messenger_message: 'Create a project task from a Ludy Messenger message',
         goal_alignment: 'Read direct and inherited OKR goal alignment of a project task',
         list_sub_issues: 'List sub-issues and parent reference of a project task',
         move_column: 'Move a project task to a custom column',

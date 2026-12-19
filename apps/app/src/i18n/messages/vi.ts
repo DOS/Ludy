@@ -40609,6 +40609,10 @@ export const vi = {
       CONVERSATION_MISMATCH: 'Hội thoại phản hồi không khớp với hội thoại gốc của gợi ý.',
       DEAL_PARTY_CHANGED: 'Khách hàng của deal đã thay đổi kể từ khi gợi ý được tạo.',
       UNVERIFIED_SENDER: 'Người gửi của hội thoại này chưa được xác minh.',
+      MESSENGER_MESSAGE_DELETED: 'Tin nhắn này đã bị xóa nên không thể tạo công việc.',
+      MESSENGER_PRIVATE_THREAD_NOTE_VISIBILITY: 'Chuỗi trao đổi từ kênh riêng tư hoặc tin nhắn trực tiếp chỉ có thể lưu thành ghi chú riêng tư.',
+      MESSENGER_THREAD_EMPTY: 'Chuỗi tin nhắn này chưa có nội dung khả dụng để lưu thành ghi chú.',
+      NOTE_PRIVATE_PROJECT_VISIBILITY: 'Ghi chú gắn với dự án riêng tư chỉ có thể lưu ở chế độ riêng tư.',
     },
     rules: {
       org_create_busy: 'Bạn đang tạo nhiều tổ chức cùng lúc, hãy thử lại sau',
@@ -40660,6 +40664,7 @@ export const vi = {
         remove: 'Xóa thành viên khỏi kênh Tin nhắn',
       },
       message: {
+        get: 'Xem chi tiết một tin nhắn trong Tin nhắn',
         list: 'Xem danh sách tin nhắn trong kênh',
         send: 'Gửi tin nhắn trong Tin nhắn',
         vy_reply: 'Ghi nhận phản hồi của đồng nghiệp AI trong Tin nhắn',
@@ -44406,6 +44411,7 @@ export const vi = {
         delete: 'Chuyển ghi chú vào thùng rác',
         from_meeting_procedure: 'Lưu quy trình từ cuộc họp thành ghi chú riêng',
         from_meeting_summary: 'Lưu tóm tắt cuộc họp thành ghi chú',
+        from_messenger_thread: 'Lưu chuỗi tin nhắn Ludy Messenger thành ghi chú',
         get: 'Xem ghi chú',
         import_enex: 'Nhập ghi chú từ tệp Evernote (.enex)',
         install_sop_pack: 'Khởi tạo bộ quy trình SOP mẫu cho doanh nghiệp',
@@ -44873,6 +44879,9 @@ export const vi = {
         linked_projects: 'Xem danh sách dự án liên kết trực tiếp hoặc qua mục tiêu với OKR Công ty theo quyền xem của người gọi',
         risk_brief_inputs: 'Tổng hợp dữ liệu rủi ro thực thi OKR Công ty từ các dự án trong phạm vi xem của người gọi',
       },
+      messenger: {
+        card_preview: 'Tải thẻ xem trước dự án và công việc cho Ludy Messenger',
+      },
       task: {
         add: 'Gắn việc có sẵn vào dự án',
         attachment: {
@@ -44885,6 +44894,7 @@ export const vi = {
         bulk_update: 'Cập nhật hàng loạt các công việc trong dự án',
         create: 'Tạo việc mới trong dự án',
         create_sub_issue: 'Tạo việc con dưới một công việc dự án',
+        from_messenger_message: 'Tạo công việc dự án từ một tin nhắn Ludy Messenger',
         goal_alignment: 'Xem mục tiêu OKR liên kết trực tiếp và kế thừa của công việc dự án',
         list_sub_issues: 'Xem danh sách việc con và việc cha của công việc dự án',
         move_column: 'Chuyển công việc dự án sang cột tùy chỉnh',
