@@ -59,6 +59,19 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
 };
 
+interface LatestMeetingLabelsContext {
+  isReadOnly: boolean;
+  canManage: boolean;
+  actionsDisabled: boolean;
+  hasLiveLabels: boolean;
+  isSameTenantEpoch: (activeScope: string, startEpoch: number) => boolean;
+  handleExecuteRemoveLabel: (
+    item: MeetingLabelItem,
+    activeScope: string,
+    startEpoch: number,
+  ) => Promise<void>;
+}
+
 export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   const {
     meetingId,
@@ -86,31 +99,75 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const alertOpenRef = useRef(false);
+  const alertSeqRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+  const latestRef = useRef<LatestMeetingLabelsContext | null>(null);
+
+  const canView = canViewMeetingLabels({ role });
+  const canManage = canManageMeetingLabels({ isRecorder, role, isReadOnly: false });
+
+  function resetTransientState() {
+    requestSeqRef.current += 1;
+    alertSeqRef.current += 1;
+    actingRef.current = false;
+    alertOpenRef.current = false;
+    if (!mountedRef.current) return;
+    setDraftText('');
+    setAddingLabel(false);
+    setRemovingLabelId(null);
+    setFeedback(null);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestSeqRef.current += 1;
+      alertSeqRef.current += 1;
+      actingRef.current = false;
+      alertOpenRef.current = false;
     };
   }, []);
 
   useEffect(() => {
     scopeRef.current = currentScope;
-    actingRef.current = false;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
-    setDraftText('');
-    setAddingLabel(false);
-    setRemovingLabelId(null);
-    setFeedback(null);
+    resetTransientState();
   }, [currentScope]);
 
-  const canView = canViewMeetingLabels({ role });
-  const canManage = canManageMeetingLabels({ isRecorder, role, isReadOnly: false });
+  useEffect(() => {
+    if (isReadOnly || !canManage) {
+      resetTransientState();
+    }
+  }, [isReadOnly, canManage]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid) {
+        resetTransientState();
+      }
+    });
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -135,7 +192,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
   function formatOutcomeError(outcome: {
     reason: MeetingActionFailureReason;
-    retryAfterSeconds?: number | null;
+    retryAfterSeconds?: number | null | undefined;
   }): string {
     if (outcome.reason === 'rate-limited' && outcome.retryAfterSeconds) {
       return t('meetings.detail.error.rateLimitedWait', {
@@ -189,7 +246,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
       return;
     }
     const err = labelsQuery.error;
-    if (!err) return;
+    if (!err || isReadOnly || err.message === 'stale-session') return;
     if ((err.reason === 'module-disabled' || err.reason === 'auth') && err !== revokedErrRef.current) {
       revokedErrRef.current = err;
       onScopeRevoked();
@@ -197,7 +254,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
       notFoundErrRef.current = err;
       onMeetingNotFound();
     }
-  }, [labelsQuery.isError, labelsQuery.error, onScopeRevoked, onMeetingNotFound]);
+  }, [labelsQuery.isError, labelsQuery.error, isReadOnly, onScopeRevoked, onMeetingNotFound]);
 
   const liveLabels = labelsQuery.data;
   const displayLabels = useMemo<MeetingLabelItem[]>(() => {
@@ -260,15 +317,16 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
       meetingId,
       labels: nextLabels.map((item) => item.label),
     });
-    await Promise.all([
+    await Promise.allSettled([
       qc.invalidateQueries({ queryKey: labelsQueryKey, exact: true }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
-      onRefreshMeeting(),
+      qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] }),
+      Promise.resolve().then(() => onRefreshMeeting()),
     ]);
   }
 
-  async function handleAddLabel(rawLabel: string) {
-    if (actingRef.current || anyBusy || actionsDisabled || !canManage) return;
+  async function handleAddLabel(rawLabel: string, options?: { clearDraft?: boolean }) {
+    const clearDraft = options?.clearDraft ?? false;
+    if (!mountedRef.current || actingRef.current || anyBusy || actionsDisabled || !canManage) return;
     const problem = validateMeetingLabel(rawLabel);
     if (problem !== null) {
       setFeedback({
@@ -279,7 +337,9 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++requestSeqRef.current;
     const existing = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? liveLabels ?? [];
     actingRef.current = true;
     setAddingLabel(true);
@@ -301,8 +361,9 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         },
       );
 
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
+
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
@@ -312,19 +373,22 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         return;
       }
 
-      const nextLabels: MeetingLabelItem[] = existing.some(
+      const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
+      const nextLabels: MeetingLabelItem[] = latest.some(
         (item) => item.id === outcome.value.labelId,
       )
-        ? existing
-        : [...existing, { id: outcome.value.labelId, label: outcome.value.label }].slice(
+        ? latest
+        : [...latest, { id: outcome.value.labelId, label: outcome.value.label }].slice(
             0,
             MEETING_LABELS_MAX,
           );
 
       await syncCachesAfterLabelMutation(startEpoch, nextLabels);
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
-      setDraftText('');
+      if (clearDraft) {
+        setDraftText((prev) => (prev === rawLabel ? '' : prev));
+      }
       setFeedback({
         tone: 'info',
         text: outcome.value.created
@@ -332,7 +396,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
           : t('meetings.detail.labels.duplicateNotice', { label: outcome.value.label }),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setAddingLabel(false);
@@ -346,9 +410,17 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     activeScope: string,
     startEpoch: number,
   ) {
-    if (!isSameTenantEpoch(activeScope, startEpoch) || actingRef.current || anyBusy || !canManage) {
+    if (
+      !mountedRef.current ||
+      !isSameTenantEpoch(activeScope, startEpoch) ||
+      actingRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canManage
+    ) {
       return;
     }
+    const seq = ++requestSeqRef.current;
     const existing = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? liveLabels ?? [];
     actingRef.current = true;
     setRemovingLabelId(item.id);
@@ -370,13 +442,15 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
         },
       );
 
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
+
       if (!outcome.ok) {
         if (outcome.reason === 'label-not-found') {
           const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
           const nextLabels = latest.filter((entry) => entry.id !== item.id);
           await syncCachesAfterLabelMutation(startEpoch, nextLabels);
+          if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         }
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevoked();
         } else if (outcome.reason === 'not-found') {
@@ -389,14 +463,14 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
       const latest = qc.getQueryData<MeetingLabelItem[]>(labelsQueryKey) ?? existing;
       const nextLabels = latest.filter((entry) => entry.id !== item.id);
       await syncCachesAfterLabelMutation(startEpoch, nextLabels);
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       setFeedback({
         tone: 'info',
         text: t('meetings.detail.labels.removedSuccess', { label: item.label }),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setRemovingLabelId(null);
@@ -405,24 +479,91 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     }
   }
 
+  latestRef.current = {
+    isReadOnly,
+    canManage,
+    actionsDisabled,
+    hasLiveLabels: Boolean(liveLabels),
+    isSameTenantEpoch,
+    handleExecuteRemoveLabel,
+  };
+
   function handleConfirmRemoveLabel(item: MeetingLabelItem) {
-    if (!canManage || !liveLabels || actionsDisabled || anyBusy || actingRef.current) return;
+    const current = latestRef.current;
+    if (
+      !mountedRef.current ||
+      !current ||
+      !current.canManage ||
+      !current.hasLiveLabels ||
+      current.actionsDisabled ||
+      current.isReadOnly ||
+      anyBusy ||
+      actingRef.current ||
+      alertOpenRef.current
+    ) {
+      return;
+    }
+    const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    Alert.alert(
-      t('meetings.detail.labels.removeConfirmTitle'),
-      t('meetings.detail.labels.removeConfirmBody', { label: item.label }),
-      [
-        { text: t('meetings.detail.labels.removeCancel'), style: 'cancel' },
+    if (!current.isSameTenantEpoch(targetScope, startEpoch)) {
+      return;
+    }
+    const alertSeq = ++alertSeqRef.current;
+    alertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (alertSeqRef.current === alertSeq) {
+        alertOpenRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        t('meetings.detail.labels.removeConfirmTitle'),
+        t('meetings.detail.labels.removeConfirmBody', { label: item.label }),
+        [
+          {
+            text: t('meetings.detail.labels.removeCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.labels.removeConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = alertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              const latest = latestRef.current;
+              if (
+                !stillCurrentAlert ||
+                !latest ||
+                !latest.canManage ||
+                !latest.hasLiveLabels ||
+                latest.actionsDisabled ||
+                latest.isReadOnly ||
+                !latest.isSameTenantEpoch(targetScope, startEpoch)
+              ) {
+                return;
+              }
+              void latest.handleExecuteRemoveLabel(item, targetScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.labels.removeConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            void handleExecuteRemoveLabel(item, activeScope, startEpoch);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
 
   return (
@@ -457,6 +598,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
 
           {labelsQuery.isError &&
           !isReadOnly &&
+          labelsQuery.error?.message !== 'stale-session' &&
           labelsQuery.error?.reason !== 'module-disabled' &&
           labelsQuery.error?.reason !== 'auth' &&
           labelsQuery.error?.reason !== 'not-found' ? (
@@ -473,7 +615,12 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
               </Banner>
               <SecondaryButton
                 label={t('meetings.detail.labels.retry')}
-                onPress={() => void labelsQuery.refetch()}
+                busy={labelsQuery.isFetching}
+                disabled={labelsQuery.isFetching}
+                onPress={() => {
+                  if (labelsQuery.isFetching) return;
+                  void labelsQuery.refetch();
+                }}
               />
             </View>
           ) : null}
@@ -565,7 +712,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                 returnKeyType="done"
                 onSubmitEditing={() => {
                   if (!atLimit && trimmedDraft.length > 0 && validationProblem === null && !isDuplicateDraft) {
-                    void handleAddLabel(draftText);
+                    void handleAddLabel(draftText, { clearDraft: true });
                   }
                 }}
                 placeholder={t('meetings.detail.labels.inputPlaceholder')}
@@ -619,7 +766,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                   validationProblem !== null ||
                   isDuplicateDraft
                 }
-                onPress={() => void handleAddLabel(draftText)}
+                onPress={() => void handleAddLabel(draftText, { clearDraft: true })}
               />
 
               {!atLimit && orgQuickPickLabels.length > 0 ? (
@@ -635,7 +782,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
                         accessibilityLabel={t('meetings.detail.labels.quickPickA11y', { label })}
                         accessibilityState={{ disabled: actionsDisabled || anyBusy }}
                         disabled={actionsDisabled || anyBusy}
-                        onPress={() => void handleAddLabel(label)}
+                        onPress={() => void handleAddLabel(label, { clearDraft: false })}
                         style={{
                           minHeight: 48,
                           paddingHorizontal: 14,
