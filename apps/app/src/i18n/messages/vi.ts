@@ -43718,7 +43718,7 @@ export const vi = {
         live_finance_status: 'Xem trạng thái chứng từ và hóa đơn Finance của chi phí dự án',
         passthrough_handoff: 'Tổng hợp chi phí thu hộ chưa lập hóa đơn của dự án',
         propose_finance_voucher: 'Gửi đề xuất phiếu chi hoặc phiếu kế toán sang Tài chính cho chi phí dự án',
-        reset_rejected_proposal: 'Gỡ liên kết đề xuất Tài chính bị từ chối hoặc hết hạn của chi phí dự án',
+        reset_rejected_proposal: 'Gỡ liên kết đề xuất Tài chính bị từ chối hoặc lỗi của chi phí dự án',
         update: 'Cập nhật khoản chi phí của dự án',
       },
       goal: {

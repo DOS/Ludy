@@ -4329,7 +4329,7 @@ export const zProjectExpenseProposeFinanceVoucherInput = z.strictObject({
   voucherDate: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
   description: z.string().trim().min(1).max(300).optional(),
   exchangeRate: zExchangeRate.nullable().optional(),
-  legalEntityId: zId.optional(),
+  legalEntityId: zId.nullable().optional(),
 });
 export type ProjectExpenseProposeFinanceVoucherInput = z.input<typeof zProjectExpenseProposeFinanceVoucherInput>;
 

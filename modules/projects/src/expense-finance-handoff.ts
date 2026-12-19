@@ -55,7 +55,10 @@ const TABLES = projectsManifest.tables;
 const PROJECT_EXPENSE = TABLES.ludy_projects.project_expense;
 const VOUCHER_MAX_DIGITS = 15;
 const EINVOICE_UNIT_PRICE_MAX_INT_DIGITS = 12;
-const RESETTABLE_PROPOSAL_STATUSES = new Set(['rejected', 'cancelled', 'expired', 'failed']);
+// Intentionally excludes 'expired': kernel.proposal.resubmit allows resubmitting an expired proposal
+// from the Inbox without updating project_expense.finance_voucher_proposal_id. Excluding 'expired'
+// closes both double-posting orders without modifying shared-core packages/kernel.
+const RESETTABLE_PROPOSAL_STATUSES = new Set(['rejected', 'cancelled', 'failed']);
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 
@@ -73,10 +76,15 @@ function trimDecimalDisplay(value: string): string {
   return value.includes('.') ? value.replace(/\.?0+$/, '') : value;
 }
 
-function sliceCodePoints(text: string, maxLen: number): string {
+function sliceUtf16Safe(text: string, maxLen: number): string {
   if (maxLen <= 0) return '';
-  const points = Array.from(text);
-  return points.length <= maxLen ? text : points.slice(0, maxLen).join('').trimEnd();
+  if (text.length <= maxLen) return text;
+  let out = '';
+  for (const cp of text) {
+    if (out.length + cp.length > maxLen) break;
+    out += cp;
+  }
+  return out.trimEnd();
 }
 
 export function convertExpenseToWholeVnd(
@@ -169,14 +177,15 @@ export function convertExpenseToInvoiceUnitPriceVnd(
         'Chi phí bằng VND không sử dụng tỷ giá quy đổi',
       );
     }
-    const rounded = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
-    if (rounded.lessThanOrEqualTo(0)) {
+    const wholeDong = amountDec.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    if (wholeDong.lessThanOrEqualTo(0)) {
       throw new DomainError(
         'PROJECT_EXPENSE_INVALID_VND_AMOUNT',
         422,
-        'Đơn giá hóa đơn VND phải lớn hơn 0 đồng',
+        'Đơn giá hóa đơn VND phải lớn hơn hoặc bằng 1 đồng sau khi làm tròn',
       );
     }
+    const rounded = amountDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
     const unitPriceVnd = rounded.toFixed(4);
     const intPart = unitPriceVnd.split('.')[0] ?? '';
     if (intPart.length > EINVOICE_UNIT_PRICE_MAX_INT_DIGITS) {
@@ -241,15 +250,14 @@ export function buildVoucherDescription(opts: {
       : `Chi phí dự án ${opts.projectName}: ${opts.title}${vendorPart}`;
 
   if (opts.currency === 'VND' || opts.exchangeRate === null) {
-    return sliceCodePoints(rawBase, maxLen);
+    return sliceUtf16Safe(rawBase, maxLen);
   }
 
   const fxSuffix = ` [FX ${trimDecimalDisplay(opts.originalAmount)} ${opts.currency} x ${opts.exchangeRate}]`;
-  const suffixLen = Array.from(fxSuffix).length;
-  if (suffixLen >= maxLen) {
-    return sliceCodePoints(fxSuffix.trim(), maxLen);
+  if (fxSuffix.length >= maxLen) {
+    return sliceUtf16Safe(fxSuffix.trim(), maxLen);
   }
-  const prefix = sliceCodePoints(rawBase, maxLen - suffixLen);
+  const prefix = sliceUtf16Safe(rawBase, maxLen - fxSuffix.length);
   return `${prefix}${fxSuffix}`;
 }
 
@@ -266,14 +274,13 @@ export function buildPassthroughLineDescription(opts: {
   const vendorPart = opts.vendorName ? ` - ${opts.vendorName}` : '';
   const base = `Chi phí thu hộ (${opts.incurredOn}): ${opts.title}${vendorPart} [${opts.projectName}]`;
   if (opts.currency === 'VND' || opts.exchangeRate === null) {
-    return sliceCodePoints(base, maxLen);
+    return sliceUtf16Safe(base, maxLen);
   }
   const fxSuffix = ` [FX ${trimDecimalDisplay(opts.originalAmount)} ${opts.currency} x ${opts.exchangeRate}]`;
-  const suffixLen = Array.from(fxSuffix).length;
-  if (suffixLen >= maxLen) {
-    return sliceCodePoints(fxSuffix.trim(), maxLen);
+  if (fxSuffix.length >= maxLen) {
+    return sliceUtf16Safe(fxSuffix.trim(), maxLen);
   }
-  const prefix = sliceCodePoints(base, maxLen - suffixLen);
+  const prefix = sliceUtf16Safe(base, maxLen - fxSuffix.length);
   return `${prefix}${fxSuffix}`;
 }
 
@@ -377,7 +384,7 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
         input.personName !== undefined ? input.personName : existing.vendor_name;
       const personName =
         rawPersonName !== null && rawPersonName !== undefined && rawPersonName.trim().length > 0
-          ? sliceCodePoints(rawPersonName.trim(), 200)
+          ? sliceUtf16Safe(rawPersonName.trim(), 200)
           : undefined;
 
       voucherCommand = VOUCHER_COMMAND;
@@ -403,7 +410,7 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
           'Tài khoản Nợ và tài khoản Có không được trùng nhau',
         );
       }
-      if ((creditAccount === '331' || creditAccount.startsWith('331.')) && !resolvedSupplierPartyId) {
+      if (creditAccount.startsWith('331') && !resolvedSupplierPartyId) {
         throw new DomainError(
           'PROJECT_EXPENSE_SUPPLIER_PARTY_REQUIRED',
           422,
@@ -552,15 +559,19 @@ export const projectExpenseResetRejectedProposal = defineCommand({
       if (lookup.status === 'ok') {
         proposalStatus = lookup.value.status;
       }
-    } catch {
-      proposalStatus = null;
+    } catch (err) {
+      if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
+        proposalStatus = null;
+      } else {
+        throw err;
+      }
     }
 
     if (proposalStatus === null || !RESETTABLE_PROPOSAL_STATUSES.has(proposalStatus)) {
       throw new DomainError(
         'PROJECT_EXPENSE_PROPOSAL_NOT_RESETTABLE',
         409,
-        'Chỉ có thể đặt lại khi đề xuất Tài chính đã bị từ chối, hủy, lỗi hoặc hết hạn',
+        'Chỉ có thể đặt lại khi đề xuất Tài chính đã bị từ chối, hủy hoặc lỗi (đề xuất hết hạn có thể gửi lại trực tiếp từ Hộp thư duyệt)',
       );
     }
 
@@ -841,10 +852,10 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
       const buyer = {
         kind: buyerKind,
         partyId: party?.id ?? null,
-        taxCode: party?.tax_code?.trim().slice(0, 20) || null,
-        name: party?.name?.trim().slice(0, 400) || null,
-        address: party?.address?.trim().slice(0, 500) || null,
-        email: party?.email?.trim().slice(0, 254) || null,
+        taxCode: party?.tax_code?.trim() ? sliceUtf16Safe(party.tax_code.trim(), 20) : null,
+        name: party?.name?.trim() ? sliceUtf16Safe(party.name.trim(), 400) : null,
+        address: party?.address?.trim() ? sliceUtf16Safe(party.address.trim(), 500) : null,
+        email: party?.email?.trim() ? sliceUtf16Safe(party.email.trim(), 254) : null,
         identity: null,
       };
 
@@ -1065,8 +1076,12 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
         if (lookup.status === 'ok') {
           proposalById.set(proposalId, lookup.value);
         }
-      } catch {
-        // Proposal outside legal-entity scope or unavailable: degrade gracefully.
+      } catch (err) {
+        if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
+          // Proposal outside legal-entity scope or missing: degrade gracefully.
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -1094,8 +1109,12 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
               invoiceNumber: lookup.value.issuedNumber ?? null,
             });
           }
-        } catch {
-          // Draft deleted or outside legal-entity scope: degrade gracefully.
+        } catch (err) {
+          if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
+            // Draft deleted or outside legal-entity scope: degrade gracefully.
+          } else {
+            throw err;
+          }
         }
       }
     }

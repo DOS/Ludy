@@ -53,6 +53,9 @@ describe('Wave 32C Slice 1: expense Finance handoff decimal & FX helpers (#10251
   });
 
   it('converts pass-through invoice unit prices cleanly for VND and foreign currencies', () => {
+    expect(() => convertExpenseToInvoiceUnitPriceVnd('0.4000', 'VND', undefined)).toThrowError(
+      /lớn hơn hoặc bằng 1 đồng/,
+    );
     expect(convertExpenseToInvoiceUnitPriceVnd('1500000.2500', 'VND', undefined)).toEqual({
       unitPriceVnd: '1500000.2500',
       appliedRate: null,
@@ -82,6 +85,20 @@ describe('Wave 32C Slice 1: expense Finance handoff decimal & FX helpers (#10251
     });
     expect(Array.from(voucherDesc).length).toBeLessThanOrEqual(300);
     expect(voucherDesc.endsWith('[FX 125.5 USD x 25450]')).toBe(true);
+
+    const emojiTitle = '🚀'.repeat(250);
+    const emojiVoucherDesc = buildVoucherDescription({
+      projectName: 'Dự án',
+      title: emojiTitle,
+      vendorName: null,
+      currency: 'USD',
+      originalAmount: '10.0000',
+      exchangeRate: '25000',
+      maxLen: 300,
+    });
+    expect(emojiVoucherDesc.length).toBeLessThanOrEqual(300);
+    expect(emojiVoucherDesc.endsWith('[FX 10 USD x 25000]')).toBe(true);
+    expect(emojiVoucherDesc.isWellFormed()).toBe(true);
 
     const invoiceDesc = buildPassthroughLineDescription({
       title: 'B'.repeat(600),

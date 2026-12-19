@@ -462,6 +462,31 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     );
     expect(reProposed.proposalId).not.toBe(journalProposed.proposalId);
     expect(reProposed.vndAmount).toBe('1950000');
+
+    // 11. Expired proposal cannot be reset (guards against double-posting via kernel.proposal.resubmit)
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET status = 'expired' WHERE org_id = $1 AND id = $2`, [
+        env.orgId,
+        reProposed.proposalId,
+      ]),
+    );
+    const liveExpired = await queryFull<ProjectExpenseLiveFinanceStatusResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.live_finance_status',
+      { projectId, expenseIds: [expJournal.expense.id] },
+    );
+    expect(liveExpired.items[0]).toMatchObject({
+      effectiveVoucherStatus: 'expired',
+      proposalStatus: 'expired',
+      canResetProposal: false,
+    });
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.expense.reset_rejected_proposal', {
+        projectId,
+        expenseId: expJournal.expense.id,
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_PROPOSAL_NOT_RESETTABLE', status: 409 });
   });
 
   it('enforces explicit human exchangeRate for USD expenses and preserves FX audit trail', async () => {
@@ -661,11 +686,26 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     expect(drafted.financeDraftTotal).toBe('7020000');
     expect(drafted.marginSummary.unbilledExpenseAmount).toBe('0.0000');
 
-    // 4. Double-billing returns 409 PROJECT_EXPENSE_ALREADY_BILLED
+    // 4. Double-billing and post-billing edit/delete return 409 PROJECT_EXPENSE_ALREADY_BILLED
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.expense.create_passthrough_invoice_draft', {
         projectId: projId,
         expenseIds: [billable1.expense.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_ALREADY_BILLED', status: 409 });
+
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.expense.update', {
+        projectId: projId,
+        expenseId: billable1.expense.id,
+        title: 'Sửa chi phí đã lập hóa đơn thu hộ',
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_ALREADY_BILLED', status: 409 });
+
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.expense.delete', {
+        projectId: projId,
+        expenseId: billable1.expense.id,
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_ALREADY_BILLED', status: 409 });
 
@@ -763,40 +803,46 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       },
     );
 
-    // Non-manager member and viewer are denied on every new query and command
+    // Non-manager member and viewer are denied on every new query and command on a private project:
+    // queries hide private projects via RLS (404), member commands get 404, viewer commands get 403 at WRITERS gate.
     for (const actor of [orgA.member, orgA.viewer]) {
       await expect(
         queryFull(orgA.orgId, actor.userId, 'projects.expense.passthrough_handoff', {
           projectId: projAId,
         }),
-      ).rejects.toMatchObject({ status: expect.any(Number) });
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
 
       await expect(
         queryFull(orgA.orgId, actor.userId, 'projects.expense.live_finance_status', {
           projectId: projAId,
         }),
-      ).rejects.toMatchObject({ status: expect.any(Number) });
+      ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+
+      const expectedCmdErr =
+        actor === orgA.viewer
+          ? { code: 'FORBIDDEN', status: 403 }
+          : { code: 'PROJECT_NOT_FOUND', status: 404 };
 
       await expect(
         execFull(orgA.orgId, actor.userId, 'projects.expense.propose_finance_voucher', {
           projectId: projAId,
           expenseId: expA.expense.id,
         }),
-      ).rejects.toMatchObject({ status: expect.any(Number) });
+      ).rejects.toMatchObject(expectedCmdErr);
 
       await expect(
         execFull(orgA.orgId, actor.userId, 'projects.expense.create_passthrough_invoice_draft', {
           projectId: projAId,
           expenseIds: [expA.expense.id],
         }),
-      ).rejects.toMatchObject({ status: expect.any(Number) });
+      ).rejects.toMatchObject(expectedCmdErr);
 
       await expect(
         execFull(orgA.orgId, actor.userId, 'projects.expense.reset_rejected_proposal', {
           projectId: projAId,
           expenseId: expA.expense.id,
         }),
-      ).rejects.toMatchObject({ status: expect.any(Number) });
+      ).rejects.toMatchObject(expectedCmdErr);
     }
 
     // Org-visible project: non-owner member still gets 403 FORBIDDEN on manager-only endpoints
