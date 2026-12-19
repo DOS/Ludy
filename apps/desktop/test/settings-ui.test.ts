@@ -61,6 +61,19 @@ function makeEl() {
       list.push(cb);
       listeners.set(type, list);
     },
+    removeEventListener(type: string, cb: (ev: FakeEvent) => void) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const next = list.filter((fn) => fn !== cb);
+      if (next.length === 0) listeners.delete(type);
+      else listeners.set(type, next);
+    },
+    listenerCount(type?: string) {
+      if (type !== undefined) return listeners.get(type)?.length ?? 0;
+      let total = 0;
+      for (const list of listeners.values()) total += list.length;
+      return total;
+    },
     dispatch(type: string, ev: Partial<FakeEvent> = {}) {
       let prevented = false;
       const full: FakeEvent = {
@@ -69,7 +82,7 @@ function makeEl() {
         },
         ...ev,
       };
-      for (const cb of listeners.get(type) ?? []) cb(full);
+      for (const cb of Array.from(listeners.get(type) ?? [])) cb(full);
       return prevented;
     },
   };
@@ -885,6 +898,486 @@ describe('settings-ui DOM behavior and HTML copy', () => {
       expect(shortcutEl.value).toBe('Cmd+Shift+Z');
     } finally {
       h3.cleanup();
+    }
+  });
+
+  it('hardens listener disposal, mid-save locks, sync bridge throws, toggle/rollback sync, and shortcut edge cases (#10219)', async () => {
+    // 1. Shortcut normalization and reserved single-modifier edge cases.
+    // macOS Cmd+Option+Space and Option+Space emit NBSP (\u00a0) with code='Space'.
+    expect(
+      keyFromKeyboardEvent({
+        key: '\u00a0',
+        code: 'Space',
+        ctrlKey: false,
+        metaKey: true,
+        altKey: true,
+        shiftKey: false,
+      } as KeyboardEvent),
+    ).toBe('CommandOrControl+Alt+Space');
+    expect(
+      keyFromKeyboardEvent({
+        key: '\u00a0',
+        code: 'Space',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: true,
+        shiftKey: false,
+      } as KeyboardEvent),
+    ).toBe('Alt+Space');
+    expect(
+      keyFromKeyboardEvent({
+        key: 'Spacebar',
+        code: '',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: true,
+      } as KeyboardEvent),
+    ).toBe('CommandOrControl+Shift+Space');
+
+    // Duplicate primary modifiers and Meta/Super single-modifier reserved shortcuts.
+    expect(isReservedSingleModifierShortcut('Ctrl+Ctrl+C')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Control+Ctrl+V')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Cmd+Command+Q')).toBe(true);
+    expect(isReservedSingleModifierShortcut('CommandOrControl+CmdOrCtrl+A')).toBe(true);
+    expect(isReservedSingleModifierShortcut('CommandOrControl+Ctrl+C')).toBe(true);
+    expect(isReservedSingleModifierShortcut('CommandOrControl+Cmd+Q')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Meta+Q')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Super+Q')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Meta+Super+W')).toBe(true);
+    expect(isReservedSingleModifierShortcut('Meta+Shift+Q')).toBe(false);
+    expect(isReservedSingleModifierShortcut('Super+Alt+C')).toBe(false);
+    expect(isReservedSingleModifierShortcut('Ctrl+Ctrl+Shift+C')).toBe(false);
+    expect(isReservedSingleModifierShortcut('Ctrl+Cmd+C')).toBe(false);
+    expect(isReservedSingleModifierShortcut('Alt+C')).toBe(false);
+    expect(isReservedSingleModifierShortcut('Ctrl+Ctrl+L')).toBe(false);
+
+    expect(
+      validateHotkeyConflicts(
+        [
+          { id: 'quick-add', label: 'Lưu nhanh', value: 'Ctrl+Ctrl+C' },
+          { id: 'recording-bookmark', label: 'Đánh dấu', value: 'Meta+Q' },
+        ],
+        'darwin',
+      ),
+    ).toMatchObject({ kind: 'reserved', invalidIds: ['quick-add', 'recording-bookmark'] });
+
+    const ALL_IDS = [
+      'settings-heading',
+      'settings-account',
+      'settings-signed-out',
+      'settings-reconnect-box',
+      'settings-reconnect-btn',
+      'settings-form',
+      'notify-toggle',
+      'open-web-notify-btn',
+      'quick-add-toggle',
+      'quick-add-shortcut',
+      'shortcut-reset-btn',
+      'shortcut-error',
+      'recording-hotkeys-toggle',
+      'recording-bookmark-shortcut',
+      'recording-bookmark-reset-btn',
+      'recording-note-shortcut',
+      'recording-note-reset-btn',
+      'recording-pause-shortcut',
+      'recording-pause-reset-btn',
+      'recording-hotkeys-status',
+      'recording-hotkeys-error',
+      'hotkey-conflict-preview',
+      'hotkeys-reset-all-btn',
+      'settings-error',
+      'settings-status',
+      'settings-close',
+      'settings-save',
+    ] as const;
+
+    const makeState = (overrides: Partial<SettingsViewState> = {}): SettingsViewState => ({
+      orgSlug: 'acme',
+      serverHost: 'app.ludy.vn',
+      notificationsAvailable: true,
+      notesAvailable: true,
+      reconnectNeeded: false,
+      notificationsEnabled: false,
+      quickAddEnabled: true,
+      quickAddAccelerator: 'CommandOrControl+Shift+L',
+      defaultAccelerator: 'CommandOrControl+Shift+L',
+      recordingHotkeysEnabled: false,
+      recordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      recordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      recordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      defaultRecordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+      defaultRecordingNoteAccelerator: 'CommandOrControl+Alt+N',
+      defaultRecordingPauseAccelerator: 'CommandOrControl+Alt+P',
+      platform: 'darwin',
+      shortcutError: null,
+      recordingHotkeyError: null,
+      ...overrides,
+    });
+
+    interface Deferred<T> {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+      reject: (reason?: unknown) => void;
+    }
+
+    const defer = <T>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const flush = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+
+    const createHarness = (opts: {
+      settingsInit: () => Promise<SettingsViewState | null>;
+      settingsSave?: (patch: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; state?: SettingsViewState }>;
+      settingsOpenWebNotifications?: () => Promise<void>;
+      settingsReconnect?: () => Promise<void>;
+      settingsClose?: () => Promise<void>;
+    }) => {
+      const byId = new Map<string, ReturnType<typeof makeEl>>(ALL_IDS.map((id) => [id, makeEl()]));
+      const winListeners = new Map<string, Set<(ev: FakeEvent) => void>>();
+      let pushState: ((s: unknown) => void) | null = null;
+      let unsubscribeCount = 0;
+
+      const g = globalThis as Record<string, unknown>;
+      const prevWindow = g.window;
+      const prevDocument = g.document;
+
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          settingsInit: opts.settingsInit,
+          settingsSave: opts.settingsSave ?? (async () => ({ ok: true })),
+          settingsOpenWebNotifications: opts.settingsOpenWebNotifications ?? (async () => undefined),
+          settingsReconnect: opts.settingsReconnect ?? (async () => undefined),
+          settingsClose: opts.settingsClose ?? (async () => undefined),
+          onSettingsState: (cb: (s: unknown) => void) => {
+            pushState = cb;
+            return () => {
+              unsubscribeCount += 1;
+            };
+          },
+        },
+        addEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          const set = winListeners.get(type) ?? new Set<(ev: FakeEvent) => void>();
+          set.add(cb);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: (ev: FakeEvent) => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
+      };
+
+      bootSettingsUi();
+
+      return {
+        byId,
+        push: (state: unknown) => pushState?.(state),
+        dispatchWindow: (type: string, ev: Partial<FakeEvent> = {}) => {
+          let prevented = false;
+          const full: FakeEvent = {
+            preventDefault: () => {
+              prevented = true;
+            },
+            ...ev,
+          };
+          for (const cb of Array.from(winListeners.get(type) ?? [])) cb(full);
+          return prevented;
+        },
+        windowListenerCount: () => {
+          let total = 0;
+          for (const set of winListeners.values()) total += set.size;
+          return total;
+        },
+        get unsubscribeCount() {
+          return unsubscribeCount;
+        },
+        cleanup: () => {
+          g.window = prevWindow;
+          g.document = prevDocument;
+        },
+      };
+    };
+
+    // 2. Complete DOM listener cleanup on dispose() (pagehide / beforeunload).
+    const hDispose = createHarness({ settingsInit: async () => makeState() });
+    try {
+      await flush();
+      expect(hDispose.byId.get('notify-toggle')!.listenerCount('change')).toBe(1);
+      expect(hDispose.byId.get('quick-add-toggle')!.listenerCount('change')).toBe(1);
+      expect(hDispose.byId.get('recording-hotkeys-toggle')!.listenerCount('change')).toBe(1);
+      expect(hDispose.byId.get('hotkeys-reset-all-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('open-web-notify-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('settings-reconnect-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('settings-close')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('settings-form')!.listenerCount('submit')).toBe(1);
+      expect(hDispose.byId.get('quick-add-shortcut')!.listenerCount()).toBe(2);
+      expect(hDispose.byId.get('shortcut-reset-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('recording-bookmark-shortcut')!.listenerCount()).toBe(2);
+      expect(hDispose.byId.get('recording-bookmark-reset-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('recording-note-shortcut')!.listenerCount()).toBe(2);
+      expect(hDispose.byId.get('recording-note-reset-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.byId.get('recording-pause-shortcut')!.listenerCount()).toBe(2);
+      expect(hDispose.byId.get('recording-pause-reset-btn')!.listenerCount('click')).toBe(1);
+      expect(hDispose.windowListenerCount()).toBe(3);
+
+      hDispose.dispatchWindow('pagehide');
+      hDispose.dispatchWindow('beforeunload');
+      expect(hDispose.unsubscribeCount).toBe(1);
+      expect(hDispose.windowListenerCount()).toBe(0);
+      for (const id of ALL_IDS) {
+        expect(hDispose.byId.get(id)!.listenerCount()).toBe(0);
+      }
+    } finally {
+      hDispose.cleanup();
+    }
+
+    // 3. Mid-save control locking, aria-busy, availability restoration, and edit-race prevention.
+    const saveDefs: Array<Deferred<{ ok: boolean; error?: string; state?: SettingsViewState }>> = [];
+    const initialLockState = makeState({
+      notificationsAvailable: true,
+      notesAvailable: false,
+      quickAddAccelerator: 'CommandOrControl+Shift+L',
+      recordingBookmarkAccelerator: 'CommandOrControl+Alt+M',
+    });
+    const hLock = createHarness({
+      settingsInit: async () => initialLockState,
+      settingsSave: () => {
+        const d = defer<{ ok: boolean; error?: string; state?: SettingsViewState }>();
+        saveDefs.push(d);
+        return d.promise;
+      },
+    });
+    try {
+      await flush();
+      expect(hLock.byId.get('notify-toggle')!.disabled).toBe(false);
+      expect(hLock.byId.get('quick-add-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.disabled).toBe(false);
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBeNull();
+
+      // Start save -> every editable control locks and saveBtn sets aria-busy="true".
+      hLock.byId.get('settings-form')!.dispatch('submit');
+      expect(saveDefs).toHaveLength(1);
+      expect(hLock.byId.get('settings-save')!.disabled).toBe(true);
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBe('true');
+      expect(hLock.byId.get('hotkeys-reset-all-btn')!.disabled).toBe(true);
+      expect(hLock.byId.get('notify-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('quick-add-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.disabled).toBe(true);
+      for (const id of [
+        'quick-add-shortcut',
+        'shortcut-reset-btn',
+        'recording-bookmark-shortcut',
+        'recording-bookmark-reset-btn',
+        'recording-note-shortcut',
+        'recording-note-reset-btn',
+        'recording-pause-shortcut',
+        'recording-pause-reset-btn',
+      ]) {
+        expect(hLock.byId.get(id)!.disabled).toBe(true);
+      }
+
+      // Mid-save synthetic edits on shortcut inputs, reset buttons, and toggles are ignored.
+      const prevShortcut = hLock.byId.get('quick-add-shortcut')!.value;
+      const midKeyPrevented = hLock.byId
+        .get('quick-add-shortcut')!
+        .dispatch('keydown', { key: 'k', code: 'KeyK', metaKey: true, shiftKey: true });
+      expect(midKeyPrevented).toBe(false);
+      expect(hLock.byId.get('quick-add-shortcut')!.value).toBe(prevShortcut);
+      hLock.byId.get('recording-bookmark-reset-btn')!.dispatch('click');
+      hLock.byId.get('hotkeys-reset-all-btn')!.dispatch('click');
+      hLock.byId.get('notify-toggle')!.dispatch('change');
+      expect(hLock.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+
+      // Same-org push arriving mid-save keeps all controls locked and aria-busy="true",
+      // while recording updated notificationsAvailable / notesAvailable flags.
+      hLock.push(makeState({ notificationsAvailable: false, notesAvailable: true }));
+      expect(hLock.byId.get('notify-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('quick-add-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('quick-add-shortcut')!.disabled).toBe(true);
+      expect(hLock.byId.get('shortcut-reset-btn')!.disabled).toBe(true);
+      expect(hLock.byId.get('settings-save')!.disabled).toBe(true);
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBe('true');
+
+      // Resolve save without res.state -> unlocks controls using mid-save pushed availability flags and clears aria-busy.
+      saveDefs[0]!.resolve({ ok: true });
+      await flush();
+      expect(hLock.byId.get('settings-save')!.disabled).toBe(false);
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBeNull();
+      expect(hLock.byId.get('hotkeys-reset-all-btn')!.disabled).toBe(false);
+      expect(hLock.byId.get('notify-toggle')!.disabled).toBe(true);
+      expect(hLock.byId.get('quick-add-toggle')!.disabled).toBe(false);
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.disabled).toBe(false);
+      expect(hLock.byId.get('quick-add-shortcut')!.disabled).toBe(false);
+      expect(hLock.byId.get('shortcut-reset-btn')!.disabled).toBe(false);
+      expect(hLock.byId.get('settings-status')!.classList.contains('hidden')).toBe(false);
+      expect(hLock.byId.get('settings-status')!.textContent).toBe('Đã lưu cài đặt.');
+
+      // 4. Toggling enabled switches clears stale "Đã lưu cài đặt." and error banners.
+      hLock.byId.get('quick-add-toggle')!.checked = false;
+      hLock.byId.get('quick-add-toggle')!.dispatch('change');
+      expect(hLock.byId.get('settings-status')!.classList.contains('hidden')).toBe(true);
+      expect(hLock.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+
+      // Failed save surfaces error and clears aria-busy; toggling recordingHotkeysToggle clears stale error.
+      hLock.byId.get('settings-form')!.dispatch('submit');
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBe('true');
+      saveDefs[1]!.resolve({ ok: false, error: 'Phím tắt Đánh dấu đã bị ứng dụng khác sử dụng.' });
+      await flush();
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBeNull();
+      expect(hLock.byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
+      expect(hLock.byId.get('recording-bookmark-shortcut')!.disabled).toBe(false);
+      expect(hLock.byId.get('recording-bookmark-shortcut')!.getAttribute('aria-invalid')).toBe('true');
+      expect(hLock.byId.get('recording-bookmark-shortcut')!.focused).toBe(true);
+
+      hLock.byId.get('recording-hotkeys-toggle')!.checked = true;
+      hLock.byId.get('recording-hotkeys-toggle')!.dispatch('change');
+      expect(hLock.byId.get('settings-error')!.classList.contains('hidden')).toBe(true);
+
+      // 4b. When dirty (preserveEdits=true), recordingHotkeyError + recordingHotkeysEnabled=false
+      // rolls back recordingHotkeysToggle.checked = false (symmetric to quickAddToggle rollback).
+      hLock.byId.get('notify-toggle')!.checked = true;
+      hLock.byId.get('quick-add-toggle')!.checked = true;
+      hLock.byId.get('quick-add-toggle')!.dispatch('change');
+      hLock.push(
+        makeState({
+          notificationsAvailable: true,
+          notesAvailable: true,
+          notificationsEnabled: false,
+          quickAddEnabled: false,
+          shortcutError: 'Không đăng ký được phím tắt Lưu nhanh.',
+          recordingHotkeysEnabled: false,
+          recordingHotkeyError: 'Không đăng ký được phím tắt ghi âm.',
+        }),
+      );
+      expect(hLock.byId.get('notify-toggle')!.checked).toBe(true);
+      expect(hLock.byId.get('quick-add-toggle')!.checked).toBe(false);
+      expect(hLock.byId.get('recording-hotkeys-toggle')!.checked).toBe(false);
+      expect(hLock.byId.get('recording-hotkeys-error')!.textContent).toContain('phím tắt ghi âm');
+
+      // 5. Malformed nullish/non-object onSettingsState pushes are safely ignored without corrupting scope.
+      expect(() => {
+        hLock.push(null);
+        hLock.push(undefined);
+        hLock.push('invalid');
+        hLock.push([]);
+      }).not.toThrow();
+      expect(hLock.byId.get('settings-account')!.textContent).toContain('Tổ chức: acme');
+      expect(hLock.byId.get('notify-toggle')!.checked).toBe(true);
+
+      // Mid-save org switch and mid-save sign-out both clear aria-busy cleanly.
+      hLock.byId.get('settings-form')!.dispatch('submit');
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBe('true');
+      hLock.push(makeState({ orgSlug: 'beta' }));
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBeNull();
+      expect(hLock.byId.get('settings-save')!.disabled).toBe(false);
+
+      hLock.byId.get('settings-form')!.dispatch('submit');
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBe('true');
+      hLock.push(makeState({ orgSlug: null }));
+      expect(hLock.byId.get('settings-save')!.getAttribute('aria-busy')).toBeNull();
+      expect(hLock.byId.get('settings-save')!.disabled).toBe(true);
+    } finally {
+      hLock.cleanup();
+    }
+
+    // 6. Synchronous settingsInit() throw enters fallback UI instead of crashing bootSettingsUi().
+    const syncInitRef: { current: ReturnType<typeof createHarness> | null } = { current: null };
+    try {
+      expect(() => {
+        syncInitRef.current = createHarness({
+          settingsInit: () => {
+            throw new Error('sync preload init throw');
+          },
+        });
+      }).not.toThrow();
+      await flush();
+      expect(syncInitRef.current!.byId.get('settings-error')!.classList.contains('hidden')).toBe(false);
+      expect(syncInitRef.current!.byId.get('settings-error')!.textContent).toContain('Không tải được cài đặt');
+      expect(syncInitRef.current!.byId.get('settings-save')!.disabled).toBe(true);
+      expect(syncInitRef.current!.byId.get('settings-close')!.focused).toBe(true);
+    } finally {
+      syncInitRef.current?.cleanup();
+    }
+
+    // 7. Synchronous auxiliary bridge throws are caught and double-clicks are deduplicated per action.
+    let openCalls = 0;
+    let reconnectCalls = 0;
+    let closeCalls = 0;
+    const openDefs: Array<Deferred<void>> = [];
+    const reconnectDefs: Array<Deferred<void>> = [];
+    const closeDefs: Array<Deferred<void>> = [];
+    const hAux = createHarness({
+      settingsInit: async () => makeState({ reconnectNeeded: true }),
+      settingsOpenWebNotifications: () => {
+        openCalls += 1;
+        if (openCalls === 1) throw new Error('sync open throw');
+        const d = defer<void>();
+        openDefs.push(d);
+        return d.promise;
+      },
+      settingsReconnect: () => {
+        reconnectCalls += 1;
+        if (reconnectCalls === 1) throw new Error('sync reconnect throw');
+        const d = defer<void>();
+        reconnectDefs.push(d);
+        return d.promise;
+      },
+      settingsClose: () => {
+        closeCalls += 1;
+        if (closeCalls <= 2) throw new Error('sync close throw');
+        const d = defer<void>();
+        closeDefs.push(d);
+        return d.promise;
+      },
+    });
+    try {
+      await flush();
+      // Sync throws on all 3 buttons + Escape do not propagate.
+      expect(() => hAux.byId.get('open-web-notify-btn')!.dispatch('click')).not.toThrow();
+      expect(() => hAux.byId.get('settings-reconnect-btn')!.dispatch('click')).not.toThrow();
+      expect(() => hAux.byId.get('settings-close')!.dispatch('click')).not.toThrow();
+      expect(openCalls).toBe(1);
+      expect(reconnectCalls).toBe(1);
+      expect(closeCalls).toBe(1);
+      await flush();
+      expect(() => hAux.dispatchWindow('keydown', { key: 'Escape' })).not.toThrow();
+      expect(closeCalls).toBe(2);
+      await flush();
+
+      // Double-clicking while in-flight deduplicates each action independently.
+      hAux.byId.get('open-web-notify-btn')!.dispatch('click');
+      hAux.byId.get('open-web-notify-btn')!.dispatch('click');
+      expect(openCalls).toBe(2);
+      hAux.byId.get('settings-reconnect-btn')!.dispatch('click');
+      hAux.byId.get('settings-reconnect-btn')!.dispatch('click');
+      expect(reconnectCalls).toBe(2);
+      hAux.byId.get('settings-close')!.dispatch('click');
+      hAux.dispatchWindow('keydown', { key: 'Escape' });
+      expect(closeCalls).toBe(3);
+
+      // Once settled, each action unlocks and can run again.
+      openDefs[0]!.resolve();
+      reconnectDefs[0]!.reject(new Error('async reconnect fail'));
+      closeDefs[0]!.resolve();
+      await flush();
+      hAux.byId.get('open-web-notify-btn')!.dispatch('click');
+      hAux.byId.get('settings-reconnect-btn')!.dispatch('click');
+      hAux.dispatchWindow('keydown', { key: 'Escape' });
+      expect(openCalls).toBe(3);
+      expect(reconnectCalls).toBe(3);
+      expect(closeCalls).toBe(4);
+    } finally {
+      hAux.cleanup();
     }
   });
 });
