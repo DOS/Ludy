@@ -28,6 +28,8 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.retainerHoursCapOver', params: { count: 2 } },
   { key: 'projects.retainerHoursCapWarning', params: { count: 3 } },
   { key: 'projects.retainerRenewalDue', params: { count: 2 } },
+  { key: 'projects.expensesMissingVoucher', params: { count: 2 } },
+  { key: 'projects.expensesUnbilledPassthrough', params: { count: 3 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -115,6 +117,24 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.milestoneBillingOverdue', { count: 3 })).toBe(
       '3 cột mốc thanh toán đã quá hạn xuất hóa đơn hoặc thu tiền',
+    );
+    expect(enSay('today.items.projects.expensesMissingVoucher', { count: 1 })).toBe(
+      '1 project expense is over 7 days old without a Finance voucher proposal',
+    );
+    expect(enSay('today.items.projects.expensesMissingVoucher', { count: 2 })).toBe(
+      '2 project expenses are over 7 days old without a Finance voucher proposal',
+    );
+    expect(viSay('today.items.projects.expensesMissingVoucher', { count: 2 })).toBe(
+      '2 khoản chi phí dự án đã phát sinh quá 7 ngày chưa đề nghị hạch toán',
+    );
+    expect(enSay('today.items.projects.expensesUnbilledPassthrough', { count: 1 })).toBe(
+      '1 billable pass-through project expense is over 7 days old and still unbilled',
+    );
+    expect(enSay('today.items.projects.expensesUnbilledPassthrough', { count: 3 })).toBe(
+      '3 billable pass-through project expenses are over 7 days old and still unbilled',
+    );
+    expect(viSay('today.items.projects.expensesUnbilledPassthrough', { count: 3 })).toBe(
+      '3 khoản chi hộ dự án đã phát sinh quá 7 ngày chưa lập hóa đơn thu lại khách',
     );
   });
 });

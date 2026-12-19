@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Non-labor project expense ledger card with CRUD modal/inline form, category filter, and live margin invalidation (Wave 25 Slice 1, #9539, Refs #9538).
+// Non-labor project expense ledger card with CRUD modal/inline form, category filter, live margin invalidation (Wave 25 Slice 1, #9539),
+// and Finance voucher proposal + pass-through invoice handoff + live Finance status badges (Wave 32C Slice 2, #10298).
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import {
   PROJECT_EXPENSE_CATEGORIES,
   PROJECT_EXPENSE_LIST_LIMIT,
+  PROJECT_EXPENSE_LIVE_STATUS_MAX,
   PROJECT_EXPENSE_NOTE_MAX,
+  PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX,
   PROJECT_EXPENSE_TITLE_MAX,
   PROJECT_EXPENSE_VENDOR_MAX,
   isCalendarDate,
@@ -12,10 +16,14 @@ import {
   type ProjectExpense,
   type ProjectExpenseCategory,
   type ProjectExpenseListResult,
+  type ProjectExpenseLiveFinanceStatusItem,
+  type ProjectExpenseLiveFinanceStatusResult,
   type ProjectMarginSummary,
+  type ProjectStatus,
 } from '@ludy/kernel-contract';
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -38,7 +46,10 @@ import {
 } from '../../lib/projects-time.ts';
 import { ConfirmDialog } from '../confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from '../date-input.tsx';
+import { useFinanceAppEnabled } from '../project-acceptance-sign-handoff.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from '../ui.tsx';
+import { ProjectExpensePassthroughDialog } from './project-expense-passthrough-dialog.tsx';
+import { ProjectExpenseVoucherDialog } from './project-expense-voucher-dialog.tsx';
 
 function todayLocalIsoDate(): string {
   const now = new Date();
@@ -46,6 +57,13 @@ function todayLocalIsoDate(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export interface ProjectExpensesCardProject {
+  id: string;
+  name: string;
+  status: ProjectStatus;
+  clientPartyId?: string | null | undefined;
 }
 
 export interface ProjectExpenseDraft {
@@ -90,10 +108,65 @@ export function validateExpenseDraft(draft: ProjectExpenseDraft): ProjectExpense
   return null;
 }
 
-function invalidateExpenseRelatedQueries() {
+export function isExpenseFinanceLocked(
+  expense: Pick<
+    ProjectExpense,
+    'billedAt' | 'financeInvoiceDraftId' | 'voucherHandoffStatus' | 'financeVoucherProposalId'
+  >,
+): boolean {
+  return (
+    expense.billedAt !== null ||
+    expense.financeInvoiceDraftId !== null ||
+    expense.voucherHandoffStatus !== 'none' ||
+    expense.financeVoucherProposalId !== null
+  );
+}
+
+export function selectLinkedExpenseIdsForLiveStatus(
+  expenses: readonly Pick<
+    ProjectExpense,
+    'id' | 'voucherHandoffStatus' | 'financeVoucherProposalId' | 'financeInvoiceDraftId'
+  >[],
+): string[] {
+  const linked: string[] = [];
+  for (const expense of expenses) {
+    if (
+      expense.voucherHandoffStatus !== 'none' ||
+      expense.financeVoucherProposalId !== null ||
+      expense.financeInvoiceDraftId !== null
+    ) {
+      linked.push(expense.id);
+      if (linked.length >= PROJECT_EXPENSE_LIVE_STATUS_MAX) break;
+    }
+  }
+  return linked;
+}
+
+export function canUnmarkExpenseBilled(
+  expense: Pick<ProjectExpense, 'billedAt' | 'financeInvoiceDraftId'>,
+  liveItem: Pick<ProjectExpenseLiveFinanceStatusItem, 'financeDraftState'> | null | undefined,
+): boolean {
+  if (expense.billedAt === null) return false;
+  return expense.financeInvoiceDraftId === null || liveItem?.financeDraftState === 'deleted';
+}
+
+function invalidateExpenseRelatedQueries(includeInbox = false) {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
   void queryClient.invalidateQueries({ queryKey: PROJECT_WEEKLY_STATUS_QUERY_PREFIX });
+  if (includeInbox) {
+    void queryClient.invalidateQueries({ queryKey: orpc.inbox.key() });
+  }
 }
+
+const DRAFT_STATE_BADGE_VARIANT: Record<string, 'secondary' | 'success' | 'destructive' | 'outline' | 'brand'> = {
+  draft: 'secondary',
+  issued: 'success',
+  cancelled: 'destructive',
+  deleted: 'destructive',
+  replaced: 'outline',
+  adjusted: 'outline',
+  unverified: 'outline',
+};
 
 interface ExpensesFormProps {
   projectId: string;
@@ -366,17 +439,23 @@ function ProjectExpenseForm({
 export function ProjectExpensesCard({
   slug,
   projectId,
+  project,
   canManage,
   canView = canManage,
   projectCurrency = 'VND',
   marginSummary,
+  financeEnabled,
+  initialLiveFinanceStatus,
 }: {
   slug?: string | undefined;
   projectId: string;
+  project?: ProjectExpensesCardProject | undefined;
   canManage: boolean;
   canView?: boolean | undefined;
   projectCurrency?: ProjectBudgetCurrency | undefined;
   marginSummary?: ProjectMarginSummary | undefined;
+  financeEnabled?: boolean | undefined;
+  initialLiveFinanceStatus?: ProjectExpenseLiveFinanceStatusResult | undefined;
 }) {
   const t = useTranslations('projects.expenses');
   const f = useFormat();
@@ -386,6 +465,9 @@ export function ProjectExpensesCard({
   const activeSlugRef = useRef(resolvedSlug);
   activeSlugRef.current = resolvedSlug;
 
+  const isArchived = project?.status === 'archived';
+  const effectiveCanManage = canManage && !isArchived;
+
   const [categoryFilter, setCategoryFilter] = useState<'' | ProjectExpenseCategory>('');
   const [formSession, setFormSession] = useState<{ open: boolean; editing: ProjectExpense | null; sessionId: number }>({
     open: false,
@@ -393,11 +475,18 @@ export function ProjectExpensesCard({
     sessionId: 0,
   });
   const [deletingExpense, setDeletingExpense] = useState<ProjectExpense | null>(null);
+  const [voucherExpense, setVoucherExpense] = useState<ProjectExpense | null>(null);
+  const [passthroughOpen, setPassthroughOpen] = useState(false);
+  const [selectedBillableIds, setSelectedBillableIds] = useState<string[]>([]);
+  const [resettingExpense, setResettingExpense] = useState<ProjectExpense | null>(null);
+  const [unmarkingExpense, setUnmarkingExpense] = useState<ProjectExpense | null>(null);
   const [extraExpenses, setExtraExpenses] = useState<ProjectExpense[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<unknown>(null);
   const paginationEpochRef = useRef(0);
   const mountedRef = useRef(true);
+
+  const detectedFinanceEnabled = useFinanceAppEnabled(canView && financeEnabled === undefined);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -410,17 +499,27 @@ export function ProjectExpensesCard({
     paginationEpochRef.current += 1;
     setFormSession((curr) => ({ open: false, editing: null, sessionId: curr.sessionId + 1 }));
     setDeletingExpense(null);
+    setVoucherExpense(null);
+    setPassthroughOpen(false);
+    setSelectedBillableIds([]);
+    setResettingExpense(null);
+    setUnmarkingExpense(null);
     setExtraExpenses([]);
     setLoadingMore(false);
     setLoadMoreError(null);
   }, [projectId]);
 
   useEffect(() => {
-    if (!canManage) {
+    if (!effectiveCanManage) {
       setFormSession((curr) => ({ open: false, editing: null, sessionId: curr.sessionId + 1 }));
       setDeletingExpense(null);
+      setVoucherExpense(null);
+      setPassthroughOpen(false);
+      setSelectedBillableIds([]);
+      setResettingExpense(null);
+      setUnmarkingExpense(null);
     }
-  }, [canManage]);
+  }, [effectiveCanManage]);
 
   const listInput = {
     projectId,
@@ -437,27 +536,88 @@ export function ProjectExpensesCard({
     placeholderData: createOrgScopedKeepPreviousData(queryClient, resolvedSlug, () => readLiveOrgSlug()),
   });
 
+  const data = listQuery.data;
+  const effectiveCurrency = data?.projectCurrency ?? marginSummary?.currency ?? projectCurrency;
+  const effectiveMargin = data?.marginSummary ?? marginSummary;
+  const combinedExpenses = useMemo(() => {
+    const pageOne = data?.expenses ?? [];
+    const seen = new Set(pageOne.map((e) => e.id));
+    return [...pageOne, ...extraExpenses.filter((e) => !seen.has(e.id))];
+  }, [data?.expenses, extraExpenses]);
+  const totalCount = data?.totalCount ?? 0;
+  const hasMore = combinedExpenses.length < totalCount;
+
+  const linkedExpenseIds = useMemo(
+    () => selectLinkedExpenseIdsForLiveStatus(combinedExpenses),
+    [combinedExpenses],
+  );
+
+  const liveQueryEnabled =
+    canView && projectId !== '' && linkedExpenseIds.length > 0 && initialLiveFinanceStatus === undefined;
+
+  const liveFinanceQuery = useQuery<ProjectExpenseLiveFinanceStatusResult>({
+    ...(liveQueryEnabled
+      ? orpc.projects.expenses.liveFinanceStatus.queryOptions({
+          input: { projectId, expenseIds: linkedExpenseIds },
+        })
+      : {
+          queryKey: ['projects', 'expenses', 'liveFinanceStatus', 'disabled', projectId] as const,
+          queryFn: async () => ({ projectId, financeEnabled: false, items: [] }),
+        }),
+    enabled: liveQueryEnabled,
+    retry: false,
+  });
+
+  const liveData = initialLiveFinanceStatus ?? (liveQueryEnabled ? liveFinanceQuery.data : undefined);
+  const effectiveFinanceEnabled = financeEnabled ?? liveData?.financeEnabled ?? detectedFinanceEnabled;
+
+  const liveByExpenseId = useMemo(() => {
+    const map = new Map<string, ProjectExpenseLiveFinanceStatusItem>();
+    for (const item of liveData?.items ?? []) {
+      map.set(item.expenseId, item);
+    }
+    return map;
+  }, [liveData]);
+
+  const unbilledBillableIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const expense of combinedExpenses) {
+      if (expense.billable && expense.billedAt === null && expense.financeInvoiceDraftId === null) {
+        ids.add(expense.id);
+      }
+    }
+    return ids;
+  }, [combinedExpenses]);
+
+  const activeSelectedBillableIds = useMemo(
+    () => selectedBillableIds.filter((id) => unbilledBillableIds.has(id)).slice(0, PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX),
+    [selectedBillableIds, unbilledBillableIds],
+  );
+
   const deleteExpense = useMutation(orpc.projects.expenses.delete.mutationOptions());
+  const resetProposal = useMutation(orpc.projects.expenses.resetRejectedProposal.mutationOptions());
+  const unmarkBilled = useMutation(orpc.projects.expenses.unmarkBilled.mutationOptions());
 
   // Internal cost & expense ledger is visible only to managers / project owners.
   if (!canView) {
     return null;
   }
 
-  const data = listQuery.data;
-  const effectiveCurrency = data?.projectCurrency ?? marginSummary?.currency ?? projectCurrency;
-  const effectiveMargin = data?.marginSummary ?? marginSummary;
-  const pageOneExpenses = data?.expenses ?? [];
-  const seenIds = new Set(pageOneExpenses.map((e) => e.id));
-  const combinedExpenses = [...pageOneExpenses, ...extraExpenses.filter((e) => !seenIds.has(e.id))];
-  const totalCount = data?.totalCount ?? 0;
-  const hasMore = combinedExpenses.length < totalCount;
-
   const resetPagination = () => {
     paginationEpochRef.current += 1;
     setExtraExpenses([]);
     setLoadingMore(false);
     setLoadMoreError(null);
+  };
+
+  const toggleBillableSelection = (expenseId: string, checked: boolean) => {
+    setSelectedBillableIds((prev) => {
+      if (checked) {
+        if (prev.includes(expenseId) || prev.length >= PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX) return prev;
+        return [...prev, expenseId];
+      }
+      return prev.filter((id) => id !== expenseId);
+    });
   };
 
   const handleLoadMore = async () => {
@@ -498,6 +658,8 @@ export function ProjectExpensesCard({
     }
   };
 
+  const actionError = deleteExpense.error ?? resetProposal.error ?? unmarkBilled.error;
+
   return (
     <Card padding="sm" className="space-y-3" data-testid="project-expenses-card">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -522,6 +684,7 @@ export function ProjectExpensesCard({
               value={categoryFilter}
               onChange={(e) => {
                 resetPagination();
+                setSelectedBillableIds([]);
                 setCategoryFilter(e.target.value as '' | ProjectExpenseCategory);
               }}
               className="w-44 text-xs [&>select]:min-h-11 md:[&>select]:min-h-8"
@@ -535,7 +698,23 @@ export function ProjectExpensesCard({
               ))}
             </NativeSelect>
           )}
-          {canManage && (
+          {effectiveCanManage && unbilledBillableIds.size > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 gap-1.5 text-xs md:min-h-8"
+              onClick={() => setPassthroughOpen(true)}
+              data-testid="project-expense-passthrough-btn"
+            >
+              <span>
+                {activeSelectedBillableIds.length > 0
+                  ? t('passthroughSelectedBtn', { count: activeSelectedBillableIds.length })
+                  : t('passthroughBtn')}
+              </span>
+            </Button>
+          )}
+          {effectiveCanManage && (
             <Button
               type="button"
               variant="outline"
@@ -557,13 +736,21 @@ export function ProjectExpensesCard({
         </div>
       </div>
 
-      {canManage && formSession.open && (
+      {effectiveCanManage && !effectiveFinanceEnabled && combinedExpenses.length > 0 && (
+        <Alert className="border-border bg-muted/30" data-testid="project-expenses-finance-off-hint">
+          <AlertDescription className="text-xs text-muted-foreground">
+            {t('financeOffHint')}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {effectiveCanManage && formSession.open && (
         <ProjectExpenseForm
           projectId={projectId}
           projectCurrency={effectiveCurrency}
           editingExpense={formSession.editing}
           sessionId={formSession.sessionId}
-          canManage={canManage}
+          canManage={effectiveCanManage}
           onSaved={resetPagination}
           onClose={(closedSessionId) =>
             setFormSession((curr) =>
@@ -575,7 +762,7 @@ export function ProjectExpensesCard({
         />
       )}
 
-      {deleteExpense.error && <ErrorText>{errorMessage(deleteExpense.error)}</ErrorText>}
+      {actionError && <ErrorText>{errorMessage(actionError)}</ErrorText>}
 
       {listQuery.error ? (
         <ErrorText>
@@ -603,67 +790,291 @@ export function ProjectExpensesCard({
       ) : (
         <ul className="space-y-2" data-testid="project-expenses-list">
           {combinedExpenses.map((expense) => {
+            const liveItem = liveByExpenseId.get(expense.id) ?? null;
+            const isLocked = isExpenseFinanceLocked(expense);
             const isBilled = expense.billedAt !== null;
+            const canSelectForPassthrough =
+              effectiveCanManage &&
+              expense.canManage &&
+              expense.billable &&
+              expense.billedAt === null &&
+              expense.financeInvoiceDraftId === null;
+            const isSelected = activeSelectedBillableIds.includes(expense.id);
+
+            const effectiveVoucherStatus =
+              liveItem?.effectiveVoucherStatus ??
+              (expense.voucherHandoffStatus === 'posted'
+                ? 'posted'
+                : expense.voucherHandoffStatus === 'proposed'
+                  ? 'pending'
+                  : 'none');
+            const proposalId = liveItem?.financeVoucherProposalId ?? expense.financeVoucherProposalId;
+            const showProposeVoucher =
+              effectiveCanManage &&
+              expense.canManage &&
+              effectiveFinanceEnabled &&
+              expense.voucherHandoffStatus === 'none' &&
+              expense.financeVoucherProposalId === null;
+            const showResetProposal =
+              effectiveCanManage && expense.canManage && liveItem?.canResetProposal === true;
+            const showUnmarkBilled =
+              effectiveCanManage && expense.canManage && canUnmarkExpenseBilled(expense, liveItem);
+
+            const draftState = liveItem?.financeDraftState ?? null;
+            const draftBadgeVariant = (draftState && DRAFT_STATE_BADGE_VARIANT[draftState]) || 'brand';
+            const draftLabelRef = liveItem?.financeDraftInvoiceNumber ?? expense.invoiceRef;
+            const knownDraftState =
+              draftState === 'draft' ||
+              draftState === 'issued' ||
+              draftState === 'cancelled' ||
+              draftState === 'deleted' ||
+              draftState === 'replaced' ||
+              draftState === 'adjusted' ||
+              draftState === 'unverified'
+                ? draftState
+                : null;
+
             return (
               <li
                 key={expense.id}
                 className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/15 p-3 sm:flex-row sm:items-start sm:justify-between"
                 data-testid={`project-expense-row-${expense.id}`}
               >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                      {t(`categories.${expense.category}`)}
-                    </Badge>
-                    <Badge variant={expense.billable ? 'success' : 'outline'} className="h-5 px-1.5 text-xs">
-                      {expense.billable ? t('billableBadge') : t('internalBadge')}
-                    </Badge>
-                    {isBilled && (
-                      <Badge variant="brand" className="h-5 px-1.5 text-xs">
-                        {expense.invoiceRef ? t('billedBadge', { ref: expense.invoiceRef }) : t('billedFallbackBadge')}
+                <div className="flex min-w-0 items-start gap-2.5">
+                  {canSelectForPassthrough && (
+                    <label className="mt-0.5 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center md:min-h-6 md:min-w-6">
+                      <Checkbox
+                        checked={isSelected}
+                        aria-label={t('selectForPassthroughAria', { title: expense.title })}
+                        onCheckedChange={(checked) => toggleBillableSelection(expense.id, checked === true)}
+                        data-testid={`select-expense-passthrough-${expense.id}`}
+                      />
+                    </label>
+                  )}
+
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <Badge variant="outline" className="h-5 px-1.5 text-xs">
+                        {t(`categories.${expense.category}`)}
                       </Badge>
+                      <Badge variant={expense.billable ? 'success' : 'outline'} className="h-5 px-1.5 text-xs">
+                        {expense.billable ? t('billableBadge') : t('internalBadge')}
+                      </Badge>
+
+                      {effectiveVoucherStatus !== 'none' && (
+                        <Badge
+                          variant={
+                            effectiveVoucherStatus === 'posted'
+                              ? liveItem?.voucherVoided
+                                ? 'outline'
+                                : 'success'
+                              : effectiveVoucherStatus === 'pending' ||
+                                  effectiveVoucherStatus === 'approved' ||
+                                  effectiveVoucherStatus === 'expired'
+                                ? 'warning'
+                                : effectiveVoucherStatus === 'rejected' || effectiveVoucherStatus === 'failed'
+                                  ? 'destructive'
+                                  : 'outline'
+                          }
+                          className="h-5 px-1.5 text-xs"
+                          data-testid={`expense-voucher-badge-${expense.id}`}
+                        >
+                          {effectiveVoucherStatus === 'posted' && liveItem?.voucherVoided
+                            ? t('voucherStatuses.voided')
+                            : effectiveVoucherStatus === 'posted' && liveItem?.voucherCode
+                              ? t('voucherPostedCodeBadge', { code: liveItem.voucherCode })
+                              : t(`voucherStatuses.${effectiveVoucherStatus}`)}
+                        </Badge>
+                      )}
+
+                      {expense.financeInvoiceDraftId !== null ? (
+                        <Badge
+                          variant={draftBadgeVariant}
+                          className="h-5 px-1.5 text-xs"
+                          data-testid={`expense-invoice-badge-${expense.id}`}
+                        >
+                          {knownDraftState
+                            ? draftLabelRef
+                              ? t('invoiceDraftStateRefBadge', {
+                                  state: t(`invoiceDraftStates.${knownDraftState}`),
+                                  ref: draftLabelRef,
+                                })
+                              : t(`invoiceDraftStates.${knownDraftState}`)
+                            : draftLabelRef
+                              ? t('billedBadge', { ref: draftLabelRef })
+                              : t('billedFallbackBadge')}
+                        </Badge>
+                      ) : (
+                        isBilled && (
+                          <Badge
+                            variant="brand"
+                            className="h-5 px-1.5 text-xs"
+                            data-testid={`expense-invoice-badge-${expense.id}`}
+                          >
+                            {expense.invoiceRef ? t('billedBadge', { ref: expense.invoiceRef }) : t('billedFallbackBadge')}
+                          </Badge>
+                        )
+                      )}
+
+                      {isLocked && (
+                        <Badge
+                          variant="outline"
+                          className="h-5 px-1.5 text-xs text-muted-foreground"
+                          data-testid={`expense-locked-badge-${expense.id}`}
+                        >
+                          {t('financeLockedBadge')}
+                        </Badge>
+                      )}
+
+                      <span className="font-semibold text-foreground tabular-nums">
+                        {formatDecimalMoney(expense.amount, locale)} {expense.currency}
+                      </span>
+                    </div>
+
+                    <p className="text-xs font-medium text-foreground">{expense.title}</p>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                      <span className="tabular-nums">{f.date(`${expense.incurredOn}T00:00:00Z`)}</span>
+                      {expense.vendorName && (
+                        <>
+                          <span>·</span>
+                          <span>{expense.vendorName}</span>
+                        </>
+                      )}
+                    </div>
+
+                    {expense.note && <p className="text-xs text-muted-foreground">{expense.note}</p>}
+
+                    {(effectiveVoucherStatus === 'rejected' || effectiveVoucherStatus === 'failed') &&
+                      liveItem?.proposalDecisionNote && (
+                        <p className="text-xs text-destructive" data-testid={`expense-decision-note-${expense.id}`}>
+                          {t('voucherDecisionNote', { note: liveItem.proposalDecisionNote })}
+                        </p>
+                      )}
+
+                    {resolvedSlug !== '' && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        {(effectiveVoucherStatus === 'pending' || effectiveVoucherStatus === 'approved') &&
+                          proposalId && (
+                            <Link
+                              to="/$slug/inbox/$id"
+                              params={{ slug: resolvedSlug, id: proposalId }}
+                              className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline md:min-h-0"
+                              data-testid={`expense-inbox-link-${expense.id}`}
+                            >
+                              {t('openInboxProposalLink')}
+                            </Link>
+                          )}
+
+                        {effectiveVoucherStatus === 'expired' && proposalId && (
+                          <Link
+                            to="/$slug/inbox/$id"
+                            params={{ slug: resolvedSlug, id: proposalId }}
+                            className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline md:min-h-0"
+                            data-testid={`expense-expired-inbox-link-${expense.id}`}
+                          >
+                            {t('resubmitInInboxLink')}
+                          </Link>
+                        )}
+
+                        {effectiveVoucherStatus === 'posted' &&
+                          !liveItem?.voucherVoided &&
+                          liveItem?.journalEntryId && (
+                            <Link
+                              to="/$slug/journal"
+                              params={{ slug: resolvedSlug }}
+                              hash={`entry-${liveItem.journalEntryId}`}
+                              className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline md:min-h-0"
+                              data-testid={`expense-journal-link-${expense.id}`}
+                            >
+                              {t('openJournalEntryLink')}
+                            </Link>
+                          )}
+
+                        {expense.financeInvoiceDraftId !== null &&
+                          effectiveFinanceEnabled &&
+                          draftState !== 'deleted' && (
+                            <Link
+                              to="/$slug/sales-invoices"
+                              params={{ slug: resolvedSlug }}
+                              className="inline-flex min-h-11 items-center text-primary underline-offset-4 hover:underline md:min-h-0"
+                              data-testid={`expense-invoice-link-${expense.id}`}
+                            >
+                              {t('openSalesInvoicesLink')}
+                            </Link>
+                          )}
+                      </div>
                     )}
-                    <span className="font-semibold text-foreground tabular-nums">
-                      {formatDecimalMoney(expense.amount, locale)} {expense.currency}
-                    </span>
                   </div>
-                  <p className="text-xs font-medium text-foreground">{expense.title}</p>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                    <span className="tabular-nums">{f.date(`${expense.incurredOn}T00:00:00Z`)}</span>
-                    {expense.vendorName && (
-                      <>
-                        <span>·</span>
-                        <span>{expense.vendorName}</span>
-                      </>
-                    )}
-                  </div>
-                  {expense.note && <p className="text-xs text-muted-foreground">{expense.note}</p>}
                 </div>
 
-                {canManage && expense.canManage && !isBilled && (
+                {effectiveCanManage && expense.canManage && (
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="min-h-11 px-3 text-xs md:min-h-8"
-                      onClick={() =>
-                        setFormSession((curr) => ({ open: true, editing: expense, sessionId: curr.sessionId + 1 }))
-                      }
-                      data-testid={`edit-project-expense-${expense.id}`}
-                    >
-                      {t('editBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="min-h-11 px-3 text-xs text-destructive hover:text-destructive md:min-h-8"
-                      onClick={() => setDeletingExpense(expense)}
-                      data-testid={`delete-project-expense-${expense.id}`}
-                    >
-                      {t('deleteBtn')}
-                    </Button>
+                    {showProposeVoucher && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 px-3 text-xs md:min-h-8"
+                        onClick={() => setVoucherExpense(expense)}
+                        data-testid={`propose-expense-voucher-${expense.id}`}
+                      >
+                        {t('proposeVoucherBtn')}
+                      </Button>
+                    )}
+
+                    {showResetProposal && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 px-3 text-xs md:min-h-8"
+                        onClick={() => setResettingExpense(expense)}
+                        data-testid={`reset-expense-proposal-${expense.id}`}
+                      >
+                        {t('resetProposalBtn')}
+                      </Button>
+                    )}
+
+                    {showUnmarkBilled && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 px-3 text-xs md:min-h-8"
+                        onClick={() => setUnmarkingExpense(expense)}
+                        data-testid={`unmark-expense-billed-${expense.id}`}
+                      >
+                        {t('unmarkBilledBtn')}
+                      </Button>
+                    )}
+
+                    {!isLocked && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 px-3 text-xs md:min-h-8"
+                          onClick={() =>
+                            setFormSession((curr) => ({ open: true, editing: expense, sessionId: curr.sessionId + 1 }))
+                          }
+                          data-testid={`edit-project-expense-${expense.id}`}
+                        >
+                          {t('editBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 px-3 text-xs text-destructive hover:text-destructive md:min-h-8"
+                          onClick={() => setDeletingExpense(expense)}
+                          data-testid={`delete-project-expense-${expense.id}`}
+                        >
+                          {t('deleteBtn')}
+                        </Button>
+                      </>
+                    )}
                   </div>
                 )}
               </li>
@@ -703,7 +1114,34 @@ export function ProjectExpensesCard({
         </Button>
       )}
 
-      {canManage && deletingExpense !== null && (
+      <ProjectExpenseVoucherDialog
+        open={voucherExpense !== null}
+        onOpenChange={(next) => {
+          if (!next) setVoucherExpense(null);
+        }}
+        slug={resolvedSlug !== '' ? resolvedSlug : undefined}
+        projectId={projectId}
+        projectName={project?.name}
+        expense={voucherExpense}
+        financeEnabled={effectiveFinanceEnabled}
+        onProposed={resetPagination}
+      />
+
+      <ProjectExpensePassthroughDialog
+        open={passthroughOpen}
+        onOpenChange={setPassthroughOpen}
+        slug={resolvedSlug !== '' ? resolvedSlug : undefined}
+        projectId={projectId}
+        projectClientPartyId={project?.clientPartyId}
+        selectedExpenseIds={activeSelectedBillableIds}
+        financeEnabled={effectiveFinanceEnabled}
+        onCompleted={() => {
+          setSelectedBillableIds([]);
+          resetPagination();
+        }}
+      />
+
+      {effectiveCanManage && deletingExpense !== null && (
         <ConfirmDialog
           open={deletingExpense !== null}
           onOpenChange={(next) => {
@@ -715,7 +1153,7 @@ export function ProjectExpensesCard({
           destructive
           disabled={deleteExpense.isPending}
           onConfirm={() => {
-            if (!canManage || !deletingExpense) return;
+            if (!effectiveCanManage || !deletingExpense) return;
             const originEpoch = getCacheEpoch(queryClient);
             const originLiveOrg = captureCurrentOrg();
             deleteExpense.mutate(
@@ -729,6 +1167,78 @@ export function ProjectExpensesCard({
                   if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
                   if (mountedRef.current) {
                     setDeletingExpense(null);
+                    paginationEpochRef.current += 1;
+                    setExtraExpenses([]);
+                  }
+                  invalidateExpenseRelatedQueries();
+                },
+              },
+            );
+          }}
+        />
+      )}
+
+      {effectiveCanManage && resettingExpense !== null && (
+        <ConfirmDialog
+          open={resettingExpense !== null}
+          onOpenChange={(next) => {
+            if (!next) setResettingExpense(null);
+          }}
+          title={t('resetProposalConfirmTitle')}
+          description={t('resetProposalConfirmDesc')}
+          confirm={t('resetProposalBtn')}
+          disabled={resetProposal.isPending}
+          onConfirm={() => {
+            if (!effectiveCanManage || !resettingExpense) return;
+            const originEpoch = getCacheEpoch(queryClient);
+            const originLiveOrg = captureCurrentOrg();
+            resetProposal.mutate(
+              {
+                projectId,
+                expenseId: resettingExpense.id,
+                idempotencyKey: crypto.randomUUID(),
+              },
+              {
+                onSuccess: () => {
+                  if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
+                  if (mountedRef.current) {
+                    setResettingExpense(null);
+                    paginationEpochRef.current += 1;
+                    setExtraExpenses([]);
+                  }
+                  invalidateExpenseRelatedQueries(true);
+                },
+              },
+            );
+          }}
+        />
+      )}
+
+      {effectiveCanManage && unmarkingExpense !== null && (
+        <ConfirmDialog
+          open={unmarkingExpense !== null}
+          onOpenChange={(next) => {
+            if (!next) setUnmarkingExpense(null);
+          }}
+          title={t('unmarkBilledConfirmTitle')}
+          description={t('unmarkBilledConfirmDesc')}
+          confirm={t('unmarkBilledBtn')}
+          disabled={unmarkBilled.isPending}
+          onConfirm={() => {
+            if (!effectiveCanManage || !unmarkingExpense) return;
+            const originEpoch = getCacheEpoch(queryClient);
+            const originLiveOrg = captureCurrentOrg();
+            unmarkBilled.mutate(
+              {
+                projectId,
+                expenseIds: [unmarkingExpense.id],
+                idempotencyKey: crypto.randomUUID(),
+              },
+              {
+                onSuccess: () => {
+                  if (getCacheEpoch(queryClient) !== originEpoch || !isSameProjectOrgContext(originLiveOrg)) return;
+                  if (mountedRef.current) {
+                    setUnmarkingExpense(null);
                     paginationEpochRef.current += 1;
                     setExtraExpenses([]);
                   }
