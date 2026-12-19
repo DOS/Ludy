@@ -62,7 +62,17 @@ export interface DecisionsViewProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  // Session epoch and scope the failing read started in, so revocation cleanup only runs for the live session (#10438).
+  epoch?: number;
+  scope?: string;
+  // A read that finished after the session, tenant or epoch moved on: never shown as a fatal error (#10438).
+  stale?: boolean;
 };
+
+// Fail-closed binding: an unbound or transitioning session never matches (#10438).
+function isBoundToUser(bound: string | null, userId: string | null): boolean {
+  return typeof bound === 'string' && bound.length > 0 && bound === userId;
+}
 
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
@@ -163,7 +173,12 @@ export function DecisionsView(props: DecisionsViewProps) {
 
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
   const revokedErrRef = useRef<Error | null>(null);
+  // Synchronous lock shared by pull-to-refresh, Retry and load-more so a double tap never fires a
+  // second audited `meetings.decisions.list` read while one is in flight (#10438).
+  const fetchLockRef = useRef(false);
+  const fetchLockSeqRef = useRef(0);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
+  const hasUser = typeof userId === 'string' && userId.length > 0;
 
   useEffect(() => {
     const debouncer = debouncerRef.current;
@@ -172,15 +187,41 @@ export function DecisionsView(props: DecisionsViewProps) {
     };
   }, []);
 
-  useEffect(() => {
+  const wipeSearchState = useCallback(() => {
     debouncerRef.current.cancel();
     revokedErrRef.current = null;
+    fetchLockSeqRef.current += 1;
+    fetchLockRef.current = false;
     setRawQuery('');
     setDebouncedQuery('');
     setSelectedSeriesId(null);
     setSelectedDealId(null);
     setSelectedProjectId(null);
-  }, [currentScope]);
+  }, []);
+
+  useEffect(() => {
+    wipeSearchState();
+  }, [currentScope, wipeSearchState]);
+
+  // A sign-out, re-sign-in or cache clear bumps the meetings cache epoch even inside the same
+  // (server, org, user) scope: wipe the search text, filters and pending debounce then too (#10438).
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const cur = session.state();
+      const sameTenant =
+        cur.status === 'active' &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        isBoundToUser(session.boundUserId(), userId);
+      if (epochChanged || !sameTenant) {
+        wipeSearchState();
+      }
+    });
+  }, [serverUrl, orgSlug, userId, wipeSearchState]);
 
   const canView = canViewDecisionRegister({ role });
 
@@ -193,7 +234,7 @@ export function DecisionsView(props: DecisionsViewProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isBoundToUser(bound, userId)
     );
   }
 
@@ -225,11 +266,26 @@ export function DecisionsView(props: DecisionsViewProps) {
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const staleError = () =>
+        Object.assign(new Error('stale-session'), {
+          stale: true,
+          epoch: startEpoch,
+          scope: currentScope,
+        }) as QueryReasonError;
+      // Fail closed before the audited read: an unbound or mismatched session never calls the kernel.
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw staleError();
+      }
       const outcome = await loadDecisionRegister(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          // A stale 401/403 from a previous tenant or epoch must not sign out the live session.
+          onKernelError: (err) => {
+            if (!signal.aborted && isSameTenantSessionEpoch(startEpoch)) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           role,
@@ -243,13 +299,15 @@ export function DecisionsView(props: DecisionsViewProps) {
       );
 
       if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+        throw staleError();
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: currentScope,
         });
       }
 
@@ -257,7 +315,7 @@ export function DecisionsView(props: DecisionsViewProps) {
     },
     getNextPageParam: (lastPage, _allPages, lastPageParam) =>
       nextDecisionsOffset(lastPageParam, lastPage),
-    enabled: canView && !isReadOnly && isActiveTab,
+    enabled: canView && !isReadOnly && isActiveTab && hasUser,
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -265,8 +323,11 @@ export function DecisionsView(props: DecisionsViewProps) {
 
   useEffect(() => {
     const err = decisionsQuery.error;
-    if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
-      if (revokedErrRef.current !== err) {
+    if (err && !err.stale && (err.reason === 'module-disabled' || err.reason === 'auth')) {
+      // Only the live session's own failure clears the scope: a revocation from an older epoch or
+      // another (server, org, user) scope is ignored (#10438).
+      const forActiveEpoch = err.epoch === meetingsCache.epoch() && err.scope === currentScope;
+      if (forActiveEpoch && revokedErrRef.current !== err) {
         revokedErrRef.current = err;
         void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
         clearRevokedMeetingsQueries(qc, {
@@ -279,7 +340,16 @@ export function DecisionsView(props: DecisionsViewProps) {
     } else if (!err) {
       revokedErrRef.current = null;
     }
-  }, [decisionsQuery.error, serverUrl, orgSlug, userId, qc, decisionsQueryKey, onScopeRevoked]);
+  }, [
+    decisionsQuery.error,
+    serverUrl,
+    orgSlug,
+    userId,
+    currentScope,
+    qc,
+    decisionsQueryKey,
+    onScopeRevoked,
+  ]);
 
   const pages = decisionsQuery.data?.pages ?? [];
   const firstPage = pages[0] ?? null;
@@ -333,10 +403,47 @@ export function DecisionsView(props: DecisionsViewProps) {
     [debouncedQuery, seriesTitleMap, locale, onOpenMeeting],
   );
 
-  const errorReason = decisionsQuery.isError ? (decisionsQuery.error.reason ?? null) : null;
-  const effectiveOffline = isReadOnly || errorReason === 'offline';
+  // A stale-session rejection is not a user-visible failure: the session change that caused it
+  // wipes this view, and the next live read replaces it (#10438).
+  const visibleError =
+    decisionsQuery.isError && decisionsQuery.error.stale !== true ? decisionsQuery.error : null;
+  const errorReason = visibleError ? (visibleError.reason ?? null) : null;
+  // Only the device's offline read-only mode hides the controls; a transient offline fetch failure
+  // keeps search, filters and Retry available (#10438).
+  const effectiveOffline = isReadOnly;
   const hasLoadedData = Boolean(decisionsQuery.data && rows.length > 0);
-  const fatalError = decisionsQuery.isError && !hasLoadedData;
+  const fatalError = visibleError !== null && !hasLoadedData;
+  const staleOnly = decisionsQuery.isError && visibleError === null;
+  const isBusy = decisionsQuery.isFetching || decisionsQuery.isFetchingNextPage;
+
+  const runLocked = (start: () => Promise<unknown>) => {
+    if (fetchLockRef.current || isBusy) return;
+    fetchLockRef.current = true;
+    const seq = ++fetchLockSeqRef.current;
+    const release = () => {
+      if (fetchLockSeqRef.current === seq) fetchLockRef.current = false;
+    };
+    try {
+      void start().then(release, release);
+    } catch {
+      release();
+    }
+  };
+
+  const handleRefresh = () => {
+    if (!canView || isReadOnly) return;
+    runLocked(() => decisionsQuery.refetch());
+  };
+
+  const handleRetry = () => {
+    if (!canView || isReadOnly) return;
+    runLocked(() => decisionsQuery.refetch());
+  };
+
+  const handleLoadMore = () => {
+    if (!decisionsQuery.hasNextPage) return;
+    runLocked(() => decisionsQuery.fetchNextPage());
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -354,11 +461,7 @@ export function DecisionsView(props: DecisionsViewProps) {
               !decisionsQuery.isPending &&
               !decisionsQuery.isFetchingNextPage
             }
-            onRefresh={() => {
-              if (canView && !isReadOnly) {
-                void decisionsQuery.refetch();
-              }
-            }}
+            onRefresh={handleRefresh}
           />
         }
         ListHeaderComponent={
@@ -498,31 +601,40 @@ export function DecisionsView(props: DecisionsViewProps) {
                   </View>
                 ) : null}
 
-                {decisionsQuery.isError ? (
+                {visibleError ? (
                   <View style={{ gap: 8 }}>
-                    <Banner tone="danger">
-                      <Body tone="danger">
-                        {errorReason === 'rate-limited' && decisionsQuery.error.retryAfterSeconds
+                    <Banner tone={errorReason === 'offline' ? 'warn' : 'danger'}>
+                      <Body tone={errorReason === 'offline' ? 'warning' : 'danger'}>
+                        {errorReason === 'rate-limited' && visibleError.retryAfterSeconds
                           ? t('meetings.detail.error.rateLimitedWait', {
-                              seconds: String(decisionsQuery.error.retryAfterSeconds),
+                              seconds: String(visibleError.retryAfterSeconds),
                             })
                           : errorReason === 'rate-limited' || errorReason === 'kernel-step-up'
                             ? t(safeMeetingErrorKey(errorReason))
-                            : t('meetings.decisions.error')}
+                            : errorReason === 'offline'
+                              ? t('meetings.decisions.offline')
+                              : t('meetings.decisions.error')}
                       </Body>
                     </Banner>
                     <SecondaryButton
                       label={t('meetings.decisions.retry')}
-                      onPress={() => void decisionsQuery.refetch()}
+                      busy={isBusy}
+                      onPress={handleRetry}
                     />
                   </View>
+                ) : staleOnly && !hasLoadedData ? (
+                  <SecondaryButton
+                    label={t('meetings.decisions.retry')}
+                    busy={isBusy}
+                    onPress={handleRetry}
+                  />
                 ) : null}
               </View>
             )}
           </View>
         }
         ListEmptyComponent={
-          !canView || effectiveOffline || fatalError ? undefined : decisionsQuery.isPending ? (
+          !canView || effectiveOffline || fatalError || staleOnly ? undefined : decisionsQuery.isPending ? (
             <View style={{ paddingVertical: 24, alignItems: 'center', gap: 10 }}>
               <ActivityIndicator accessibilityLabel={t('meetings.decisions.loading')} />
               <Body tone="muted">{t('meetings.decisions.loading')}</Body>
@@ -553,7 +665,7 @@ export function DecisionsView(props: DecisionsViewProps) {
                       : t('meetings.decisions.loadMore')
                   }
                   busy={decisionsQuery.isFetchingNextPage}
-                  onPress={() => void decisionsQuery.fetchNextPage()}
+                  onPress={handleLoadMore}
                 />
               ) : null}
             </View>
