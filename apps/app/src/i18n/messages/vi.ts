@@ -33854,7 +33854,7 @@ export const vi = {
           },
           hints: {
             n8n: 'Dùng một bước Code để tạo chữ ký HMAC-SHA256 trên chuỗi timestamp + "." + rawBody, sau đó gửi headers và rawBody qua bước HTTP Request.',
-            zapier_make: 'Ký chuỗi JSON gốc bằng HMAC-SHA256 rồi gửi POST kèm x-ludy-timestamp, x-ludy-delivery và x-ludy-signature.',
+            zapier_make: 'Ký chuỗi JSON gốc bằng HMAC-SHA256 trong bước Code hoặc Crypto, rồi gửi POST kèm đầy đủ header xác thực bên dưới.',
             external_reviews: 'Gửi một đánh giá đơn lẻ hoặc một lô tối đa 20 đánh giá trong mảng items từ Google Reviews, Trustpilot hoặc bộ kết nối đánh giá ngoài.',
             curl: 'Chạy lệnh curl có ký sẵn này trên terminal để kiểm tra nhanh điểm nhận webhook và chữ ký.',
           },

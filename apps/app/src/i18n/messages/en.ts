@@ -33830,7 +33830,7 @@ export const en = {
           },
           hints: {
             n8n: 'Add a Code node to compute the HMAC-SHA256 signature over timestamp + "." + rawBody, then pass the headers and rawBody to an HTTP Request node.',
-            zapier_make: 'Sign the raw JSON body with HMAC-SHA256, then POST with x-ludy-timestamp, x-ludy-delivery, and x-ludy-signature.',
+            zapier_make: 'Sign the raw JSON body with HMAC-SHA256 in a Code or Crypto step, then send POST with the signed webhook headers below.',
             external_reviews: 'Send a single review object or a batch of up to 20 reviews in an items array from Google Reviews, Trustpilot, or your own review connector.',
             curl: 'Run this signed curl command from a terminal to verify your webhook endpoint and signature headers.',
           },
