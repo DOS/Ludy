@@ -133,9 +133,9 @@ vi.mock('@ludy/ui/components/dialog', async () => {
 
 vi.mock('@ludy/ui/components/tabs', async () => {
   const { createContext, createElement: h, useContext } = await import('react');
-  const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
+  const TabsCtx = createContext<{ value: string; onValueChange?: ((v: string) => void) | undefined }>({ value: '' });
   return {
-    Tabs: ({ value, onValueChange, children, ...rest }: { value: string; onValueChange?: (v: string) => void; children?: ReactNode; [k: string]: unknown }) =>
+    Tabs: ({ value, onValueChange, children, ...rest }: { value: string; onValueChange?: ((v: string) => void) | undefined; children?: ReactNode; [k: string]: unknown }) =>
       h(TabsCtx.Provider, { value: { value, onValueChange } }, h('div', rest, children)),
     TabsList: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', { role: 'tablist', ...rest }, children),
     TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode; [k: string]: unknown }) => {
