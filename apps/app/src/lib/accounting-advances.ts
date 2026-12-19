@@ -101,9 +101,20 @@ export interface DraftClaimEvaluation {
   hasMissingInvoice: boolean;
 }
 
+// Mirrors backend modules/finance/src/domain/non-cash-payment.ts fold(): strips Vietnamese diacritics and maps đ/Đ -> d.
+function foldVietnamese(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
+}
+
 // Mirrors backend modules/finance/src/domain/employee-advance.ts & non-cash-payment.ts:
-// flags cash lines >= 5M VND (or >= 20M VND before 2025-07-01), including same-day same-vendor cumulative cash payments,
-// as well as lines claiming deductible VAT > 0 without an invoice number.
+// - flags non-bank lines >= 5M VND (or >= 20M VND before 2025-07-01);
+// - includes bank lines in the same-day same-vendor cumulative 5M sum while only flagging non-bank lines;
+// - folds Vietnamese diacritics on vendorName when vendorTaxCode is blank;
+// - flags lines with VAT > 0 and no invoice number (matching backend missingVatInvoice).
 export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[]): DraftClaimEvaluation {
   let totalNet = new Decimal(0);
   let totalVat = new Decimal(0);
@@ -132,9 +143,9 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
     totalVat = totalVat.plus(safeVat);
     totalAmount = totalAmount.plus(total);
 
-    const taxCode = line.vendorTaxCode.trim().toLowerCase();
-    const vendorName = line.vendorName.trim().toLowerCase();
-    const vendorKey = taxCode ? `tax:${taxCode}` : vendorName ? `name:${vendorName}` : null;
+    const taxCode = line.vendorTaxCode.trim();
+    const foldedVendorName = taxCode.length === 0 ? foldVietnamese(line.vendorName.trim()) : '';
+    const vendorKey = taxCode.length > 0 ? `tax:${taxCode}` : foldedVendorName.length > 0 ? `party:${foldedVendorName}` : null;
 
     lineTotals.push({
       lineNo: i + 1,
@@ -148,33 +159,45 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
     });
   }
 
-  // Group same-day same-vendor cash lines for Decree 181/2025/ND-CP cumulative 5M VND check.
-  const sameDayVendorCash = new Map<string, { sum: InstanceType<typeof Decimal>; threshold: InstanceType<typeof Decimal>; lineNos: number[] }>();
+  // Mirrors backend findPaymentChecks(): group ALL lines (both bank and non-bank) by same vendor & same date
+  // for Decree 181/2025/ND-CP cumulative 5M VND check, while only flagging non-bank lines.
+  const sameDayVendorGroups = new Map<string, typeof lineTotals>();
   const nonCashSet = new Set<number>();
 
   for (const item of lineTotals) {
-    if (item.paymentMethod !== 'cash') continue;
     const threshold = money(nonCashThresholdForDate(item.date || NON_CASH_VAT_EFFECTIVE_DATE));
-    if (item.total.greaterThanOrEqualTo(threshold)) {
+    if (item.paymentMethod !== 'bank' && item.total.greaterThanOrEqualTo(threshold)) {
       nonCashSet.add(item.lineNo);
     }
     if (item.vendorKey && item.date) {
-      const groupKey = `${item.date}|${item.vendorKey}`;
-      const prev = sameDayVendorCash.get(groupKey);
-      if (prev) {
-        prev.sum = prev.sum.plus(item.total);
-        prev.lineNos.push(item.lineNo);
+      const groupKey = `${item.vendorKey}\0${item.date}`;
+      const list = sameDayVendorGroups.get(groupKey);
+      if (list) {
+        list.push(item);
       } else {
-        sameDayVendorCash.set(groupKey, { sum: item.total, threshold, lineNos: [item.lineNo] });
+        sameDayVendorGroups.set(groupKey, [item]);
       }
     }
   }
 
-  for (const group of sameDayVendorCash.values()) {
-    if (group.lineNos.length > 1 && group.sum.greaterThanOrEqualTo(group.threshold)) {
-      for (const lineNo of group.lineNos) {
-        nonCashSet.add(lineNo);
+  for (const group of sameDayVendorGroups.values()) {
+    if (group.length < 2) continue;
+    const first = group[0];
+    if (!first) continue;
+    const threshold = money(nonCashThresholdForDate(first.date || NON_CASH_VAT_EFFECTIVE_DATE));
+    let dayTotal = new Decimal(0);
+    let hasNonBank = false;
+    for (const item of group) {
+      dayTotal = dayTotal.plus(item.total);
+      if (item.total.greaterThan(0) && item.paymentMethod !== 'bank') {
+        hasNonBank = true;
       }
+    }
+    if (!hasNonBank || !dayTotal.greaterThanOrEqualTo(threshold)) continue;
+    for (const item of group) {
+      if (!item.total.greaterThan(0)) continue;
+      if (item.paymentMethod === 'bank') continue;
+      nonCashSet.add(item.lineNo);
     }
   }
 
@@ -185,7 +208,7 @@ export function evaluateDraftClaimLines(lines: readonly DraftExpenseClaimLine[])
     if (item.vat.greaterThan(0) && nonCashSet.has(item.lineNo)) {
       nonCashVatRiskLineNos.push(item.lineNo);
     }
-    if (item.vat.greaterThan(0) && item.vatDeductible && !item.hasInvoiceNumber) {
+    if (item.vat.greaterThan(0) && !item.hasInvoiceNumber) {
       missingVatInvoiceLineNos.push(item.lineNo);
     }
   }
