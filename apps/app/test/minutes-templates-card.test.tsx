@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { TEMPLATES_ACTIVE_MAX, sectionsToText, type MinutesTemplateCopy, type MinutesTemplateView } from '@ludy/kernel-contract';
+import { SECTION_HINT_MAX, SECTION_TITLE_MAX, TEMPLATES_ACTIVE_MAX, TEMPLATE_NAME_MAX, sectionsToText, type MinutesTemplateCopy, type MinutesTemplateView } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -29,7 +29,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
 });
 
-const { MinutesTemplatesCard } = await import('../src/components/minutes-templates.tsx');
+const { MinutesTemplatesCard, templateFormReady } = await import('../src/components/minutes-templates.tsx');
 const { SummaryText, TemplatePicker } = await import('../src/components/meeting-results.tsx');
 
 const at = '2026-11-17T00:00:00.000Z';
@@ -189,5 +189,23 @@ describe('the published summary of a custom meeting', () => {
     expect(html).toContain('Nội dung một.');
     expect(html).not.toContain('<img');
     expect(html).not.toMatch(/<[a-z]+[^>]*onerror/i);
+  });
+});
+
+describe('the form is ready to save only inside the length limits (#10070)', () => {
+  const ok = [{ title: 'Kết quả', hint: '' }];
+  it('accepts a template inside every limit', () => {
+    expect(templateFormReady('Giao ban', ok)).toBe(true);
+  });
+  it('refuses an empty name or title and a form with no section', () => {
+    expect(templateFormReady('  ', ok)).toBe(false);
+    expect(templateFormReady('Giao ban', [{ title: ' ', hint: '' }])).toBe(false);
+    expect(templateFormReady('Giao ban', [])).toBe(false);
+  });
+  it('measures the name, a title and a hint in code points, so astral characters count once', () => {
+    expect(templateFormReady('😀'.repeat(TEMPLATE_NAME_MAX), ok)).toBe(true);
+    expect(templateFormReady('😀'.repeat(TEMPLATE_NAME_MAX + 1), ok)).toBe(false);
+    expect(templateFormReady('Giao ban', [{ title: 'a'.repeat(SECTION_TITLE_MAX + 1), hint: '' }])).toBe(false);
+    expect(templateFormReady('Giao ban', [{ title: 'a', hint: 'b'.repeat(SECTION_HINT_MAX + 1) }])).toBe(false);
   });
 });

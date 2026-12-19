@@ -3,7 +3,7 @@
 // are code's, made by the kernel. Archive only: an archived template is listed read only and a meeting that used it keeps its own copy. The card says in one line that a template is
 // layout, not a place for names or personal details, because every member reads the active ones and Vy reads the hints.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   SECTIONS_MAX,
@@ -32,6 +32,7 @@ import {
   templateCounts,
   type TemplateStatusFilter,
 } from '../lib/meeting-settings-workbench.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import { toast } from '../lib/toast.ts';
 
 const refresh = () => {
@@ -39,23 +40,67 @@ const refresh = () => {
 };
 
 // Focus the first matching control once React has drawn it: a removed or moved control would otherwise drop the keyboard user back to the top of the page (WCAG 2.4.3).
-function focusLater(...ids: string[]): void {
-  requestAnimationFrame(() => {
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (el) {
-        el.focus();
-        return;
+// The frames it asks for are cancelled when the component unmounts first, so a closed form never has a focus call land after it.
+function useFocusLater(): (...ids: string[]) => void {
+  const frames = useRef(new Set<number>());
+  useEffect(() => {
+    const open = frames.current;
+    return () => {
+      for (const f of open) cancelAnimationFrame(f);
+      open.clear();
+    };
+  }, []);
+  return useCallback((...ids: string[]) => {
+    const frame = requestAnimationFrame(() => {
+      frames.current.delete(frame);
+      for (const id of ids) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.focus();
+          return;
+        }
       }
-    }
-  });
+    });
+    frames.current.add(frame);
+  }, []);
 }
 
+// True while the component is mounted: an async onSuccess must not set state or focus after it is gone.
+function useMounted(): { readonly current: boolean } {
+  const ref = useRef(true);
+  useEffect(() => {
+    ref.current = true;
+    return () => {
+      ref.current = false;
+    };
+  }, []);
+  return ref;
+}
+
+let draftCounter = 0;
+const nextClientId = (): string => `d${++draftCounter}`;
+
 interface DraftSection {
+  // A stable identity for the row's React key, so moving or removing a new section never hands its input to a neighbour.
+  clientId: string;
   // Present for a section the template already has (it keeps its key), absent for a new one.
   key?: string;
   title: string;
   hint: string;
+}
+
+// Whether the typed template may be saved: names, titles and hints are measured in code points after cleaning, as the kernel does, so a pasted or astral-character text over a limit never reaches Save.
+export function templateFormReady(name: string, sections: readonly { title: string; hint: string }[]): boolean {
+  const cleanName = cleanTemplateText(name);
+  return (
+    cleanName !== '' &&
+    codePointLength(cleanName) <= TEMPLATE_NAME_MAX &&
+    sections.length > 0 &&
+    sections.every((s) => {
+      const title = cleanTemplateText(s.title);
+      return title !== '' && codePointLength(title) <= SECTION_TITLE_MAX && codePointLength(cleanTemplateText(s.hint)) <= SECTION_HINT_MAX;
+    })
+  );
 }
 
 function TemplateForm({
@@ -74,10 +119,16 @@ function TemplateForm({
   onCancel?: () => void;
 }) {
   const t = useTranslations('minutesTemplates');
+  const focusLater = useFocusLater();
+  const submitting = useRef(false);
+  // The lock opens again once the save has finished (or failed), so a retry works.
+  useEffect(() => {
+    if (!pending) submitting.current = false;
+  }, [pending]);
   const idBase = template?.id ?? 'new';
   const [name, setName] = useState(template?.name ?? '');
   const [sections, setSections] = useState<DraftSection[]>(
-    template ? template.sections.map((s) => ({ key: s.key, title: s.title, hint: s.hint })) : [{ title: '', hint: '' }],
+    template ? template.sections.map((s) => ({ clientId: nextClientId(), key: s.key, title: s.title, hint: s.hint })) : [{ clientId: nextClientId(), title: '', hint: '' }],
   );
   const change = (i: number, patch: Partial<DraftSection>) => setSections((all) => all.map((s, at) => (at === i ? { ...s, ...patch } : s)));
   const move = (i: number, by: -1 | 1) => {
@@ -99,17 +150,19 @@ function TemplateForm({
   };
   const duplicateIndexes = duplicateSectionTitleIndexes(sections);
   const nameLength = codePointLength(cleanTemplateText(name));
-  const ready =
-    cleanTemplateText(name) !== '' &&
-    sections.length > 0 &&
-    sections.every((s) => cleanTemplateText(s.title) !== '') &&
-    duplicateIndexes.size === 0;
+  const ready = templateFormReady(name, sections) && duplicateIndexes.size === 0;
   return (
     <form
       className="mt-3 space-y-3 rounded-lg border p-3"
+      onKeyDown={(e) => {
+        // The Enter that confirms a Vietnamese IME word must not save the form.
+        if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault();
+      }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (ready) onSubmit(name, sections);
+        if (!ready || pending || submitting.current) return;
+        submitting.current = true;
+        onSubmit(name, sections);
       }}
     >
       <div className="space-y-1">
@@ -129,6 +182,7 @@ function TemplateForm({
           className="max-md:min-h-11"
           value={name}
           maxLength={TEMPLATE_NAME_MAX}
+          disabled={pending}
           onChange={(e) => setName(e.target.value)}
         />
       </div>
@@ -146,7 +200,7 @@ function TemplateForm({
           const hintLength = codePointLength(cleanTemplateText(s.hint));
           const isDuplicateTitle = duplicateIndexes.has(i);
           return (
-            <li key={s.key ?? `new-${i}`} className="space-y-1 rounded border p-2" data-testid="minutes-template-section">
+            <li key={s.clientId} className="space-y-1 rounded border p-2" data-testid="minutes-template-section">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <label htmlFor={`mt-title-${idBase}-${i}`} className="text-xs font-medium">
@@ -163,7 +217,7 @@ function TemplateForm({
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
-                    disabled={i === 0}
+                    disabled={pending || i === 0}
                     aria-label={t('moveUp', { n: String(i + 1) })}
                     onClick={() => move(i, -1)}
                   >
@@ -175,7 +229,7 @@ function TemplateForm({
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
-                    disabled={i === sections.length - 1}
+                    disabled={pending || i === sections.length - 1}
                     aria-label={t('moveDown', { n: String(i + 1) })}
                     onClick={() => move(i, 1)}
                   >
@@ -186,7 +240,7 @@ function TemplateForm({
                     size="sm"
                     variant="ghost"
                     className="max-md:min-h-11 max-md:min-w-11"
-                    disabled={sections.length === 1}
+                    disabled={pending || sections.length === 1}
                     aria-label={t('removeSectionN', { n: String(i + 1) })}
                     onClick={() => remove(i)}
                   >
@@ -199,6 +253,7 @@ function TemplateForm({
                 className="max-md:min-h-11"
                 value={s.title}
                 maxLength={SECTION_TITLE_MAX}
+                disabled={pending}
                 aria-invalid={isDuplicateTitle || undefined}
                 aria-describedby={isDuplicateTitle ? `mt-dup-${idBase}-${i}` : undefined}
                 onChange={(e) => change(i, { title: e.target.value })}
@@ -220,6 +275,7 @@ function TemplateForm({
                 id={`mt-hint-${idBase}-${i}`}
                 value={s.hint}
                 maxLength={SECTION_HINT_MAX}
+                disabled={pending}
                 rows={2}
                 onChange={(e) => change(i, { hint: e.target.value })}
               />
@@ -234,9 +290,9 @@ function TemplateForm({
           size="sm"
           variant="outline"
           className="max-md:min-h-11 max-md:min-w-11"
-          disabled={sections.length >= SECTIONS_MAX}
+          disabled={pending || sections.length >= SECTIONS_MAX}
           onClick={() => {
-            setSections((all) => [...all, { title: '', hint: '' }]);
+            setSections((all) => [...all, { clientId: nextClientId(), title: '', hint: '' }]);
             focusLater(`mt-title-${idBase}-${sections.length}`);
           }}
         >
@@ -246,7 +302,7 @@ function TemplateForm({
           {submitLabel}
         </Button>
         {onCancel && (
-          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11 max-md:min-w-11" onClick={onCancel}>
+          <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11 max-md:min-w-11" disabled={pending} onClick={onCancel}>
             {t('cancel')}
           </Button>
         )}
@@ -265,33 +321,58 @@ function TemplateRow({
   activeNames: readonly string[];
 }) {
   const t = useTranslations('minutesTemplates');
+  const focusLater = useFocusLater();
+  const mounted = useMounted();
+  const acting = useRef(false);
   const [editing, setEditing] = useState(false);
   const update = useMutation({
     mutationFn: (v: { name: string; sections: DraftSection[] }) =>
       orpc.meetings.template.update.call({ templateId: template.id, name: v.name, sections: v.sections }),
     onSuccess: () => {
-      setEditing(false);
       refresh();
+      if (!mounted.current) return;
+      setEditing(false);
       toast(t('saved'), 'success');
       focusLater(`mt-edit-${template.id}`);
+    },
+    onSettled: () => {
+      acting.current = false;
     },
   });
   const archive = useMutation({
     mutationFn: () => orpc.meetings.template.archive.call({ templateId: template.id }),
     onSuccess: () => {
       refresh();
+      if (!mounted.current) return;
+      setEditing(false);
       toast(t('archivedDone'), 'success');
       // Its Edit and Archive buttons are gone: the focus goes to the template's name.
       focusLater(`mt-name-text-${template.id}`);
+    },
+    onSettled: () => {
+      acting.current = false;
     },
   });
   const duplicate = useMutation({
     mutationFn: () => orpc.meetings.template.create.call(duplicateTemplatePayload(template, t('copySuffix'), activeNames)),
     onSuccess: () => {
       refresh();
-      toast(t('duplicated'), 'success');
+      if (mounted.current) toast(t('duplicated'), 'success');
+    },
+    onSettled: () => {
+      acting.current = false;
     },
   });
+  const busy = update.isPending || archive.isPending || duplicate.isPending;
+  // One action at a time on a row: the ref closes the gap before React draws the pending state.
+  const run = (go: () => void) => {
+    if (acting.current || busy) return;
+    acting.current = true;
+    update.reset();
+    archive.reset();
+    duplicate.reset();
+    go();
+  };
   return (
     <li className="py-3" data-testid="minutes-template">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -312,9 +393,10 @@ function TemplateRow({
                 variant="outline"
                 className="max-md:min-h-11 max-md:min-w-11"
                 loading={duplicate.isPending}
+                disabled={busy}
                 aria-describedby={`mt-name-text-${template.id}`}
                 data-testid="minutes-templates-duplicate"
-                onClick={() => duplicate.mutate()}
+                onClick={() => run(() => duplicate.mutate())}
               >
                 {t('duplicate')}
               </Button>
@@ -330,7 +412,9 @@ function TemplateRow({
               className="max-md:min-h-11 max-md:min-w-11"
               aria-expanded={editing}
               aria-describedby={`mt-name-text-${template.id}`}
+              disabled={busy}
               onClick={() => {
+                update.reset();
                 if (!editing) focusLater(`mt-name-${template.id}`);
                 setEditing((v) => !v);
               }}
@@ -344,16 +428,17 @@ function TemplateRow({
                 variant="outline"
                 className="max-md:min-h-11 max-md:min-w-11"
                 loading={duplicate.isPending}
+                disabled={busy}
                 aria-describedby={`mt-name-text-${template.id}`}
                 data-testid="minutes-templates-duplicate"
-                onClick={() => duplicate.mutate()}
+                onClick={() => run(() => duplicate.mutate())}
               >
                 {t('duplicate')}
               </Button>
             )}
             <ConfirmDialog
               render={
-                <Button size="sm" variant="outline" className="max-md:min-h-11 max-md:min-w-11" aria-describedby={`mt-name-text-${template.id}`}>
+                <Button size="sm" variant="outline" className="max-md:min-h-11 max-md:min-w-11" disabled={busy} aria-describedby={`mt-name-text-${template.id}`}>
                   {t('archive')}
                 </Button>
               }
@@ -361,7 +446,7 @@ function TemplateRow({
               description={t('archiveDescription')}
               confirm={t('archiveConfirm')}
               destructive
-              onConfirm={() => archive.mutate()}
+              onConfirm={() => run(() => archive.mutate())}
             />
           </div>
         )}
@@ -381,8 +466,9 @@ function TemplateRow({
           submitLabel={t('save')}
           pending={update.isPending}
           error={update.error}
-          onSubmit={(name, sections) => update.mutate({ name, sections })}
+          onSubmit={(name, sections) => run(() => update.mutate({ name, sections }))}
           onCancel={() => {
+            update.reset();
             setEditing(false);
             focusLater(`mt-edit-${template.id}`);
           }}
@@ -394,15 +480,18 @@ function TemplateRow({
 
 function NewTemplate({ activeCount }: { activeCount: number }) {
   const t = useTranslations('minutesTemplates');
+  const focusLater = useFocusLater();
+  const mounted = useMounted();
   const [open, setOpen] = useState(false);
   const [round, setRound] = useState(0);
   const create = useMutation({
     mutationFn: (v: { name: string; sections: DraftSection[] }) =>
       orpc.meetings.template.create.call({ name: v.name, sections: v.sections.map(({ title, hint }) => ({ title, hint })) }),
     onSuccess: () => {
+      refresh();
+      if (!mounted.current) return;
       setOpen(false);
       setRound((r) => r + 1);
-      refresh();
       toast(t('created'), 'success');
       focusLater('mt-new-open');
     },
@@ -417,6 +506,7 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
         variant="outline"
         aria-expanded={false}
         onClick={() => {
+          create.reset();
           setOpen(true);
           focusLater('mt-name-new');
         }}
@@ -433,6 +523,7 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
       error={create.error}
       onSubmit={(name, sections) => create.mutate({ name, sections })}
       onCancel={() => {
+        create.reset();
         setOpen(false);
         focusLater('mt-new-open');
       }}
@@ -443,6 +534,7 @@ function NewTemplate({ activeCount }: { activeCount: number }) {
 // Owners and admins only: the commands are theirs (meetings.template.create, update, archive); every member reads the active templates in the meeting's picker.
 export function MinutesTemplatesCard() {
   const t = useTranslations('minutesTemplates');
+  const focusLater = useFocusLater();
   const list = useQuery(orpc.meetings.template.list.queryOptions({ input: {} }));
   const [statusFilter, setStatusFilter] = useState<TemplateStatusFilter>('all');
   const [query, setQuery] = useState('');
