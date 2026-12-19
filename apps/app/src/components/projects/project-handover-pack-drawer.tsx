@@ -633,10 +633,19 @@ function ClientHandoverTabPanel({
 
   const [selectedPortalLinkId, setSelectedPortalLinkId] = useState(defaultPortalLinkId);
 
+  // Track the last server clientSummaryMd synced into local drafts so saving Tab 2 (retro/Wiki)
+  // never wipes unsaved edits in Tab 1 when pack.updatedAt advances.
+  const lastSyncedClientRef = useRef({ packId: pack.id, clientSummaryMd: pack.clientSummaryMd });
   useEffect(() => {
-    setTitleDraft(initialTitle);
-    setSummaryDraft(pack.clientSummaryMd);
-  }, [pack.id, pack.updatedAt, initialTitle, pack.clientSummaryMd]);
+    if (
+      pack.id !== lastSyncedClientRef.current.packId ||
+      pack.clientSummaryMd !== lastSyncedClientRef.current.clientSummaryMd
+    ) {
+      lastSyncedClientRef.current = { packId: pack.id, clientSummaryMd: pack.clientSummaryMd };
+      setTitleDraft(initialTitle);
+      setSummaryDraft(pack.clientSummaryMd);
+    }
+  }, [pack.id, pack.clientSummaryMd, initialTitle]);
 
   useEffect(() => {
     if (!selectedPortalLinkId || !livePortalLinks.some((l) => l.id === selectedPortalLinkId)) {
@@ -736,6 +745,7 @@ function ClientHandoverTabPanel({
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
 
   const summaryLength = effectiveSummaryForSave.trim().length;
+  const overClientSummaryMax = effectiveSummaryForSave.length > PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX;
   const overPortalLimit = summaryLength > PROJECT_PORTAL_UPDATE_BODY_MAX;
   const selectedPortalLink = livePortalLinks.find((l) => l.id === selectedPortalLinkId) ?? livePortalLinks[0] ?? null;
 
@@ -765,12 +775,11 @@ function ClientHandoverTabPanel({
   const mutationError = saveClientMutation.error ?? approveMutation.error ?? publishMutation.error;
 
   const handleSaveClient = () => {
-    if (!canEditClientSummary || saveClientMutation.isPending) return;
-    const nextSummary = effectiveSummaryForSave.slice(0, PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX);
+    if (!canEditClientSummary || saveClientMutation.isPending || overClientSummaryMax) return;
     saveClientMutation.mutate({
       projectId: project.id,
       packId: pack.id,
-      clientSummaryMd: nextSummary,
+      clientSummaryMd: effectiveSummaryForSave,
       idempotencyKey: crypto.randomUUID(),
     });
   };
@@ -982,7 +991,7 @@ function ClientHandoverTabPanel({
               size="sm"
               className="min-h-11 md:min-h-8"
               loading={saveClientMutation.isPending}
-              disabled={!isDirty || saveClientMutation.isPending}
+              disabled={!isDirty || overClientSummaryMax || saveClientMutation.isPending}
               onClick={handleSaveClient}
               data-testid="handover-save-client-btn"
             >
@@ -990,11 +999,15 @@ function ClientHandoverTabPanel({
             </Button>
           )}
         </div>
-        {overPortalLimit && (
+        {overClientSummaryMax ? (
+          <p className="text-xs text-destructive" role="alert">
+            {t('summaryOverMaxLimit', { max: PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX })}
+          </p>
+        ) : overPortalLimit ? (
           <p className="text-xs text-destructive" role="alert">
             {t('summaryOverPortalLimit', { max: PROJECT_PORTAL_UPDATE_BODY_MAX })}
           </p>
-        )}
+        ) : null}
       </div>
 
       {/* Print/PDF & Manager Approval / Portal Publish controls */}
@@ -1361,11 +1374,26 @@ function InternalRetroTabPanel({
   const [wikiTitleDraft, setWikiTitleDraft] = useState('');
   const [wikiDocKind, setWikiDocKind] = useState<'note' | 'sop'>('note');
 
+  const baselineActionItemsJson = useMemo(
+    () => serializeActionItemsForCompare(toActionItemDraftRows(pack.retroActionItems)),
+    [pack.retroActionItems],
+  );
+  const retroSyncKey = `${pack.retroWhatWentWell}\0${pack.retroWhatToImprove}\0${baselineActionItemsJson}`;
+
+  // Track the last server retro payload synced into local drafts so saving Tab 1 (client summary)
+  // or background refetches with identical data never wipe unsaved edits in Tab 2.
+  const lastSyncedRetroRef = useRef({ packId: pack.id, retroSyncKey });
   useEffect(() => {
-    setWentWellDraft(pack.retroWhatWentWell);
-    setImproveDraft(pack.retroWhatToImprove);
-    setActionItemsDraft(toActionItemDraftRows(pack.retroActionItems));
-  }, [pack.id, pack.updatedAt]);
+    if (
+      pack.id !== lastSyncedRetroRef.current.packId ||
+      retroSyncKey !== lastSyncedRetroRef.current.retroSyncKey
+    ) {
+      lastSyncedRetroRef.current = { packId: pack.id, retroSyncKey };
+      setWentWellDraft(pack.retroWhatWentWell);
+      setImproveDraft(pack.retroWhatToImprove);
+      setActionItemsDraft(toActionItemDraftRows(pack.retroActionItems));
+    }
+  }, [pack.id, retroSyncKey, pack.retroWhatWentWell, pack.retroWhatToImprove, pack.retroActionItems]);
 
   const applyRetroDraft = (draft: HandoverPackVyRetroDraft) => {
     if (draft.retroWhatWentWell !== undefined) {
@@ -1398,10 +1426,6 @@ function InternalRetroTabPanel({
   const canEditClientSummary =
     canWrite && !isArchived && pack.status !== 'published_to_portal' && (pack.status !== 'approved' || canManage);
 
-  const baselineActionItemsJson = useMemo(
-    () => serializeActionItemsForCompare(toActionItemDraftRows(pack.retroActionItems)),
-    [pack.retroActionItems],
-  );
   const currentActionItemsJson = useMemo(
     () => serializeActionItemsForCompare(actionItemsDraft),
     [actionItemsDraft],

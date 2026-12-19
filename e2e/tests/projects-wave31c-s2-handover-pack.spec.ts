@@ -160,8 +160,9 @@ test('Wave 31C Slice 2 E2E: Client Handover Pack drawer, Wiki save, Portal publi
     await expect(preview).toContainText(clientSummaryLine);
     await drawer.getByTestId('handover-summary-mode-edit').click();
 
-    await drawer.getByTestId('handover-save-client-btn').click();
-    await expect(drawer.getByTestId('handover-save-client-btn')).toBeDisabled({ timeout: 10_000 });
+    // Leave Tab 1 edits unsaved across Step 3 to verify saving Tab 2 (retro/Wiki) never wipes Tab 1 drafts.
+    await expect(drawer.getByTestId('handover-save-client-btn')).toBeEnabled();
+    await expect(drawer.getByTestId('handover-approve-btn')).toBeDisabled();
   });
 
   await test.step('Step 3: Edit Internal Retrospective & save to project Wiki in 1 click', async () => {
@@ -187,10 +188,18 @@ test('Wave 31C Slice 2 E2E: Client Handover Pack drawer, Wiki save, Portal publi
     expect(href).toContain(`/${slug}/notes`);
   });
 
-  await test.step('Step 4: Approve pack, publish to Client Portal with confirmation, and verify Print/PDF client-safety', async () => {
+  await test.step('Step 4: Verify unsaved Tab 1 draft survived, save, approve, publish & verify Print/PDF client-safety', async () => {
     const drawer = page.getByTestId('project-handover-pack-drawer');
     await drawer.getByTestId('handover-tab-client').click();
     await expect(drawer.getByTestId('handover-client-tab-panel')).toBeVisible();
+
+    // Unsaved Tab 1 edits must survive pack.updatedAt changes from Tab 2 retro/Wiki saves.
+    await expect(drawer.getByTestId('handover-client-title-input')).toHaveValue(clientTitle);
+    await expect(drawer.getByTestId('handover-client-summary-textarea')).toHaveValue(
+      new RegExp(clientSummaryLine),
+    );
+    await drawer.getByTestId('handover-save-client-btn').click();
+    await expect(drawer.getByTestId('handover-save-client-btn')).toBeDisabled({ timeout: 10_000 });
 
     await drawer.getByTestId('handover-approve-btn').click();
     await expect(drawer.getByTestId('handover-pack-status-badge')).toContainText('Đã duyệt', { timeout: 15_000 });

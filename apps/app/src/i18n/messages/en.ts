@@ -29417,6 +29417,7 @@ export const en = {
       summaryPlaceholder: 'Summarize delivered outcomes, completed milestones, and client handoff notes...',
       summaryCharCount: '{count, number}/{max, number} client portal characters',
       summaryOverPortalLimit: 'Content exceeds the {max, number}-character Client Portal limit. Shorten it before publishing.',
+      summaryOverMaxLimit: 'Content exceeds the maximum {max, number}-character limit. Shorten it before saving.',
       modeEdit: 'Edit',
       modePreview: 'Preview',
       previewEmpty: 'No summary content to preview yet.',

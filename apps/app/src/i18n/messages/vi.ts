@@ -29440,6 +29440,7 @@ export const vi = {
       summaryPlaceholder: 'Tóm tắt kết quả bàn giao, cột mốc hoàn thành và ghi chú hướng dẫn cho khách hàng...',
       summaryCharCount: '{count, number}/{max, number} ký tự cổng khách hàng',
       summaryOverPortalLimit: 'Nội dung vượt quá giới hạn {max, number} ký tự của Cổng khách hàng. Vui lòng rút gọn trước khi công bố.',
+      summaryOverMaxLimit: 'Nội dung vượt quá giới hạn tối đa {max, number} ký tự. Vui lòng rút gọn trước khi lưu.',
       modeEdit: 'Chỉnh sửa',
       modePreview: 'Xem trước',
       previewEmpty: 'Chưa có nội dung tóm tắt để xem trước.',
