@@ -53,6 +53,8 @@ const MACHINERY = new Set([
   'ludy_ads.ad_token_seal',
   // #9548: definer-only CredentialBroker-sealed API key envelope per BYO CRM enrichment connector: reached only by definers, RLS enabled, zero login role grants.
   'ludy_crm.enrichment_connector_secret',
+  // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org per-UTC-day transactional API send counter (definer-only, RLS enabled, zero login role grants). Lands before its table (PENDING_TABLES).
+  'ludy_email.api_daily_usage',
   // #540 (Email E3): the sealed DKIM private key of a sender domain, one per domain: reached only by the dkim_key_put definer, RLS enabled, no login role grant.
   'ludy_email.dkim_key',
   // #542 (Email E5): single-use hashed double opt-in confirmation token (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
@@ -77,6 +79,8 @@ const MACHINERY = new Set([
   // #3024: the deliveries of a grant's wake-up (ids, dates and amounts only) and the signal keys already sent for it: reached only by definers, no login role grant. Land before their tables (PENDING_TABLES).
   'ludy_kernel.agent_wake_delivery',
   'ludy_kernel.agent_wake_signal_seen',
+  // #10368 (Unified org API keys, Step 0): scoped org API keys storing SHA-256 key hashes only (key_sha256): reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_kernel.api_key',
   'ludy_kernel.auth_session_org',
   'ludy_kernel.calendar_credential',
   // #7291 (step 0): the hand-off queue of gateway agents still to be ended once an org's entitlement row is purged (an agent id only, no personal data): reached only by worker definers, RLS enabled, zero login role grants.
@@ -175,6 +179,8 @@ const PENDING_TABLES = new Set<string>([
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
   // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
+  // #10368 (External Email API v1 Slice 1, Step 0): atomic per-org daily API send counter (MACHINERY).
+  'ludy_email.api_daily_usage',
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -220,6 +226,8 @@ const PENDING_TABLES = new Set<string>([
   // Stage 13 HR (#6740, #6741, #6742): all three Stage 13 features (BHXH C12 reconcile #6741, PIT finalization #6742, and 3-step SME performance appraisal #6740) are graduated to active RLS checks.
   // Stage 12 HR (#6670, #6671, #6672, #6673 promoted): #6671 (approval_delegation) landed in 20270504110000 alongside 12A/12C/12D and is covered by active RLS checks.
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
+  // #10368 (Unified org API keys, Step 0): definer-only MACHINERY storing SHA-256 hashes only.
+  'ludy_kernel.api_key',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
@@ -1034,6 +1042,9 @@ const einvoiceTaxCode = () => String(1_000_000_000 + einvoiceTaxSeq++);
 // Stock items (#2512) are unique per entity by code, and an alias by its key: each seeded one takes the next.
 let stockSeq = 0;
 const stockCode = () => `SP${(stockSeq++).toString().padStart(5, '0')}`;
+// External Email API daily usage (#10368) is unique per (org_id, day): each seeded row takes a distinct UTC date.
+let emailApiDailyUsageDaySeq = 0;
+const nextEmailApiDailyUsageDay = () => new Date(Date.UTC(2026, 0, 1 + ++emailApiDailyUsageDaySeq)).toISOString().slice(0, 10);
 // A closed month of stock (#2513) is unique per entity and month: each seeded one takes the next month from January 2000.
 let stockMonthSeq = 0;
 const stockMonth = () => {
@@ -2998,6 +3009,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #10368 (External Email API v1 Slice 1, Step 0): definer-only per-org UTC daily API send counter (MACHINERY). Lands in PENDING_TABLES before its migration.
+  'ludy_email.api_daily_usage': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        day: nextEmailApiDailyUsageDay(),
+        sent_count: 1,
+      },
+    }),
   },
   // #544 (Email E7, step 1 of 2): campaign audiences (manual/imported lists and saved-filter segments). Lands in PENDING_TABLES before its migration.
   'ludy_email.audience': {
@@ -6829,6 +6851,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_kernel.ai_step': {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), feature: 'social.draft', module: 'social', outcome: 'succeeded', input_tokens: 1, output_tokens: 1, cost: '0.000000' },
+    }),
+  },
+  // #10368 (Unified org API keys, Step 0): definer-only MACHINERY storing SHA-256 key hashes only. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.api_key': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix org API key ${tag()}`,
+        key_prefix: `ludy_${'ak'}_${'0'.repeat(8)}`,
+        key_sha256: hex64(),
+        scopes: '{email:send,email:read}',
+        created_by: o.owner,
+      },
     }),
   },
   'ludy_kernel.audit_event': {

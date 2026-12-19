@@ -52,7 +52,42 @@ interface PendingEntry {
 // #10095 (Stage 38B S38B-2): all 7 ludy_hr.public_kiosk_* definers graduated to CHECKED below.
 // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): ludy_projects.portal_document_request_preflight and portal_document_request_record_upload graduated to CHECKED below.
 // #10247 (Wave 35B Slice 102): ludy_sign.public_request_otp(text,text,text) graduated to CHECKED below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  // #10368 (External Email API v1 Slice 1, Step 0 pre-registration): orgless ludy_app definers enforcing ludy_kernel.org_app_on(..., 'email') + entitledTo(..., 'email') in email-api-v1.ts.
+  {
+    fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10368 (External Email API v1 send context resolver, Slice 1 PR pending)',
+    expires: '2027-06-30',
+  },
+  {
+    fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10368 (External Email API v1 idempotent transactional send, Slice 1 PR pending)',
+    expires: '2027-06-30',
+  },
+  {
+    fn: 'ludy_email.api_v1_message_get(text,uuid)',
+    app: 'email',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'email-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10368 (External Email API v1 message status lookup, Slice 1 PR pending)',
+    expires: '2027-06-30',
+  },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -105,6 +140,31 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_messenger.reopen_dm_channel(uuid)',
     'sealed-context definer re-attaching missing channel_member rows for an existing 1:1 DM between ctx_user_id and a verified tenant_member peer in ctx_org_id; reachable only after Runtime MODULE_OFF check in messenger.dm.open (#9580)',
     { reason: '#9580 (Phase 2A Ludy Messenger core DM reopen helper, Step 1 PR #9585 pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.api_key_authenticate(text,text)',
+    'ludy_kernel core unified org API key authenticator (parameterized by p_module, so module-specific enforcement is verified by pgTAP and by each PENDING_CHECKED module definer plus edge entitledTo checks, #10368)',
+    { reason: '#10368 (Unified org API key authenticator, Slice 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); reachable only through authenticated org API key creation command (#10368)',
+    { reason: '#10368 (Unified org API key insert definer, Slice 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.api_key_list()',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); returns metadata without key_sha256 only through authenticated org API key list query (#10368)',
+    { reason: '#10368 (Unified org API key list definer, Slice 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.api_key_revoke(uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_user_id, owner/admin role, and user actor); revokes key in ctx_org_id only through authenticated org API key revoke command (#10368)',
+    { reason: '#10368 (Unified org API key revoke definer, Slice 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_email.api_daily_usage_today()',
+    'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)',
+    { reason: '#10368 (External Email API v1 daily usage reader, Slice 1 PR pending)', expires: '2027-06-30' },
   ],
 ];
 
@@ -1417,6 +1477,14 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         let blockGateRe: RegExp;
         if (entry.callerFile === 'sign-api-v1.ts') {
           blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
+        } else if (entry.callerFile === 'email-api-v1.ts') {
+          const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateEmailApiKey');
+          expect(authBlock, 'email-api-v1.ts must define top-level authenticateEmailApiKey').toBeTruthy();
+          expect(authBlock!.body, `email-api-v1.ts:authenticateEmailApiKey must enforce entitledTo(..., '${entry.app}')`).toMatch(entitledRe);
+          expect(authBlock!.body, 'email-api-v1.ts:authenticateEmailApiKey must call ludy_kernel.api_key_authenticate').toMatch(
+            /\bludy_kernel\.api_key_authenticate\s*\(/,
+          );
+          blockGateRe = /\bauthenticateEmailApiKey\s*\(/;
         } else if (entry.callerFile === 'projects-public-roadmap.ts') {
           blockGateRe = /\b(?:isProjectsEntitled|resolvePublicRoadmapBoard)\s*\(/;
         } else if (entry.callerFile === 'hr-careers-http.ts') {

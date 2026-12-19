@@ -209,6 +209,10 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/v1/email/send':
+    'external Email API v1 transactional send (#10368, Step 0 pre-registration): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, Idempotency-Key, verified sender domain policy, atomic daily cap, and suppression check',
+  '/api/v1/email/messages/:id':
+    'external Email API v1 message status lookup (#10368, Step 0 pre-registration): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, and restricts reads strictly to source = email.api_v1 rows in the key org without raw payload or PII',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
