@@ -8,21 +8,23 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDb, createPool } from '@ludy/db';
+import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  Deal,
-  DigestFacts,
-  MeetingListInput,
-  MeetingListItem,
-  MeetingResults,
-  OpenActionItemsInput,
-  OpenActionItemsResponse,
-  SeriesOpenItems,
+import {
+  OPEN_ACTIONS_OPTIONS_MAX,
+  type Deal,
+  type DigestFacts,
+  type MeetingListInput,
+  type MeetingListItem,
+  type MeetingResults,
+  type OpenActionItemsInput,
+  type OpenActionItemsResponse,
+  type SeriesOpenItems,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, defineQuery } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
@@ -39,6 +41,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
   const dbName = `ludy_test_open_act_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let db: Db;
   let rt: Runtime;
   let rtNoExtras: Runtime;
   let orgId = '';
@@ -176,7 +179,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
     appLogin.password = 'test-app-pw';
     pool = createPool({ connectionString: appLogin.toString(), max: 4 });
 
-    const db = createDb(pool);
+    db = createDb(pool);
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...notesCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...meetingsQueries, ...notesQueries, ...projectsQueries],
@@ -206,6 +209,7 @@ suite('meetings entity filters and open action items (#8773)', () => {
     await sqlAdmin("DELETE FROM ludy_kernel.position WHERE org_id = $1 AND title LIKE 'Vị trí thử%'", [orgId]);
     await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [orgId]);
     await sqlAdmin('DELETE FROM ludy_crm.deal WHERE org_id = $1', [orgId]);
+    await sqlAdmin('UPDATE ludy_kernel.party SET duplicate_of = NULL WHERE org_id = $1 AND duplicate_of IS NOT NULL', [orgId]);
     await sqlAdmin('DELETE FROM ludy_kernel.party WHERE org_id = $1', [orgId]);
   });
 
@@ -1080,5 +1084,404 @@ suite('meetings entity filters and open action items (#8773)', () => {
       code: 'MEETING_NOT_FOUND',
     });
     expect((await attemptAs('rec', orgId, `SELECT ludy_meetings.action_item_dismiss($1::uuid, $2::uuid)`, [orgId, idExpired])).code).toBe('42501');
+  });
+
+  const buildStubRuntime = (handlers: {
+    crm?: (dealIds: readonly string[]) => Promise<Array<{ id: string; title: string; partyName: string }>>;
+    projects?: (projectIds: readonly string[]) => Promise<Array<{ id: string; name: string }>>;
+    notes?: (actionItemIds: readonly string[]) => Promise<unknown[]>;
+  }) => {
+    const crmHandler = handlers.crm;
+    const projectsHandler = handlers.projects;
+    const notesHandler = handlers.notes;
+    return new Runtime(db, { manifests: TEST_MANIFESTS, readAuditKey: Buffer.alloc(32, 7) }).register({
+      commands: [...kernelCommands, ...meetingsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...meetingsQueries,
+        ...(crmHandler
+          ? [
+              defineQuery({
+                name: 'crm.deal.titles',
+                input: z.strictObject({ dealIds: z.array(z.string()).max(50) }),
+                access: ['owner', 'admin', 'member', 'viewer'],
+                handler: async (_ctx, input) => crmHandler(input.dealIds),
+              }),
+            ]
+          : []),
+        ...(projectsHandler
+          ? [
+              defineQuery({
+                name: 'projects.project.titles',
+                input: z.strictObject({ projectIds: z.array(z.string()).max(50) }),
+                access: ['owner', 'admin', 'member', 'viewer'],
+                handler: async (_ctx, input) => projectsHandler(input.projectIds),
+              }),
+            ]
+          : []),
+        ...(notesHandler
+          ? [
+              defineQuery({
+                name: 'notes.meeting_handoff.action_item_todos',
+                input: z.strictObject({ actionItemIds: z.array(z.string()).max(100) }),
+                access: ['owner', 'admin', 'member'],
+                handler: async (_ctx, input) => notesHandler(input.actionItemIds),
+              }),
+            ]
+          : []),
+      ],
+    });
+  };
+
+  it('excludes erased and duplicate parties from links, partyOptions, and entity filter probing on open_list and meeting.list (#10129)', async () => {
+    const activeParty = await addParty('Khách hàng Đang Hoạt Động');
+    const erasedParty = await addParty('Khách hàng Đã Xóa Bí Mật');
+    const duplicateParty = await addParty('Khách hàng Trùng Lặp');
+
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp gắn khách hàng bị xóa' });
+    await addLinkRaw(meetingId, 'party_id', activeParty, 'rec');
+    await addLinkRaw(meetingId, 'party_id', erasedParty, 'rec');
+    await addLinkRaw(meetingId, 'party_id', duplicateParty, 'rec');
+    const itemId = await addItem(meetingId, 'Gửi biên bản cho khách hàng', { whoUser: 'nam', who: 'Nam', whenDaysOffset: 2 });
+
+    // Keep the recognizable name on the erased row so the test proves erased_at IS NULL (not redaction text) hides it.
+    await sqlAdmin('UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2', [orgId, erasedParty]);
+    await sqlAdmin('UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2', [orgId, duplicateParty, activeParty]);
+
+    const res = await openActions('nam');
+    expect(res.rows.map((r) => r.id)).toEqual([itemId]);
+    expect(res.partyOptions).toEqual([{ id: activeParty, name: 'Khách hàng Đang Hoạt Động' }]);
+    expect(res.rows[0]?.links).toEqual([{ kind: 'party', id: activeParty, name: 'Khách hàng Đang Hoạt Động' }]);
+    expect(JSON.stringify(res)).not.toContain('Khách hàng Đã Xóa Bí Mật');
+    expect(JSON.stringify(res)).not.toContain(erasedParty);
+    expect(JSON.stringify(res)).not.toContain(duplicateParty);
+
+    // Probing an erased or duplicate party returns empty without leaking link existence (lowercase and uppercase UUID).
+    for (const target of [erasedParty, erasedParty.toUpperCase(), duplicateParty, duplicateParty.toUpperCase()]) {
+      const probeOpen = await openActions('nam', { partyId: target });
+      expect(probeOpen.rows).toEqual([]);
+      expect(probeOpen.totalOpen).toBe(0);
+      expect(probeOpen.overdueCount).toBe(0);
+      expect(await listMeetings('nam', { partyId: target })).toEqual([]);
+    }
+
+    // Active party still filters cleanly, and meeting.list omits erased and duplicate party chips.
+    expect((await openActions('nam', { partyId: activeParty })).rows.map((r) => r.id)).toEqual([itemId]);
+    const listed = await listMeetings('nam', { partyId: activeParty });
+    expect(listed.map((m) => m.id)).toEqual([meetingId]);
+    expect(listed[0]?.links).toEqual([{ kind: 'party', id: activeParty, name: 'Khách hàng Đang Hoạt Động' }]);
+  });
+
+  it('handles MODULE_OFF, FORBIDDEN, and NOT_FOUND/DEAL_NOT_FOUND cleanly without masking unexpected errors (#10129)', async () => {
+    const partyA = await addParty('Khách hàng Tắt Mô-đun');
+    const dealA = (
+      await exec<Deal>('rec', 'crm.deal.create', {
+        partyId: partyA,
+        title: 'Gói CRM Kiểm Thử',
+        amount: '15000000',
+        expectedClose: '2027-03-01',
+      })
+    ).id;
+    const projectA = (await exec<{ projectId: string }>('rec', 'projects.project.create', { name: 'Dự án Kiểm Thử', visibility: 'org' })).projectId;
+
+    const meetingId = await seedMeeting('rec', -90, { visibility: 'org', title: 'Họp kiểm thử tắt ứng dụng' });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'party', targetId: partyA });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'deal', targetId: dealA });
+    await exec('rec', 'meetings.link.add', { meetingId, kind: 'project', targetId: projectA });
+    const itemId = await addItem(meetingId, 'Rà soát điều khoản hợp đồng', { whoUser: 'lan', who: 'Lan', whenDaysOffset: 3 });
+
+    const saved = await saveMeetingActionItemsAsTodos(rt, orgId, asUser('lan'), {
+      meetingId,
+      itemIds: [itemId],
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    const todoId = saved.todos[0]!.todoId;
+
+    // 1. Real Runtime with registered optional modules switched off for the org via kernel.org.set_app.
+    try {
+      await exec('owner', 'kernel.org.set_app', { module: 'crm', enabled: false });
+      const crmOffOpen = await openActions('lan');
+      expect(crmOffOpen.rows.map((r) => r.id)).toEqual([itemId]);
+      expect(crmOffOpen.partyOptions).toEqual([{ id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(crmOffOpen.dealOptions).toEqual([]);
+      expect(crmOffOpen.projectOptions).toEqual([{ id: projectA, name: 'Dự án Kiểm Thử' }]);
+      expect(crmOffOpen.rows[0]?.links).toEqual([
+        { kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' },
+        { kind: 'project', id: projectA, name: 'Dự án Kiểm Thử' },
+      ]);
+      expect(crmOffOpen.rows[0]?.savedTodo?.todoId).toBe(todoId);
+      expect((await openActions('lan', { dealId: dealA })).rows).toEqual([]);
+      expect((await listMeetings('lan'))[0]?.links).toEqual([
+        { kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' },
+        { kind: 'project', id: projectA, name: 'Dự án Kiểm Thử' },
+      ]);
+      expect(await listMeetings('lan', { dealId: dealA })).toEqual([]);
+
+      await exec('owner', 'kernel.org.set_app', { module: 'projects', enabled: false });
+      const projectsOffOpen = await openActions('lan');
+      expect(projectsOffOpen.rows.map((r) => r.id)).toEqual([itemId]);
+      expect(projectsOffOpen.partyOptions).toEqual([{ id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(projectsOffOpen.dealOptions).toEqual([]);
+      expect(projectsOffOpen.projectOptions).toEqual([]);
+      expect(projectsOffOpen.rows[0]?.links).toEqual([{ kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(projectsOffOpen.rows[0]?.savedTodo?.todoId).toBe(todoId);
+      expect((await openActions('lan', { projectId: projectA })).rows).toEqual([]);
+      expect((await listMeetings('lan'))[0]?.links).toEqual([{ kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(await listMeetings('lan', { projectId: projectA })).toEqual([]);
+
+      await exec('owner', 'kernel.org.set_app', { module: 'notes', enabled: false });
+      const allThreeOffOpen = await openActions('lan');
+      expect(allThreeOffOpen.rows.map((r) => r.id)).toEqual([itemId]);
+      expect(allThreeOffOpen.rows[0]?.savedTodo).toBeNull();
+      expect(allThreeOffOpen.rows[0]?.links).toEqual([{ kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+    } finally {
+      await exec('owner', 'kernel.org.set_app', { module: 'crm', enabled: true });
+      await exec('owner', 'kernel.org.set_app', { module: 'projects', enabled: true });
+      await exec('owner', 'kernel.org.set_app', { module: 'notes', enabled: true });
+    }
+
+    // Re-enabling restores all cross-module options, links, and savedTodo.
+    const restored = await openActions('lan');
+    expect(restored.dealOptions).toEqual([{ id: dealA, name: 'Gói CRM Kiểm Thử (Khách hàng Tắt Mô-đun)' }]);
+    expect(restored.projectOptions).toEqual([{ id: projectA, name: 'Dự án Kiểm Thử' }]);
+    expect(restored.rows[0]?.savedTodo?.todoId).toBe(todoId);
+
+    // 2. Direct DomainError MODULE_OFF, NOT_FOUND, DEAL_NOT_FOUND, PROJECT_NOT_FOUND, and FORBIDDEN thrown by cross-module queries.
+    const statusFor = (code: string) => (code === 'FORBIDDEN' ? 403 : 404);
+    const domainErrorCases: Array<{
+      label: string;
+      crmCode: string;
+      projectsCode: string;
+      notesCode: string;
+    }> = [
+      { label: 'MODULE_OFF on all three', crmCode: 'MODULE_OFF', projectsCode: 'MODULE_OFF', notesCode: 'MODULE_OFF' },
+      { label: 'DEAL_NOT_FOUND / PROJECT_NOT_FOUND / NOT_FOUND', crmCode: 'DEAL_NOT_FOUND', projectsCode: 'PROJECT_NOT_FOUND', notesCode: 'NOT_FOUND' },
+      { label: 'NOT_FOUND / NOT_FOUND / FORBIDDEN', crmCode: 'NOT_FOUND', projectsCode: 'NOT_FOUND', notesCode: 'FORBIDDEN' },
+      { label: 'FORBIDDEN on all three', crmCode: 'FORBIDDEN', projectsCode: 'FORBIDDEN', notesCode: 'FORBIDDEN' },
+    ];
+    for (const c of domainErrorCases) {
+      const stubRt = buildStubRuntime({
+        crm: async () => {
+          throw new DomainError(c.crmCode, statusFor(c.crmCode), c.label);
+        },
+        projects: async () => {
+          throw new DomainError(c.projectsCode, statusFor(c.projectsCode), c.label);
+        },
+        notes: async () => {
+          throw new DomainError(c.notesCode, statusFor(c.notesCode), c.label);
+        },
+      });
+      const openRes = await openActions('lan', {}, stubRt);
+      expect(openRes.rows.map((r) => r.id), c.label).toEqual([itemId]);
+      expect(openRes.partyOptions, c.label).toEqual([{ id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(openRes.dealOptions, c.label).toEqual([]);
+      expect(openRes.projectOptions, c.label).toEqual([]);
+      expect(openRes.rows[0]?.links, c.label).toEqual([{ kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(openRes.rows[0]?.savedTodo, c.label).toBeNull();
+      expect((await openActions('lan', { dealId: dealA }, stubRt)).rows, `${c.label} deal filter`).toEqual([]);
+      expect((await openActions('lan', { projectId: projectA }, stubRt)).rows, `${c.label} project filter`).toEqual([]);
+      const meetingsRes = await listMeetings('lan', {}, stubRt);
+      expect(meetingsRes[0]?.links, `${c.label} meeting.list`).toEqual([{ kind: 'party', id: partyA, name: 'Khách hàng Tắt Mô-đun' }]);
+      expect(await listMeetings('lan', { dealId: dealA }, stubRt), `${c.label} meeting.list deal filter`).toEqual([]);
+      expect(await listMeetings('lan', { projectId: projectA }, stubRt), `${c.label} meeting.list project filter`).toEqual([]);
+    }
+
+    // 3. Unexpected runtime/database errors are never swallowed by cross-module helpers.
+    const crmBoomRt = buildStubRuntime({
+      crm: async () => {
+        throw new Error('CRM database failure');
+      },
+      projects: async () => [],
+      notes: async () => [],
+    });
+    await expect(openActions('lan', {}, crmBoomRt)).rejects.toMatchObject({ code: 'INTERNAL' });
+    await expect(listMeetings('lan', {}, crmBoomRt)).rejects.toMatchObject({ code: 'INTERNAL' });
+
+    const projectsBoomRt = buildStubRuntime({
+      crm: async () => [],
+      projects: async () => {
+        throw new Error('Projects database failure');
+      },
+      notes: async () => [],
+    });
+    await expect(openActions('lan', {}, projectsBoomRt)).rejects.toMatchObject({ code: 'INTERNAL' });
+    await expect(listMeetings('lan', {}, projectsBoomRt)).rejects.toMatchObject({ code: 'INTERNAL' });
+
+    const notesBoomRt = buildStubRuntime({
+      crm: async () => [],
+      projects: async () => [],
+      notes: async () => {
+        throw new Error('Notes database failure');
+      },
+    });
+    await expect(openActions('lan', {}, notesBoomRt)).rejects.toMatchObject({ code: 'INTERNAL' });
+  });
+
+  it('prevents filter-option starvation past 50 erased/duplicate parties, private projects, and unreadable deals within bounded scan budget (#10129)', async () => {
+    const activeParty = await addParty('Khách hàng Hợp Lệ Sau 50');
+    const activeDeal = (
+      await exec<Deal>('rec', 'crm.deal.create', {
+        partyId: activeParty,
+        title: 'Cơ hội Hợp Lệ Sau 50',
+        amount: '25000000',
+        expectedClose: '2027-04-01',
+      })
+    ).id;
+    const activeProject = (
+      await exec<{ projectId: string }>('rec', 'projects.project.create', {
+        name: 'Dự án Công Khai Sau 50',
+        visibility: 'org',
+      })
+    ).projectId;
+
+    // Older meeting holding the readable targets (past row 50 in recency order).
+    const olderMeeting = await seedMeeting('rec', -500, { visibility: 'org', title: 'Họp cũ có mục tiêu hợp lệ' });
+    await addItem(olderMeeting, 'Việc mở của buổi họp cũ', { whoUser: 'nam', who: 'Nam', whenDaysOffset: 2 });
+
+    // Seed 55 newer meetings (> LINKS_READ = 50), each with a published open action item and:
+    // - an erased (30) or duplicate (25) party,
+    // - a private project owned by `owner` (unreadable to `nam`),
+    // - a stale/deleted deal UUID (unreadable in CRM).
+    const fillerCount = 55;
+    await admin(async (c) => {
+      const fillerParties = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, id, name, kind, erased_at, duplicate_of)
+           SELECT
+             $1::uuid,
+             pg_catalog.gen_random_uuid(),
+             CASE WHEN i <= 30 THEN 'Khách đã xóa ' || i ELSE 'Khách trùng ' || i END,
+             'organization',
+             CASE WHEN i <= 30 THEN now() ELSE NULL END,
+             CASE WHEN i > 30 THEN $3::uuid ELSE NULL END
+           FROM pg_catalog.generate_series(1, $2::int) AS i
+           RETURNING id`,
+          [orgId, fillerCount, activeParty],
+        )
+      ).rows.map((r) => r.id);
+
+      const fillerProjects = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_projects.project (org_id, id, name, owner_user_id, created_by, visibility)
+           SELECT $1::uuid, pg_catalog.gen_random_uuid(), 'Dự án kín ' || i, $3::uuid, $3::uuid, 'private'
+           FROM pg_catalog.generate_series(1, $2::int) AS i
+           RETURNING id`,
+          [orgId, fillerCount, users.owner],
+        )
+      ).rows.map((r) => r.id);
+
+      const fillerMeetings = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_meetings.meeting (
+             org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+             visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+             consent_notice_version, audio_retention_date, text_retention_date
+           )
+           SELECT
+             $1::uuid,
+             pg_catalog.gen_random_uuid(),
+             'Họp chắn trước ' || i,
+             'vi',
+             now() - ((10 + i) * interval '1 minute'),
+             now() - ((10 + i) * interval '1 minute') + interval '30 minutes',
+             1800,
+             $3::uuid,
+             'org',
+             'ready',
+             'told_at_start',
+             $3::uuid,
+             now(),
+             '1.0',
+             current_date + 20,
+             current_date + 365
+           FROM pg_catalog.generate_series(1, $2::int) AS i
+           RETURNING id`,
+          [orgId, fillerCount, users.rec],
+        )
+      ).rows.map((r) => r.id);
+
+      await c.query(
+        `INSERT INTO ludy_meetings.action_item (
+           org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, tainted, transcript_seconds, flags
+         )
+         SELECT $1::uuid, pg_catalog.gen_random_uuid(), m_id, 'Việc chắn ' || ord, '', NULL, '', 'published', 'suggested', false, 15, '[]'::jsonb
+         FROM pg_catalog.unnest($2::uuid[]) WITH ORDINALITY AS t(m_id, ord)`,
+        [orgId, fillerMeetings],
+      );
+
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
+         SELECT $1::uuid, pg_catalog.gen_random_uuid(), t.m_id, t.p_id, $4::uuid
+         FROM pg_catalog.unnest($2::uuid[], $3::uuid[]) AS t(m_id, p_id)`,
+        [orgId, fillerMeetings, fillerParties, users.rec],
+      );
+
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by)
+         SELECT $1::uuid, pg_catalog.gen_random_uuid(), t.m_id, t.pr_id, $4::uuid
+         FROM pg_catalog.unnest($2::uuid[], $3::uuid[]) AS t(m_id, pr_id)`,
+        [orgId, fillerMeetings, fillerProjects, users.owner],
+      );
+
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, deal_id, created_by)
+         SELECT $1::uuid, pg_catalog.gen_random_uuid(), m_id, pg_catalog.gen_random_uuid(), $3::uuid
+         FROM pg_catalog.unnest($2::uuid[]) AS t(m_id)`,
+        [orgId, fillerMeetings, users.rec],
+      );
+    });
+
+    // Insert the older meeting's links AFTER the 55 filler links so resolveMeetingLinksBatch (ordered by created_at, id)
+    // places activeParty, activeDeal, and activeProject in chunk 1 (> TITLE_BATCH_MAX = 50), exercising multi-chunk resolution.
+    await addLinkRaw(olderMeeting, 'party_id', activeParty, 'rec');
+    await addLinkRaw(olderMeeting, 'deal_id', activeDeal, 'rec');
+    await addLinkRaw(olderMeeting, 'project_id', activeProject, 'rec');
+
+    // For `nam`: all 55 erased/duplicate parties, 55 private projects, and 55 stale deals are skipped and the readable targets past row 50 still appear.
+    const resNam = await openActions('nam');
+    expect(resNam.partyOptions).toEqual([{ id: activeParty, name: 'Khách hàng Hợp Lệ Sau 50' }]);
+    expect(resNam.dealOptions).toEqual([{ id: activeDeal, name: 'Cơ hội Hợp Lệ Sau 50 (Khách hàng Hợp Lệ Sau 50)' }]);
+    expect(resNam.projectOptions).toEqual([{ id: activeProject, name: 'Dự án Công Khai Sau 50' }]);
+    expect(JSON.stringify(resNam)).not.toContain('Khách đã xóa');
+    expect(JSON.stringify(resNam)).not.toContain('Khách trùng');
+    expect(JSON.stringify(resNam)).not.toContain('Dự án kín');
+
+    // For `owner`: private projects are readable up to OPEN_ACTIONS_OPTIONS_MAX (50), while erased/duplicate parties remain excluded.
+    const resOwner = await openActions('owner');
+    expect(resOwner.projectOptions).toHaveLength(OPEN_ACTIONS_OPTIONS_MAX);
+    expect(resOwner.partyOptions).toEqual([{ id: activeParty, name: 'Khách hàng Hợp Lệ Sau 50' }]);
+
+    // resolvePartyNamesBatch chunks > 50 unique partyIds across a 60-meeting page without losing the active party or leaking inactive ones.
+    const meetingsPage = await listMeetings('nam', { limit: 60 });
+    expect(meetingsPage).toHaveLength(fillerCount + 1);
+    const olderRow = meetingsPage.find((m) => m.id === olderMeeting);
+    expect(olderRow?.links).toEqual([
+      { kind: 'party', id: activeParty, name: 'Khách hàng Hợp Lệ Sau 50' },
+      { kind: 'deal', id: activeDeal, name: 'Cơ hội Hợp Lệ Sau 50' },
+      { kind: 'project', id: activeProject, name: 'Dự án Công Khai Sau 50' },
+    ]);
+    for (const fillerRow of meetingsPage.filter((m) => m.id !== olderMeeting)) {
+      expect(fillerRow.links).toEqual([]);
+    }
+
+    // Bounded scan stops immediately after batch 0 when a module reports MODULE_OFF (no wasted extra offset batches or link chunks).
+    let crmCalls = 0;
+    const moduleOffCountingRt = buildStubRuntime({
+      crm: async () => {
+        crmCalls += 1;
+        throw new DomainError('MODULE_OFF', 404, 'CRM off');
+      },
+      projects: async () => [],
+      notes: async () => [],
+    });
+    const noRowsOpen = await openActions('nam', { q: 'KhongTrungVoiViecNao10129' }, moduleOffCountingRt);
+    expect(noRowsOpen.dealOptions).toEqual([]);
+    expect(noRowsOpen.partyOptions).toEqual([{ id: activeParty, name: 'Khách hàng Hợp Lệ Sau 50' }]);
+    expect(crmCalls).toBe(1);
+
+    crmCalls = 0;
+    const offPage = await listMeetings('nam', { limit: 60 }, moduleOffCountingRt);
+    expect(offPage.find((m) => m.id === olderMeeting)?.links).toEqual([{ kind: 'party', id: activeParty, name: 'Khách hàng Hợp Lệ Sau 50' }]);
+    expect(crmCalls).toBe(1);
   });
 });
