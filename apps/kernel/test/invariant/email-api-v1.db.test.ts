@@ -277,7 +277,7 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
       DATABASE_URL: appUrl,
       AUTH_JWT_SECRET: SECRET,
       AUTH_ISSUER: ISSUER,
-      AUTH_SESSION_CHECK: 'off',
+      AUTH_SESSION_CHECK: 'db',
       PUBLIC_URL: 'https://api.example.com',
       MAIL_PROVIDER: 'smtp',
       SMTP_FROM: 'Ludy Prod <noreply@example.com>',
@@ -547,9 +547,10 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
 
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled)
-         VALUES ($1, 'email', false)
-         ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = false`,
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = ARRAY['email']::text[],
+                apps_version = apps_version + 1
+          WHERE org_id = $1`,
         [orgA.orgId],
       ),
     );
@@ -573,7 +574,10 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     } finally {
       await admin((c) =>
         c.query(
-          `UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app_id = 'email'`,
+          `UPDATE ludy_kernel.tenant
+              SET apps_off = '{}'::text[],
+                  apps_version = apps_version + 1
+            WHERE org_id = $1`,
           [orgA.orgId],
         ),
       );
@@ -787,9 +791,9 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
            org_id, domain, status, verify_token, dkim_selector, dkim_public_key,
            txt_ok, spf_ok, dkim_ok, dmarc_present, verified_at, created_by
          )
-         VALUES ($1, 'mail.acme-test.example', 'verified', 'tok-verify-123', 'ludy1', 'pub-key-b64',
-                 true, true, true, true, now(), $2)`,
-        [orgA.orgId, owner.userId],
+         VALUES ($1, 'mail.acme-test.example', 'verified', $2, 'ludy1', $3,
+                 true, true, true, true, now(), $4)`,
+        [orgA.orgId, 'a'.repeat(32), 'A'.repeat(128), owner.userId],
       ),
     );
 

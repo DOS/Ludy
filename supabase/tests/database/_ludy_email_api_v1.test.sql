@@ -62,23 +62,23 @@ $$, '23514', NULL, 'api_key rejects non-ludy_ak_ prefix');
 
 -- Custom transactional template api_slug constraints
 SELECT lives_ok($$
-  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks)
-  VALUES (current_setting('test.o_a')::uuid, 'transactional', NULL, 'order-receipt', 'en', 'Order Receipt', 'Order {{order_id}}', '', '[{"type":"text","text":"Hi"}]'::jsonb)
+  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks, created_by)
+  VALUES (current_setting('test.o_a')::uuid, 'transactional', NULL, 'order-receipt', 'en', 'Order Receipt', 'Order {{order_id}}', '', '[{"type":"text","text":"Hi"}]'::jsonb, current_setting('test.u_a')::uuid)
 $$, 'transactional template accepts custom api_slug without built-in slot');
 
 SELECT throws_ok($$
-  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks)
-  VALUES (current_setting('test.o_a')::uuid, 'transactional', NULL, NULL, 'en', 'Neither', 'Subj', '', '[{"type":"text","text":"Hi"}]'::jsonb)
+  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks, created_by)
+  VALUES (current_setting('test.o_a')::uuid, 'transactional', NULL, NULL, 'en', 'Neither', 'Subj', '', '[{"type":"text","text":"Hi"}]'::jsonb, current_setting('test.u_a')::uuid)
 $$, '23514', NULL, 'transactional template requires either slot or api_slug');
 
 SELECT throws_ok($$
-  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks)
-  VALUES (current_setting('test.o_a')::uuid, 'transactional', NULL, 'order-receipt', 'en', 'Dup Slug', 'Subj', '', '[{"type":"text","text":"Hi"}]'::jsonb)
+  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks, created_by)
+  VALUES (current_setting('test.o_a')::uuid, 'transactional', NULL, 'order-receipt', 'en', 'Dup Slug', 'Subj', '', '[{"type":"text","text":"Hi"}]'::jsonb, current_setting('test.u_a')::uuid)
 $$, '23505', NULL, 'active api_slug is unique per org');
 
 SELECT lives_ok($$
-  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks)
-  VALUES (current_setting('test.o_b')::uuid, 'transactional', NULL, 'order-receipt', 'en', 'Org B Receipt', 'Subj', '', '[{"type":"text","text":"Hi"}]'::jsonb)
+  INSERT INTO ludy_email.template (org_id, kind, slot, api_slug, locale, name, subject, preheader, blocks, created_by)
+  VALUES (current_setting('test.o_b')::uuid, 'transactional', NULL, 'order-receipt', 'en', 'Org B Receipt', 'Subj', '', '[{"type":"text","text":"Hi"}]'::jsonb, current_setting('test.u_b')::uuid)
 $$, 'another org may reuse the same api_slug');
 
 -- Seed active, send-only, expired, revoked, and foreign-org API keys
@@ -94,11 +94,7 @@ VALUES (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000103
 INSERT INTO ludy_kernel.api_key (org_id, id, name, key_prefix, key_sha256, scopes, created_by, expires_at)
 VALUES (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000104', 'Expired A', 'ludy_ak_expra004', repeat('4', 64), ARRAY['email:send']::text[], current_setting('test.u_a')::uuid, now() - interval '1 minute');
 
--- Enable email module for both orgs and set daily cap of 1 for org A
-INSERT INTO ludy_kernel.org_app (org_id, app_id, enabled)
-VALUES (current_setting('test.o_a')::uuid, 'email', true), (current_setting('test.o_b')::uuid, 'email', true)
-ON CONFLICT (org_id, app_id) DO UPDATE SET enabled = EXCLUDED.enabled;
-
+-- Email app is on by default (tenant.apps_off = '{}'); set daily cap of 1 for org A.
 INSERT INTO ludy_email.marketing_setting (org_id, api_daily_send_cap)
 VALUES (current_setting('test.o_a')::uuid, 1)
 ON CONFLICT (org_id) DO UPDATE SET api_daily_send_cap = 1;
@@ -125,13 +121,19 @@ SELECT is(
 );
 
 -- Disable email app on org A -> opaque not_found, then re-enable
-UPDATE ludy_kernel.org_app SET enabled = false WHERE org_id = current_setting('test.o_a')::uuid AND app_id = 'email';
+UPDATE ludy_kernel.tenant
+   SET apps_off = ARRAY['email']::text[],
+       apps_version = apps_version + 1
+ WHERE org_id = current_setting('test.o_a')::uuid;
 SELECT is(
   (ludy_kernel.api_key_authenticate(repeat('1', 64), 'email') ->> 'status'),
   'not_found',
   'api_key_authenticate returns opaque not_found when email app is off'
 );
-UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = current_setting('test.o_a')::uuid AND app_id = 'email';
+UPDATE ludy_kernel.tenant
+   SET apps_off = '{}'::text[],
+       apps_version = apps_version + 1
+ WHERE org_id = current_setting('test.o_a')::uuid;
 
 -- Queue message #1 under cap=1
 SELECT set_config(

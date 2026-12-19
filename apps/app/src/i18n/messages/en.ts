@@ -43259,6 +43259,11 @@ export const en = {
       },
     },
     kernel: {
+      api_key: {
+        create: 'Create a unified organization API key',
+        list: 'List organization API keys',
+        revoke: 'Revoke an organization API key',
+      },
       ai: {
         budget: {
           check: 'Check the AI budget before a model call',

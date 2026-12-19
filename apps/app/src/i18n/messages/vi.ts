@@ -43283,6 +43283,11 @@ export const vi = {
       },
     },
     kernel: {
+      api_key: {
+        create: 'Tạo khóa API thống nhất của tổ chức',
+        list: 'Xem danh sách khóa API của tổ chức',
+        revoke: 'Thu hồi khóa API của tổ chức',
+      },
       ai: {
         budget: {
           check: 'Kiểm tra ngân sách AI trước khi gọi mô hình',
