@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
   zAdvanceRequestCancelInput,
@@ -13,7 +14,6 @@ import {
   zExpenseClaimListInput,
   zExpenseClaimListResult,
 } from './finance-employee-advances.ts';
-// SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {

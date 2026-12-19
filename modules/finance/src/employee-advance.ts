@@ -72,6 +72,51 @@ const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EXPENSE_CLAIM_SOURCE = 'finance.expense_claim';
 
+function assertVndIntegerAmount(value: string, fieldLabel: string): void {
+  if (!money(value).isInteger()) {
+    throw new DomainError('AMOUNT_SCALE', 422, `${fieldLabel} bằng VND phải là số nguyên (không có phần thập phân)`);
+  }
+}
+
+function collectClaimAccounts(
+  kind: ExpenseClaimKindContract,
+  lines: ReadonlyArray<{
+    expenseAccount: string;
+    amountNet: string;
+    vatAmount: string;
+    vatDeductible: boolean;
+    purchaseDocumentId: string | null;
+  }>,
+  payoutAccount: string | null,
+): string[] {
+  const accounts = new Set<string>(lines.map((l) => l.expenseAccount));
+  const hasPrebookedDocs = lines.some((l) => l.purchaseDocumentId !== null);
+  let expandedDirectVoucherLines = 0;
+  for (const l of lines) {
+    if (l.purchaseDocumentId !== null) continue;
+    const vat = money(l.vatAmount);
+    const net = money(l.amountNet);
+    if (l.vatDeductible && vat.greaterThan(0) && net.greaterThan(0)) {
+      expandedDirectVoucherLines += 2;
+    } else {
+      expandedDirectVoucherLines += 1;
+    }
+  }
+  if (kind === 'advance_settlement' || hasPrebookedDocs || expandedDirectVoucherLines > VOUCHER_MAX_LINES) {
+    accounts.add(ADVANCE_ACCOUNT_CODE);
+  }
+  if (hasPrebookedDocs) {
+    accounts.add(SUPPLIER_PAYABLE_ACCOUNT_CODE);
+  }
+  if (lines.some((l) => !l.purchaseDocumentId && l.vatDeductible && money(l.vatAmount).greaterThan(0))) {
+    accounts.add(INPUT_VAT_ACCOUNT_CODE);
+  }
+  if (payoutAccount) {
+    accounts.add(payoutAccount);
+  }
+  return [...accounts];
+}
+
 const isoTimestamp = (v: Date | string): string => new Date(v).toISOString();
 
 async function resolveCanonicalParty(ctx: QueryContext, partyId: string) {
@@ -374,6 +419,7 @@ export const advanceRequestCreate = defineCommand({
     if (!money(amount).greaterThan(0)) {
       throw new DomainError('ADVANCE_INVALID', 422, 'Số tiền tạm ứng phải lớn hơn 0');
     }
+    assertVndIntegerAmount(amount, 'Số tiền tạm ứng');
 
     const party = await resolveCanonicalParty(ctx, input.partyId);
     await assertUsableAccounts(ctx, [input.payoutAccount, ADVANCE_ACCOUNT_CODE], { legalEntityId, date: input.advanceDate });
@@ -798,8 +844,11 @@ export const expenseClaimCreate = defineCommand({
     }
 
     // Validate linked purchase documents and receipt files within the org.
-    const linkedDocIds = input.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : []));
-    await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds);
+    const linkedDocIds = input.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId.toLowerCase()] : []));
+    if (linkedDocIds.length !== new Set(linkedDocIds).size) {
+      throw new DomainError('EXPENSE_CLAIM_INVALID_DOCUMENT', 422, 'Không thể chọn trùng một chứng từ mua vào nhiều lần trong cùng một đề nghị');
+    }
+    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds);
 
     const linkedFileIds = [...new Set(input.lines.flatMap((l) => (l.receiptFileId ? [l.receiptFileId.toLowerCase()] : [])))];
     if (linkedFileIds.length > 0) {
@@ -815,9 +864,18 @@ export const expenseClaimCreate = defineCommand({
     }
 
     const rawLines = input.lines.map((l, idx) => {
+      assertVndIntegerAmount(l.amountNet, `Tiền trước thuế dòng ${idx + 1}`);
+      assertVndIntegerAmount(l.vatAmount, `Tiền thuế GTGT dòng ${idx + 1}`);
       const lineTotal = money(l.amountNet).plus(money(l.vatAmount));
       if (!lineTotal.greaterThan(0)) {
         throw new DomainError('EXPENSE_CLAIM_INVALID', 422, `Dòng ${idx + 1} phải có tổng tiền lớn hơn 0`);
+      }
+      const docId = l.purchaseDocumentId ? l.purchaseDocumentId.toLowerCase() : null;
+      if (docId) {
+        const doc = docMap.get(docId);
+        if (doc && lineTotal.greaterThan(money(doc.total))) {
+          throw new DomainError('EXPENSE_CLAIM_INVALID_DOCUMENT', 422, `Số tiền dòng ${idx + 1} vượt quá tổng tiền của chứng từ mua vào liên kết`);
+        }
       }
       return {
         lineNo: idx + 1,
@@ -833,7 +891,7 @@ export const expenseClaimCreate = defineCommand({
         invoiceSeries: l.invoiceSeries?.trim() || null,
         invoiceNumber: l.invoiceNumber?.trim() || null,
         invoiceDate: l.invoiceDate ?? null,
-        purchaseDocumentId: l.purchaseDocumentId ? l.purchaseDocumentId.toLowerCase() : null,
+        purchaseDocumentId: docId,
         receiptFileId: l.receiptFileId ? l.receiptFileId.toLowerCase() : null,
       };
     });
@@ -863,17 +921,8 @@ export const expenseClaimCreate = defineCommand({
     }
 
     // Validate every account against the legal entity's active chart on claimDate.
-    const accountsToCheck = new Set<string>(evaluated.lines.map((l) => l.expenseAccount));
-    if (input.kind === 'advance_settlement') accountsToCheck.add(ADVANCE_ACCOUNT_CODE);
-    if (evaluated.lines.some((l) => l.purchaseDocumentId !== null)) {
-      accountsToCheck.add(SUPPLIER_PAYABLE_ACCOUNT_CODE);
-      accountsToCheck.add(ADVANCE_ACCOUNT_CODE);
-    }
-    if (evaluated.lines.some((l) => !l.purchaseDocumentId && l.vatDeductible && money(l.vatAmount).greaterThan(0))) {
-      accountsToCheck.add(INPUT_VAT_ACCOUNT_CODE);
-    }
-    if (payoutAccount) accountsToCheck.add(payoutAccount);
-    await assertUsableAccounts(ctx, [...accountsToCheck], { legalEntityId, date: input.claimDate });
+    const accountsToCheck = collectClaimAccounts(input.kind, evaluated.lines, payoutAccount);
+    await assertUsableAccounts(ctx, accountsToCheck, { legalEntityId, date: input.claimDate });
 
     const insertedHeader = await ctx.trx
       .insertInto('ludy_finance.expense_claim')
@@ -1052,16 +1101,8 @@ export const expenseClaimPrepare = defineCommand({
       detail.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
     );
 
-    const accountsToCheck = new Set<string>(evaluated.lines.map((l) => l.expenseAccount));
-    if (detail.kind === 'advance_settlement' || evaluated.lines.some((l) => l.purchaseDocumentId !== null)) {
-      accountsToCheck.add(ADVANCE_ACCOUNT_CODE);
-    }
-    if (evaluated.lines.some((l) => l.purchaseDocumentId !== null)) accountsToCheck.add(SUPPLIER_PAYABLE_ACCOUNT_CODE);
-    if (evaluated.lines.some((l) => !l.purchaseDocumentId && l.vatDeductible && money(l.vatAmount).greaterThan(0))) {
-      accountsToCheck.add(INPUT_VAT_ACCOUNT_CODE);
-    }
-    if (detail.payoutAccount) accountsToCheck.add(detail.payoutAccount);
-    await assertUsableAccounts(ctx, [...accountsToCheck], { legalEntityId, date: detail.claimDate });
+    const accountsToCheck = collectClaimAccounts(detail.kind, evaluated.lines, detail.payoutAccount);
+    await assertUsableAccounts(ctx, accountsToCheck, { legalEntityId, date: detail.claimDate });
 
     const linesDigest = computeClaimLinesDigest({
       claimId: detail.id,
@@ -1228,19 +1269,15 @@ export const expenseClaimApprove = defineCommand({
       );
     }
 
-    const accountsToCheck = new Set<string>(evaluated.lines.map((l) => l.expenseAccount));
-    if (lockedClaim.kind === 'advance_settlement' || evaluated.lines.some((l) => l.purchaseDocumentId !== null)) {
-      accountsToCheck.add(ADVANCE_ACCOUNT_CODE);
-    }
-    if (evaluated.lines.some((l) => l.purchaseDocumentId !== null)) accountsToCheck.add(SUPPLIER_PAYABLE_ACCOUNT_CODE);
-    if (evaluated.lines.some((l) => !l.purchaseDocumentId && l.vatDeductible && money(l.vatAmount).greaterThan(0))) {
-      accountsToCheck.add(INPUT_VAT_ACCOUNT_CODE);
-    }
-    if (lockedClaim.payout_account) accountsToCheck.add(lockedClaim.payout_account);
+    const accountsToCheck = collectClaimAccounts(
+      lockedClaim.kind as ExpenseClaimKindContract,
+      evaluated.lines,
+      lockedClaim.payout_account,
+    );
 
-    await refuseChangedBooks(ctx, payload, legalEntityId, [...accountsToCheck]);
+    await refuseChangedBooks(ctx, payload, legalEntityId, accountsToCheck);
     await assertPeriodOpen(ctx, legalEntityId, lockedClaim.claim_date);
-    await assertUsableAccounts(ctx, [...accountsToCheck], { legalEntityId, date: lockedClaim.claim_date });
+    await assertUsableAccounts(ctx, accountsToCheck, { legalEntityId, date: lockedClaim.claim_date });
 
     const party = await ctx.trx
       .selectFrom('ludy_kernel.party')
