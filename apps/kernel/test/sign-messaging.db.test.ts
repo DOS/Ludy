@@ -128,6 +128,11 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
          )`,
         [orgId, sourceId, ownerId],
       );
+      await adminSql(
+        `INSERT INTO ludy_meetings.meeting_result (org_id, meeting_id, summary, decisions, feature, stage)
+         VALUES ($1, $2, 'Bien ban hop tuan', '[]'::jsonb, 'manual', 'published')`,
+        [orgId, sourceId],
+      );
     }
 
     await adminSql(
