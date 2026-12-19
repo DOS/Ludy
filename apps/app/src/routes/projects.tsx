@@ -4723,6 +4723,7 @@ export function ProjectDetailView({
               clientPartyId: project.clientPartyId ?? null,
             }}
             canWrite={project.canWrite}
+            currentUserId={currentUserId}
             tasks={resolveTimeTabTasks({
               boardFiltered,
               boardTasks: board.tasks,
