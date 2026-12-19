@@ -213,7 +213,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
-         VALUES ($1, $2, 'customer', $3)`,
+         VALUES ($1, $2, 'organization', $3)`,
         [orgId, partyId, name],
       );
     });
@@ -613,7 +613,7 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       const auditRows = await c.query<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command = 'projects.project.create_from_crm_quote'
-         ORDER BY at DESC LIMIT 1`,
+         ORDER BY occurred_at DESC LIMIT 1`,
         [orgId],
       );
       const detailJson = JSON.stringify(auditRows.rows[0]?.detail ?? {});
@@ -937,19 +937,21 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
       }),
     ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
 
-    await exec(rtFull, owner.userId, orgId, 'kernel.org.set_app', {
-      module: 'crm',
-      enabled: false,
-    });
+    await rtFull.execute(
+      'kernel.org.set_app',
+      { module: 'crm', enabled: false },
+      { actor: asMfa(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
     await expect(
       exec(rtFull, owner.userId, orgId, 'projects.project.create_from_crm_quote', {
         quoteId: extraQuote.id,
       }),
     ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
-    await exec(rtFull, owner.userId, orgId, 'kernel.org.set_app', {
-      module: 'crm',
-      enabled: true,
-    });
+    await rtFull.execute(
+      'kernel.org.set_app',
+      { module: 'crm', enabled: true },
+      { actor: asMfa(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
 
     // 7. Authorization: viewer cannot run kickoff (403), viewer cannot be owner (422), agent cannot run kickoff (403).
     await expect(
