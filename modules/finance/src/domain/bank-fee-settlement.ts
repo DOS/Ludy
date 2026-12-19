@@ -10,13 +10,12 @@ import {
   type BankFeeSettlementJournalLine,
   type VoucherType,
 } from '@ludy/kernel-contract';
-import { Decimal, journalIsBalanced, money, toMoney } from '@ludy/l10n-vn';
+import { Decimal, journalIsBalanced, money, toMoney, type DecimalValue } from '@ludy/l10n-vn';
 
 export const DEFAULT_BANK_FEE_TOLERANCE_MIN_VND = '50000';
 export const DEFAULT_BANK_FEE_TOLERANCE_RATE = '0.02';
-export const DEFAULT_BANK_FEE_ACCOUNT_TT99 = '6425';
+export const DEFAULT_BANK_FEE_ACCOUNT = '6425';
 export const DEFAULT_BANK_FEE_ACCOUNT_TT133 = '6422';
-export const DEFAULT_BANK_FEE_ACCOUNT = DEFAULT_BANK_FEE_ACCOUNT_TT99;
 export const LEARNABLE_BANK_FEE_ACCOUNTS: readonly string[] = ['6425', '6422', '6427', '6428', '635'];
 
 export type BankFeeGatewayHint = 'vnpay' | 'momo' | 'zalopay' | 'napas' | 'vietqr' | 'card' | 'wire' | 'other';
@@ -74,7 +73,7 @@ export type BankFeeSettlementBuildResult =
   | { ok: true; plan: BankFeeSettlementPlan }
   | { ok: false; problems: BankFeeSettlementProblem[]; toleranceMax?: string; feeAmount?: string };
 
-function parseDecimalSafe(raw: string): Decimal | null {
+function parseDecimalSafe(raw: string): DecimalValue | null {
   try {
     const d = money(raw);
     return d.isFinite() ? d : null;
@@ -87,7 +86,7 @@ function parseDecimalSafe(raw: string): Decimal | null {
  * Zero-setup default fee tolerance: max(50,000 VND, 2% of invoiceOpenAmount).
  * Returned as exact Decimal for boundary comparison (never JS floats).
  */
-export function defaultBankFeeToleranceDecimal(invoiceOpenAmount: string): Decimal {
+export function defaultBankFeeToleranceDecimal(invoiceOpenAmount: string): DecimalValue {
   const open = money(invoiceOpenAmount);
   const minFloor = money(DEFAULT_BANK_FEE_TOLERANCE_MIN_VND);
   const pct = open.times(DEFAULT_BANK_FEE_TOLERANCE_RATE);
@@ -120,7 +119,7 @@ export function computeBankFeeDelta(
   direction: 'sale' | 'purchase',
   bankLineAmount: string,
   invoiceOpenAmount: string,
-): { bankAbs: Decimal; open: Decimal; delta: Decimal } | null {
+): { bankAbs: DecimalValue; open: DecimalValue; delta: DecimalValue } | null {
   const signed = parseDecimalSafe(bankLineAmount);
   const open = parseDecimalSafe(invoiceOpenAmount);
   if (!signed || !open) return null;

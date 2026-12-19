@@ -34,8 +34,8 @@ import { assertUsableAccounts, chartAccounts } from './accounts.ts';
 import { BANK_LINE_PENDING_COMMANDS, bankLineStates, findBankLine, lockBankLines } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import {
+  DEFAULT_BANK_FEE_ACCOUNT,
   DEFAULT_BANK_FEE_ACCOUNT_TT133,
-  DEFAULT_BANK_FEE_ACCOUNT_TT99,
   LEARNABLE_BANK_FEE_ACCOUNTS,
   buildBankFeeSettlementPlan,
   detectBankFeeGatewayHint,
@@ -64,7 +64,12 @@ const CANDIDATE_INVOICES_MAX = 1000;
 
 function throwSettlementProblem(
   problem: BankFeeSettlementProblem,
-  extra: { lockedThrough?: string | null; entryDate?: string; toleranceMax?: string; feeAmount?: string } = {},
+  extra: {
+    lockedThrough?: string | null | undefined;
+    entryDate?: string | undefined;
+    toleranceMax?: string | undefined;
+    feeAmount?: string | undefined;
+  } = {},
 ): never {
   switch (problem) {
     case 'PERIOD_LOCKED':
@@ -262,9 +267,9 @@ async function resolveFeeAccount(
   if (learned) {
     return { account: learned, source: 'learned' };
   }
-  const chart = await chartAccounts(ctx, [DEFAULT_BANK_FEE_ACCOUNT_TT99, DEFAULT_BANK_FEE_ACCOUNT_TT133], { legalEntityId, date });
-  if (chart.get(DEFAULT_BANK_FEE_ACCOUNT_TT99)?.active === true) {
-    return { account: DEFAULT_BANK_FEE_ACCOUNT_TT99, source: 'default' };
+  const chart = await chartAccounts(ctx, [DEFAULT_BANK_FEE_ACCOUNT, DEFAULT_BANK_FEE_ACCOUNT_TT133], { legalEntityId, date });
+  if (chart.get(DEFAULT_BANK_FEE_ACCOUNT)?.active === true) {
+    return { account: DEFAULT_BANK_FEE_ACCOUNT, source: 'default' };
   }
   return { account: DEFAULT_BANK_FEE_ACCOUNT_TT133, source: 'default' };
 }
@@ -692,7 +697,6 @@ export const bankMatchWithFee = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: STAFF,
-  target: (input) => ({ type: 'finance.bank_line', id: input.bankLineId }),
   handler: async (ctx, input): Promise<BankMatchWithFeeResult> => {
     const validated = await validateSettlement(ctx, input);
     const { legalEntityId, line, doc, party, feeAccountSource, plan } = validated;

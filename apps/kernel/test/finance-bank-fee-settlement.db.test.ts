@@ -76,12 +76,11 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       { id: proposalId },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
-    const res = await rt.execute<{ result: { voucherId: string; journalEntryId: string; code: string } }>(
+    return rt.execute<{ voucherId: string; journalEntryId: string; code: string }>(
       'kernel.proposal.approve',
       { id: proposalId, revision: detail.revision },
       { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
-    return res.result;
   }
 
   async function seedInvoice(params: {
@@ -98,10 +97,14 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     return admin(async (c) => {
       await c.query('SET session_replication_role = replica');
       const currency = params.currency ?? 'VND';
+      const isFx = currency.toUpperCase() !== 'VND';
       const docId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency)
-           VALUES ($1, $2, $3, $4, $5, $6::date, $7, 0, $7, $8, $9) RETURNING id`,
+          isFx
+            ? `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total)
+               VALUES ($1, $2, $3, $4, $5, $6::date, $7, 0, $7, $8, $9, 25000, 'invoice', 200, 0, 200) RETURNING id`
+            : `INSERT INTO ludy_finance.purchase_document (org_id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, subtotal, vat_amount, total, direction, currency)
+               VALUES ($1, $2, $3, $4, $5, $6::date, $7, 0, $7, $8, $9) RETURNING id`,
           [params.orgId, params.legalEntityId, params.partyId, params.series, params.number, params.date, params.total, params.direction, currency],
         )
       ).rows[0]!.id;
@@ -220,7 +223,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     supplierB = randomUUID();
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach hang VNPay', '0311111111'), ($1, $3, 'Nha cung cap Wire', '0322222222')`,
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach hang VNPay', '0311111110'), ($1, $3, 'Nha cung cap Wire', '0322222220')`,
         [orgId, customerA, supplierB],
       ),
     );
@@ -255,7 +258,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       moneyIn: '9.989.000',
       moneyOut: '',
       reference: 'VNPAY-101',
-      description: 'VNPAY SETTLEMENT HD 00000101 MST 0311111111',
+      description: 'VNPAY SETTLEMENT HD 00000101 MST 0311111110',
     });
 
     // Candidate finder detects this high-confidence net-of-fee match deterministically.
@@ -534,7 +537,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
   it('queues human-approved proposals via Ly helper with AI off, learns 6425, and attributes per-invoice across two open invoices', async () => {
     const custD = randomUUID();
     await admin((c) =>
-      c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach Ly AI', '0333333333')`, [o.orgId, custD]),
+      c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach Ly AI', '0333333330')`, [o.orgId, custD]),
     );
     const invA = await seedInvoice({
       orgId: o.orgId,
@@ -561,7 +564,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       moneyIn: '4.985.000',
       moneyOut: '',
       reference: 'MOMO-404',
-      description: 'MOMO SETTLEMENT HD 00000404 MST 0333333333',
+      description: 'MOMO SETTLEMENT HD 00000404 MST 0333333330',
     });
 
     const found = await rt.query<BankFeeSettlementCandidates>(
@@ -619,7 +622,7 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
       moneyIn: '4.985.000',
       moneyOut: '',
       reference: 'MOMO-401',
-      description: 'MOMO SETTLEMENT HD 00000401 MST 0333333333',
+      description: 'MOMO SETTLEMENT HD 00000401 MST 0333333330',
     });
     await expect(
       rt.execute(
