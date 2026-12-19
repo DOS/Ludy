@@ -53,20 +53,8 @@ interface PendingEntry {
 // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): ludy_projects.portal_document_request_preflight and portal_document_request_record_upload graduated to CHECKED below.
 // #10247 (Wave 35B Slice 102): ludy_sign.public_request_otp(text,text,text) graduated to CHECKED below.
 // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_v1_{resolve_send_context,send,message_get} graduated to CHECKED below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #10401 (Projects Wave 33B Slice 1, Step 0 pre-registration): public Client Portal scope change order decision RPC.
-  {
-    fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10401 (Wave 33B Slice 1 Step 0: public Client Portal scope change order decision RPC enforcing org_app_on(org_id, projects), live portal link, active creator, private-project access, optional OTP email hash, sent-only status, and tainted = true)',
-    expires: '2027-07-31',
-  },
-];
+// #10401 (Projects Wave 33B Slice 1, graduated from Step 0 #10407): ludy_projects.portal_change_order_decide graduated to CHECKED below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -246,6 +234,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_deliverable_download(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_document_request_preflight(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_document_request_record_upload(text,uuid,text,text,text,text,bigint,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },

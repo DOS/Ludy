@@ -13975,6 +13975,20 @@ export function createRpcHandler(
         ),
         cardPreview: os.projects.messenger.cardPreview.handler(projectsQuery('projects.messenger.card_preview')),
       },
+      changeOrders: {
+        list: os.projects.changeOrders.list.handler(projectsQuery('projects.change_order.list')),
+        get: os.projects.changeOrders.get.handler(projectsQuery('projects.change_order.get')),
+        create: os.projects.changeOrders.create.handler(projectsCommand('projects.change_order.create')),
+        update: os.projects.changeOrders.update.handler(projectsCommand('projects.change_order.update')),
+        sendToPortal: os.projects.changeOrders.sendToPortal.handler(
+          projectsCommand('projects.change_order.send_to_portal'),
+        ),
+        recordInternalDecision: os.projects.changeOrders.recordInternalDecision.handler(
+          projectsCommand('projects.change_order.record_internal_decision'),
+        ),
+        apply: os.projects.changeOrders.apply.handler(projectsCommand('projects.change_order.apply')),
+        cancel: os.projects.changeOrders.cancel.handler(projectsCommand('projects.change_order.cancel')),
+      },
     },
     sign: {
       envelope: {

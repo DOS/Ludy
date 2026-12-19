@@ -463,6 +463,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_calendar_feed': ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': ProjectsProjectCommsBookmarkTable;
@@ -8245,6 +8246,36 @@ export interface ProjectsProjectCalendarFeedTable {
   include_tasks: Generated<boolean>;
   revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.project_change_order */
+export interface ProjectsProjectChangeOrderTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  seq_no: number;
+  code: string;
+  title: string;
+  description: string | null;
+  amount_delta: Generated<string>;
+  hours_delta_minutes: Generated<number>;
+  schedule_delta_days: Generated<number>;
+  status: Generated<string>;
+  portal_link_id: string | null;
+  approved_via: string | null;
+  esign_envelope_id: string | null;
+  decision_note: string | null;
+  decided_by_name: string | null;
+  decided_by_user_id: string | null;
+  decided_by_email_hash: string | null;
+  decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  applied_milestone_id: string | null;
+  applied_by: string | null;
+  applied_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  tainted: Generated<boolean>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 

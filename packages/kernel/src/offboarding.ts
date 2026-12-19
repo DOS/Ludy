@@ -451,6 +451,7 @@ export const EXPORT_TABLES = {
   'projects.project_automation_proposal': { from: 'ludy_projects.project_automation_proposal', omit: [] },
   'projects.project_automation_rule': { from: 'ludy_projects.project_automation_rule', omit: [] },
   'projects.project_automation_run': { from: 'ludy_projects.project_automation_run', omit: [] },
+  'projects.project_change_order': { from: 'ludy_projects.project_change_order', omit: ['decided_by_email_hash'] },
   'projects.project_column': { from: 'ludy_projects.project_column', omit: [] },
   'projects.project_comms_channel': { from: 'ludy_projects.project_comms_channel', omit: [] },
   'projects.project_comms_thread': { from: 'ludy_projects.project_comms_thread', omit: [] },

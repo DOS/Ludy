@@ -11,6 +11,20 @@ import {
   zProjectTaskFromMessengerMessageResult,
 } from './projects-messenger.ts';
 import {
+  zProjectChangeOrderApplyInput,
+  zProjectChangeOrderApplyResult,
+  zProjectChangeOrderCancelInput,
+  zProjectChangeOrderCreateInput,
+  zProjectChangeOrderGetInput,
+  zProjectChangeOrderGetResult,
+  zProjectChangeOrderListInput,
+  zProjectChangeOrderListResult,
+  zProjectChangeOrderMutateResult,
+  zProjectChangeOrderRecordInternalDecisionInput,
+  zProjectChangeOrderSendToPortalInput,
+  zProjectChangeOrderUpdateInput,
+} from './projects-change-orders.ts';
+import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
   zProjectCommsAttachmentListInput,
@@ -1794,6 +1808,28 @@ export const projectsContract = {
     cardPreview: oc
       .input(zProjectMessengerCardPreviewInput)
       .output(zProjectMessengerCardPreviewResult),
+  },
+  changeOrders: {
+    list: oc.input(zProjectChangeOrderListInput).output(zProjectChangeOrderListResult),
+    get: oc.input(zProjectChangeOrderGetInput).output(zProjectChangeOrderGetResult),
+    create: oc
+      .input(zProjectChangeOrderCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    update: oc
+      .input(zProjectChangeOrderUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    sendToPortal: oc
+      .input(zProjectChangeOrderSendToPortalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    recordInternalDecision: oc
+      .input(zProjectChangeOrderRecordInternalDecisionInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    apply: oc
+      .input(zProjectChangeOrderApplyInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderApplyResult),
+    cancel: oc
+      .input(zProjectChangeOrderCancelInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
   },
 };
 

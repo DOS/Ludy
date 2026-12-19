@@ -12,6 +12,8 @@ import {
   PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
   PROJECT_PORTAL_TOKEN_PATTERN,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  zProjectPortalChangeOrderDecideInput,
+  zProjectPortalChangeOrderDecideResult,
   zProjectPortalDeliverableDownloadInput,
   zProjectPortalDocumentRequestUploadResult,
   zProjectPortalFeedbackSubmitInput,
@@ -19,6 +21,7 @@ import {
   zProjectPortalOtpRequestInput,
   zProjectPortalOtpVerifyInput,
   zProjectPortalPublicView,
+  type ProjectPortalChangeOrderDecideResult,
   type ProjectPortalDocRequestDownloadMetaResult,
   type ProjectPortalDocumentRequestUploadResult,
   type ProjectPortalFeedbackSubmitResult,
@@ -57,6 +60,8 @@ export const PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 16;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
+export const PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE = 10;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -842,6 +847,85 @@ export async function portalDocumentRequestUpload(
 
   const parsed = zProjectPortalDocumentRequestUploadResult.parse({
     documentRequest: recorded.documentRequest,
+  });
+  return { status: 'ok', result: parsed };
+}
+
+interface SqlChangeOrderDecideRow {
+  orgId?: string;
+  status: 'ok' | 'error';
+  code?: string;
+  httpStatus?: number;
+  message?: string;
+  changeOrder?: unknown;
+}
+
+export async function portalChangeOrderDecide(
+  runtime: Runtime,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: ProjectPortalChangeOrderDecideResult }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalChangeOrderDecideInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Thông tin xác nhận phụ lục không hợp lệ',
+    };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const decidedByEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`change_order:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlChangeOrderDecideRow | null }>`
+      SELECT ludy_projects.portal_change_order_decide(
+        ${tokenHash},
+        ${input.data.changeOrderId}::uuid,
+        ${input.data.decision},
+        ${input.data.decidedByName},
+        ${input.data.decisionNote ?? null},
+        ${verified?.emailHash ?? null},
+        ${decidedByEmailHash}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể ghi nhận quyết định phụ lục';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'CHANGE_ORDER_ALREADY_DECIDED') {
+      return { status: 'conflict', code: res.code, message: msg };
+    }
+    return { status: 'validation_error', message: msg };
+  }
+
+  const parsed = zProjectPortalChangeOrderDecideResult.parse({
+    changeOrder: res.changeOrder,
   });
   return { status: 'ok', result: parsed };
 }

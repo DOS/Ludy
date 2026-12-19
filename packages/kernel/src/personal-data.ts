@@ -43,6 +43,10 @@ import {
   PROJECT_AUTOMATION_REASON_MAX,
   PROJECT_AUTOMATION_RULE_DESCRIPTION_MAX,
   PROJECT_AUTOMATION_RULE_NAME_MAX,
+  PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX,
+  PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX,
+  PROJECT_CHANGE_ORDER_DESCRIPTION_MAX,
+  PROJECT_CHANGE_ORDER_TITLE_MAX,
   PROJECT_COLUMN_NAME_MAX,
   PROJECT_CUSTOM_FIELD_NAME_MAX,
   PROJECT_CUSTOM_FIELD_OPTIONS_MAX_BYTES,
@@ -1600,6 +1604,31 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'other',
     handling: 'hashed',
     reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on client portal document request upload without storing an address',
+  },
+  'ludy_projects.project_change_order.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Scope change order title, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_change_order.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional scope change order description, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_change_order.decision_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional client or internal decision note on a scope change order, which may mention a person; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_change_order.decided_by_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client or member display name recorded on a scope change order decision; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_change_order.decided_by_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on client portal change order decision without storing an address',
   },
   'ludy_projects.portal_feedback.author_name': {
     kind: 'free_text',
@@ -4926,6 +4955,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_document_request.reupload_note',
   'ludy_projects.portal_document_request.filename',
   'ludy_projects.portal_document_request.uploader_name',
+  'ludy_projects.project_change_order.title',
+  'ludy_projects.project_change_order.description',
+  'ludy_projects.project_change_order.decision_note',
+  'ludy_projects.project_change_order.decided_by_name',
   'ludy_projects.portal_feedback.author_name',
   'ludy_projects.portal_feedback.body',
   'ludy_projects.portal_feedback.reply_body',
@@ -7134,6 +7167,66 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.portal_document_request.reupload_note', portalDocReqRows.filter((r) => r.reupload_note).length);
       add('ludy_projects.portal_document_request.filename', portalDocReqRows.filter((r) => r.filename).length);
       add('ludy_projects.portal_document_request.uploader_name', portalDocReqRows.filter((r) => r.uploader_name).length);
+
+      // Project scope change orders (#10401, Wave 33B Slice 1) BEFORE portal_link and project: preserves child-before-parent lock order.
+      const changeOrderTitleMatch = freeTextMatch(probe, sql.ref('pco.title'));
+      const changeOrderDescMatch = freeTextMatch(probe, sql.ref('pco.description'));
+      const changeOrderDecisionNoteMatch = freeTextMatch(probe, sql.ref('pco.decision_note'));
+      const changeOrderDecidedByNameMatch = freeTextMatch(probe, sql.ref('pco.decided_by_name'));
+      const { rows: changeOrderRows } = await sql<{
+        title: boolean;
+        description: boolean;
+        decision_note: boolean;
+        decided_by_name: boolean;
+      }>`
+        UPDATE ludy_projects.project_change_order pco
+           SET title = CASE
+                         WHEN ${changeOrderTitleMatch}
+                           THEN COALESCE(
+                             NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pco.title'), REDACTED_MARK)}, ${PROJECT_CHANGE_ORDER_TITLE_MAX}::int)), ''),
+                             ${REDACTED_MARK}
+                           )
+                         ELSE pco.title
+                       END,
+               description = CASE
+                               WHEN pco.description IS NOT NULL AND ${changeOrderDescMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pco.description'), REDACTED_MARK)}, ${PROJECT_CHANGE_ORDER_DESCRIPTION_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pco.description
+                             END,
+               decision_note = CASE
+                                 WHEN pco.decision_note IS NOT NULL AND ${changeOrderDecisionNoteMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pco.decision_note'), REDACTED_MARK)}, ${PROJECT_CHANGE_ORDER_DECISION_NOTE_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE pco.decision_note
+                               END,
+               decided_by_name = CASE
+                                   WHEN pco.decided_by_name IS NOT NULL AND ${changeOrderDecidedByNameMatch}
+                                     THEN COALESCE(
+                                       NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pco.decided_by_name'), REDACTED_MARK)}, ${PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX}::int)), ''),
+                                       ${REDACTED_MARK}
+                                     )
+                                   ELSE pco.decided_by_name
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_change_order o
+         WHERE o.org_id = pco.org_id AND o.id = pco.id AND pco.org_id = ${ctx.orgId}::uuid
+           AND (${changeOrderTitleMatch}
+             OR (pco.description IS NOT NULL AND coalesce(${changeOrderDescMatch}, false))
+             OR (pco.decision_note IS NOT NULL AND coalesce(${changeOrderDecisionNoteMatch}, false))
+             OR (pco.decided_by_name IS NOT NULL AND coalesce(${changeOrderDecidedByNameMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.title'))} AS title,
+                   (o.description IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.description'))}, false)) AS description,
+                   (o.decision_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.decision_note'))}, false)) AS decision_note,
+                   (o.decided_by_name IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.decided_by_name'))}, false)) AS decided_by_name`.execute(ctx.trx);
+      add('ludy_projects.project_change_order.title', changeOrderRows.filter((r) => r.title).length);
+      add('ludy_projects.project_change_order.description', changeOrderRows.filter((r) => r.description).length);
+      add('ludy_projects.project_change_order.decision_note', changeOrderRows.filter((r) => r.decision_note).length);
+      add('ludy_projects.project_change_order.decided_by_name', changeOrderRows.filter((r) => r.decided_by_name).length);
 
       const portalFbAuthorMatch = freeTextMatch(probe, sql.ref('pf.author_name'));
       const portalFbBodyMatch = freeTextMatch(probe, sql.ref('pf.body'));

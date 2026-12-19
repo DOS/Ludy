@@ -119,6 +119,7 @@ export * from './sign-field-logic.ts';
 export * from './sign-field-validation.ts';
 export * from './sign-approval.ts';
 export * from './sign.ts';
+export * from './projects-change-orders.ts';
 export * from './projects-comms.ts';
 export * from './projects-goals.ts';
 export * from './projects-portal.ts';
