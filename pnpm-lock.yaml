@@ -375,8 +375,8 @@ catalogs:
       specifier: 7.30.1
       version: 7.30.1
     unpdf:
-      specifier: 1.8.1
-      version: 1.8.1
+      specifier: 3.0.0
+      version: 3.0.0
     use-intl:
       specifier: 4.14.9
       version: 4.14.9
@@ -485,7 +485,7 @@ importers:
         version: 19.3.0(react@19.3.0)
       unpdf:
         specifier: 'catalog:'
-        version: 1.8.1
+        version: 3.0.0
       use-intl:
         specifier: 'catalog:'
         version: 4.14.9(@types/react@19.3.0)(react@19.3.0)
@@ -577,7 +577,7 @@ importers:
         version: 4.0.8
       unpdf:
         specifier: 'catalog:'
-        version: 1.8.1
+        version: 3.0.0
       xml-crypto:
         specifier: 'catalog:'
         version: 6.4.0
@@ -6108,13 +6108,15 @@ packages:
     resolution: {integrity: sha512-gptHNQghINnc/vTGIk0SOFGFNXw7JVrlRUtConJRlvaw6DuX0wO5Jeko9sWrMBhh+PsYAZ7oXAiOnf/UKogyiw==}
     engines: {node: '>= 10.0.0'}
 
-  unpdf@1.8.1:
-    resolution: {integrity: sha512-xkURhy2SoGpOIH0a1gLHNkASPIQYonadDJs2AQwPEfUakafeD9EA1WTWWsaR++gfTCXJpV27W7tU1nXuk82UKQ==}
-    engines: {node: '>=22'}
+  unpdf@3.0.0:
+    resolution: {integrity: sha512-mhQzkhOZIB13g/zXCjxKBU26ymcBZvO1NJc9rYTseut8Byo9N84oPG9f7z9KI5Q9DjIvLA+R+yTo6cwRzA+lGA==}
     peerDependencies:
       '@napi-rs/canvas': ^0.1.69 || ^1.0.0
+      pdfjs-dist: '*'
     peerDependenciesMeta:
       '@napi-rs/canvas':
+        optional: true
+      pdfjs-dist:
         optional: true
 
   unpipe@1.0.0:
@@ -11695,7 +11697,7 @@ snapshots:
 
   universalify@2.0.1: {}
 
-  unpdf@1.8.1: {}
+  unpdf@3.0.0: {}
 
   unpipe@1.0.0: {}
 
