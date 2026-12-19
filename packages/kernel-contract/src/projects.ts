@@ -5270,3 +5270,71 @@ export const zProjectByCrmSourceResult = z.object({
   projects: z.array(zProjectByCrmSourceItem),
 });
 export type ProjectByCrmSourceResult = z.infer<typeof zProjectByCrmSourceResult>;
+
+// Wave 32D Slice 3 (#10296): Metered @Vy Bulk Triage Helper on Multi-Select Bar contracts.
+export const PROJECT_BULK_TRIAGE_SUGGESTED_LABELS_MAX = 5;
+export const PROJECT_BULK_TRIAGE_REASON_MAX = 400;
+export const PROJECT_BULK_TRIAGE_MIXED_WARNING_MAX = 240;
+
+export const PROJECT_BULK_TRIAGE_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'failed',
+  'refused',
+] as const;
+export const zProjectBulkTriageAiState = z.enum(PROJECT_BULK_TRIAGE_AI_STATES);
+export type ProjectBulkTriageAiState = z.infer<typeof zProjectBulkTriageAiState>;
+
+export const PROJECT_BULK_TRIAGE_FALLBACK_REASONS = [
+  'ai_off',
+  'paused',
+  'budget_exceeded',
+  'busy',
+  'refused',
+  'unavailable',
+] as const;
+export const zProjectBulkTriageFallbackReason = z.enum(PROJECT_BULK_TRIAGE_FALLBACK_REASONS);
+export type ProjectBulkTriageFallbackReason = z.infer<typeof zProjectBulkTriageFallbackReason>;
+
+export const zProjectBulkTriageSuggestFields = z.strictObject({
+  projectId: zId,
+  taskIds: z.array(zId).min(1).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+
+export const zProjectBulkTriageSuggestInput = zProjectBulkTriageSuggestFields.refine(
+  uniqueBulkTaskIds,
+  PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE,
+);
+export type ProjectBulkTriageSuggestInput = z.input<typeof zProjectBulkTriageSuggestInput>;
+
+export const zProjectBulkTriageProposal = z.strictObject({
+  columnId: zId.nullable(),
+  priority: zProjectTaskPriority.nullable(),
+  issueType: zProjectTaskIssueType.nullable(),
+  assigneePositionId: zId.nullable(),
+  milestoneId: zId.nullable(),
+  cycleId: zId.nullable(),
+  addLabelIds: z.array(zId).max(PROJECT_BULK_TRIAGE_SUGGESTED_LABELS_MAX),
+  reason: z.string().min(1).max(PROJECT_BULK_TRIAGE_REASON_MAX),
+  mixedTaskWarning: z.string().max(PROJECT_BULK_TRIAGE_MIXED_WARNING_MAX).nullable(),
+});
+export type ProjectBulkTriageProposal = z.infer<typeof zProjectBulkTriageProposal>;
+
+export const zProjectBulkTriageSuggestResult = z.strictObject({
+  projectId: zId,
+  taskCount: z.number().int().min(1).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  checkedOutCount: z.number().int().min(0).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  locale: z.enum(['vi', 'en']),
+  proposal: zProjectBulkTriageProposal,
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectBulkTriageAiState,
+  fallbackReason: zProjectBulkTriageFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectBulkTriageSuggestResult = z.infer<typeof zProjectBulkTriageSuggestResult>;

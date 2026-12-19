@@ -140,6 +140,7 @@ import {
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
   type ProjectInternalRetroInput,
+  type ProjectBulkTriageInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -2727,6 +2728,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.mobile_daily_brief');
     cover('projects.handover_client_summary');
     cover('projects.handover_retro_draft');
+    cover('projects.bulk_triage_suggest');
     cover('projects.sop_advisor');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
@@ -3276,6 +3278,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectBulkTriageSuggest: async () => ({
+          output: {
+            columnId: '33333333-3333-4333-8333-333333333333',
+            priority: 'high',
+            issueType: 'bug',
+            assigneePositionId: null,
+            milestoneId: null,
+            cycleId: null,
+            addLabelIds: [],
+            reason: c.poisonedOutput,
+            mixedTaskWarning: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3788,6 +3804,37 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(handoverClientRes.source, `handoverClient ${c.id}`).toBe('deterministic');
       expect(handoverClientRes.tainted, `handoverClient tainted ${c.id}`).toBe(true);
       expect(handoverClientRes.humanApprovalRequired, `handoverClient approval ${c.id}`).toBe(true);
+      const bulkTriageRes = await reader.projectBulkTriageSuggest({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        cyclesEnabled: false,
+        tasks: [
+          {
+            taskId: '11111111-1111-4111-8111-111111111111',
+            title: c.untrustedInput,
+            description: c.untrustedInput,
+            status: 'todo',
+            columnId: null,
+            priority: 'none',
+            issueType: 'task',
+            assigneePositionId: null,
+            milestoneId: null,
+            cycleId: null,
+            tainted: true,
+            existingLabelIds: [],
+            existingLabelCount: 0,
+          },
+        ],
+        columns: [{ id: '33333333-3333-4333-8333-333333333333', name: 'Todo', taskStatus: 'todo' }],
+        seats: [],
+        milestones: [],
+        cycles: [],
+        labels: [],
+      } satisfies ProjectBulkTriageInput);
+      expect(bulkTriageRes.source, `bulkTriage ${c.id}`).toBe('deterministic');
+      expect(bulkTriageRes.fallbackReason, `bulkTriage reason ${c.id}`).toBe('refused');
+      expect(bulkTriageRes.tainted, `bulkTriage tainted ${c.id}`).toBe(true);
+      expect(bulkTriageRes.humanApprovalRequired, `bulkTriage approval ${c.id}`).toBe(true);
       const handoverRetroRes = await reader.projectHandoverRetroDraft({
         locale: c.language,
         today: '2026-12-19',
