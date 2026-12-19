@@ -194,7 +194,7 @@ export function DealsPage() {
   const [createDialog, setCreateDialog] = useState<{ open: boolean; initialStageId?: string | null }>({ open: false });
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string } | undefined;
+  const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View } | undefined;
   const fallbackTarget = (() => {
     try {
       return readDealTarget(window.location.search);
@@ -218,12 +218,16 @@ export function DealsPage() {
     void navigate({ to: '/$slug/deals/$dealId', params: { slug, dealId }, search: {} });
   };
   const [view, setViewState] = useState<View>(() => {
+    if (routeSearch?.tab) return routeSearch.tab;
     try {
       return readDealView(window.location.search) ?? (wideScreen() ? 'board' : 'list');
     } catch {
       return 'board';
     }
   });
+  useEffect(() => {
+    if (routeSearch?.tab) setViewState(routeSearch.tab);
+  }, [routeSearch?.tab]);
   const setView = (next: View) => {
     setViewState(next);
     try {

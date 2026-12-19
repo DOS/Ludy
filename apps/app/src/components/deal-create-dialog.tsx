@@ -3,7 +3,7 @@
 // inline "+ Thêm \"<query>\"" contact creation via PartyPicker, optional initial note posted non-fatally after deal
 // creation, and Apollo-style "Lưu & tạo tiếp" (keeps chosen stage and owner while resetting title/amount/party/note).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   CRM_ACTIVITY_SUMMARY_MAX,
@@ -81,6 +81,13 @@ function CreateDealDialogBody({
   const t = useTranslations('deals');
   const formRef = useRef<HTMLFormElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (focusTimerRef.current !== null) clearTimeout(focusTimerRef.current);
+    },
+    [],
+  );
 
   const openStages = stages.filter((s) => s.kind === 'open');
   const [pickedStageId, setPickedStageId] = useState<string | null>(() => initialStageId);
@@ -160,7 +167,9 @@ function CreateDealDialogBody({
         }
         setResetSeq((n) => n + 1);
         fields.reset();
-        setTimeout(() => {
+        if (focusTimerRef.current !== null) clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = setTimeout(() => {
+          focusTimerRef.current = null;
           titleRef.current?.focus();
         }, 0);
         return;
@@ -287,7 +296,7 @@ function CreateDealDialogBody({
           <div className="space-y-1.5 sm:col-span-2">
             <span className="block text-sm font-medium text-foreground">{t('form.stage')}</span>
             <div
-              role="radiogroup"
+              role="group"
               aria-label={t('form.stage')}
               data-testid="deal-create-stages"
               className="flex flex-wrap gap-1.5"
@@ -299,8 +308,7 @@ function CreateDealDialogBody({
                   <button
                     key={s.id}
                     type="button"
-                    role="radio"
-                    aria-checked={active}
+                    aria-pressed={active}
                     data-testid="deal-create-stage-option"
                     data-stage-id={s.id}
                     onClick={() => setPickedStageId(s.id)}

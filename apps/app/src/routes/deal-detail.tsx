@@ -379,14 +379,6 @@ export function DealDetailPage() {
     setTab(search?.tab ?? (search?.quote ? 'quotes' : 'overview'));
   }, [dealId, search?.tab, search?.quote]);
 
-  useEffect(() => {
-    setEditing(false);
-    setLosingStage(null);
-    setLostReason('');
-    setKickoffOpen(false);
-    setComposerRequest(null);
-  }, [dealId]);
-
   const moveStage = useMutation(
     orpc.crm.deals.move.mutationOptions({
       onSuccess: () => {
@@ -406,17 +398,36 @@ export function DealDetailPage() {
       },
     }),
   );
+  const { reset: resetMoveStage } = moveStage;
+  const { reset: resetRemoveDeal } = removeDeal;
+
+  useEffect(() => {
+    setEditing(false);
+    setLosingStage(null);
+    setLostReason('');
+    setRoadmapSignalOpen(false);
+    setKickoffOpen(false);
+    setComposerRequest(null);
+    resetMoveStage();
+    resetRemoveDeal();
+  }, [dealId, resetMoveStage, resetRemoveDeal]);
 
   const handleStageSelect = (nextStageId: string) => {
     if (!deal || nextStageId === deal.stageId) return;
     const nextStage = stages.find((s) => s.id === nextStageId);
     if (!nextStage) return;
     if (nextStage.kind === 'lost') {
+      resetMoveStage();
       setLostReason(deal.lostReason ?? '');
       setLosingStage(nextStage);
       return;
     }
     moveStage.mutate({ dealId: deal.id, version: deal.version, stageId: nextStage.id });
+  };
+
+  const selectTab = (next: DealDetailTab) => {
+    if (next !== 'activity') setComposerRequest(null);
+    setTab(next);
   };
 
   const handleQuickNote = () => {
@@ -485,7 +496,7 @@ export function DealDetailPage() {
               <Link
                 to="/$slug/deals"
                 params={{ slug }}
-                className="rounded-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className={`inline-flex items-center rounded-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none ${PHONE_TARGET}`}
                 data-testid="deal-detail-back-link"
               >
                 {t('title')}
@@ -557,7 +568,7 @@ export function DealDetailPage() {
               variant="outline"
               size="sm"
               className={`gap-1.5 ${PHONE_TARGET}`}
-              onClick={() => setTab('meetings')}
+              onClick={() => selectTab('meetings')}
               data-testid="deal-quick-meeting"
             >
               <CalendarIcon className="size-3.5" />
@@ -568,7 +579,7 @@ export function DealDetailPage() {
               variant="outline"
               size="sm"
               className={`gap-1.5 ${PHONE_TARGET}`}
-              onClick={() => setTab('quotes')}
+              onClick={() => selectTab('quotes')}
               data-testid="deal-quick-quote"
             >
               <QuoteIcon className="size-3.5" />
@@ -609,7 +620,7 @@ export function DealDetailPage() {
             <DyActionBundleSection dealId={deal.id} canEdit={canEdit} />
           </div>
 
-          <Tabs value={tab} onValueChange={(v) => setTab(v as DealDetailTab)}>
+          <Tabs value={tab} onValueChange={(v) => selectTab(v as DealDetailTab)}>
             <TabsList aria-label={t('sheet.tabsLabel')} className="scroll-fade-x w-full justify-start overflow-x-auto">
               <TabsTrigger value="overview" data-testid="deal-tab-overview">
                 {t('detail.tabOverview')}
@@ -625,7 +636,7 @@ export function DealDetailPage() {
               </TabsTrigger>
             </TabsList>
 
-            <TabsContent value="overview" keepMounted className="space-y-4 pt-4">
+            <TabsContent value="overview" className="space-y-4 pt-4">
               {deal.followUp && (
                 <Card className="border-warning/40 bg-warning/10 p-4" data-testid="deal-detail-follow-up-card">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -638,8 +649,8 @@ export function DealDetailPage() {
                     <Link
                       to="/$slug/deals"
                       params={{ slug }}
-                      search={{}}
-                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                      search={{ tab: 'next' }}
+                      className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
                     >
                       {t('detail.viewNextSteps')}
                     </Link>
@@ -670,7 +681,7 @@ export function DealDetailPage() {
               </Card>
             </TabsContent>
 
-            <TabsContent value="activity" keepMounted className="space-y-4 pt-4">
+            <TabsContent value="activity" className="space-y-4 pt-4">
               <Card className="p-4">
                 <h2 className="sr-only">{t('detail.tabActivity')}</h2>
                 <DealActivityTimeline
@@ -685,27 +696,14 @@ export function DealDetailPage() {
               </Card>
             </TabsContent>
 
-            <TabsContent value="quotes" keepMounted className="space-y-4 pt-4">
+            <TabsContent value="quotes" className="space-y-4 pt-4">
               <h2 className="sr-only">{t('detail.tabQuotes')}</h2>
-              {hygieneData && (
-                <HygieneRiskBanner
-                  emailRisk={hygieneData.emailRisk}
-                  mstRisk={hygieneData.mstRisk}
-                  mxStatus={hygieneData.mxStatus}
-                  checkedEmail={hygieneData.checkedEmail}
-                  partyId={deal.partyId}
-                  dealId={deal.id}
-                  canEdit={canEdit}
-                  aiEnabled={isCrmAiEnabled()}
-                  compact
-                />
-              )}
               <Card className="p-4">
                 <DealQuotes key={deal.id} deal={deal} canEdit={canEdit} />
               </Card>
             </TabsContent>
 
-            <TabsContent value="meetings" keepMounted className="space-y-4 pt-4">
+            <TabsContent value="meetings" className="space-y-4 pt-4">
               {canEdit && (
                 <Card className="space-y-3 p-4">
                   <h2 className="text-sm font-semibold text-foreground">{t('bookings')}</h2>
@@ -728,7 +726,7 @@ export function DealDetailPage() {
         </div>
 
         {/* Right structured sidebar */}
-        <aside className="w-full space-y-4 lg:w-[340px] lg:shrink-0 xl:w-[380px]" data-testid="deal-detail-sidebar">
+        <div className="w-full space-y-4 lg:w-[340px] lg:shrink-0 xl:w-[380px]" data-testid="deal-detail-sidebar">
           <Card className="space-y-4 p-4" data-testid="deal-detail-properties">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-foreground">{t('detail.propertiesTitle')}</h2>
@@ -954,7 +952,7 @@ export function DealDetailPage() {
 
             {!hasLinksSection && <p className="text-xs text-muted-foreground">{t('detail.settlementHint')}</p>}
           </Card>
-        </aside>
+        </div>
       </div>
 
       {/* Lost stage reason dialog */}
@@ -963,6 +961,7 @@ export function DealDetailPage() {
         disablePointerDismissal
         onOpenChange={(open) => {
           if (!open) {
+            resetMoveStage();
             setLosingStage(null);
             setLostReason('');
           }
@@ -1004,6 +1003,7 @@ export function DealDetailPage() {
                 variant="ghost"
                 className={PHONE_TARGET}
                 onClick={() => {
+                  resetMoveStage();
                   setLosingStage(null);
                   setLostReason('');
                 }}

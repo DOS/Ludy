@@ -325,7 +325,7 @@ const sampleTimeline: CrmDealTimeline = {
         dealTitle: sampleDeal.title,
         partyId: PARTY_ID,
         partyName: sampleDeal.partyName,
-        createdBy: USER_ID,
+        createdByUserId: USER_ID,
         createdByName: 'Minh Sales',
         canEdit: true,
         canDelete: true,
@@ -354,7 +354,7 @@ const sampleTimeline: CrmDealTimeline = {
         dealTitle: sampleDeal.title,
         partyId: PARTY_ID,
         partyName: sampleDeal.partyName,
-        createdBy: USER_ID,
+        createdByUserId: USER_ID,
         createdByName: 'Minh Sales',
         canEdit: true,
         canDelete: true,
@@ -368,7 +368,9 @@ const sampleTimeline: CrmDealTimeline = {
       at: '2026-12-10T08:00:00.000Z',
       eventKind: 'deal.next_step_raised',
       stageName: null,
+      stageKind: null,
       lostReason: null,
+      closedReason: null,
       nextStepReason: 'no_activity',
     },
     {
@@ -377,7 +379,9 @@ const sampleTimeline: CrmDealTimeline = {
       at: '2026-12-01T08:00:00.000Z',
       eventKind: 'deal.created',
       stageName: null,
+      stageKind: null,
       lostReason: null,
+      closedReason: null,
       nextStepReason: null,
     },
   ],
@@ -563,7 +567,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(titleInput.value).toBe('');
     expect(noteTextarea.value).toBe('');
     const quoteStageBtn = container.querySelector('[data-stage-id="stage-quote"]')!;
-    expect(quoteStageBtn.getAttribute('aria-checked')).toBe('true');
+    expect(quoteStageBtn.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('renders 2-column DealDetailPage with breadcrumb, tabs, win probability, ?quote auto-selecting quotes tab, and zero Hỏi Dy triggers', () => {
@@ -596,7 +600,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('data-testid="deal-tab-quotes"');
     expect(html).toContain('data-testid="deal-tab-meetings"');
     expect(html).toMatch(/aria-selected="true"[^>]*data-testid="deal-tab-quotes"|data-testid="deal-tab-quotes"[^>]*aria-selected="true"/);
-    expect(html).toContain('data-testid="timeline-filter-tasks"');
+    expect(html).toContain('data-testid="deal-quotes"');
     expect(html).not.toContain('Hỏi Dy');
   });
 

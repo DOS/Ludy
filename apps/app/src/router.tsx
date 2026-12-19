@@ -1324,13 +1324,15 @@ const contactsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'conta
 const companiesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies', validateSearch: parseContactTargetSearch, component: CompaniesPage });
 // Importing contacts from a CSV (#2229).
 const contactImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts/import', component: ContactImportPage });
+const DEAL_BOARD_TABS = new Set(['board', 'list', 'next', 'reports']);
 // The org's deals (#2225), with the crm module.
 const dealsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'deals',
-  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports' } => ({
     ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
     ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
+    ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
   }),
   loader: ({ params }) => {
     // Pipeline stages are bounded and shared by both board and list views on desktop and mobile.
