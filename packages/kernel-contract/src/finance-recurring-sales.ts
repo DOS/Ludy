@@ -55,10 +55,17 @@ export type RecurringSalesLineComputed = z.infer<typeof zRecurringSalesLineCompu
 export const zRecurringSalesBuyerInput = z.strictObject({
   kind: z.enum(BUYER_KINDS),
   partyId: zId.nullable().optional().default(null),
-  taxCode: z.string().trim().max(32).nullable().optional().default(null),
+  taxCode: z.string().trim().max(20).nullable().optional().default(null),
   name: z.string().trim().max(240).nullable().optional().default(null),
   address: z.string().trim().max(400).nullable().optional().default(null),
-  email: z.string().trim().max(200).nullable().optional().default(null),
+  email: z
+    .string()
+    .trim()
+    .max(200)
+    .refine((v) => v === '' || v.length >= 3, 'Email must be at least 3 characters')
+    .nullable()
+    .optional()
+    .default(null),
 });
 export type RecurringSalesBuyerInput = z.infer<typeof zRecurringSalesBuyerInput>;
 
@@ -121,7 +128,6 @@ export const zRecurringSalesInvoiceRunPeriodInput = z.strictObject({
   legalEntityId: zId.optional(),
   billingPeriod: zRecurringSalesBillingPeriod.optional(),
   runDate: zLocalDate.optional(),
-  triggerKind: zRecurringSalesInvoiceRunTrigger.optional(),
 });
 export type RecurringSalesInvoiceRunPeriodInput = z.infer<typeof zRecurringSalesInvoiceRunPeriodInput>;
 

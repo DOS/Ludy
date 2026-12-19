@@ -754,6 +754,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
   access: EDITORS,
   target: (input) => ({ type: 'finance.recurring_sales_invoice', id: input.id }),
   handler: async (ctx, input: RecurringSalesInvoiceRunPeriodInput): Promise<RecurringSalesInvoiceRunResult> => {
+    if (ctx.actor.type !== 'user' && ctx.actor.type !== 'system') throw usersOnly();
     const triggerKind: RecurringSalesInvoiceRunTrigger = ctx.actor.type === 'system' ? 'scheduled' : 'manual';
     const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const today = await databaseToday(ctx.trx);
@@ -770,7 +771,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
     }
 
     if (triggerKind === 'scheduled') {
-      if (schedule.status !== 'active' || schedule.next_run_on === null) {
+      if (schedule.status !== 'active' || schedule.next_run_on === null || schedule.next_run_on > today) {
         throw new DomainError('RECURRING_SALES_NOT_DUE', 409, 'Lịch hóa đơn định kỳ không ở trạng thái đến hạn chạy tự động');
       }
       if (schedule.end_date !== null && schedule.next_run_on > schedule.end_date) {

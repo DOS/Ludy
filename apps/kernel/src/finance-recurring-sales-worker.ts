@@ -26,6 +26,9 @@ export async function sweepFinanceRecurringSales(deps: {
   const pageSize = Math.max(1, Math.min(deps.pageSize ?? SWEEP_PAGE_SIZE, SWEEP_PAGE_SIZE));
   const seen = new Set<string>();
   let created = 0;
+  let afterNextRunOn: string | null = null;
+  let afterOrgId: string | null = null;
+  let afterId: string | null = null;
 
   for (let page = 0; page < SWEEP_MAX_PAGES; page += 1) {
     const { rows } = await sql<{
@@ -35,10 +38,14 @@ export async function sweepFinanceRecurringSales(deps: {
       cadence: string;
     }>`
       SELECT org_id, schedule_id, next_run_on::text AS next_run_on, cadence
-        FROM ludy_finance.recurring_sales_invoices_due(${pageSize}::int)`.execute(deps.workerDb);
+        FROM ludy_finance.recurring_sales_invoices_due(
+          ${pageSize}::int,
+          ${afterNextRunOn}::date,
+          ${afterOrgId}::uuid,
+          ${afterId}::uuid
+        )`.execute(deps.workerDb);
     if (rows.length === 0) break;
 
-    let progressed = 0;
     for (const row of rows) {
       const key = `${row.org_id}:${row.schedule_id}:${row.next_run_on}`;
       if (seen.has(key)) continue;
@@ -52,9 +59,6 @@ export async function sweepFinanceRecurringSales(deps: {
         );
         if (result.created) {
           created += 1;
-          progressed += 1;
-        } else if (result.nextRunOn !== row.next_run_on) {
-          progressed += 1;
         }
       } catch (error) {
         if (error instanceof DomainError && error.code === 'MODULE_OFF') continue;
@@ -65,7 +69,12 @@ export async function sweepFinanceRecurringSales(deps: {
       }
     }
 
-    if (rows.length < pageSize || progressed === 0) break;
+    if (rows.length < pageSize) break;
+    const last = rows[rows.length - 1];
+    if (!last) break;
+    afterNextRunOn = last.next_run_on;
+    afterOrgId = last.org_id;
+    afterId = last.schedule_id;
   }
 
   return created;

@@ -32,9 +32,11 @@ CREATE TABLE IF NOT EXISTS ludy_finance.recurring_sales_invoice (
   PRIMARY KEY (org_id, id),
   UNIQUE (org_id, legal_entity_id, id),
   FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
-  FOREIGN KEY (org_id, buyer_party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE SET NULL,
-  FOREIGN KEY (org_id, series_id) REFERENCES ludy_finance.einvoice_series (org_id, id) ON DELETE SET NULL,
-  CHECK (end_date IS NULL OR end_date >= start_date)
+  FOREIGN KEY (org_id, buyer_party_id) REFERENCES ludy_kernel.party (org_id, id) ON DELETE SET NULL (buyer_party_id),
+  FOREIGN KEY (org_id, series_id) REFERENCES ludy_finance.einvoice_series (org_id, id) ON DELETE SET NULL (series_id),
+  CHECK (end_date IS NULL OR end_date >= start_date),
+  CHECK (buyer_tax_code IS NULL OR pg_catalog.char_length(buyer_tax_code) BETWEEN 1 AND 20),
+  CHECK (buyer_email IS NULL OR pg_catalog.char_length(buyer_email) BETWEEN 3 AND 254)
 );
 
 CREATE INDEX IF NOT EXISTS recurring_sales_invoice_le_status_idx
@@ -88,7 +90,7 @@ CREATE TABLE IF NOT EXISTS ludy_finance.recurring_sales_invoice_run (
   UNIQUE (org_id, schedule_id, billing_period),
   FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id),
   FOREIGN KEY (org_id, legal_entity_id, schedule_id) REFERENCES ludy_finance.recurring_sales_invoice (org_id, legal_entity_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (org_id, einvoice_draft_id) REFERENCES ludy_finance.einvoice_draft (org_id, id) ON DELETE SET NULL
+  FOREIGN KEY (org_id, einvoice_draft_id) REFERENCES ludy_finance.einvoice_draft (org_id, id) ON DELETE SET NULL (einvoice_draft_id)
 );
 
 CREATE INDEX IF NOT EXISTS recurring_sales_invoice_run_schedule_idx
@@ -117,15 +119,21 @@ CREATE POLICY le_scope ON ludy_finance.recurring_sales_invoice_run
 
 DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.recurring_sales_invoice_run;
 CREATE TRIGGER b_legal_entity
-  BEFORE INSERT ON ludy_finance.recurring_sales_invoice_run
-  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill();
+  BEFORE INSERT OR UPDATE OF legal_entity_id, schedule_id ON ludy_finance.recurring_sales_invoice_run
+  FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill('ludy_finance.recurring_sales_invoice', 'schedule_id');
 
 ALTER TABLE ludy_finance.recurring_sales_invoice_run ENABLE ALWAYS TRIGGER b_legal_entity;
 
 COMMENT ON TABLE ludy_finance.recurring_sales_invoice_run IS 'manifest:class=FinanceRecurringSalesInvoiceRun';
 
 -- Worker-only due schedule scanner: checks ludy_worker role membership, active tenant, and finance app enabled.
-CREATE OR REPLACE FUNCTION ludy_finance.recurring_sales_invoices_due(p_limit integer DEFAULT 100)
+-- Supports optional keyset cursor (p_after_next_run_on, p_after_org_id, p_after_id) to prevent head-of-line starvation.
+CREATE OR REPLACE FUNCTION ludy_finance.recurring_sales_invoices_due(
+  p_limit integer DEFAULT 100,
+  p_after_next_run_on date DEFAULT NULL,
+  p_after_org_id uuid DEFAULT NULL,
+  p_after_id uuid DEFAULT NULL
+)
 RETURNS TABLE (org_id uuid, schedule_id uuid, next_run_on date, cadence text)
 LANGUAGE plpgsql
 STABLE
@@ -151,11 +159,15 @@ BEGIN
      AND s.next_run_on IS NOT NULL
      AND s.next_run_on <= v_today_vn
      AND (s.end_date IS NULL OR s.next_run_on <= s.end_date)
+     AND (
+       p_after_id IS NULL
+       OR (s.next_run_on, s.org_id, s.id) > (p_after_next_run_on, p_after_org_id, p_after_id)
+     )
    ORDER BY s.next_run_on ASC, s.org_id ASC, s.id ASC
    LIMIT v_limit;
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer, date, uuid, uuid) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -164,10 +176,10 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer, date, uuid, uuid) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_finance.recurring_sales_invoices_due(integer, date, uuid, uuid) TO ludy_worker;
 
 -- migration-lint: cross-module #10100 create daily recurring sales invoice sweep queue
 SELECT ludy_jobs.create_queue('finance-recurring-sales', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
