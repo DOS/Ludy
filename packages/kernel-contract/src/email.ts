@@ -23,6 +23,7 @@ export const EMAIL_TEMPLATE_KINDS = ['transactional', 'campaign'] as const;
 export type EmailTemplateKind = (typeof EMAIL_TEMPLATE_KINDS)[number];
 export const EMAIL_TEMPLATE_LOCALES = ['vi', 'en'] as const;
 export type EmailTemplateLocale = (typeof EMAIL_TEMPLATE_LOCALES)[number];
+export const zEmailTemplateLocale = z.enum(EMAIL_TEMPLATE_LOCALES);
 
 export const EMAIL_TEMPLATE_SLOTS = [
   'kernel.member.invite',

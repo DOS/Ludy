@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
   ORG_API_KEY_SCOPES,
+  columns,
   tableWrite,
   zId,
   zOrgApiKeyListInput,
@@ -26,7 +27,15 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { kernelManifest } from './manifest.ts';
+
+const API_KEY_TABLES = {
+  ludy_kernel: {
+    api_key: columns(
+      ['org_id', 'id', 'name', 'key_prefix', 'scopes', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'created_at', 'updated_at'],
+      { key_sha256: 'sensitive' },
+    ),
+  },
+} as const;
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
@@ -154,7 +163,7 @@ const orgApiKeyCreate = defineCommand({
   sideEffect: 'internal',
   access: MANAGERS,
   writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'api_key', [
+    tableWrite(API_KEY_TABLES, 'ludy_kernel', 'api_key', [
       'org_id',
       'id',
       'name',
@@ -210,7 +219,7 @@ const orgApiKeyRevoke = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'kernel.api_key', id: input.apiKeyId }),
   writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'api_key', [
+    tableWrite(API_KEY_TABLES, 'ludy_kernel', 'api_key', [
       'revoked_at',
       'updated_at',
     ]),
