@@ -1207,7 +1207,7 @@ GRANT EXECUTE ON FUNCTION ludy_projects.portal_link_open_v2(text, text) TO ludy_
 --    Deletes ludy_projects.project_change_order before ludy_projects.portal_link,
 --    project_milestone, and project.
 -- ============================================================================
--- migration-lint: cross-module #10401 org_purge restates the full cross-module table list from 20270602150000_ludy_sign_messaging_zns_sms.sql to include ludy_projects.project_change_order ahead of ludy_projects.portal_link
+-- migration-lint: cross-module #10401 org_purge restates the full cross-module table list from 20270602180000_ludy_email_api_v1.sql to include ludy_projects.project_change_order ahead of ludy_projects.portal_link
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1242,12 +1242,14 @@ DECLARE
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
+    'ludy_email.api_daily_usage',
     'ludy_email.sequence_enrollment', 'ludy_email.sequence_step', 'ludy_email.sequence',
     'ludy_email.signup_form', 'ludy_email.topic',
     'ludy_email.template_version', 'ludy_email.template', 'ludy_email.dkim_key', 'ludy_email.sender_domain',
     'ludy_messenger.read_cursor', 'ludy_messenger.message_reaction', 'ludy_messenger.message', 'ludy_messenger.channel_member', 'ludy_messenger.channel',
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
+    'ludy_kernel.api_key',
     'ludy_sign.api_key',
     'ludy_sign.playbook_check', 'ludy_sign.playbook_rule',
     'ludy_sign.webhook_delivery', 'ludy_sign.webhook',
