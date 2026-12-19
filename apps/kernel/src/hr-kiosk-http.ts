@@ -142,26 +142,27 @@ export async function resolveKioskDevice(
 ): Promise<ResolvedKioskDevice | null> {
   if (!rawToken) return null;
   const tokenSha256 = hashKioskDeviceToken(rawToken);
-  const { rows } = await sql<{
-    org_id: string;
-    org_name: string;
-    device_id: string;
-    legal_entity_id: string;
-    work_location_id: string | null;
-    work_location_code: string | null;
-    work_location_name: string | null;
-    device_name: string;
-    pin_enabled: boolean;
-    qr_enabled: boolean;
-    rotation_seconds: number;
-  }>`
-    SELECT org_id, org_name, device_id, legal_entity_id,
-           work_location_id, work_location_code, work_location_name,
-           device_name, pin_enabled, qr_enabled, rotation_seconds
-      FROM ludy_hr.public_kiosk_resolve_device(${tokenSha256}::text)
-  `.execute(runtime.db);
-
-  const row = rows[0];
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{
+      org_id: string;
+      org_name: string;
+      device_id: string;
+      legal_entity_id: string;
+      work_location_id: string | null;
+      work_location_code: string | null;
+      work_location_name: string | null;
+      device_name: string;
+      pin_enabled: boolean;
+      qr_enabled: boolean;
+      rotation_seconds: number;
+    }>`
+      SELECT org_id, org_name, device_id, legal_entity_id,
+             work_location_id, work_location_code, work_location_name,
+             device_name, pin_enabled, qr_enabled, rotation_seconds
+        FROM ludy_hr.public_kiosk_resolve_device(${tokenSha256}::text)
+    `.execute(db);
+    return rows[0] ?? null;
+  });
   if (!row) return null;
 
   const allowed = await isHrAllowedForOrg(runtime, billing, row.org_id);
@@ -190,10 +191,13 @@ export async function runKioskStatus(
   const device = await resolveKioskDevice(runtime, billing, rawToken);
   if (!device) return { status: 'not_found' };
 
-  const { rows } = await sql<{ touched: boolean }>`
-    SELECT ludy_hr.public_kiosk_touch_device(${device.orgId}::uuid, ${device.deviceId}::uuid) AS touched
-  `.execute(runtime.db);
-  if (!rows[0]?.touched) return { status: 'not_found' };
+  const touched = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ touched: boolean }>`
+      SELECT ludy_hr.public_kiosk_touch_device(${device.orgId}::uuid, ${device.deviceId}::uuid) AS touched
+    `.execute(db);
+    return Boolean(rows[0]?.touched);
+  });
+  if (!touched) return { status: 'not_found' };
 
   return {
     status: 'ok',
@@ -221,21 +225,22 @@ export async function runKioskQr(
     throw new DomainError('HR_KIOSK_QR_DISABLED', 403, 'Chế độ mã QR không được bật trên thiết bị kiosk này');
   }
 
-  const { rows } = await sql<{
-    secret_id: string;
-    work_location_id: string | null;
-    rotation_seconds: number;
-    token: string;
-    expires_at: Date | string;
-    next_token: string;
-    next_expires_at: Date | string;
-    step: string | number;
-  }>`
-    SELECT secret_id, work_location_id, rotation_seconds, token, expires_at, next_token, next_expires_at, step
-      FROM ludy_hr.public_kiosk_issue_qr(${device.orgId}::uuid, ${device.deviceId}::uuid)
-  `.execute(runtime.db);
-
-  const row = rows[0];
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{
+      secret_id: string;
+      work_location_id: string | null;
+      rotation_seconds: number;
+      token: string;
+      expires_at: Date | string;
+      next_token: string;
+      next_expires_at: Date | string;
+      step: string | number;
+    }>`
+      SELECT secret_id, work_location_id, rotation_seconds, token, expires_at, next_token, next_expires_at, step
+        FROM ludy_hr.public_kiosk_issue_qr(${device.orgId}::uuid, ${device.deviceId}::uuid)
+    `.execute(db);
+    return rows[0] ?? null;
+  });
   if (!row) return { status: 'not_found' };
 
   return {
@@ -288,24 +293,25 @@ export async function runKioskPunch(
   }
   const parsed = parsedResult.data;
 
-  const lookupRes = await sql<{
-    employee_id: string;
-    legal_entity_id: string;
-    pin_salt: Buffer | Uint8Array | string | null;
-    pin_hash: string | null;
-    failed_attempts: number;
-    locked_until: Date | string | null;
-    is_locked: boolean;
-  }>`
-    SELECT employee_id, legal_entity_id, pin_salt, pin_hash, failed_attempts, locked_until, is_locked
-      FROM ludy_hr.public_kiosk_pin_lookup(
-        ${device.orgId}::uuid,
-        ${device.deviceId}::uuid,
-        ${parsed.kioskCode}::text
-      )
-  `.execute(runtime.db);
-
-  const pinRow = lookupRes.rows[0];
+  const pinRow = await runtime.orgless(async (db) => {
+    const lookupRes = await sql<{
+      employee_id: string;
+      legal_entity_id: string;
+      pin_salt: Buffer | Uint8Array | string | null;
+      pin_hash: string | null;
+      failed_attempts: number;
+      locked_until: Date | string | null;
+      is_locked: boolean;
+    }>`
+      SELECT employee_id, legal_entity_id, pin_salt, pin_hash, failed_attempts, locked_until, is_locked
+        FROM ludy_hr.public_kiosk_pin_lookup(
+          ${device.orgId}::uuid,
+          ${device.deviceId}::uuid,
+          ${parsed.kioskCode}::text
+        )
+    `.execute(db);
+    return lookupRes.rows[0] ?? null;
+  });
   if (!pinRow) {
     await runDummyKioskPinScrypt(parsed.pin);
     throw new DomainError('HR_KIOSK_PIN_INVALID', 401, 'Mã nhân viên hoặc mã PIN không đúng');
@@ -325,20 +331,23 @@ export async function runKioskPunch(
   const pinOk = saltBuf && pinHash ? await verifyKioskPin(parsed.pin, saltBuf, pinHash) : false;
 
   if (!pinOk) {
-    const failRes = await sql<{
-      failed_attempts: number;
-      locked_until: Date | string | null;
-      is_locked: boolean;
-    }>`
-      SELECT failed_attempts, locked_until, is_locked
-        FROM ludy_hr.public_kiosk_pin_record_failure(
-          ${device.orgId}::uuid,
-          ${device.deviceId}::uuid,
-          ${pinRow.employee_id}::uuid
-        )
-    `.execute(runtime.db);
+    const isLocked = await runtime.orgless(async (db) => {
+      const failRes = await sql<{
+        failed_attempts: number;
+        locked_until: Date | string | null;
+        is_locked: boolean;
+      }>`
+        SELECT failed_attempts, locked_until, is_locked
+          FROM ludy_hr.public_kiosk_pin_record_failure(
+            ${device.orgId}::uuid,
+            ${device.deviceId}::uuid,
+            ${pinRow.employee_id}::uuid
+          )
+      `.execute(db);
+      return Boolean(failRes.rows[0]?.is_locked);
+    });
 
-    if (failRes.rows[0]?.is_locked) {
+    if (isLocked) {
       throw new DomainError(
         'HR_KIOSK_PIN_LOCKED',
         429,
@@ -350,37 +359,30 @@ export async function runKioskPunch(
 
   const now = new Date();
   const recordedAtIso = parsed.recordedAt ?? now.toISOString();
-  let punchRow:
-    | {
+  const punchRow = await runtime.orgless(async (db) => {
+    try {
+      const punchRes = await sql<{
         attendance_log_id: string | null;
         work_date: Date | string;
         punch_kind: 'check_in' | 'check_out';
         status: string;
         already_recorded: boolean;
-      }
-    | undefined;
-  try {
-    const punchRes = await sql<{
-      attendance_log_id: string | null;
-      work_date: Date | string;
-      punch_kind: 'check_in' | 'check_out';
-      status: string;
-      already_recorded: boolean;
-    }>`
-      SELECT attendance_log_id, work_date, punch_kind, status, already_recorded
-        FROM ludy_hr.public_kiosk_pin_punch(
-          ${device.orgId}::uuid,
-          ${device.deviceId}::uuid,
-          ${pinRow.employee_id}::uuid,
-          ${parsed.action}::text,
-          ${parsed.clientPunchId}::text,
-          ${recordedAtIso}::timestamptz
-        )
-    `.execute(runtime.db);
-    punchRow = punchRes.rows[0];
-  } catch (error) {
-    mapKioskPunchSqlError(error);
-  }
+      }>`
+        SELECT attendance_log_id, work_date, punch_kind, status, already_recorded
+          FROM ludy_hr.public_kiosk_pin_punch(
+            ${device.orgId}::uuid,
+            ${device.deviceId}::uuid,
+            ${pinRow.employee_id}::uuid,
+            ${parsed.action}::text,
+            ${parsed.clientPunchId}::text,
+            ${recordedAtIso}::timestamptz
+          )
+      `.execute(db);
+      return punchRes.rows[0] ?? null;
+    } catch (error) {
+      mapKioskPunchSqlError(error);
+    }
+  });
 
   if (!punchRow) {
     return { status: 'not_found' };
@@ -453,20 +455,24 @@ export async function runKioskOfflineSync(
   // pending_attempts mutation).
   const noPinEmployeeCache = new Map<string, string | null>();
   const uniqueNoPinCodes = [...new Set(parsed.items.filter((i) => i.pin === undefined).map((i) => i.kioskCode))];
-  for (const code of uniqueNoPinCodes) {
-    const lookupRes = await sql<{ employee_id: string }>`
-      WITH cfg AS MATERIALIZED (
-        SELECT pg_catalog.set_config('ludy_hr.kiosk_lookup_mode', 'code_only', true) AS _
-      )
-      SELECT p.employee_id
-        FROM cfg
-        CROSS JOIN LATERAL ludy_hr.public_kiosk_pin_lookup(
-          ${device.orgId}::uuid,
-          ${device.deviceId}::uuid,
-          ${code}::text
-        ) AS p
-    `.execute(runtime.db);
-    noPinEmployeeCache.set(code, lookupRes.rows[0]?.employee_id ?? null);
+  if (uniqueNoPinCodes.length > 0) {
+    await runtime.orgless(async (db) => {
+      for (const code of uniqueNoPinCodes) {
+        const lookupRes = await sql<{ employee_id: string }>`
+          WITH cfg AS MATERIALIZED (
+            SELECT pg_catalog.set_config('ludy_hr.kiosk_lookup_mode', 'code_only', true) AS _
+          )
+          SELECT p.employee_id
+            FROM cfg
+            CROSS JOIN LATERAL ludy_hr.public_kiosk_pin_lookup(
+              ${device.orgId}::uuid,
+              ${device.deviceId}::uuid,
+              ${code}::text
+            ) AS p
+        `.execute(db);
+        noPinEmployeeCache.set(code, lookupRes.rows[0]?.employee_id ?? null);
+      }
+    });
   }
   const results: HrKioskEdgeOfflineSyncItemResult[] = [];
   let acceptedCount = 0;
@@ -479,20 +485,22 @@ export async function runKioskOfflineSync(
     let pinVerified = false;
 
     if (item.pin !== undefined) {
-      const lookupRes = await sql<{
-        employee_id: string;
-        pin_salt: Buffer | Uint8Array | string | null;
-        pin_hash: string | null;
-        is_locked: boolean;
-      }>`
-        SELECT employee_id, pin_salt, pin_hash, is_locked
-          FROM ludy_hr.public_kiosk_pin_lookup(
-            ${device.orgId}::uuid,
-            ${device.deviceId}::uuid,
-            ${item.kioskCode}::text
-          )
-      `.execute(runtime.db);
-      const pinRow = lookupRes.rows[0];
+      const pinRow = await runtime.orgless(async (db) => {
+        const lookupRes = await sql<{
+          employee_id: string;
+          pin_salt: Buffer | Uint8Array | string | null;
+          pin_hash: string | null;
+          is_locked: boolean;
+        }>`
+          SELECT employee_id, pin_salt, pin_hash, is_locked
+            FROM ludy_hr.public_kiosk_pin_lookup(
+              ${device.orgId}::uuid,
+              ${device.deviceId}::uuid,
+              ${item.kioskCode}::text
+            )
+        `.execute(db);
+        return lookupRes.rows[0] ?? null;
+      });
       if (!pinRow) {
         await runDummyKioskPinScrypt(item.pin);
         rejectedCount += 1;
@@ -524,14 +532,17 @@ export async function runKioskOfflineSync(
       const saltBuf = toPinSaltBuffer(pinRow.pin_salt);
       const ok = saltBuf && pinRow.pin_hash ? await verifyKioskPin(item.pin, saltBuf, pinRow.pin_hash) : false;
       if (!ok) {
-        const failRes = await sql<{ is_locked: boolean }>`
-          SELECT is_locked
-            FROM ludy_hr.public_kiosk_pin_record_failure(
-              ${device.orgId}::uuid,
-              ${device.deviceId}::uuid,
-              ${pinRow.employee_id}::uuid
-            )
-        `.execute(runtime.db);
+        const isLocked = await runtime.orgless(async (db) => {
+          const failRes = await sql<{ is_locked: boolean }>`
+            SELECT is_locked
+              FROM ludy_hr.public_kiosk_pin_record_failure(
+                ${device.orgId}::uuid,
+                ${device.deviceId}::uuid,
+                ${pinRow.employee_id}::uuid
+              )
+          `.execute(db);
+          return Boolean(failRes.rows[0]?.is_locked);
+        });
         rejectedCount += 1;
         results.push({
           clientPunchId: item.clientPunchId,
@@ -540,7 +551,7 @@ export async function runKioskOfflineSync(
           queuedForReview: false,
           pinVerified: false,
           clockSkewSeconds: null,
-          errorCode: failRes.rows[0]?.is_locked ? 'HR_KIOSK_PIN_LOCKED' : 'HR_KIOSK_PIN_INVALID',
+          errorCode: isLocked ? 'HR_KIOSK_PIN_LOCKED' : 'HR_KIOSK_PIN_INVALID',
         });
         continue;
       }
@@ -564,69 +575,38 @@ export async function runKioskOfflineSync(
       }
     }
 
-    try {
-      const enqRes = await sql<{
-        id: string;
-        review_status: string;
-        clock_skew_seconds: number;
-        duplicate: boolean;
-      }>`
-        SELECT id, review_status, clock_skew_seconds, duplicate
-          FROM ludy_hr.public_kiosk_offline_enqueue(
-            ${device.orgId}::uuid,
-            ${device.deviceId}::uuid,
-            ${employeeId}::uuid,
-            ${item.clientPunchId}::text,
-            ${item.action}::text,
-            ${item.deviceRecordedAt}::timestamptz,
-            ${pinVerified}::boolean
-          )
-      `.execute(runtime.db);
-
-      const enq = enqRes.rows[0];
-      if (!enq) {
-        rejectedCount += 1;
-        results.push({
-          clientPunchId: item.clientPunchId,
-          maskedCode,
-          status: 'rejected',
-          queuedForReview: false,
-          pinVerified: false,
-          clockSkewSeconds: null,
-          errorCode: 'HR_KIOSK_OFFLINE_ENQUEUE_FAILED',
-        });
-        continue;
+    const enqOutcome = await runtime.orgless(async (db) => {
+      try {
+        const enqRes = await sql<{
+          id: string;
+          review_status: string;
+          clock_skew_seconds: number;
+          duplicate: boolean;
+        }>`
+          SELECT id, review_status, clock_skew_seconds, duplicate
+            FROM ludy_hr.public_kiosk_offline_enqueue(
+              ${device.orgId}::uuid,
+              ${device.deviceId}::uuid,
+              ${employeeId}::uuid,
+              ${item.clientPunchId}::text,
+              ${item.action}::text,
+              ${item.deviceRecordedAt}::timestamptz,
+              ${pinVerified}::boolean
+            )
+        `.execute(db);
+        return { ok: true as const, row: enqRes.rows[0] ?? null };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const errorCode = msg.includes('HR_KIOSK_PIN_LOCKED')
+          ? 'HR_KIOSK_PIN_LOCKED'
+          : msg.includes('HR_KIOSK_PIN_NOT_VERIFIED')
+            ? 'HR_KIOSK_PIN_INVALID'
+            : 'HR_KIOSK_OFFLINE_ENQUEUE_FAILED';
+        return { ok: false as const, errorCode };
       }
+    });
 
-      if (!pinVerified) {
-        // For PIN-free items, keep the response indistinguishable from unknown-code responses
-        // (map duplicate -> queued and omit clockSkewSeconds; managers still see exact skew in review UI).
-        acceptedCount += 1;
-        results.push({
-          clientPunchId: item.clientPunchId,
-          maskedCode,
-          status: 'queued',
-          queuedForReview: true,
-          pinVerified: false,
-          clockSkewSeconds: null,
-        });
-      } else {
-        if (enq.duplicate) {
-          duplicateCount += 1;
-        } else {
-          acceptedCount += 1;
-        }
-        results.push({
-          clientPunchId: item.clientPunchId,
-          maskedCode,
-          status: enq.duplicate ? 'duplicate' : 'queued',
-          queuedForReview: true,
-          pinVerified: true,
-          clockSkewSeconds: Number(enq.clock_skew_seconds ?? 0),
-        });
-      }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+    if (!enqOutcome.ok) {
       rejectedCount += 1;
       results.push({
         clientPunchId: item.clientPunchId,
@@ -635,11 +615,51 @@ export async function runKioskOfflineSync(
         queuedForReview: false,
         pinVerified: false,
         clockSkewSeconds: null,
-        errorCode: msg.includes('HR_KIOSK_PIN_LOCKED')
-          ? 'HR_KIOSK_PIN_LOCKED'
-          : msg.includes('HR_KIOSK_PIN_NOT_VERIFIED')
-            ? 'HR_KIOSK_PIN_INVALID'
-            : 'HR_KIOSK_OFFLINE_ENQUEUE_FAILED',
+        errorCode: enqOutcome.errorCode,
+      });
+      continue;
+    }
+
+    const enq = enqOutcome.row;
+    if (!enq) {
+      rejectedCount += 1;
+      results.push({
+        clientPunchId: item.clientPunchId,
+        maskedCode,
+        status: 'rejected',
+        queuedForReview: false,
+        pinVerified: false,
+        clockSkewSeconds: null,
+        errorCode: 'HR_KIOSK_OFFLINE_ENQUEUE_FAILED',
+      });
+      continue;
+    }
+
+    if (!pinVerified) {
+      // For PIN-free items, keep the response indistinguishable from unknown-code responses
+      // (map duplicate -> queued and omit clockSkewSeconds; managers still see exact skew in review UI).
+      acceptedCount += 1;
+      results.push({
+        clientPunchId: item.clientPunchId,
+        maskedCode,
+        status: 'queued',
+        queuedForReview: true,
+        pinVerified: false,
+        clockSkewSeconds: null,
+      });
+    } else {
+      if (enq.duplicate) {
+        duplicateCount += 1;
+      } else {
+        acceptedCount += 1;
+      }
+      results.push({
+        clientPunchId: item.clientPunchId,
+        maskedCode,
+        status: enq.duplicate ? 'duplicate' : 'queued',
+        queuedForReview: true,
+        pinVerified: true,
+        clockSkewSeconds: Number(enq.clock_skew_seconds ?? 0),
       });
     }
   }

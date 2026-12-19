@@ -1623,7 +1623,7 @@ export const kioskOfflinePunchDecide = defineCommand({
 
             // Re-check frozen timesheet and locked payroll against the matched attendance_log's
             // actual work_date month (protects overnight shifts crossing a month boundary).
-            const rawWorkDate: string | Date = existing.work_date;
+            const rawWorkDate = existing.work_date as string | Date;
             const matchedWorkDate =
               typeof rawWorkDate === 'string'
                 ? rawWorkDate.slice(0, 10)

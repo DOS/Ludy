@@ -485,7 +485,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     };
 
     // 1. Query token forbidden (400) + strict security headers
-    const qRes = await kioskPost(http, `/api/hr/kiosk/status?kioskToken=${encodeURIComponent(pairedQ1.deviceToken)}`, {});
+    const qRes = await kioskPost(http, `/api/hr/kiosk/status?kioskToken=${encodeURIComponent(pairedQ1.token)}`, {});
     expect(qRes.status).toBe(400);
     expectKioskSecurityHeaders(qRes);
     expect(await qRes.json()).toMatchObject({ code: 'HR_KIOSK_QUERY_TOKEN_FORBIDDEN' });
@@ -500,7 +500,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expectKioskSecurityHeaders(badTokRes);
 
     // 3. POST /api/hr/kiosk/status via header and via JSON body kioskToken (zero PII)
-    const statusHeaderRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedQ1.deviceToken });
+    const statusHeaderRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedQ1.token });
     expect(statusHeaderRes.status).toBe(200);
     expectKioskSecurityHeaders(statusHeaderRes);
     const statusBody = (await statusHeaderRes.json()) as HrKioskEdgeStatusResult;
@@ -517,12 +517,12 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expect(statusRaw).not.toContain('pinHash');
 
     const statusJsonTokRes = await kioskPost(http, '/api/hr/kiosk/status', {
-      body: { kioskToken: pairedQ1.deviceToken },
+      body: { kioskToken: pairedQ1.token },
     });
     expect(statusJsonTokRes.status).toBe(200);
 
     // 4. POST /api/hr/kiosk/qr (rotating token + nextToken; 403 when qrEnabled=false)
-    const qrRes = await kioskPost(http, '/api/hr/kiosk/qr', { token: pairedQ1.deviceToken });
+    const qrRes = await kioskPost(http, '/api/hr/kiosk/qr', { token: pairedQ1.token });
     expect(qrRes.status).toBe(200);
     expectKioskSecurityHeaders(qrRes);
     const qrBody = (await qrRes.json()) as HrKioskEdgeQrResult;
@@ -531,7 +531,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expect(qrBody.nextToken).not.toBe(qrBody.token);
     expect([30, 45, 60]).toContain(qrBody.rotationSeconds);
 
-    const qrDisabledRes = await kioskPost(http, '/api/hr/kiosk/qr', { token: pairedPinOnly.deviceToken });
+    const qrDisabledRes = await kioskPost(http, '/api/hr/kiosk/qr', { token: pairedPinOnly.token });
     expect(qrDisabledRes.status).toBe(403);
     expect(await qrDisabledRes.json()).toMatchObject({ code: 'HR_KIOSK_QR_DISABLED' });
 
@@ -554,14 +554,14 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // 5. POST /api/hr/kiosk/punch (online PIN check-in/out, replay, masked zero-PII, lockout, dummy scrypt)
     const punchDisabledRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQrOnly.deviceToken,
+      token: pairedQrOnly.token,
       body: { kioskCode: 'NV0001', pin: '123456', action: 'check_in', clientPunchId: 'p-disabled-1' },
     });
     expect(punchDisabledRes.status).toBe(403);
     expect(await punchDisabledRes.json()).toMatchObject({ code: 'HR_KIOSK_PIN_DISABLED' });
 
     const punchInRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV0001', pin: '123456', action: 'check_in', clientPunchId: 'p-online-in-1' },
     });
     expect(punchInRes.status).toBe(200);
@@ -581,7 +581,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // Replay returns alreadyRecorded = true
     const punchReplayRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV0001', pin: '123456', action: 'check_in', clientPunchId: 'p-online-in-1' },
     });
     expect(punchReplayRes.status).toBe(200);
@@ -591,7 +591,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     });
 
     const punchOutRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV0001', pin: '123456', action: 'check_out', clientPunchId: 'p-online-out-1' },
     });
     expect(punchOutRes.status).toBe(200);
@@ -603,7 +603,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // Check-out without open check-in (empC) -> 409
     const noCheckInOutRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV0003', pin: '654321', action: 'check_out', clientPunchId: 'p-nocheckin-1' },
     });
     expect(noCheckInOutRes.status).toBe(409);
@@ -611,7 +611,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // Unknown code -> 401 (dummy scrypt)
     const unknownCodeRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV9999', pin: '111111', action: 'check_in', clientPunchId: 'p-unknown-1' },
     });
     expect(unknownCodeRes.status).toBe(401);
@@ -620,7 +620,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     // 5 consecutive wrong PINs on empC -> locks PIN (429) and feeds Ly kiosk_pin_failed_burst
     for (let i = 1; i <= 5; i++) {
       const failRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-        token: pairedQ1.deviceToken,
+        token: pairedQ1.token,
         body: { kioskCode: 'NV0003', pin: '000000', action: 'check_in', clientPunchId: `p-wrong-${i}` },
       });
       if (i < 5) {
@@ -632,7 +632,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
       }
     }
     const lockedRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV0003', pin: '654321', action: 'check_in', clientPunchId: 'p-locked-retry' },
     });
     expect(lockedRes.status).toBe(429);
@@ -640,7 +640,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // Oversized body (> 2 KiB on /punch) -> 413
     const hugePunchRes = await kioskPost(http, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { kioskCode: 'NV0001', pin: '123456', action: 'check_in', clientPunchId: 'x'.repeat(2500) },
     });
     expect(hugePunchRes.status).toBe(413);
@@ -654,14 +654,14 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
       deviceRecordedAt: `${todayVn}T08:00:00+07:00`,
     }));
     const batchTooLargeRes = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: { items: tooManyItems },
     });
     expect(batchTooLargeRes.status).toBe(400);
     expect(await batchTooLargeRes.json()).toMatchObject({ code: 'HR_KIOSK_BATCH_TOO_LARGE' });
 
     const hugeSyncRes = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: {
         items: [
           {
@@ -695,7 +695,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     const burst3 = new Date(burstBaseMs + 20_000).toISOString();
 
     const syncQ1Res = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: {
         items: [
           {
@@ -775,7 +775,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // PIN-free unknown code returns indistinguishable opaque queued response with zero DB write
     const syncUnknownNoPinRes = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: {
         items: [
           {
@@ -799,7 +799,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // PIN-verified replay returns duplicate without creating another row
     const syncReplayRes = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       body: {
         items: [
           {
@@ -819,7 +819,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // Also enqueue one offline punch on Q7 device for branch-isolation tests
     const syncQ7Res = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
-      token: pairedQ7.deviceToken,
+      token: pairedQ7.token,
       body: {
         items: [
           {
@@ -844,13 +844,13 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // 7. Rate limit (429) on punch & offline-sync + opaque 404 for unentitled, app-off, archived branch, revoked device
     const rl1 = await kioskPost(httpTightLimits, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       ip: '198.51.100.10',
       body: { kioskCode: 'NV9999', pin: '1111', action: 'check_in', clientPunchId: 'rl-1' },
     });
     expect(rl1.status).toBe(401);
     const rl2 = await kioskPost(httpTightLimits, '/api/hr/kiosk/punch', {
-      token: pairedQ1.deviceToken,
+      token: pairedQ1.token,
       ip: '198.51.100.10',
       body: { kioskCode: 'NV9999', pin: '1111', action: 'check_in', clientPunchId: 'rl-2' },
     });
@@ -858,21 +858,21 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expectKioskSecurityHeaders(rl2);
     expect(await rl2.json()).toMatchObject({ code: 'RATE_LIMITED' });
 
-    const unentitledRes = await kioskPost(httpUnentitled, '/api/hr/kiosk/status', { token: pairedQ1.deviceToken });
+    const unentitledRes = await kioskPost(httpUnentitled, '/api/hr/kiosk/status', { token: pairedQ1.token });
     expect(unentitledRes.status).toBe(404);
     expectKioskSecurityHeaders(unentitledRes);
 
-    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false });
-    const appOffRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedQ1.deviceToken });
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: false }, asMfa(o.owner));
+    const appOffRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedQ1.token });
     expect(appOffRes.status).toBe(404);
-    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: true });
+    await o.exec(o.owner, 'kernel.org.set_app', { module: 'hr', enabled: true }, asMfa(o.owner));
 
-    await o.exec(o.owner, 'hr.workLocation.archive', { workLocationId: locTemp.id });
-    const archivedBranchRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedTempBranch.deviceToken });
+    await o.exec(o.owner, 'hr.workLocation.archive', { locationId: locTemp.id });
+    const archivedBranchRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedTempBranch.token });
     expect(archivedBranchRes.status).toBe(404);
 
     await o.exec(o.owner, 'hr.kiosk.device.revoke', { deviceId: pairedPinOnly.device.id });
-    const revokedRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedPinOnly.deviceToken });
+    const revokedRes = await kioskPost(http, '/api/hr/kiosk/status', { token: pairedPinOnly.token });
     expect(revokedRes.status).toBe(404);
 
     // 8. Offline Batch Approval oRPC (list + decide, branch RBAC, idempotency, freeze/payroll lock refusal)
