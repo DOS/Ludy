@@ -217,7 +217,7 @@ export function TeamworkMobileQuickBar({
       aria-label={t('label')}
       data-testid="teamwork-mobile-quick-bar"
       className={cn(
-        'fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-background/95 px-3 py-2 shadow-sm backdrop-blur supports-[backdrop-filter]:bg-background/85 md:hidden',
+        'fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-background/95 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-sm backdrop-blur supports-[backdrop-filter]:bg-background/85 md:hidden',
         className,
       )}
     >

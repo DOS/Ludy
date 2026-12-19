@@ -384,8 +384,8 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
     expect(outcome.value.isManagerScoped).toBe(false);
     expect(outcome.value.retainerAlerts).toEqual([]);
     expect(outcome.value.deliverableAlerts).toEqual([]);
+    expect(outcome.value.overloadAlerts).toEqual([]);
     expect(outcome.value.todayAlerts.map((a) => a.titleKey)).toEqual(['projects.taskOverdueDays']);
-    expect(outcome.value.overloadAlerts).toHaveLength(1);
     expect(linkList).not.toHaveBeenCalled();
   });
 
@@ -444,7 +444,16 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
           asOfDate: '2026-12-19',
           projects,
           owners: [],
-          workload: [],
+          workload: [
+            {
+              userId: USER_2_ID,
+              displayName: 'An Tran',
+              email: 'an@example.com',
+              activeTaskCount: 9,
+              overdueTaskCount: 2,
+              projectCount: 2,
+            },
+          ],
           totals: {
             projectCount: projects.length,
             onTrackCount: 0,
@@ -483,10 +492,12 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
     expect(outcome.value.retainerAlerts).toHaveLength(1);
     expect(outcome.value.retainerAlerts[0]?.feeAmount).toBe('25000000');
     expect(outcome.value.retainerAlerts[0]?.feeCurrency).toBe('VND');
+    expect(outcome.value.overloadAlerts).toHaveLength(1);
+    expect(outcome.value.overloadAlerts[0]?.displayName).toBe('An Tran');
     expect(linkList).toHaveBeenCalledTimes(MAX_PORTAL_ALERT_PROJECTS);
     expect(outcome.value.deliverableAlerts).toHaveLength(MAX_PORTAL_ALERT_PROJECTS);
     expect(outcome.value.truncated).toBe(true);
-    expect(countProjectAlerts(outcome.value)).toBe(1 + 1 + MAX_PORTAL_ALERT_PROJECTS);
+    expect(countProjectAlerts(outcome.value)).toBe(1 + 1 + 1 + MAX_PORTAL_ALERT_PROJECTS);
   });
 
   it('scopes member project-manager alerts strictly to projects where canManage is true', async () => {
@@ -740,11 +751,11 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
     expect(sanitizedNonManager.isManagerScoped).toBe(false);
     expect(sanitizedNonManager.deliverableAlerts).toEqual([]);
     expect(sanitizedNonManager.retainerAlerts).toEqual([]);
+    expect(sanitizedNonManager.overloadAlerts).toEqual([]);
     expect(sanitizedNonManager.todayAlerts.map((a) => a.titleKey)).toEqual([
       'projects.taskOverdueDays',
     ]);
     expect(sanitizedNonManager.todayAlerts[0]?.amount).toBeNull();
-    expect(sanitizedNonManager.overloadAlerts).toHaveLength(1);
 
     const sanitizedMalformed = sanitizeProjectAlertsSnapshot(
       makeAlertsSnapshot({
@@ -783,12 +794,19 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
     const alertsEpochBeforeClear = cache.alertsEpoch();
     await cache.saveAlerts(makeAlertsSnapshot(), { expectedEpoch: alertsEpochBeforeClear });
 
+    // Non-matching scope clear must NOT bump alertsEpoch or cancel in-flight saves for active org.
+    await cache.clearAlertsScope({ serverUrl: SERVER, orgId: ORG_B_ID, userId: USER_1_ID });
+    expect(cache.alertsEpoch()).toBe(alertsEpochBeforeClear);
+    expect(
+      await cache.saveAlerts(makeAlertsSnapshot(), { expectedEpoch: alertsEpochBeforeClear }),
+    ).toBe(true);
+
     await cache.clearAlertsScope({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID });
 
     expect(
       await cache.loadAlerts({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }),
     ).toBeNull();
-    // Stale in-flight alert save after clearAlertsScope is rejected without affecting My Work cache.
+    // Stale in-flight alert save after matching clearAlertsScope is rejected without affecting My Work cache.
     expect(
       await cache.saveAlerts(makeAlertsSnapshot(), { expectedEpoch: alertsEpochBeforeClear }),
     ).toBe(false);
@@ -799,7 +817,7 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
     // countProjectAlerts respects role downgrade so tab badge never leaks hidden manager alerts.
     const mgrSnap = sanitizeProjectAlertsSnapshot(makeAlertsSnapshot({ isManagerScoped: true }));
     expect(countProjectAlerts(mgrSnap, { isManagerScoped: true })).toBe(5);
-    expect(countProjectAlerts(mgrSnap, { isManagerScoped: false })).toBe(2);
+    expect(countProjectAlerts(mgrSnap, { isManagerScoped: false })).toBe(1);
   });
 
   it('wipes alerts cache during wipeLocalMobileData and disconnectDeviceAndWipe', async () => {

@@ -3904,7 +3904,10 @@ export function MyWorkPage() {
 
   return (
     <div
-      className={cn('space-y-3 px-4 pb-6 md:px-6', writer && 'pb-24 md:pb-6')}
+      className={cn(
+        'space-y-3 px-4 pb-6 md:px-6',
+        writer && 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-6',
+      )}
       data-testid="my-work-workspace"
     >
       <MyWorkToolbar

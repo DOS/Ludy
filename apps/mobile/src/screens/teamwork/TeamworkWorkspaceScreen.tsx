@@ -303,12 +303,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         onKernelError: (err) => void session.reportKernelError(err),
       });
       if (!outcome.ok) {
-        if (outcome.kind === 'forbidden' || outcome.kind === 'auth') {
+        if (outcome.kind === 'auth') {
           void teamworkCache.clearScope({ serverUrl, orgId, userId });
           if (isScopeStillActive()) {
             setCachedAlerts(null);
           }
-        } else if (outcome.kind === 'module-disabled') {
+        } else if (outcome.kind === 'forbidden' || outcome.kind === 'module-disabled') {
           void teamworkCache.clearAlertsScope({ serverUrl, orgId, userId });
           if (isScopeStillActive()) {
             setCachedAlerts(null);

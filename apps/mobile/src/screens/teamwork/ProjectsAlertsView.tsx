@@ -85,7 +85,9 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
   const retainerAlerts: CachedProjectRetainerAlert[] = canRenderManagerData
     ? (snapshot?.retainerAlerts ?? [])
     : [];
-  const overloadAlerts: CachedTeamOverloadAlert[] = snapshot?.overloadAlerts ?? [];
+  const overloadAlerts: CachedTeamOverloadAlert[] = canRenderManagerData
+    ? (snapshot?.overloadAlerts ?? [])
+    : [];
 
   const totalAlerts = countProjectAlerts({
     todayAlerts,

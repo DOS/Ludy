@@ -136,9 +136,11 @@ export function countProjectAlerts(
     (item) => canIncludeManager || !item.managerOnly,
   ).length;
   const managerOnlyCount = canIncludeManager
-    ? snapshot.deliverableAlerts.length + snapshot.retainerAlerts.length
+    ? snapshot.deliverableAlerts.length +
+      snapshot.retainerAlerts.length +
+      snapshot.overloadAlerts.length
     : 0;
-  return visibleTodayCount + managerOnlyCount + snapshot.overloadAlerts.length;
+  return visibleTodayCount + managerOnlyCount;
 }
 
 const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
@@ -721,7 +723,7 @@ export async function loadProjectAlertsFromServer(params: {
   }
 
   const overloadAlerts: CachedTeamOverloadAlert[] = [];
-  if (portfolio) {
+  if (isManagerScoped && portfolio) {
     const flagged = portfolio.workload
       .filter((member) => member.overdueTaskCount > 0 || member.activeTaskCount >= OVERLOAD_ACTIVE_TASK_THRESHOLD)
       .sort((a, b) => {

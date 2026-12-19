@@ -709,10 +709,12 @@ export function sanitizeProjectAlertsSnapshot(
         .map(parseCachedRetainerAlert)
         .filter((item): item is CachedProjectRetainerAlert => item !== null)
     : [];
-  const overloadAlerts = input.overloadAlerts
-    .slice(0, MAX_CACHED_OVERLOAD_ALERTS)
-    .map(parseCachedOverloadAlert)
-    .filter((item): item is CachedTeamOverloadAlert => item !== null);
+  const overloadAlerts = isManagerScoped
+    ? input.overloadAlerts
+        .slice(0, MAX_CACHED_OVERLOAD_ALERTS)
+        .map(parseCachedOverloadAlert)
+        .filter((item): item is CachedTeamOverloadAlert => item !== null)
+    : [];
   return {
     v: CACHE_VERSION,
     serverUrl: input.serverUrl.trim(),
@@ -1234,19 +1236,27 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     },
 
     clearAlertsScope(scope) {
-      alertsClearEpoch += 1;
       return serialize(async () => {
         const serverUrl = scope.serverUrl.trim();
         const orgId = scope.orgId.trim();
         const userId = scope.userId.trim();
         const alertsMeta = await readAlertsMeta();
-        if (
+        const verified = await readVerifiedOrg();
+        const alertsMetaMatches =
           alertsMeta !== null &&
           alertsMeta.serverUrl === serverUrl &&
           alertsMeta.orgId === orgId &&
-          alertsMeta.userId === userId
-        ) {
-          await clearAlertsOnlyUnlocked();
+          alertsMeta.userId === userId;
+        const verifiedMatches =
+          verified !== null &&
+          verified.serverUrl === serverUrl &&
+          verified.orgId === orgId &&
+          verified.userId === userId;
+        if (alertsMetaMatches || (alertsMeta === null && verifiedMatches)) {
+          alertsClearEpoch += 1;
+          if (alertsMetaMatches) {
+            await clearAlertsOnlyUnlocked();
+          }
         }
       });
     },
