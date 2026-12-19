@@ -248,6 +248,8 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
   let activeCleanup: Array<() => void> = [];
   let stopFn: (() => Promise<void>) | null = null;
   let starting = false;
+  let startAbortController: AbortController | null = null;
+  let startSettled: Promise<void> | null = null;
   let paused = false;
   let pauseHooks: { setPaused(next: boolean): void } | null = null;
 
@@ -330,7 +332,11 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
       }
       helper = null;
     }
-    deps.bridge.disarmSystemFallback();
+    try {
+      deps.bridge.disarmSystemFallback();
+    } catch {
+      // ignore disarm error
+    }
   };
 
   return {
@@ -457,11 +463,23 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
     async start(source: CaptureSource, _meetingKey: string, options?: CaptureStartOptions): Promise<void> {
       if (starting || stopFn) throw new Error('capture already running');
-      const signal = options?.signal;
-      if (signal?.aborted) {
+      const callerSignal = options?.signal;
+      if (callerSignal?.aborted) {
         throw new CaptureCancelledError();
       }
+      const attemptAbort = new AbortController();
+      const onCallerAbort = () => {
+        attemptAbort.abort();
+      };
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+      const signal = attemptAbort.signal;
       starting = true;
+      startAbortController = attemptAbort;
+      let resolveStartSettled!: () => void;
+      const currentStartSettled = new Promise<void>((resolve) => {
+        resolveStartSettled = resolve;
+      });
+      startSettled = currentStartSettled;
       try {
       const isDarwin = platform === 'darwin';
       const useCoreAudioTap = isDarwin && source !== 'microphone' && options?.targetPid !== undefined && !options.allowSystemFallback;
@@ -475,6 +493,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         isExited: () => boolean;
         waitForEarlyExit: () => Promise<never>;
         markIntentionalStop: () => void;
+        setPcmForwarder: (fn: ((chunk: Buffer) => void) | null) => void;
       } | null = null;
 
       try {
@@ -518,6 +537,15 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           const label = spec.kind === 'coreaudio' ? 'Core Audio tap' : 'WASAPI loopback';
           const proc = spawnHelper(spec.exePath, ['--pid', String(options!.targetPid)]);
           helper = proc;
+
+          // Drain proc.stdout immediately after spawn so the OS pipe buffer (~64 KB) never fills and stalls
+          // the native helper while awaiting startup, OS mic permission modals, or worker window boot.
+          // Pre-ready PCM bytes are discarded until workerReady settles and capture is armed.
+          let pcmForwarder: ((chunk: Buffer) => void) | null = null;
+          const onStdout = (chunk: Buffer) => {
+            pcmForwarder?.(chunk);
+          };
+          proc.stdout.on('data', onStdout);
 
           let startupSettled = false;
           let stderrTail = '';
@@ -623,10 +651,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
 
           const detachAllHelperListeners = () => {
             helperIntentionalStop = true;
+            pcmForwarder = null;
             if (startupTimer !== undefined) {
               clearTimeout(startupTimer);
               startupTimer = undefined;
             }
+            proc.stdout.off('data', onStdout);
             proc.stderr.off('data', onStderr);
             proc.off('error', onError);
             proc.off('exit', onExit);
@@ -662,6 +692,9 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           });
 
           await raceAbort(startupPromise, signal);
+          if (signal.aborted) {
+            throw new CaptureCancelledError();
+          }
 
           if (helperExited || hasProcessExited(proc)) {
             throw new Error(`${label} exited before worker started (${String(proc.exitCode ?? helperExitCode)})`);
@@ -675,19 +708,22 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             markIntentionalStop: () => {
               helperIntentionalStop = true;
             },
+            setPcmForwarder: (fn) => {
+              pcmForwarder = fn;
+            },
           };
         }
 
         if (isDarwin && source !== 'system-audio' && deps.requestMicPermission) {
           const micAllowed = await raceAbort(deps.requestMicPermission().catch(() => true), signal);
-          if (signal?.aborted) {
+          if (signal.aborted) {
             throw new CaptureCancelledError();
           }
           if (!micAllowed && source === 'microphone') {
             throw new Error('MICROPHONE_UNAVAILABLE');
           }
         }
-        if (signal?.aborted) {
+        if (signal.aborted) {
           throw new CaptureCancelledError();
         }
       } catch (error) {
@@ -710,75 +746,122 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         }
 
         let openTimedOut = false;
+        let openSettled = false;
+        let workerRegistered = false;
+        let closedLateWorker = false;
+        const closeLateWorker = (opened: Awaited<ReturnType<ElectronWorkerBridge['openWorkerWindow']>>) => {
+          if (workerRegistered || closedLateWorker) return;
+          closedLateWorker = true;
+          try {
+            opened.close();
+          } catch {
+            // ignore late worker close error
+          }
+        };
         const workerPromise = deps.bridge.openWorkerWindow();
         void workerPromise
           .then((opened) => {
-            if (openTimedOut || signal?.aborted || helperContext?.isExited()) {
-              try {
-                opened.close();
-              } catch {
-                // ignore late worker close error
-              }
+            if (openTimedOut || openSettled || signal.aborted || helperContext?.isExited()) {
+              closeLateWorker(opened);
             }
           })
           .catch(() => undefined);
-        const worker = await raceAbortWithTimeout(
-          helperContext ? Promise.race([workerPromise, helperContext.waitForEarlyExit()]) : workerPromise,
-          startupTimeoutMs,
-          () => {
-            openTimedOut = true;
-            return new Error(`Capture worker window open timed out (${startupTimeoutMs} ms)`);
-          },
-          signal,
-        );
-        activeCleanup.push(() => worker.close());
+        let worker: Awaited<ReturnType<ElectronWorkerBridge['openWorkerWindow']>>;
+        try {
+          worker = await raceAbortWithTimeout(
+            helperContext ? Promise.race([workerPromise, helperContext.waitForEarlyExit()]) : workerPromise,
+            startupTimeoutMs,
+            () => {
+              openTimedOut = true;
+              return new Error(`Capture worker window open timed out (${startupTimeoutMs} ms)`);
+            },
+            signal,
+          );
+        } catch (error) {
+          openSettled = true;
+          void workerPromise.then((opened) => closeLateWorker(opened), () => undefined);
+          throw error;
+        }
+        workerRegistered = true;
+        activeCleanup.push(() => {
+          if (!closedLateWorker) worker.close();
+        });
 
+        if (signal.aborted) {
+          throw new CaptureCancelledError();
+        }
         if (helperContext?.isExited()) {
           throw new Error(`${helperContext.label} helper exited before capture started`);
         }
 
         let stoppingCapture = false;
+        let unexpectedEndTriggered = false;
+        let pcmSendFailed = false;
         let chunker: ReturnType<typeof createPcmFrameChunker> | null = null;
-        if (helper) {
-          const proc = helper;
-          chunker = createPcmFrameChunker((buf) => worker.sendPcm(buf));
-          const activeChunker = chunker;
-          const onStdout = (chunk: Buffer) => {
-            if (paused || stoppingCapture) return;
-            activeChunker.push(chunk);
-          };
-          proc.stdout.on('data', onStdout);
-          activeCleanup.push(() => {
-            activeChunker.reset();
-            proc.stdout.off('data', onStdout);
-          });
-        }
+
+        const triggerUnexpectedEndTeardown = (logLine: string) => {
+          if (stoppingCapture || unexpectedEndTriggered) return;
+          unexpectedEndTriggered = true;
+          log(logLine);
+          try {
+            options?.onUnexpectedEnd?.('unknown');
+          } catch {
+            // ignore unexpected-end callback error
+          }
+          if (stopFn) {
+            void stopFn();
+          } else {
+            stoppingCapture = true;
+            cleanupAll();
+            pieceQueue.close();
+            queue = null;
+          }
+        };
 
         let micMissing = false;
         let lastEmittedHealth: CaptureAudioHealth | null = null;
         paused = false;
         pauseHooks = {
           setPaused(next: boolean) {
-            if (stoppingCapture || paused === next) return;
+            if (stoppingCapture || unexpectedEndTriggered || paused === next) return;
+            try {
+              if (next) worker.sendPause?.();
+              else worker.sendResume?.();
+            } catch (err) {
+              triggerUnexpectedEndTeardown(
+                `capture worker ${next ? 'sendPause' : 'sendResume'} failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              return;
+            }
             paused = next;
             if (next) lastEmittedHealth = null;
             chunker?.reset();
             monitor.setPaused(next);
-            if (next) worker.sendPause?.();
-            else worker.sendResume?.();
           },
         };
 
         let overflowReported = false;
+        let earlyOverflow = false;
+        let rejectEarlyOverflow: ((err: Error) => void) | null = null;
+        const earlyOverflowPromise = new Promise<never>((_resolve, reject) => {
+          rejectEarlyOverflow = reject;
+        });
+        earlyOverflowPromise.catch(() => undefined);
+
         const offChunk = deps.bridge.onWorkerChunk((chunk) => {
           const bytes = new Uint8Array(chunk.bytes);
           if (chunk.kind === 'main') {
             const pushed = pieceQueue.push({ sequence: chunk.seq, offsetMs: chunk.offsetMs, mimeType: chunk.mimeType, data: bytes });
-            if (!pushed && stopFn && !overflowReported) {
+            if (!pushed && !stoppingCapture && !overflowReported) {
               overflowReported = true;
-              log('capture piece queue overflowed; ending capture');
-              options?.onUnexpectedEnd?.('unknown');
-              void stopFn();
+              if (stopFn) {
+                triggerUnexpectedEndTeardown('capture piece queue overflowed; ending capture');
+              } else {
+                earlyOverflow = true;
+                log('capture piece queue overflowed; ending capture');
+                rejectEarlyOverflow?.(new Error('CAPTURE_PIECE_QUEUE_OVERFLOW'));
+                rejectEarlyOverflow = null;
+              }
             }
           } else if (!paused || stoppingCapture) {
             options?.onLiveChunk?.({ bytes, mimeType: chunk.mimeType, durationMs: chunk.durationMs });
@@ -809,11 +892,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           }
         });
         const offEnded = deps.bridge.onWorkerEnded((reason) => {
+          if (stoppingCapture) return;
           options?.onUnexpectedEnd?.(reason);
         });
         activeCleanup.push(offChunk, offLevels, offEnded);
 
-        if (signal?.aborted) {
+        if (signal.aborted) {
           throw new CaptureCancelledError();
         }
         const readyRef: { off: (() => void) | null } = { off: null };
@@ -842,8 +926,12 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
             }
             worker.sendStart({ source, mode, liveNotes: Boolean(options?.onLiveChunk) });
           });
+          const readyRace: Array<Promise<unknown>> = [workerReadyPromise, earlyOverflowPromise];
+          if (helperContext) {
+            readyRace.push(helperContext.waitForEarlyExit());
+          }
           await raceAbortWithTimeout(
-            helperContext ? Promise.race([workerReadyPromise, helperContext.waitForEarlyExit()]) : workerReadyPromise,
+            Promise.race(readyRace),
             workerReadyTimeoutMs,
             () => new Error(`Capture worker ready timed out (${workerReadyTimeoutMs} ms)`),
             signal,
@@ -853,11 +941,14 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           readyRef.off = null;
         }
 
+        if (signal.aborted) {
+          throw new CaptureCancelledError();
+        }
         if (helperContext?.isExited()) {
           throw new Error(`${helperContext.label} helper exited before capture armed`);
         }
-        if (signal?.aborted) {
-          throw new CaptureCancelledError();
+        if (earlyOverflow) {
+          throw new Error('CAPTURE_PIECE_QUEUE_OVERFLOW');
         }
 
         let stopping: Promise<void> | null = null;
@@ -866,28 +957,76 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           stoppingCapture = true;
           helperContext?.markIntentionalStop();
           stopping = (async () => {
-            await new Promise<void>((resolve) => {
-              let settled = false;
-              let offStopped: () => void = () => {};
-              const finish = () => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timeout);
-                offStopped();
-                resolve();
-              };
-              const timeout = setTimeout(finish, 4000);
-              offStopped = deps.bridge.onWorkerStopped(finish);
-              if (settled) offStopped();
-              worker.sendStop();
-            });
-            cleanupAll();
-            pieceQueue.close();
-            queue = null;
-            stopFn = null;
+            try {
+              await new Promise<void>((resolve) => {
+                let settled = false;
+                let offStopped: () => void = () => {};
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timeout);
+                  try {
+                    offStopped();
+                  } catch {
+                    // ignore unsubscribe error
+                  }
+                  resolve();
+                };
+                const timeout = setTimeout(finish, 4000);
+                try {
+                  offStopped = deps.bridge.onWorkerStopped(finish);
+                  if (settled) {
+                    try {
+                      offStopped();
+                    } catch {
+                      // ignore unsubscribe error
+                    }
+                  } else {
+                    worker.sendStop();
+                  }
+                } catch (err) {
+                  finish();
+                  log(`capture worker sendStop failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+              });
+            } finally {
+              try {
+                cleanupAll();
+              } finally {
+                pieceQueue.close();
+                queue = null;
+                stopFn = null;
+              }
+            }
           })();
           return stopping;
         };
+
+        if (helperContext) {
+          const activeHelper = helperContext;
+          const activeChunker: ReturnType<typeof createPcmFrameChunker> = createPcmFrameChunker((buf) => {
+            if (stoppingCapture || pcmSendFailed) return;
+            try {
+              worker.sendPcm(buf);
+            } catch (err) {
+              pcmSendFailed = true;
+              activeHelper.setPcmForwarder(null);
+              activeChunker.reset();
+              triggerUnexpectedEndTeardown(
+                `capture worker sendPcm failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          });
+          chunker = activeChunker;
+          activeHelper.setPcmForwarder((chunk) => {
+            if (paused || stoppingCapture || pcmSendFailed) return;
+            activeChunker.push(chunk);
+          });
+          activeCleanup.push(() => {
+            activeHelper.setPcmForwarder(null);
+            activeChunker.reset();
+          });
+        }
       } catch (error) {
         cleanupAll();
         pieceQueue.fail(error instanceof Error ? error : new Error(String(error)));
@@ -896,7 +1035,15 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         throw error;
       }
       } finally {
+        callerSignal?.removeEventListener('abort', onCallerAbort);
+        if (startAbortController === attemptAbort) {
+          startAbortController = null;
+        }
+        if (startSettled === currentStartSettled) {
+          startSettled = null;
+        }
         starting = false;
+        resolveStartSettled();
       }
     },
     get pieces(): AsyncIterable<CapturePiece> {
@@ -912,8 +1059,19 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
       pauseHooks?.setPaused(false);
     },
     async stop(): Promise<void> {
-      if (stopFn) await stopFn();
-      else cleanupAll();
+      if (stopFn) {
+        await stopFn();
+        return;
+      }
+      if (startAbortController) {
+        const pendingStart = startSettled;
+        startAbortController.abort();
+        if (pendingStart) {
+          await pendingStart;
+        }
+        return;
+      }
+      cleanupAll();
     },
   };
 }
