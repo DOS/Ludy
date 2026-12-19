@@ -1182,6 +1182,8 @@ export const projectHandoverPackPublishToPortal = defineCommand({
   },
 });
 
+// Calls notes.note.create / notes.note.update and notes.link.add via ctx.run / ctx.tryRun, so omits `writes`
+// (same pattern as projects.weekly_status.share_note and projects.task.create_from_note; enforced by projects.test.ts).
 export const projectHandoverPackSaveRetroToWiki = defineCommand({
   name: 'projects.handover_pack.save_retro_to_wiki',
   input: zProjectHandoverPackSaveRetroToWikiInput,
@@ -1234,10 +1236,18 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
     if (existing.saved_wiki_note_id !== null) {
       let existingNoteRevision: number | null = null;
       try {
-        const lookup = await ctx.query<{ revision: number; deletedAt: string | null }>('notes.note.get', {
+        const lookup = await ctx.query<{
+          revision: number;
+          deletedAt: string | null;
+          visibility: 'private' | 'org';
+          editableByOrg?: boolean;
+        }>('notes.note.get', {
           noteId: existing.saved_wiki_note_id,
         });
-        if (lookup.status === 'ok' && lookup.value.deletedAt === null) {
+        const visibilityMatches = isPrivateProject
+          ? lookup.status === 'ok' && lookup.value.visibility === 'private' && lookup.value.editableByOrg === false
+          : lookup.status === 'ok' && lookup.value.visibility === 'org' && lookup.value.editableByOrg === true;
+        if (lookup.status === 'ok' && lookup.value.deletedAt === null && visibilityMatches) {
           existingNoteRevision = lookup.value.revision;
         }
       } catch (err) {

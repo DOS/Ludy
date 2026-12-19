@@ -667,6 +667,45 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     expect(resavedWiki.revision).toBe(savedWiki.revision + 1);
     expect(resavedWiki.linkedToProject).toBe(true);
 
+    // Switching the project from org -> private MUST NOT write private retro into the previously shared org Wiki note!
+    const secretAfterPrivate = 'PRIVATE-ONLY-RETRO-AFTER-SWITCH-9099';
+    await exec(org.orgId, owner.userId, 'projects.project.update', {
+      projectId,
+      visibility: 'private',
+    });
+    await exec(org.orgId, owner.userId, 'projects.handover_pack.update', {
+      projectId,
+      packId: generated.pack.id,
+      retroWhatToImprove: `${secretRetroImprove}\n${secretAfterPrivate}`,
+    });
+    const privateResavedWiki = zProjectHandoverPackSaveRetroToWikiResult.parse(
+      await exec<ProjectHandoverPackSaveRetroToWikiResult>(
+        org.orgId,
+        owner.userId,
+        'projects.handover_pack.save_retro_to_wiki',
+        {
+          projectId,
+          packId: generated.pack.id,
+        },
+      ),
+    );
+    expect(privateResavedWiki.noteId).not.toBe(savedWiki.noteId);
+    expect(privateResavedWiki.pack.savedWikiNoteId).toBe(privateResavedWiki.noteId);
+    await withAdmin(async (c) => {
+      const oldOrgNote = await c.query<{ body: string }>(
+        `SELECT body FROM ludy_notes.note WHERE org_id = $1 AND id = $2`,
+        [org.orgId, savedWiki.noteId],
+      );
+      expect(oldOrgNote.rows[0]?.body).not.toContain(secretAfterPrivate);
+      const newPrivNote = await c.query<{ visibility: string; editable_by_org: boolean; body: string }>(
+        `SELECT visibility, editable_by_org, body FROM ludy_notes.note WHERE org_id = $1 AND id = $2`,
+        [org.orgId, privateResavedWiki.noteId],
+      );
+      expect(newPrivNote.rows[0]?.visibility).toBe('private');
+      expect(newPrivNote.rows[0]?.editable_by_org).toBe(false);
+      expect(newPrivNote.rows[0]?.body).toContain(secretAfterPrivate);
+    });
+
     // When notes module is not installed, save_retro_to_wiki returns MODULE_OFF cleanly.
     await expect(
       rtNoNotes.execute(
