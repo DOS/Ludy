@@ -302,12 +302,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         onKernelError: (err) => void session.reportKernelError(err),
       });
       if (!outcome.ok) {
-        if (outcome.kind === 'auth') {
-          void teamworkCache.clearScope({ serverUrl, orgId, userId });
-          if (isScopeStillActive()) {
-            setCachedAlerts(null);
-          }
-        } else if (outcome.kind === 'forbidden' || outcome.kind === 'module-disabled') {
+        if (
+          outcome.kind === 'auth' ||
+          outcome.kind === 'forbidden' ||
+          outcome.kind === 'module-disabled'
+        ) {
           void teamworkCache.clearAlertsScope({ serverUrl, orgId, userId });
           if (isScopeStillActive()) {
             setCachedAlerts(null);
@@ -745,7 +744,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const alertsOfflineOrReadOnly = isReadOnly || alertsServerOffline;
   const cachedManagerStillValid =
     cachedAlerts?.isManagerScoped === true &&
-    (isReadOnly || !cachedAlerts.cachedRole || cachedAlerts.cachedRole === role);
+    typeof cachedAlerts.cachedRole === 'string' &&
+    cachedAlerts.cachedRole === role;
   const isManagerScoped = isOrgManagerRole(role) || cachedManagerStillValid;
 
   const alertCount = useMemo(

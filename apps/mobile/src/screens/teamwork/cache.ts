@@ -13,6 +13,7 @@ const GEN_CHUNK_PREFIX = 'ludy.teamwork.cache.v1.';
 
 const ALERTS_META_KEY = 'ludy.teamwork.alerts.meta.v1';
 const ALERTS_STAGE_KEY = 'ludy.teamwork.alerts.stage.v1';
+const ALERTS_VERIFIED_ORG_KEY = 'ludy.teamwork.alerts.org.v1';
 const ALERTS_GEN_CHUNK_PREFIX = 'ludy.teamwork.alerts.v1.';
 
 const CACHE_VERSION = 1;
@@ -841,6 +842,17 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     }
   }
 
+  async function readAlertsVerifiedOrg(): Promise<VerifiedOrgRecord | null> {
+    const raw = await store.get(ALERTS_VERIFIED_ORG_KEY);
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isVerifiedOrgRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function readAlertsMeta(): Promise<AlertsCacheMeta | null> {
     const raw = await store.get(ALERTS_META_KEY);
     if (!raw) return null;
@@ -983,6 +995,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     const alertsMeta = await readAlertsMeta();
     const alertsStaged = await readAlertsStage();
     await store.remove(ALERTS_META_KEY);
+    await store.remove(ALERTS_VERIFIED_ORG_KEY);
     if (alertsMeta) {
       highestAlertsGen = Math.max(highestAlertsGen, alertsMeta.gen);
       await removeAlertsChunks(alertsMeta.gen, alertsMeta.chunks);
@@ -1151,7 +1164,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         return Promise.resolve(null);
       }
       return serialize(async () => {
-        const verified = await readVerifiedOrg();
+        const verified = await readAlertsVerifiedOrg();
         if (
           !verified ||
           verified.serverUrl !== serverUrl.trim() ||
@@ -1229,7 +1242,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           orgId: sanitized.orgId,
         };
         await store.set(ALERTS_META_KEY, JSON.stringify(meta));
-        await store.set(VERIFIED_ORG_KEY, JSON.stringify(verified));
+        await store.set(ALERTS_VERIFIED_ORG_KEY, JSON.stringify(verified));
         await store.remove(ALERTS_STAGE_KEY);
 
         if (previous && previous.gen !== nextGen) {
@@ -1245,21 +1258,23 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         const orgId = scope.orgId.trim();
         const userId = scope.userId.trim();
         const alertsMeta = await readAlertsMeta();
-        const verified = await readVerifiedOrg();
+        const alertsVerified = await readAlertsVerifiedOrg();
         const alertsMetaMatches =
           alertsMeta !== null &&
           alertsMeta.serverUrl === serverUrl &&
           alertsMeta.orgId === orgId &&
           alertsMeta.userId === userId;
-        const verifiedMatches =
-          verified !== null &&
-          verified.serverUrl === serverUrl &&
-          verified.orgId === orgId &&
-          verified.userId === userId;
-        if (alertsMetaMatches || (alertsMeta === null && verifiedMatches)) {
+        const alertsVerifiedMatches =
+          alertsVerified !== null &&
+          alertsVerified.serverUrl === serverUrl &&
+          alertsVerified.orgId === orgId &&
+          alertsVerified.userId === userId;
+        if (alertsMetaMatches || alertsVerifiedMatches) {
           alertsClearEpoch += 1;
           if (alertsMetaMatches) {
             await clearAlertsOnlyUnlocked();
+          } else if (alertsVerifiedMatches) {
+            await store.remove(ALERTS_VERIFIED_ORG_KEY);
           }
         }
       });
@@ -1273,6 +1288,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         const meta = await readMeta();
         const alertsMeta = await readAlertsMeta();
         const verified = await readVerifiedOrg();
+        const alertsVerified = await readAlertsVerifiedOrg();
         const metaMatches =
           meta !== null &&
           meta.serverUrl === serverUrl &&
@@ -1288,8 +1304,13 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           verified.serverUrl === serverUrl &&
           verified.orgId === orgId &&
           verified.userId === userId;
+        const alertsVerifiedMatches =
+          alertsVerified !== null &&
+          alertsVerified.serverUrl === serverUrl &&
+          alertsVerified.orgId === orgId &&
+          alertsVerified.userId === userId;
         const myWorkShouldClear = metaMatches || (meta === null && verifiedMatches);
-        const alertsShouldClear = alertsMetaMatches || (alertsMeta === null && verifiedMatches);
+        const alertsShouldClear = alertsMetaMatches || (alertsMeta === null && alertsVerifiedMatches);
         if (myWorkShouldClear) {
           clearEpoch += 1;
           if (metaMatches) {
@@ -1304,6 +1325,9 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         }
         if (verifiedMatches) {
           await store.remove(VERIFIED_ORG_KEY);
+        }
+        if (alertsVerifiedMatches) {
+          await store.remove(ALERTS_VERIFIED_ORG_KEY);
         }
       });
     },

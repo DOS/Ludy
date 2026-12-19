@@ -169,10 +169,14 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
 export function formatProjectTodayAlertTitle(
   titleKey: string,
   titleParams: Record<string, string | number>,
-  translate: (key: MessageKey, params?: Record<string, string | number>) => string,
+  translate: (key: MessageKey, params?: Record<string, string>) => string,
 ): string {
   const mappedKey = PROJECT_TODAY_ALERT_KEY_MAP[titleKey] ?? 'teamwork.alerts.today.fallback';
-  return translate(mappedKey, titleParams);
+  const stringParams: Record<string, string> = {};
+  for (const [k, v] of Object.entries(titleParams)) {
+    stringParams[k] = String(v);
+  }
+  return translate(mappedKey, stringParams);
 }
 
 export function resolveDeviceTimeZone(): string {

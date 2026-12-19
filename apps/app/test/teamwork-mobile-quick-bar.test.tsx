@@ -26,7 +26,7 @@ await bootstrapDom.teardownScopedDom();
 const apiState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   createTodo: vi.fn(),
-  toastCalls: [] as Array<{ message: string; tone?: string }>,
+  toastCalls: [] as Array<{ message: string; tone?: string | undefined }>,
 }));
 
 vi.mock('../src/lib/toast.ts', () => ({
@@ -259,11 +259,11 @@ describe('TeamworkMobileQuickBar SSR, mounted DOM, offline draft persistence, an
       expect(input).not.toBeNull();
       await act(async () => {
         if (input) {
-          setInputValue(input, 'Goi nha cung cap p1');
+          setInputValue(input, 'Goi nha cung cap !p1');
         }
       });
 
-      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap p1');
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap !p1');
 
       // Org switch isolates drafts cleanly.
       await act(async () => {
@@ -274,7 +274,7 @@ describe('TeamworkMobileQuickBar SSR, mounted DOM, offline draft persistence, an
         root.render(renderBar('acme'));
       });
       expect(container.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]')?.value).toBe(
-        'Goi nha cung cap p1',
+        'Goi nha cung cap !p1',
       );
 
       // Simulate going offline.
@@ -297,7 +297,7 @@ describe('TeamworkMobileQuickBar SSR, mounted DOM, offline draft persistence, an
         form?.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
       });
       expect(apiState.createTodo).not.toHaveBeenCalled();
-      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap p1');
+      expect(storage.getItem(mobileQuickBarDraftKey('acme'))).toBe('Goi nha cung cap !p1');
 
       // Simulate reload (unmount + remount fresh tree) while still offline: draft restores cleanly.
       await act(async () => {
@@ -313,7 +313,7 @@ describe('TeamworkMobileQuickBar SSR, mounted DOM, offline draft persistence, an
       });
 
       const restoredInput = container2.querySelector('[data-testid="teamwork-mobile-quick-bar-input"]');
-      expect(restoredInput?.value).toBe('Goi nha cung cap p1');
+      expect(restoredInput?.value).toBe('Goi nha cung cap !p1');
       expect(
         container2.querySelector('[data-testid="teamwork-mobile-quick-bar-offline"]'),
       ).not.toBeNull();

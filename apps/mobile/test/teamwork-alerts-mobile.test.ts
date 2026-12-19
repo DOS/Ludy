@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { MESSAGES, translate } from '../src/i18n.ts';
+import { MESSAGES, createTranslator } from '../src/i18n.ts';
 import { disconnectDeviceAndWipe, wipeLocalMobileData } from '../src/screens/account/model.ts';
 import { isPositiveMoney } from '../src/screens/approvals/format.ts';
 import {
@@ -814,6 +814,11 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
       await cache.load({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }),
     ).not.toBeNull();
 
+    // Saving alerts for org B must NOT overwrite My Work verified-org slug hydration for org A.
+    await cache.saveAlerts(makeAlertsSnapshot({ orgId: ORG_B_ID, orgSlug: 'beta-co' }));
+    expect(await cache.loadByVerifiedSlug(SERVER, 'acme-co', USER_1_ID)).not.toBeNull();
+    expect(await cache.loadAlertsByVerifiedSlug(SERVER, 'beta-co', USER_1_ID)).not.toBeNull();
+
     // countProjectAlerts respects role downgrade so tab badge never leaks hidden manager alerts.
     const mgrSnap = sanitizeProjectAlertsSnapshot(makeAlertsSnapshot({ isManagerScoped: true }));
     expect(countProjectAlerts(mgrSnap, { isManagerScoped: true })).toBe(5);
@@ -826,18 +831,27 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
     await cache.saveAlerts(makeAlertsSnapshot());
     expect(store.data.size).toBeGreaterThan(0);
 
-    await wipeLocalMobileData({
+    const noopAsync = async () => undefined;
+    const baseWipeDeps = {
+      clearQueryCache: () => undefined,
+      clearApprovalsCache: noopAsync,
+      clearContactsCache: noopAsync,
+      clearConversationsCache: noopAsync,
+      clearMeetingsCache: noopAsync,
+      clearCaptureQueue: noopAsync,
+      clearDeploymentAi: () => undefined,
       clearTeamworkCache: () => cache.clear(),
-    });
+    };
+
+    await wipeLocalMobileData(baseWipeDeps);
     expect(store.data.size).toBe(0);
 
     await cache.saveAlerts(makeAlertsSnapshot());
     expect(store.data.size).toBeGreaterThan(0);
 
     await disconnectDeviceAndWipe({
-      signOut: async () => undefined,
-      unregisterPush: async () => undefined,
-      clearTeamworkCache: () => cache.clear(),
+      ...baseWipeDeps,
+      signOut: noopAsync,
     });
     expect(store.data.size).toBe(0);
   });
@@ -868,13 +882,11 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.more',
     ];
 
+    const tVi = createTranslator('vi');
+    const tEn = createTranslator('en');
     for (const key of allProjectTodayKeys) {
-      const viText = formatProjectTodayAlertTitle(key, { days: 3, count: 2, pct: 95 }, (k, p) =>
-        translate('vi', k, p),
-      );
-      const enText = formatProjectTodayAlertTitle(key, { days: 3, count: 2, pct: 95 }, (k, p) =>
-        translate('en', k, p),
-      );
+      const viText = formatProjectTodayAlertTitle(key, { days: 3, count: 2, pct: 95 }, tVi);
+      const enText = formatProjectTodayAlertTitle(key, { days: 3, count: 2, pct: 95 }, tEn);
       expect(viText).not.toBe(MESSAGES.vi['teamwork.alerts.today.fallback']);
       expect(enText).not.toBe(MESSAGES.en['teamwork.alerts.today.fallback']);
     }
