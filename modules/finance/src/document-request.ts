@@ -31,8 +31,9 @@ import {
   type DocumentRequestRow,
   type DocumentRequestStatus,
 } from '@ludy/kernel-contract';
+import type { Db } from '@ludy/db';
 import { notifyMembers, ownersAndAdmins } from '@ludy/kernel';
-import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { bankLineStates, bankVoucherType, findBankLine } from './bank-match.ts';
 import {
@@ -45,6 +46,9 @@ import { addDays } from './domain/payment-reminder.ts';
 import { legalEntityError, resolveLegalEntity } from './legal-entity.ts';
 
 export const DOCUMENT_REQUEST_REMINDER_DUE = 'finance.document_request_reminder_due';
+export const DOCUMENT_REQUEST_REMINDER_SWEEP_MS = 60 * 60 * 1000;
+const REMINDER_SWEEP_ORG_PAGE_SIZE = 100;
+const REMINDER_SWEEP_ACTOR: Actor = { type: 'system', component: 'worker:finance-document-request-reminders' };
 
 const DAY_MS = 86_400_000;
 const LINK_EXPIRY_DUE_GRACE_DAYS = 7;
@@ -1246,4 +1250,53 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
       ),
     )
     .execute();
+}
+
+/**
+ * Hourly zero-egress worker sweep for Finance Document Request 3-day reminders (Wave 6A-1; Refs #10430).
+ * Pages through active orgs via ludy_finance.period_close_due and queues human-approved reminder cards via
+ * finance.document_request.queue_due_reminders (never auto-sends outbound email without human approval).
+ */
+export async function sweepFinanceDocumentRequestReminders(deps: {
+  runtime: Runtime;
+  workerDb: Db;
+  pageSize?: number;
+}): Promise<{ orgs: number; queued: number }> {
+  const pageSize = Math.max(1, Math.min(deps.pageSize ?? REMINDER_SWEEP_ORG_PAGE_SIZE, REMINDER_SWEEP_ORG_PAGE_SIZE));
+  let after: string | null = null;
+  let orgs = 0;
+  let queued = 0;
+
+  for (;;) {
+    const { rows }: { rows: Array<{ org_id: string }> } = await sql<{ org_id: string }>`
+      SELECT org_id
+        FROM ludy_finance.period_close_due(${after}::uuid, ${pageSize}::int)
+    `.execute(deps.workerDb);
+    if (rows.length === 0) break;
+
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'finance', { fresh: true }))) continue;
+        const result = await deps.runtime.execute<{ checked: number; queued: number }>(
+          'finance.document_request.queue_due_reminders',
+          {},
+          { actor: REMINDER_SWEEP_ACTOR, orgId: row.org_id },
+        );
+        orgs += 1;
+        queued += result.queued;
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') continue;
+        console.warn(
+          `[finance-document-request-reminders] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+
+    if (rows.length < pageSize) break;
+    after = rows.at(-1)?.org_id ?? null;
+    if (!after) break;
+  }
+
+  return { orgs, queued };
 }

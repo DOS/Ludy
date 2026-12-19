@@ -12,6 +12,7 @@ import {
   autoCloseDocumentRequestsForBankLines,
   financeCommands,
   financeQueries,
+  sweepFinanceDocumentRequestReminders,
 } from '@ludy/mod-finance';
 import type {
   BankLineVoucher,
@@ -22,7 +23,6 @@ import type {
   DocumentRequestRow,
   FinanceBooksHealthResult,
 } from '@ludy/kernel-contract';
-import { sweepFinanceDocumentRequestReminders } from '../src/finance-document-request-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -459,13 +459,57 @@ suite('finance document request', () => {
     workerUrl.password = 'test-worker-pw';
     const workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     const workerDb = createDb(workerPool);
+    const workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
     try {
-      const firstSweep = await sweepFinanceDocumentRequestReminders({ runtime: rt, workerDb });
+      const firstSweep = await sweepFinanceDocumentRequestReminders({ runtime: workerRt, workerDb });
       expect(firstSweep.queued).toBeGreaterThanOrEqual(1);
 
       // Idempotent on second sweep within the same cycle
-      const secondSweep = await sweepFinanceDocumentRequestReminders({ runtime: rt, workerDb });
+      const secondSweep = await sweepFinanceDocumentRequestReminders({ runtime: workerRt, workerDb });
       expect(secondSweep.queued).toBe(0);
+
+      // 3. Anti-starvation check: 2 due requests with limit=1 queue across consecutive runs without stalling
+      const [extraLine1, extraLine2] = await seedBankLines(orgId, legalEntityId, 2);
+      const r1 = await rt.execute<{ id: string }>(
+        'finance.document_request.create',
+        { legalEntityId, bankLineIds: [extraLine1!], recipientName: 'Starve 1', channel: 'link' },
+        { actor: asUser(ownerId), orgId },
+      );
+      const r2 = await rt.execute<{ id: string }>(
+        'finance.document_request.create',
+        { legalEntityId, bankLineIds: [extraLine2!], recipientName: 'Starve 2', channel: 'link' },
+        { actor: asUser(ownerId), orgId },
+      );
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_finance.document_request
+              SET next_remind_at = pg_catalog.now() - interval '2 hours'
+            WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [orgId, [r1.id, r2.id]],
+        ),
+      );
+      const sysActor = { type: 'system' as const, component: 'test:remind' };
+      const pass1 = await workerRt.execute<{ checked: number; queued: number }>(
+        'finance.document_request.queue_due_reminders',
+        { limit: 1 },
+        { actor: sysActor, orgId },
+      );
+      expect(pass1.queued).toBe(1);
+      const pass2 = await workerRt.execute<{ checked: number; queued: number }>(
+        'finance.document_request.queue_due_reminders',
+        { limit: 1 },
+        { actor: sysActor, orgId },
+      );
+      expect(pass2.queued).toBe(1);
+      const pass3 = await workerRt.execute<{ checked: number; queued: number }>(
+        'finance.document_request.queue_due_reminders',
+        { limit: 1 },
+        { actor: sysActor, orgId },
+      );
+      expect(pass3.queued).toBe(0);
     } finally {
       await workerPool.end();
     }
@@ -490,46 +534,6 @@ suite('finance document request', () => {
       return Number(r.rows[0]?.cnt ?? '0');
     });
     expect(mailCount).toBe(0);
-
-    // 3. Anti-starvation check: 2 due requests with limit=1 queue across consecutive runs without stalling
-    const [extraLine1, extraLine2] = await seedBankLines(orgId, legalEntityId, 2);
-    const r1 = await rt.execute<{ id: string }>(
-      'finance.document_request.create',
-      { legalEntityId, bankLineIds: [extraLine1!], recipientName: 'Starve 1', channel: 'link' },
-      { actor: asUser(ownerId), orgId },
-    );
-    const r2 = await rt.execute<{ id: string }>(
-      'finance.document_request.create',
-      { legalEntityId, bankLineIds: [extraLine2!], recipientName: 'Starve 2', channel: 'link' },
-      { actor: asUser(ownerId), orgId },
-    );
-    await admin((c) =>
-      c.query(
-        `UPDATE ludy_finance.document_request
-            SET next_remind_at = pg_catalog.now() - interval '2 hours'
-          WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-        [orgId, [r1.id, r2.id]],
-      ),
-    );
-    const sysActor = { type: 'system' as const, component: 'test:remind' };
-    const pass1 = await rt.execute<{ checked: number; queued: number }>(
-      'finance.document_request.queue_due_reminders',
-      { limit: 1 },
-      { actor: sysActor, orgId },
-    );
-    expect(pass1.queued).toBe(1);
-    const pass2 = await rt.execute<{ checked: number; queued: number }>(
-      'finance.document_request.queue_due_reminders',
-      { limit: 1 },
-      { actor: sysActor, orgId },
-    );
-    expect(pass2.queued).toBe(1);
-    const pass3 = await rt.execute<{ checked: number; queued: number }>(
-      'finance.document_request.queue_due_reminders',
-      { limit: 1 },
-      { actor: sysActor, orgId },
-    );
-    expect(pass3.queued).toBe(0);
   });
 
   it('surfaces receivedPendingReview & overdueCount in books_health.summary and document_request.list (entity-scoped)', async () => {

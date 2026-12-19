@@ -43,7 +43,7 @@ describe('documentRequestAssist (Ly PII-free output guard)', () => {
 
   it('accepts hedged PII-free Vietnamese sentence and rejects digits or unhedged promises', () => {
     const ok = checkDocumentRequestAssist(activeFacts, {
-      sentence: 'Có thể cần kiểm tra lại chứng từ lệch nhẹ và chọn đúng dòng cho tệp tải lên chung trước khi duyệt.',
+      sentence: 'Có dấu hiệu chứng từ lệch nhẹ và đang chờ xác nhận đúng dòng cho tệp tải lên chung.',
     });
     expect(ok.kind).toBe('sentence');
 

@@ -96,6 +96,8 @@ describe('BooksHealthCard (#9672)', () => {
         { key: 'pending_proposals', count: 0, amountVnd: null, severity: 'ok', weightDeducted: 0 },
       ],
       priorityHint: { kind: 'deterministic', text: '', topKey: 'missing_purchase_invoices' },
+      receivedPendingReview: 0,
+      overdueCount: 0,
     });
 
     const portalLink = capturedLinks.find((l) => l.to === '/$slug/portal-invoices');
@@ -126,6 +128,8 @@ describe('BooksHealthCard (#9672)', () => {
         { key: 'missing_purchase_invoices', count: 0, amountVnd: null, severity: 'ok', weightDeducted: 0 },
       ],
       priorityHint: { kind: 'deterministic', text: '', topKey: null },
+      receivedPendingReview: 0,
+      overdueCount: 0,
     });
 
     const portalLink = capturedLinks.find((l) => l.to === '/$slug/portal-invoices');
