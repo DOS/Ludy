@@ -20,6 +20,7 @@ import { findPaymentChecks, nonCashThreshold, type PaymentCheckInvoice } from '.
 export const ADVANCE_ACCOUNT_CODE = '141';
 export const INPUT_VAT_ACCOUNT_CODE = '1331';
 export const SUPPLIER_PAYABLE_ACCOUNT_CODE = '331';
+export const OTHER_PAYABLE_ACCOUNT_CODE = '3388';
 export const OVERDUE_DEFAULT_DAYS = 30;
 
 export function isCashAccount(accountCode: string): boolean {
@@ -342,6 +343,7 @@ export interface ClaimPostingLine {
 
 export function buildSettlementJournalLines(input: {
   employeePartyId: string;
+  clearingAccount?: string;
   lines: ReadonlyArray<{
     lineNo: number;
     description: string;
@@ -356,13 +358,14 @@ export function buildSettlementJournalLines(input: {
 }): ClaimPostingLine[] {
   const result: ClaimPostingLine[] = [];
   let seq = 1;
-  let totalCredit141 = new Decimal(0);
+  let totalCredit = new Decimal(0);
+  const clearingAccount = input.clearingAccount ?? ADVANCE_ACCOUNT_CODE;
 
   for (const line of input.lines) {
     const net = money(line.amountNet);
     const vat = money(line.vatAmount);
     const total = money(line.total);
-    totalCredit141 = totalCredit141.plus(total);
+    totalCredit = totalCredit.plus(total);
 
     if (line.purchaseDocumentId) {
       result.push({
@@ -409,11 +412,14 @@ export function buildSettlementJournalLines(input: {
 
   result.push({
     lineNo: seq,
-    accountCode: ADVANCE_ACCOUNT_CODE,
+    accountCode: clearingAccount,
     debit: '0',
-    credit: canonical(totalCredit141),
+    credit: canonical(totalCredit),
     partyId: input.employeePartyId,
-    memo: 'Quyết toán tạm ứng nhân viên',
+    memo:
+      clearingAccount === OTHER_PAYABLE_ACCOUNT_CODE
+        ? 'Phải trả hoàn chi nhân viên (TK 3388)'
+        : 'Quyết toán tạm ứng nhân viên',
   });
 
   return result;

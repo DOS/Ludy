@@ -180,7 +180,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
           {
             expenseDate: '2026-10-05',
             description: 'Vé máy bay khứ hồi',
-            expenseAccount: '6428',
+            expenseAccount: '6422',
             amountNet: '3000000',
             vatAmount: '300000',
             vatDeductible: true,
@@ -198,7 +198,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     expect(claim.deltaMode).toBe('refund_now');
     expect(claim.hasVatNonCashRisk).toBe(false);
 
-    // 4. Approve settlement -> posts settlement JE (Nợ 6428 3M, Nợ 1331 300k / Có 141 3.3M) + receipt voucher (Nợ 1111 1.7M / Có 141 1.7M).
+    // 4. Approve settlement -> posts settlement JE (Nợ 6422 3M, Nợ 1331 300k / Có 141 3.3M) + receipt voucher (Nợ 1111 1.7M / Có 141 1.7M).
     await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: claim.id });
 
     const settledClaim = await rt.query<ExpenseClaimDetailView | null>(
@@ -310,7 +310,7 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
           {
             expenseDate: '2026-10-11',
             description: 'Chi tiếp khách đối tác',
-            expenseAccount: '6428',
+            expenseAccount: '6422',
             amountNet: '3000000',
             vatAmount: '0',
             vatDeductible: false,

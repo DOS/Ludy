@@ -56,6 +56,7 @@ import { recordVoucherPayload } from './cash-voucher.ts';
 import {
   ADVANCE_ACCOUNT_CODE,
   INPUT_VAT_ACCOUNT_CODE,
+  OTHER_PAYABLE_ACCOUNT_CODE,
   SUPPLIER_PAYABLE_ACCOUNT_CODE,
   buildSettlementJournalLines,
   computeClaimLinesDigest,
@@ -105,8 +106,10 @@ function collectClaimAccounts(
       expandedDirectVoucherLines += 1;
     }
   }
-  if (kind === 'advance_settlement' || hasPrebookedDocs || expandedDirectVoucherLines > VOUCHER_MAX_LINES) {
+  if (kind === 'advance_settlement') {
     accounts.add(ADVANCE_ACCOUNT_CODE);
+  } else if (hasPrebookedDocs || expandedDirectVoucherLines > VOUCHER_MAX_LINES) {
+    accounts.add(OTHER_PAYABLE_ACCOUNT_CODE);
   }
   if (hasPrebookedDocs) {
     accounts.add(SUPPLIER_PAYABLE_ACCOUNT_CODE);
@@ -1522,6 +1525,7 @@ export const expenseClaimApprove = defineCommand({
       if (hasPrebookedDocs || voucherLines.length > VOUCHER_MAX_LINES) {
         const settlementLines = buildSettlementJournalLines({
           employeePartyId: party.id,
+          clearingAccount: OTHER_PAYABLE_ACCOUNT_CODE,
           lines: evaluated.lines.map((l) => ({
             ...l,
             supplierPartyId: l.purchaseDocumentId ? (docMap.get(l.purchaseDocumentId)?.supplierPartyId ?? null) : null,
@@ -1545,7 +1549,7 @@ export const expenseClaimApprove = defineCommand({
           party: { id: party.id, name: party.name, taxCode: party.tax_code },
           personName: party.name.slice(0, 120),
           description: `Chi hoàn tiền nhân viên: ${lockedClaim.title}`.slice(0, 300),
-          lines: [{ account: ADVANCE_ACCOUNT_CODE, amount: evaluated.totalAmount, memo: 'Hoàn chi trực tiếp nhân viên' }],
+          lines: [{ account: OTHER_PAYABLE_ACCOUNT_CODE, amount: evaluated.totalAmount, memo: 'Hoàn chi trực tiếp nhân viên (TK 3388)' }],
           total: evaluated.totalAmount,
           legalEntityId,
           ...(payload.regime ? { regime: payload.regime } : {}),
