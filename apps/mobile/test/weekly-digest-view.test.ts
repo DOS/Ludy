@@ -110,7 +110,7 @@ const runtimeHarness = vi.hoisted(() => {
     boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
     listeners,
     reportKernelError: vi.fn(),
-    clearScope: vi.fn(async () => undefined),
+    clearScope: vi.fn(async (_scope: unknown) => undefined),
     emitSessionChange() {
       for (const listener of Array.from(listeners)) listener();
     },

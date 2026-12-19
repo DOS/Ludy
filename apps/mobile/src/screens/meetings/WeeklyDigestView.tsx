@@ -145,6 +145,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const [recapError, setRecapError] = useState<string | null>(null);
   const [sharingDigest, setSharingDigest] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
+  // Session state is not reactive: re-render on every session change so `sessionBound` (and the
+  // query `enabled` flags) follow a user binding that lands after the first render.
+  const [, setSessionTick] = useState(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const mountedRef = useRef(true);
@@ -189,7 +192,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
 
   useEffect(() => {
     return session.subscribe(() => {
-      if (!isActiveBoundSession() && mountedRef.current) {
+      if (!mountedRef.current) return;
+      setSessionTick((n) => n + 1);
+      if (!isActiveBoundSession()) {
         revokedErrRef.current = null;
         resetVyRecapState();
         resetShareState();
