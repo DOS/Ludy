@@ -71,7 +71,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
       await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
       await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
       await form.getByLabel('Số tiền (VND)').fill(amount);
-      await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+      await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
       await expect(column('Mới').getByTestId('deal-card').filter({ hasText: title })).toBeVisible();
     }
     expect(await titles('Mới')).toEqual(['Gói kế toán năm', 'Tư vấn thuế', 'Báo cáo tài chính']);
@@ -105,38 +105,42 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await expect(board).toBeVisible();
   });
 
-  await test.step('a card opens the deal in a side sheet with tabs for details, quotes and activity; Esc closes it and focus returns to the card (#3648, #7072)', async () => {
+  await test.step('a card opens the dedicated 2-column Deal Detail page with breadcrumb, tabs and Apollo activity filters (#10329)', async () => {
     const open = column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-open');
     await expect(column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-owner')).toBeVisible();
     await open.click();
-    const sheet = page.getByTestId('deal-sheet');
-    await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole('heading', { name: 'Tư vấn thuế', exact: true })).toBeVisible();
-    await expect(sheet.getByRole('heading', { name: 'Thông tin deal', exact: true })).toBeVisible();
-    await expect(sheet.getByRole('form', { name: 'Sửa deal' }).getByLabel('Tên deal')).toHaveValue('Tư vấn thuế');
-    await sheet.getByTestId('deal-tab-quotes').click();
-    await expect(sheet.getByRole('button', { name: 'Tạo báo giá' })).toBeVisible();
-    await sheet.getByTestId('deal-tab-activity').click();
-    await expect(sheet.getByRole('heading', { name: 'Lịch hẹn', exact: true })).toBeVisible();
-    // Focus moved into the sheet; Escape closes it and gives the focus back to the card.
-    expect(await sheet.evaluate((el) => el.contains(document.activeElement))).toBe(true);
-    await page.keyboard.press('Escape');
-    await expect(sheet).toHaveCount(0);
-    await expect(open).toBeFocused();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/deals/[0-9a-f-]+$`));
+    const detail = page.getByTestId('deal-detail-page');
+    await expect(detail).toBeVisible();
+    await expect(detail.getByTestId('deal-detail-breadcrumb')).toContainText('Deals');
+    await expect(detail.getByRole('heading', { level: 1, name: 'Tư vấn thuế', exact: true })).toBeVisible();
+    await expect(detail.getByTestId('deal-detail-properties')).toBeVisible();
+    await detail.getByTestId('deal-tab-quotes').click();
+    await expect(detail.getByRole('button', { name: 'Tạo báo giá' })).toBeVisible();
+    await detail.getByTestId('deal-tab-activity').click();
+    await expect(detail.getByTestId('timeline-filter-tasks')).toBeVisible();
+    await detail.getByTestId('deal-tab-meetings').click();
+    await expect(detail.getByRole('heading', { name: 'Lịch hẹn', exact: true })).toBeVisible();
+    await detail.getByTestId('deal-detail-back-link').click();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
+    await expect(board).toBeVisible();
   });
 
-  await test.step('editing in the sheet saves the deal and closes it', async () => {
+  await test.step('editing inline on the Deal Detail page saves the deal and reflects on the board', async () => {
     await column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-open').click();
-    const form = page.getByTestId('deal-sheet').getByRole('form', { name: 'Sửa deal' });
+    await expect(page.getByTestId('deal-detail-page')).toBeVisible();
+    await page.getByTestId('deal-detail-edit-btn').click();
+    const form = page.getByTestId('deal-detail-edit-form');
     await form.getByLabel('Tên deal').fill('Tư vấn thuế quý');
     await form.getByRole('button', { name: 'Lưu', exact: true }).click();
-    await expect(page.getByTestId('deal-sheet')).toHaveCount(0);
-    await expect(column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế quý' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Tư vấn thuế quý', exact: true })).toBeVisible();
     // Put the name back for the steps below.
-    await column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế quý' }).getByTestId('deal-card-open').click();
-    const again = page.getByTestId('deal-sheet').getByRole('form', { name: 'Sửa deal' });
+    await page.getByTestId('deal-detail-edit-btn').click();
+    const again = page.getByTestId('deal-detail-edit-form');
     await again.getByLabel('Tên deal').fill('Tư vấn thuế');
     await again.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Tư vấn thuế', exact: true })).toBeVisible();
+    await page.getByTestId('deal-detail-back-link').click();
     // The exact title: "Tư vấn thuế quý" also contains it, and the move below must run on the refreshed card, not on one whose version is behind.
     await expect(column('Mới').getByTestId('deal-title').filter({ hasText: /^Tư vấn thuế$/ })).toBeVisible();
   });

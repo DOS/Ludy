@@ -66,9 +66,27 @@ interface ChatRecapModalProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  epoch?: number;
+  scope?: string;
 };
 
 type RecapSource = 'deterministic' | 'vy';
+
+function matchesReadableTenant(
+  cur: ReturnType<typeof session.state>,
+  bound: string | null,
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): boolean {
+  const userMatches = userId !== null ? bound !== null && bound === userId : bound === null;
+  return (
+    cur.status === 'active' &&
+    cur.serverUrl === serverUrl &&
+    cur.orgSlug === orgSlug &&
+    userMatches
+  );
+}
 
 function formatChatRecapActionError(outcome: {
   reason: MeetingActionFailureReason;
@@ -131,6 +149,9 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   const [vyError, setVyError] = useState<string | null>(null);
   const [writeBlockedReason, setWriteBlockedReason] = useState<'redacted' | 'not_published' | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyShareMode, setCopyShareMode] = useState<'copy' | 'share' | null>(null);
+  const [retryingStatus, setRetryingStatus] = useState(false);
+  const [sessionInvalidated, setSessionInvalidated] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -138,8 +159,18 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const copyShareBusyRef = useRef(false);
+  const retryActingRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const copyShareSeqRef = useRef(0);
+  const copyShareLockSeqRef = useRef(0);
+  const retrySeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const visibleRef = useRef(visible);
+  const accessRevokedRef = useRef(accessRevoked);
+  const resultsRestrictedRef = useRef(resultsRestricted);
+  const aiEnabledRef = useRef(aiEnabled);
+  const isReadOnlyRef = useRef(isReadOnly);
   const onCloseRef = useRef(onClose);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
@@ -150,12 +181,27 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      copyShareBusyRef.current = false;
+      retryActingRef.current = false;
+      requestSeqRef.current += 1;
+      copyShareSeqRef.current += 1;
+      copyShareLockSeqRef.current += 1;
+      retrySeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     scopeRef.current = currentScope;
   }, [currentScope]);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+    accessRevokedRef.current = accessRevoked;
+    resultsRestrictedRef.current = resultsRestricted;
+    aiEnabledRef.current = aiEnabled;
+    isReadOnlyRef.current = isReadOnly;
+  }, [visible, accessRevoked, resultsRestricted, aiEnabled, isReadOnly]);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -198,14 +244,28 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   );
 
   const deterministicFullRef = useRef(deterministicFull);
-  deterministicFullRef.current = deterministicFull;
+
+  useEffect(() => {
+    deterministicFullRef.current = deterministicFull;
+  }, [deterministicFull]);
+
+  const statusQueryKey = useMemo(
+    () => ['meetings', 'chat-recap-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
 
   // Full clean reset on modal open/close or server/org/user/meeting switch.
   useEffect(() => {
     actingRef.current = false;
+    copyShareBusyRef.current = false;
+    retryActingRef.current = false;
     requestSeqRef.current += 1;
+    copyShareSeqRef.current += 1;
+    copyShareLockSeqRef.current += 1;
+    retrySeqRef.current += 1;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
+    setSessionInvalidated(false);
     setShorter(false);
     setHasUserEdited(false);
     setRecapSource('deterministic');
@@ -216,42 +276,149 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     setWriteBlockedReason(null);
     setCopied(false);
     setShareFeedback(null);
+    setCopyShareMode(null);
+    setRetryingStatus(false);
     const initial = deterministicFullRef.current;
-    setDraftText(initial.ready ? initial.text : '');
-  }, [visible, currentScope]);
+    const canSeed =
+      visible &&
+      !accessRevokedRef.current &&
+      !resultsRestrictedRef.current &&
+      matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId);
+    setDraftText(canSeed && initial.ready ? initial.text : '');
+  }, [visible, currentScope, serverUrl, orgSlug, userId]);
 
   // Keep unedited deterministic preview synced if orgMembers or results refresh while open.
   useEffect(() => {
-    if (!visible || hasUserEdited || recapSource !== 'deterministic') return;
+    if (
+      !visible ||
+      sessionInvalidated ||
+      accessRevoked ||
+      resultsRestricted ||
+      hasUserEdited ||
+      recapSource !== 'deterministic' ||
+      !matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId)
+    ) {
+      return;
+    }
     setDraftText(deterministic.ready ? deterministic.text : '');
-  }, [visible, hasUserEdited, recapSource, deterministic.ready, deterministic.text]);
+  }, [
+    visible,
+    sessionInvalidated,
+    accessRevoked,
+    resultsRestricted,
+    hasUserEdited,
+    recapSource,
+    deterministic.ready,
+    deterministic.text,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
-  // Close modal immediately if tenant/account session changes; cancel in-flight Vy if device goes offline.
+  // Wipe draft/Vy state if access is revoked or results become restricted while open.
   useEffect(() => {
+    if (!accessRevoked && !resultsRestricted) return;
+    actingRef.current = false;
+    copyShareBusyRef.current = false;
+    retryActingRef.current = false;
+    requestSeqRef.current += 1;
+    copyShareSeqRef.current += 1;
+    copyShareLockSeqRef.current += 1;
+    retrySeqRef.current += 1;
+    setDraftText('');
+    setHasUserEdited(false);
+    setRecapSource('deterministic');
+    setVyAnswer(null);
+    setVyShorter(null);
+    setVyLoading(false);
+    setVyError(null);
+    setWriteBlockedReason(null);
+    setCopied(false);
+    setShareFeedback(null);
+    setCopyShareMode(null);
+    setRetryingStatus(false);
+    if (accessRevoked) {
+      qc.removeQueries({ queryKey: statusQueryKey, exact: true });
+    }
+  }, [accessRevoked, resultsRestricted, statusQueryKey, qc]);
+
+  // Cancel in-flight Vy and status retry when AI turns off or device enters offline read-only mode.
+  useEffect(() => {
+    if (aiEnabled && !isReadOnly) return;
+    actingRef.current = false;
+    retryActingRef.current = false;
+    requestSeqRef.current += 1;
+    retrySeqRef.current += 1;
+    setVyLoading(false);
+    setRetryingStatus(false);
+    if (!aiEnabled) {
+      setVyError(null);
+    }
+  }, [aiEnabled, isReadOnly]);
+
+  // Close modal and wipe state immediately if tenant/account session changes; cancel in-flight Vy if device goes offline.
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const sameReadableTenant =
-        cur.status === 'active' &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameReadableTenant && mountedRef.current) {
+        !epochChanged &&
+        matchesReadableTenant(cur, bound, serverUrl, orgSlug, userId);
+      if (!sameReadableTenant) {
         actingRef.current = false;
+        copyShareBusyRef.current = false;
+        retryActingRef.current = false;
         requestSeqRef.current += 1;
-        setVyLoading(false);
-        onCloseRef.current();
+        copyShareSeqRef.current += 1;
+        copyShareLockSeqRef.current += 1;
+        retrySeqRef.current += 1;
+        revokedErrRef.current = null;
+        notFoundErrRef.current = null;
+        qc.removeQueries({ queryKey: statusQueryKey, exact: true });
+        if (mountedRef.current) {
+          setSessionInvalidated(true);
+          setShorter(false);
+          setDraftText('');
+          setHasUserEdited(false);
+          setRecapSource('deterministic');
+          setVyAnswer(null);
+          setVyShorter(null);
+          setVyLoading(false);
+          setVyError(null);
+          setWriteBlockedReason(null);
+          setCopied(false);
+          setShareFeedback(null);
+          setCopyShareMode(null);
+          setRetryingStatus(false);
+          if (visibleRef.current) {
+            onCloseRef.current();
+          }
+        }
         return;
       }
-      if (cur.status === 'active' && cur.readOnly && mountedRef.current) {
+      if (cur.status === 'active' && cur.readOnly) {
         actingRef.current = false;
+        retryActingRef.current = false;
         requestSeqRef.current += 1;
-        setVyLoading(false);
+        retrySeqRef.current += 1;
+        if (mountedRef.current) {
+          setVyLoading(false);
+          setRetryingStatus(false);
+        }
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, statusQueryKey, qc]);
+
+  const sessionReadable =
+    !sessionInvalidated &&
+    matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId);
 
   const canCallVy =
+    sessionReadable &&
     !accessRevoked &&
     canRequestVyChatRecap({
       role,
@@ -263,14 +430,9 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     });
 
   function isSameReadableTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
     return (
       meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId)
     );
   }
 
@@ -279,21 +441,37 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     return cur.status === 'active' && !cur.readOnly && isSameReadableTenantEpoch(startEpoch);
   }
 
-  const statusQueryKey = useMemo(
-    () => ['meetings', 'chat-recap-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-
   // Audited read (`meetings.chatRecap.status`): strictly lazy (only when modal is visible AND AI/online/eligible).
   const statusQuery = useQuery<MeetingChatRecapStatus, QueryReasonError>({
     queryKey: statusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      const startStatusSeq = retrySeqRef.current;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !visibleRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingChatRecapStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === startScope &&
+              retrySeqRef.current === startStatusSeq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -302,13 +480,22 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
           accessRevoked,
         },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !visibleRef.current ||
+        scopeRef.current !== startScope ||
+        retrySeqRef.current !== startStatusSeq ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
       return outcome.value;
@@ -321,14 +508,31 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
 
   useEffect(() => {
     const err = statusQuery.error;
-    if (!err) {
+    if (!err || err.message === 'stale-session') {
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
+      return;
+    }
+    if (err.reason !== 'module-disabled' && err.reason !== 'auth') {
+      revokedErrRef.current = null;
+    }
+    if (err.reason !== 'not-found') {
+      notFoundErrRef.current = null;
+    }
+    if (!visible || !canCallVy) {
+      return;
+    }
+    if (err.scope && err.scope !== scopeRef.current) {
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(errEpoch)) {
       return;
     }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
+        qc.removeQueries({ queryKey: statusQueryKey, exact: true });
         onCloseRef.current();
         onScopeRevokedRef.current();
       }
@@ -337,13 +541,20 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
+        qc.removeQueries({ queryKey: statusQueryKey, exact: true });
         onCloseRef.current();
         onMeetingNotFoundRef.current();
       }
     }
-  }, [statusQuery.error]);
+  }, [statusQuery.error, visible, canCallVy, serverUrl, orgSlug, userId, statusQueryKey, qc]);
 
-  const serverStatus = canCallVy ? statusQuery.data : undefined;
+  const normalizedMeetingId = meetingId.trim().toLowerCase();
+  const serverStatus =
+    canCallVy &&
+    statusQuery.data &&
+    (!statusQuery.data.meetingId || statusQuery.data.meetingId.trim().toLowerCase() === normalizedMeetingId)
+      ? statusQuery.data
+      : undefined;
   const serverBlockedReason =
     serverStatus &&
     !serverStatus.ready &&
@@ -354,6 +565,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   const effectiveBlockedReason =
     writeBlockedReason ?? serverBlockedReason ?? (!deterministic.ready ? deterministic.notReadyReason : null);
   const canShareRecap =
+    sessionReadable &&
     !accessRevoked &&
     !resultsRestricted &&
     effectiveBlockedReason === null &&
@@ -375,14 +587,24 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   function handleRequestClose() {
-    if (vyLoading) return;
     actingRef.current = false;
+    copyShareBusyRef.current = false;
+    retryActingRef.current = false;
     requestSeqRef.current += 1;
+    copyShareSeqRef.current += 1;
+    copyShareLockSeqRef.current += 1;
+    retrySeqRef.current += 1;
+    if (mountedRef.current) {
+      setVyLoading(false);
+      setCopyShareMode(null);
+      setRetryingStatus(false);
+    }
     onClose();
   }
 
   function handleSelectLength(nextShorter: boolean) {
-    if (vyLoading || nextShorter === shorter) return;
+    if (vyLoading || actingRef.current || nextShorter === shorter) return;
+    copyShareSeqRef.current += 1;
     setShorter(nextShorter);
     setCopied(false);
     setShareFeedback(null);
@@ -401,7 +623,8 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   }
 
   function handleResetDeterministic() {
-    if (vyLoading) return;
+    if (vyLoading || actingRef.current) return;
+    copyShareSeqRef.current += 1;
     const rebuilt = buildDeterministicChatRecap({
       title: meetingTitle,
       heldAtLabel,
@@ -419,50 +642,178 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
 
   async function handleCopyRecap() {
     const trimmed = draftText.trim();
-    if (!canShareRecap || trimmed.length === 0) return;
-    const activeScope = currentScope;
-    const startEpoch = meetingsCache.epoch();
-    const ok = await sharePort.copyText(trimmed);
-    if (!mountedRef.current || scopeRef.current !== activeScope || !isSameReadableTenantEpoch(startEpoch)) {
+    if (
+      !visible ||
+      !visibleRef.current ||
+      vyLoading ||
+      actingRef.current ||
+      copyShareBusyRef.current ||
+      !canShareRecap ||
+      trimmed.length === 0
+    ) {
       return;
     }
-    setCopied(ok);
-    setShareFeedback(
-      ok
-        ? { tone: 'info', text: t('meetings.detail.chatRecap.copiedSuccess') }
-        : { tone: 'danger', text: t('meetings.detail.chatRecap.copyError') },
-    );
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameReadableTenantEpoch(startEpoch)) {
+      return;
+    }
+    const activeScope = currentScope;
+    const seq = ++copyShareSeqRef.current;
+    const lockSeq = ++copyShareLockSeqRef.current;
+    copyShareBusyRef.current = true;
+    setCopyShareMode('copy');
+
+    const isStillValid = () =>
+      mountedRef.current &&
+      visibleRef.current &&
+      !actingRef.current &&
+      scopeRef.current === activeScope &&
+      copyShareSeqRef.current === seq &&
+      !accessRevokedRef.current &&
+      !resultsRestrictedRef.current &&
+      isSameReadableTenantEpoch(startEpoch);
+
+    try {
+      const ok = await sharePort.copyText(trimmed);
+      if (!isStillValid()) {
+        return;
+      }
+      setCopied(ok);
+      setShareFeedback(
+        ok
+          ? { tone: 'info', text: t('meetings.detail.chatRecap.copiedSuccess') }
+          : { tone: 'danger', text: t('meetings.detail.chatRecap.copyError') },
+      );
+    } catch {
+      if (isStillValid()) {
+        setCopied(false);
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.chatRecap.copyError') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && copyShareLockSeqRef.current === lockSeq) {
+        copyShareBusyRef.current = false;
+        if (mountedRef.current) {
+          setCopyShareMode(null);
+        }
+      }
+    }
   }
 
   async function handleShareRecap() {
     const trimmed = draftText.trim();
-    if (!canShareRecap || trimmed.length === 0) return;
-    const activeScope = currentScope;
-    const startEpoch = meetingsCache.epoch();
-    const result = await sharePort.shareText({
-      title: meetingTitle.trim() || undefined,
-      message: trimmed,
-    });
-    if (!mountedRef.current || scopeRef.current !== activeScope || !isSameReadableTenantEpoch(startEpoch)) {
+    if (
+      !visible ||
+      !visibleRef.current ||
+      vyLoading ||
+      actingRef.current ||
+      copyShareBusyRef.current ||
+      !canShareRecap ||
+      trimmed.length === 0
+    ) {
       return;
     }
-    if (result === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.chatRecap.sharedSuccess') });
-    } else if (result === 'dismissed') {
-      setShareFeedback(null);
-    } else {
-      setShareFeedback({ tone: 'danger', text: t('meetings.detail.chatRecap.shareUnavailable') });
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameReadableTenantEpoch(startEpoch)) {
+      return;
+    }
+    const activeScope = currentScope;
+    const seq = ++copyShareSeqRef.current;
+    const lockSeq = ++copyShareLockSeqRef.current;
+    copyShareBusyRef.current = true;
+    setCopyShareMode('share');
+
+    const isStillValid = () =>
+      mountedRef.current &&
+      visibleRef.current &&
+      !actingRef.current &&
+      scopeRef.current === activeScope &&
+      copyShareSeqRef.current === seq &&
+      !accessRevokedRef.current &&
+      !resultsRestrictedRef.current &&
+      isSameReadableTenantEpoch(startEpoch);
+
+    try {
+      const result = await sharePort.shareText({
+        title: meetingTitle.trim() || undefined,
+        message: trimmed,
+      });
+      if (!isStillValid()) {
+        return;
+      }
+      if (result === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.chatRecap.sharedSuccess') });
+      } else if (result === 'dismissed') {
+        setShareFeedback(null);
+      } else {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.chatRecap.shareUnavailable') });
+      }
+    } catch {
+      if (isStillValid()) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.chatRecap.shareUnavailable') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && copyShareLockSeqRef.current === lockSeq) {
+        copyShareBusyRef.current = false;
+        if (mountedRef.current) {
+          setCopyShareMode(null);
+        }
+      }
+    }
+  }
+
+  async function handleRetryStatus() {
+    if (
+      !visible ||
+      !visibleRef.current ||
+      !canCallVy ||
+      statusQuery.isFetching ||
+      retryActingRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
+    const activeScope = currentScope;
+    const seq = ++retrySeqRef.current;
+    retryActingRef.current = true;
+    setRetryingStatus(true);
+    try {
+      await statusQuery.refetch();
+    } catch {
+      // Query errors are surfaced through statusQuery.error.
+    } finally {
+      if (scopeRef.current === activeScope && retrySeqRef.current === seq) {
+        retryActingRef.current = false;
+        if (mountedRef.current) {
+          setRetryingStatus(false);
+        }
+      }
     }
   }
 
   async function handleAskVyRewrite() {
-    if (!visible || !canCallVy || actingRef.current || !serverStatus?.ready || !serverStatus.available) {
+    if (
+      !visible ||
+      !visibleRef.current ||
+      !canCallVy ||
+      vyLoading ||
+      actingRef.current ||
+      !serverStatus?.ready ||
+      !serverStatus.available
+    ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
+    copyShareSeqRef.current += 1;
     const requestedShorter = shorter;
+    const hadUserEdits = hasUserEdited && draftText.trim().length > 0;
     actingRef.current = true;
     setVyLoading(true);
     setVyError(null);
@@ -474,7 +825,17 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === activeScope &&
+              requestSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -486,19 +847,26 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
       );
       if (
         !mountedRef.current ||
+        !visibleRef.current ||
         scopeRef.current !== activeScope ||
         requestSeqRef.current !== seq ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        !aiEnabledRef.current ||
+        isReadOnlyRef.current ||
         !isSameOnlineTenantEpoch(startEpoch)
       ) {
         return;
       }
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          qc.removeQueries({ queryKey: statusQueryKey, exact: true });
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          qc.removeQueries({ queryKey: statusQueryKey, exact: true });
           onCloseRef.current();
           onMeetingNotFoundRef.current();
           return;
@@ -514,18 +882,29 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
           qc.removeQueries({ queryKey: statusQueryKey, exact: true });
           return;
         }
+        if (
+          outcome.reason === 'ai-budget' ||
+          outcome.reason === 'ai-stopped' ||
+          outcome.reason === 'chat-recap-off' ||
+          outcome.reason === 'vy-not-allowed'
+        ) {
+          void qc.invalidateQueries({ queryKey: statusQueryKey, exact: true });
+        }
         setVyError(formatChatRecapActionError(outcome));
         return;
       }
 
       const answer = outcome.value;
       setVyAnswer(answer);
+      if (answer.errorCode === 'AI_BUDGET_EXHAUSTED' || answer.errorCode === 'AI_STOPPED') {
+        void qc.invalidateQueries({ queryKey: statusQueryKey, exact: true });
+      }
       if (answer.state === 'written' && answer.lines.length > 0) {
         setRecapSource('vy');
         setVyShorter(requestedShorter);
         setHasUserEdited(false);
         setDraftText(answer.lines.join('\n'));
-      } else {
+      } else if (!hadUserEdits) {
         setRecapSource('deterministic');
         setVyShorter(null);
         setHasUserEdited(false);
@@ -539,10 +918,26 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
         });
         setDraftText(rebuilt.ready ? rebuilt.text : '');
       }
+    } catch {
+      if (
+        mountedRef.current &&
+        visibleRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        !accessRevokedRef.current &&
+        !resultsRestrictedRef.current &&
+        aiEnabledRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setVyError(t('meetings.detail.chatRecap.codes.default'));
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && requestSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
-        setVyLoading(false);
+        if (mountedRef.current) {
+          setVyLoading(false);
+        }
       }
     }
   }
@@ -553,6 +948,7 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
   const blockedVyKey = serverStatus ? chatRecapBlockedReasonKey(serverStatus.reason) : null;
   const blockedMessage = blockedBannerText();
   const isVyOutOfSync = recapSource === 'vy' && vyShorter !== null && vyShorter !== shorter;
+  const retryBusy = statusQuery.isFetching || retryingStatus;
 
   return (
     <Modal
@@ -570,7 +966,6 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
             <LinkButton
               label={t('meetings.detail.chatRecap.close')}
               onPress={handleRequestClose}
-              disabled={vyLoading}
             />
           </View>
 
@@ -677,6 +1072,8 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                   editable={!vyLoading}
                   value={draftText}
                   onChangeText={(next) => {
+                    if (vyLoading || actingRef.current) return;
+                    copyShareSeqRef.current += 1;
                     setDraftText(next);
                     setHasUserEdited(true);
                     setCopied(false);
@@ -712,7 +1109,8 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                   label={t('meetings.detail.chatRecap.shareButton')}
                   accessibilityLabel={t('meetings.detail.chatRecap.shareButtonA11y')}
                   onPress={() => void handleShareRecap()}
-                  disabled={!canShareRecap || vyLoading}
+                  busy={copyShareMode === 'share'}
+                  disabled={!canShareRecap || vyLoading || copyShareMode !== null}
                 />
                 <SecondaryButton
                   label={
@@ -721,7 +1119,8 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                       : t('meetings.detail.chatRecap.copyButton')
                   }
                   onPress={() => void handleCopyRecap()}
-                  disabled={!canShareRecap || vyLoading}
+                  busy={copyShareMode === 'copy'}
+                  disabled={!canShareRecap || vyLoading || copyShareMode !== null}
                 />
               </View>
 
@@ -755,12 +1154,31 @@ export function ChatRecapModal(props: ChatRecapModalProps) {
                     <Body tone="muted">{t('meetings.detail.chatRecap.vyStatusLoading')}</Body>
                   </View>
                 ) : statusQuery.error && statusQuery.error.message !== 'stale-session' ? (
-                  <Body tone="danger">
-                    {formatChatRecapActionError({
-                      reason: statusQuery.error.reason ?? 'refused',
-                      retryAfterSeconds: statusQuery.error.retryAfterSeconds ?? null,
-                    })}
-                  </Body>
+                  <View style={{ gap: 8 }}>
+                    <Body tone="danger">
+                      {formatChatRecapActionError({
+                        reason: statusQuery.error.reason ?? 'refused',
+                        retryAfterSeconds: statusQuery.error.retryAfterSeconds ?? null,
+                      })}
+                    </Body>
+                    <View style={{ alignSelf: 'flex-start' }}>
+                      <SecondaryButton
+                        label={t('meetings.prep.retry')}
+                        busy={retryBusy}
+                        disabled={retryBusy}
+                        onPress={() => void handleRetryStatus()}
+                      />
+                    </View>
+                  </View>
+                ) : statusQuery.error && statusQuery.error.message === 'stale-session' ? (
+                  <View style={{ alignSelf: 'flex-start' }}>
+                    <SecondaryButton
+                      label={t('meetings.prep.retry')}
+                      busy={retryBusy}
+                      disabled={retryBusy}
+                      onPress={() => void handleRetryStatus()}
+                    />
+                  </View>
                 ) : serverStatus && !serverStatus.ready ? (
                   <Body tone="muted">{t('meetings.detail.chatRecap.vyEmptyNote')}</Body>
                 ) : serverStatus?.ready && serverStatus.available ? (

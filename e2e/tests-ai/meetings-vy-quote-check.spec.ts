@@ -32,7 +32,7 @@ test('quote-check: dirty form disables button, Vy flags grounded discrepancy wit
   await dealForm.getByRole('searchbox', { name: 'Khách hàng' }).fill('Minh');
   await page.getByRole('button', { name: 'Khách hàng Minh' }).click();
   await dealForm.getByLabel('Số tiền (VND)').fill('10000000');
-  await dealForm.getByRole('button', { name: 'Thêm', exact: true }).click();
+  await dealForm.getByRole('button', { name: 'Tạo deal', exact: true }).click();
 
   const dealCard = page.getByTestId('deal-card').filter({ hasText: 'Hợp đồng CRM tiêu chuẩn' });
   await expect(dealCard).toBeVisible();

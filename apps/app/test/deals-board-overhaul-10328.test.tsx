@@ -40,10 +40,9 @@ vi.mock('../src/components/view-tabs.tsx', () => ({
   ViewTabs: () => <div data-testid="stub-view-tabs" />,
 }));
 
-vi.mock('../src/components/deal-sheet.tsx', () => ({
-  DealSheet: ({ target }: { target: { kind: string; initialStageId?: string | null } }) => (
-    <div data-testid="stub-deal-sheet" data-initial-stage={target.initialStageId ?? ''} />
-  ),
+vi.mock('../src/components/deal-create-dialog.tsx', () => ({
+  CreateDealDialog: ({ open, initialStageId }: { open: boolean; initialStageId?: string | null }) =>
+    open ? <div data-testid="stub-deal-create-dialog" data-initial-stage={initialStageId ?? ''} /> : null,
 }));
 
 vi.mock('@ludy/ui/components/dropdown-menu', async () => {

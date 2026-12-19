@@ -195,6 +195,7 @@ const CRM_SCREENS = {
   routes: [
     { path: 'bookings' },
     { path: 'deals' },
+    { path: 'deals/$dealId', app: 'crm' },
     { path: 'contacts' },
     { path: 'contacts/import' },
     // The companies, apart from the people (#2438): the same parties, the kind `organization`.

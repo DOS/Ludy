@@ -165,6 +165,12 @@ export const zMessengerMessageDeleteInput = z.strictObject({
 });
 export type MessengerMessageDeleteInput = z.infer<typeof zMessengerMessageDeleteInput>;
 
+export const zMessengerMessageGetInput = z.strictObject({
+  channelId: zId,
+  messageId: zId,
+});
+export type MessengerMessageGetInput = z.infer<typeof zMessengerMessageGetInput>;
+
 export const zMessengerMessageListInput = z
   .strictObject({
     channelId: zId,
