@@ -950,7 +950,8 @@ describe('controller hardening (#10426)', () => {
       const leaving = stopAndSave({ quiet: true });
       await settle();
       await expect(leaving).resolves.toBeUndefined();
-      expect(seen).toEqual(['starting', 'recording', 'uploading', 'idle']);
+      // stop() sets phase='uploading', uploadRecording() sets busyId while still uploading, then finally returns to 'idle'.
+      expect(seen).toEqual(['starting', 'recording', 'uploading', 'uploading', 'idle']);
     } finally {
       offBad();
       offGood();
