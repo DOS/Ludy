@@ -116,7 +116,7 @@ function wrap(node: ReactNode, locale: 'vi' | 'en' = 'vi') {
 
 describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
   it('uses natural Vietnamese phrasing across comms, portal, automations, notes comments, and transcript speakers', () => {
-    expect(viMessages.notes.transcript.speakersLabel).toBe('Người phát biểu nhận diện được');
+    expect(viMessages.notes.transcriptImport.speakersLabel).toBe('Người phát biểu nhận diện được');
     expect(viMessages.projects.comms.channelDescPlaceholder).toBe('Kênh này dùng để thảo luận việc gì?');
     expect(viMessages.projects.comms.emptyThreadsHint).toBe(
       'Tạo chủ đề mới để thảo luận tập trung theo từng đầu việc, không bị trôi tin nhắn.',
@@ -146,7 +146,7 @@ describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
     );
 
     const updatedStrings = [
-      viMessages.notes.transcript.speakersLabel,
+      viMessages.notes.transcriptImport.speakersLabel,
       viMessages.projects.comms.channelDescPlaceholder,
       viMessages.projects.comms.emptyThreadsHint,
       viMessages.projects.comms.emptyUnreadThreadsHint,
@@ -185,8 +185,8 @@ describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
     expect(viMessages.hrOkr.projectsActive).toBe('Ludy Cộng tác đang bật');
     expect(viMessages.hrOkr.projectsOff).toBe('Ludy Cộng tác đang tắt (chỉ cập nhật số thủ công)');
     expect(viMessages.hrOkr.projectOffFallback).toBe('Cộng tác đang tắt: cập nhật tiến độ thủ công');
-    expect(viMessages.hr.probation.projectsBadge).toBe('Ludy Cộng tác đang bật');
-    expect(viMessages.hr.probation.projectsOffBadge).toBe('Ludy Cộng tác chưa bật hoặc chưa gắn tài khoản');
+    expect(viMessages.hrEmployees.probation.projectsBadge).toBe('Ludy Cộng tác đang bật');
+    expect(viMessages.hrEmployees.probation.projectsOffBadge).toBe('Ludy Cộng tác chưa bật hoặc chưa gắn tài khoản');
 
     // Legitimate business-trip and employment-history strings stay untouched.
     expect(viSrc).toContain('Công tác phí');
@@ -197,7 +197,9 @@ describe('Wave 31D Slice 1: Vietnamese copy polish (#10089)', () => {
     // EN/VI key parity on touched sections remains intact.
     expect(Object.keys(viMessages.projects.comms).sort()).toEqual(Object.keys(enMessages.projects.comms).sort());
     expect(Object.keys(viMessages.hrOkr).sort()).toEqual(Object.keys(enMessages.hrOkr).sort());
-    expect(Object.keys(viMessages.hr.probation).sort()).toEqual(Object.keys(enMessages.hr.probation).sort());
+    expect(Object.keys(viMessages.hrEmployees.probation).sort()).toEqual(
+      Object.keys(enMessages.hrEmployees.probation).sort(),
+    );
   });
 });
 
@@ -309,6 +311,10 @@ describe('Wave 31D Slice 1: Teamwork route lazy-splitting (#10089)', () => {
     expect(myWorkToolbarSrc).not.toMatch(/^\s*import\s+(?!type\b).*from\s+['"][^'"]*my-work-vy-planner\.tsx['"]/m);
     expect(myWorkSrc).toContain('lazy(() =>');
     expect(myWorkSrc).toContain('<Suspense');
+
+    const viteConfigSrc = readFileSync(new URL('../vite.config.ts', import.meta.url), 'utf8');
+    expect(viteConfigSrc).toContain('/src/zod-jitless.ts');
+    expect(viteConfigSrc).toContain('vendor-zod');
   });
 });
 
