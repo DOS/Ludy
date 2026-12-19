@@ -648,9 +648,9 @@ describe('MeetingNotesCard (#10276)', () => {
     it('classifies internal stale-session query sentinel strictly', () => {
       expect(isStaleSessionQueryError(new Error('stale-session'))).toBe(true);
       expect(
-        isStaleSessionQueryError(Object.assign(new Error('stale-session'), { reason: 'network' as const })),
+        isStaleSessionQueryError(Object.assign(new Error('stale-session'), { reason: 'refused' as const })),
       ).toBe(false);
-      expect(isStaleSessionQueryError(makeReasonError('network'))).toBe(false);
+      expect(isStaleSessionQueryError(makeReasonError('refused'))).toBe(false);
       expect(isStaleSessionQueryError(null)).toBe(false);
       expect(isStaleSessionQueryError(undefined)).toBe(false);
     });
@@ -659,7 +659,7 @@ describe('MeetingNotesCard (#10276)', () => {
       expect(isFailClosedNotesQueryReason('auth')).toBe(true);
       expect(isFailClosedNotesQueryReason('module-disabled')).toBe(true);
       expect(isFailClosedNotesQueryReason('not-found')).toBe(true);
-      expect(isFailClosedNotesQueryReason('network')).toBe(false);
+      expect(isFailClosedNotesQueryReason('refused')).toBe(false);
       expect(isFailClosedNotesQueryReason('rate-limited')).toBe(false);
       expect(isFailClosedNotesQueryReason('summary-busy')).toBe(false);
       expect(isFailClosedNotesQueryReason(null)).toBe(false);
@@ -810,7 +810,7 @@ describe('MeetingNotesCard (#10276)', () => {
         reloadDeferred.resolve({
           isError: true,
           data: undefined,
-          error: makeReasonError('network'),
+          error: makeReasonError('refused'),
         });
         await flushMicrotasks();
         tree = renderCard(propsA);
@@ -1190,7 +1190,7 @@ describe('MeetingNotesCard (#10276)', () => {
     });
 
     it('gates onKernelError behind tenant/session epoch across queries and mutations', async () => {
-      const saveDeferred = createDeferred<{ ok: false; reason: 'network' }>();
+      const saveDeferred = createDeferred<{ ok: false; reason: 'refused' }>();
       let capturedOnKernelError: ((err: unknown) => void) | undefined;
       actionsMock.saveMeetingNotes.mockImplementationOnce((deps: { onKernelError: (err: unknown) => void }) => {
         capturedOnKernelError = deps.onKernelError;
@@ -1213,7 +1213,7 @@ describe('MeetingNotesCard (#10276)', () => {
       capturedOnKernelError?.(new Error('401 stale'));
       expect(runtimeHarness.reportKernelError).not.toHaveBeenCalled();
 
-      saveDeferred.resolve({ ok: false, reason: 'network' });
+      saveDeferred.resolve({ ok: false, reason: 'refused' });
       await flushMicrotasks();
     });
   });
@@ -1422,7 +1422,7 @@ describe('MeetingNotesCard (#10276)', () => {
         isPending: false,
         isFetching: false,
         isError: true,
-        error: makeReasonError('network'),
+        error: makeReasonError('refused'),
         refetch: vi.fn().mockReturnValueOnce(refetchDeferred.promise),
       };
 
@@ -1616,7 +1616,7 @@ describe('MeetingNotesCard (#10276)', () => {
         isPending: false,
         isFetching: false,
         isError: true,
-        error: makeReasonError('network'),
+        error: makeReasonError('refused'),
         refetch: vi.fn().mockReturnValueOnce(previewRefetch.promise),
       };
 
@@ -1667,7 +1667,7 @@ describe('MeetingNotesCard (#10276)', () => {
       expect(collectText(tree)).toContain(t('meetings.detail.notes.vy.previewHeading'));
 
       // Finish retry -> Dismiss re-enables and works
-      previewRefetch.resolve({ isError: true, data: undefined, error: makeReasonError('network') });
+      previewRefetch.resolve({ isError: true, data: undefined, error: makeReasonError('refused') });
       await flushMicrotasks();
       tree = renderCard(props);
 
