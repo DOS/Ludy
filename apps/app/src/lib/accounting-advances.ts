@@ -62,12 +62,16 @@ export function parseDecimalSafe(raw: string): InstanceType<typeof Decimal> | nu
 }
 
 export function isPositiveWholeVnd(raw: string): boolean {
-  const d = parseDecimalSafe(raw);
+  const cleaned = normalizeMoneyInput(raw);
+  if (!/^\d+$/.test(cleaned)) return false;
+  const d = parseDecimalSafe(cleaned);
   return d !== null && d.greaterThan(0) && d.isInteger();
 }
 
 export function isNonNegativeWholeVnd(raw: string): boolean {
-  const d = parseDecimalSafe(raw);
+  const cleaned = normalizeMoneyInput(raw);
+  if (!/^\d+$/.test(cleaned)) return false;
+  const d = parseDecimalSafe(cleaned);
   return d !== null && d.greaterThanOrEqualTo(0) && d.isInteger();
 }
 

@@ -154,7 +154,7 @@ export function ExpenseClaimProposalCard({
       />
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="secondary">{ta(`claimKinds.${claim.kind}`)}</Badge>
-        <Badge variant="outline">{ta('claims.lineCount', { count: claim.lineCount })}</Badge>
+        <Badge variant="outline">{ta('claims.lineCount', { count: String(claim.lineCount) })}</Badge>
         {claim.hasVatNonCashRisk && <Badge variant="warning">{ta('flags.nonCashVatRiskShort')}</Badge>}
         {claim.hasMissingInvoice && <Badge variant="warning">{ta('flags.missingVatInvoiceShort')}</Badge>}
       </div>

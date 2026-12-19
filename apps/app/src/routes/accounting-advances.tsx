@@ -129,19 +129,19 @@ export function AdvancesLyFlagsPanel({
         {summary.overdueAdvancesCount > 0 && (
           <li data-testid="ly-flag-overdue-141">
             {t('flags.overdueSummary', {
-              count: summary.overdueAdvancesCount,
-              days: summary.maxDaysOverdue,
+              count: String(summary.overdueAdvancesCount),
+              days: String(summary.maxDaysOverdue),
             })}
           </li>
         )}
         {summary.nonCashVatRiskClaimsCount > 0 && (
           <li data-testid="ly-flag-non-cash-5m">
-            {t('flags.nonCashVatRiskSummary', { count: summary.nonCashVatRiskClaimsCount })}
+            {t('flags.nonCashVatRiskSummary', { count: String(summary.nonCashVatRiskClaimsCount) })}
           </li>
         )}
         {summary.missingInvoiceClaimsCount > 0 && (
           <li data-testid="ly-flag-missing-invoice">
-            {t('flags.missingVatInvoiceSummary', { count: summary.missingInvoiceClaimsCount })}
+            {t('flags.missingVatInvoiceSummary', { count: String(summary.missingInvoiceClaimsCount) })}
           </li>
         )}
       </ul>
@@ -867,7 +867,7 @@ function NewExpenseClaimSheet({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-semibold text-muted-foreground">
-                        {t('newClaim.lineLabel', { index: lineNumber })}
+                        {t('newClaim.lineLabel', { index: String(lineNumber) })}
                       </span>
                       {isNonCashFlagged && <Badge variant="warning">{t('flags.nonCashVatRiskShort')}</Badge>}
                       {isMissingInvFlagged && <Badge variant="warning">{t('flags.missingVatInvoiceShort')}</Badge>}
@@ -1446,7 +1446,7 @@ export function AccountingAdvancesPage() {
               {f.money(kpis.openAdvanceTotal)}
             </span>
           }
-          hint={t('kpis.openAdvancesHint', { count: kpis.openAdvanceCount })}
+          hint={t('kpis.openAdvancesHint', { count: String(kpis.openAdvanceCount) })}
           data-testid="kpi-open-141"
         />
         <StatCard
@@ -1481,10 +1481,10 @@ export function AccountingAdvancesPage() {
       >
         <TabsList>
           <TabsTrigger value="advances" className="min-h-11 md:min-h-0" data-testid="tab-advances">
-            {t('tabs.advances', { count: advances.length })}
+            {t('tabs.advances', { count: String(advances.length) })}
           </TabsTrigger>
           <TabsTrigger value="claims" className="min-h-11 md:min-h-0" data-testid="tab-claims">
-            {t('tabs.claims', { count: claims.length })}
+            {t('tabs.claims', { count: String(claims.length) })}
           </TabsTrigger>
         </TabsList>
 
@@ -1521,7 +1521,7 @@ export function AccountingAdvancesPage() {
           ) : filteredAdvances.length === 0 ? (
             <Empty
               title={t('empty.advancesTitle')}
-              description={t('empty.advancesDescription')}
+              hint={t('empty.advancesDescription')}
               action={
                 canEdit ? (
                   <Button type="button" className="min-h-11" onClick={() => setNewAdvanceOpen(true)}>
@@ -1565,7 +1565,7 @@ export function AccountingAdvancesPage() {
                         </Badge>
                         {overdueFlag && (
                           <Badge variant="warning">
-                            {t('flags.overdueBadge', { days: overdueFlag.daysOverdue ?? 0 })}
+                            {t('flags.overdueBadge', { days: String(overdueFlag.daysOverdue ?? 0) })}
                           </Badge>
                         )}
                       </div>
@@ -1666,7 +1666,7 @@ export function AccountingAdvancesPage() {
           ) : filteredClaims.length === 0 ? (
             <Empty
               title={t('empty.claimsTitle')}
-              description={t('empty.claimsDescription')}
+              hint={t('empty.claimsDescription')}
               action={
                 canEdit ? (
                   <Button
