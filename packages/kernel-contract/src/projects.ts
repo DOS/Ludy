@@ -5338,3 +5338,163 @@ export const zProjectBulkTriageSuggestResult = z.strictObject({
   humanApprovalRequired: z.literal(true),
 });
 export type ProjectBulkTriageSuggestResult = z.infer<typeof zProjectBulkTriageSuggestResult>;
+
+// Wave 32C Slice 3 (#10308): Metered @Vy Project Expense Cost & Receipt Auditor contracts.
+export const EXPENSE_AUDIT_OVERDUE_DAYS = 7;
+export const PROJECT_EXPENSE_COST_AUDIT_MAX_ROWS = 500;
+export const PROJECT_EXPENSE_COST_AUDIT_FLAGGED_MAX = 25;
+
+export const zProjectExpenseCostAuditFlagCode = z.enum([
+  'OVERDUE_UNBOOKED_VOUCHER',
+  'OVERDUE_UNBILLED_PASSTHROUGH',
+  'REJECTED_OR_FAILED_VOUCHER',
+  'UNBOOKED_EXPENSES_PENDING',
+  'UNBILLED_PASSTHROUGH_PENDING',
+  'BUDGET_OVER_100',
+  'BUDGET_WARNING_80',
+  'NEGATIVE_MARGIN',
+  'MISSING_VENDOR_OR_NOTE',
+  'UNCONFIGURED_COST_RATE',
+]);
+export type ProjectExpenseCostAuditFlagCode = z.infer<typeof zProjectExpenseCostAuditFlagCode>;
+
+export const zProjectExpenseCostAuditSeverity = z.enum(['critical', 'warn', 'info']);
+export type ProjectExpenseCostAuditSeverity = z.infer<typeof zProjectExpenseCostAuditSeverity>;
+
+export const zProjectExpenseCostAuditRiskLevel = z.enum(['critical', 'warn', 'healthy']);
+export type ProjectExpenseCostAuditRiskLevel = z.infer<typeof zProjectExpenseCostAuditRiskLevel>;
+
+export const zProjectExpenseCostAuditActionKind = z.enum([
+  'propose_finance_voucher',
+  'reset_rejected_proposal',
+  'create_passthrough_invoice',
+  'review_budget_margin',
+  'complete_expense_details',
+  'configure_cost_rate',
+  'keep_monitoring',
+]);
+export type ProjectExpenseCostAuditActionKind = z.infer<typeof zProjectExpenseCostAuditActionKind>;
+
+export const zProjectExpenseCostAuditAiState = z.enum([
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'unavailable',
+]);
+export type ProjectExpenseCostAuditAiState = z.infer<typeof zProjectExpenseCostAuditAiState>;
+
+export const zProjectExpenseCostAuditFallbackReason = z.enum([
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'unavailable',
+]);
+export type ProjectExpenseCostAuditFallbackReason = z.infer<typeof zProjectExpenseCostAuditFallbackReason>;
+
+export const zProjectExpenseCostAuditInput = z.strictObject({
+  projectId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectExpenseCostAuditInput = z.input<typeof zProjectExpenseCostAuditInput>;
+
+export const zProjectExpenseCostAuditMetrics = z.object({
+  currency: zProjectBudgetCurrency,
+  totalExpenseCount: z.number().int().nonnegative(),
+  scannedExpenseCount: z.number().int().nonnegative(),
+  totalExpenseAmount: z.string(),
+  unbookedCount: z.number().int().nonnegative(),
+  unbookedAmount: z.string(),
+  overdueUnbookedCount: z.number().int().nonnegative(),
+  overdueUnbookedAmount: z.string(),
+  pendingApprovalCount: z.number().int().nonnegative(),
+  pendingApprovalAmount: z.string(),
+  postedCount: z.number().int().nonnegative(),
+  postedAmount: z.string(),
+  rejectedOrFailedCount: z.number().int().nonnegative(),
+  rejectedOrFailedAmount: z.string(),
+  billableCount: z.number().int().nonnegative(),
+  billableAmount: z.string(),
+  unbilledPassthroughCount: z.number().int().nonnegative(),
+  unbilledPassthroughAmount: z.string(),
+  overdueUnbilledPassthroughCount: z.number().int().nonnegative(),
+  overdueUnbilledPassthroughAmount: z.string(),
+  billedPassthroughCount: z.number().int().nonnegative(),
+  billedPassthroughAmount: z.string(),
+  missingVendorOrNoteCount: z.number().int().nonnegative(),
+  billingMode: zProjectBillingMode.nullable(),
+  budgetAmount: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  budgetUsedPct: z.string().nullable(),
+  laborCostAmount: z.string(),
+  totalActualCostAmount: z.string(),
+  netMarginAmount: z.string().nullable(),
+  marginPct: z.string().nullable(),
+  loggedHoursWithoutCostRate: z.string(),
+  hasUnconfiguredCostRate: z.boolean(),
+});
+export type ProjectExpenseCostAuditMetrics = z.infer<typeof zProjectExpenseCostAuditMetrics>;
+
+export const zProjectExpenseCostAuditFlag = z.object({
+  code: zProjectExpenseCostAuditFlagCode,
+  severity: zProjectExpenseCostAuditSeverity,
+  count: z.number().int().nonnegative(),
+  amount: z.string().nullable(),
+});
+export type ProjectExpenseCostAuditFlag = z.infer<typeof zProjectExpenseCostAuditFlag>;
+
+export const zProjectExpenseCostAuditFlaggedItem = z.object({
+  expenseId: zId,
+  title: z.string(),
+  category: zProjectExpenseCategory,
+  amount: z.string(),
+  currency: zProjectBudgetCurrency,
+  incurredOn: zLocalDate,
+  daysSinceIncurred: z.number().int().nonnegative(),
+  vendorName: z.string().nullable(),
+  hasNote: z.boolean(),
+  billableToClient: z.boolean(),
+  billedAt: z.string().nullable(),
+  effectiveVoucherStatus: zProjectExpenseLiveFinanceStatusItem.shape.effectiveVoucherStatus,
+  voucherVoided: z.boolean(),
+  flagCodes: z.array(zProjectExpenseCostAuditFlagCode),
+});
+export type ProjectExpenseCostAuditFlaggedItem = z.infer<typeof zProjectExpenseCostAuditFlaggedItem>;
+
+export const zProjectExpenseCostAuditRecommendedAction = z.object({
+  kind: zProjectExpenseCostAuditActionKind,
+  priority: z.enum(['high', 'medium', 'low']),
+  flagCode: zProjectExpenseCostAuditFlagCode.nullable(),
+  citedExpenseIds: z.array(zId),
+  label: z.string(),
+  rationale: z.string(),
+});
+export type ProjectExpenseCostAuditRecommendedAction = z.infer<typeof zProjectExpenseCostAuditRecommendedAction>;
+
+export const zProjectExpenseCostAuditResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  asOfDate: zLocalDate,
+  locale: z.enum(['vi', 'en']),
+  financeEnabled: z.boolean(),
+  truncated: z.boolean(),
+  overallRisk: zProjectExpenseCostAuditRiskLevel,
+  metrics: zProjectExpenseCostAuditMetrics,
+  flags: z.array(zProjectExpenseCostAuditFlag),
+  flaggedItems: z.array(zProjectExpenseCostAuditFlaggedItem),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  recommendedActions: z.array(zProjectExpenseCostAuditRecommendedAction),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectExpenseCostAuditAiState,
+  fallbackReason: zProjectExpenseCostAuditFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectExpenseCostAuditResult = z.infer<typeof zProjectExpenseCostAuditResult>;

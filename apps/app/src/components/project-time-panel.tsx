@@ -29,6 +29,7 @@ import { DateInput } from './date-input.tsx';
 import { completedTasksOfBoard } from './project-acceptance-sign-handoff.tsx';
 import type { MilestoneBillingDrawerProject } from './projects/milestone-billing-drawer.tsx';
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
+import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-auditor-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
 import { ProjectTimeBillingHandoffDialog } from './projects/project-time-billing-handoff-dialog.tsx';
 import { ErrorText, RowsSkeleton, focusFirstInvalid } from './ui.tsx';
@@ -1647,6 +1648,10 @@ export function ProjectTimeTab({
             projectCurrency={summary.projectCurrency}
             marginSummary={summary.marginSummary}
           />
+
+          {summary.canManageProject && (
+            <ProjectExpenseVyAuditorCard projectId={projectId} />
+          )}
 
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
             <Card padding="sm">

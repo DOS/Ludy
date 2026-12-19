@@ -461,6 +461,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.cycle_summary_source',
       'projects.dependency.list',
       'projects.embeds.resolve',
+      'projects.expense.cost_audit_source',
       'projects.expense.list',
       'projects.expense.live_finance_status',
       'projects.expense.passthrough_handoff',
