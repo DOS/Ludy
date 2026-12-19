@@ -3,7 +3,6 @@
 // Recorder-only; requires zero transcript segments and non-empty, unredacted typed notes; returns only numbered note lines, language, and attendee display names (names only).
 // Never touches Vy output sinks; counts/IDs only in audit. The run stores its checked proposal in its own private result and the apply (summary.ts) copies it (#5884).
 import { createHash } from 'node:crypto';
-import { sql } from 'kysely';
 import {
   ITEM_TEXT_MAX,
   NOTES_MINUTES_LINES_MAX,
