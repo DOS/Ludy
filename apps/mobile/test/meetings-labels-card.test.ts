@@ -1225,15 +1225,17 @@ describe('MeetingLabelsCard hardening (#10131)', () => {
     loadDeferred.resolve({ ok: true, value: [{ id: LABEL_1, label: 'Khách VIP' }] });
     await expect(queryPromise).rejects.toThrow('stale-session');
 
-    // 2. Rendering with stale-session error MUST NOT show red loadError banner, Retry button, or empty text
-    runtimeHarness.boundUserId = USER_1;
+    // 2a. Rendering with stale-session while tenant switched away MUST NOT show banner or refetch
+    const staleRefetch = vi.fn(async () => undefined);
+    const staleErr = new Error('stale-session');
     queryHarness.state = {
       ...queryHarness.state,
       data: undefined,
       isPending: false,
       isFetching: false,
       isError: true,
-      error: new Error('stale-session'),
+      error: staleErr,
+      refetch: staleRefetch,
     };
     let tree = driver.render(props);
 
@@ -1242,8 +1244,25 @@ describe('MeetingLabelsCard hardening (#10131)', () => {
     expect(
       findButtonByLabel(tree, stubComponents.SecondaryButton, t('meetings.detail.labels.retry')),
     ).toBeUndefined();
+    expect(staleRefetch).not.toHaveBeenCalled();
     expect(onScopeRevoked).not.toHaveBeenCalled();
     expect(onMeetingNotFound).not.toHaveBeenCalled();
+
+    // 2b. When stale-session lands while scope is still active (e.g. same-scope epoch bump),
+    // card stays banner-free and auto-refetches once (deduped across re-renders) to recover
+    runtimeHarness.boundUserId = USER_1;
+    const sameScopeStaleErr = new Error('stale-session');
+    queryHarness.state = {
+      ...queryHarness.state,
+      error: sameScopeStaleErr,
+    };
+    tree = driver.render(props);
+    expect(findBodyText(tree, t('meetings.detail.labels.loadError'))).toBe(false);
+    expect(staleRefetch).toHaveBeenCalledTimes(1);
+
+    // Re-rendering with the same stale-session error does not loop refetch
+    driver.render(props);
+    expect(staleRefetch).toHaveBeenCalledTimes(1);
 
     // 3. A genuine non-stale error DOES render the danger banner and Retry button with busy guard
     const refetch = vi.fn(async () => undefined);

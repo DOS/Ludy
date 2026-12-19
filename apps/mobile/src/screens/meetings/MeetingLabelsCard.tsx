@@ -104,6 +104,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
   const alertSeqRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
+  const staleRefetchErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
   scopeRef.current = currentScope;
@@ -139,6 +140,7 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     scopeRef.current = currentScope;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
+    staleRefetchErrRef.current = null;
     resetTransientState();
   }, [currentScope]);
 
@@ -243,10 +245,29 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
     if (!labelsQuery.isError) {
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
+      staleRefetchErrRef.current = null;
       return;
     }
     const err = labelsQuery.error;
-    if (!err || isReadOnly || err.message === 'stale-session') return;
+    if (!err || isReadOnly) return;
+    if (err.message === 'stale-session') {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillActiveForScope =
+        canView &&
+        hasLiveDetail &&
+        !labelsQuery.isFetching &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (stillActiveForScope && err !== staleRefetchErrRef.current) {
+        staleRefetchErrRef.current = err;
+        void labelsQuery.refetch();
+      }
+      return;
+    }
     if ((err.reason === 'module-disabled' || err.reason === 'auth') && err !== revokedErrRef.current) {
       revokedErrRef.current = err;
       onScopeRevoked();
@@ -254,7 +275,20 @@ export function MeetingLabelsCard(props: MeetingLabelsCardProps) {
       notFoundErrRef.current = err;
       onMeetingNotFound();
     }
-  }, [labelsQuery.isError, labelsQuery.error, isReadOnly, onScopeRevoked, onMeetingNotFound]);
+  }, [
+    labelsQuery.isError,
+    labelsQuery.error,
+    labelsQuery.isFetching,
+    labelsQuery.refetch,
+    canView,
+    hasLiveDetail,
+    isReadOnly,
+    serverUrl,
+    orgSlug,
+    userId,
+    onScopeRevoked,
+    onMeetingNotFound,
+  ]);
 
   const liveLabels = labelsQuery.data;
   const displayLabels = useMemo<MeetingLabelItem[]>(() => {
