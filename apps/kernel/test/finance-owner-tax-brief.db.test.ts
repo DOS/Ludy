@@ -311,7 +311,7 @@ suite('owner tax confirmation brief and period carry-forward product flows (#873
     await admin(async (a) => {
       await a.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
-         VALUES ($1, $2, 'supplier', 'NCC Tiền Mặt', '0101234567')`,
+         VALUES ($1, $2, 'organization', 'NCC Tiền Mặt', '0101234567')`,
         [orgId, partyId],
       );
       await a.query(

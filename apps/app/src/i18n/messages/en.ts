@@ -38461,6 +38461,7 @@ export const en = {
       CIT_TT58_PERCENTAGE_METHOD: 'Circular 58 micro-enterprises paying CIT as a % of revenue do not use the profit-based CIT estimate.',
       TAX_BRIEF_STALE: 'The ledger changed after this tax brief was generated; reload the brief before confirming.',
       CARRY_FORWARD_ALREADY_CLOSED: 'This carried-forward item has already been resolved or dismissed.',
+      CARRY_FORWARD_CURSOR_NOT_FOUND: 'The carry-forward list cannot continue because the cursor item no longer exists; reload the page.',
       CIT_YEAR_UNSUPPORTED: 'The corporate income tax rates start with the 2025 tax year. Choose a quarter from 2025 on.',
       CIT_QUARTER_NOT_STARTED: 'This quarter has not begun yet. Choose the current quarter or one that has passed.',
       CIT_FISCAL_YEAR: 'This legal entity\'s fiscal year does not end on 31 December. The corporate income tax estimate reads calendar years, so the entry for the whole year cannot be proposed yet.',
@@ -40638,6 +40639,7 @@ export const en = {
       carry_forward: {
         list: 'List open month-end items carried forward into a target month',
         resolve: 'Mark a carried-forward month-end item as resolved or dismissed',
+        retry: 'Retry snapshotting carried-forward month-end items for a locked month',
       },
       fct: {
         period: 'Read Foreign Contractor Tax assessments (Circular 103/2014) and unassessed foreign purchase documents',
