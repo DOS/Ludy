@@ -209,12 +209,15 @@ jobs:
           catchup_green_dev() {
             [ "$ENVIRONMENT" = beta ] && [ "$REF" = refs/heads/dev ] || return 1
             local reason="$1" version_json live_build='' commits cand cand_runs name row status conclusion checked ok cand_release
-            if version_json="$(curl -q --silent --show-error --fail --globoff --max-redirs 0 --proto '=https' --max-time 15 \
+            if ! version_json="$(curl -q --silent --show-error --fail --globoff --max-redirs 0 --proto '=https' --max-time 15 \
               --header 'Cache-Control: no-cache' --header 'Pragma: no-cache' -- https://beta-api.ludy.vn/version 2>/dev/null)"; then
-              live_build="$(jq -r '.build // empty' <<<"$version_json" 2>/dev/null || true)"
-              if ! [[ "$live_build" =~ ^[0-9a-f]{40}$ ]]; then
-                live_build=''
-              fi
+              echo "::warning::could not fetch live beta build from https://beta-api.ludy.vn/version; skipping catch-up"
+              return 1
+            fi
+            live_build="$(jq -r '.build // empty' <<<"$version_json" 2>/dev/null || true)"
+            if ! [[ "$live_build" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::warning::https://beta-api.ludy.vn/version returned missing or invalid build SHA; skipping catch-up"
+              return 1
             fi
             commits="$(gh api "repos/$REPO/commits?sha=dev&per_page=30" --jq '.[].sha')" || return 1
             while IFS= read -r cand; do
@@ -222,7 +225,7 @@ jobs:
               if ! [[ "$cand" =~ ^[0-9a-f]{40}$ ]]; then
                 continue
               fi
-              if [ -n "$live_build" ] && [ "$cand" = "$live_build" ]; then
+              if [ "$cand" = "$live_build" ]; then
                 break
               fi
               [ "$cand" != "$SHA" ] || continue
@@ -240,13 +243,16 @@ jobs:
                 fi
               done <<<"$REQUIRED"
               if ((checked > 0 && ok == 1)); then
-                if [ -n "$live_build" ]; then
-                  if [ "$(gh api "repos/$REPO/compare/$live_build...$cand" --jq .status 2>/dev/null || true)" != ahead ]; then
-                    continue
-                  fi
+                # If the newest green commit is the current superseded_head, its own deploy.yml run is already live or
+                # succeeded (verified by superseded()), so let that run deploy it once instead of double-deploying.
+                if [ -n "$superseded_head" ] && [ "$cand" = "$superseded_head" ]; then
+                  return 1
+                fi
+                if [ "$(gh api "repos/$REPO/compare/$live_build...$cand" --jq .status 2>/dev/null || true)" != ahead ]; then
+                  continue
                 fi
                 cand_release="dev-${cand:0:12}"
-                echo "::notice::catching up beta from ${live_build:+${live_build:0:12}}${live_build:-unknown} to newest green dev commit ${cand:0:12} ($reason)"
+                echo "::notice::catching up beta from ${live_build:0:12} to newest green dev commit ${cand:0:12} ($reason)"
                 {
                   echo "sha=$cand"
                   echo "release=$cand_release"
@@ -307,7 +313,10 @@ jobs:
                   skip_superseded "newer dev head already green while still running: ${pending[*]}"
                 fi
               elif [ "$EVENT" = workflow_dispatch ] && [ "$ENVIRONMENT" = beta ] && [ "$REF" = refs/heads/dev ] && ((${#missing[@]} > 0)) && ci_run_cancelled; then
-                catchup_green_dev "manual dispatch with CI cancelled before starting: ${missing[*]}" || true
+                catchup_green_dev "manual dispatch with CI cancelled before starting: ${missing[*]}" || {
+                  echo "::error::CI was cancelled on $SHA before starting (${missing[*]}) and no newer green dev commit ahead of live beta was found"
+                  exit 1
+                }
               fi
             fi
             if ((SECONDS > deadline)); then
