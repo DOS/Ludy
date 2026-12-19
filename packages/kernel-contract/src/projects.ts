@@ -5683,7 +5683,7 @@ export type ProjectTimeFinanceLiveStatus = z.infer<typeof zProjectTimeFinanceLiv
 
 export const zProjectTimeHrPayoutLiveStatus = z.object({
   payoutId: zId,
-  status: z.enum(['draft', 'approved', 'paid', 'void', 'deleted', 'unknown']),
+  status: z.enum(['draft', 'approved', 'paid', 'void', 'unknown']),
 });
 export type ProjectTimeHrPayoutLiveStatus = z.infer<typeof zProjectTimeHrPayoutLiveStatus>;
 

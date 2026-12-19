@@ -687,18 +687,14 @@ export const projectTimeWeeklyGrid = defineQuery({
           for (const item of lookup.value) {
             found.set(canonicalUuid(item.payoutId), item.status);
           }
-          const missingIds = lookupPayoutIds.filter((id) => !found.has(id));
-          const seesAllForHr = missingIds.length > 0 ? await callerSeesEveryEntity(ctx.trx) : false;
+          // `ludy_hr.contractor_payout` is append-only (DELETE USING false); a missing ID means
+          // RLS/scope hid the row, never deletion, so always map missing IDs to `'unknown'`.
           for (const payoutId of lookupPayoutIds) {
             const status = found.get(payoutId);
-            if (status !== undefined) {
-              hrStatusByPayoutId.set(payoutId, { payoutId, status });
-            } else {
-              hrStatusByPayoutId.set(payoutId, {
-                payoutId,
-                status: seesAllForHr ? 'deleted' : 'unknown',
-              });
-            }
+            hrStatusByPayoutId.set(payoutId, {
+              payoutId,
+              status: status ?? 'unknown',
+            });
           }
         }
       } catch (err) {
@@ -1249,6 +1245,7 @@ export const projectTimeBatchApprove = defineCommand({
     const uniqueIds = [...new Set(input.entryIds.map(canonicalUuid))].sort();
     const { rows } = await sql<{
       id: string;
+      user_id: string | null;
       project_id: string;
       project_status: ProjectStatus;
       project_owner_user_id: string | null;
@@ -1263,6 +1260,7 @@ export const projectTimeBatchApprove = defineCommand({
     }>`
       SELECT
         te.id,
+        te.user_id,
         te.project_id,
         p.status AS project_status,
         p.owner_user_id AS project_owner_user_id,
@@ -1290,13 +1288,27 @@ export const projectTimeBatchApprove = defineCommand({
       throw new DomainError('TIME_ENTRY_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều lượt ghi giờ');
     }
 
-    // Check manager authority & project status atomically across all projects in the batch.
+    // Check manager authority, self-approval separation of duties for non-admin project owners,
+    // and project status atomically across all projects in the batch.
     for (const row of rows) {
       if (!canManageProject(ctx.role, callerUserId, row.project_owner_user_id)) {
         throw new DomainError(
           'FORBIDDEN',
           403,
           'Chỉ chủ dự án hoặc quản trị viên mới có thể duyệt hoặc từ chối lượt ghi giờ của dự án này',
+        );
+      }
+      if (
+        input.decision === 'approve' &&
+        ctx.role !== 'owner' &&
+        ctx.role !== 'admin' &&
+        row.user_id !== null &&
+        sameUuid(row.user_id, callerUserId)
+      ) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chủ dự án không thể tự duyệt lượt ghi giờ của chính mình; vui lòng nhờ chủ sở hữu hoặc quản trị viên duyệt',
         );
       }
       if (row.project_status === 'archived') {
@@ -2239,22 +2251,17 @@ export const projectTimeUnmarkHrPayout = defineCommand({
         }
       }
 
-      let seesEveryEntity: boolean | null = null;
+      // Fail closed: `ludy_hr.contractor_payout` is append-only (DELETE USING false) and also gated
+      // by restrictive RLS policies (`le_scope`, `owner_admin`, `mcp_sealed_closed`). A missing row
+      // in the status lookup NEVER proves deletion; only an explicit `'void'` status allows unlinking.
       for (const payoutId of linkedPayoutIds) {
         const status = statusByPayoutId.get(payoutId);
         if (status === undefined) {
-          if (seesEveryEntity === null) {
-            seesEveryEntity = await callerSeesEveryEntity(ctx.trx);
-          }
-          if (!seesEveryEntity) {
-            throw new DomainError(
-              'TIME_ENTRY_HR_PAYOUT_UNVERIFIED',
-              409,
-              'Chỉ người dùng có quyền xem toàn bộ pháp nhân mới có thể xác minh phiếu chi CTV đã bị xóa trước khi gỡ liên kết',
-            );
-          }
-          // Verified with wildcard `le_scope`: payout no longer exists in HR.
-          continue;
+          throw new DomainError(
+            'TIME_ENTRY_HR_PAYOUT_UNVERIFIED',
+            409,
+            'Không tìm thấy hoặc không thể xác minh trạng thái phiếu chi CTV liên kết trong Nhân sự; chỉ được gỡ liên kết khi phiếu chi đã chuyển trạng thái đã hủy (void)',
+          );
         }
         if (status === 'void') {
           continue;

@@ -542,6 +542,35 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
         note: 'Cannot edit approved',
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_APPROVAL_LOCKED', status: 409 });
+
+    // Project owner (member role) cannot self-approve their own submitted hours (403 FORBIDDEN);
+    // owner/admin can still approve them (and OPC owner can approve their own).
+    const leadEntry = await execFull<ProjectTimeMutateResult>(env.orgId, env.projLead.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      startedAt: '2026-06-04T09:00:00+07:00',
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '500000.00',
+    });
+    await execFull(env.orgId, env.projLead.userId, 'projects.time.batch_submit', {
+      entryIds: [leadEntry.entry.id],
+    });
+    await expect(
+      execFull(env.orgId, env.projLead.userId, 'projects.time.batch_approve', {
+        entryIds: [leadEntry.entry.id],
+        decision: 'approve',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    const ownerApprovedLead = await execFull<ProjectTimeBatchApproveResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.time.batch_approve',
+      {
+        entryIds: [leadEntry.entry.id],
+        decision: 'approve',
+      },
+    );
+    expect(ownerApprovedLead.updatedCount).toBe(1);
   });
 
   it('creates Finance e-invoice drafts (VND + USD FX + MODULE_OFF) and enforces wildcard le_scope unmark safety', async () => {
@@ -1043,6 +1072,53 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
         entryIds: [m1.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_HR_PAYOUT_UNVERIFIED', status: 409 });
+
+    // 3b) Fail-closed test: if hr.contractor.payout.statuses returns [] (for example RLS / mcp_sealed_closed /
+    // hidden payout ID), even a wildcard-le_scope owner MUST receive 409 TIME_ENTRY_HR_PAYOUT_UNVERIFIED
+    // (never treat a missing append-only HR payout as deleted), and weekly_grid reports status='unknown'.
+    const hiddenEntry = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      startedAt: '2026-06-18T09:00:00+07:00',
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '500000.00',
+      costRate: '250000.00',
+    });
+    await execFull(env.orgId, env.member.userId, 'projects.time.batch_submit', {
+      entryIds: [hiddenEntry.entry.id],
+    });
+    await execFull(env.orgId, env.admin.userId, 'projects.time.batch_approve', {
+      entryIds: [hiddenEntry.entry.id],
+      decision: 'approve',
+    });
+    const hiddenPayoutId = randomUUID();
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_projects.time_entry
+            SET hr_contractor_payout_id = $1::uuid,
+                hr_payout_handoff_at = now()
+          WHERE org_id = $2::uuid
+            AND id = $3::uuid`,
+        [hiddenPayoutId, env.orgId, hiddenEntry.entry.id],
+      ),
+    );
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.time.unmark_hr_payout', {
+        projectId: proj.projectId,
+        entryIds: [hiddenEntry.entry.id],
+      }),
+    ).rejects.toMatchObject({ code: 'TIME_ENTRY_HR_PAYOUT_UNVERIFIED', status: 409 });
+    const hiddenGrid = await queryFull<ProjectTimeWeeklyGridResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.time.weekly_grid',
+      { weekStartOn: '2026-06-15', userId: env.member.userId, projectId: proj.projectId },
+    );
+    const thuEntry = hiddenGrid.rows[0]!.days[3]!.entries.find((e) => e.id === hiddenEntry.entry.id);
+    expect(thuEntry?.hrLiveStatus).toEqual({
+      payoutId: hiddenPayoutId,
+      status: 'unknown',
+    });
 
     // 4) Void the HR contractor payout -> weekly_grid reflects 'void', then unmark_hr_payout succeeds
     await execFull(env.orgId, env.admin.userId, 'hr.contractor.payout.void', {
