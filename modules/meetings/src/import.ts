@@ -5,7 +5,8 @@
 //   consent policy is standard, or a written method `in_invite` / `in_writing` confirmed by the importer under strict or standard policy, #3289) through the same core as meetings.meeting.create,
 //   then links the recording and queues the download (ludy_kernel.meeting_platform_recording_begin).
 //   A retry of a failed recording first removes the meeting its earlier try made, when that meeting is the importer's own, was never edited since the import made it, and nothing of Meetings' own
-//   hangs off it (#3288): no audio, video, transcript, minutes, items, note, link or calendar link (a translation needs a transcript or minutes, so it is covered). One that holds anything, or was
+//   hangs off it (#3288, #10422): no audio, video, transcript, minutes, items, note, link, calendar link, live line or chunk, label, highlight, chapter, capture, chat post or next-meeting
+//   block (a translation needs a transcript or minutes, so it is covered). One that holds anything, or was
 //   edited (a title, readers, a series), is kept. The meeting row is locked first, so a note or a link another tab adds meanwhile waits for the retry and is seen, never lost to the delete's cascade.
 //   A note of the Notes module or a task of Projects that points at the meeting has no foreign key to it and survives the delete (the meeting is gone, its pointer stays).
 // - It does no network I/O itself. The queued download is made by the worker's import job, which is why the command declares an external effect, like meetings.hook.set: the job
@@ -39,7 +40,11 @@ function cleanImportTitle(raw: string, language: MeetingLanguage): string {
     .replace(IMPORT_TITLE_VARIATION_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const bounded = (cleaned === '' ? UNTITLED[language] : cleaned).slice(0, 200).trim();
+  // Cut by code point, never inside a surrogate pair, so an emoji at the edge is kept whole or dropped whole (#10422).
+  const bounded = Array.from(cleaned === '' ? UNTITLED[language] : cleaned)
+    .slice(0, 200)
+    .join('')
+    .trim();
   return bounded === '' ? UNTITLED[language] : bounded;
 }
 
@@ -72,6 +77,44 @@ const hasTranscriptPath = (provider: string): provider is MeetingPlatformTranscr
 
 type Trx = CommandContext['trx'];
 
+// Nothing of Meetings' own hangs off the meeting `m` (#3288, #10422). One list for both the retry's test and the batch pre-filter of discard_empty, so the two can never disagree.
+const NOTHING_HANGS_OFF_M = sql<boolean>`(
+  NOT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_video x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.transcript_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_result x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.action_item x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_note x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_link x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.calendar_agenda x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.live_line x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.live_chunk x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_label x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_highlight x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_chapter x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.capture_session x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.chat_post x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM ludy_meetings.next_meeting_block x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+)`;
+
+// The largest value of a Postgres int, which the meeting's length is cast to.
+const PG_INT_MAX = 2_147_483_647;
+
+// The call's length in whole seconds from its lines: a plain loop (a spread of a long array overflows the stack), a finite end only, and 0 for no line at all, clamped to what an int holds.
+function transcriptLengthSeconds(segments: ReadonlyArray<{ endSeconds: number }>): number {
+  let max = 0;
+  for (const segment of segments) {
+    const end = segment.endSeconds;
+    if (Number.isFinite(end) && end > max) max = end;
+  }
+  return clampSeconds(Math.ceil(max));
+}
+
+function clampSeconds(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(Math.floor(seconds), PG_INT_MAX);
+}
+
 async function readOwnRecording(trx: Trx, orgId: string, userId: string, recordingId: string) {
   return trx
     .selectFrom('ludy_kernel.meeting_platform_recording as r')
@@ -100,15 +143,7 @@ async function isEmptyOwnMeeting(trx: Trx, orgId: string, userId: string, meetin
     SELECT EXISTS (
       SELECT 1 FROM ludy_meetings.meeting m
       WHERE m.org_id = ${orgId}::uuid AND m.id = ${meetingId}::uuid AND m.recorder_user_id = ${userId}::uuid
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.audio_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_video x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.transcript_segment x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_result x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.action_item x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_note x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.meeting_link x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.calendar_agenda x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM ludy_meetings.live_line x WHERE x.org_id = m.org_id AND x.meeting_id = m.id)
+        AND ${NOTHING_HANGS_OFF_M}
     ) AS empty`.execute(trx);
   return rows[0]?.empty === true;
 }
@@ -140,7 +175,7 @@ export const meetingImportStart = defineCommand({
     // A Google Meet recording that is a video file only is the member's to pick in Google Picker first (#3174, ADR-0025 amendment): without a pick nothing is started, so no meeting is made and nothing is downloaded.
     // The worker's job compares the pick with the id Meet gave and fails the import (`pick_mismatch`) if it is another file; a try that failed that way needs a new pick (the pick clears that code) before it starts again.
     if (meetingPlatformNeedsPick(recording.provider, { hasAudio: recording.has_audio, hasVideo: recording.has_video, hasTranscript: recording.has_transcript })) {
-      const picked = await sql<{ picked: boolean }>`SELECT (picked_file_id IS NOT NULL AND coalesce(error_code, '') NOT IN ('pick_missing', 'pick_mismatch')) AS picked FROM ludy_kernel.meeting_platform_recording WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.recordingId}::uuid`.execute(ctx.trx);
+      const picked = await sql<{ picked: boolean }>`SELECT (picked_file_id IS NOT NULL AND coalesce(error_code, '') NOT IN ('pick_missing', 'pick_mismatch')) AS picked FROM ludy_kernel.meeting_platform_recording WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.recordingId}::uuid AND user_id = ${userId}::uuid`.execute(ctx.trx);
       if (picked.rows[0]?.picked !== true) throw new DomainError('MEETING_PLATFORM_PICK_REQUIRED', 409, 'Hãy chọn tệp ghi hình trong Google Drive trước khi nhập bản ghi này');
     }
     const title = cleanImportTitle(input.title ?? recording.title, input.language);
@@ -213,15 +248,21 @@ export const meetingImportDiscardEmpty = defineCommand({
       .where('r.user_id', '=', userId)
       .where('r.status', 'in', ['failed', 'dismissed'])
       .where('r.meeting_id', 'is not', null)
+      // Only meetings that can pass the retry's test count toward the batch (#10422): the member's own, never edited and with nothing hanging off them, so a run of kept meetings can never
+      // fill the batch and starve the empty ones behind them. Each is still checked again under its row lock below.
       .where((eb) =>
         eb.exists(
           eb
             .selectFrom('ludy_meetings.meeting as m')
             .select('m.id')
             .whereRef('m.org_id', '=', 'r.org_id')
-            .whereRef('m.id', '=', 'r.meeting_id'),
+            .whereRef('m.id', '=', 'r.meeting_id')
+            .where('m.recorder_user_id', '=', userId)
+            .whereRef('m.updated_at', '=', 'm.created_at')
+            .where(NOTHING_HANGS_OFF_M),
         ),
       )
+      .orderBy('r.meeting_id')
       .orderBy('r.id');
     q =
       input.recordingId !== undefined
@@ -233,7 +274,8 @@ export const meetingImportDiscardEmpty = defineCommand({
       const own = await readOwnRecording(ctx.trx, ctx.orgId, userId, input.recordingId);
       if (!own) throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy bản ghi này');
     }
-    const meetingIds = [...new Set(rows.flatMap((r) => (r.meeting_id === null ? [] : [r.meeting_id])))];
+    // Locked in one sorted order, so two calls over overlapping meetings never wait on each other in a cycle.
+    const meetingIds = [...new Set(rows.flatMap((r) => (r.meeting_id === null ? [] : [r.meeting_id.toLowerCase()])))].sort();
     let removed = 0;
     for (const meetingId of meetingIds) {
       if (!(await isEmptyOwnMeeting(ctx.trx, ctx.orgId, userId, meetingId))) continue;
@@ -288,10 +330,11 @@ export const meetingImportTakeTranscript = defineCommand({
     const done = await ctx.trx.selectFrom('ludy_kernel.meeting_platform_recording').select('status').where('org_id', '=', ctx.orgId).where('id', '=', row.id).executeTakeFirst();
     if (done?.status !== 'imported') throw new DomainError('IMPORT_NOT_CLAIMED', 409, 'Bản chép lời này không còn chờ nhập nữa, hãy thử nhập lại');
     // The call ended when the platform says it did, else with its last line; never later than now (the rule of recording a media).
-    const seconds = row.length_seconds ?? Math.ceil(Math.max(...input.segments.map((s) => s.endSeconds)));
+    // The length is bounded to an int and never negative; a platform start later than now still ends no earlier than it started (#10422).
+    const seconds = row.length_seconds !== null ? clampSeconds(row.length_seconds) : transcriptLengthSeconds(input.segments);
     await sql`
       UPDATE ludy_meetings.meeting
-      SET ended_at = LEAST(started_at + (${seconds}::int * interval '1 second'), ${ctx.now}::timestamptz), updated_at = ${ctx.now}::timestamptz
+      SET ended_at = GREATEST(started_at, LEAST(started_at + (${seconds}::int * interval '1 second'), ${ctx.now}::timestamptz)), updated_at = ${ctx.now}::timestamptz
       WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid AND ended_at IS NULL AND started_at IS NOT NULL`.execute(ctx.trx);
     ctx.audit({ meetingId: input.meetingId, recordingId: row.id, stored: input.segments.length, source, cut: input.platformCut });
     return { meetingId: input.meetingId, stored: input.segments.length };
