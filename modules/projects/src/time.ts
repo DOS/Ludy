@@ -24,6 +24,7 @@ import {
   zProjectTimeUpdateInput,
   type ProjectStatus,
   type ProjectTimeActiveTimer,
+  type ProjectTimeApprovalStatus,
   type ProjectTimeDeleteResult,
   type ProjectTimeEntry,
   type ProjectTimeExportCsvResult,
@@ -87,6 +88,16 @@ const TIME_ENTRY_ALL_COLUMNS = [
   'note',
   'billed_at',
   'invoice_ref',
+  'approval_status',
+  'submitted_at',
+  'submitted_by',
+  'approved_at',
+  'approved_by',
+  'rejection_note',
+  'finance_draft_id',
+  'finance_handoff_at',
+  'hr_contractor_payout_id',
+  'hr_payout_handoff_at',
   'created_at',
   'updated_at',
 ] as const;
@@ -122,6 +133,16 @@ interface RawTimeEntryRow {
   note: string | null;
   billed_at: Date | string | null;
   invoice_ref: string | null;
+  approval_status: ProjectTimeApprovalStatus;
+  submitted_at: Date | string | null;
+  submitted_by: string | null;
+  approved_at: Date | string | null;
+  approved_by: string | null;
+  rejection_note: string | null;
+  finance_draft_id: string | null;
+  finance_handoff_at: Date | string | null;
+  hr_contractor_payout_id: string | null;
+  hr_payout_handoff_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -322,6 +343,16 @@ async function fetchTimeEntryById(trx: Trx, orgId: string, entryId: string, lock
       te.note,
       te.billed_at,
       te.invoice_ref,
+      te.approval_status,
+      te.submitted_at,
+      te.submitted_by,
+      te.approved_at,
+      te.approved_by,
+      te.rejection_note,
+      te.finance_draft_id,
+      te.finance_handoff_at,
+      te.hr_contractor_payout_id,
+      te.hr_payout_handoff_at,
       te.created_at,
       te.updated_at
     FROM ludy_projects.time_entry te
@@ -353,6 +384,16 @@ async function fetchActiveTimerRow(trx: Trx, orgId: string, userId: string, lock
       te.note,
       te.billed_at,
       te.invoice_ref,
+      te.approval_status,
+      te.submitted_at,
+      te.submitted_by,
+      te.approved_at,
+      te.approved_by,
+      te.rejection_note,
+      te.finance_draft_id,
+      te.finance_handoff_at,
+      te.hr_contractor_payout_id,
+      te.hr_payout_handoff_at,
       te.created_at,
       te.updated_at
     FROM ludy_projects.time_entry te
@@ -416,6 +457,16 @@ function hydrateTimeEntries(
       note: row.note,
       billedAt: row.billed_at === null ? null : toIso(row.billed_at),
       invoiceRef: row.invoice_ref,
+      approvalStatus: row.approval_status,
+      submittedAt: row.submitted_at === null ? null : toIso(row.submitted_at),
+      submittedBy: row.submitted_by,
+      approvedAt: row.approved_at === null ? null : toIso(row.approved_at),
+      approvedBy: row.approved_by,
+      rejectionNote: row.rejection_note,
+      financeDraftId: row.finance_draft_id,
+      financeHandoffAt: row.finance_handoff_at === null ? null : toIso(row.finance_handoff_at),
+      hrContractorPayoutId: row.hr_contractor_payout_id,
+      hrPayoutHandoffAt: row.hr_payout_handoff_at === null ? null : toIso(row.hr_payout_handoff_at),
       running: row.ended_at === null,
       canManage,
       createdAt: toIso(row.created_at),
@@ -992,6 +1043,20 @@ export const projectTimeUpdate = defineCommand({
     if (existing.user_id !== userId && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có thể sửa lượt ghi giờ của chính mình hoặc khi phụ trách dự án');
     }
+    if (existing.hr_contractor_payout_id !== null) {
+      throw new DomainError(
+        'TIME_ENTRY_HANDOFF_LOCKED',
+        409,
+        'Lượt ghi giờ này đã được bàn giao sang phiếu chi CTV nên không thể chỉnh sửa',
+      );
+    }
+    if (existing.approval_status !== 'draft') {
+      throw new DomainError(
+        'TIME_ENTRY_APPROVAL_LOCKED',
+        409,
+        'Lượt ghi giờ đã gửi duyệt hoặc đã duyệt nên không thể chỉnh sửa',
+      );
+    }
 
     let nextTaskId = existing.task_id;
     if (input.taskId !== undefined) {
@@ -1150,6 +1215,20 @@ export const projectTimeDelete = defineCommand({
     }
     if (existing.user_id !== userId && !canManageProject(ctx.role, userId, project.owner_user_id)) {
       throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có thể xóa lượt ghi giờ của chính mình hoặc khi phụ trách dự án');
+    }
+    if (existing.hr_contractor_payout_id !== null) {
+      throw new DomainError(
+        'TIME_ENTRY_HANDOFF_LOCKED',
+        409,
+        'Lượt ghi giờ này đã được bàn giao sang phiếu chi CTV nên không thể xóa',
+      );
+    }
+    if (existing.approval_status !== 'draft') {
+      throw new DomainError(
+        'TIME_ENTRY_APPROVAL_LOCKED',
+        409,
+        'Lượt ghi giờ đã gửi duyệt hoặc đã duyệt nên không thể xóa',
+      );
     }
     if (existing.billed_at !== null) {
       throw new DomainError(
@@ -1361,6 +1440,16 @@ export const projectTimeSummary = defineQuery({
           te.note,
           te.billed_at,
           te.invoice_ref,
+          te.approval_status,
+          te.submitted_at,
+          te.submitted_by,
+          te.approved_at,
+          te.approved_by,
+          te.rejection_note,
+          te.finance_draft_id,
+          te.finance_handoff_at,
+          te.hr_contractor_payout_id,
+          te.hr_payout_handoff_at,
           te.created_at,
           te.updated_at
         FROM ludy_projects.time_entry te
@@ -1551,6 +1640,16 @@ export const projectTimeExportCsv = defineQuery({
         te.note,
         te.billed_at,
         te.invoice_ref,
+        te.approval_status,
+        te.submitted_at,
+        te.submitted_by,
+        te.approved_at,
+        te.approved_by,
+        te.rejection_note,
+        te.finance_draft_id,
+        te.finance_handoff_at,
+        te.hr_contractor_payout_id,
+        te.hr_payout_handoff_at,
         te.created_at,
         te.updated_at
       FROM ludy_projects.time_entry te
@@ -1889,11 +1988,13 @@ export const projectTimeUnmarkBilled = defineCommand({
       id: string;
       task_visible: boolean;
       billed_at: Date | string | null;
+      finance_draft_id: string | null;
     }>`
       SELECT
         te.id,
         (te.task_id IS NULL OR t.id IS NOT NULL) AS task_visible,
-        te.billed_at
+        te.billed_at,
+        te.finance_draft_id
       FROM ludy_projects.time_entry te
       LEFT JOIN ludy_kernel.task t
         ON t.org_id = te.org_id
@@ -1906,6 +2007,13 @@ export const projectTimeUnmarkBilled = defineCommand({
 
     if (rows.length !== uniqueIds.length || rows.some((r) => !r.task_visible)) {
       throw new DomainError('TIME_ENTRY_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều lượt ghi giờ trong dự án này');
+    }
+    if (rows.some((r) => r.finance_draft_id !== null)) {
+      throw new DomainError(
+        'TIME_ENTRY_FINANCE_DRAFT_LINKED',
+        409,
+        'Lượt ghi giờ này gắn với bản nháp hóa đơn Tài chính; hãy dùng chức năng gỡ liên kết hóa đơn Tài chính',
+      );
     }
 
     const billedIds = rows.filter((r) => r.billed_at !== null).map((r) => r.id);

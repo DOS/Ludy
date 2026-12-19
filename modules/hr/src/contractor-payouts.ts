@@ -8,9 +8,11 @@ import {
   zHrContractorPayoutList,
   zHrContractorPayoutMarkPaid,
   zHrContractorPayoutRef,
+  zHrContractorPayoutStatuses,
   zHrContractorPayoutVoid,
   type HrContractorPayoutPaymentMethod,
   type HrContractorPayoutStatus,
+  type HrContractorPayoutStatusItem,
   type HrContractorPayoutSummary,
   type HrContractorPayoutWriteResult,
   type HrPayFunction,
@@ -546,6 +548,31 @@ export const contractorPayoutList = defineQuery({
   },
 });
 
+// Zero-PII status-only lookup for cross-module bridges (for example Projects timesheet handoff
+// verification and unmark guards). Returns only payoutId and lifecycle status under org_id +
+// legalEntityScopeSql; wages, tax codes, bank info, and contractor names stay behind sensitive
+// `hr.contractor.payout.list`.
+export const contractorPayoutStatuses = defineQuery({
+  name: 'hr.contractor.payout.statuses',
+  input: zHrContractorPayoutStatuses,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<HrContractorPayoutStatusItem[]> => {
+    const uniqueIds = [...new Set(input.payoutIds.map((id) => id.toLowerCase()))];
+    if (uniqueIds.length === 0) return [];
+    const rows = await ctx.trx
+      .selectFrom('ludy_hr.contractor_payout')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', uniqueIds)
+      .where(legalEntityScopeSql('legal_entity_id'))
+      .execute();
+    return rows.map((r) => ({
+      payoutId: r.id,
+      status: r.status as HrContractorPayoutStatus,
+    }));
+  },
+});
+
 export const hrContractorPayoutCommands = [
   contractorPayoutCreate,
   contractorPayoutApprove,
@@ -553,4 +580,4 @@ export const hrContractorPayoutCommands = [
   contractorPayoutVoid,
 ];
 
-export const hrContractorPayoutQueries = [contractorPayoutList];
+export const hrContractorPayoutQueries = [contractorPayoutList, contractorPayoutStatuses];

@@ -12709,6 +12709,29 @@ export function createRpcHandler(
           }),
         ),
       },
+      timesheet: {
+        weeklyGrid: os.projects.timesheet.weeklyGrid.handler(
+          projectsQuery('projects.time.weekly_grid'),
+        ),
+        batchSubmit: os.projects.timesheet.batchSubmit.handler(
+          projectsCommand('projects.time.batch_submit'),
+        ),
+        batchApprove: os.projects.timesheet.batchApprove.handler(
+          projectsCommand('projects.time.batch_approve'),
+        ),
+        createFinanceInvoiceDraft: os.projects.timesheet.createFinanceInvoiceDraft.handler(
+          projectsCommand('projects.time.create_finance_invoice_draft'),
+        ),
+        unmarkFinanceDraft: os.projects.timesheet.unmarkFinanceDraft.handler(
+          projectsCommand('projects.time.unmark_finance_draft'),
+        ),
+        handoffHrContractorPayout: os.projects.timesheet.handoffHrContractorPayout.handler(
+          projectsCommand('projects.time.handoff_hr_contractor_payout'),
+        ),
+        unmarkHrPayout: os.projects.timesheet.unmarkHrPayout.handler(
+          projectsCommand('projects.time.unmark_hr_payout'),
+        ),
+      },
       handoverPack: {
         generateDraft: os.projects.handoverPack.generateDraft.handler(
           projectsCommand('projects.handover_pack.generate_draft'),

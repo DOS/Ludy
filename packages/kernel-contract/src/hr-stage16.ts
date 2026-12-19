@@ -248,6 +248,17 @@ export const zHrContractorPayoutList = z.strictObject({
 });
 export type HrContractorPayoutList = z.input<typeof zHrContractorPayoutList>;
 
+export const zHrContractorPayoutStatuses = z.strictObject({
+  payoutIds: z.array(zId).min(1).max(100),
+});
+export type HrContractorPayoutStatuses = z.input<typeof zHrContractorPayoutStatuses>;
+
+export const zHrContractorPayoutStatusItem = z.strictObject({
+  payoutId: zId,
+  status: z.enum(HR_CONTRACTOR_PAYOUT_STATUSES),
+});
+export type HrContractorPayoutStatusItem = z.infer<typeof zHrContractorPayoutStatusItem>;
+
 export const zHrContractorPayoutSummary = z.strictObject({
   id: zId,
   legalEntityId: zId,
