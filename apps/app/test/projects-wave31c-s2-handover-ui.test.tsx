@@ -138,6 +138,7 @@ const {
   HandoverPackPrintDialog,
   ProjectHandoverPackDrawer,
   applyTitleToClientSummaryMd,
+  computeClientHandoverDraftState,
   defaultHandoverPackTitle,
   extractHandoverPackTitle,
   resolveHandoverBilledTotal,
@@ -319,6 +320,16 @@ describe('Wave 31C Slice 2: Handover Pack helpers & UI (#10194)', () => {
       '# Bàn giao giai đoạn 1\n\n## Kết quả',
     );
     expect(applyTitleToClientSummaryMd('Nội dung ngắn', 'Bàn giao mới')).toBe('# Bàn giao mới\n\nNội dung ngắn');
+
+    // Clearing the title input alone must not trap the pack in a permanently dirty state.
+    const savedTitle = extractHandoverPackTitle(pack, 'Fallback', 'vi');
+    expect(computeClientHandoverDraftState(pack.clientSummaryMd, savedTitle, '   ', pack.clientSummaryMd)).toEqual({
+      effectiveSummaryForSave: pack.clientSummaryMd,
+      isDirty: false,
+    });
+    expect(
+      computeClientHandoverDraftState(pack.clientSummaryMd, savedTitle, 'Tiêu đề mới', pack.clientSummaryMd).isDirty,
+    ).toBe(true);
 
     expect(summarizeHandoverMilestones(pack.snapshot)).toEqual({ completed: 1, signed: 1, total: 1 });
     expect(resolveHandoverBilledTotal(pack.snapshot.budget)).toEqual({

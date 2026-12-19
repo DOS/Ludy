@@ -197,6 +197,25 @@ export function applyTitleToClientSummaryMd(summaryMd: string, nextTitle: string
   return `# ${cleanTitle}\n\n${normalized.trimStart()}`;
 }
 
+/**
+ * Computes the effective Markdown to save and dirty state for Tab 1.
+ * Clearing the title input alone is treated as a no-op (non-dirty) rather than trapping Save/Approve.
+ */
+export function computeClientHandoverDraftState(
+  savedSummaryMd: string,
+  savedTitle: string,
+  titleDraft: string,
+  summaryDraft: string,
+): { effectiveSummaryForSave: string; isDirty: boolean } {
+  const trimmedTitle = titleDraft.trim();
+  const titleChanged = trimmedTitle !== '' && trimmedTitle !== savedTitle.trim();
+  const effectiveSummaryForSave = titleChanged
+    ? applyTitleToClientSummaryMd(summaryDraft, trimmedTitle)
+    : summaryDraft;
+  const isDirty = effectiveSummaryForSave.trim() !== savedSummaryMd.trim() || titleChanged;
+  return { effectiveSummaryForSave, isDirty };
+}
+
 /** Deterministic client-safe milestone completion counter from snapshot. */
 export function summarizeHandoverMilestones(snapshot: ProjectHandoverPackSnapshot): {
   completed: number;
@@ -653,32 +672,28 @@ function ClientHandoverTabPanel({
     }
   }, [defaultPortalLinkId, livePortalLinks, selectedPortalLinkId]);
 
-  useEffect(() => {
-    if (!pendingClientDraft) return;
-    if (pendingClientDraft.title !== undefined && pendingClientDraft.title.trim() !== '') {
-      setTitleDraft(pendingClientDraft.title.trim().slice(0, PROJECT_PORTAL_UPDATE_TITLE_MAX));
-    }
-    setSummaryDraft(pendingClientDraft.markdown);
-    setEditorMode('edit');
-    onClearPendingClientDraft();
-  }, [pendingClientDraft, onClearPendingClientDraft]);
-
   const isArchived = project.status === 'archived';
   const isPublished = pack.status === 'published_to_portal';
   const canEditClientSummary =
     canWrite && !isArchived && !isPublished && (pack.status !== 'approved' || canManage);
   const canEditRetro = canWrite && !isArchived;
 
-  const effectiveSummaryForSave = useMemo(() => {
-    if (titleDraft.trim() !== initialTitle.trim() && titleDraft.trim() !== '') {
-      return applyTitleToClientSummaryMd(summaryDraft, titleDraft);
+  useEffect(() => {
+    if (!pendingClientDraft) return;
+    if (canEditClientSummary) {
+      if (pendingClientDraft.title !== undefined && pendingClientDraft.title.trim() !== '') {
+        setTitleDraft(pendingClientDraft.title.trim().slice(0, PROJECT_PORTAL_UPDATE_TITLE_MAX));
+      }
+      setSummaryDraft(pendingClientDraft.markdown);
+      setEditorMode('edit');
     }
-    return summaryDraft;
-  }, [summaryDraft, titleDraft, initialTitle]);
+    onClearPendingClientDraft();
+  }, [pendingClientDraft, canEditClientSummary, onClearPendingClientDraft]);
 
-  const isDirty =
-    effectiveSummaryForSave.trim() !== pack.clientSummaryMd.trim() ||
-    titleDraft.trim() !== initialTitle.trim();
+  const { effectiveSummaryForSave, isDirty } = useMemo(
+    () => computeClientHandoverDraftState(pack.clientSummaryMd, initialTitle, titleDraft, summaryDraft),
+    [pack.clientSummaryMd, initialTitle, titleDraft, summaryDraft],
+  );
 
   const projectIdRef = useRef(project.id);
   projectIdRef.current = project.id;
@@ -918,6 +933,11 @@ function ClientHandoverTabPanel({
           id={titleInputId}
           value={titleDraft}
           onChange={(e) => setTitleDraft(e.target.value)}
+          onBlur={() => {
+            if (titleDraft.trim() === '') {
+              setTitleDraft(initialTitle);
+            }
+          }}
           placeholder={t('titlePlaceholder')}
           maxLength={PROJECT_PORTAL_UPDATE_TITLE_MAX}
           disabled={!canEditClientSummary || saveClientMutation.isPending}
@@ -1064,6 +1084,7 @@ function ClientHandoverTabPanel({
               type="button"
               variant="outline"
               className="min-h-11"
+              disabled={isDirty}
               onClick={() => setPrintOpen(true)}
               data-testid="handover-print-pdf-btn"
             >
@@ -1153,18 +1174,18 @@ function ClientHandoverTabPanel({
         </DialogContent>
       </Dialog>
 
-      {/* Strictly client-safe Print / PDF dialog (mounted only when open so print listeners stay scoped) */}
+      {/* Strictly client-safe Print / PDF dialog: always renders the saved/approved content */}
       {printOpen && (
         <HandoverPackPrintDialog
           open={printOpen}
           onOpenChange={setPrintOpen}
-          packTitle={titleDraft.trim() || defaultHandoverPackTitle(pack.kind, project.name, locale)}
+          packTitle={initialTitle}
           projectName={pack.snapshot.project.name || project.name}
           kind={pack.kind}
           status={pack.status}
           createdAt={pack.createdAt}
           approvedAt={pack.approvedAt}
-          clientSummaryMd={effectiveSummaryForSave}
+          clientSummaryMd={pack.clientSummaryMd}
           hours={pack.snapshot.hours}
           budget={pack.snapshot.budget}
           retainer={pack.snapshot.retainer}
@@ -1415,16 +1436,18 @@ function InternalRetroTabPanel({
     }
   };
 
-  useEffect(() => {
-    if (!pendingRetroDraft) return;
-    applyRetroDraft(pendingRetroDraft);
-    onClearPendingRetroDraft();
-  }, [pendingRetroDraft, onClearPendingRetroDraft]);
-
   const isArchived = project.status === 'archived';
   const canEditRetro = canWrite && !isArchived;
   const canEditClientSummary =
     canWrite && !isArchived && pack.status !== 'published_to_portal' && (pack.status !== 'approved' || canManage);
+
+  useEffect(() => {
+    if (!pendingRetroDraft) return;
+    if (canEditRetro) {
+      applyRetroDraft(pendingRetroDraft);
+    }
+    onClearPendingRetroDraft();
+  }, [pendingRetroDraft, canEditRetro, onClearPendingRetroDraft]);
 
   const currentActionItemsJson = useMemo(
     () => serializeActionItemsForCompare(actionItemsDraft),
@@ -1526,7 +1549,10 @@ function InternalRetroTabPanel({
     projectId: project.id,
     canEditClientSummary,
     canEditRetro,
-    onApplyClientSummary: onApplyClientSummaryExternal,
+    onApplyClientSummary: (markdown, title) => {
+      if (!canEditClientSummary) return;
+      onApplyClientSummaryExternal(markdown, title);
+    },
     onApplyRetro: (draft) => {
       if (!canEditRetro) return;
       applyRetroDraft(draft);
@@ -1918,7 +1944,7 @@ function ProjectHandoverPackDrawerContent({
 
           {initialListData === undefined && listQuery.isPending ? (
             <ListSkeleton rows={4} />
-          ) : !activePack ? (
+          ) : listQuery.error ? null : !activePack ? (
             <div className="space-y-3 py-4" data-testid="handover-pack-empty">
               <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
             </div>
