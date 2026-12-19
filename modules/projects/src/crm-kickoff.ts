@@ -99,14 +99,14 @@ function dedupeMilestoneName(raw: string, lineNo: number, usedLower: Set<string>
     return fallbackBase;
   }
   const lineSuffix = ` (#${lineNo})`;
-  const withLine = `${fallbackBase.slice(0, PROJECT_MILESTONE_NAME_MAX - lineSuffix.length).trim()}${lineSuffix}`;
+  const withLine = `${fallbackBase.slice(0, Math.max(0, PROJECT_MILESTONE_NAME_MAX - lineSuffix.length)).trim()}${lineSuffix}`;
   if (!usedLower.has(withLine.toLowerCase())) {
     usedLower.add(withLine.toLowerCase());
     return withLine;
   }
   for (let n = 2; n <= 999; n++) {
     const suffix = ` (${n})`;
-    const candidate = `${fallbackBase.slice(0, PROJECT_MILESTONE_NAME_MAX - suffix.length).trim()}${suffix}`;
+    const candidate = `${fallbackBase.slice(0, Math.max(0, PROJECT_MILESTONE_NAME_MAX - suffix.length)).trim()}${suffix}`;
     if (!usedLower.has(candidate.toLowerCase())) {
       usedLower.add(candidate.toLowerCase());
       return candidate;
@@ -384,7 +384,7 @@ export const projectCreateFromCrmQuote = defineCommand({
         description: null,
         targetOn: addLocalDays(startDate, ms.dueOffsetDays),
         billableAmount: null,
-        billingCurrency,
+        billingCurrency: budgetCurrency,
       });
     }
 
@@ -402,7 +402,7 @@ export const projectCreateFromCrmQuote = defineCommand({
           description: msDescription,
           targetOn: input.targetOn ?? null,
           billableAmount: normalizeQuoteLineBillableAmount(line.amount),
-          billingCurrency,
+          billingCurrency: budgetCurrency,
         });
       }
     }
@@ -564,10 +564,11 @@ export const projectCreateFromCrmQuote = defineCommand({
     let playbookTaskIds: string[] = [];
     let playbookCreatedMilestone = false;
     if (input.playbookId !== undefined) {
+      const playbookRunKey = `crm_quote:${quote.id}`;
       const playbookRes = await ctx.run<SopPlaybookRunNowResult>('projects.sop_playbook.run_now', {
         playbookId: input.playbookId,
         targetProjectId: created.id,
-        runKey: `crm_quote:${quote.id}`,
+        runKey: playbookRunKey,
         ...(input.startOn !== undefined ? { baseDateOn: input.startOn } : {}),
       });
       if (playbookRes.targetProjectId !== created.id) {
@@ -577,7 +578,14 @@ export const projectCreateFromCrmQuote = defineCommand({
           'Khóa chạy SOP Playbook của báo giá này đã được sử dụng cho một dự án khác',
         );
       }
-      playbookRunId = playbookRes.run.id;
+      const persistedRun = await ctx.trx
+        .selectFrom('ludy_projects.sop_playbook_run')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('playbook_id', '=', input.playbookId)
+        .where('run_key', '=', playbookRunKey)
+        .executeTakeFirst();
+      playbookRunId = persistedRun?.id ?? null;
       playbookTaskIds = playbookRes.taskIds;
       playbookCreatedMilestone = playbookRes.milestoneId !== null;
     }

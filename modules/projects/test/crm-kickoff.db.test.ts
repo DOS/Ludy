@@ -208,13 +208,13 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     );
   }
 
-  async function seedParty(orgId: string, createdBy: string, name: string): Promise<string> {
+  async function seedParty(orgId: string, name: string): Promise<string> {
     const partyId = randomUUID();
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, created_by)
-         VALUES ($1, $2, 'customer', $3, $4)`,
-        [orgId, partyId, name, createdBy],
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+         VALUES ($1, $2, 'customer', $3)`,
+        [orgId, partyId, name],
       );
     });
     return partyId;
@@ -496,8 +496,8 @@ suite('Wave 32A Slice 1: CRM Quote/Deal -> Project Kickoff Engine (#10249)', () 
     await inviteAndAccept(owner.userId, orgId, memberB.email, memberB.userId, 'member');
     await inviteAndAccept(owner.userId, orgId, viewer.email, viewer.userId, 'viewer');
 
-    const clientPartyId = await seedParty(orgId, owner.userId, 'Cong ty TNHH Minh Phat');
-    const otherPartyId = await seedParty(otherOrgId, outsider.userId, 'Khach hang Khac');
+    const clientPartyId = await seedParty(orgId, 'Cong ty TNHH Minh Phat');
+    const otherPartyId = await seedParty(otherOrgId, 'Khach hang Khac');
 
     // Create an org-level SOP Playbook to compose during kickoff.
     const createdPlaybook = await exec<SopPlaybookMutateResult>(
