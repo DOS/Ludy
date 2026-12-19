@@ -495,7 +495,8 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
   );
 
   if (isReadOnly) return null;
-  if (listQuery.data === null && !forceVisible) return null;
+  // Forbidden returns null from listQuery; always hide the queue even when deep-linked.
+  if (listQuery.data === null) return null;
   if (
     !listQuery.isPending &&
     listErrorReason === null &&
@@ -660,12 +661,16 @@ export function HrKioskOfflineQueueSection(props: HrKioskOfflineQueueSectionProp
                   maxLength={HR_KIOSK_REVIEW_NOTE_MAX}
                   editable={busyKey === null}
                   accessibilityLabel={t('hr.kiosk.offline.noteLabel')}
+                  multiline
+                  numberOfLines={3}
                   style={[
                     styles.input,
                     {
                       borderColor: palette.border,
                       backgroundColor: palette.background,
                       color: palette.text,
+                      minHeight: 60,
+                      textAlignVertical: 'top',
                     },
                   ]}
                 />

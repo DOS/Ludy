@@ -867,9 +867,9 @@ describe('Stage 38B-4 static hygiene, i18n parity, privacy, and #1210 compliance
     ]) {
       const content = readFileSync(join(ROOT, rel), 'utf8');
       for (const match of content.matchAll(keyUseRe)) {
-        expect(kioskKeySet.has(match[1]), `missing i18n key ${match[1]} referenced in ${rel}`).toBe(
-          true,
-        );
+        const key = match[1];
+        if (!key) continue;
+        expect(kioskKeySet.has(key), `missing i18n key ${key} referenced in ${rel}`).toBe(true);
       }
     }
   });

@@ -313,6 +313,10 @@ export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
   ) {
     return null;
   }
+  // Always hide the optional Kiosk PIN card on forbidden or not-linked responses, even on deep link.
+  if (statusErrorReason === 'forbidden' || statusErrorReason === 'not-linked') {
+    return null;
+  }
   if (statusQuery.isError && !isForcedOpen && statusErrorReason !== 'kernel-step-up') {
     return null;
   }
@@ -472,6 +476,7 @@ export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
                   value={pinInput}
                   onChangeText={(next) => setPinInput(next.replace(/[^0-9]/g, '').slice(0, 6))}
                   secureTextEntry
+                  contextMenuHidden
                   keyboardType="number-pad"
                   maxLength={6}
                   autoComplete="off"
@@ -501,6 +506,7 @@ export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
                     setConfirmPinInput(next.replace(/[^0-9]/g, '').slice(0, 6))
                   }
                   secureTextEntry
+                  contextMenuHidden
                   keyboardType="number-pad"
                   maxLength={6}
                   autoComplete="off"
