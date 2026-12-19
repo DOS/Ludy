@@ -6,7 +6,8 @@
 // - Enforces ctx.role !== null && ctx.role !== 'viewer' (viewers receive { aiAllowed: false, ...empty } with zero queries).
 // - Resolves canonical + merged duplicate_of parties in ludy_kernel.party (org_id = ctx.orgId, erased_at IS NULL);
 //   missing, erased, or cross-org parties return empty (zero existence oracle).
-// - Reuses #2604 project_visibility + le_scope task counts + loadProjectsAiMeta(ctx.trx, ctx.orgId).
+// - Relies on Postgres RLS under ctx.trx for #2604 project_visibility and le_scope task filtering
+//   (matching by_party in party-summary.ts), and reuses loadProjectsAiMeta(ctx.trx, ctx.orgId).
 // - NEVER selects or returns budgetAmount, budgetHours, defaultHourlyCostRate, margin, internal notes/retrospectives,
 //   allowedEmails, portalTokenHash, milestone billing/money columns, or contact PII (email, phone, taxCode).
 import { sql } from 'kysely';

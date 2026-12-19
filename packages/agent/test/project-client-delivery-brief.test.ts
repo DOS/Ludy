@@ -359,4 +359,34 @@ describe('Wave 33A Slice 3: project-client-delivery-brief (#10461)', () => {
       }),
     ).rejects.toBeInstanceOf(AiMeterMissingError);
   });
+
+  it('refuses model output whose verdicts disagree with deterministic checks on overdue work', async () => {
+    const overdueInput = makeInput({
+      projects: [
+        makeProject({
+          isOverdue: true,
+          overdueTaskCount: 1,
+          overduePortalDocCount: 1,
+          pendingPortalDocCount: 1,
+        }),
+      ],
+    });
+    const out = await generateProjectClientDeliveryBrief(overdueInput, {
+      generate: async () => ({
+        output: {
+          healthVerdict: 'healthy',
+          renewalReadiness: 'ready',
+          summary:
+            'Tai khoan Cong ty Minh Anh co 1 du an dang chay voi tien do trung binh 75% va san sang gia han.',
+          highlights: ['Trien khai Website Ban Hang dat 75% tien do.'],
+          risks: [],
+          nextSteps: ['Trao doi gia han ngay.'],
+        },
+      }),
+    });
+    expect(out.source).toBe('deterministic');
+    expect(out.fallbackReason).toBe('refused');
+    expect(out.healthVerdict).toBe('at_risk');
+    expect(out.renewalReadiness).toBe('needs_attention');
+  });
 });

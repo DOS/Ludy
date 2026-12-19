@@ -515,6 +515,13 @@ export function isValidProjectClientDeliveryBriefRaw(
   }
 
   const metrics = computeProjectClientDeliveryBriefMetrics(input);
+  const derived = deriveClientDeliveryVerdicts(input, metrics);
+  if (
+    raw.healthVerdict !== derived.healthVerdict ||
+    raw.renewalReadiness !== derived.renewalReadiness
+  ) {
+    return false;
+  }
   const corpus = buildAllowedNumberCorpus(input, metrics);
 
   const locale = input.locale ?? 'vi';
@@ -932,10 +939,12 @@ export async function generateProjectClientDeliveryBrief(
       return buildDeterministicProjectClientDeliveryBrief(input, 'refused');
     }
 
+    const { healthVerdict, renewalReadiness } = deriveClientDeliveryVerdicts(input, metrics);
+
     return {
       source: 'ai',
-      healthVerdict: output.healthVerdict,
-      renewalReadiness: output.renewalReadiness,
+      healthVerdict,
+      renewalReadiness,
       summary: output.summary.trim(),
       highlights: output.highlights.map((s) => s.trim()),
       risks: output.risks.map((s) => s.trim()),
