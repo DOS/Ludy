@@ -190,6 +190,8 @@ describe('Teamwork @Vy Mobile Daily Brief (Wave 31A Slice 3, #10137)', () => {
     expect(cardSource).toContain('SecondaryButton');
     expect(cardSource).toContain("accessibilityRole=\"button\"");
     expect(cardSource).toContain('accessibilityState={{ expanded }}');
+    expect(cardSource).toContain('briefQuery.isLoading');
+    expect(cardSource).not.toContain('briefQuery.isPending');
   });
 
   it('keeps full VI/EN parity with identical placeholders and zero em/en dashes for all brief keys', () => {

@@ -175,7 +175,7 @@ export function VyDailyBriefCard(props: VyDailyBriefCardProps) {
   }
 
   const activeBrief = cachedBrief;
-  if (!activeBrief && (hydratingCache || briefQuery.isPending)) {
+  if (!activeBrief && (hydratingCache || briefQuery.isLoading)) {
     return (
       <View
         style={[
