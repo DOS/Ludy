@@ -196,10 +196,16 @@ jobs:
             done <<<"$REQUIRED"
             ((checked > 0))
           }
+          ci_run_cancelled() {
+            local cancelled
+            cancelled="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=push&per_page=20" \
+              --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "cancelled" and (.path == ".github/workflows/ci.yml" or .path == ".github/workflows/e2e.yml"))] | length')" || return 1
+            [ "${cancelled:-0}" -gt 0 ] 2>/dev/null
+          }
           skip_superseded() {
-            echo "::notice::$SHA is no longer the head of dev and its CI is not green yet ($1); skipping this release, the newer commit's run deploys"
+            echo "::notice::$SHA is superseded by newer dev head ${superseded_head:0:12} ($1); skipping this release, the newer commit's run deploys"
             echo 'skip=true' >> "$GITHUB_OUTPUT"
-            echo "Skipped: superseded by a newer \`dev\` commit ($1)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Skipped: superseded by newer \`dev\` commit \`${superseded_head:0:12}\` ($1)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           }
           polls=0
@@ -207,12 +213,12 @@ jobs:
             polls=$((polls + 1))
             runs="$(gh api "repos/$REPO/commits/$SHA/check-runs?filter=latest&per_page=100" --paginate \
               --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')"
-            pending=() failed=()
+            pending=() missing=() failed=()
             while IFS= read -r name; do
               [ -n "$name" ] || continue
               row="$(awk -F'\t' -v n="$name" '$1 == n { print; exit }' <<<"$runs")"
               status="$(cut -f2 <<<"$row")" conclusion="$(cut -f3 <<<"$row")"
-              if [ "$status" != completed ]; then pending+=("$name"); elif [ "$conclusion" != success ]; then failed+=("$name: $conclusion"); fi
+              if [ -z "$status" ]; then pending+=("$name"); missing+=("$name"); elif [ "$status" != completed ]; then pending+=("$name"); elif [ "$conclusion" != success ]; then failed+=("$name: $conclusion"); fi
             done <<<"$REQUIRED"
             if ((${#failed[@]} > 0)); then
               # The newer head's deploy run can show up a few seconds after its push cancelled this commit's CI.
@@ -225,7 +231,13 @@ jobs:
             fi
             if ((${#pending[@]} == 0)); then echo 'every required check passed'; break; fi
             # Every two minutes, to keep the API calls of a long wait low.
-            if ((polls % 4 == 1)) && superseded && head_checks_green; then skip_superseded "newer dev head already green while still running: ${pending[*]}"; fi
+            if ((polls % 4 == 1)) && superseded; then
+              if ((${#missing[@]} > 0)) && ci_run_cancelled; then
+                skip_superseded "CI cancelled before starting: ${missing[*]}"
+              elif head_checks_green; then
+                skip_superseded "newer dev head already green while still running: ${pending[*]}"
+              fi
+            fi
             if ((SECONDS > deadline)); then
               printf '::error::required check missing or still running: %s\n' "${pending[@]}"; exit 1
             fi

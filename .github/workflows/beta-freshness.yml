@@ -62,16 +62,44 @@ jobs:
           fi
           echo "dev HEAD: $dev_head_sha ($dev_head_date)"
 
+          gh_api_retry() {
+            local attempt out err_file rc
+            err_file="$(mktemp)"
+            for attempt in 1 2 3; do
+              rc=0
+              out="$(gh api "$@" 2>"$err_file")" || rc=$?
+              if ((rc == 0)); then
+                rm -f "$err_file"
+                printf '%s\n' "$out"
+                return 0
+              fi
+              if grep -qE 'HTTP 404|HTTP 422' "$err_file"; then
+                rm -f "$err_file"
+                return 44
+              fi
+              ((attempt < 3)) && sleep 2
+            done
+            cat "$err_file" >&2
+            rm -f "$err_file"
+            return 1
+          }
+
           sha_at_or_ahead() {
-            local deployed="$1" target="$2" status
+            local deployed="$1" target="$2" status rc=0
             [ "$deployed" = "$target" ] && return 0
-            status="$(gh api "repos/$REPO/compare/$target...$deployed" --jq .status 2>/dev/null || true)"
+            status="$(gh_api_retry "repos/$REPO/compare/$target...$deployed" --jq .status)" || rc=$?
+            if ((rc == 44)); then
+              return 1
+            elif ((rc != 0)); then
+              echo "::error::GitHub compare API failed for $target...$deployed"
+              exit 1
+            fi
             [ "$status" = identical ] || [ "$status" = ahead ]
           }
 
           commit_is_green() {
             local sha="$1" runs name row status conclusion checked=0
-            runs="$(gh api "repos/$REPO/commits/$sha/check-runs?filter=latest&per_page=100" --paginate \
+            runs="$(gh_api_retry "repos/$REPO/commits/$sha/check-runs?filter=latest&per_page=100" --paginate \
               --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
             while IFS= read -r name; do
               [ -n "$name" ] || continue
@@ -143,15 +171,21 @@ jobs:
 
           build_age=0
           if ((found_build == 0 && oldest_green_age <= MAX_GREEN_LAG_SECONDS)); then
-            build_date="$(gh api "repos/$REPO/commits/$build" --jq '.commit.committer.date // .commit.author.date // ""' 2>/dev/null || true)"
-            if [ -n "$build_date" ]; then
-              build_epoch="$(date -u -d "$build_date" +%s)"
-              build_age=$((now_epoch - build_epoch))
-              if ((build_age < 0)); then build_age=0; fi
-            else
-              # Unknown/unreachable build SHA not found in recent 100 dev commits: force alert on threshold.
-              build_age=$((MAX_NO_GREEN_LAG_SECONDS + 1))
+            build_rc=0
+            build_date="$(gh_api_retry "repos/$REPO/commits/$build" --jq '.commit.committer.date // .commit.author.date // ""')" || build_rc=$?
+            if ((build_rc == 44)); then
+              echo "::error::Deployed beta build $build was not found in $REPO"
+              exit 1
+            elif ((build_rc != 0)); then
+              echo "::error::GitHub API failed while looking up deployed beta build $build"
+              exit 1
+            elif [ -z "$build_date" ]; then
+              echo "::error::Missing commit date for deployed beta build $build"
+              exit 1
             fi
+            build_epoch="$(date -u -d "$build_date" +%s)"
+            build_age=$((now_epoch - build_epoch))
+            if ((build_age < 0)); then build_age=0; fi
           fi
 
           if [ -n "$latest_green_sha" ]; then
