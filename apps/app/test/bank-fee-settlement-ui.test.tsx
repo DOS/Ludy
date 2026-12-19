@@ -473,7 +473,7 @@ describe('Inbox VoucherCard net-of-fee preview (#10433)', () => {
       type: 'bank_debit',
       date: '2026-12-16',
       cashAccount: '1121',
-      party: { id: AP_CANDIDATE.partyId, name: AP_CANDIDATE.partyName, taxCode: '0399999999' },
+      party: { id: AP_CANDIDATE.partyId, name: AP_CANDIDATE.partyName, taxCode: null },
       personName: null,
       description: 'Chi thanh toán HĐ 1C26M/00099 (kèm phí ngân hàng 22000 đ)',
       lines: [{ account: '331', amount: '5022000', memo: 'Tất toán công nợ phải trả HĐ 1C26M/00099' }],
