@@ -458,7 +458,24 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
     expect(isPrepActionOverdue('2026-02-30', '2026-12-18')).toBe(false);
     expect(isPrepActionOverdue('2026-12-10', 'not-a-date')).toBe(false);
     expect(formatPrepShortDate('2026-12-20')).toBe('20/12');
+    expect(formatPrepShortDate('2024-02-29')).toBe('29/02');
     expect(formatPrepShortDate('2026-12-17T17:00:00.000Z')).toBe('18/12');
+    // Impossible calendar dates never render fake DD/MM or rolled-over dates (#10133).
+    expect(formatPrepShortDate('2026-02-31')).toBe('2026-02-31');
+    expect(formatPrepShortDate('2026-02-29')).toBe('2026-02-29');
+    expect(formatPrepShortDate('2026-13-45')).toBe('2026-13-45');
+    expect(formatPrepShortDate('2026-02-31T00:00:00Z')).toBe('2026-02-31T00:00');
+    expect(formatPrepShortDate('2026-02-31t00:00:00Z')).toBe('2026-02-31t00:00');
+    expect(formatPrepShortDate('foo 1')).toBe('foo 1');
+    expect(formatPrepShortDate('TBD\r\n\u202E\u0007 soon')).toBe('TBD soon');
+    expect(formatPrepShortDate('   \u202E\u0007\n   ')).toBe('');
+    expect(formatPrepShortDate('')).toBe('');
+    const longEmojiDate = formatPrepShortDate('🔥'.repeat(20));
+    expect(longEmojiDate).toBe('🔥'.repeat(16));
+    expect(longEmojiDate.isWellFormed()).toBe(true);
+    expect(isPrepActionOverdue('2026-02-31T00:00:00Z', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('2026-02-31t00:00:00Z', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('foo 1', '2026-12-18')).toBe(false);
   });
 
   it('formats compact VI/EN prep summary counts and clean plain-text copy briefs with zero em dashes', () => {
@@ -544,6 +561,40 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
         { todayIso: '2026-12-18' },
       ),
     ).toBe('');
+
+    // Control and bidi override characters are stripped from copied prep output and options summary (#10133).
+    const sanitizedCopy = formatAgendaPrepForCopy(
+      {
+        ...sampleItem,
+        previousMeetingTitle: 'Họp\r\ntuần\u202E\u0007 trước\u2066\u2069',
+        decisions: ['Chốt\u200F\u202E giá\u009F\u061C'],
+        openActions: [
+          { title: 'Gửi\u200E\u202A hợp đồng\u0000', dueDate: '2026-12-15' },
+          { title: 'Rà soát\u202B', dueDate: '\u202E\u0007' },
+        ],
+      },
+      {
+        title: VIETNAMESE.agendaPrepTitle,
+        from: VIETNAMESE.agendaPrepFrom,
+        actionsHeading: VIETNAMESE.agendaPrepActions,
+        decisionsHeading: VIETNAMESE.agendaPrepDecisions,
+        due: VIETNAMESE.agendaPrepDue,
+        overdue: VIETNAMESE.agendaPrepOverdue,
+      },
+      { todayIso: '2026-12-18' },
+    );
+    expect(sanitizedCopy).toBe(
+      [
+        'Chuẩn bị họp - Từ: Họp tuần trước (08/12)',
+        '',
+        'Việc còn dở:',
+        '- Gửi hợp đồng (Hạn 15/12, Quá hạn)',
+        '- Rà soát',
+        '',
+        'Quyết định buổi trước:',
+        '- Chốt giá',
+      ].join('\n'),
+    );
   });
 
   it('builds collapsed recording options summary strip with optional linked targets', () => {
@@ -559,8 +610,8 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
         templateLabel: ENGLISH.summaryTemplates.customer,
         languageLabel: ENGLISH.meetingLanguages.en,
         visibilityLabel: ENGLISH.meetingVisibilities.org,
-        projectName: 'Project Alpha',
-        partyName: 'Acme Corp',
+        projectName: 'Project\u202E Alpha\u0007',
+        partyName: 'Acme\u200F Corp\u2066',
       }),
     ).toBe('Customer meeting · English · Organization · Project Alpha · Acme Corp');
   });
