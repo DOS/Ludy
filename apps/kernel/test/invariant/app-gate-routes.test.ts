@@ -157,6 +157,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #9888 (Wave 5B-1 Step 0): public Finance online balance confirmation link view and respond pending Slice 1.
   '/api/finance/balance-confirm/view': { app: 'finance', gate: 'pending', why: '#9888 (Wave 5B-1 Step 0: public balance confirmation view gated via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_view -> opaque 404)' },
   '/api/finance/balance-confirm/respond': { app: 'finance', gate: 'pending', why: '#9888 (Wave 5B-1 Step 0: public balance confirmation respond gated via ludy_finance.public_page_org + runtime.appEntitled + balance_confirmation_public_respond -> opaque 404)' },
+  // #9929 (Wave 34B Step 0): external eSign REST opt-in envelope send pending #9930 (Slice 100).
+  '/api/v1/sign/envelopes/:id/send': { app: 'sign', gate: 'pending', why: '#9929 / #9930 (Wave 34B Step 0: ludy_sign.api_key_authenticate + ludy_sign.api_key_send_envelope gate sign:send scope, api_direct_send_enabled = true, org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

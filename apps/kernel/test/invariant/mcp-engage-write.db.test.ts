@@ -33,7 +33,8 @@ const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 // Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), and #9313 Step 1 (`ludy_crm.dy_action_bundle`).
 const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party'];
-const ENGAGE_TABLES_PENDING: readonly string[] = [];
+// Step 0 (#9188): `ludy_crm.deal_stage_history` (append-only INSERT-only stage transition log written by `crm.mcp.deal_create` and `crm.mcp.deal_move` with `changed_by = p_grantor` and non-null `deal_id` and `to_stage_id`; UPDATE and DELETE revoked) is allowed in `mcp_write_row_ok`'s engage branch ahead of Step 1. Step 1 graduates it into `ENGAGE_TABLES`.
+const ENGAGE_TABLES_PENDING: readonly string[] = ['ludy_crm.deal_stage_history'];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];

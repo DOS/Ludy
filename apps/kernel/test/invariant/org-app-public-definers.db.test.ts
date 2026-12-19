@@ -70,6 +70,28 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#9888 (Wave 5B-1 Step 0: public balance confirmation respond definer)',
     expires: '2027-01-31',
   },
+  {
+    fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-api-v1.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#9929 / #9930 (Wave 34B Step 0: opt-in sign:send REST envelope send definer)',
+    expires: '2027-01-31',
+  },
+  {
+    fn: 'ludy_sign.public_embed_frame_ancestors(text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#9929 / #9930 (Wave 34B Step 0: embedded signing iframe CSP frame-ancestors definer)',
+    expires: '2027-01-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
