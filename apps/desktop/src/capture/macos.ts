@@ -124,12 +124,49 @@ export function classifyMacMeetingProcess(pid: number, comm: string): OfferedWin
   };
 }
 
+export const DEFAULT_MAC_PS_TIMEOUT_MS = 3000;
+export const DEFAULT_MAC_PS_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+const MAX_MAC_PS_TIMEOUT_MS = 2_147_483_647;
+
 export type ExecPs = (file: string, args: readonly string[]) => Promise<{ stdout: string }>;
 
-const defaultExecPs: ExecPs = (file, args) => execFileAsync(file, args, { encoding: 'utf8', timeout: 3000 });
+type ExecFilePsImpl = (
+  file: string,
+  args: readonly string[],
+  options: { encoding: 'utf8'; timeout: number; maxBuffer: number },
+) => Promise<{ stdout: string }>;
+
+export function createExecPs(
+  options: {
+    execFileImpl?: ExecFilePsImpl;
+    platform?: NodeJS.Platform;
+    timeoutMs?: number;
+    maxBufferBytes?: number;
+  } = {},
+): ExecPs {
+  const execFileImpl: ExecFilePsImpl = options.execFileImpl ?? ((file, args, opts) => execFileAsync(file, args, opts));
+  const platform = options.platform ?? process.platform;
+  const timeout =
+    typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && Math.floor(options.timeoutMs) > 0
+      ? Math.min(Math.floor(options.timeoutMs), MAX_MAC_PS_TIMEOUT_MS)
+      : DEFAULT_MAC_PS_TIMEOUT_MS;
+  const maxBuffer =
+    typeof options.maxBufferBytes === 'number' && Number.isFinite(options.maxBufferBytes) && Math.floor(options.maxBufferBytes) > 0
+      ? Math.floor(options.maxBufferBytes)
+      : DEFAULT_MAC_PS_MAX_BUFFER_BYTES;
+
+  return (file, args) => {
+    const resolvedFile = platform === 'darwin' && file === 'ps' ? '/bin/ps' : file;
+    return execFileImpl(resolvedFile, args, { encoding: 'utf8', timeout, maxBuffer });
+  };
+}
+
+const defaultExecPs: ExecPs = createExecPs();
 
 export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
+  if (typeof psOutput !== 'string') return [];
   const seenPids = new Set<number>();
+  const seenClients = new Set<MeetingClientKind>();
   const out: OfferedWindow[] = [];
   for (const rawLine of psOutput.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -139,8 +176,9 @@ export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
     const pid = Number(match[1]);
     const comm = match[2] ?? '';
     const app = classifyMacMeetingProcess(pid, comm);
-    if (!app || seenPids.has(app.pid)) continue;
+    if (!app || seenPids.has(app.pid) || seenClients.has(app.client)) continue;
     seenPids.add(app.pid);
+    seenClients.add(app.client);
     out.push(app);
   }
   return out;
@@ -148,8 +186,9 @@ export function selectMacMeetingApps(psOutput: string): OfferedWindow[] {
 
 export async function listMacMeetingApps(options: { execPs?: ExecPs } = {}): Promise<OfferedWindow[]> {
   try {
-    const { stdout } = await (options.execPs ?? defaultExecPs)('ps', ['-axo', 'pid=,comm=']);
-    return selectMacMeetingApps(stdout);
+    const result = await (options.execPs ?? defaultExecPs)('ps', ['-axo', 'pid=,comm=']);
+    if (!result || typeof result.stdout !== 'string') return [];
+    return selectMacMeetingApps(result.stdout);
   } catch {
     return [];
   }
