@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   SHARE_CHECK_SKIPPED_MAX,
+  SHARE_CHECK_SOURCE_MAX,
   shareCheckLines,
   zMeetingRef,
   zShareCheckFacts,
@@ -37,7 +38,7 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .where('stage', '=', 'published')
     .executeTakeFirst();
   if (!result) return { kind: 'not_published' };
-  const decisions = Array.isArray(result.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string') : [];
+  const decisions = Array.isArray(result.decisions) ? (result.decisions as unknown[]).filter((d): d is string => typeof d === 'string').slice(0, SHARE_CHECK_SOURCE_MAX + 2) : [];
   const rows = await ctx.trx
     .selectFrom('ludy_meetings.action_item')
     .select(['title', sql<boolean>`pg_catalog.jsonb_exists(flags, 'contact_in_title')`.as('flagged')])
@@ -47,10 +48,16 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    // Two rows more than the check gives to the model: the guard reads them (a number or an address cut over three facts), and the card can say the minutes were longer (#9138).
+    .limit(SHARE_CHECK_SOURCE_MAX + 2)
     .execute();
   // An item flagged contact_in_title is counted and kept out, whatever the rule of today says of its title.
   const flagged = rows.filter((row) => row.flagged && row.title.trim() !== '').length;
-  const built = shareCheckLines({ summary: result.summary, decisions, items: rows.filter((row) => !row.flagged).map((row) => row.title) });
+  // The decisions were cut at SHARE_CHECK_SOURCE_MAX + 2 above, and the rows by the row limit: `cap` says so, and the guard reads two facts past the cut and holds the facts at the cut.
+  const built = shareCheckLines(
+    { summary: result.summary, decisions, items: rows.filter((row) => !row.flagged).map((row) => row.title) },
+    { sourceMax: SHARE_CHECK_SOURCE_MAX, decisionsCut: decisions.length > SHARE_CHECK_SOURCE_MAX, itemsCut: rows.length > SHARE_CHECK_SOURCE_MAX },
+  );
   const meeting = await ctx.trx
     .selectFrom('ludy_meetings.meeting')
     .select('language')
