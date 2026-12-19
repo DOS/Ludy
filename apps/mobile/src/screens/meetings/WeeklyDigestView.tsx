@@ -78,6 +78,33 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
 };
 
+function isRevocationReason(
+  reason: MeetingActionFailureReason | undefined,
+): reason is 'module-disabled' | 'auth' {
+  return reason === 'module-disabled' || reason === 'auth';
+}
+
+/**
+ * Fail-closed user binding: an unbound session (`boundUserId() === null`) or a view rendered
+ * without a user never counts as the same user (#10504).
+ */
+export function isDigestBoundUser(bound: string | null, userId: string | null): boolean {
+  return bound !== null && userId !== null && bound === userId;
+}
+
+/**
+ * Picks the revocation error (`module-disabled` | `auth`) from either digest query, so a
+ * transient facts error (rate limit, offline) never shadows a revoked status read (#10504).
+ */
+export function pickDigestRevocationError<E extends { reason?: MeetingActionFailureReason }>(
+  factsError: E | null | undefined,
+  statusError: E | null | undefined,
+): E | null {
+  if (factsError && isRevocationReason(factsError.reason)) return factsError;
+  if (statusError && isRevocationReason(statusError.reason)) return statusError;
+  return null;
+}
+
 interface GroupedDigestMeeting {
   meetingId: string;
   title: string;
@@ -125,6 +152,25 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
   const recapSeqRef = useRef(0);
   const shareSeqRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
+  // Synchronous single-flight locks: React state updates land only on the next render, so two
+  // taps in the same frame would otherwise both pass a `recapBusy` / `sharingDigest` check.
+  const recapInFlightRef = useRef(false);
+  const shareInFlightRef = useRef(false);
+
+  function resetVyRecapState() {
+    recapSeqRef.current += 1;
+    recapInFlightRef.current = false;
+    setRecapBusy(false);
+    setRecapAnswer(null);
+    setRecapError(null);
+  }
+
+  function resetShareState() {
+    shareSeqRef.current += 1;
+    shareInFlightRef.current = false;
+    setSharingDigest(false);
+    setShareFeedback(null);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -135,59 +181,55 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
 
   useEffect(() => {
     scopeRef.current = currentScope;
-    recapSeqRef.current += 1;
-    shareSeqRef.current += 1;
     revokedErrRef.current = null;
     setDays(7);
-    setRecapBusy(false);
-    setRecapAnswer(null);
-    setRecapError(null);
-    setSharingDigest(false);
-    setShareFeedback(null);
+    resetVyRecapState();
+    resetShareState();
   }, [currentScope]);
 
   useEffect(() => {
     return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillValid =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        recapSeqRef.current += 1;
-        setRecapBusy(false);
-        setRecapAnswer(null);
-        setRecapError(null);
+      if (!isActiveBoundSession() && mountedRef.current) {
+        revokedErrRef.current = null;
+        resetVyRecapState();
+        resetShareState();
       }
     });
   }, [serverUrl, orgSlug, userId]);
 
   // Clear ephemeral Vy recap whenever the selected window changes.
   useEffect(() => {
-    recapSeqRef.current += 1;
-    setRecapBusy(false);
-    setRecapAnswer(null);
-    setRecapError(null);
+    resetVyRecapState();
     setShareFeedback(null);
   }, [days]);
 
+  // AI switched off: drop any Vy recap so Share can never carry it.
+  useEffect(() => {
+    if (!aiEnabled) {
+      resetVyRecapState();
+      setShareFeedback(null);
+    }
+  }, [aiEnabled]);
+
   const canView = canViewWeeklyDigest({ role });
 
-  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+  function isActiveBoundSession(): boolean {
     const cur = session.state();
-    const bound = session.boundUserId();
     return (
-      meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      isDigestBoundUser(session.boundUserId(), userId)
     );
   }
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    return meetingsCache.epoch() === startEpoch && isActiveBoundSession();
+  }
+
+  // Online reads need a signed-in user bound to this active session; fail closed otherwise.
+  const sessionBound = Boolean(userId) && isActiveBoundSession();
 
   function isSameTenantMountedEpoch(activeScope: string, startEpoch: number): boolean {
     return mountedRef.current && scopeRef.current === activeScope && isSameTenantSessionEpoch(startEpoch);
@@ -203,11 +245,16 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     queryKey: factsQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (!isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadWeeklyDigestFacts(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) void session.reportKernelError(err);
+          },
         },
         { role, days },
       );
@@ -225,7 +272,7 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && isActiveTab,
+    enabled: canView && sessionBound && !isReadOnly && isActiveTab,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -242,11 +289,16 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     queryKey: statusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      if (!isSameTenantSessionEpoch(startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadWeeklyDigestStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) void session.reportKernelError(err);
+          },
         },
         { role, aiEnabled },
       );
@@ -264,26 +316,33 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
 
       return outcome.value;
     },
-    enabled: canView && !isReadOnly && isActiveTab && aiEnabled && Boolean(facts && !facts.empty),
+    enabled:
+      canView &&
+      sessionBound &&
+      !isReadOnly &&
+      isActiveTab &&
+      aiEnabled &&
+      Boolean(facts && !facts.empty),
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
 
   useEffect(() => {
-    const err = factsQuery.error ?? statusQuery.error;
-    if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
-      if (revokedErrRef.current !== err) {
-        revokedErrRef.current = err;
+    // Inspect both queries: a non-revocation facts error must not hide a revoked status read.
+    const revoked = pickDigestRevocationError(factsQuery.error, statusQuery.error);
+    if (revoked && isRevocationReason(revoked.reason)) {
+      if (revokedErrRef.current !== revoked) {
+        revokedErrRef.current = revoked;
         void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
         clearRevokedMeetingsQueries(qc, {
           serverUrl,
           orgSlug,
-          preserveQueryKey: factsQuery.error ? factsQueryKey : statusQueryKey,
+          preserveQueryKey: revoked === factsQuery.error ? factsQueryKey : statusQueryKey,
         });
-        onScopeRevoked?.(err.reason);
+        onScopeRevoked?.(revoked.reason);
       }
-    } else if (!err) {
+    } else if (!factsQuery.error && !statusQuery.error) {
       revokedErrRef.current = null;
     }
   }, [
@@ -339,14 +398,17 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
 
   const factsErrorReason = factsQuery.isError ? (factsQuery.error.reason ?? null) : null;
   const effectiveOffline = isReadOnly || factsErrorReason === 'offline';
+  const canRetryOffline = !isReadOnly && factsErrorReason === 'offline';
 
   async function handleRunVyRecap() {
     if (
       !mountedRef.current ||
       !canView ||
+      !userId ||
       effectiveOffline ||
       !aiEnabled ||
       !vyAvailability.canSubmit ||
+      recapInFlightRef.current ||
       recapBusy ||
       !facts ||
       facts.empty
@@ -355,6 +417,8 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantSessionEpoch(startEpoch)) return;
+    recapInFlightRef.current = true;
     const activeScope = currentScope;
     const seq = ++recapSeqRef.current;
     setRecapBusy(true);
@@ -366,7 +430,9 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
         {
           client,
           isOffline: effectiveOffline,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantSessionEpoch(startEpoch)) void session.reportKernelError(err);
+          },
         },
         { role, days, aiEnabled },
       );
@@ -378,8 +444,8 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           if (isSameTenantMountedEpoch(activeScope, startEpoch)) {
-            setRecapAnswer(null);
-            setRecapError(null);
+            resetVyRecapState();
+            resetShareState();
           }
           void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
           clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
@@ -423,24 +489,36 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
         setRecapAnswer(outcome.value);
       }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && recapSeqRef.current === seq) {
-        setRecapBusy(false);
+      if (recapSeqRef.current === seq) {
+        recapInFlightRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setRecapBusy(false);
+        }
       }
     }
   }
 
   async function handleShareDigest() {
-    if (!mountedRef.current || sharingDigest || !facts || facts.empty || numberedLines.length === 0) {
+    if (
+      !mountedRef.current ||
+      shareInFlightRef.current ||
+      sharingDigest ||
+      !facts ||
+      facts.empty ||
+      numberedLines.length === 0
+    ) {
       return;
     }
     const text = formatWeeklyDigestForShare({
       facts,
-      recap: recapAnswer,
+      // Vy recap is shared only while AI is on; the deterministic digest never depends on it.
+      recap: aiEnabled ? recapAnswer : null,
       locale,
     });
     if (!text) return;
 
     const startEpoch = meetingsCache.epoch();
+    shareInFlightRef.current = true;
     const activeScope = currentScope;
     const seq = ++shareSeqRef.current;
     setSharingDigest(true);
@@ -463,8 +541,11 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
         setShareFeedback({ tone: 'danger', text: t('meetings.digest.shareUnavailable') });
       }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && shareSeqRef.current === seq) {
-        setSharingDigest(false);
+      if (shareSeqRef.current === seq) {
+        shareInFlightRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setSharingDigest(false);
+        }
       }
     }
   }
@@ -502,9 +583,19 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
               <Body tone="muted">{t('meetings.digest.viewerReadOnly')}</Body>
             </Banner>
           ) : effectiveOffline ? (
-            <Banner tone="warn">
-              <Body tone="warning">{t('meetings.digest.offline')}</Body>
-            </Banner>
+            <View style={{ gap: 8 }}>
+              <Banner tone="warn">
+                <Body tone="warning">{t('meetings.digest.offline')}</Body>
+              </Banner>
+              {canRetryOffline ? (
+                <SecondaryButton
+                  label={t('meetings.digest.retry')}
+                  busy={factsQuery.isFetching}
+                  disabled={factsQuery.isFetching}
+                  onPress={() => void factsQuery.refetch()}
+                />
+              ) : null}
+            </View>
           ) : (
             <View style={{ gap: 12 }}>
               <View style={{ gap: 6 }}>
@@ -601,18 +692,28 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                           <Body tone="muted">{t('meetings.digest.vyChecking')}</Body>
                         </View>
                       ) : statusQuery.isError ? (
-                        <Banner tone="danger">
-                          <Body tone="danger">
-                            {statusQuery.error.reason === 'rate-limited' &&
-                            statusQuery.error.retryAfterSeconds
-                              ? t('meetings.detail.error.rateLimitedWait', {
-                                  seconds: String(statusQuery.error.retryAfterSeconds),
-                                })
-                              : statusQuery.error.reason
-                                ? t(safeMeetingErrorKey(statusQuery.error.reason))
-                                : t('meetings.digest.error')}
-                          </Body>
-                        </Banner>
+                        <View style={{ gap: 8 }}>
+                          <Banner tone="danger">
+                            <Body tone="danger">
+                              {statusQuery.error.reason === 'rate-limited' &&
+                              statusQuery.error.retryAfterSeconds
+                                ? t('meetings.detail.error.rateLimitedWait', {
+                                    seconds: String(statusQuery.error.retryAfterSeconds),
+                                  })
+                                : statusQuery.error.reason
+                                  ? t(safeMeetingErrorKey(statusQuery.error.reason))
+                                  : t('meetings.digest.error')}
+                            </Body>
+                          </Banner>
+                          {isRevocationReason(statusQuery.error.reason) ? null : (
+                            <SecondaryButton
+                              label={t('meetings.digest.retry')}
+                              busy={statusQuery.isFetching}
+                              disabled={statusQuery.isFetching}
+                              onPress={() => void statusQuery.refetch()}
+                            />
+                          )}
+                        </View>
                       ) : vyAvailability.blockedReason ? (
                         <Banner tone="info">
                           <Body tone="muted">
@@ -649,8 +750,8 @@ export function WeeklyDigestView(props: WeeklyDigestViewProps) {
                                 label={t('meetings.digest.vyClear')}
                                 disabled={recapBusy}
                                 onPress={() => {
-                                  setRecapAnswer(null);
-                                  setRecapError(null);
+                                  resetVyRecapState();
+                                  setShareFeedback(null);
                                 }}
                               />
                             ) : null}
