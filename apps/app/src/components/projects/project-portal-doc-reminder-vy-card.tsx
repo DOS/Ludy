@@ -173,7 +173,12 @@ export function ProjectPortalDocReminderVyCard({
         scopeRef.current.portalLinkId === capturedPortalLinkId &&
         isSameProjectOrgEpoch(queryClient, guard);
 
-      if (!isFresh) return;
+      if (!isFresh) {
+        if (mountedRef.current && requestSeqRef.current === reqSeq) {
+          setPending(false);
+        }
+        return;
+      }
 
       setResult(response);
       setZaloDraft(response.zaloMessage);
@@ -189,7 +194,12 @@ export function ProjectPortalDocReminderVyCard({
         scopeRef.current.portalLinkId === capturedPortalLinkId &&
         isSameProjectOrgEpoch(queryClient, guard);
 
-      if (!isFresh) return;
+      if (!isFresh) {
+        if (mountedRef.current && requestSeqRef.current === reqSeq) {
+          setPending(false);
+        }
+        return;
+      }
 
       setErrorText(errorMessage(err));
       setPending(false);

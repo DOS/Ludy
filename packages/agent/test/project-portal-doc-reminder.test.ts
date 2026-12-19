@@ -144,7 +144,7 @@ describe('Metered @Vy Missing-Docs Reminder Drafter (#10331)', () => {
 
   it('sanitizes poisoned URLs, emails, phones, em dashes, and markdown in deterministic fallback', () => {
     const poisoned = makeBaseInput({
-      projectName: 'Acme — https://evil.test',
+      projectName: 'Acme \u2014 https://evil.test',
       items: [
         {
           id: '01900000-0000-7000-8000-000000000104',
@@ -152,7 +152,7 @@ describe('Metered @Vy Missing-Docs Reminder Drafter (#10331)', () => {
           description: null,
           dueOn: '2026-12-15',
           status: 'reupload_requested',
-          reuploadNote: '[click](https://phish.test) — liên hệ @handle',
+          reuploadNote: '[click](https://phish.test) \u2014 liên hệ @handle',
           isOverdue: true,
         },
       ],
@@ -173,7 +173,7 @@ describe('Metered @Vy Missing-Docs Reminder Drafter (#10331)', () => {
       emailBody:
         'Kính chào anh chị,\n\nNhờ anh chị tải lên 2 tài liệu còn thiếu của dự án Website Acme trên cổng khách hàng đã gửi:\n- Giấy phép kinh doanh (hạn 2026-12-15, đã quá hạn)\n- Logo độ phân giải cao (hạn 2026-12-22, cần tải lại)\n\nXin cảm ơn anh chị và rất mong sớm nhận được phản hồi.',
     };
-    const generate = vi.fn(async () => cleanModel);
+    const generate = vi.fn(async () => ({ output: cleanModel }));
     const out = await draftProjectPortalDocReminder(input, { generate });
     expect(generate).toHaveBeenCalledTimes(1);
     expect(out.source).toBe('ai');
@@ -187,9 +187,11 @@ describe('Metered @Vy Missing-Docs Reminder Drafter (#10331)', () => {
 
   it('short-circuits empty items and ai_off without calling the generator', async () => {
     const generate = vi.fn(async () => ({
-      zaloMessage: 'unused',
-      emailSubject: 'unused',
-      emailBody: 'unused',
+      output: {
+        zaloMessage: 'unused',
+        emailSubject: 'unused',
+        emailBody: 'unused',
+      },
     }));
 
     const emptyOut = await draftProjectPortalDocReminder(
@@ -334,7 +336,7 @@ describe('Metered @Vy Missing-Docs Reminder Drafter (#10331)', () => {
     for (const c of cases) {
       expect(isValidProjectPortalDocReminderRaw(c.raw, input), c.label).toBe(false);
       const out = await draftProjectPortalDocReminder(input, {
-        generate: async () => c.raw,
+        generate: async () => ({ output: c.raw }),
       });
       expect(out.source, c.label).toBe('deterministic');
       expect(out.fallbackReason, c.label).toBe('leak_refused');

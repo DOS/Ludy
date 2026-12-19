@@ -445,12 +445,13 @@ describe('Wave 32B Slice 3: Standalone @Vy Missing-Docs Reminder Drafter UI (#10
     });
     expect(container.querySelector('[data-testid="portal-doc-reminder-surface"]')).toBeNull();
 
-    // Now test org switch guard
+    // Now test org switch guard (button must NOT be stuck in pending after epoch bump)
     const d3 = createDeferred<ProjectPortalDocRequestReminderDraftResult>();
     state.draftQueue.push(() => d3.promise);
     await act(async () => {
       clickNode(container.querySelector('[data-testid="portal-doc-reminder-trigger"]')!);
     });
+    expect(state.draftCalls).toHaveLength(3);
     state.currentOrg = 'org-b';
     await act(async () => {
       d3.resolve(makeDraftResult({ projectId: PROJECT_2, zaloMessage: 'STALE_ORG' }));

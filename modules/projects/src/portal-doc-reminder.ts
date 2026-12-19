@@ -6,7 +6,7 @@
 // - Reads ONLY allowlisted client-safe metadata from ludy_projects.project, ludy_projects.portal_link,
 //   ludy_projects.portal_document_request, and AI status from loadProjectsAiMeta.
 // - NEVER selects token hashes, allowed emails, blob storage keys, file digests, uploader email hashes,
-//   uploader names, uploaded filenames, or any financial / internal comms / notes / unshared task tables.
+//   uploader names, uploaded file names, or any financial / internal comms / notes / unshared task tables.
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { vietnamToday, zId } from '@ludy/kernel-contract';
@@ -232,6 +232,7 @@ export const projectPortalDocRequestReminderSource = defineQuery({
         missing_count: number;
         overdue_count: number;
         reupload_count: number;
+        distinct_link_count: number;
       }>`
         SELECT
           pg_catalog.count(*)::int AS missing_count,
@@ -240,7 +241,8 @@ export const projectPortalDocRequestReminderSource = defineQuery({
           )::int AS overdue_count,
           pg_catalog.count(*) FILTER (
             WHERE pdr.status = 'reupload_requested'
-          )::int AS reupload_count
+          )::int AS reupload_count,
+          pg_catalog.count(DISTINCT pdr.portal_link_id)::int AS distinct_link_count
         FROM ludy_projects.portal_document_request pdr
         WHERE pdr.org_id = ${ctx.orgId}::uuid
           AND pdr.project_id = ${project.id}::uuid
@@ -290,11 +292,11 @@ export const projectPortalDocRequestReminderSource = defineQuery({
       isOverdue: r.due_on !== null && r.due_on < meta.todayVn,
     }));
 
-    const distinctItemLinks = new Set(items.map((item) => item.portalLinkId));
+    const distinctLinkCount = Number(counts?.distinct_link_count ?? 0);
     const singleLinkId =
-      distinctItemLinks.size === 1
-        ? ([...distinctItemLinks][0] ?? null)
-        : liveLinksRes.rows.length === 1
+      distinctLinkCount === 1
+        ? (items[0]?.portalLinkId ?? null)
+        : distinctLinkCount === 0 && liveLinksRes.rows.length === 1
           ? (liveLinksRes.rows[0]?.id ?? null)
           : null;
 

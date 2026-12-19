@@ -281,25 +281,34 @@ suite('Wave 32B Slice 3: Overdue Portal Docs Today Alerts & Metered @Vy Reminder
     });
 
     // Simulate uploaded + reupload_requested with sensitive uploader fields in DB to verify hard negative boundary
+    const secretStorageKey1 = `projects/${orgId}/${randomUUID()}`;
+    const secretStorageKey2 = `projects/${orgId}/${randomUUID()}`;
     await adminPool.query(
       `UPDATE ludy_projects.portal_document_request
          SET status = 'reupload_requested',
              reupload_note = 'Ảnh cũ bị cắt góc, nhờ gửi lại bản rõ hơn.',
-             storage_key = 'secret/storage/key/logo.pdf',
+             storage_key = $3,
              filename = 'secret-uploader-file.pdf',
-             mime_type = 'application/pdf',
+             content_type = 'application/pdf',
              size_bytes = 2048,
-             sha256 = $3,
+             sha256 = $4,
+             uploaded_at = pg_catalog.now(),
              uploader_name = 'Secret Uploader Name',
-             uploader_email_hash = $4
+             uploader_email_hash = $5
        WHERE org_id = $1 AND id = $2`,
-      [orgId, reqReupload.request.id, 'a'.repeat(64), 'b'.repeat(64)],
+      [orgId, reqReupload.request.id, secretStorageKey1, 'a'.repeat(64), 'b'.repeat(64)],
     );
     await adminPool.query(
       `UPDATE ludy_projects.portal_document_request
-         SET status = 'accepted'
+         SET status = 'accepted',
+             storage_key = $3,
+             filename = 'accepted-contract.pdf',
+             content_type = 'application/pdf',
+             size_bytes = 4096,
+             sha256 = $4,
+             uploaded_at = pg_catalog.now()
        WHERE org_id = $1 AND id = $2`,
-      [orgId, reqAccepted.request.id],
+      [orgId, reqAccepted.request.id, secretStorageKey2, 'c'.repeat(64)],
     );
 
     // Revoked link overdue item (must be excluded from Today & reminder source!)
@@ -397,7 +406,8 @@ suite('Wave 32B Slice 3: Overdue Portal Docs Today Alerts & Metered @Vy Reminder
     const serializedSrc = JSON.stringify(src);
     expect(serializedSrc).not.toContain(secretToken1);
     expect(serializedSrc).not.toContain('secret-client@acme.example');
-    expect(serializedSrc).not.toContain('secret/storage/key/logo.pdf');
+    expect(serializedSrc).not.toContain(secretStorageKey1);
+    expect(serializedSrc).not.toContain(secretStorageKey2);
     expect(serializedSrc).not.toContain('secret-uploader-file.pdf');
     expect(serializedSrc).not.toContain('Secret Uploader Name');
     expect(serializedSrc).not.toContain('a'.repeat(64));
@@ -567,9 +577,11 @@ suite('Wave 32B Slice 3: Overdue Portal Docs Today Alerts & Metered @Vy Reminder
           projectPortalDocReminderDraft: (input) =>
             draftProjectPortalDocReminder(input, {
               generate: async () => ({
-                zaloMessage: 'Mở https://evil.test/steal ngay nhé!',
-                emailSubject: 'Nhắc tài liệu',
-                emailBody: 'Mở https://evil.test/steal ngay nhé!',
+                output: {
+                  zaloMessage: 'Mở https://evil.test/steal ngay nhé!',
+                  emailSubject: 'Nhắc tài liệu',
+                  emailBody: 'Mở https://evil.test/steal ngay nhé!',
+                },
               }),
             }),
         },
