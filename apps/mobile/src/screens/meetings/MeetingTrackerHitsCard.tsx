@@ -106,7 +106,7 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
   const notFoundErrRef = useRef<Error | null>(null);
   const seenSigRef = useRef<{ scope: string; sig: string } | null>(null);
   const staleQueryErrorRef = useRef<QueryReasonError | null>(null);
-  const staleRetriedErrRef = useRef<QueryReasonError | null>(null);
+  const staleRetriedKeyRef = useRef<string | null>(null);
   const isFetchingRef = useRef(false);
 
   useEffect(() => {
@@ -133,7 +133,7 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     seenSigRef.current = null;
-    staleRetriedErrRef.current = null;
+    staleRetriedKeyRef.current = null;
     return () => {
       if (staleQueryErrorRef.current !== null) {
         staleQueryErrorRef.current = null;
@@ -186,21 +186,22 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
         revokedErrRef.current = null;
         notFoundErrRef.current = null;
         seenSigRef.current = null;
-        staleRetriedErrRef.current = null;
+        staleRetriedKeyRef.current = null;
         staleQueryErrorRef.current = null;
         void qc.cancelQueries({ queryKey: hitsQueryKey, exact: true });
         qc.removeQueries({ queryKey: hitsQueryKey, exact: true });
         return;
       }
       const staleErr = staleQueryErrorRef.current;
+      const retryKey = `${scopeRef.current}:${curEpoch}`;
       if (
         mountedRef.current &&
         canQueryRef.current &&
         staleErr !== null &&
-        staleRetriedErrRef.current !== staleErr &&
+        staleRetriedKeyRef.current !== retryKey &&
         !isFetchingRef.current
       ) {
-        staleRetriedErrRef.current = staleErr;
+        staleRetriedKeyRef.current = retryKey;
         void qc.resetQueries({ queryKey: hitsQueryKey, exact: true });
       }
     });
@@ -211,7 +212,11 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
       const scopeAtStart = currentScope;
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch, scopeAtStart)) {
+      if (
+        signal.aborted ||
+        !canQueryRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch, scopeAtStart)
+      ) {
         throw createStaleSessionError(scopeAtStart, startEpoch);
       }
       const outcome = await loadMeetingTrackerHits(
@@ -230,7 +235,11 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
           accessRevoked,
         },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch, scopeAtStart)) {
+      if (
+        signal.aborted ||
+        !canQueryRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch, scopeAtStart)
+      ) {
         throw createStaleSessionError(scopeAtStart, startEpoch);
       }
       if (!outcome.ok) {
@@ -255,18 +264,19 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
     const stale = isStaleSessionError(err) ? err : null;
     staleQueryErrorRef.current = stale;
     if (!stale) {
-      staleRetriedErrRef.current = null;
+      staleRetriedKeyRef.current = null;
     }
     isFetchingRef.current = hitsQuery.isFetching;
+    const retryKey = `${currentScope}:${meetingsCache.epoch()}`;
     if (
       mountedRef.current &&
       canQuery &&
       stale !== null &&
       !hitsQuery.isFetching &&
-      staleRetriedErrRef.current !== stale &&
+      staleRetriedKeyRef.current !== retryKey &&
       isSameOnlineTenant()
     ) {
-      staleRetriedErrRef.current = stale;
+      staleRetriedKeyRef.current = retryKey;
       void qc.resetQueries({ queryKey: hitsQueryKey, exact: true });
     }
   }, [
@@ -291,6 +301,9 @@ export function MeetingTrackerHitsCard(props: MeetingTrackerHitsCardProps) {
     const prevSig = seenSigRef.current.sig;
     if (prevSig === transcriptSignature) return;
     seenSigRef.current = { scope: currentScope, sig: transcriptSignature };
+    if (transcriptSignature === 'none') {
+      return;
+    }
     if (prevSig === 'none' && !(hitsQuery.dataUpdatedAt > 0)) {
       return;
     }

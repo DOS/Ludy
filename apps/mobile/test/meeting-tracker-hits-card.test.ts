@@ -153,27 +153,41 @@ const runtimeHarness = vi.hoisted(() => {
   };
 });
 
-const queryHarness = vi.hoisted(() => ({
-  registered: null as RegisteredQuery | null,
-  invalidateQueries: vi.fn(
+const queryHarness = vi.hoisted(() => {
+  const invalidateQueries = vi.fn(
     async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
-  ),
-  cancelQueries: vi.fn(
+  );
+  const cancelQueries = vi.fn(
     async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
-  ),
-  removeQueries: vi.fn((_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {}),
-  resetQueries: vi.fn(
+  );
+  const removeQueries = vi.fn(
+    (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): void => {},
+  );
+  const resetQueries = vi.fn(
     async (_opts?: { queryKey?: readonly unknown[]; exact?: boolean }): Promise<void> => {},
-  ),
-  state: {
-    data: undefined as MeetingTrackerHits | undefined,
-    dataUpdatedAt: 0,
-    isPending: false,
-    isFetching: false,
-    isError: false,
-    error: null as MockQueryError | null,
-  } as MockQueryState<MeetingTrackerHits>,
-}));
+  );
+  return {
+    registered: null as RegisteredQuery | null,
+    invalidateQueries,
+    cancelQueries,
+    removeQueries,
+    resetQueries,
+    client: {
+      invalidateQueries,
+      cancelQueries,
+      removeQueries,
+      resetQueries,
+    },
+    state: {
+      data: undefined as MeetingTrackerHits | undefined,
+      dataUpdatedAt: 0,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null as MockQueryError | null,
+    } as MockQueryState<MeetingTrackerHits>,
+  };
+});
 
 const actionsMock = vi.hoisted(() => ({
   loadMeetingTrackerHits: vi.fn(),
@@ -248,12 +262,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-query')>();
   return {
     ...actual,
-    useQueryClient: () => ({
-      invalidateQueries: queryHarness.invalidateQueries,
-      cancelQueries: queryHarness.cancelQueries,
-      removeQueries: queryHarness.removeQueries,
-      resetQueries: queryHarness.resetQueries,
-    }),
+    useQueryClient: () => queryHarness.client,
     useQuery: (options: {
       queryKey: readonly unknown[];
       queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
@@ -656,6 +665,12 @@ describe('MeetingTrackerHitsCard - fenced onKernelError reporting', () => {
         },
       },
       {
+        name: 'scope switch',
+        mutate: () => {
+          renderCardNullable(makeBaseProps({ meetingId: MEETING_B }));
+        },
+      },
+      {
         name: 'unmount',
         mutate: () => {
           resetHookDriver();
@@ -762,7 +777,8 @@ describe('MeetingTrackerHitsCard - session.subscribe teardown & stale-session re
     expect(onScopeRevoked).not.toHaveBeenCalled();
     expect(onMeetingNotFound).not.toHaveBeenCalled();
 
-    // Re-rendering with the same error instance must not trigger a reset loop.
+    // Re-rendering with a fresh stale error in the same scope:epoch must not trigger a reset loop.
+    queryHarness.state.error = makeStaleSessionError(scopeFor({ meetingId: MEETING_A }), 1);
     renderCardNullable(propsA);
     expect(queryHarness.resetQueries).toHaveBeenCalledTimes(1);
 
@@ -919,6 +935,10 @@ describe('MeetingTrackerHitsCard - transcript invalidation & seek timestamp clam
       queryKey: expectedKey,
       exact: true,
     });
+
+    // Dropping back 'sig-2' -> 'none' does not trigger a spurious invalidation.
+    renderCardNullable(makeBaseProps({ transcriptSignature: 'none' }));
+    expect(queryHarness.invalidateQueries).toHaveBeenCalledTimes(1);
 
     // Fresh scope starting at 'none', then hits populate (dataUpdatedAt > 0), then 'none' -> 'sig-real' MUST invalidate.
     queryHarness.invalidateQueries.mockClear();
