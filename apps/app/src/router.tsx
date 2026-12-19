@@ -176,6 +176,7 @@ const HrEmployeesPage = lazyRouteComponent(() => import('./routes/hr-employees.t
 const HrSelfServicePage = lazyRouteComponent(() => import('./routes/hr-my.tsx'), 'HrSelfServicePage');
 const HrRecruitingPage = lazyRouteComponent(() => import('./routes/hr-recruiting.tsx'), 'HrRecruitingPage');
 const HrAttendancePage = lazyRouteComponent(() => import('./routes/hr-attendance.tsx'), 'HrAttendancePage');
+const HrKioskPage = lazyRouteComponent(() => import('./routes/hr-kiosk.tsx'), 'HrKioskPage');
 const HrDeclarationsPage = lazyRouteComponent(() => import('./routes/hr-declarations.tsx'), 'HrDeclarationsPage');
 const HrPayrollPage = lazyRouteComponent(() => import('./routes/hr-payroll.tsx'), 'HrPayrollPage');
 const HouseholdPage = lazyRouteComponent(() => import('./routes/household.tsx'), 'HouseholdPage');
@@ -543,6 +544,16 @@ const publicPreboardingRoute = createRoute({
   path: HR_PREBOARDING_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: PreboardingPublicPage,
+});
+
+// Shared branch attendance kiosk screen (#10096, Stage 38B): /kiosk (paired via #token= fragment or device token form, zero login).
+const hrKioskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/kiosk',
+  beforeLoad: () => {
+    if (!getConfig().modules.includes('hr')) throw notFound();
+  },
+  component: HrKioskPage,
 });
 
 // Accept links are /-/invite#<token>. The token is moved from the address bar to storage before the sign-in
@@ -1569,6 +1580,7 @@ const routeTree = rootRoute.addChildren([
   publicCareersRoute,
   publicInterviewBookingRoute,
   publicPreboardingRoute,
+  hrKioskRoute,
   shareRoute,
   socialPlanPrintRoute,
   meetingMinutesRoute,
