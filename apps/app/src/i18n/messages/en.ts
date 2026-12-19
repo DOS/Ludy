@@ -33785,6 +33785,7 @@ export const en = {
       byChannel: 'By channel',
       pending: 'No metrics yet',
       pendingHint: 'Performance metrics update automatically a few hours after publishing.',
+      loadingHint: 'Loading performance details…',
       updatedAt: 'Updated {when}',
       viewPost: 'View post details',
       viewReports: 'Open reports',
@@ -33794,6 +33795,7 @@ export const en = {
       viewsShort: '{value} views',
       impressionsShort: '{value} impressions',
       engagementShort: '{value} engagement',
+      shortLinkClicksShort: '{value} link clicks',
       rateShort: 'ER {rate}',
     },
     // Who follows a channel (#1146), on the Metrics tab and in the client report.

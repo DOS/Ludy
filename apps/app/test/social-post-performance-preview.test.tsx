@@ -408,6 +408,7 @@ describe('SocialPostPerformancePreview mounted DOM & accessibility (#10272)', ()
     expect(trigger).toBeTruthy();
     expect(trigger.tagName).toBe('BUTTON');
     expect(trigger.className).toContain('max-md:min-h-11');
+    expect(trigger.className).toContain('max-md:min-w-11');
     expect(trigger.getAttribute('aria-label')).toContain('Nổi bật');
     expect(trigger.textContent).toContain('Nổi bật');
     expect(trigger.textContent).toContain('1,5K');
@@ -467,6 +468,56 @@ describe('SocialPostPerformancePreview mounted DOM & accessibility (#10272)', ()
     );
     expect(chipPending.querySelector('[data-testid="post-performance-trigger"]')).toBeNull();
     expect(chipPending.querySelector('[data-testid="post-performance-pending"]')).toBeNull();
+    await dom.teardownScopedDom();
+
+    // Non-preview-only metrics never emit an empty trigger button or blank aria-label.
+    const nonPreviewPerf: SocialPostPerformance = {
+      ...PENDING_PERF,
+      hasMetrics: true,
+      variants: [
+        {
+          variantId: V2,
+          connectionId: C1,
+          provider: 'instagram',
+          channelName: 'Instagram Hoa Mai',
+          outperforming: false,
+          metrics: { replies: 4, exits: 12 },
+          shortLinkClicks: null,
+          capturedAt: '2026-12-11T08:00:00.000Z',
+        },
+      ],
+    };
+    const nonPreviewContainer = await mount(
+      <SocialPostPerformancePreview post={pendingPost} slug="hoa-mai" names={NAMES} performance={nonPreviewPerf} mode="chip-condensed" />,
+      'vi',
+    );
+    expect(nonPreviewContainer.querySelector('[data-testid="post-performance-trigger"]')).toBeNull();
+    await dom.teardownScopedDom();
+
+    // Short-link-clicks-only post uses link-clicks testid and localized aria-label (not engagement heart).
+    const clicksOnlyPerf: SocialPostPerformance = {
+      ...PENDING_PERF,
+      shortLinkClicks: 14,
+      hasMetrics: true,
+      variants: [
+        {
+          variantId: V2,
+          connectionId: C1,
+          provider: 'facebook_page',
+          channelName: 'Fanpage Hoa Mai',
+          outperforming: false,
+          metrics: {},
+          shortLinkClicks: 14,
+          capturedAt: null,
+        },
+      ],
+    };
+    const clicksContainer = await mount(
+      <SocialPostPerformancePreview post={pendingPost} slug="hoa-mai" names={NAMES} performance={clicksOnlyPerf} mode="default" />,
+      'vi',
+    );
+    expect(clicksContainer.querySelector('[data-testid="post-performance-clicks"]')?.textContent).toContain('14');
+    expect(clicksContainer.querySelector('[data-testid="post-performance-trigger"]')?.getAttribute('aria-label')).toContain('14 lượt bấm liên kết');
   });
 
   it('issues ZERO social.metrics.forPosts RPC calls when no published posts are visible (Drafts/Review)', async () => {

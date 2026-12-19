@@ -33809,6 +33809,7 @@ export const vi = {
       byChannel: 'Theo từng kênh',
       pending: 'Chưa có số liệu',
       pendingHint: 'Số liệu hiệu suất sẽ tự động cập nhật vài giờ sau khi đăng.',
+      loadingHint: 'Đang tải chi tiết số liệu hiệu suất…',
       updatedAt: 'Cập nhật lúc {when}',
       viewPost: 'Xem chi tiết bài đăng',
       viewReports: 'Mở báo cáo',
@@ -33818,6 +33819,7 @@ export const vi = {
       viewsShort: '{value} lượt xem',
       impressionsShort: '{value} hiển thị',
       engagementShort: '{value} tương tác',
+      shortLinkClicksShort: '{value} lượt bấm liên kết',
       rateShort: 'ER {rate}',
     },
     // Who follows a channel (#1146), on the Metrics tab and in the client report.

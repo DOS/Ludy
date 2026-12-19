@@ -145,6 +145,8 @@ export const metricsSummary = defineQuery({
   handler: async (ctx, input): Promise<MetricsRow[]> => (await latestMetrics(ctx.trx, ctx.orgId, input, SUMMARY_LIMIT, await channelScope(ctx))).map(({ text: _text, signature: _signature, ...row }) => row),
 });
 
+const PREVIEW_METRIC_KEYS = ['impressions', 'reach', 'views', 'reactions', 'comments', 'shares', 'saves', 'clicks'] as const;
+
 function cleanNumericMetrics(raw: unknown): Record<string, number> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, number> = {};
@@ -152,6 +154,10 @@ function cleanNumericMetrics(raw: unknown): Record<string, number> {
     if (typeof value === 'number' && Number.isFinite(value) && value >= 0) out[key] = value;
   }
   return out;
+}
+
+function hasPreviewableMetrics(metrics: Readonly<Record<string, number>>): boolean {
+  return PREVIEW_METRIC_KEYS.some((key) => typeof metrics[key] === 'number' && Number.isFinite(metrics[key]));
 }
 
 function sumOptionalMetric(variants: readonly { metrics: Readonly<Record<string, number>> }[], key: string): number | null {
@@ -201,7 +207,7 @@ export const metricsForPosts = defineQuery({
         SELECT m.metrics, m.captured_at
         FROM ludy_social.metric_snapshot m
         WHERE m.org_id = v.org_id AND m.variant_id = v.id
-        ORDER BY (m.metrics = '{}'::jsonb), m.captured_at DESC
+        ORDER BY (m.metrics = '{}'::jsonb), m.captured_at DESC, m.id DESC
         LIMIT 1
       ) s ON true
       WHERE v.org_id = ${ctx.orgId}
@@ -227,7 +233,7 @@ export const metricsForPosts = defineQuery({
     const byPost = new Map<string, SocialPostPerformanceVariant[]>();
     for (const r of rows) {
       const metrics = cleanNumericMetrics(r.metrics);
-      const hasVariantMetrics = Object.keys(metrics).length > 0;
+      const hasVariantMetrics = hasPreviewableMetrics(metrics);
       const variant: SocialPostPerformanceVariant = {
         variantId: r.variant_id,
         connectionId: r.channel_connection_id,
@@ -255,7 +261,7 @@ export const metricsForPosts = defineQuery({
       for (const v of variants) {
         if (v.capturedAt && (capturedAt === null || v.capturedAt > capturedAt)) capturedAt = v.capturedAt;
       }
-      const hasMetrics = variants.some((v) => Object.keys(v.metrics).length > 0) || (shortLinkClicks !== null && shortLinkClicks > 0);
+      const hasMetrics = variants.some((v) => hasPreviewableMetrics(v.metrics)) || (shortLinkClicks !== null && shortLinkClicks > 0);
       results.push({
         postId,
         impressions: sumOptionalMetric(variants, 'impressions'),

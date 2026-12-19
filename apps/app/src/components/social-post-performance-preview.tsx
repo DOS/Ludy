@@ -104,7 +104,7 @@ export function usePostPerformanceMap(orgSlug: string, publishedPostIds: readonl
       placeholderData: keepPreviousData,
     })),
   });
-  const fresh = answers.map((a) => `${a.dataUpdatedAt}${a.isError ? 'x' : ''}`).join(',');
+  const fresh = answers.map((a) => `${a.dataUpdatedAt}:${a.status}:${a.isPlaceholderData ? 'p' : ''}`).join(',');
   return useMemo(() => {
     if (chunks.length === 0) return EMPTY_MAP;
     const map = new Map<string, SocialPostPerformance>();
@@ -113,9 +113,9 @@ export function usePostPerformanceMap(orgSlug: string, publishedPostIds: readonl
       for (const item of answer.data) map.set(item.postId, item);
     }
     return map;
-    // answers is a fresh array every render; fresh tracks dataUpdatedAt and error transitions.
+    // answers is a fresh array every render; normalizedKey and fresh track post set, dataUpdatedAt, status, and placeholder transitions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chunks.length, fresh]);
+  }, [normalizedKey, chunks.length, fresh]);
 }
 
 const PostPerformanceContext = createContext<ReadonlyMap<string, SocialPostPerformance>>(EMPTY_MAP);
@@ -155,6 +155,14 @@ function HeartIcon({ className }: { className?: string }) {
   );
 }
 
+function LinkIcon({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={cn('size-3 shrink-0', className)}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M6.5 9.5l3-3m-4.25.25L3.7 8.3a2.5 2.5 0 1 0 3.54 3.54l1.55-1.55m-.04-4.54l1.55-1.55a2.5 2.5 0 1 1 3.54 3.54l-1.55 1.55" />
+    </svg>
+  );
+}
+
 const VARIANT_METRIC_KEYS = ['reach', 'views', 'impressions', 'reactions', 'comments', 'shares', 'saves', 'clicks'] as const;
 
 function formatRateText(rate: EngagementRate | null | undefined, formatNumber: (n: number) => string): string | null {
@@ -185,7 +193,7 @@ function VariantBreakdown({
         </div>
         {variant.outperforming && (
           <Badge variant="success" className="h-5 px-1.5 py-0 text-xs">
-            <SparkIcon className="size-2.5" />
+            <SparkIcon className="size-3" />
             {t('postPerformance.topBadge')}
           </Badge>
         )}
@@ -254,8 +262,17 @@ export function SocialPostPerformancePreview({
 
   const isOutperforming = Boolean(perf?.outperforming || post.variants.some((v) => v.status === 'published' && v.outperforming === true));
   const hasMetrics = Boolean(perf?.hasMetrics);
+  const primary = perf ? primaryReachMetric(perf) : null;
+  const engagementValue = perf?.engagement ?? null;
+  const fallbackClicks = engagementValue === null && perf?.shortLinkClicks !== null && (perf?.shortLinkClicks ?? 0) > 0 ? perf.shortLinkClicks : null;
+  const rate = perf ? (perf.engagementRate ?? (perf.variants.length > 0 ? engagementRateOf(perf.variants.map((v) => v.metrics)) : null)) : null;
+  const rateText = formatRateText(rate, f.number);
 
-  if (!hasMetrics && !isOutperforming) {
+  const primaryCompact = primary ? formatCompactCount(primary.value, locale) : null;
+  const engagementCompact = engagementValue !== null ? formatCompactCount(engagementValue, locale) : fallbackClicks !== null ? formatCompactCount(fallbackClicks, locale) : null;
+  const hasVisiblePill = isOutperforming || Boolean(primaryCompact) || Boolean(engagementCompact) || Boolean(rateText);
+
+  if ((!hasMetrics && !isOutperforming) || !hasVisiblePill) {
     if (mode !== 'default' || perf === undefined) return null;
     const pendingContent = (
       <span className="inline-flex items-center gap-1 text-xs text-subtle-foreground" data-testid="post-performance-pending">
@@ -272,7 +289,7 @@ export function SocialPostPerformancePreview({
               data-testid="post-performance-trigger"
               aria-label={t('postPerformance.openPendingLabel')}
               className={cn(
-                'inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-subtle-foreground transition-colors hover:border-ring/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 max-md:min-h-11',
+                'inline-flex items-center justify-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-subtle-foreground transition-colors hover:border-ring/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 max-md:min-h-11 max-md:min-w-11',
                 className,
               )}
             />
@@ -296,15 +313,6 @@ export function SocialPostPerformancePreview({
     );
   }
 
-  const primary = perf ? primaryReachMetric(perf) : null;
-  const engagementValue = perf?.engagement ?? null;
-  const fallbackClicks = engagementValue === null && perf?.shortLinkClicks !== null && (perf?.shortLinkClicks ?? 0) > 0 ? perf.shortLinkClicks : null;
-  const rate = perf ? (perf.engagementRate ?? (perf.variants.length > 0 ? engagementRateOf(perf.variants.map((v) => v.metrics)) : null)) : null;
-  const rateText = formatRateText(rate, f.number);
-
-  const primaryCompact = primary ? formatCompactCount(primary.value, locale) : null;
-  const engagementCompact = engagementValue !== null ? formatCompactCount(engagementValue, locale) : fallbackClicks !== null ? formatCompactCount(fallbackClicks, locale) : null;
-
   const summaryParts: string[] = [];
   if (isOutperforming) summaryParts.push(t('postPerformance.topBadge'));
   if (primary && primaryCompact) {
@@ -314,19 +322,20 @@ export function SocialPostPerformancePreview({
   if (engagementValue !== null && engagementCompact) {
     summaryParts.push(t('postPerformance.engagementShort', { value: engagementCompact }));
   } else if (fallbackClicks !== null && engagementCompact) {
-    summaryParts.push(`${engagementCompact} ${t('postPerformance.shortLinkClicks').toLowerCase()}`);
+    summaryParts.push(t('postPerformance.shortLinkClicksShort', { value: engagementCompact }));
   }
   if (rateText) summaryParts.push(t('postPerformance.rateShort', { rate: rateText }));
   const summaryLabel = summaryParts.join(' · ');
 
   const isMonthChip = mode === 'chip-month';
   const isChip = mode === 'chip-month' || mode === 'chip-condensed';
+  const isFallbackClick = engagementValue === null && fallbackClicks !== null;
 
   const pillInner = (
     <>
       {isOutperforming && (
-        <Badge variant="success" data-testid="post-outperforming-badge" className={cn('shrink-0 gap-0.5 py-0 text-xs', isChip ? 'h-4.5 px-1' : 'h-5 px-1.5')}>
-          <SparkIcon className={isChip ? 'size-2.5' : 'size-3'} />
+        <Badge variant="success" data-testid="post-outperforming-badge" className="h-5 shrink-0 gap-0.5 px-1.5 py-0 text-xs">
+          <SparkIcon className="size-3" />
           <span>{t('postPerformance.topBadge')}</span>
         </Badge>
       )}
@@ -337,14 +346,24 @@ export function SocialPostPerformancePreview({
         </span>
       )}
       {!isMonthChip && engagementCompact && (
-        <span className="inline-flex shrink-0 items-center gap-0.5 tabular-nums" data-testid="post-performance-engagement">
-          <HeartIcon className={isChip ? 'size-2.5 text-subtle-foreground' : 'size-3 text-subtle-foreground'} />
+        <span
+          className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+          data-testid={isFallbackClick ? 'post-performance-clicks' : 'post-performance-engagement'}
+        >
+          {isFallbackClick ? (
+            <LinkIcon className={isChip ? 'size-2.5 text-subtle-foreground' : 'size-3 text-subtle-foreground'} />
+          ) : (
+            <HeartIcon className={isChip ? 'size-2.5 text-subtle-foreground' : 'size-3 text-subtle-foreground'} />
+          )}
           <span>{engagementCompact}</span>
         </span>
       )}
       {isMonthChip && !primaryCompact && engagementCompact && (
-        <span className="inline-flex shrink-0 items-center gap-0.5 tabular-nums" data-testid="post-performance-engagement">
-          <HeartIcon className="size-2.5 text-subtle-foreground" />
+        <span
+          className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+          data-testid={isFallbackClick ? 'post-performance-clicks' : 'post-performance-engagement'}
+        >
+          {isFallbackClick ? <LinkIcon className="size-2.5 text-subtle-foreground" /> : <HeartIcon className="size-2.5 text-subtle-foreground" />}
           <span>{engagementCompact}</span>
         </span>
       )}
@@ -381,7 +400,7 @@ export function SocialPostPerformancePreview({
             data-testid="post-performance-trigger"
             aria-label={t('postPerformance.openLabel', { summary: summaryLabel })}
             className={cn(
-              'inline-flex max-w-full items-center gap-1.5 overflow-hidden rounded-full border border-border/80 bg-muted/40 text-xs text-foreground transition-colors hover:border-ring/60 hover:bg-muted/70 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 max-md:min-h-11',
+              'inline-flex max-w-full items-center justify-center gap-1.5 overflow-hidden rounded-full border border-border/80 bg-muted/40 text-xs text-foreground transition-colors hover:border-ring/60 hover:bg-muted/70 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 max-md:min-h-11 max-md:min-w-11',
               isChip ? 'gap-1 rounded-md px-1.5 py-0.5 leading-tight' : 'px-2 py-0.5',
               className,
             )}
@@ -447,7 +466,7 @@ export function SocialPostPerformancePreview({
             {perf.capturedAt && <p className="text-xs text-subtle-foreground">{t('postPerformance.updatedAt', { when: f.dateTime(perf.capturedAt) })}</p>}
           </>
         ) : (
-          <p className="text-xs text-muted-foreground">{t('postPerformance.pendingHint')}</p>
+          <p className="text-xs text-muted-foreground">{perf === undefined ? t('postPerformance.loadingHint') : t('postPerformance.pendingHint')}</p>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs">

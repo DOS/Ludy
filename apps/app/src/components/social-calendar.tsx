@@ -1081,7 +1081,7 @@ export function DayDialog({
                         </li>
                       ))}
                     </ul>
-                    <SocialPostPerformancePreview post={g.post} slug={slug} names={names} mode="default" />
+                    {g.items.some((i) => i.v.status === 'published') && <SocialPostPerformancePreview post={g.post} slug={slug} names={names} mode="default" />}
                     {actions(g, text)}
                   </li>
                 );
