@@ -171,6 +171,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   // #10368 (External Email API v1 Slice 1, Step 0 pre-registration): Slice 1 graduates both routes to 'sql' (ludy_kernel.api_key_authenticate + ludy_email.api_v1_* + entitledTo('email') -> opaque 404).
   '/api/v1/email/send': { app: 'email', gate: 'pending', why: '#10368 Step 0 (External Email API v1 transactional send; Slice 1 graduates to sql via ludy_email.api_v1_* + entitledTo -> opaque 404)' },
   '/api/v1/email/messages/:id': { app: 'email', gate: 'pending', why: '#10368 Step 0 (External Email API v1 message status; Slice 1 graduates to sql via ludy_email.api_v1_message_get + entitledTo -> opaque 404)' },
+  // #10401 (Projects Wave 33B Slice 1, Step 0): pending Slice 1 PR moves /api/projects/portal/change-order/decide from 'pending' to 'sql'.
+  '/api/projects/portal/change-order/decide': { app: 'projects', gate: 'pending', why: '#10401 (Wave 33B Slice 1 Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_change_order_decide gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

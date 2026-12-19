@@ -213,6 +213,8 @@ const PENDING: Record<string, string> = {
     'external Email API v1 transactional send (#10368, Step 0 pre-registration): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, Idempotency-Key, verified sender domain policy, atomic daily cap, and suppression check',
   '/api/v1/email/messages/:id':
     'external Email API v1 message status lookup (#10368, Step 0 pre-registration): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, and restricts reads strictly to source = email.api_v1 rows in the key org without raw payload or PII',
+  '/api/projects/portal/change-order/decide':
+    'public Projects client portal scope change order decision (#10401, Wave 33B Slice 1 Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + per-token-hash (10/min) rate limits, 8 KiB body cap, writes exclusively via ludy_projects.portal_change_order_decide with tainted = true, and never mutates project budget, hours, target dates, or milestones directly',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
