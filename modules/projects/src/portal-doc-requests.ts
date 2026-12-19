@@ -29,6 +29,7 @@ import {
   loadProject,
   memberProfilesMap,
   userOf,
+  type MemberProfile,
   type ProjectRow,
   type Trx,
 } from './shared.ts';
@@ -145,7 +146,7 @@ interface DocRequestRow {
 
 function toDocRequestItem(
   row: DocRequestRow,
-  profiles: Map<string, { displayName: string | null; email: string }>,
+  profiles: Map<string, MemberProfile>,
 ): ProjectPortalDocumentRequestItem {
   return {
     id: row.id,
@@ -212,7 +213,12 @@ export const projectPortalDocRequestList = defineQuery({
       .limit(PROJECT_PORTAL_DOC_REQUESTS_MAX)
       .execute();
 
-    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId);
+    const userIds: string[] = [];
+    for (const r of rows) {
+      if (r.created_by) userIds.push(r.created_by);
+      if (r.reviewed_by) userIds.push(r.reviewed_by);
+    }
+    const profiles = await memberProfilesMap(ctx.trx, userIds);
     const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
     const canManage = linkCreatedBy
       ? canManageDocRequestLink(ctx.role, project, userId, hasMembership, linkCreatedBy)
@@ -334,7 +340,7 @@ export const projectPortalDocRequestCreate = defineCommand({
       .returning(DOC_REQUEST_SELECT)
       .executeTakeFirstOrThrow();
 
-    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId);
+    const profiles = await memberProfilesMap(ctx.trx, [userId]);
 
     ctx.audit({
       projectId: project.id,
@@ -442,7 +448,8 @@ export const projectPortalDocRequestReview = defineCommand({
       .returning(DOC_REQUEST_SELECT)
       .executeTakeFirstOrThrow();
 
-    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId);
+    const ids = updated.created_by ? [userId, updated.created_by] : [userId];
+    const profiles = await memberProfilesMap(ctx.trx, ids);
 
     ctx.audit({
       projectId: project.id,

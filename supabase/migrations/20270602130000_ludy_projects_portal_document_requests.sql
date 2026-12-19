@@ -153,16 +153,22 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF OLD.storage_key IS NOT NULL
-     AND (TG_OP = 'DELETE' OR OLD.storage_key IS DISTINCT FROM NEW.storage_key) THEN
-    INSERT INTO ludy_projects.task_attachment_blob_cleanup (org_id, storage_key, not_before)
-    VALUES (OLD.org_id, OLD.storage_key, pg_catalog.now())
-    ON CONFLICT (storage_key) DO NOTHING;
-  END IF;
   IF TG_OP = 'DELETE' THEN
+    IF OLD.storage_key IS NOT NULL THEN
+      INSERT INTO ludy_projects.task_attachment_blob_cleanup (org_id, storage_key, not_before)
+      VALUES (OLD.org_id, OLD.storage_key, pg_catalog.now())
+      ON CONFLICT (storage_key) DO NOTHING;
+    END IF;
     RETURN OLD;
+  ELSIF TG_OP = 'UPDATE' THEN
+    IF OLD.storage_key IS NOT NULL AND OLD.storage_key IS DISTINCT FROM NEW.storage_key THEN
+      INSERT INTO ludy_projects.task_attachment_blob_cleanup (org_id, storage_key, not_before)
+      VALUES (OLD.org_id, OLD.storage_key, pg_catalog.now())
+      ON CONFLICT (storage_key) DO NOTHING;
+    END IF;
+    RETURN NEW;
   END IF;
-  RETURN NEW;
+  RETURN NULL;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_projects.portal_document_request_enqueue_cleanup()
