@@ -257,9 +257,13 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
       dueOn: '2026-05-06',
     });
 
-    // 3) Create project and bind playbook with default assignee on step 0
+    // 3) Create project, add member, and bind playbook with default assignee on step 0
     const { projectId } = await exec<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
       name: 'Vận hành kế toán 2026',
+    });
+    await exec(org.orgId, owner.userId, 'projects.member.add', {
+      projectId,
+      userId: member.userId,
     });
 
     const created = await exec<SopPlaybookMutateResult>(org.orgId, owner.userId, 'projects.sop_playbook.create', {

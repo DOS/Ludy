@@ -1082,10 +1082,6 @@ async function createKernelTaskForPlaybookStep(
     .returning('id')
     .executeTakeFirstOrThrow();
 
-  await ctx.emit('kernel.task.created', {
-    taskId: inserted.id,
-    positionId: params.assigneePositionId,
-  });
   return inserted.id;
 }
 
