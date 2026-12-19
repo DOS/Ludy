@@ -167,8 +167,9 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.message_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.sop_playbook.name).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.sop_playbook.steps).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.schedule_config).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.sop_playbook.cadence).toBe('internal');
-    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.run_key).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.run_key).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
