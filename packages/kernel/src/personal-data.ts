@@ -60,6 +60,10 @@ import {
   PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_DESCRIPTION_MAX,
   PROJECT_GOAL_TITLE_MAX,
+  PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX,
+  PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX,
+  PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX,
+  PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
@@ -1681,6 +1685,31 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional project expense invoice reference written by a member (#9539), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.snapshot_json': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Frozen handover pack snapshot JSONB (#10093) that may quote a person in project, milestone, or deliverable names: cleared to empty object on free-text match',
+  },
+  'ludy_projects.project_handover_pack.client_summary_md': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Client-facing handover pack summary written by a member (#10093), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.retro_what_went_well': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal project retrospective note (what went well, #10093), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.retro_what_to_improve': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal project retrospective note (what to improve, #10093), which may name a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.project_handover_pack.retro_action_items': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Internal project retrospective action items JSONB array (#10093) containing title and owner labels: matching text is replaced with a redaction marker while preserving valid array structure',
   },
   'ludy_projects.project_triage_item.title': {
     kind: 'free_text',
@@ -3804,7 +3833,9 @@ async function findPersonalData(
                     key === 'ludy_crm.company_dossier.public_verified' ||
                     key === 'ludy_crm.company_dossier.unverified_and_questions' ||
                     key === 'ludy_crm.pre_meeting_brief.points' ||
-                    key === 'ludy_crm.pre_meeting_brief.facts'
+                    key === 'ludy_crm.pre_meeting_brief.facts' ||
+                    key === 'ludy_projects.project_handover_pack.snapshot_json' ||
+                    key === 'ludy_projects.project_handover_pack.retro_action_items'
                   ? projectSavedViewFiltersMatch(probe, ref)
                   : columnMatch(entry.kind, probe, expr);
     if (!match) continue;
@@ -4651,6 +4682,11 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_expense.vendor_name',
   'ludy_projects.project_expense.note',
   'ludy_projects.project_expense.invoice_ref',
+  'ludy_projects.project_handover_pack.snapshot_json',
+  'ludy_projects.project_handover_pack.client_summary_md',
+  'ludy_projects.project_handover_pack.retro_what_went_well',
+  'ludy_projects.project_handover_pack.retro_what_to_improve',
+  'ludy_projects.project_handover_pack.retro_action_items',
   'ludy_projects.project_triage_item.title',
   'ludy_projects.project_triage_item.description',
   'ludy_projects.project_triage_item.decline_reason',
@@ -8116,6 +8152,102 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_expense.vendor_name', projectExpenses.filter((e) => e.vendor_name).length);
       add('ludy_projects.project_expense.note', projectExpenses.filter((e) => e.note).length);
       add('ludy_projects.project_expense.invoice_ref', projectExpenses.filter((e) => e.invoice_ref).length);
+
+      // Project handover pack & retrospective fields that quote the person (#10093): redact mentions in place while preserving CHECK constraints.
+      const handoverSnapshotMatch = projectSavedViewFiltersMatch(probe, sql.ref('hp.snapshot_json'));
+      const handoverSummaryMatch = freeTextMatch(probe, sql.ref('hp.client_summary_md'));
+      const handoverWellMatch = freeTextMatch(probe, sql.ref('hp.retro_what_went_well'));
+      const handoverImproveMatch = freeTextMatch(probe, sql.ref('hp.retro_what_to_improve'));
+      const handoverActionsMatch = projectSavedViewFiltersMatch(probe, sql.ref('hp.retro_action_items'));
+      const handoverActionTitle = sql`act.elem ->> 'title'`;
+      const handoverActionOwner = sql`act.elem ->> 'owner'`;
+      const handoverActionTitleMatch = freeTextMatch(probe, handoverActionTitle);
+      const handoverActionOwnerMatch = freeTextMatch(probe, handoverActionOwner);
+      const handoverActionTitleRedact = freeTextRedact(probe, handoverActionTitle, REDACTED_MARK);
+      const handoverActionOwnerRedact = freeTextRedact(probe, handoverActionOwner, REDACTED_MARK);
+      const { rows: handoverPacks } = await sql<{
+        snapshot_json: boolean;
+        client_summary_md: boolean;
+        retro_what_went_well: boolean;
+        retro_what_to_improve: boolean;
+        retro_action_items: boolean;
+      }>`
+        UPDATE ludy_projects.project_handover_pack hp
+           SET snapshot_json = CASE
+                 WHEN ${handoverSnapshotMatch} THEN '{}'::jsonb
+                 ELSE hp.snapshot_json
+               END,
+               client_summary_md = CASE
+                 WHEN hp.client_summary_md <> '' AND ${handoverSummaryMatch}
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.client_summary_md'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX}::int)
+                 ELSE hp.client_summary_md
+               END,
+               retro_what_went_well = CASE
+                 WHEN hp.retro_what_went_well <> '' AND ${handoverWellMatch}
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_went_well'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX}::int)
+                 ELSE hp.retro_what_went_well
+               END,
+               retro_what_to_improve = CASE
+                 WHEN hp.retro_what_to_improve <> '' AND ${handoverImproveMatch}
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_to_improve'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX}::int)
+                 ELSE hp.retro_what_to_improve
+               END,
+               retro_action_items = CASE
+                 WHEN ${handoverActionsMatch}
+                   THEN COALESCE(
+                     (
+                       SELECT pg_catalog.jsonb_agg(
+                         CASE
+                           WHEN pg_catalog.jsonb_typeof(act.elem) = 'object' THEN
+                             act.elem || pg_catalog.jsonb_build_object(
+                               'title',
+                               CASE
+                                 WHEN pg_catalog.jsonb_typeof(act.elem -> 'title') = 'string' AND ${handoverActionTitleMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionTitleRedact}, ${PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE act.elem ->> 'title'
+                               END,
+                               'owner',
+                               CASE
+                                 WHEN pg_catalog.jsonb_typeof(act.elem -> 'owner') = 'string' AND ${handoverActionOwnerMatch}
+                                   THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionOwnerRedact}, ${PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX}::int)), '')
+                                 ELSE act.elem ->> 'owner'
+                               END
+                             )
+                           ELSE act.elem
+                         END
+                         ORDER BY act.ord
+                       )
+                       FROM pg_catalog.jsonb_array_elements(hp.retro_action_items) WITH ORDINALITY AS act(elem, ord)
+                     ),
+                     '[]'::jsonb
+                   )
+                 ELSE hp.retro_action_items
+               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.project_handover_pack o
+         WHERE o.org_id = hp.org_id
+           AND o.id = hp.id
+           AND hp.org_id = ${ctx.orgId}::uuid
+           AND (
+             ${handoverSnapshotMatch}
+             OR (hp.client_summary_md <> '' AND ${handoverSummaryMatch})
+             OR (hp.retro_what_went_well <> '' AND ${handoverWellMatch})
+             OR (hp.retro_what_to_improve <> '' AND ${handoverImproveMatch})
+             OR ${handoverActionsMatch}
+           )
+         RETURNING ${projectSavedViewFiltersMatch(probe, sql.ref('o.snapshot_json'))} AS snapshot_json,
+                   (o.client_summary_md <> '' AND ${freeTextMatch(probe, sql.ref('o.client_summary_md'))}) AS client_summary_md,
+                   (o.retro_what_went_well <> '' AND ${freeTextMatch(probe, sql.ref('o.retro_what_went_well'))}) AS retro_what_went_well,
+                   (o.retro_what_to_improve <> '' AND ${freeTextMatch(probe, sql.ref('o.retro_what_to_improve'))}) AS retro_what_to_improve,
+                   ${projectSavedViewFiltersMatch(probe, sql.ref('o.retro_action_items'))} AS retro_action_items`.execute(ctx.trx);
+      add('ludy_projects.project_handover_pack.snapshot_json', handoverPacks.filter((r) => r.snapshot_json).length);
+      add('ludy_projects.project_handover_pack.client_summary_md', handoverPacks.filter((r) => r.client_summary_md).length);
+      add('ludy_projects.project_handover_pack.retro_what_went_well', handoverPacks.filter((r) => r.retro_what_went_well).length);
+      add('ludy_projects.project_handover_pack.retro_what_to_improve', handoverPacks.filter((r) => r.retro_what_to_improve).length);
+      add('ludy_projects.project_handover_pack.retro_action_items', handoverPacks.filter((r) => r.retro_action_items).length);
 
       // Manual CRM activity log text fields on remaining rows that quote the probe (#9550): redact mentions in place while preserving CHECK constraints.
       const actTitleMatch = freeTextMatch(probe, sql.ref('a.title'));

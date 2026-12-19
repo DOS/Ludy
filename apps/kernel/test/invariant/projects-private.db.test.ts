@@ -579,6 +579,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_cycle',
           'project_expense',
           'project_goal_link',
+          'project_handover_pack',
           'project_intake_form',
           'project_issue_template',
           'project_label',
@@ -1000,6 +1001,26 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
         [orgId, randomUUID(), privateProjectId, targetUid],
       );
       expect(insGoalLink).toMatchObject({ ok: false, code: '42501' });
+      const insHandoverPack = await attemptSql(
+        actor,
+        `INSERT INTO ludy_projects.project_handover_pack (org_id, project_id, kind, status, client_summary_md, created_by) VALUES ($1, $2, 'completion', 'draft', 'Hijack handover', $3)`,
+        [orgId, privateProjectId, targetUid],
+      );
+      expect(insHandoverPack).toMatchObject({ ok: false, code: '42501' });
+      expect(
+        await attemptSql(
+          actor,
+          `UPDATE ludy_projects.project_handover_pack SET client_summary_md = 'Hijacked' WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
+      expect(
+        await attemptSql(
+          actor,
+          `DELETE FROM ludy_projects.project_handover_pack WHERE org_id = $1 AND project_id = $2`,
+          [orgId, privateProjectId],
+        ),
+      ).toEqual({ ok: true, rowCount: 0 });
       expect(
         await attemptSql(
           actor,
