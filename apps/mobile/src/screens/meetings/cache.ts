@@ -585,7 +585,13 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
   const now = options.now ?? Date.now;
   let clearEpoch = 0;
   let highestGen = 0;
+  const knownChunksByGen = new Map<number, number>();
   let lock = Promise.resolve();
+
+  function trackKnownGen(gen: number, chunks: number): void {
+    const prev = knownChunksByGen.get(gen) ?? 0;
+    if (chunks > prev) knownChunksByGen.set(gen, chunks);
+  }
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = lock.then(fn, fn);
@@ -640,6 +646,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     for (let i = 0; i < count; i++) {
       await store.remove(chunkKey(gen, i));
     }
+    knownChunksByGen.delete(gen);
   }
 
   async function flushPendingCleanups(entries: PendingCleanupEntry[], activeGen?: number): Promise<void> {
@@ -658,6 +665,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
   ): Promise<CachedMeetingsSnapshot | null> {
     if (!userId) return null;
     const meta = await readMeta();
+    if (meta) trackKnownGen(meta.gen, meta.chunks);
     if (!meta || meta.serverUrl !== serverUrl || meta.orgSlug !== orgSlug || meta.userId !== userId) {
       return null;
     }
@@ -693,6 +701,9 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     const previous = await readMeta();
     const staged = await readStage();
     const pendingCleanup = await readCleanup();
+    if (previous) trackKnownGen(previous.gen, previous.chunks);
+    if (staged) trackKnownGen(staged.gen, staged.chunks);
+    for (const entry of pendingCleanup) trackKnownGen(entry.gen, entry.chunks);
     const maxCleanupGen = pendingCleanup.reduce((acc, e) => Math.max(acc, e.gen), 0);
     const nextGen = (Math.max(highestGen, previous?.gen ?? 0, staged?.gen ?? 0, maxCleanupGen) % 1_000_000) + 1;
     highestGen = nextGen;
@@ -710,6 +721,7 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     }
 
     const nextStage: CacheStage = { v: CACHE_VERSION, gen: nextGen, chunks: chunks.length };
+    trackKnownGen(nextGen, chunks.length);
     await store.set(STAGE_KEY, JSON.stringify(nextStage));
 
     for (let i = 0; i < chunks.length; i++) {
@@ -820,6 +832,11 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
     }
 
     if (isFullClear) {
+      for (const [gen, chunks] of knownChunksByGen.entries()) {
+        if (!toClean.some((e) => e.gen === gen)) {
+          toClean.push({ gen, chunks });
+        }
+      }
       let persistedCleanup = false;
       if (toClean.length > 0) {
         try {
@@ -841,14 +858,17 @@ export function createMeetingsCache(store: KeyValue, options: { now?: () => numb
       let allChunksRemoved = true;
       for (const entry of toClean) {
         highestGen = Math.max(highestGen, entry.gen);
+        let entryRemoved = true;
         for (let i = 0; i < entry.chunks; i++) {
           try {
             await store.remove(chunkKey(entry.gen, i));
           } catch (err) {
+            entryRemoved = false;
             allChunksRemoved = false;
             rememberError(err);
           }
         }
+        if (entryRemoved) knownChunksByGen.delete(entry.gen);
       }
       try {
         await store.remove(STAGE_KEY);

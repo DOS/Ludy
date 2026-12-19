@@ -633,9 +633,23 @@ describe('meetings persisted tenant-scoped read cache', () => {
     expect(store.data.get('ludy.meetings.cache.meta.v1')).toBeUndefined();
     expect(store.data.get('ludy.meetings.cache.stage.v1')).toBeUndefined();
     expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBeUndefined();
+    expect([...store.data.keys()].filter((key) => key.startsWith('ludy.meetings.cache.'))).toEqual([]);
 
     store.failGet = false;
     expect(await cache.load(SERVER, 'org-alpha', 'user-1')).toBeNull();
+
+    // Also verify a cold-start cache instance (no in-memory gen tracking) still removes metadata keys fail-closed when reads throw.
+    await cache.upsertList({ ...scope, savedAt: NOW + 1, items: [m1] });
+    store.data.set('ludy.meetings.cache.stage.v1', JSON.stringify({ v: 1, gen: 9, chunks: 1 }));
+    store.data.set('ludy.meetings.cache.cleanup.v1', JSON.stringify([{ gen: 8, chunks: 1 }]));
+    const coldCache = createMeetingsCache(store, { now: () => NOW + 1 });
+    store.failGet = true;
+    await expect(coldCache.clear()).resolves.toBeUndefined();
+    expect(store.data.get('ludy.meetings.cache.meta.v1')).toBeUndefined();
+    expect(store.data.get('ludy.meetings.cache.stage.v1')).toBeUndefined();
+    expect(store.data.get('ludy.meetings.cache.cleanup.v1')).toBeUndefined();
+    store.failGet = false;
+    expect(await coldCache.load(SERVER, 'org-alpha', 'user-1')).toBeNull();
   });
 
   it('restores prior CLEANUP_KEY entries when a late-staleness abort rolls back a staged write (#10389)', async () => {
