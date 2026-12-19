@@ -518,11 +518,22 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
         step,
       });
 
-    const tamperedToken = `${qrQ1.token.slice(0, -1)}${qrQ1.token.endsWith('0') ? '1' : '0'}`;
-
     const verifyResults = await withTenantCtx(
       { v: 1, org: orgA.orgId, actor: 'user', user: orgA.staffA, role: 'member', le_scope: ['*'], flags: [] },
       async (client) => {
+        // Compute current step from Postgres transaction clock (now() is constant within this tx)
+        // so +/-1 step skew assertions never flake across a 30-second boundary.
+        const curStep = Number(
+          (
+            await client.query<{ cur_step: string }>(
+              `SELECT floor(extract(epoch from now()) / $1::integer)::bigint::text AS cur_step`,
+              [qrQ1.rotationSeconds],
+            )
+          ).rows[0]!.cur_step,
+        );
+        const currToken = makeStepToken(curStep);
+        const tamperedToken = `${currToken.slice(0, -1)}${currToken.endsWith('0') ? '1' : '0'}`;
+
         const verify = async (orgId: string, leId: string, token: string) =>
           (
             await client.query<{ valid: boolean; work_location_id: string | null }>(
@@ -532,15 +543,15 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
           ).rows[0]!;
 
         return {
-          prev: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step - 1)),
-          curr: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step)),
-          next: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step + 1)),
-          expiredOld: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step - 2)),
-          expiredFuture: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step + 2)),
+          prev: await verify(orgA.orgId, orgA.leDefault, makeStepToken(curStep - 1)),
+          curr: await verify(orgA.orgId, orgA.leDefault, currToken),
+          next: await verify(orgA.orgId, orgA.leDefault, makeStepToken(curStep + 1)),
+          expiredOld: await verify(orgA.orgId, orgA.leDefault, makeStepToken(curStep - 2)),
+          expiredFuture: await verify(orgA.orgId, orgA.leDefault, makeStepToken(curStep + 2)),
           tampered: await verify(orgA.orgId, orgA.leDefault, tamperedToken),
-          wrongEntity: await verify(orgA.orgId, leAOther, qrQ1.token),
-          wrongEntityForged: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step, { legalEntityId: leAOther })),
-          wrongOrgForged: await verify(orgA.orgId, orgA.leDefault, makeStepToken(qrQ1.step, { orgId: orgB.orgId })),
+          wrongEntity: await verify(orgA.orgId, leAOther, currToken),
+          wrongEntityForged: await verify(orgA.orgId, orgA.leDefault, makeStepToken(curStep, { legalEntityId: leAOther })),
+          wrongOrgForged: await verify(orgA.orgId, orgA.leDefault, makeStepToken(curStep, { orgId: orgB.orgId })),
         };
       },
     );
@@ -857,16 +868,20 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
       proconfig: string[] | null;
       public_exec: boolean;
       tenant_exec: boolean;
+      app_exec: boolean;
+      worker_exec: boolean;
     }>(
       `SELECT p.proname,
               p.prosecdef,
               p.proconfig,
               pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
-              pg_catalog.has_function_privilege($2::text, p.oid, 'EXECUTE') AS tenant_exec
+              pg_catalog.has_function_privilege($2::text, p.oid, 'EXECUTE') AS tenant_exec,
+              pg_catalog.has_function_privilege($3::text, p.oid, 'EXECUTE') AS app_exec,
+              pg_catalog.has_function_privilege($4::text, p.oid, 'EXECUTE') AS worker_exec
          FROM pg_catalog.pg_proc p
          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'ludy_hr' AND p.proname = ANY($1::text[])`,
-      [definerNames, dbIds.role('tenant')],
+      [definerNames, dbIds.role('tenant'), dbIds.role('app'), dbIds.role('worker')],
     );
     expect(new Set(procRows.rows.map((r) => r.proname))).toEqual(new Set(definerNames));
     expect(procRows.rows).toHaveLength(definerNames.length);
@@ -876,6 +891,10 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
       expect(row.public_exec, `${row.proname} PUBLIC execute revoked`).toBe(false);
       if (row.proname.startsWith('public_kiosk_')) {
         expect(row.tenant_exec, `${row.proname} tenant execute revoked`).toBe(false);
+        expect(row.worker_exec, `${row.proname} worker execute revoked`).toBe(false);
+        expect(row.app_exec, `${row.proname} app execute granted`).toBe(true);
+      } else {
+        expect(row.tenant_exec, `${row.proname} tenant execute granted`).toBe(true);
       }
     }
   }, 180_000);
@@ -925,7 +944,7 @@ suite('HR Stage 38B S38B-5 Kiosk PIN, Rotating QR, Offline Approval & Cross-Chan
     await o.exec(o.mgrQ1, 'hr.kiosk.pin.set', { employeeId: empErased, kioskCode: 'NV0099', pin: '778899' });
 
     // 1. Query token rejection (400) + strict security headers
-    for (const qKey of ['token', 'kioskToken', 'kiosk_token']) {
+    for (const qKey of ['token', 'kioskToken', 'kiosk_token', 'access_token']) {
       const qRes = await kioskPost(http, `/api/hr/kiosk/status?${qKey}=${encodeURIComponent(devQ1.token)}`, {});
       expect(qRes.status).toBe(400);
       expectKioskSecurityHeaders(qRes);

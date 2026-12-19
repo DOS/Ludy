@@ -366,6 +366,7 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
     expect(hasForbiddenQueryToken('?token=lksk_secret')).toBe(true);
     expect(hasForbiddenQueryToken('?kioskToken=lksk_secret')).toBe(true);
     expect(hasForbiddenQueryToken('?kiosk_token=lksk_secret')).toBe(true);
+    expect(hasForbiddenQueryToken('?access_token=lksk_secret')).toBe(true);
     expect(hasForbiddenQueryToken('?lang=vi')).toBe(false);
   });
 
@@ -640,11 +641,15 @@ describe('HR Stage 38B S38B-5 Web cross-channel security & compliance verificati
     });
 
     for (let i = 0; i < 30; i += 1) {
-      if (containerViewer.querySelector('[data-testid="coworker-chat-status"]') !== null) break;
+      const feedState = state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }]);
+      if (containerViewer.querySelector('[data-testid="coworker-chat-status"]') !== null && feedState?.status === 'error') {
+        break;
+      }
       await act(async () => {
         await Promise.resolve();
       });
     }
+    expect(state.qc.getQueryState(['hr', 'today', 'actionFeed', { windowDays: 30 }])?.status).toBe('error');
     expect(containerViewer.querySelectorAll('[data-testid="vy-rail-hr-watch"]')).toHaveLength(0);
   });
 
