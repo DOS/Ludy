@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const PRELOAD_PATH = fileURLToPath(new URL('../src/workspace-preload.cjs', import.meta.url));
-const PRELOAD_SOURCE = readFileSync(PRELOAD_PATH, 'utf8');
+const PRELOAD_SOURCE = readFileSync(PRELOAD_PATH, 'utf8').replace(/\r\n/g, '\n');
 
 interface WorkspaceBridgeApi {
   readonly setBadgeCount: (count: unknown) => void;
