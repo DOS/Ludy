@@ -637,6 +637,29 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectHandoverClientSummary: async () => ({
+      output: {
+        clientSummaryMd:
+          '## Tom tat ban giao Website Ban Hang SME\n\nTinh den 19/12/2026 da hoan thanh 1/1 moc tien do voi 40 gio thuc hien va tong hoa don 20.000.000 VND.',
+        highlights: ['Hoan thanh 1/1 moc tien do va 1/1 hang muc ban giao.', 'Tong hoa don 20.000.000 VND.'],
+      },
+      usage: zeroUsage,
+    }),
+    projectHandoverRetroDraft: async () => ({
+      output: {
+        retroWentWell: '- Hoan thanh 8/10 cong viec va 1/2 moc voi 36 gio tinh phi.',
+        retroImprove: '- Con 2 cong viec qua han va 4 gio khong tinh phi tren tong 40 gio.',
+        retroActionItems: [
+          {
+            title: 'Chuan hoa checklist ban giao giua moc',
+            owner: null,
+            dueDate: null,
+            createSop: true,
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
