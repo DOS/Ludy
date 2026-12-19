@@ -20,6 +20,7 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -27,7 +28,7 @@ import { copyText, documentRequestShareUrl } from '../lib/document-request-link.
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { CoworkerAttribution } from './proposal-surface.tsx';
-import { Empty, LoadError, MoneyText, PeekSheet, Spinner } from './ui.tsx';
+import { Empty, LoadError, MoneyText, PeekSheet } from './ui.tsx';
 
 export type DocumentRequestFilter = 'all' | 'active' | 'completed' | 'cancelled';
 
@@ -155,7 +156,6 @@ function RequestDetailBody({
   rotatedLinkUrl,
   onApproveMatch,
   approvingKey,
-  approveFeedback,
   onCopyReminder,
   onRemind,
   reminding,
@@ -170,7 +170,6 @@ function RequestDetailBody({
   rotatedLinkUrl: string | null;
   onApproveMatch: (itemId: string, documentId: string) => void;
   approvingKey: string | null;
-  approveFeedback: ApproveMatchFeedback | null;
   onCopyReminder: (text: string) => void;
   onRemind: () => void;
   reminding: boolean;
@@ -196,36 +195,10 @@ function RequestDetailBody({
 
   return (
     <div className="mt-3 space-y-3 border-t border-border pt-3" data-testid={`doc-request-detail-${row.id}`}>
-      {approveFeedback && approveFeedback.requestId === row.id && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
-          data-testid={`doc-request-match-feedback-${row.id}`}
-        >
-          <span>
-            {approveFeedback.outcome === 'proposal_created'
-              ? t('proposalCreatedSuccess')
-              : approveFeedback.requestCompleted
-                ? t('matchedAndCompleted')
-                : t('matchedSuccess')}
-          </span>
-          {approveFeedback.outcome === 'proposal_created' && (
-            <Link
-              to="/$slug/inbox"
-              params={{ slug }}
-              search={{ status: 'pending' }}
-              className="inline-flex min-h-11 items-center font-medium text-link hover:underline"
-            >
-              {t('openInboxLink')}
-            </Link>
-          )}
-        </div>
-      )}
-
       {candidatesQuery.isPending ? (
-        <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
-          <Spinner />
-          <span>{t('loadingCandidates')}</span>
+        <div className="space-y-2 py-2" aria-busy="true" aria-label={t('loadingCandidates')}>
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
         </div>
       ) : candidatesQuery.isError ? (
         <LoadError
@@ -698,7 +671,10 @@ export function DocumentRequestListPanel({
   };
   const filteredRows = filterDocumentRequests(rows, filter);
   const mutatingLinkOrCancel =
-    rotateLinkMutation.isPending || revokeLinkMutation.isPending || cancelMutation.isPending;
+    approveMatchMutation.isPending ||
+    rotateLinkMutation.isPending ||
+    revokeLinkMutation.isPending ||
+    cancelMutation.isPending;
 
   return (
     <>
@@ -741,6 +717,32 @@ export function DocumentRequestListPanel({
           >
             {copyStatus}
           </div>
+
+          {approveFeedback && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
+              data-testid={`doc-request-match-feedback-${approveFeedback.requestId}`}
+            >
+              <span>
+                {approveFeedback.outcome === 'proposal_created'
+                  ? t('proposalCreatedSuccess')
+                  : approveFeedback.requestCompleted
+                    ? t('matchedAndCompleted')
+                    : t('matchedSuccess')}
+              </span>
+              {approveFeedback.outcome === 'proposal_created' && (
+                <Link
+                  to="/$slug/inbox"
+                  params={{ slug }}
+                  search={{ status: 'pending' }}
+                  className="inline-flex min-h-11 items-center font-medium text-link hover:underline"
+                >
+                  {t('openInboxLink')}
+                </Link>
+              )}
+            </div>
+          )}
 
           {rotatedLink && (
             <div
@@ -798,9 +800,9 @@ export function DocumentRequestListPanel({
           </div>
 
           {listQuery.isPending ? (
-            <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-              <Spinner />
-              <span>{t('loadingList')}</span>
+            <div className="space-y-3 py-2" aria-busy="true" aria-label={t('loadingList')}>
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-20 w-full" />
             </div>
           ) : listQuery.isError ? (
             <LoadError
@@ -888,7 +890,6 @@ export function DocumentRequestListPanel({
                             approveMatchMutation.mutate({ requestId: row.id, itemId, documentId })
                           }
                           approvingKey={approvingKey}
-                          approveFeedback={approveFeedback}
                           onCopyReminder={(text) => void handleCopy(text, t('copiedReminder'))}
                           onRemind={() => remindMutation.mutate(row.id)}
                           reminding={remindMutation.isPending && remindMutation.variables === row.id}

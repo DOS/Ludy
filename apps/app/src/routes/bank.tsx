@@ -1514,10 +1514,10 @@ export function BankPage() {
               void navigate({
                 to: '/$slug/bank',
                 params: { slug },
-                search: (prev: { account?: string; month?: string; docRequests?: 'open' }) => ({
-                  ...prev,
-                  docRequests: undefined,
-                }),
+                search: (prev: { account?: string; month?: string; docRequests?: 'open' }) => {
+                  const { docRequests: _omit, ...rest } = prev;
+                  return rest;
+                },
                 replace: true,
               });
             }

@@ -53547,7 +53547,7 @@ export const vi = {
     emptyFiltered: 'Không có yêu cầu nào trong nhóm trạng thái này.',
     loadingList: 'Đang tải danh sách yêu cầu chứng từ...',
     loadingCandidates: 'Đang tải chứng từ và gợi ý khớp...',
-    lyNoteTitle: 'Ghi chú từ Ly (chỉ đọc)',
+    lyNoteTitle: 'Ghi chú đối chiếu (chỉ đọc)',
     deterministicNoteTitle: 'Ghi chú đối chiếu tự động',
     generalFilesTitle: 'Tệp tải lên chung ({count})',
     itemFilesTitle: 'Tệp đã nhận cho dòng này ({count})',

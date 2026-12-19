@@ -53543,7 +53543,7 @@ export const en = {
     emptyFiltered: 'No requests match this status filter.',
     loadingList: 'Loading document requests...',
     loadingCandidates: 'Loading uploaded files and match candidates...',
-    lyNoteTitle: 'Ly review note (read-only)',
+    lyNoteTitle: 'Review note (read-only)',
     deterministicNoteTitle: 'Automated matching note',
     generalFilesTitle: 'General uploaded files ({count})',
     itemFilesTitle: 'Files received for this line ({count})',

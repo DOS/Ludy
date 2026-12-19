@@ -391,7 +391,7 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
     expect(html).toContain('Điểm khớp: 96/100');
     expect(html).toContain('Duyệt &amp; Khớp');
     expect(html).toContain(`data-testid="approve-match-${ITEM_ID}-${DOC_ID}"`);
-    expect(html).toContain('Ghi chú từ Ly (chỉ đọc)');
+    expect(html).toContain('Ghi chú đối chiếu (chỉ đọc)');
     expect(html).toContain('Hoa don 000123 khop dung so tien va ngay chung tu.');
     expect(html).toContain('Sao chép tin nhắc Zalo');
     expect(html).toContain('Ghi nhận đã nhắc');
@@ -415,7 +415,7 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
 
     expect(html).toContain('Ghi chú đối chiếu tự động');
     expect(html).toContain('He thong tim thay 1 chung tu khop chinh xac so tien.');
-    expect(html).not.toContain('Ghi chú từ Ly (chỉ đọc)');
+    expect(html).not.toContain('Ghi chú đối chiếu (chỉ đọc)');
     expect(html).toContain('Duyệt &amp; Khớp');
     expect(html).not.toContain('Hỏi Ly');
   });
