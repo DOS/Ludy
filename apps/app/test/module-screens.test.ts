@@ -119,6 +119,7 @@ describe('module screens against the router (#1652)', () => {
       '/clients',
       '/connect',
       '/connect/done',
+      '/kiosk',
       '/login',
       '/marketplace/oauth/$provider/callback',
       '/meetings/oauth/$provider/callback',

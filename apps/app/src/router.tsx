@@ -550,9 +550,7 @@ const publicPreboardingRoute = createRoute({
 const hrKioskRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/kiosk',
-  beforeLoad: () => {
-    if (!getConfig().modules.includes('hr')) throw notFound();
-  },
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: HrKioskPage,
 });
 

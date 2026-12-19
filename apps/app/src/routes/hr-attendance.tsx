@@ -617,11 +617,15 @@ export function HrAttendancePage() {
   const workLocationsQ = useQuery({
     ...orpc.hr.workLocations.list.queryOptions({
       input: {
-        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
+        ...(activeEntityId
+          ? { legalEntityId: activeEntityId }
+          : l1KioskOfflineQ.data?.legalEntityId
+            ? { legalEntityId: l1KioskOfflineQ.data.legalEntityId }
+            : {}),
         includeArchived: false,
       },
     }),
-    enabled: canManage,
+    enabled: canManage || Boolean(l1KioskOfflineQ.data),
     retry: false,
     staleTime: 30_000,
   });
@@ -778,8 +782,17 @@ export function HrAttendancePage() {
             )}
             {showKiosk && l1KioskOfflineQ.data && (
               <TabsContent id="hr-attendance-member-tabpanel-kiosk" value="kiosk" className="space-y-6">
-                <HrKioskOfflineQueue legalEntityId={l1KioskOfflineQ.data.legalEntityId} />
-                <HrKioskPanel legalEntityId={l1KioskOfflineQ.data.legalEntityId} canManage={false} />
+                <HrKioskOfflineQueue
+                  key={`member-offline-${l1KioskOfflineQ.data.legalEntityId}`}
+                  legalEntityId={l1KioskOfflineQ.data.legalEntityId}
+                  workLocations={workLocationsQ.data?.locations ?? []}
+                />
+                <HrKioskPanel
+                  key={`member-kiosk-${l1KioskOfflineQ.data.legalEntityId}`}
+                  legalEntityId={l1KioskOfflineQ.data.legalEntityId}
+                  workLocations={workLocationsQ.data?.locations ?? []}
+                  canManage={false}
+                />
               </TabsContent>
             )}
           </Tabs>

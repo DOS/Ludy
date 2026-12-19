@@ -13,7 +13,7 @@ import {
   type HrWorkLocationView,
 } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -67,21 +67,28 @@ export function HrKioskPanel({
   onChanged?: () => Promise<void>;
 }) {
   const t = useTranslations('hrAttendance.kiosk');
+  const tCommon = useTranslations('common');
   const f = useFormat();
 
-  const [selectedBranchId, setSelectedBranchId] = useState('');
-  const [rotationSeconds, setRotationSeconds] = useState<HrRotatingQrInterval>(45);
+  const [selectedBranchId, setSelectedBranchId] = useState(() =>
+    !canManage && workLocations.length > 0 ? workLocations[0]!.id : '',
+  );
+  const [rotationSeconds, setRotationSeconds] = useState<HrRotatingQrInterval>(30);
   const [qrEnabled, setQrEnabled] = useState(false);
   const [fullscreenQrOpen, setFullscreenQrOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastRefetchedExpRef = useRef<string | null>(null);
 
   // Device pairing state
   const [includeRevoked, setIncludeRevoked] = useState(false);
   const [pairFormOpen, setPairFormOpen] = useState(false);
   const [deviceName, setDeviceName] = useState('');
-  const [deviceBranchId, setDeviceBranchId] = useState('');
+  const [deviceBranchId, setDeviceBranchId] = useState(() =>
+    !canManage && workLocations.length > 0 ? workLocations[0]!.id : '',
+  );
   const [devicePinEnabled, setDevicePinEnabled] = useState(true);
   const [deviceQrEnabled, setDeviceQrEnabled] = useState(true);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   // Plaintext token shown ONCE on pair/rotateToken; wiped on dismiss, entity switch, or unmount.
   const [oneTimePair, setOneTimePair] = useState<HrKioskDevicePairResult | null>(null);
   const [copiedKind, setCopiedKind] = useState<'token' | 'url' | null>(null);
@@ -91,13 +98,26 @@ export function HrKioskPanel({
   const [editKioskCode, setEditKioskCode] = useState('');
   const [editPin, setEditPin] = useState('');
 
+  // Keep branch managers scoped to a valid workLocationId once workLocations load.
+  useEffect(() => {
+    if (canManage || workLocations.length === 0) return;
+    if (!selectedBranchId || !workLocations.some((loc) => loc.id === selectedBranchId)) {
+      setSelectedBranchId(workLocations[0]!.id);
+    }
+    if (!deviceBranchId || !workLocations.some((loc) => loc.id === deviceBranchId)) {
+      setDeviceBranchId(workLocations[0]!.id);
+    }
+  }, [canManage, workLocations, selectedBranchId, deviceBranchId]);
+
   // Reset sensitive one-time state whenever legalEntityId changes or unmounts.
   useEffect(() => {
     setOneTimePair(null);
     setCopiedKind(null);
+    setConfirmRevokeId(null);
     setEditingPinEmp(null);
     setEditKioskCode('');
     setEditPin('');
+    lastRefetchedExpRef.current = null;
     return () => {
       setOneTimePair(null);
       setEditPin('');
@@ -110,24 +130,39 @@ export function HrKioskPanel({
     return () => clearInterval(id);
   }, [qrEnabled]);
 
+  const effectiveBranchId = selectedBranchId || (!canManage && workLocations.length > 0 ? workLocations[0]!.id : '');
+  const canQueryRotatingQr = qrEnabled && (canManage || Boolean(effectiveBranchId));
+
+  // Omit rotationSeconds on get so existing 30s/45s/60s branch secrets never throw 409 HR_ROTATING_QR_INTERVAL_MISMATCH.
   const rotatingQrQ = useQuery({
     ...orpc.hr.attendance.qr.rotating.get.queryOptions({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
-        ...(selectedBranchId ? { workLocationId: selectedBranchId } : {}),
-        rotationSeconds,
+        ...(effectiveBranchId ? { workLocationId: effectiveBranchId } : {}),
       },
     }),
-    enabled: qrEnabled,
-    refetchInterval: qrEnabled ? Math.max(10_000, (rotationSeconds - 5) * 1_000) : false,
+    enabled: canQueryRotatingQr,
+    refetchInterval: (query) => {
+      if (!canQueryRotatingQr || query.state.status === 'error') return false;
+      const secs = query.state.data?.rotationSeconds ?? 30;
+      return Math.max(10_000, (secs - 5) * 1_000);
+    },
     retry: false,
   });
+
+  // Sync interval selector with active secret's rotationSeconds once fetched.
+  const loadedRotationSeconds = rotatingQrQ.data?.rotationSeconds;
+  useEffect(() => {
+    if (loadedRotationSeconds) {
+      setRotationSeconds(loadedRotationSeconds);
+    }
+  }, [loadedRotationSeconds]);
 
   const devicesQ = useQuery({
     ...orpc.hr.kiosk.device.list.queryOptions({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
-        ...(selectedBranchId ? { workLocationId: selectedBranchId } : {}),
+        ...(effectiveBranchId ? { workLocationId: effectiveBranchId } : {}),
         includeRevoked,
       },
     }),
@@ -138,23 +173,42 @@ export function HrKioskPanel({
     ...orpc.hr.kiosk.pin.list.queryOptions({
       input: {
         ...(legalEntityId ? { legalEntityId } : {}),
-        ...(selectedBranchId ? { workLocationId: selectedBranchId } : {}),
+        ...(effectiveBranchId ? { workLocationId: effectiveBranchId } : {}),
       },
     }),
     retry: false,
   });
 
+  const rotatingQrExpiresAt = rotatingQrQ.data?.expiresAt ?? null;
   const qrSecondsLeft = useMemo(() => {
-    const exp = rotatingQrQ.data?.expiresAt ? Date.parse(rotatingQrQ.data.expiresAt) : Number.NaN;
+    const exp = rotatingQrExpiresAt ? Date.parse(rotatingQrExpiresAt) : Number.NaN;
     if (!Number.isFinite(exp)) return null;
     return Math.max(0, Math.ceil((exp - nowMs) / 1_000));
-  }, [rotatingQrQ.data?.expiresAt, nowMs]);
+  }, [rotatingQrExpiresAt, nowMs]);
 
+  const refetchRotatingQr = rotatingQrQ.refetch;
+  const rotatingQrIsError = rotatingQrQ.isError;
+  const rotatingQrIsFetching = rotatingQrQ.isFetching;
   useEffect(() => {
-    if (qrEnabled && qrSecondsLeft === 0 && !rotatingQrQ.isFetching) {
-      void rotatingQrQ.refetch();
+    if (
+      canQueryRotatingQr &&
+      qrSecondsLeft === 0 &&
+      rotatingQrExpiresAt &&
+      !rotatingQrIsFetching &&
+      !rotatingQrIsError &&
+      lastRefetchedExpRef.current !== rotatingQrExpiresAt
+    ) {
+      lastRefetchedExpRef.current = rotatingQrExpiresAt;
+      void refetchRotatingQr();
     }
-  }, [qrEnabled, qrSecondsLeft, rotatingQrQ]);
+  }, [
+    canQueryRotatingQr,
+    qrSecondsLeft,
+    rotatingQrExpiresAt,
+    rotatingQrIsFetching,
+    rotatingQrIsError,
+    refetchRotatingQr,
+  ]);
 
   const qrSvg = useMemo(() => {
     const token = rotatingQrQ.data?.token;
@@ -302,10 +356,12 @@ export function HrKioskPanel({
   const handlePairSubmit = (e: FormEvent) => {
     e.preventDefault();
     const cleanName = deviceName.trim();
+    const targetBranchId = deviceBranchId || (!canManage ? effectiveBranchId : '');
     if (!cleanName || (!devicePinEnabled && !deviceQrEnabled)) return;
+    if (!canManage && !targetBranchId) return;
     pairDeviceMut.mutate({
       ...(legalEntityId ? { legalEntityId } : {}),
-      ...(deviceBranchId ? { workLocationId: deviceBranchId } : {}),
+      ...(targetBranchId ? { workLocationId: targetBranchId } : {}),
       deviceName: cleanName,
       pinEnabled: devicePinEnabled,
       qrEnabled: deviceQrEnabled,
@@ -353,12 +409,12 @@ export function HrKioskPanel({
           </Label>
           <NativeSelect
             id="hr-kiosk-branch-filter"
-            value={selectedBranchId}
+            value={effectiveBranchId}
             onChange={(e) => setSelectedBranchId(e.target.value)}
             className={`w-64 ${PHONE_SELECT_TARGET}`}
             data-testid="hr-kiosk-branch-filter"
           >
-            <NativeSelectOption value="">{t('branchAllOption')}</NativeSelectOption>
+            {canManage && <NativeSelectOption value="">{t('branchAllOption')}</NativeSelectOption>}
             {workLocations.map((loc) => (
               <NativeSelectOption key={loc.id} value={loc.id}>
                 {loc.name} ({loc.code})
@@ -401,7 +457,7 @@ export function HrKioskPanel({
             >
               {qrEnabled ? t('rotatingQr.hideLiveBtn') : t('rotatingQr.showLiveBtn')}
             </Button>
-            {canManage && (
+            {(canManage || Boolean(effectiveBranchId)) && (
               <Button
                 type="button"
                 variant="outline"
@@ -410,7 +466,7 @@ export function HrKioskPanel({
                 onClick={() =>
                   rotateSecretMut.mutate({
                     ...(legalEntityId ? { legalEntityId } : {}),
-                    ...(selectedBranchId ? { workLocationId: selectedBranchId } : {}),
+                    ...(effectiveBranchId ? { workLocationId: effectiveBranchId } : {}),
                     rotationSeconds,
                   })
                 }
@@ -475,7 +531,11 @@ export function HrKioskPanel({
         )}
 
         <Dialog open={fullscreenQrOpen} onOpenChange={setFullscreenQrOpen}>
-          <DialogContent className="max-w-md text-center" data-testid="hr-kiosk-qr-fullscreen-dialog">
+          <DialogContent
+            className="max-w-md text-center"
+            closeLabel={tCommon('close')}
+            data-testid="hr-kiosk-qr-fullscreen-dialog"
+          >
             <DialogHeader>
               <DialogTitle>{t('rotatingQr.fullscreenTitle')}</DialogTitle>
               <DialogDescription>{t('rotatingQr.antiScreenshotNote')}</DialogDescription>
@@ -618,12 +678,12 @@ export function HrKioskPanel({
                   </Label>
                   <NativeSelect
                     id="hr-kiosk-device-branch"
-                    value={deviceBranchId}
+                    value={deviceBranchId || (!canManage ? effectiveBranchId : '')}
                     onChange={(e) => setDeviceBranchId(e.target.value)}
                     className={`mt-1 w-full ${PHONE_SELECT_TARGET}`}
                     data-testid="hr-kiosk-device-branch-select"
                   >
-                    <NativeSelectOption value="">{t('branchDefaultOption')}</NativeSelectOption>
+                    {canManage && <NativeSelectOption value="">{t('branchDefaultOption')}</NativeSelectOption>}
                     {workLocations.map((loc) => (
                       <NativeSelectOption key={loc.id} value={loc.id}>
                         {loc.name} ({loc.code})
@@ -736,17 +796,45 @@ export function HrKioskPanel({
                           >
                             {t('devices.rotateBtn')}
                           </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className={PHONE_TARGET}
-                            loading={revokeDeviceMut.isPending && revokeDeviceMut.variables === dev.id}
-                            onClick={() => revokeDeviceMut.mutate(dev.id)}
-                            data-testid={`hr-kiosk-device-revoke-${dev.id}`}
-                          >
-                            {t('devices.revokeBtn')}
-                          </Button>
+                          {confirmRevokeId === dev.id ? (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                className={PHONE_TARGET}
+                                loading={revokeDeviceMut.isPending && revokeDeviceMut.variables === dev.id}
+                                onClick={() => {
+                                  setConfirmRevokeId(null);
+                                  revokeDeviceMut.mutate(dev.id);
+                                }}
+                                data-testid={`hr-kiosk-device-revoke-confirm-${dev.id}`}
+                              >
+                                {t('devices.confirmRevokeBtn')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className={PHONE_TARGET}
+                                onClick={() => setConfirmRevokeId(null)}
+                              >
+                                {t('devices.cancelBtn')}
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className={PHONE_TARGET}
+                              loading={revokeDeviceMut.isPending && revokeDeviceMut.variables === dev.id}
+                              onClick={() => setConfirmRevokeId(dev.id)}
+                              data-testid={`hr-kiosk-device-revoke-${dev.id}`}
+                            >
+                              {t('devices.revokeBtn')}
+                            </Button>
+                          )}
                         </div>
                       )}
                     </TableCell>
