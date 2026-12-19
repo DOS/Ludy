@@ -87,16 +87,8 @@ interface PendingNoIdempotency {
   expires: string;
 }
 // #9888 (Wave 5B-1): finance.balance_confirmation.create and finance.balance_confirmation.link_rotate graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
-  'hr.kiosk.device.pair': {
-    reason: '#10094 (Stage 38B S38B-1: returns one-time plaintext kiosk device pairing token; only token_sha256 is stored)',
-    expires: '2027-07-31',
-  },
-  'hr.kiosk.device.rotateToken': {
-    reason: '#10094 (Stage 38B S38B-1: returns one-time plaintext rotated kiosk device token; only token_sha256 is stored)',
-    expires: '2027-07-31',
-  },
-};
+// #10094 (Stage 38B S38B-1): hr.kiosk.device.pair and hr.kiosk.device.rotateToken graduated to active list below.
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
@@ -132,6 +124,8 @@ describe('commands that declare noIdempotency (#3428)', () => {
     'finance.document_request.link_rotate',
     'finance.marketplace_connection.push_hook_set',
     'hr.attendance.qr.rotate',
+    'hr.kiosk.device.pair',
+    'hr.kiosk.device.rotateToken',
     'hr.preboarding.invite.create',
     'hr.recruiting.interview_booking.create',
     'meetings.bot.start',

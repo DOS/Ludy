@@ -41,9 +41,9 @@ export const hrManifest = defineModule({
         ['org_id', 'id', 'legal_entity_id', 'vendor_format', 'file_sha256', 'period_month', 'total_rows', 'matched_employees', 'imported_logs', 'skipped_duplicates', 'anomaly_count', 'error_count', 'status', 'imported_by', 'committed_at', 'created_at', 'updated_at'],
         { source_filename: 'pii' },
       ),
-      // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B, #9861 Stage 38A): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
+      // Daily attendance check-in/out logs (#4447 Stage 5C, #5423 Stage 8B, #9861 Stage 38A, #10094 Stage 38B): note is optional free-text cleared on employee erasure; geofence columns store pass/out-of-zone summary only (zero coordinates or BSSID).
       attendance_log: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'work_location_id', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'work_date', 'checked_in_at', 'checked_out_at', 'check_in_method', 'worked_minutes', 'status', 'geofence_id', 'geofence_status', 'geofence_distance_meters', 'wifi_verified', 'checkout_geofence_status', 'checkout_distance_meters', 'checkout_wifi_verified', 'exception_status', 'exception_decided_by', 'exception_decided_at', 'work_location_id', 'kiosk_device_id', 'offline_queued', 'qr_mode', 'created_by', 'created_at', 'updated_at'],
         { note: 'pii' },
       ),
       // Office attendance QR secret hashes per legal entity (#4447 Stage 5C): SHA-256 secret hashes, owner/admin only.
@@ -61,6 +61,11 @@ export const hrManifest = defineModule({
           ludy_total_employer_contrib: 'sensitive',
           discrepancies_json: 'sensitive',
         },
+      ),
+      // Per-branch rotating anti-buddy-punch QR HMAC secrets (#10094 Stage 38B S38B-1): definer-only MACHINERY, zero login-role grants.
+      branch_qr_secret: columns(
+        ['org_id', 'id', 'legal_entity_id', 'work_location_id', 'rotation_seconds', 'active', 'created_by', 'created_at', 'updated_at'],
+        { hmac_key: 'sensitive' },
       ),
       // Post-trip expense reimbursement line items (#5420 Stage 8A): `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`), omitted from `ctx.audit` so employee figures never enter WORM `audit_event`.
       business_trip_expense: columns(
@@ -283,6 +288,11 @@ export const hrManifest = defineModule({
         ],
         { title: 'pii', issuer: 'pii', notes: 'pii' },
       ),
+      // Salted scrypt employee kiosk PIN credentials (#10094 Stage 38B S38B-1): definer-only MACHINERY, zero login-role grants, wiped on employee erasure.
+      employee_kiosk_pin: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'kiosk_code', 'failed_attempts', 'locked_until', 'updated_by', 'created_at', 'updated_at'],
+        { pin_salt: 'sensitive', pin_hash: 'sensitive' },
+      ),
       // Employee self-service profile and bank-account change requests (#6515 Stage 11C S11-3): linked employee submits/cancels, HR owner/admin reviews (with step-up MFA on bank_account approval).
       employee_profile_change_request: columns(
         ['org_id', 'id', 'legal_entity_id', 'employee_id', 'requester_user_id', 'request_kind', 'status', 'decided_by', 'decided_at', 'created_by', 'created_at', 'updated_at'],
@@ -413,6 +423,16 @@ export const hrManifest = defineModule({
         'created_at',
         'updated_at',
       ]),
+      // Paired branch kiosk devices (#10094 Stage 38B S38B-1): SHA-256 token hash only, owner/admin or branch manager scoped.
+      kiosk_device: columns(
+        ['org_id', 'id', 'legal_entity_id', 'work_location_id', 'device_name', 'pin_enabled', 'qr_enabled', 'status', 'last_seen_at', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
+        { token_sha256: 'sensitive' },
+      ),
+      // Offline kiosk punch staging queue (#10094 Stage 38B S38B-1): inserted only via public_kiosk_offline_enqueue definer, reviewed by owner/admin or branch manager; review_note cleared on employee erasure.
+      kiosk_offline_punch: columns(
+        ['org_id', 'id', 'legal_entity_id', 'kiosk_device_id', 'employee_id', 'client_punch_id', 'punch_kind', 'device_recorded_at', 'server_received_at', 'clock_skew_seconds', 'pin_verified', 'review_status', 'reviewed_by', 'reviewed_at', 'attendance_log_id', 'created_at', 'updated_at'],
+        { review_note: 'pii' },
+      ),
       // KPI bonus and sales commission entries reviewed by owner/admin before rolling into draft payroll (#5424 Stage 8C).
       // `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`): Stage 8C commands omit raw `amount` from `ctx.audit` so employee monetary figures never enter WORM `audit_event`, while DB RLS, `sensitive: true` read queries, and `OWNER_RUN_EXPORT_TABLES` restrict access.
       kpi_commission_entry: columns(
@@ -750,6 +770,7 @@ export const hrManifest = defineModule({
     { type: 'hr.attendance_log', table: 'attendance_log', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.attendance_qr_config', table: 'attendance_qr_config', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.bhxh_c12_reconcile', table: 'bhxh_c12_reconcile', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.branch_qr_secret', table: 'branch_qr_secret', legalEntityScoped: true, audit: 'command' },
     // Employee business trip requests and post-trip expense reimbursements (#4527 Stage 6B, #5420 Stage 8A).
     { type: 'hr.business_trip_expense', table: 'business_trip_expense', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.business_trip_request', table: 'business_trip_request', legalEntityScoped: true, audit: 'command' },
@@ -769,6 +790,7 @@ export const hrManifest = defineModule({
     { type: 'hr.employee_asset_handover', table: 'employee_asset_handover', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_certificate', table: 'employee_certificate', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_document', table: 'employee_document', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.employee_kiosk_pin', table: 'employee_kiosk_pin', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_profile_change_request', table: 'employee_profile_change_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employee_recognition_discipline', table: 'employee_recognition_discipline', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.employment_letter_request', table: 'employment_letter_request', legalEntityScoped: true, audit: 'command' },
@@ -776,6 +798,8 @@ export const hrManifest = defineModule({
     { type: 'hr.interview_scorecard', table: 'interview_scorecard', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_offer', table: 'job_offer', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.job_opening', table: 'job_opening', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.kiosk_device', table: 'kiosk_device', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.kiosk_offline_punch', table: 'kiosk_offline_punch', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.kpi_commission_entry', table: 'kpi_commission_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.leave_carryover_entry', table: 'leave_carryover_entry', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.leave_request', table: 'leave_request', legalEntityScoped: true, audit: 'command' },

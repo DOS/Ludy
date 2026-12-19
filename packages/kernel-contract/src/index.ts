@@ -212,6 +212,7 @@ export * from './crm.ts';
 export * from './hr.ts';
 export * from './hr-leave.ts';
 export * from './hr-attendance.ts';
+export * from './hr-kiosk.ts';
 export * from './hr-shifts.ts';
 export * from './hr-work-locations.ts';
 export * from './hr-branch-ops.ts';

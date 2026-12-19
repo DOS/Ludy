@@ -8286,6 +8286,7 @@ export const en = {
         web: 'Web / PWA',
         qr: 'Office QR',
         manual: 'Adjusted',
+        kiosk_pin: 'Kiosk PIN',
       },
       statuses: {
         present: 'Present',

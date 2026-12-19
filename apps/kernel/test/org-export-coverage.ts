@@ -73,6 +73,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_projects.github_sync_delivery': 'idempotent inbound/outbound GitHub sync delivery metadata ledger: definer-only operational machinery',
   'ludy_projects.task_attachment_blob_cleanup': 'async BlobStore deletion sweep queue for deleted project task attachments (#6340): definer-only machinery',
   'ludy_hr.attendance_qr_config': 'office attendance QR check-in SHA-256 secret hashes: operational credential config',
+  'ludy_hr.branch_qr_secret': 'per-branch 256-bit HMAC keys for rotating attendance QR tokens (#10094 Stage 38B): definer-only credential machinery',
+  'ludy_hr.employee_kiosk_pin': 'salted scrypt hashes and salts for employee kiosk attendance PINs (#10094 Stage 38B): definer-only credential machinery, wiped on employee erasure',
   'ludy_hr.chat_channel_target': 'sealed Telegram Bot token / Slack webhook envelopes for HR chat notifications: credentials, definer-only',
   'ludy_hr.interview_booking_link': '1-time candidate interview slot-picker token hashes: credentials',
   'ludy_hr.preboarding_invite': '1-time public pre-boarding token hashes and staged employee onboarding PII before payroll_employee approval: credentials and transient staging',

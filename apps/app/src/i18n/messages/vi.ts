@@ -8307,6 +8307,7 @@ export const vi = {
         web: 'Web / PWA',
         qr: 'QR văn phòng',
         manual: 'Điều chỉnh',
+        kiosk_pin: 'PIN Kiosk',
       },
       statuses: {
         present: 'Đủ công',

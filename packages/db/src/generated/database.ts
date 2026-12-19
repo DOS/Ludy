@@ -243,6 +243,8 @@ export interface LudyHrSchema {
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
+  'ludy_hr.kiosk_device': HrKioskDeviceTable;
+  'ludy_hr.kiosk_offline_punch': HrKioskOfflinePunchTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
@@ -4046,6 +4048,9 @@ export interface HrAttendanceLogTable {
   exception_decided_by: string | null;
   exception_decided_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   work_location_id: string | null;
+  kiosk_device_id: ColumnType<string | null, string | null, NotGranted>;
+  offline_queued: ColumnType<boolean, boolean | undefined, NotGranted>;
+  qr_mode: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_hr.attendance_qr_config */
@@ -4643,6 +4648,47 @@ export interface HrJobOpeningTable {
   public_enabled: Generated<boolean>;
   public_description: string | null;
   work_location: string | null;
+}
+
+/** ludy_hr.kiosk_device */
+export interface HrKioskDeviceTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  work_location_id: string | null;
+  device_name: string;
+  token_sha256: string;
+  pin_enabled: Generated<boolean>;
+  qr_enabled: Generated<boolean>;
+  status: Generated<string>;
+  last_seen_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_by: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.kiosk_offline_punch */
+export interface HrKioskOfflinePunchTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  legal_entity_id: ColumnType<string, NotGranted, NotGranted>;
+  kiosk_device_id: ColumnType<string, NotGranted, NotGranted>;
+  employee_id: ColumnType<string, NotGranted, NotGranted>;
+  client_punch_id: ColumnType<string, NotGranted, NotGranted>;
+  punch_kind: ColumnType<string, NotGranted, NotGranted>;
+  device_recorded_at: ColumnType<Date, NotGranted, NotGranted>;
+  server_received_at: ColumnType<Date, NotGranted, NotGranted>;
+  clock_skew_seconds: ColumnType<number, NotGranted, NotGranted>;
+  pin_verified: ColumnType<boolean, NotGranted, NotGranted>;
+  review_status: ColumnType<string, NotGranted, string>;
+  reviewed_by: ColumnType<string | null, NotGranted, string | null>;
+  reviewed_at: ColumnType<Date | null, NotGranted, Date | string | null>;
+  review_note: ColumnType<string | null, NotGranted, string | null>;
+  attendance_log_id: ColumnType<string | null, NotGranted, string | null>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+  updated_at: ColumnType<Date, NotGranted, Date | string>;
 }
 
 /** ludy_hr.kpi_commission_entry */

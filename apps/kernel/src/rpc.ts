@@ -3166,6 +3166,12 @@ export function createRpcHandler(
             cancel: os.hr.self.attendance.corrections.cancel.handler(hrCommand('hr.self.attendance.corrections.cancel')),
           },
         },
+        kiosk: {
+          pin: {
+            status: os.hr.self.kiosk.pin.status.handler(hrQuery('hr.self.kiosk.pin.status')),
+            set: os.hr.self.kiosk.pin.set.handler(hrCommand('hr.self.kiosk.pin.set')),
+          },
+        },
         compOff: {
           balance: os.hr.self.compOff.balance.handler(hrQuery('hr.self.comp_off.balance')),
         },
@@ -3484,6 +3490,10 @@ export function createRpcHandler(
         },
         qr: {
           rotate: os.hr.attendance.qr.rotate.handler(hrCommand('hr.attendance.qr.rotate')),
+          rotating: {
+            get: os.hr.attendance.qr.rotating.get.handler(hrCommand('hr.attendance.qr.rotating.get')),
+            rotate: os.hr.attendance.qr.rotating.rotate.handler(hrCommand('hr.attendance.qr.rotating.rotate')),
+          },
         },
         geofence: {
           list: os.hr.attendance.geofence.list.handler(hrQuery('hr.attendance.geofence.list')),
@@ -3523,6 +3533,20 @@ export function createRpcHandler(
               ),
             ),
           ),
+        },
+      },
+      kiosk: {
+        device: {
+          list: os.hr.kiosk.device.list.handler(hrQuery('hr.kiosk.device.list')),
+          pair: os.hr.kiosk.device.pair.handler(hrCommand('hr.kiosk.device.pair')),
+          rotateToken: os.hr.kiosk.device.rotateToken.handler(hrCommand('hr.kiosk.device.rotateToken')),
+          revoke: os.hr.kiosk.device.revoke.handler(hrCommand('hr.kiosk.device.revoke')),
+        },
+        pin: {
+          list: os.hr.kiosk.pin.list.handler(hrQuery('hr.kiosk.pin.list')),
+          set: os.hr.kiosk.pin.set.handler(hrCommand('hr.kiosk.pin.set')),
+          clear: os.hr.kiosk.pin.clear.handler(hrCommand('hr.kiosk.pin.clear')),
+          unlock: os.hr.kiosk.pin.unlock.handler(hrCommand('hr.kiosk.pin.unlock')),
         },
       },
       onboarding: {
