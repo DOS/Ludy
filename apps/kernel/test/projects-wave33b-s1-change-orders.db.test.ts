@@ -33,7 +33,7 @@ import {
 import { contentGeneration, DomainError, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
-import { signCommands, signManifest, signQueries } from '@ludy/mod-sign';
+import { signCommands, signQueries } from '@ludy/mod-sign';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -269,15 +269,14 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
     db = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const fullManifests = [...TEST_MANIFESTS.filter((m) => m.id !== 'sign'), signManifest];
-    const noSignManifests = TEST_MANIFESTS.filter((m) => m.id !== 'sign');
+    const noSignManifests = TEST_MANIFESTS.filter((m) => !('ludy_sign' in m));
     const fullRegistry = {
       commands: [...kernelCommands, ...projectsCommands, ...signCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries, ...signQueries],
     };
 
     rt = new Runtime(db, {
-      manifests: fullManifests,
+      manifests: TEST_MANIFESTS,
       entitlements: async () => ['full'],
     }).register(fullRegistry);
 
@@ -291,7 +290,7 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
     });
 
     workerRt = new Runtime(workerDb, {
-      manifests: fullManifests,
+      manifests: TEST_MANIFESTS,
       entitlements: async () => ['full'],
     })
       .register(fullRegistry)

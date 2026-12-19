@@ -4,12 +4,12 @@
 // approval tracking and an explicit human-approved apply step into project budget and
 // billable milestones (Wave 28A).
 import { z } from 'zod';
-import {
-  PROJECT_MILESTONE_NAME_MAX,
-  zProjectBudgetCurrency,
-  type ProjectBudgetCurrency,
-} from './projects.ts';
 import { zId, zLocalDate, zMoney } from './schemas.ts';
+
+const CHANGE_ORDER_CURRENCIES = ['VND', 'USD', 'EUR'] as const;
+type ChangeOrderCurrency = (typeof CHANGE_ORDER_CURRENCIES)[number];
+const zChangeOrderCurrency = z.enum(CHANGE_ORDER_CURRENCIES);
+const CHANGE_ORDER_MILESTONE_NAME_MAX = 120;
 
 export const PROJECT_CHANGE_ORDERS_MAX = 100;
 export const PROJECT_CHANGE_ORDER_TITLE_MAX = 200;
@@ -103,7 +103,7 @@ export interface ProjectPortalPublicChangeOrder {
   title: string;
   description: string | null;
   amountDelta: string;
-  currency: ProjectBudgetCurrency;
+  currency: ChangeOrderCurrency;
   hoursDeltaMinutes: number;
   scheduleDeltaDays: number;
   status: ProjectChangeOrderPortalStatus;
@@ -125,7 +125,7 @@ export const zProjectPortalPublicChangeOrder: z.ZodType<
   title: z.string().max(PROJECT_CHANGE_ORDER_TITLE_MAX),
   description: z.string().max(PROJECT_CHANGE_ORDER_DESCRIPTION_MAX).nullable(),
   amountDelta: zMoney,
-  currency: zProjectBudgetCurrency,
+  currency: zChangeOrderCurrency,
   hoursDeltaMinutes: z.number().int(),
   scheduleDeltaDays: z.number().int(),
   status: zProjectChangeOrderPortalStatus,
@@ -164,7 +164,7 @@ export interface ProjectChangeOrderItem {
   title: string;
   description: string | null;
   amountDelta: string | null;
-  currency: ProjectBudgetCurrency;
+  currency: ChangeOrderCurrency;
   hoursDeltaMinutes: number;
   scheduleDeltaDays: number;
   status: ProjectChangeOrderStatus;
@@ -193,7 +193,7 @@ export const zProjectChangeOrderItem: z.ZodType<ProjectChangeOrderItem, ProjectC
     title: z.string().max(PROJECT_CHANGE_ORDER_TITLE_MAX),
     description: z.string().max(PROJECT_CHANGE_ORDER_DESCRIPTION_MAX).nullable(),
     amountDelta: zMoney.nullable(),
-    currency: zProjectBudgetCurrency,
+    currency: zChangeOrderCurrency,
     hoursDeltaMinutes: z.number().int(),
     scheduleDeltaDays: z.number().int(),
     status: zProjectChangeOrderStatus,
@@ -255,7 +255,7 @@ export type ProjectChangeOrderListInput = z.infer<typeof zProjectChangeOrderList
 export interface ProjectChangeOrderListResult {
   items: ProjectChangeOrderItem[];
   totals: ProjectChangeOrderTotals;
-  currency: ProjectBudgetCurrency;
+  currency: ChangeOrderCurrency;
   moneyVisible: boolean;
 }
 
@@ -265,7 +265,7 @@ export const zProjectChangeOrderListResult: z.ZodType<
 > = z.strictObject({
   items: z.array(zProjectChangeOrderItem),
   totals: zProjectChangeOrderTotals,
-  currency: zProjectBudgetCurrency,
+  currency: zChangeOrderCurrency,
   moneyVisible: z.boolean(),
 });
 
@@ -277,7 +277,7 @@ export type ProjectChangeOrderGetInput = z.infer<typeof zProjectChangeOrderGetIn
 
 export interface ProjectChangeOrderGetResult {
   changeOrder: ProjectChangeOrderItem;
-  currency: ProjectBudgetCurrency;
+  currency: ChangeOrderCurrency;
   moneyVisible: boolean;
 }
 
@@ -286,7 +286,7 @@ export const zProjectChangeOrderGetResult: z.ZodType<
   ProjectChangeOrderGetResult
 > = z.strictObject({
   changeOrder: zProjectChangeOrderItem,
-  currency: zProjectBudgetCurrency,
+  currency: zChangeOrderCurrency,
   moneyVisible: z.boolean(),
 });
 
@@ -343,7 +343,7 @@ export const zProjectChangeOrderApplyInput = z.strictObject({
     .string()
     .trim()
     .min(1)
-    .max(PROJECT_MILESTONE_NAME_MAX)
+    .max(CHANGE_ORDER_MILESTONE_NAME_MAX)
     .refine(noNul, 'NUL is not allowed')
     .nullable()
     .optional(),

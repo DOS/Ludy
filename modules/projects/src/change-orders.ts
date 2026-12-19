@@ -45,6 +45,7 @@ import {
   descriptionOf,
   formatBudgetDecimalOutput,
   loadProject,
+  memberProfilesMap,
   syncProjectCostAlertStateOnly,
   userOf,
   type Trx,
@@ -316,12 +317,9 @@ async function isSignModuleActive(ctx: Pick<QueryContext, 'installed' | 'appEnab
 }
 
 async function resolveCallerDisplayName(trx: Trx, userId: string): Promise<string> {
-  const row = await trx
-    .selectFrom('ludy_kernel.user_profile')
-    .select(['display_name', 'email'])
-    .where('user_id', '=', userId)
-    .executeTakeFirst();
-  const raw = row?.display_name?.trim() || row?.email?.trim() || 'Member';
+  const profiles = await memberProfilesMap(trx, [userId]);
+  // Never fall back to staff email: decided_by_name is projected onto unauthenticated Client Portals.
+  const raw = profiles.get(userId)?.displayName?.trim() || 'Member';
   return raw.slice(0, PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX);
 }
 
@@ -1003,8 +1001,6 @@ export const projectChangeOrderApply = defineCommand({
       await syncProjectCostAlertStateOnly(ctx, {
         ...project,
         budget_amount: nextBudgetAmount,
-        budget_hours: nextBudgetHours,
-        target_on: nextTargetOn,
       });
     }
 
