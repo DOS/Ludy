@@ -177,6 +177,9 @@ export function DecisionsView(props: DecisionsViewProps) {
   // second audited `meetings.decisions.list` read while one is in flight (#10438).
   const fetchLockRef = useRef(false);
   const fetchLockSeqRef = useRef(0);
+  // Set while the query holds only a stale-session rejection: re-runs the read once the session
+  // is bound to this tenant again, so the view never waits on a manual Retry (#10438).
+  const staleRecoverRef = useRef<(() => void) | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const hasUser = typeof userId === 'string' && userId.length > 0;
 
@@ -219,6 +222,9 @@ export function DecisionsView(props: DecisionsViewProps) {
         isBoundToUser(session.boundUserId(), userId);
       if (epochChanged || !sameTenant) {
         wipeSearchState();
+      }
+      if (sameTenant && !cur.readOnly) {
+        staleRecoverRef.current?.();
       }
     });
   }, [serverUrl, orgSlug, userId, wipeSearchState]);
@@ -439,6 +445,16 @@ export function DecisionsView(props: DecisionsViewProps) {
     if (!canView || isReadOnly) return;
     runLocked(() => decisionsQuery.refetch());
   };
+
+  useEffect(() => {
+    staleRecoverRef.current =
+      staleOnly && canView && !isReadOnly && isActiveTab && hasUser
+        ? () => {
+            staleRecoverRef.current = null;
+            runLocked(() => decisionsQuery.refetch());
+          }
+        : null;
+  });
 
   const handleLoadMore = () => {
     if (!decisionsQuery.hasNextPage) return;

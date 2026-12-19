@@ -573,6 +573,21 @@ describe('DecisionsView fenced onKernelError', () => {
 });
 
 describe('DecisionsView stale sessions, epoch wipe and revocation', () => {
+  it('re-runs a stale-only read once the session is bound to this tenant again', () => {
+    const refetch = vi.fn(() => createDeferred<void>().promise);
+    setQueryState({ data: undefined, refetch });
+    setQueryError(makeError('refused', { stale: true }));
+    runtimeHarness.boundUserId = null;
+    driver.render(makeProps());
+    runtimeHarness.emitSessionChange();
+    expect(refetch).not.toHaveBeenCalled();
+
+    runtimeHarness.boundUserId = USER_1;
+    runtimeHarness.emitSessionChange();
+    runtimeHarness.emitSessionChange();
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it('does not show the fatal error banner for a stale-session rejection', () => {
     setQueryState({ data: undefined });
     setQueryError(makeError('offline', { stale: true, reason: undefined }));
