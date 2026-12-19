@@ -37,6 +37,7 @@ import { parseConversationInboxSearch } from './lib/conversation-inbox.ts';
 import { OCCASION_IDS } from './lib/social-occasions.ts';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
+import { parseSocialListeningSearch } from './lib/social-listening.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
@@ -126,6 +127,7 @@ const SocialLabelsPage = lazyRouteComponent(() => import('./routes/social-labels
 const SocialIdeasPage = lazyRouteComponent(() => import('./routes/social-ideas.tsx'), 'SocialIdeasPage');
 const SocialBioPage = lazyRouteComponent(() => import('./routes/social-bio.tsx'), 'SocialBioPage');
 const SocialFeedsPage = lazyRouteComponent(() => import('./routes/social-feeds.tsx'), 'SocialFeedsPage');
+const SocialListeningPage = lazyRouteComponent(() => import('./routes/social-listening.tsx'), 'SocialListeningPage');
 const SocialReviewPage = lazyRouteComponent(() => import('./routes/social-review.tsx'), 'SocialReviewPage');
 const QuoteDocumentPage = lazyRouteComponent(() => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const MinutesPublicPage = lazyRouteComponent(() => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
@@ -1178,6 +1180,7 @@ const socialLabelsRoute = createRoute({ getParentRoute: () => socialRoute, path:
 const socialIdeasRoute = createRoute({ getParentRoute: () => socialRoute, path: 'ideas', component: SocialIdeasPage });
 const socialBioRoute = createRoute({ getParentRoute: () => socialRoute, path: 'bio', component: SocialBioPage });
 const socialFeedsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'feeds', component: SocialFeedsPage });
+const socialListeningRoute = createRoute({ getParentRoute: () => socialRoute, path: 'listening', validateSearch: parseSocialListeningSearch, component: SocialListeningPage });
 const socialPostRoute = createRoute({ getParentRoute: () => socialRoute, path: '$id', component: SocialPostPage });
 // The content plan to print (#978), outside the org's frame so only the plan reaches the paper.
 const socialPlanPrintRoute = createRoute({
@@ -1568,7 +1571,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

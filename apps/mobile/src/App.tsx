@@ -19,6 +19,7 @@ import {
   queryClient,
   session,
   stepUp,
+  teamworkBriefCache,
   teamworkCache,
   teamworkCaptureQueue,
 } from './runtime.ts';
@@ -83,6 +84,7 @@ export default function App() {
         void meetingsCache.clear();
         // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();
+        void teamworkBriefCache.clear();
         void teamworkCaptureQueue.clear();
       }
       previousScope.current = activeScope;
@@ -100,6 +102,7 @@ export default function App() {
         clearMeetingRecordingQueue: () => meetingRecordingController.clearAll(),
         clearCaptureQueue: () => captureController.clearAll(),
         clearTeamworkCache: () => teamworkCache.clear(),
+        clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });

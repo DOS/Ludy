@@ -9,14 +9,23 @@ import {
   isUnauthenticated,
   type LudyClient,
 } from '@ludy/client';
+import type { MessageKey } from '../../i18n.ts';
 import type { TeamworkDeepLinkRoute } from '../../push/deep-link.ts';
 import { isLikelyNetworkError, readErrorCodeAndStatus } from '../approvals/model.ts';
-import type {
-  CachedMyWorkSnapshot,
-  CachedMyWorkTask,
-  CachedMyWorkTodo,
-  CachedTodoDueGroup,
-  CachedTodoPriority,
+import {
+  isManagerOnlyProjectTodayKey,
+  sanitizeProjectAlertsSnapshot,
+  type CachedMyWorkSnapshot,
+  type CachedMyWorkTask,
+  type CachedMyWorkTodo,
+  type CachedProjectAlertUrgency,
+  type CachedProjectAlertsSnapshot,
+  type CachedProjectDeliverableAlert,
+  type CachedProjectRetainerAlert,
+  type CachedProjectTodayAlert,
+  type CachedTeamOverloadAlert,
+  type CachedTodoDueGroup,
+  type CachedTodoPriority,
 } from './cache.ts';
 import {
   MAX_OFFLINE_CAPTURE_BODY_LEN,
@@ -29,9 +38,15 @@ import {
 export type MyWorkApiResult = Awaited<ReturnType<LudyClient['notes']['todos']['myWork']>>;
 export type MyWorkTodoCompleteResult = Awaited<ReturnType<LudyClient['notes']['todos']['complete']>>;
 export type MyWorkTodoRescheduleResult = Awaited<ReturnType<LudyClient['notes']['todos']['reschedule']>>;
+export type TodayListApiResult = Awaited<ReturnType<LudyClient['today']['list']>>;
+export type PortfolioOverviewApiResult = Awaited<ReturnType<LudyClient['projects']['portfolioOverview']>>;
+export type PortalLinkListApiResult = Awaited<ReturnType<LudyClient['projects']['portal']['linkList']>>;
 
-export type TeamworkSubTab = 'my-work' | 'quick-capture';
+export type TeamworkSubTab = 'my-work' | 'alerts' | 'quick-capture';
 export type MyWorkSectionKey = CachedTodoDueGroup;
+
+export const MAX_PORTAL_ALERT_PROJECTS = 6;
+export const OVERLOAD_ACTIVE_TASK_THRESHOLD = 8;
 
 export const DEFAULT_TEAMWORK_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 export const PRIMARY_MY_WORK_GROUPS: readonly MyWorkSectionKey[] = ['overdue', 'today', 'next7'];
@@ -94,6 +109,74 @@ const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export function canUseTeamwork(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+export function isOrgManagerRole(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+export function countProjectAlerts(
+  snapshot:
+    | Pick<
+        CachedProjectAlertsSnapshot,
+        'todayAlerts' | 'deliverableAlerts' | 'retainerAlerts' | 'overloadAlerts'
+      >
+      & { isManagerScoped?: boolean }
+    | null
+    | undefined,
+  options?: { isManagerScoped?: boolean },
+): number {
+  if (!snapshot) return 0;
+  const snapshotAllowsManager = snapshot.isManagerScoped !== false;
+  const canIncludeManager =
+    options?.isManagerScoped !== undefined
+      ? options.isManagerScoped && snapshotAllowsManager
+      : snapshotAllowsManager;
+  const visibleTodayCount = snapshot.todayAlerts.filter(
+    (item) => canIncludeManager || !item.managerOnly,
+  ).length;
+  const managerOnlyCount = canIncludeManager
+    ? snapshot.deliverableAlerts.length +
+      snapshot.retainerAlerts.length +
+      snapshot.overloadAlerts.length
+    : 0;
+  return visibleTodayCount + managerOnlyCount;
+}
+
+const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
+  'projects.taskOverdue': 'teamwork.alerts.today.taskOverdue',
+  'projects.taskOverdueDays': 'teamwork.alerts.today.taskOverdueDays',
+  'projects.taskDueToday': 'teamwork.alerts.today.taskDueToday',
+  'projects.ownerTaskOverdue': 'teamwork.alerts.today.ownerTaskOverdue',
+  'projects.ownerTaskOverdueDays': 'teamwork.alerts.today.ownerTaskOverdueDays',
+  'projects.vacantSeat': 'teamwork.alerts.today.vacantSeat',
+  'projects.waitingStuck': 'teamwork.alerts.today.waitingStuck',
+  'projects.blockingTasks': 'teamwork.alerts.today.blockingTasks',
+  'projects.budgetWarning': 'teamwork.alerts.today.budgetWarning',
+  'projects.budgetExceeded': 'teamwork.alerts.today.budgetExceeded',
+  'projects.costBudgetWarning': 'teamwork.alerts.today.costBudgetWarning',
+  'projects.costBudgetExceeded': 'teamwork.alerts.today.costBudgetExceeded',
+  'projects.marginNegative': 'teamwork.alerts.today.marginNegative',
+  'projects.okrSlippingProjects': 'teamwork.alerts.today.okrSlippingProjects',
+  'projects.milestonePendingAcceptance': 'teamwork.alerts.today.milestonePendingAcceptance',
+  'projects.milestoneBillingOverdue': 'teamwork.alerts.today.milestoneBillingOverdue',
+  'projects.retainerHoursCapOver': 'teamwork.alerts.today.retainerHoursCapOver',
+  'projects.retainerHoursCapWarning': 'teamwork.alerts.today.retainerHoursCapWarning',
+  'projects.retainerRenewalDue': 'teamwork.alerts.today.retainerRenewalDue',
+  'projects.more': 'teamwork.alerts.today.more',
+};
+
+export function formatProjectTodayAlertTitle(
+  titleKey: string,
+  titleParams: Record<string, string | number>,
+  translate: (key: MessageKey, params?: Record<string, string>) => string,
+): string {
+  const mappedKey = PROJECT_TODAY_ALERT_KEY_MAP[titleKey] ?? 'teamwork.alerts.today.fallback';
+  const stringParams: Record<string, string> = {};
+  for (const [k, v] of Object.entries(titleParams)) {
+    stringParams[k] = String(v);
+  }
+  return translate(mappedKey, stringParams);
 }
 
 export function resolveDeviceTimeZone(): string {
@@ -497,4 +580,245 @@ export async function rescheduleMyWorkTodo(params: {
     const { code, message } = readErrorCodeAndStatus(error);
     return { ok: false, kind, code, message: message || null };
   }
+}
+
+type PortfolioProjectRow = PortfolioOverviewApiResult['projects'][number];
+
+function isActionableRetainer(project: PortfolioProjectRow): boolean {
+  const summary = project.retainerSummary;
+  if (!summary) return false;
+  const burnFlag = summary.burnStatus === 'warning_80' || summary.burnStatus === 'over_100';
+  const renewalFlag =
+    summary.renewalStatus === 'upcoming_30' ||
+    summary.renewalStatus === 'urgent_7' ||
+    summary.renewalStatus === 'expired';
+  return burnFlag || renewalFlag;
+}
+
+function resolveTodayAlertUrgency(
+  item: TodayListApiResult['items'][number],
+): CachedProjectAlertUrgency {
+  if (item.severity === 'block') return 'urgent';
+  if (item.severity === 'warn' || item.kind === 'deadline') return 'soon';
+  return 'info';
+}
+
+function projectAlertPriorityScore(project: PortfolioProjectRow): number {
+  let score = 0;
+  if (project.healthStatus === 'off_track') score += 40;
+  else if (project.healthStatus === 'at_risk') score += 20;
+  if (project.overdueTasks > 0) score += Math.min(30, project.overdueTasks * 3);
+  if (isActionableRetainer(project)) score += 15;
+  return score;
+}
+
+export interface ProjectAlertsClient {
+  today: Pick<LudyClient['today'], 'list'>;
+  projects: {
+    portfolioOverview: LudyClient['projects']['portfolioOverview'];
+    portal: Pick<LudyClient['projects']['portal'], 'linkList'>;
+  };
+}
+
+export type ProjectAlertsLoadOutcome =
+  | { ok: true; value: CachedProjectAlertsSnapshot; partial: boolean }
+  | { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null };
+
+export async function loadProjectAlertsFromServer(params: {
+  client: ProjectAlertsClient;
+  role: string | null | undefined;
+  serverUrl: string;
+  orgId: string;
+  orgSlug: string;
+  userId: string;
+  now?: () => number;
+  onKernelError?: (error: unknown) => void;
+}): Promise<ProjectAlertsLoadOutcome> {
+  const { client, role, serverUrl, orgId, orgSlug, userId, now = () => Date.now(), onKernelError } = params;
+  if (!canUseTeamwork(role)) {
+    return { ok: false, kind: 'forbidden', code: 'FORBIDDEN', message: null };
+  }
+
+  const [todayRes, portfolioRes] = await Promise.allSettled([
+    client.today.list(),
+    client.projects.portfolioOverview({}),
+  ]);
+
+  const errors: unknown[] = [];
+  if (todayRes.status === 'rejected') errors.push(todayRes.reason);
+  if (portfolioRes.status === 'rejected') errors.push(portfolioRes.reason);
+
+  for (const err of errors) {
+    const kind = classifyTeamworkError(err);
+    if (kind === 'auth' || kind === 'mfa') {
+      onKernelError?.(err);
+      const { code, message } = readErrorCodeAndStatus(err);
+      return { ok: false, kind, code, message: message || null };
+    }
+  }
+
+  // Never silently degrade either core upstream failure into an empty "ok: true" snapshot
+  // that would overwrite a complete cached snapshot or hide missing risk alerts.
+  if (portfolioRes.status === 'rejected') {
+    const kind = classifyTeamworkError(portfolioRes.reason);
+    const { code, message } = readErrorCodeAndStatus(portfolioRes.reason);
+    return { ok: false, kind, code, message: message || null };
+  }
+  if (todayRes.status === 'rejected') {
+    const kind = classifyTeamworkError(todayRes.reason);
+    const { code, message } = readErrorCodeAndStatus(todayRes.reason);
+    return { ok: false, kind, code, message: message || null };
+  }
+
+  const portfolio = portfolioRes.value;
+  const todayData = todayRes.value;
+
+  const activeManageableProjects = (portfolio?.projects ?? []).filter(
+    (project) => project.canManage && (project.status === 'active' || project.status === 'on_hold'),
+  );
+  const isManagerScoped = isOrgManagerRole(role) || activeManageableProjects.length > 0;
+
+  const todayAlerts: CachedProjectTodayAlert[] = [];
+  if (todayData) {
+    for (const item of todayData.items) {
+      if (item.app !== 'projects') continue;
+      const managerOnly = isManagerOnlyProjectTodayKey(item.title.key);
+      if (managerOnly && !isManagerScoped) continue;
+      todayAlerts.push({
+        id: item.id,
+        kind: item.kind,
+        urgency: resolveTodayAlertUrgency(item),
+        titleKey: item.title.key,
+        titleParams: item.title.params ?? {},
+        count: item.count ?? null,
+        amount: isManagerScoped ? (item.amount ?? null) : null,
+        currency: isManagerScoped && item.amount ? (item.currency ?? 'VND') : null,
+        dueAt: item.dueAt ?? null,
+        href: item.href ?? null,
+        managerOnly,
+      });
+    }
+  }
+
+  const retainerAlerts: CachedProjectRetainerAlert[] = [];
+  if (isManagerScoped && portfolio) {
+    for (const project of activeManageableProjects) {
+      if (!project.canManage) continue;
+      const summary = project.retainerSummary;
+      if (!summary || !isActionableRetainer(project)) continue;
+      retainerAlerts.push({
+        id: `retainer:${project.id}:${summary.periodKey}`,
+        projectId: project.id,
+        projectName: project.name,
+        periodKey: summary.periodKey,
+        cadence: summary.cadence,
+        burnStatus: summary.burnStatus,
+        burnPct: summary.burnPct,
+        usedBillableHours: summary.usedBillableHours,
+        effectiveCapHours: summary.effectiveCapHours,
+        overageHours: summary.overageHours,
+        renewalStatus: summary.renewalStatus,
+        renewalOn: summary.renewalOn,
+        daysUntilRenewal: summary.daysUntilRenewal,
+        feeAmount: summary.feeAmount,
+        feeCurrency: summary.feeCurrency,
+      });
+    }
+  }
+
+  const overloadAlerts: CachedTeamOverloadAlert[] = [];
+  if (isManagerScoped && portfolio) {
+    const flagged = portfolio.workload
+      .filter((member) => member.overdueTaskCount > 0 || member.activeTaskCount >= OVERLOAD_ACTIVE_TASK_THRESHOLD)
+      .sort((a, b) => {
+        if (b.overdueTaskCount !== a.overdueTaskCount) return b.overdueTaskCount - a.overdueTaskCount;
+        return b.activeTaskCount - a.activeTaskCount;
+      })
+      .slice(0, 10);
+    for (const member of flagged) {
+      const name = member.displayName?.trim() || member.email?.trim() || member.userId;
+      overloadAlerts.push({
+        userId: member.userId,
+        displayName: name,
+        activeTaskCount: member.activeTaskCount,
+        overdueTaskCount: member.overdueTaskCount,
+        projectCount: member.projectCount,
+      });
+    }
+  }
+
+  const deliverableAlerts: CachedProjectDeliverableAlert[] = [];
+  let portalTruncated = false;
+  let portalPartial = false;
+  if (isManagerScoped && activeManageableProjects.length > 0) {
+    const sortedCandidates = [...activeManageableProjects].sort(
+      (a, b) => projectAlertPriorityScore(b) - projectAlertPriorityScore(a),
+    );
+    const selectedProjects = sortedCandidates.slice(0, MAX_PORTAL_ALERT_PROJECTS);
+    if (sortedCandidates.length > MAX_PORTAL_ALERT_PROJECTS) {
+      portalTruncated = true;
+    }
+
+    const portalResults = await Promise.allSettled(
+      selectedProjects.map((project) =>
+        client.projects.portal.linkList({ projectId: project.id }).then((res) => ({ project, res })),
+      ),
+    );
+
+    for (const settled of portalResults) {
+      if (settled.status !== 'fulfilled') {
+        const errKind = classifyTeamworkError(settled.reason);
+        if (errKind === 'auth' || errKind === 'mfa') {
+          onKernelError?.(settled.reason);
+          const { code, message } = readErrorCodeAndStatus(settled.reason);
+          return { ok: false, kind: errKind, code, message: message || null };
+        }
+        portalPartial = true;
+        continue;
+      }
+      const { project, res } = settled.value;
+      if (!res.canManage) continue;
+      for (const link of res.links) {
+        if (link.state !== 'live' || !link.canManage) continue;
+        const openFeedback = link.feedback.filter((fb) => fb.resolutionStatus === 'open');
+        const pendingCount = link.approvalSummary.pending;
+        const changesRequestedCount = link.approvalSummary.changesRequested;
+        const openFeedbackCount = openFeedback.length;
+        if (pendingCount === 0 && changesRequestedCount === 0 && openFeedbackCount === 0) continue;
+        const latest = openFeedback[0] ?? link.feedback[0] ?? null;
+        deliverableAlerts.push({
+          id: `portal:${project.id}:${link.id}`,
+          projectId: project.id,
+          projectName: project.name,
+          portalLinkId: link.id,
+          portalLabel: link.label,
+          pendingCount,
+          changesRequestedCount,
+          openFeedbackCount,
+          latestAuthorName: latest?.authorName ?? null,
+          latestCreatedAt: latest?.createdAt ?? null,
+        });
+      }
+    }
+  }
+
+  const snapshot = sanitizeProjectAlertsSnapshot({
+    serverUrl,
+    orgId,
+    orgSlug,
+    userId,
+    cachedRole: role ?? null,
+    savedAt: now(),
+    isManagerScoped,
+    alertsAvailable: true,
+    truncated: Boolean(
+      todayData.truncated > 0 || portfolio.truncated || portalTruncated || portalPartial,
+    ),
+    todayAlerts,
+    deliverableAlerts,
+    retainerAlerts,
+    overloadAlerts,
+  });
+
+  return { ok: true, value: snapshot, partial: portalPartial };
 }

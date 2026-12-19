@@ -33,7 +33,7 @@ import {
 } from '../../lib/my-work-display-prefs.ts';
 import type { MyWorkLayoutMode } from '../../lib/my-work-prefs.ts';
 import type { WeeklyStreakSummary } from '../../lib/my-work-smart-filters.ts';
-import { MyWorkVyPlannerTrigger } from '../my-work-vy-planner.tsx';
+import { MyWorkVyPlannerTrigger } from './my-work-vy-planner-trigger.tsx';
 import { MyWorkDisplayPopover } from './my-work-display-popover.tsx';
 import { MyWorkActiveFilterChips, MyWorkFiltersPopover } from './my-work-filters-popover.tsx';
 import type { ActiveSmartFilter } from './my-work-smart-filters.tsx';

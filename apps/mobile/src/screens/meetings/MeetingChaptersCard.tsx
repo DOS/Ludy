@@ -70,6 +70,9 @@ export interface MeetingChaptersCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  scope?: string;
+  epoch?: number;
+  fromKernelError?: boolean;
 };
 
 const ANCHOR_PAGE_SIZE = 40;
@@ -121,25 +124,30 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const vyActingRef = useRef(false);
+  const actionSeqRef = useRef(0);
+  const vyActionSeqRef = useRef(0);
+  const lastEpochRef = useRef(meetingsCache.epoch());
   const rowCounterRef = useRef(0);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+  const onChaptersMutatedRef = useRef(onChaptersMutated);
+  onChaptersMutatedRef.current = onChaptersMutated;
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  onScopeRevokedRef.current = onScopeRevoked;
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  onMeetingNotFoundRef.current = onMeetingNotFound;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  function resetTransientState() {
+    actionSeqRef.current += 1;
+    vyActionSeqRef.current += 1;
     actingRef.current = false;
+    vyActingRef.current = false;
     rowCounterRef.current = 0;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
+    if (!mountedRef.current) return;
     setEditing(false);
     setDraftRows(null);
     setEditBasedOn(undefined);
@@ -154,29 +162,60 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     setVyReadyRunId(null);
     setCopyingVy(false);
     setVyFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actingRef.current = false;
+      vyActingRef.current = false;
+      actionSeqRef.current += 1;
+      vyActionSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    lastEpochRef.current = meetingsCache.epoch();
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    resetTransientState();
   }, [currentScope]);
 
   useEffect(() => {
+    lastEpochRef.current = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== lastEpochRef.current;
+      lastEpochRef.current = curEpoch;
       const stillValid =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        setVyReadyRunId(null);
-        setStaleConflict(false);
-        setPickerRowKey(null);
+      if (!stillValid) {
+        resetTransientState();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   useEffect(() => {
     if (!aiEnabled || isReadOnly) {
+      // Bump vyActionSeqRef so any in-flight Vy run/copy drops its late result without aborting manual actions.
+      vyActionSeqRef.current += 1;
+      if (vyActingRef.current) {
+        vyActingRef.current = false;
+        actingRef.current = false;
+      }
       setVyReadyRunId(null);
+      setVyFeedback(null);
+      setRunningVy(false);
+      setCopyingVy(false);
     }
   }, [aiEnabled, isReadOnly]);
 
@@ -204,9 +243,38 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     );
   }
 
+  function isSwitchedToOtherTenant(): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      (cur.serverUrl !== serverUrl ||
+        cur.orgSlug !== orgSlug ||
+        (bound !== null && bound !== userId))
+    );
+  }
+
+  function createQueryReasonError(
+    outcome: {
+      reason: MeetingActionFailureReason;
+      retryAfterSeconds?: number | null | undefined;
+    },
+    meta: { scope: string; epoch: number; fromKernelError?: boolean },
+  ): QueryReasonError {
+    const err: QueryReasonError = new Error(outcome.reason);
+    err.reason = outcome.reason;
+    err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
+    err.scope = meta.scope;
+    err.epoch = meta.epoch;
+    if (meta.fromKernelError) {
+      err.fromKernelError = true;
+    }
+    return err;
+  }
+
   function formatOutcomeError(outcome: {
     reason: MeetingActionFailureReason;
-    retryAfterSeconds?: number | null;
+    retryAfterSeconds?: number | null | undefined;
   }): string {
     if (outcome.reason === 'summary-busy' && outcome.retryAfterSeconds) {
       return t('meetings.detail.vy.error.busyWait', {
@@ -231,24 +299,48 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     queryKey: chaptersQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      let kernelErrorReportedForEpoch = false;
       const outcome = await loadMeetingChapters(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+            kernelErrorReportedForEpoch = true;
+            void session.reportKernelError(err);
+          },
         },
         { meetingId, isRecorder, role },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !mountedRef.current || scopeRef.current !== activeScope) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
-        throw Object.assign(new Error(outcome.reason), {
-          reason: outcome.reason,
-          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        if (
+          (outcome.reason === 'auth' || outcome.reason === 'module-disabled') &&
+          (isSameTenantSessionEpoch(startEpoch) || kernelErrorReportedForEpoch) &&
+          !isSwitchedToOtherTenant()
+        ) {
+          throw createQueryReasonError(outcome, {
+            scope: activeScope,
+            epoch: meetingsCache.epoch(),
+            fromKernelError: kernelErrorReportedForEpoch,
+          });
+        }
+        if (!isSameTenantEpoch(activeScope, startEpoch)) {
+          throw new Error('stale-session');
+        }
+        throw createQueryReasonError(outcome, {
+          scope: activeScope,
+          epoch: startEpoch,
         });
+      }
+
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
       }
 
       return outcome.value;
@@ -268,24 +360,48 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     queryKey: chaptersStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+      let kernelErrorReportedForEpoch = false;
       const outcome = await loadMeetingChaptersStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+            kernelErrorReportedForEpoch = true;
+            void session.reportKernelError(err);
+          },
         },
         { meetingId, isRecorder, role, aiEnabled },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !mountedRef.current || scopeRef.current !== activeScope) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
-        throw Object.assign(new Error(outcome.reason), {
-          reason: outcome.reason,
-          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+        if (
+          (outcome.reason === 'auth' || outcome.reason === 'module-disabled') &&
+          (isSameTenantSessionEpoch(startEpoch) || kernelErrorReportedForEpoch) &&
+          !isSwitchedToOtherTenant()
+        ) {
+          throw createQueryReasonError(outcome, {
+            scope: activeScope,
+            epoch: meetingsCache.epoch(),
+            fromKernelError: kernelErrorReportedForEpoch,
+          });
+        }
+        if (!isSameTenantEpoch(activeScope, startEpoch)) {
+          throw new Error('stale-session');
+        }
+        throw createQueryReasonError(outcome, {
+          scope: activeScope,
+          epoch: startEpoch,
         });
+      }
+
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
       }
 
       return outcome.value;
@@ -297,31 +413,61 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   });
 
   useEffect(() => {
-    const errors = [chaptersQuery.error, chaptersStatusQuery.error];
-    let matchedRevoked: Error | null = null;
-    let matchedNotFound: Error | null = null;
-    for (const err of errors) {
-      if (!err) continue;
-      if (!matchedRevoked && (err.reason === 'module-disabled' || err.reason === 'auth')) {
-        matchedRevoked = err;
-      }
-      if (!matchedNotFound && err.reason === 'not-found') {
-        matchedNotFound = err;
+    const errors = [
+      chaptersQuery.isError ? chaptersQuery.error : null,
+      chaptersStatusQuery.isError ? chaptersStatusQuery.error : null,
+    ];
+    let matchedRevoked: QueryReasonError | null = null;
+    let matchedNotFound: QueryReasonError | null = null;
+    if (mountedRef.current && scopeRef.current === currentScope) {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const stillSameActiveTenant =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      for (const err of errors) {
+        if (!err || !err.reason) continue;
+        const scopeMatches = err.scope === undefined || err.scope === currentScope;
+        const epochMatches = err.epoch === undefined || err.epoch === curEpoch;
+        if (!scopeMatches || !epochMatches) continue;
+        if (
+          !matchedRevoked &&
+          (err.reason === 'module-disabled' || err.reason === 'auth') &&
+          (stillSameActiveTenant || (err.fromKernelError === true && cur.status !== 'active'))
+        ) {
+          matchedRevoked = err;
+        }
+        if (!matchedNotFound && err.reason === 'not-found' && stillSameActiveTenant) {
+          matchedNotFound = err;
+        }
       }
     }
     if (matchedRevoked && matchedRevoked !== revokedErrRef.current) {
       revokedErrRef.current = matchedRevoked;
-      onScopeRevoked();
+      onScopeRevokedRef.current();
     } else if (!matchedRevoked) {
       revokedErrRef.current = null;
     }
     if (matchedNotFound && matchedNotFound !== notFoundErrRef.current) {
       notFoundErrRef.current = matchedNotFound;
-      onMeetingNotFound();
+      onMeetingNotFoundRef.current();
     } else if (!matchedNotFound) {
       notFoundErrRef.current = null;
     }
-  }, [chaptersQuery.error, chaptersStatusQuery.error, onScopeRevoked, onMeetingNotFound]);
+  }, [
+    chaptersQuery.isError,
+    chaptersQuery.error,
+    chaptersStatusQuery.isError,
+    chaptersStatusQuery.error,
+    currentScope,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
   const visible = useMemo(
     () => selectVisibleMeetingChapters(chaptersQuery.data, { isRecorder, role }),
@@ -448,7 +594,9 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleSaveChapters() {
-    if (actingRef.current || anyBusy || actionsDisabled || !canEdit || staleConflict) return;
+    if (!mountedRef.current || actingRef.current || anyBusy || actionsDisabled || !canEdit || staleConflict) {
+      return;
+    }
     const validation = buildChaptersSavePayload({
       meetingId,
       rows: editorRows,
@@ -461,7 +609,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setSaving(true);
     setSaveFeedback(null);
@@ -471,7 +620,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+              return;
+            }
+            void session.reportKernelError(err);
+          },
         },
         {
           meetingId,
@@ -483,31 +637,37 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         },
       );
 
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (outcome.reason === 'stale') {
           setStaleConflict(true);
-          setSaveFeedback({ tone: 'danger', text: t('meetings.detail.chapters.staleConflict') });
+          setSaveFeedback(null);
           return;
         }
         setSaveFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        await qc.invalidateQueries({ queryKey: chaptersQueryKey, exact: true });
-        await onChaptersMutated?.();
+      await qc.invalidateQueries({ queryKey: chaptersQueryKey, exact: true });
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      await onChaptersMutatedRef.current?.();
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       setEditing(false);
       setDraftRows(null);
       setEditBasedOn(undefined);
@@ -521,7 +681,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
             : t('meetings.detail.chapters.clearedSuccess'),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setSaving(false);
@@ -531,17 +691,68 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleReloadLatestChapters() {
-    if (actingRef.current || anyBusy || isReadOnly) return;
+    if (!mountedRef.current || actingRef.current || anyBusy || isReadOnly) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setReloading(true);
+    setSaveFeedback(null);
 
     try {
       const refreshed = await chaptersQuery.refetch();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       if (refreshed.isError) {
-        setSaveFeedback({ tone: 'danger', text: t('meetings.detail.chapters.loadError') });
+        const err = refreshed.error;
+        const stillCurrent =
+          actionSeqRef.current === actionSeq && isSameTenantEpoch(activeScope, startEpoch);
+        if (!stillCurrent) {
+          if (
+            err &&
+            (err.reason === 'module-disabled' || err.reason === 'auth') &&
+            err.fromKernelError === true &&
+            mountedRef.current &&
+            scopeRef.current === activeScope &&
+            err.scope === activeScope &&
+            err.epoch === meetingsCache.epoch() &&
+            !isSwitchedToOtherTenant()
+          ) {
+            const cur = session.state();
+            if (!(cur.status === 'active' && cur.readOnly) && revokedErrRef.current !== err) {
+              revokedErrRef.current = err;
+              onScopeRevokedRef.current();
+            }
+          }
+          return;
+        }
+        const scopeMatches = err?.scope === undefined || err.scope === activeScope;
+        const epochMatches = err?.epoch === undefined || err.epoch === meetingsCache.epoch();
+        if (err?.reason === 'module-disabled' || err?.reason === 'auth') {
+          if (scopeMatches && epochMatches && revokedErrRef.current !== err) {
+            revokedErrRef.current = err;
+            onScopeRevokedRef.current();
+          }
+          return;
+        }
+        if (err?.reason === 'not-found') {
+          if (scopeMatches && epochMatches && notFoundErrRef.current !== err) {
+            notFoundErrRef.current = err;
+            onMeetingNotFoundRef.current();
+          }
+          return;
+        }
+        setSaveFeedback({
+          tone: 'danger',
+          text: err?.reason
+            ? formatOutcomeError({
+                reason: err.reason,
+                retryAfterSeconds: err.retryAfterSeconds ?? null,
+              })
+            : t('meetings.detail.chapters.loadError'),
+        });
+        return;
+      }
+
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
       const nextVisible = selectVisibleMeetingChapters(refreshed.data, { isRecorder, role });
@@ -551,7 +762,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       setStaleConflict(false);
       setSaveFeedback(null);
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setReloading(false);
@@ -561,11 +772,20 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleConfirmChaptersReviewed() {
-    if (actingRef.current || anyBusy || actionsDisabled || !canEdit || visible.unreadDraftIds.length === 0) {
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canEdit ||
+      visible.unreadDraftIds.length === 0
+    ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
+    const targetIds = [...visible.unreadDraftIds];
     actingRef.current = true;
     setConfirmingRead(true);
     setSaveFeedback(null);
@@ -575,42 +795,53 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+              return;
+            }
+            void session.reportKernelError(err);
+          },
         },
         {
           meetingId,
           isRecorder,
           role,
           confirmed: true,
-          ids: visible.unreadDraftIds,
+          ids: targetIds,
         },
       );
 
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         setSaveFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
       }
 
-      const reviewedIds = new Set(visible.unreadDraftIds);
+      const reviewedIds = new Set(targetIds);
       let refreshedData: MeetingChapters | undefined;
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        const refreshed = await chaptersQuery.refetch();
-        if (!refreshed.isError) {
-          refreshedData = refreshed.data;
-        }
-        await onChaptersMutated?.();
+      const refreshed = await chaptersQuery.refetch();
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      if (!refreshed.isError) {
+        refreshedData = refreshed.data;
+      }
+      await onChaptersMutatedRef.current?.();
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       if (refreshedData) {
         const nextVisible = selectVisibleMeetingChapters(refreshedData, { isRecorder, role });
         const allReviewedClean = nextVisible.unreadDraftIds.length === 0;
@@ -625,7 +856,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       }
       setSaveFeedback({ tone: 'info', text: t('meetings.detail.chapters.confirmedSuccess') });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setConfirmingRead(false);
@@ -635,10 +866,12 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleRunVyChapters() {
-    if (actingRef.current || anyBusy || !canRunVy) return;
+    if (!mountedRef.current || actingRef.current || anyBusy || !canRunVy) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const vySeq = ++vyActionSeqRef.current;
     actingRef.current = true;
+    vyActingRef.current = true;
     setRunningVy(true);
     setVyFeedback(null);
     setVyReadyRunId(null);
@@ -648,7 +881,10 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (vyActionSeqRef.current !== vySeq || !isSameTenantEpoch(activeScope, startEpoch)) return;
+            void session.reportKernelError(err);
+          },
         },
         {
           meetingId,
@@ -659,19 +895,19 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         },
       );
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        void qc.invalidateQueries({ queryKey: chaptersStatusQueryKey, exact: true });
+      if (vyActionSeqRef.current !== vySeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      void qc.invalidateQueries({ queryKey: chaptersStatusQueryKey, exact: true });
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (
@@ -696,7 +932,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
       // Strictly keep as tainted preview; never auto-copy into draft chapters.
       setVyReadyRunId(outcome.value.runId);
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (vyActionSeqRef.current === vySeq && scopeRef.current === activeScope) {
+        vyActingRef.current = false;
         actingRef.current = false;
         if (mountedRef.current) {
           setRunningVy(false);
@@ -706,13 +943,24 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
   }
 
   async function handleCopyVyChapters() {
-    if (actingRef.current || anyBusy || editing || !vyReadyRunId || isReadOnly || !aiEnabled || !canEdit) {
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      anyBusy ||
+      editing ||
+      !vyReadyRunId ||
+      isReadOnly ||
+      !aiEnabled ||
+      !canEdit
+    ) {
       return;
     }
     const targetRunId = vyReadyRunId;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const vySeq = ++vyActionSeqRef.current;
     actingRef.current = true;
+    vyActingRef.current = true;
     setCopyingVy(true);
     setVyFeedback(null);
 
@@ -721,7 +969,10 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (vyActionSeqRef.current !== vySeq || !isSameTenantEpoch(activeScope, startEpoch)) return;
+            void session.reportKernelError(err);
+          },
         },
         {
           meetingId,
@@ -732,14 +983,17 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         },
       );
 
+      if (vyActionSeqRef.current !== vySeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (
@@ -753,12 +1007,15 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
         return;
       }
 
-      if (isSameTenantSessionEpoch(startEpoch)) {
-        await qc.invalidateQueries({ queryKey: chaptersQueryKey, exact: true });
-        await onChaptersMutated?.();
+      await qc.invalidateQueries({ queryKey: chaptersQueryKey, exact: true });
+      if (vyActionSeqRef.current !== vySeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      await onChaptersMutatedRef.current?.();
+      if (vyActionSeqRef.current !== vySeq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
       }
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
       setVyReadyRunId(null);
       setEditing(false);
       setDraftRows(null);
@@ -771,7 +1028,8 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
             });
       setVyFeedback({ tone: 'info', text: copiedText });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (vyActionSeqRef.current === vySeq && scopeRef.current === activeScope) {
+        vyActingRef.current = false;
         actingRef.current = false;
         if (mountedRef.current) {
           setCopyingVy(false);
@@ -862,7 +1120,7 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
               {chaptersQuery.error.reason
                 ? formatOutcomeError({
                     reason: chaptersQuery.error.reason,
-                    retryAfterSeconds: chaptersQuery.error.retryAfterSeconds,
+                    retryAfterSeconds: chaptersQuery.error.retryAfterSeconds ?? null,
                   })
                 : t('meetings.detail.chapters.loadError')}
             </Body>
@@ -1165,7 +1423,9 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                     onPress={() => void handleReloadLatestChapters()}
                   />
                 </Banner>
-              ) : saveFeedback ? (
+              ) : null}
+
+              {saveFeedback ? (
                 <Banner tone={saveFeedback.tone}>
                   <Body
                     tone={
@@ -1199,9 +1459,32 @@ export function MeetingChaptersCard(props: MeetingChaptersCardProps) {
                   <Body tone="muted">{t('meetings.detail.chapters.vy.aiOffHint')}</Body>
                 ) : !(hasTranscript || transcriptSegments.length > 0) ? (
                   <Body tone="muted">{t('meetings.detail.chapters.vy.noTranscriptHint')}</Body>
-                ) : chaptersStatusQuery.isSuccess && !chaptersStatus?.enabled ? (
+                ) : chaptersStatusQuery.isPending && canEdit && !isReadOnly && hasLiveDetail ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <ActivityIndicator accessibilityLabel={t('meetings.detail.vy.checking')} />
+                    <Body tone="muted">{t('meetings.detail.vy.checking')}</Body>
+                  </View>
+                ) : chaptersStatusQuery.isError && !isReadOnly && hasLiveDetail ? (
+                  <View style={{ gap: 8 }}>
+                    <Banner tone="danger">
+                      <Body tone="danger">
+                        {chaptersStatusQuery.error.reason
+                          ? formatOutcomeError({
+                              reason: chaptersStatusQuery.error.reason,
+                              retryAfterSeconds: chaptersStatusQuery.error.retryAfterSeconds ?? null,
+                            })
+                          : t('meetings.detail.chapters.vy.codes.default')}
+                      </Body>
+                    </Banner>
+                    <SecondaryButton
+                      label={t('meetings.detail.chapters.retry')}
+                      disabled={anyBusy || isReadOnly || !hasLiveDetail}
+                      onPress={() => void chaptersStatusQuery.refetch()}
+                    />
+                  </View>
+                ) : chaptersStatus !== null && !chaptersStatus.enabled ? (
                   <Body tone="muted">
-                    {t(mapVySummaryStatusReasonKey(chaptersStatus?.reason ?? 'off'))}
+                    {t(mapVySummaryStatusReasonKey(chaptersStatus.reason ?? 'off'))}
                   </Body>
                 ) : (
                   <View style={{ gap: 8 }}>

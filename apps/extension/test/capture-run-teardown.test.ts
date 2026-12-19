@@ -8,8 +8,14 @@ import { startCapture, uploadSaved, type CaptureDeps, type CaptureParams } from 
 
 interface FakeTrack {
   enabled: boolean;
+  readyState?: 'live' | 'ended';
   stop: ReturnType<typeof vi.fn<() => void>>;
   addEventListener?: (type: string, listener: () => void) => void;
+}
+
+interface ListenableTrack extends FakeTrack {
+  readyState: 'live' | 'ended';
+  end: () => void;
 }
 
 class FakeStream {
@@ -31,6 +37,23 @@ function makeTrack(): FakeTrack {
     enabled: true,
     stop: vi.fn<() => void>(),
   };
+}
+
+function makeListenableTrack(initialState: 'live' | 'ended' = 'live'): ListenableTrack {
+  const listeners = new Map<string, Array<() => void>>();
+  const track: ListenableTrack = {
+    enabled: true,
+    readyState: initialState,
+    stop: vi.fn<() => void>(),
+    addEventListener(type: string, listener: () => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+    },
+    end() {
+      track.readyState = 'ended';
+      for (const listener of listeners.get('ended') ?? []) listener();
+    },
+  };
+  return track;
 }
 
 async function flushMicrotasks(turns = 12): Promise<void> {
@@ -895,5 +918,466 @@ describe('capture-run post-upload IDB cleanup isolation and empty-mic fallback (
     expect(uploaded).toHaveLength(1);
     expect(tabTrack.stop).toHaveBeenCalled();
     expect(ctxClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('capture-run zero-track audio rejection, fallback start isolation, mid-setup tab-close abort, and teardown safety (#10122)', () => {
+  it('rejects audio-only capture with { ok: false, reason: "device" } when both tab audio and mic tracks are absent', async () => {
+    const audioContextCtor = vi.fn();
+    const ctxClose = vi.fn(async () => undefined);
+
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    vi.stubGlobal('MediaStream', FakeStream);
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        state = 'running';
+        destination = {};
+        constructor() {
+          audioContextCtor();
+        }
+        createMediaStreamDestination = () => ({ stream: new FakeStream([makeTrack()]) });
+        createMediaStreamSource = () => ({ connect: () => undefined });
+        close = ctxClose;
+      },
+    );
+
+    // Case 1: 0 tab audio tracks (only a stray non-audio track) and getMicStream() => null.
+    const strayTabVideoTrack = makeTrack();
+    const { store: storeNullMic, metas: metasNullMic } = memoryStore();
+    const { client: clientNullMic } = makeClient('mtg-never-null-mic');
+    const resNullMic = await startCapture(baseParams({ keepVideo: false }), {
+      store: storeNullMic,
+      client: () => clientNullMic as unknown as Client,
+      getTabStream: async () => new FakeStream([], [strayTabVideoTrack]) as unknown as MediaStream,
+      getMicStream: async () => null,
+      now: () => 1_000_000,
+    });
+
+    expect(resNullMic).toEqual({ ok: false, reason: 'device' });
+    expect(strayTabVideoTrack.stop).toHaveBeenCalledTimes(1);
+    expect(audioContextCtor).not.toHaveBeenCalled();
+    expect(clientNullMic.createMeeting).not.toHaveBeenCalled();
+    expect([...metasNullMic.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+
+    // Case 2: 0 tab audio tracks and getMicStream() returning a 0-audio-track stream.
+    const strayTabTrack2 = makeTrack();
+    const strayMicTrack = makeTrack();
+    const { store: storeEmptyMic, metas: metasEmptyMic } = memoryStore();
+    const { client: clientEmptyMic } = makeClient('mtg-never-empty-mic');
+    const resEmptyMic = await startCapture(baseParams({ keepVideo: false }), {
+      store: storeEmptyMic,
+      client: () => clientEmptyMic as unknown as Client,
+      getTabStream: async () => new FakeStream([], [strayTabTrack2]) as unknown as MediaStream,
+      getMicStream: async () => new FakeStream([], [strayMicTrack]) as unknown as MediaStream,
+      now: () => 1_000_000,
+    });
+
+    expect(resEmptyMic).toEqual({ ok: false, reason: 'device' });
+    expect(strayTabTrack2.stop).toHaveBeenCalledTimes(1);
+    expect(strayMicTrack.stop).toHaveBeenCalledTimes(1);
+    expect(audioContextCtor).not.toHaveBeenCalled();
+    expect(clientEmptyMic.createMeeting).not.toHaveBeenCalled();
+    expect([...metasEmptyMic.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+  });
+
+  it('isolates failed initial and fallback MediaRecorder.start() error/stop events from the healthy fallback recorder', async () => {
+    vi.useFakeTimers();
+    const tabTrack = makeTrack();
+    const micTrack = makeTrack();
+    const ctxClose = vi.fn(async () => undefined);
+    let nowMs = 10_000_000;
+
+    class FallbackStartRecorder {
+      static instances: FallbackStartRecorder[] = [];
+      static isTypeSupported = (t: string): boolean =>
+        t === 'audio/webm;codecs=opus' || t === 'audio/webm' || t === 'audio/mp4';
+
+      state: 'inactive' | 'recording' | 'paused' = 'inactive';
+      mimeType: string;
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      private listeners = new Map<string, Array<(event: unknown) => void>>();
+
+      constructor(_stream: unknown, options?: MediaRecorderOptions) {
+        this.mimeType = options?.mimeType ?? '';
+        FallbackStartRecorder.instances.push(this);
+      }
+
+      start(): void {
+        if (this.mimeType === 'audio/webm;codecs=opus' || this.mimeType === 'audio/webm') {
+          this.emit('error');
+          this.emit('stop');
+          queueMicrotask(() => {
+            this.emit('error');
+            this.emit('stop');
+          });
+          throw new Error(`start failed for ${this.mimeType}`);
+        }
+        this.state = 'recording';
+      }
+
+      stop(): void {
+        this.state = 'inactive';
+        setTimeout(() => {
+          const event = { data: new Blob(['fallback-final-chunk']) };
+          this.ondataavailable?.(event);
+          this.emit('stop');
+        }, 50);
+      }
+
+      addEventListener(type: string, listener: (event: unknown) => void): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+      }
+
+      emit(type: string, event: unknown = {}): void {
+        for (const listener of this.listeners.get(type) ?? []) listener(event);
+      }
+    }
+
+    vi.stubGlobal('MediaRecorder', FallbackStartRecorder);
+    vi.stubGlobal('MediaStream', FakeStream);
+    stubDefaultAudioContext(ctxClose);
+
+    const { store, metas } = memoryStore();
+    const { client, uploaded } = makeClient('mtg-fallback-isolated');
+    const res = await startCapture(baseParams(), {
+      store,
+      client: () => client as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrack]) as unknown as MediaStream,
+      getMicStream: async () => new FakeStream([micTrack]) as unknown as MediaStream,
+      now: () => nowMs,
+      stopTimeoutMs: 5_000,
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error('expected fallback startCapture to succeed');
+
+    expect(FallbackStartRecorder.instances).toHaveLength(3);
+    const winner = FallbackStartRecorder.instances[2];
+    expect(winner?.mimeType).toBe('audio/mp4');
+    expect(winner?.state).toBe('recording');
+    expect([...metas.values()]).toHaveLength(1);
+    expect([...metas.values()][0]?.mimeType).toBe('audio/mp4');
+
+    const onLostSpy = vi.fn();
+    res.running.onLost(onLostSpy);
+    await flushMicrotasks();
+    expect(onLostSpy).not.toHaveBeenCalled();
+
+    nowMs += 6_000;
+    const stopPromise = res.running.stop();
+    let stopSettled = false;
+    void stopPromise.then(() => {
+      stopSettled = true;
+    });
+    await flushMicrotasks();
+
+    // Must wait for the winning fallback recorder's real 50 ms 'stop' event rather than resolving early.
+    await vi.advanceTimersByTimeAsync(49);
+    expect(stopSettled).toBe(false);
+    expect(uploaded).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const stopRes = await stopPromise;
+
+    expect(stopRes).toEqual({ uploaded: true, meetingId: 'mtg-fallback-isolated' });
+    expect(uploaded).toHaveLength(1);
+    expect(uploaded[0]).toMatchObject({ meetingId: 'mtg-fallback-isolated', lengthSeconds: 6 });
+    expect(uploaded[0]!.size).toBeGreaterThan(0);
+    expect(onLostSpy).not.toHaveBeenCalled();
+    expect(tabTrack.stop).toHaveBeenCalled();
+    expect(micTrack.stop).toHaveBeenCalled();
+    expect(ctxClose).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts cleanly before createMeeting() when a tab track is already ended or ends during getMicStream()', async () => {
+    vi.useFakeTimers();
+    const ctxClose = vi.fn(async () => undefined);
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    vi.stubGlobal('MediaStream', FakeStream);
+    stubDefaultAudioContext(ctxClose);
+
+    // Sub-case A: tab track already has readyState === 'ended' on getTabStream() return.
+    const endedTabTrack = makeListenableTrack('ended');
+    const getMicA = vi.fn(async () => null);
+    const { store: storeA, metas: metasA } = memoryStore();
+    const { client: clientA } = makeClient('mtg-never-ended-tab');
+    const resA = await startCapture(baseParams(), {
+      store: storeA,
+      client: () => clientA as unknown as Client,
+      getTabStream: async () => new FakeStream([endedTabTrack]) as unknown as MediaStream,
+      getMicStream: getMicA,
+      now: () => 1_000_000,
+    });
+
+    expect(resA).toEqual({ ok: false, reason: 'device' });
+    expect(endedTabTrack.stop).toHaveBeenCalledTimes(1);
+    expect(getMicA).not.toHaveBeenCalled();
+    expect(clientA.createMeeting).not.toHaveBeenCalled();
+    expect([...metasA.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Sub-case B: tab track fires 'ended' while getMicStream() is pending.
+    const tabTrackB = makeListenableTrack('live');
+    const micTrackB = makeTrack();
+    let resolveMic!: (value: MediaStream | null) => void;
+    const micPending = new Promise<MediaStream | null>((resolve) => {
+      resolveMic = resolve;
+    });
+    const { store: storeB, metas: metasB } = memoryStore();
+    const { client: clientB } = makeClient('mtg-never-mic-close');
+    const startPromiseB = startCapture(baseParams(), {
+      store: storeB,
+      client: () => clientB as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrackB]) as unknown as MediaStream,
+      getMicStream: () => micPending,
+      now: () => 1_000_000,
+    });
+
+    await flushMicrotasks();
+    tabTrackB.end();
+    resolveMic(new FakeStream([micTrackB]) as unknown as MediaStream);
+    const resB = await startPromiseB;
+
+    expect(resB).toEqual({ ok: false, reason: 'device' });
+    expect(tabTrackB.stop).toHaveBeenCalledTimes(1);
+    expect(micTrackB.stop).toHaveBeenCalledTimes(1);
+    expect(clientB.createMeeting).not.toHaveBeenCalled();
+    expect([...metasB.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts cleanly during createMeeting(), begin(), and post-start mime sync when the tab closes mid-setup', async () => {
+    vi.useFakeTimers();
+
+    // Sub-case A: tab closes while createMeeting() is pending.
+    const tabTrackA = makeListenableTrack('live');
+    const micTrackA = makeTrack();
+    const mixTrackA = makeTrack();
+    const ctxCloseA = vi.fn(async () => undefined);
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    vi.stubGlobal('MediaStream', FakeStream);
+    stubDefaultAudioContext(ctxCloseA, mixTrackA);
+
+    const { store: storeA, metas: metasA } = memoryStore();
+    const { client: clientA, heartbeatCalls: hbA, stoppedCalls: stoppedA } = makeClient('mtg-tab-close-create');
+    let resolveCreate!: (value: { meetingId: string }) => void;
+    clientA.createMeeting.mockImplementationOnce(
+      () =>
+        new Promise<{ meetingId: string }>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    const startPromiseA = startCapture(baseParams(), {
+      store: storeA,
+      client: () => clientA as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrackA]) as unknown as MediaStream,
+      getMicStream: async () => new FakeStream([micTrackA]) as unknown as MediaStream,
+      now: () => 1_000_000,
+    });
+
+    await flushMicrotasks();
+    tabTrackA.end();
+    resolveCreate({ meetingId: 'mtg-tab-close-create' });
+    const resA = await startPromiseA;
+
+    expect(resA).toEqual({ ok: false, reason: 'setup' });
+    expect(tabTrackA.stop).toHaveBeenCalled();
+    expect(micTrackA.stop).toHaveBeenCalled();
+    expect(mixTrackA.stop).toHaveBeenCalled();
+    expect(ctxCloseA).toHaveBeenCalledTimes(1);
+    expect(hbA).toEqual([{ meetingId: 'mtg-tab-close-create', end: true }]);
+    expect(stoppedA).toEqual([{ meetingId: 'mtg-tab-close-create', reason: 'tab_closed', lengthSeconds: 0 }]);
+    expect([...metasA.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Sub-case B: tab closes while begin() store.put() is pending -> abortBegin removes orphan IDB row.
+    FakeRecorder.instances = [];
+    const tabTrackB = makeListenableTrack('live');
+    const ctxCloseB = vi.fn(async () => undefined);
+    stubDefaultAudioContext(ctxCloseB);
+
+    const { store: rawStoreB, metas: metasB } = memoryStore();
+    const { client: clientB, heartbeatCalls: hbB, stoppedCalls: stoppedB } = makeClient('mtg-tab-close-begin');
+    const resB = await startCapture(baseParams(), {
+      store: {
+        ...rawStoreB,
+        put: async (meta) => {
+          await rawStoreB.put(meta);
+          tabTrackB.end();
+        },
+      },
+      client: () => clientB as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrackB]) as unknown as MediaStream,
+      getMicStream: async () => null,
+      now: () => 1_000_000,
+    });
+
+    expect(resB).toEqual({ ok: false, reason: 'setup' });
+    expect([...metasB.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(1);
+    expect(FakeRecorder.instances[0]?.state).toBe('inactive');
+    expect(hbB).toEqual([{ meetingId: 'mtg-tab-close-begin', end: true }]);
+    expect(stoppedB).toEqual([{ meetingId: 'mtg-tab-close-begin', reason: 'tab_closed', lengthSeconds: 0 }]);
+    expect(tabTrackB.stop).toHaveBeenCalled();
+    expect(ctxCloseB).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Sub-case C: tab closes while post-start syncWriterMimeType() is pending -> cleanupFailedStart stops recorder & removes IDB row.
+    class ChangingMimeRecorder extends FakeRecorder {
+      override mimeType = '';
+      override start(): void {
+        this.state = 'recording';
+        this.mimeType = 'audio/mp4';
+      }
+    }
+    FakeRecorder.instances = [];
+    vi.stubGlobal('MediaRecorder', ChangingMimeRecorder);
+    const tabTrackC = makeListenableTrack('live');
+    const ctxCloseC = vi.fn(async () => undefined);
+    stubDefaultAudioContext(ctxCloseC);
+
+    const { store: rawStoreC, metas: metasC } = memoryStore();
+    let putCallsC = 0;
+    const { client: clientC, heartbeatCalls: hbC, stoppedCalls: stoppedC } = makeClient('mtg-tab-close-sync');
+    const resC = await startCapture(baseParams(), {
+      store: {
+        ...rawStoreC,
+        put: async (meta) => {
+          putCallsC += 1;
+          await rawStoreC.put(meta);
+          if (putCallsC === 2) {
+            tabTrackC.end();
+          }
+        },
+      },
+      client: () => clientC as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrackC]) as unknown as MediaStream,
+      getMicStream: async () => null,
+      now: () => 1_000_000,
+    });
+
+    expect(resC).toEqual({ ok: false, reason: 'setup' });
+    expect(putCallsC).toBe(2);
+    expect([...metasC.values()]).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(1);
+    expect(FakeRecorder.instances[0]?.state).toBe('inactive');
+    expect(hbC).toEqual([{ meetingId: 'mtg-tab-close-sync', end: true }]);
+    expect(stoppedC).toEqual([{ meetingId: 'mtg-tab-close-sync', reason: 'tab_closed', lengthSeconds: 0 }]);
+    expect(tabTrackC.stop).toHaveBeenCalled();
+    expect(ctxCloseC).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('guards interval captureHeartbeat and startLiveCapture() against synchronous throws without crashing or leaking timers/devices', async () => {
+    vi.useFakeTimers();
+
+    // Sub-case A: synchronous throw inside interval captureHeartbeat tick (with liveNotes off).
+    const tabTrackA = makeTrack();
+    const ctxCloseA = vi.fn(async () => undefined);
+    let nowMsA = 11_000_000;
+
+    vi.stubGlobal('MediaRecorder', FakeRecorder);
+    vi.stubGlobal('MediaStream', FakeStream);
+    stubDefaultAudioContext(ctxCloseA);
+
+    const { store: storeA } = memoryStore();
+    const { client: clientA, heartbeatCalls: hbA, uploaded: uploadedA } = makeClient('mtg-sync-hb-throw');
+    let beatAttempts = 0;
+    clientA.captureHeartbeat.mockImplementation((input: { meetingId: string; end?: boolean }) => {
+      if (!input.end) {
+        beatAttempts += 1;
+        if (beatAttempts === 1) {
+          throw new Error('sync heartbeat throw');
+        }
+      }
+      hbA.push(input);
+      return Promise.resolve({ open: true });
+    });
+
+    const resA = await startCapture(baseParams({ liveNotes: false }), {
+      store: storeA,
+      client: () => clientA as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrackA]) as unknown as MediaStream,
+      getMicStream: async () => null,
+      now: () => nowMsA,
+    });
+    expect(resA.ok).toBe(true);
+    if (!resA.ok) throw new Error('expected startCapture A to succeed');
+
+    const mainRecA = FakeRecorder.instances[0];
+    if (!mainRecA) throw new Error('missing recorder A');
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(beatAttempts).toBe(1);
+    expect(hbA).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(beatAttempts).toBe(2);
+    expect(hbA).toEqual([{ meetingId: 'mtg-sync-hb-throw' }]);
+
+    nowMsA += 5_000;
+    mainRecA.emitChunk('core-audio-after-sync-hb-throw');
+    const stopResA = await resA.running.stop();
+    expect(stopResA).toEqual({ uploaded: true, meetingId: 'mtg-sync-hb-throw' });
+    expect(uploadedA).toHaveLength(1);
+    expect(hbA).toContainEqual({ meetingId: 'mtg-sync-hb-throw', end: true });
+    expect(tabTrackA.stop).toHaveBeenCalled();
+    expect(ctxCloseA).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Sub-case B: synchronous throw escaping startLiveCapture() falls back to live = null without leaking heartbeat or devices.
+    FakeRecorder.instances = [];
+    const tabTrackB = makeTrack();
+    const micTrackB = makeTrack();
+    const ctxCloseB = vi.fn(async () => undefined);
+    let nowMsB = 12_000_000;
+    let threwInLiveStart = false;
+    stubDefaultAudioContext(ctxCloseB);
+
+    const { store: storeB } = memoryStore();
+    const { client: clientB, heartbeatCalls: hbB, uploaded: uploadedB } = makeClient('mtg-sync-live-throw');
+    const resB = await startCapture(baseParams({ liveNotes: true }), {
+      store: storeB,
+      client: () => clientB as unknown as Client,
+      getTabStream: async () => new FakeStream([tabTrackB]) as unknown as MediaStream,
+      getMicStream: async () => new FakeStream([micTrackB]) as unknown as MediaStream,
+      now: () => {
+        if (FakeRecorder.instances.length === 2 && !threwInLiveStart) {
+          threwInLiveStart = true;
+          throw new Error('sync live start failure');
+        }
+        return nowMsB;
+      },
+    });
+
+    expect(threwInLiveStart).toBe(true);
+    expect(resB.ok).toBe(true);
+    if (!resB.ok) throw new Error('expected startCapture B to succeed despite live throw');
+
+    const mainRecB = FakeRecorder.instances[0];
+    if (!mainRecB) throw new Error('missing recorder B');
+    // Only the managed heartbeat interval is active.
+    expect(vi.getTimerCount()).toBe(1);
+
+    nowMsB += 4_000;
+    mainRecB.emitChunk('core-audio-with-live-fallback');
+    const stopResB = await resB.running.stop();
+
+    expect(stopResB).toEqual({ uploaded: true, meetingId: 'mtg-sync-live-throw' });
+    expect(uploadedB).toHaveLength(1);
+    expect(clientB.sendLiveChunk).not.toHaveBeenCalled();
+    expect(hbB).toContainEqual({ meetingId: 'mtg-sync-live-throw', end: true });
+    expect(tabTrackB.stop).toHaveBeenCalled();
+    expect(micTrackB.stop).toHaveBeenCalled();
+    expect(ctxCloseB).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

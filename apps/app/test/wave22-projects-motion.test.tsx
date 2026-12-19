@@ -2175,6 +2175,7 @@ describe('Wave 22 Slice 3 (#9216): Popover pickers, Drag-lift & Column isolation
 
     await act(async () => {
       root.render(wrap('vi', <ProjectDetailView key="cal-org-a" initialView="calendar" />));
+      await flushAsync();
     });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="calendar-unscheduled-toggle"]')!);

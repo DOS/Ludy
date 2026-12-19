@@ -22,7 +22,7 @@ export interface FeedDeps {
 }
 
 // One feed: null when the service could not answer (try again later), else what to record.
-export async function readFeedOnce(deps: FeedDeps, url: string): Promise<FeedResult | null> {
+export async function readFeedOnce(deps: Pick<FeedDeps, 'extract' | 'fetch'>, url: string): Promise<FeedResult | null> {
   let page;
   try {
     page = await (deps.fetch ?? guardedFetch)(url, {

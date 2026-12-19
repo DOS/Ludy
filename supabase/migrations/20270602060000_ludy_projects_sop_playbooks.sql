@@ -552,11 +552,11 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_projects.sop_playbooks_due(integer) TO ludy_worker;
 
 -- ---------------------------------------------------------------------------
--- 4. Restate ludy_kernel.org_purge(integer) verbatim from 20270602050000_ludy_social_listening.sql
+-- 4. Restate ludy_kernel.org_purge(integer) verbatim from 20270602060000_ludy_finance_employee_advances_and_claims.sql
 --    adding ludy_projects.sop_playbook_run and ludy_projects.sop_playbook ahead of project_milestone and project.
 -- ---------------------------------------------------------------------------
 
--- migration-lint: cross-module #10092 org_purge restates the full cross-module table list from 20270602050000_ludy_social_listening.sql to include ludy_projects.sop_playbook_run and ludy_projects.sop_playbook ahead of ludy_projects.project_milestone
+-- migration-lint: cross-module #10092 org_purge restates the full cross-module table list from 20270602060000_ludy_finance_employee_advances_and_claims.sql to include ludy_projects.sop_playbook_run and ludy_projects.sop_playbook ahead of ludy_projects.project_milestone
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -850,6 +850,10 @@ BEGIN
       UNION
       SELECT j.proposal_id FROM ludy_finance.journal_voucher j WHERE j.org_id = v_org AND j.proposal_id IS NOT NULL
       UNION
+      SELECT a.proposal_id FROM ludy_finance.employee_advance a WHERE a.org_id = v_org AND a.proposal_id IS NOT NULL
+      UNION
+      SELECT ec.proposal_id FROM ludy_finance.expense_claim ec WHERE ec.org_id = v_org AND ec.proposal_id IS NOT NULL
+      UNION
       SELECT e.source_id FROM ludy_finance.journal_entry e
       WHERE e.org_id = v_org AND e.source_type = 'kernel.proposal' AND e.source_id IS NOT NULL
       UNION
@@ -922,6 +926,16 @@ BEGIN
     UNION
     SELECT e.attachment_file_id FROM ludy_finance.tax_risk_explanation e WHERE e.org_id = v_org AND e.attachment_file_id IS NOT NULL);
   v_keep_file := v_keep_file || v_keep_signed_file;
+
+  DELETE FROM ludy_finance.expense_claim_line WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_claim_line', v_n);
+  DELETE FROM ludy_finance.expense_claim WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_claim', v_n);
+  DELETE FROM ludy_finance.employee_advance WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.employee_advance', v_n);
 
   DELETE FROM ludy_finance.recurring_expense_generation WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;

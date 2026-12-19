@@ -6,15 +6,15 @@
 import { useMutation } from '@tanstack/react-query';
 import type { OAUTH_AD_PROVIDERS } from '@ludy/kernel-contract';
 import { client } from './api.ts';
-import { rememberOAuthAttempt } from './oauth.ts';
+import { rememberOAuthAttempt, type OAuthAttemptOrigin } from './oauth.ts';
 
 export type AdOAuthProvider = (typeof OAUTH_AD_PROVIDERS)[number];
 
-export function useAdOAuthStart(slug: string, provider: AdOAuthProvider) {
+export function useAdOAuthStart(slug: string, provider: AdOAuthProvider, options?: { origin?: OAuthAttemptOrigin | undefined }) {
   return useMutation({
     mutationFn: () => client.channels.oauthStart({ provider }),
     onSuccess: (attempt) => {
-      rememberOAuthAttempt(attempt.state, slug);
+      rememberOAuthAttempt(attempt.state, slug, options);
       window.location.assign(attempt.authorizeUrl);
     },
   });

@@ -56,6 +56,9 @@ export const PROPOSAL_PREPARERS = {
   'finance.supplier_payment.record': 'finance.supplier_payment.prepare',
   // The settlement of an approved supplier payment by its bank line (#3700 S3c), built from the payment and the line by finance's own command: an owner or an admin asks, an approver of postings approves.
   'finance.supplier_payment.settle.record': 'finance.supplier_payment.settle.prepare',
+  // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1): built from the stored draft/claim by finance's own preparer; an owner, admin, or chief accountant approves.
+  'finance.advance_request.approve': 'finance.advance_request.prepare',
+  'finance.expense_claim.approve': 'finance.expense_claim.prepare',
 } as const;
 export type RequestableCommand = keyof typeof PROPOSAL_PREPARERS;
 export const REQUESTABLE = Object.keys(PROPOSAL_PREPARERS) as [RequestableCommand, ...RequestableCommand[]];

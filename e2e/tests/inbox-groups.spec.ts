@@ -132,7 +132,7 @@ test('a vendor group of clean invoices is approved in one action, and a rule sho
       await prompt.click();
     }
     await expect(page).toHaveURL(new RegExp(`/${slug}/inbox$`));
-    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'accounting');
     const card = page.locator('[aria-label="Quy tắc định khoản đã học"]');
     const row = card.getByRole('listitem');

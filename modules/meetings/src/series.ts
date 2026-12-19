@@ -22,6 +22,8 @@ import { ROLES, openMeeting, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+
 // The latest earlier meeting of a series that THIS caller reads (the meeting policy hides the others, so nothing of an unread meeting, not even that it exists, is told). `excludeId` is the meeting
 // the question is about, when it is a recorded one; a calendar event not recorded yet has none.
 export async function previousMeetingOf(trx: Trx, orgId: string, seriesId: string, before: Date, excludeId: string | null): Promise<{ id: string; title: string; at: Date } | undefined> {
@@ -75,6 +77,8 @@ async function readOpenItems(trx: Trx, orgId: string, meetingIds: readonly strin
     .where(sql<boolean>`i.meeting_id = ANY(${sql.val(uniqueIds)}::uuid[])`)
     .where('i.stage', '=', 'published')
     .where('i.status', '<>', 'dismissed')
+    // Filter completed/cancelled tasks in SQL while keeping t.status IS NULL for unaccepted items and RLS-hidden tasks (#7448, #10145).
+    .where((eb) => eb.or([eb('t.status', 'is', null), eb('t.status', 'in', [...SERIES_TASK_STATUSES])]))
     .orderBy('i.meeting_id')
     .orderBy('i.transcript_seconds')
     .orderBy('i.created_at')
@@ -144,19 +148,20 @@ export const seriesOpenItems = defineQuery({
     await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const current = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['series_id', sql<Date>`coalesce(started_at, created_at)`.as('at')])
+      .select(['series_id', sql<Date | string>`coalesce(started_at, created_at)`.as('at')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!current) throw notFound();
     const none = (inSeries: boolean) => zSeriesOpenItems.parse({ meetingId: input.meetingId, inSeries, previous: null, items: [] });
     if (current.series_id === null) return none(false);
-    const previous = await previousMeetingOf(ctx.trx, ctx.orgId, current.series_id, current.at, input.meetingId);
+    const previous = await previousMeetingOf(ctx.trx, ctx.orgId, current.series_id, new Date(current.at), input.meetingId);
     if (!previous) return none(true);
     const card = await seriesCardItemsOf(ctx.trx, ctx.orgId, previous.id);
     return zSeriesOpenItems.parse({
       meetingId: input.meetingId,
       inSeries: true,
-      previous: { meetingId: previous.id, title: previous.title, startedAt: previous.at.toISOString() },
+      previous: { meetingId: previous.id, title: previous.title, startedAt: new Date(previous.at).toISOString() },
       items: card.items,
       ...(card.cut ? { cut: true } : {}),
     });
@@ -175,33 +180,50 @@ export const seriesSet = defineCommand({
     const userId = userOf(ctx.actor);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
     if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can set its series');
-    const seriesOf = async (id: string) =>
-      (await ctx.trx.selectFrom('ludy_meetings.meeting').select('series_id').where('org_id', '=', ctx.orgId).where('id', '=', id).executeTakeFirstOrThrow()).series_id;
     if (input.previousMeetingId === null) {
+      const locked = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!locked) throw notFound();
       await ctx.trx.updateTable('ludy_meetings.meeting').set({ series_id: null }).where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).execute();
       ctx.audit({ meetingId: input.meetingId, inSeries: false });
       return zSeriesSetResult.parse({ meetingId: input.meetingId, inSeries: false });
     }
-    if (input.previousMeetingId === input.meetingId) throw new DomainError('SERIES_SELF', 422, 'A meeting cannot follow itself');
+    const meetingIdLower = input.meetingId.toLowerCase();
+    const previousIdLower = input.previousMeetingId.toLowerCase();
+    if (previousIdLower === meetingIdLower) throw new DomainError('SERIES_SELF', 422, 'A meeting cannot follow itself');
     // The earlier meeting must be one the recorder also recorded: the answer for one they cannot read is the same as for one that is not there.
     const earlier = await openMeeting(ctx.trx, ctx.orgId, input.previousMeetingId);
     if (earlier.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'You can only follow a meeting you recorded');
-    // It must have started before this one: a series runs forward in time, and the open items of a later meeting are no "previous".
-    const times = await ctx.trx
+    // Lock both meeting rows in deterministic ascending id order inside the transaction so concurrent calls serialize without split-brain or lock-order deadlocks (#10145).
+    const sortedIds = [meetingIdLower, previousIdLower].sort();
+    const locked = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['id', sql<Date>`coalesce(started_at, created_at)`.as('at')])
+      .select(['id', 'series_id', sql<Date | string>`coalesce(started_at, created_at)`.as('at')])
       .where('org_id', '=', ctx.orgId)
-      .where('id', 'in', [input.meetingId, input.previousMeetingId])
+      .where('id', 'in', sortedIds)
+      .orderBy('id', 'asc')
+      .forUpdate()
       .execute();
-    const at = (id: string) => times.find((t) => t.id === id)?.at.getTime() ?? 0;
-    if (at(input.previousMeetingId) >= at(input.meetingId)) throw new DomainError('SERIES_ORDER', 422, 'The earlier meeting must have started before this one');
-    const mine = await seriesOf(input.meetingId);
-    const theirs = await seriesOf(input.previousMeetingId);
+    const curRow = locked.find((r) => r.id.toLowerCase() === meetingIdLower);
+    const prevRow = locked.find((r) => r.id.toLowerCase() === previousIdLower);
+    if (!curRow || !prevRow) throw notFound();
+    // It must have started before this one: a series runs forward in time, and the open items of a later meeting are no "previous".
+    if (new Date(prevRow.at).getTime() >= new Date(curRow.at).getTime()) {
+      throw new DomainError('SERIES_ORDER', 422, 'The earlier meeting must have started before this one');
+    }
+    const mine = curRow.series_id;
+    const theirs = prevRow.series_id;
     // Two different series are not merged by one click: the recorder takes this meeting out of its own first.
     if (mine !== null && theirs !== null && mine !== theirs) throw new DomainError('SERIES_CONFLICT', 409, 'These two meetings already belong to different series');
-    const id = mine ?? theirs ?? randomUUID();
-    for (const meetingId of [input.meetingId, input.previousMeetingId]) {
-      await ctx.trx.updateTable('ludy_meetings.meeting').set({ series_id: id }).where('org_id', '=', ctx.orgId).where('id', '=', meetingId).execute();
+    const targetId = mine ?? theirs ?? randomUUID();
+    for (const row of locked) {
+      if (row.series_id === targetId) continue;
+      await ctx.trx.updateTable('ludy_meetings.meeting').set({ series_id: targetId }).where('org_id', '=', ctx.orgId).where('id', '=', row.id).execute();
     }
     ctx.audit({ meetingId: input.meetingId, previousMeetingId: input.previousMeetingId, inSeries: true });
     return zSeriesSetResult.parse({ meetingId: input.meetingId, inSeries: true });

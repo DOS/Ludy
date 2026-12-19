@@ -125,9 +125,20 @@ const { NotesMeetingsHub } = await import('../src/components/notes-meetings-hub.
 const { NoteVyPanel } = await import('../src/components/note-vy-panel.tsx');
 const { MyWorkSplitCalendarRail } = await import('../src/components/my-work-split-calendar-rail.tsx');
 const { NotesPage } = await import('../src/routes/notes.tsx');
+const { renderLazyToStaticMarkup } = await import('./render-lazy.ts');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
+    <QueryClientProvider client={state.client}>
+      <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function renderLazyWithIntl(locale: 'vi' | 'en', node: ReactNode): Promise<string> {
+  return renderLazyToStaticMarkup(
     <QueryClientProvider client={state.client}>
       <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
         {node}
@@ -383,7 +394,7 @@ describe('NotesMeetingsHub, live note-meeting-banner, MyWork prep bridge & Meeti
     ).toBe('');
   });
 
-  it('renders upgraded live note-meeting-banner with meeting meta, linked personal todos pill, and staleness badge', () => {
+  it('renders upgraded live note-meeting-banner with meeting meta, linked personal todos pill, and staleness badge', async () => {
     const note = makeNote();
     state.search = { list: 'mine', bucket: 'meetings', note: note.id };
     state.client.setQueryData(['me', 'get'], {
@@ -486,7 +497,7 @@ describe('NotesMeetingsHub, live note-meeting-banner, MyWork prep bridge & Meeti
     state.client.setQueryData(['meetings', 'list', { limit: 30 }], []);
     state.client.setQueryData(['meetings', 'agenda', 'list', { range: 'upcoming' }], { enabled: true, events: [] });
 
-    const htmlVi = renderWithIntl('vi', <NotesPage />);
+    const htmlVi = await renderLazyWithIntl('vi', <NotesPage />);
     expect(htmlVi).toContain('data-testid="notes-meetings-hub"');
     expect(htmlVi).toContain('data-testid="note-meeting-meta"');
     expect(htmlVi).toContain('Họp chốt kế hoạch Q4');

@@ -2,17 +2,21 @@
 // The Inbox of the Social app (CV3, #2306, plan docs/plan/conversations.md section 11): the comments on the org's posts and the private messages of its
 // channels, together, in two panes (the conversation and the contact beside it from 2xl). The comment inbox of CV1 (#2303) redirects here; a post page keeps its own "Bình luận" tab, a second view of the same
 // comment conversations. How long conversations are kept is an org setting, in Settings (#3582); saved replies and auto-draft live in the Inbox settings drawer (#3673).
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useRef, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { cn } from '@ludy/ui/lib/utils';
 import { AutoAttachmentAiControl, AutoDraftControl, SavedRepliesPanel, useAutoAttachmentAiState, useAutoDraftState, useSavedRepliesState } from '../components/conversation-drafts.tsx';
 import { EmailAddressCard } from '../components/conversation-email-address.tsx';
 import { useMe } from '../components/conversation-inbox.tsx';
 import { AvailabilityControl, InboxScreen } from '../components/conversation-inbox-screen.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
+import { orpc } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { parseConversationInboxSearch, type InboxSearch } from '../lib/conversation-inbox.ts';
 import { withSearch } from '../lib/search.ts';
@@ -63,6 +67,7 @@ export function SocialInboxPage() {
           </Button>
         </div>
       </header>
+      <UrgentListeningStrip slug={slug} paused={settingsOpen} />
       <InboxScreen
         search={search}
         covered={settingsOpen}
@@ -77,6 +82,41 @@ export function SocialInboxPage() {
         aiOn={aiOn}
         triggerRef={settingsTriggerRef}
       />
+    </div>
+  );
+}
+
+// Lightweight collapsible urgent listening alert strip at the top of Inbox (#9894 Slice 2).
+function UrgentListeningStrip({ slug, paused }: { slug: string; paused: boolean }) {
+  const t = useTranslations('conversations.inbox');
+  const summary = useQuery({
+    ...orpc.social.listening.items.summary.queryOptions({ input: {} }),
+    enabled: !paused,
+    retry: false,
+  });
+  const urgentCount = summary.data?.urgentCount ?? 0;
+  if (urgentCount <= 0) return null;
+  return (
+    <div data-inbox-intro className="shrink-0 border-b border-border/60 bg-background/85 px-4 py-2">
+      <CollapsibleAlertBar
+        tone="warning"
+        title={t('listeningUrgentTitle')}
+        count={urgentCount}
+        data-testid="inbox-listening-urgent-strip"
+        actions={
+          <Link
+            to="/$slug/social/listening"
+            params={{ slug }}
+            search={{ sentiment: 'urgent_complaint' }}
+            className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+            data-testid="inbox-listening-urgent-link"
+          >
+            {t('listeningUrgentAction')}
+          </Link>
+        }
+      >
+        <p className="text-xs text-muted-foreground">{t('listeningUrgentBody', { count: urgentCount })}</p>
+      </CollapsibleAlertBar>
     </div>
   );
 }

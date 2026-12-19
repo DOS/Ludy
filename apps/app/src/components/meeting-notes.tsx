@@ -31,7 +31,9 @@ const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as cons
 const NOTES_MAX = NOTES_BODY_MAX;
 
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
-type NotesSaveVars = { meetingId: string; text: string; basedOn: string | null };
+type CopySummaryVars = { meetingId: string; runId: string; seq: number };
+type NotesSaveVars = { meetingId: string; text: string; basedOn: string | null; seq: number };
+type EnhanceVars = { meetingId: string; seq: number; redactedEpoch: number };
 
 export type NoteTimestampPart =
   | { kind: 'text'; text: string }
@@ -136,24 +138,38 @@ export function NotesPreviewPanel({
   const onCopiedRef = useRef(onCopied);
   onCopiedRef.current = onCopied;
   const copySeqRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const copyMutationSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
+      copyMutationSeqRef.current += 1;
+      copyInFlightRef.current = false;
     };
   }, []);
 
   const preview = useQuery({ ...orpc.meetings.results.enhancePreview.queryOptions({ input: { meetingId, runId } }), ...READ_ONCE });
   const copy = useMutation({
-    mutationFn: (vars: { meetingId: string; runId: string }) =>
+    mutationFn: (vars: CopySummaryVars) =>
       orpc.meetings.results.copySummary.call({ meetingId: vars.meetingId, runId: vars.runId }),
     onSuccess: (_data, vars) => {
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
-      if (mountedRef.current && latestPreviewKeyRef.current === `${vars.meetingId}:${vars.runId}`) {
+      const input = { meetingId: vars.meetingId };
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.queryKey({ input }) });
+      if (
+        mountedRef.current &&
+        latestPreviewKeyRef.current === `${vars.meetingId}:${vars.runId}` &&
+        copyMutationSeqRef.current === vars.seq
+      ) {
         onCopiedRef.current();
+      }
+    },
+    onSettled: (_data, _error, vars) => {
+      if (copyMutationSeqRef.current === vars.seq) {
+        copyInFlightRef.current = false;
       }
     },
   });
@@ -164,6 +180,8 @@ export function NotesPreviewPanel({
     if (lastPreviewKeyRef.current !== previewKey) {
       lastPreviewKeyRef.current = previewKey;
       copySeqRef.current += 1;
+      copyMutationSeqRef.current += 1;
+      copyInFlightRef.current = false;
       setFilter('all');
       setCopyFeedback('idle');
       copyResetRef.current();
@@ -175,10 +193,20 @@ export function NotesPreviewPanel({
   const { enhanced, template, dropped } = preview.data;
   const counts = countNotesPreviewLines(enhanced.sections);
   const visibleSections = filterNotesPreviewSections(enhanced.sections, filter);
-  const copyMatches = copy.variables?.meetingId === meetingId && copy.variables?.runId === runId;
+  const copyMatches =
+    copy.variables?.meetingId === meetingId &&
+    copy.variables?.runId === runId &&
+    copy.variables?.seq === copyMutationSeqRef.current;
   const copyPending = copy.isPending && copyMatches;
   const copySuccess = copy.isSuccess && copyMatches;
   const copyError = copyMatches ? copy.error : null;
+
+  const triggerCopySummary = () => {
+    if (copyInFlightRef.current || copyPending) return;
+    copyInFlightRef.current = true;
+    const seq = (copyMutationSeqRef.current += 1);
+    copy.mutate({ meetingId, runId, seq });
+  };
 
   const handleCopyPreview = () => {
     const plain = formatNotesPreviewPlainText(enhanced.sections, {
@@ -291,7 +319,9 @@ export function NotesPreviewPanel({
             size="sm"
             className="max-md:min-h-11"
             loading={copyPending}
-            onClick={() => copy.mutate({ meetingId, runId })}
+            disabled={copyPending}
+            onClick={triggerCopySummary}
+            data-testid="notes-preview-copy-summary"
           >
             {tr('vy.copy')}
           </Button>
@@ -344,12 +374,20 @@ export function MeetingNotes({
   latestMeetingIdRef.current = meetingId;
   const lastMeetingIdRef = useRef(meetingId);
   const copySeqRef = useRef(0);
+  const saveInFlightRef = useRef(false);
+  const saveSeqRef = useRef(0);
+  const enhanceInFlightRef = useRef(false);
+  const enhanceSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
+      saveSeqRef.current += 1;
+      saveInFlightRef.current = false;
+      enhanceSeqRef.current += 1;
+      enhanceInFlightRef.current = false;
     };
   }, []);
 
@@ -359,41 +397,63 @@ export function MeetingNotes({
   const dirty = activeDraft !== null && activeDraft.text.trim() !== saved.trim();
   const budget = getNotesCharBudget(text, NOTES_MAX);
 
+  const enhance = useMutation({
+    mutationFn: (vars: EnhanceVars) => orpc.meetings.results.enhance.call({ meetingId: vars.meetingId }),
+    onSettled: (_data, _error, vars) => {
+      if (enhanceSeqRef.current === vars.seq) {
+        enhanceInFlightRef.current = false;
+      }
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.results.summaryStatus.queryKey({ input: { meetingId: vars.meetingId } }),
+      });
+    },
+  });
+  const enhanceResetRef = useRef(enhance.reset);
+  enhanceResetRef.current = enhance.reset;
+
   const save = useMutation({
     mutationFn: (vars: NotesSaveVars) =>
       orpc.meetings.results.notesSave.call(notesSaveInput(vars.meetingId, vars.text, vars.basedOn)),
     onSuccess: (done, vars) => {
       // The saved text goes into the cache before the draft is let go, so a keystroke right after the save starts from what was saved, not from the text before it.
-      queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input: { meetingId: vars.meetingId } }), {
+      const input = { meetingId: vars.meetingId };
+      queryClient.setQueryData(orpc.meetings.results.notesGet.queryKey({ input }), {
         meetingId: vars.meetingId,
         body: done.saved ? vars.text.trim() : '',
         updatedAt: done.updatedAt,
       });
-      if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId) {
+      if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId && saveSeqRef.current === vars.seq) {
+        // Notes changed on the server: any earlier Vy expansion preview or in-flight enhance run belongs to older note text.
+        enhanceSeqRef.current += 1;
+        enhanceInFlightRef.current = false;
+        enhanceResetRef.current();
         setDraftState((prev) => {
           if (prev === null || prev.meetingId !== vars.meetingId) return prev;
           const next = draftAfterSave(prev.draft, vars.text, done.updatedAt);
           return next === null ? null : { meetingId: vars.meetingId, draft: next };
         });
       }
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.queryKey({ input }) });
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.queryKey({ input }) });
     },
-  });
-
-  const enhance = useMutation({
-    mutationFn: (vars: { meetingId: string }) => orpc.meetings.results.enhance.call({ meetingId: vars.meetingId }),
+    onSettled: (_data, _error, vars) => {
+      if (saveSeqRef.current === vars.seq) {
+        saveInFlightRef.current = false;
+      }
+    },
   });
 
   const saveResetRef = useRef(save.reset);
   saveResetRef.current = save.reset;
-  const enhanceResetRef = useRef(enhance.reset);
-  enhanceResetRef.current = enhance.reset;
 
   useEffect(() => {
     if (lastMeetingIdRef.current !== meetingId) {
       lastMeetingIdRef.current = meetingId;
       copySeqRef.current += 1;
+      saveSeqRef.current += 1;
+      saveInFlightRef.current = false;
+      enhanceSeqRef.current += 1;
+      enhanceInFlightRef.current = false;
       setDraftState(null);
       setCopyFeedback('idle');
       saveResetRef.current();
@@ -405,19 +465,24 @@ export function MeetingNotes({
   useEffect(() => {
     if (redactedEpoch !== lastEpochRef.current) {
       lastEpochRef.current = redactedEpoch;
+      enhanceSeqRef.current += 1;
+      enhanceInFlightRef.current = false;
       enhanceResetRef.current();
     }
   }, [redactedEpoch]);
 
   if (notes.isPending || notes.error) return notes.error ? <ErrorText>{errorMessage(notes.error)}</ErrorText> : null;
 
-  const saveMatches = save.variables?.meetingId === meetingId;
+  const saveMatches = save.variables?.meetingId === meetingId && save.variables?.seq === saveSeqRef.current;
   const savePending = save.isPending && saveMatches;
   const saveError = saveMatches ? save.error : null;
   // Notes that changed since they were opened (a brief put into them): the save was refused, and the box offers the latest text instead of a silent overwrite (#5786).
   const stale = (saveError as { code?: string } | null)?.code === 'NOTES_STALE';
 
-  const enhanceMatches = enhance.variables?.meetingId === meetingId;
+  const enhanceMatches =
+    enhance.variables?.meetingId === meetingId &&
+    enhance.variables?.redactedEpoch === redactedEpoch &&
+    enhance.variables?.seq === enhanceSeqRef.current;
   const enhancePending = enhance.isPending && enhanceMatches;
   const enhanceError = enhanceMatches ? enhance.error : null;
   const answer = enhanceMatches ? enhance.data : undefined;
@@ -427,12 +492,22 @@ export function MeetingNotes({
   const copyableNotes = formatNotesPlainText(text);
 
   const triggerSave = () => {
-    if (!dirty || savePending) return;
+    if (!dirty || saveInFlightRef.current || savePending) return;
+    saveInFlightRef.current = true;
+    const seq = (saveSeqRef.current += 1);
     save.mutate({
       meetingId,
       text,
       basedOn: activeDraft ? activeDraft.basedOn : (notes.data?.updatedAt ?? null),
+      seq,
     });
+  };
+
+  const triggerEnhance = () => {
+    if (!canEnhance || saved.trim() === '' || dirty || enhanceInFlightRef.current || enhancePending) return;
+    enhanceInFlightRef.current = true;
+    const seq = (enhanceSeqRef.current += 1);
+    enhance.mutate({ meetingId, seq, redactedEpoch });
   };
 
   const handleCopyNotes = () => {
@@ -520,10 +595,13 @@ export function MeetingNotes({
             size="sm"
             variant="outline"
             className="max-md:min-h-11"
+            data-testid="meeting-notes-reload"
             onClick={() => {
+              saveSeqRef.current += 1;
+              saveInFlightRef.current = false;
               setDraftState(null);
               save.reset();
-              void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.key() });
+              void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.notesGet.queryKey({ input: { meetingId } }) });
               // The button goes away with the error: focus goes to the box, not to the page.
               areaRef.current?.focus();
             }}
@@ -540,6 +618,7 @@ export function MeetingNotes({
             loading={savePending}
             disabled={!dirty || savePending}
             onClick={triggerSave}
+            data-testid="meeting-notes-save"
           >
             {t('notes.save')}
           </Button>
@@ -551,6 +630,9 @@ export function MeetingNotes({
               className="max-md:min-h-11"
               disabled={savePending}
               onClick={() => {
+                if (saveInFlightRef.current || savePending) return;
+                saveSeqRef.current += 1;
+                saveInFlightRef.current = false;
                 setDraftState(null);
                 setCopyFeedback('idle');
                 save.reset();
@@ -579,7 +661,8 @@ export function MeetingNotes({
               className="max-md:min-h-11"
               loading={enhancePending}
               disabled={saved.trim() === '' || dirty || enhancePending}
-              onClick={() => enhance.mutate({ meetingId })}
+              onClick={triggerEnhance}
+              data-testid="meeting-notes-enhance"
             >
               {t('notes.enhance')}
             </Button>
@@ -602,7 +685,11 @@ export function MeetingNotes({
             key={`${meetingId}:${answer.runId}`}
             meetingId={meetingId}
             runId={answer.runId}
-            onCopied={() => enhance.reset()}
+            onCopied={() => {
+              enhanceSeqRef.current += 1;
+              enhanceInFlightRef.current = false;
+              enhance.reset();
+            }}
             minutesTemplate={minutesTemplate}
             {...(onSeek ? { onSeek } : {})}
           />

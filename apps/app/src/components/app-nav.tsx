@@ -19,13 +19,12 @@ import { Sheet, SheetClose, SheetContent } from '@ludy/ui/components/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { LocaleSwitcher } from '../i18n/provider.tsx';
-import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
+import { menuIcon } from '../lib/menu-icons.ts';
 import {
   ADMIN_ITEMS,
   ALL_NAV,
   BELL_ITEM,
   SETTINGS_ITEMS,
-  TOP_ITEMS,
   appOfPath,
   currentMenuItem,
   MENU_JOB_NAME,
@@ -279,7 +278,6 @@ export function ShellNav({
   app,
   settingsItems,
   visibleNav,
-  appDots,
   badges,
   sidebarProjects,
   sidebarMyWork,
@@ -1474,7 +1472,6 @@ export function ShellNav({
   const resolvedSettingsItems = settingsItems ?? installedItems(installedModules(), SETTINGS_ITEMS);
   const settingsPersonalItems = resolvedSettingsItems.filter((item) => item.group === 'personal');
   const settingsOrgItems = resolvedSettingsItems.filter((item) => item.group !== 'personal');
-  const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
   const menuGroups: ReadonlyArray<{ id: string; heading: HeadedGroupId | null; ariaLabel?: string; items: readonly (NavItem | SettingsNavItem)[] }> = current
     ? current.groups.map((group) => {
         const heading = isHeadedGroup(group.id) ? group.id : null;
@@ -1741,50 +1738,6 @@ export function ShellNav({
                 </>
               )}
             </>
-          ) : !isDrawer ? (
-            <ul aria-label={t('appsLabel')} className="flex flex-col gap-0.5">
-              {TOP_ITEMS.map((item) => {
-                const isOverviewCurrent = item.to === currentTo;
-                return (
-                  <li key={item.to}>
-                    <Link
-                      to={item.to}
-                      params={{ slug }}
-                      onClick={(event) => {
-                        markPendingPath(resolveRoutePath(item.to), event);
-                        onNavigate?.();
-                      }}
-                      activeOptions={{ exact: true }}
-                      {...(isOverviewCurrent ? { 'aria-current': 'page' as const } : {})}
-                      className={sidebarRowClass(isOverviewCurrent)}
-                    >
-                      <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isOverviewCurrent && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-              {apps.map((a) => {
-                const showDot = hasBadge(a.groups.flatMap((g) => g.items)) || appDots?.[a.id] === true;
-                return (
-                  <li key={a.id}>
-                    <Link
-                      to={a.home}
-                      params={{ slug }}
-                      onClick={(event) => {
-                        markPendingPath(resolveRoutePath(a.home), event);
-                      }}
-                      // Switching apps keeps the phone drawer open, so the new app's menu is there to pick from.
-                      className={sidebarRowClass(false)}
-                    >
-                      <NavIcon name={APP_ICON[a.id]} className="size-4 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{appSwitcherLabel(a.id)}</span>
-                      {showDot && <span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden="true" />}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
           ) : null}
         </div>
         {showProjectsCustomize && (
@@ -1801,80 +1754,82 @@ export function ShellNav({
             <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
           </div>
         )}
-        <div className="mt-auto shrink-0 border-t border-sidebar-border/60 pt-2">
-          <ul className="flex flex-col gap-0.5">
-            {isDrawer && BELL_ITEM && ((bellItem) => {
-              const bellCurrent = bellItem.to === currentTo;
-              const bellBadge = badges[bellItem.label] as string | number | null | undefined;
-              return (
-                <li key={bellItem.to}>
-                  <Link
-                    to={bellItem.to}
-                    params={{ slug }}
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(bellItem.to), event);
-                      onNavigate?.();
-                    }}
-                    activeOptions={{ exact: true }}
-                    {...(bellCurrent ? { 'aria-current': 'page' as const } : {})}
-                    className={sidebarRowClass(bellCurrent)}
-                  >
-                    <NavIcon name={menuIcon(bellItem.label)} className={cn('size-4 shrink-0', bellCurrent && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{t('bell')}</span>
-                    {bellBadge ? (
-                      <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{bellBadge}</span>
-                    ) : null}
-                  </Link>
-                </li>
-              );
-            })(BELL_ITEM)}
-            {ADMIN_ITEMS.map((item) => {
-              if (item.to !== '/$slug/settings') {
-                const isItemCurrent = item.to === currentTo;
+        {isDrawer && (
+          <div className="mt-auto shrink-0 border-t border-sidebar-border/60 pt-2">
+            <ul className="flex flex-col gap-0.5">
+              {BELL_ITEM && ((bellItem) => {
+                const bellCurrent = bellItem.to === currentTo;
+                const bellBadge = badges[bellItem.label] as string | number | null | undefined;
                 return (
-                  <li key={item.to}>
+                  <li key={bellItem.to}>
                     <Link
-                      to={item.to}
+                      to={bellItem.to}
                       params={{ slug }}
                       onClick={(event) => {
-                        markPendingPath(resolveRoutePath(item.to), event);
+                        markPendingPath(resolveRoutePath(bellItem.to), event);
                         onNavigate?.();
                       }}
                       activeOptions={{ exact: true }}
-                      {...(isItemCurrent ? { 'aria-current': 'page' as const } : {})}
-                      className={sidebarRowClass(isItemCurrent)}
+                      {...(bellCurrent ? { 'aria-current': 'page' as const } : {})}
+                      className={sidebarRowClass(bellCurrent)}
                     >
-                      <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isItemCurrent && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                      <NavIcon name={menuIcon(bellItem.label)} className={cn('size-4 shrink-0', bellCurrent && 'text-primary')} />
+                      <span className="min-w-0 flex-1 truncate">{t('bell')}</span>
+                      {bellBadge ? (
+                        <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{bellBadge}</span>
+                      ) : null}
                     </Link>
                   </li>
                 );
-              }
-              // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
-              // to "page" on /<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
-              return (
-                <li key={item.to}>
-                  <a
-                    href={`/${encodeURIComponent(slug)}/settings`}
-                    data-testid="rail-settings-link"
-                    aria-current={settingsSelected ? 'true' : undefined}
-                    onClick={(event) => {
-                      if (!isPlainLeftClick(event)) return;
-                      markPendingPath(resolveRoutePath(item.to), event);
-                      event.preventDefault();
-                      void navigate({ to: item.to, params: { slug } });
-                    }}
-                    className={sidebarRowClass(settingsSelected)}
-                  >
-                    <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', settingsSelected && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-          {isDrawer && <AccountPopover slug={slug} orgs={orgs} email={email} variant="drawer" onNavigate={onNavigate} />}
-        </div>
+              })(BELL_ITEM)}
+              {ADMIN_ITEMS.map((item) => {
+                if (item.to !== '/$slug/settings') {
+                  const isItemCurrent = item.to === currentTo;
+                  return (
+                    <li key={item.to}>
+                      <Link
+                        to={item.to}
+                        params={{ slug }}
+                        onClick={(event) => {
+                          markPendingPath(resolveRoutePath(item.to), event);
+                          onNavigate?.();
+                        }}
+                        activeOptions={{ exact: true }}
+                        {...(isItemCurrent ? { 'aria-current': 'page' as const } : {})}
+                        className={sidebarRowClass(isItemCurrent)}
+                      >
+                        <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isItemCurrent && 'text-primary')} />
+                        <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                      </Link>
+                    </li>
+                  );
+                }
+                // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
+                // to "page" on /<slug>/settings, and omit onNavigate so the phone drawer stays open (#4499, #7958).
+                return (
+                  <li key={item.to}>
+                    <a
+                      href={`/${encodeURIComponent(slug)}/settings`}
+                      data-testid="rail-settings-link"
+                      aria-current={settingsSelected ? 'true' : undefined}
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        markPendingPath(resolveRoutePath(item.to), event);
+                        event.preventDefault();
+                        void navigate({ to: item.to, params: { slug } });
+                      }}
+                      className={sidebarRowClass(settingsSelected)}
+                    >
+                      <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', settingsSelected && 'text-primary')} />
+                      <span className="min-w-0 flex-1 truncate">{t(item.label)}</span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+            <AccountPopover slug={slug} orgs={orgs} email={email} variant="drawer" onNavigate={onNavigate} />
+          </div>
+        )}
       </div>
     </nav>
   );

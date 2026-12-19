@@ -95,7 +95,7 @@ const APP_CARD = {
   // The HR app opens on its staff list (#2530); its status link has no figure, since a count of employees is a payroll read.
   hr: { to: '/$slug/hr/employees', icon: 'appHr' },
 } as const satisfies Partial<Record<AppId, { to: string; icon: NavIconName }>>;
-const OTHER_CARD_ICON = { teamwork: 'appTeamwork', sign: 'signEnvelopes', ai: 'appAi' } as const satisfies Partial<Record<AppId, NavIconName>>;
+const OTHER_CARD_ICON = { messenger: 'messenger', teamwork: 'appTeamwork', sign: 'signEnvelopes', analytics: 'appAnalytics', ai: 'agents' } as const satisfies Partial<Record<AppId, NavIconName>>;
 
 const HOUR_MS = 60 * 60 * 1000;
 const WEEK_MS = 7 * 24 * HOUR_MS;
