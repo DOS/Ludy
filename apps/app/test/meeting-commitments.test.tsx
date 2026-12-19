@@ -573,7 +573,7 @@ describe('MeetingCommitments hardening (#10403)', () => {
   it('resets copy feedback on kind and speaker filter changes, drops stale in-flight copies, and skips empty plainText copy', async () => {
     const firstCopy = createDeferred<void>();
     const writeText = vi
-      .fn(async (_text: string) => undefined)
+      .fn(async (_text: string): Promise<void> => undefined)
       .mockImplementationOnce(() => firstCopy.promise);
     stubClipboard(writeText);
 
