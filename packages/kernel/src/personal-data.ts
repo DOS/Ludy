@@ -4615,10 +4615,6 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
   'ludy_finance.recurring_sales_invoice.name',
-  'ludy_finance.recurring_sales_invoice.buyer_tax_code',
-  'ludy_finance.recurring_sales_invoice.buyer_name',
-  'ludy_finance.recurring_sales_invoice.buyer_address',
-  'ludy_finance.recurring_sales_invoice.buyer_email',
   'ludy_finance.recurring_sales_invoice.note',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
@@ -7879,68 +7875,6 @@ export const personalDataErase = defineCommand({
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
 
-      // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): mutable operational billing templates
-      // whose buyer fields, note, or name match the person (or point at an erased party). Redact name (bounded to 200 chars)
-      // and null matched buyer fields & note so active schedules never copy erased PII into future e-invoice drafts.
-      const recurringSalesPartyIds = parties.map((p) => p.id);
-      const rsName = freeTextMatch(probe, sql.ref('s.name'));
-      const rsTax = columnMatch('tax_code', probe, sql.ref('s.buyer_tax_code')) ?? sql<boolean>`false`;
-      const rsBuyerName = columnMatch('name', probe, sql.ref('s.buyer_name')) ?? sql<boolean>`false`;
-      const rsBuyerAddr = columnMatch('address', probe, sql.ref('s.buyer_address')) ?? sql<boolean>`false`;
-      const rsBuyerEmail = columnMatch('email', probe, sql.ref('s.buyer_email')) ?? sql<boolean>`false`;
-      const rsNote = freeTextMatch(probe, sql.ref('s.note'));
-      const rsParty =
-        recurringSalesPartyIds.length > 0
-          ? sql<boolean>`s.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
-          : sql<boolean>`false`;
-      const rsNameOld = freeTextMatch(probe, sql.ref('o.name'));
-      const rsTaxOld = columnMatch('tax_code', probe, sql.ref('o.buyer_tax_code')) ?? sql<boolean>`false`;
-      const rsBuyerNameOld = columnMatch('name', probe, sql.ref('o.buyer_name')) ?? sql<boolean>`false`;
-      const rsBuyerAddrOld = columnMatch('address', probe, sql.ref('o.buyer_address')) ?? sql<boolean>`false`;
-      const rsBuyerEmailOld = columnMatch('email', probe, sql.ref('o.buyer_email')) ?? sql<boolean>`false`;
-      const rsNoteOld = freeTextMatch(probe, sql.ref('o.note'));
-      const rsPartyOld =
-        recurringSalesPartyIds.length > 0
-          ? sql<boolean>`o.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
-          : sql<boolean>`false`;
-      const { rows: recurringSalesRows } = await sql<{
-        name: boolean;
-        buyer_tax_code: boolean;
-        buyer_name: boolean;
-        buyer_address: boolean;
-        buyer_email: boolean;
-        note: boolean;
-      }>`
-        UPDATE ludy_finance.recurring_sales_invoice s
-           SET name = CASE WHEN ${rsName} THEN COALESCE(
-                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('s.name'), REDACTED_MARK)}, 200)), ''),
-                 ${REDACTED_MARK}
-               ) ELSE s.name END,
-               buyer_tax_code = CASE WHEN (${rsTax} OR ${rsParty}) THEN NULL ELSE s.buyer_tax_code END,
-               buyer_name = CASE WHEN (${rsBuyerName} OR ${rsParty}) THEN NULL ELSE s.buyer_name END,
-               buyer_address = CASE WHEN (${rsBuyerAddr} OR ${rsParty}) THEN NULL ELSE s.buyer_address END,
-               buyer_email = CASE WHEN (${rsBuyerEmail} OR ${rsParty}) THEN NULL ELSE s.buyer_email END,
-               note = CASE WHEN ${rsNote} THEN NULL ELSE s.note END,
-               updated_at = ${ctx.now}
-          FROM ludy_finance.recurring_sales_invoice o
-         WHERE o.org_id = s.org_id
-           AND o.id = s.id
-           AND s.org_id = ${ctx.orgId}::uuid
-           AND (${rsName} OR ${rsTax} OR ${rsBuyerName} OR ${rsBuyerAddr} OR ${rsBuyerEmail} OR ${rsNote} OR ${rsParty})
-         RETURNING
-           ${rsNameOld} AS name,
-           (${rsTaxOld} OR (${rsPartyOld} AND o.buyer_tax_code IS NOT NULL)) AS buyer_tax_code,
-           (${rsBuyerNameOld} OR (${rsPartyOld} AND o.buyer_name IS NOT NULL)) AS buyer_name,
-           (${rsBuyerAddrOld} OR (${rsPartyOld} AND o.buyer_address IS NOT NULL)) AS buyer_address,
-           (${rsBuyerEmailOld} OR (${rsPartyOld} AND o.buyer_email IS NOT NULL)) AS buyer_email,
-           ${rsNoteOld} AS note`.execute(ctx.trx);
-      add('ludy_finance.recurring_sales_invoice.name', recurringSalesRows.filter((r) => r.name).length);
-      add('ludy_finance.recurring_sales_invoice.buyer_tax_code', recurringSalesRows.filter((r) => r.buyer_tax_code).length);
-      add('ludy_finance.recurring_sales_invoice.buyer_name', recurringSalesRows.filter((r) => r.buyer_name).length);
-      add('ludy_finance.recurring_sales_invoice.buyer_address', recurringSalesRows.filter((r) => r.buyer_address).length);
-      add('ludy_finance.recurring_sales_invoice.buyer_email', recurringSalesRows.filter((r) => r.buyer_email).length);
-      add('ludy_finance.recurring_sales_invoice.note', recurringSalesRows.filter((r) => r.note).length);
-
       // Project cycles whose name or goal quotes the person (#4361): replace mentions bounded to column limits.
       const cycleName = freeTextMatch(probe, sql.ref('c.name'));
       const cycleGoal = freeTextMatch(probe, sql.ref('c.goal'));
@@ -8558,6 +8492,70 @@ export const personalDataErase = defineCommand({
          RETURNING rsp.id`.execute(ctx.trx);
       add('ludy_crm.rep_style_profile.default_sign_off', clearedRepSignOffs.length);
     }
+
+    // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): runs outside if (!shortNumber) so structured
+    // buyer fields and erased buyer_party_id references are cleared even for 8-9 digit probes; only free-text name & note
+    // are gated on !shortNumber. Matching a buyer by party, tax code, or email clears all 4 buyer fields on the template.
+    const recurringSalesPartyIds = parties.map((p) => p.id);
+    const rsName = !shortNumber ? freeTextMatch(probe, sql.ref('s.name')) : sql<boolean>`false`;
+    const rsTax = columnMatch('tax_code', probe, sql.ref('s.buyer_tax_code')) ?? sql<boolean>`false`;
+    const rsBuyerName = columnMatch('name', probe, sql.ref('s.buyer_name')) ?? sql<boolean>`false`;
+    const rsBuyerAddr = columnMatch('address', probe, sql.ref('s.buyer_address')) ?? sql<boolean>`false`;
+    const rsBuyerEmail = columnMatch('email', probe, sql.ref('s.buyer_email')) ?? sql<boolean>`false`;
+    const rsNote = !shortNumber ? freeTextMatch(probe, sql.ref('s.note')) : sql<boolean>`false`;
+    const rsParty =
+      recurringSalesPartyIds.length > 0
+        ? sql<boolean>`s.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
+        : sql<boolean>`false`;
+    const rsBuyer = sql<boolean>`(${rsTax} OR ${rsBuyerEmail} OR ${rsParty})`;
+    const rsNameOld = !shortNumber ? freeTextMatch(probe, sql.ref('o.name')) : sql<boolean>`false`;
+    const rsTaxOld = columnMatch('tax_code', probe, sql.ref('o.buyer_tax_code')) ?? sql<boolean>`false`;
+    const rsBuyerNameOld = columnMatch('name', probe, sql.ref('o.buyer_name')) ?? sql<boolean>`false`;
+    const rsBuyerAddrOld = columnMatch('address', probe, sql.ref('o.buyer_address')) ?? sql<boolean>`false`;
+    const rsBuyerEmailOld = columnMatch('email', probe, sql.ref('o.buyer_email')) ?? sql<boolean>`false`;
+    const rsNoteOld = !shortNumber ? freeTextMatch(probe, sql.ref('o.note')) : sql<boolean>`false`;
+    const rsPartyOld =
+      recurringSalesPartyIds.length > 0
+        ? sql<boolean>`o.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
+        : sql<boolean>`false`;
+    const rsBuyerOld = sql<boolean>`(${rsTaxOld} OR ${rsBuyerEmailOld} OR ${rsPartyOld})`;
+    const { rows: recurringSalesRows } = await sql<{
+      name: boolean;
+      buyer_tax_code: boolean;
+      buyer_name: boolean;
+      buyer_address: boolean;
+      buyer_email: boolean;
+      note: boolean;
+    }>`
+      UPDATE ludy_finance.recurring_sales_invoice s
+         SET name = CASE WHEN ${rsName} THEN COALESCE(
+               NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('s.name'), REDACTED_MARK)}, 200)), ''),
+               ${REDACTED_MARK}
+             ) ELSE s.name END,
+             buyer_tax_code = CASE WHEN ${rsBuyer} THEN NULL ELSE s.buyer_tax_code END,
+             buyer_name = CASE WHEN (${rsBuyerName} OR ${rsBuyer}) THEN NULL ELSE s.buyer_name END,
+             buyer_address = CASE WHEN (${rsBuyerAddr} OR ${rsBuyer}) THEN NULL ELSE s.buyer_address END,
+             buyer_email = CASE WHEN ${rsBuyer} THEN NULL ELSE s.buyer_email END,
+             note = CASE WHEN ${rsNote} THEN NULL ELSE s.note END,
+             updated_at = ${ctx.now}
+        FROM ludy_finance.recurring_sales_invoice o
+       WHERE o.org_id = s.org_id
+         AND o.id = s.id
+         AND s.org_id = ${ctx.orgId}::uuid
+         AND (${rsName} OR ${rsBuyer} OR ${rsBuyerName} OR ${rsBuyerAddr} OR ${rsNote})
+       RETURNING
+         ${rsNameOld} AS name,
+         (${rsBuyerOld} AND o.buyer_tax_code IS NOT NULL) AS buyer_tax_code,
+         ((${rsBuyerNameOld} OR ${rsBuyerOld}) AND o.buyer_name IS NOT NULL) AS buyer_name,
+         ((${rsBuyerAddrOld} OR ${rsBuyerOld}) AND o.buyer_address IS NOT NULL) AS buyer_address,
+         (${rsBuyerOld} AND o.buyer_email IS NOT NULL) AS buyer_email,
+         ${rsNoteOld} AS note`.execute(ctx.trx);
+    add('ludy_finance.recurring_sales_invoice.name', recurringSalesRows.filter((r) => r.name).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_tax_code', recurringSalesRows.filter((r) => r.buyer_tax_code).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_name', recurringSalesRows.filter((r) => r.buyer_name).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_address', recurringSalesRows.filter((r) => r.buyer_address).length);
+    add('ludy_finance.recurring_sales_invoice.buyer_email', recurringSalesRows.filter((r) => r.buyer_email).length);
+    add('ludy_finance.recurring_sales_invoice.note', recurringSalesRows.filter((r) => r.note).length);
 
     // What stays, with its reason: the finder's answer after the erasure (the cleared values no longer match);
     // skip recounting pending note attachments here since erase already queried both pending and failed attachment queues.
