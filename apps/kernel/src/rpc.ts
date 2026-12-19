@@ -6447,6 +6447,7 @@ export function createRpcHandler(
           ),
           remove: os.social.listening.sources.remove.handler(socialCommand('social.listening.source.remove')),
           testEvent: os.social.listening.sources.testEvent.handler(socialCommand('social.listening.source.test_event')),
+          scanNow: os.social.listening.sources.scanNow.handler(socialCommand('social.listening.source.request_scan')),
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
