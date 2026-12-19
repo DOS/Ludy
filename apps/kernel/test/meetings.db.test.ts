@@ -1924,6 +1924,95 @@ suite('meetings module database integration tests (#2576)', () => {
     await runtime.execute('kernel.meeting_platform.disconnect', { connectionId: connection }, { actor: asUser('recorder'), orgId });
   });
 
+  it('31d2. C1: a failed try\'s meeting that holds a label or a highlight survives a retry and discard_empty (#10422)', async () => {
+    const fail = (id: string) => admin((c) => c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'failed', staging_key = NULL, error_code = 'timeout' WHERE id = $1`, [id]));
+    // The child row is added by the table owner, then the meeting is put back to "never edited", so only the new child-table check can keep it.
+    const hang = (meetingId: string, insert: string) =>
+      admin(async (c) => {
+        await c.query(insert, [orgId, meetingId, userIds.get('recorder')]);
+        await c.query('UPDATE ludy_meetings.meeting SET updated_at = created_at WHERE id = $1', [meetingId]);
+      });
+    const labelled = await suggest('recorder');
+    const { meetingId: labelledMeeting } = await startImport('recorder', { recordingId: labelled });
+    await fail(labelled);
+    await hang(labelledMeeting, `INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, 'Khách A', $3)`);
+    const retried = await startImport('recorder', { recordingId: labelled });
+    expect(retried.meetingId).not.toBe(labelledMeeting);
+    expect(await meetingExists(labelledMeeting), 'a labelled meeting is kept by a retry').toBe(true);
+
+    const highlighted = await suggest('recorder');
+    const { meetingId: highlightedMeeting } = await startImport('recorder', { recordingId: highlighted });
+    await fail(highlighted);
+    await hang(highlightedMeeting, `INSERT INTO ludy_meetings.meeting_highlight (org_id, meeting_id, created_by, start_seconds, end_seconds) VALUES ($1, $2, $3, 10, 20)`);
+    const discard = (input: Record<string, unknown>) => runtime.execute<{ removed: number }>('meetings.import.discard_empty', input, { actor: asUser('recorder'), orgId });
+    expect((await discard({ recordingId: highlighted })).removed).toBe(0);
+    expect(await meetingExists(highlightedMeeting), 'a highlighted meeting is kept by discard_empty').toBe(true);
+  });
+
+  it('31d3. C1: kept meetings never fill the discard_empty batch, so the empty ones behind them are still cleaned (#10422)', async () => {
+    const first = await suggest('recorder');
+    const connection = await admin(async (c) => (await c.query<{ connection_id: string }>('SELECT connection_id FROM ludy_kernel.meeting_platform_recording WHERE id = $1', [first])).rows[0]!.connection_id);
+    const kept: string[] = [];
+    let empty = '';
+    await admin(async (c) => {
+      const recIds = [first];
+      for (let i = 0; i < 51; i += 1) {
+        const recId = randomUUID();
+        recIds.push(recId);
+        await c.query(
+          `INSERT INTO ludy_kernel.meeting_platform_recording (org_id, id, connection_id, user_id, external_id, title, started_at, size_bytes, has_audio)
+           VALUES ($1, $2, $3, $4, $5, 'Họp', now() - interval '90 days', 4096, true)`,
+          [orgId, recId, connection, userIds.get('recorder'), randomUUID()],
+        );
+      }
+      // The empty meeting gets the largest id, so it sorts after every kept one: before the fix the 50 kept meetings filled the batch on every call.
+      const ids = recIds.map(() => randomUUID()).sort();
+      for (const [i, recId] of recIds.entries()) {
+        const mId = ids[i]!;
+        await c.query(
+          `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+           VALUES ($1, $2, 'Cuộc họp đã nhập', 'vi', $3, 'attendees', 'ready', 'platform_notice', $3, now(), '2026-11-v1', current_date + 30, current_date + 365)`,
+          [orgId, mId, userIds.get('recorder')],
+        );
+        if (i < recIds.length - 1) {
+          await c.query(`INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, 'Giữ lại', $3)`, [orgId, mId, userIds.get('recorder')]);
+          await c.query('UPDATE ludy_meetings.meeting SET updated_at = created_at WHERE id = $1', [mId]);
+          kept.push(mId);
+        } else {
+          empty = mId;
+        }
+        await c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'failed', meeting_id = $2, error_code = 'timeout' WHERE id = $1`, [recId, mId]);
+      }
+    });
+    const discard = (input: Record<string, unknown>) => runtime.execute<{ removed: number }>('meetings.import.discard_empty', input, { actor: asUser('recorder'), orgId });
+    expect((await discard({ connectionId: connection })).removed).toBe(1);
+    expect(await meetingExists(empty)).toBe(false);
+    for (const mId of kept) expect(await meetingExists(mId)).toBe(true);
+    expect((await discard({ connectionId: connection })).removed).toBe(0);
+  });
+
+  it('31d4. C1: an emoji at the 200th code point of an import title is never split into a lone surrogate (#10422)', async () => {
+    const recordingId = await suggest('recorder', { title: 'a'.repeat(199) + '😀😀' });
+    const { meetingId } = await startImport('recorder', { recordingId });
+    const title = await admin(async (c) => (await c.query<{ title: string }>('SELECT title FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0]!.title);
+    expect(Array.from(title)).toHaveLength(200);
+    expect(title.endsWith('😀')).toBe(true);
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(title)).toBe(false);
+  });
+
+  it('31d5. C2: take_transcript ends a meeting whose platform start is later than now no earlier than it started, with no length from the platform (#10422)', async () => {
+    const meetingId = String((await rpc('meetings/create', 'recorder', { title: 'Họp lệch giờ', visibility: 'attendees', keepVideo: false, consentMethod: 'told_at_start' })).body.meetingId);
+    const recordingId = await suggest('recorder', { hasAudio: false, hasTranscript: true });
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'claimed', meeting_id = $2, staging_key = $3, length_seconds = NULL WHERE id = $1`, [recordingId, meetingId, `staging/${randomBytes(32).toString('hex')}`]);
+      await c.query(`UPDATE ludy_meetings.meeting SET started_at = now() + interval '1 day', ended_at = NULL WHERE id = $1`, [meetingId]);
+    });
+    const segments = [{ startSeconds: 1, endSeconds: 4.2, speakerLabel: 'A', text: 'Chào mọi người.' }];
+    expect(await runtime.execute('meetings.import.take_transcript', { meetingId, segments }, { actor: asUser('recorder'), orgId })).toEqual({ meetingId, stored: 1 });
+    const row = await admin(async (c) => (await c.query<{ ok: boolean }>('SELECT ended_at IS NOT NULL AND ended_at >= started_at AS ok FROM ludy_meetings.meeting WHERE id = $1', [meetingId])).rows[0]!);
+    expect(row.ok).toBe(true);
+  });
+
   it('31e. C1: deleting an imported or in-flight meeting releases its platform recording back to suggested so it can be imported again (#7696)', async () => {
     const markImported = (id: string) =>
       admin((c) => c.query(`UPDATE ludy_kernel.meeting_platform_recording SET status = 'imported', staging_key = NULL, staged_at = NULL, error_code = NULL WHERE id = $1`, [id]));
