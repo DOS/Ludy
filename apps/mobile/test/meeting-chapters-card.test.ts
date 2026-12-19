@@ -972,6 +972,7 @@ describe('MeetingChaptersCard hardening (#10120)', () => {
 
     // 2. Re-enable AI, start in-flight Vy run, flip aiEnabled -> false, immediately start manual save,
     //    then resolve stale Vy run: stale Vy run MUST NOT clobber manual save's actingRef lock or state.
+    queryHarness.invalidateQueries.mockClear();
     tree = driver.render({ ...props, aiEnabled: true });
     const staleVyRun = createDeferred<{
       ok: true;
