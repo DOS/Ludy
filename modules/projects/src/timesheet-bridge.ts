@@ -64,6 +64,7 @@ const TABLES = projectsManifest.tables;
 const TIME_ENTRY = TABLES.ludy_projects.time_entry;
 const EINVOICE_UNIT_PRICE_MAX_INT_DIGITS = 12;
 const HR_PAYOUT_MAX_INT_DIGITS = 15;
+const FINANCE_DRAFT_LIVE_LOOKUP_MAX = 50;
 const UNASSIGNED_TASK_KEY = '__none__';
 
 function canonicalUuid(id: string): string {
@@ -442,16 +443,6 @@ interface FinanceDraftLookupResult {
   issuedNumber?: string | null;
 }
 
-interface HrContractorPayoutListItem {
-  id: string;
-  contractorId: string;
-  status: string;
-  payoutDate: string;
-  grossAmount: string;
-  pitAmount: string;
-  netAmount: string;
-}
-
 interface HrContractorPayoutCreateResult {
   payoutId: string;
   contractorId: string;
@@ -594,15 +585,16 @@ export const projectTimeWeeklyGrid = defineQuery({
     const truncated = rawRows.length > PROJECT_TIMESHEET_GRID_MAX_ENTRIES;
     const rows = truncated ? rawRows.slice(0, PROJECT_TIMESHEET_GRID_MAX_ENTRIES) : rawRows;
 
+    const normalizedTargetUserId = canonicalUuid(targetUserId);
     const [profiles, financeEnabled, hrEnabled] = await Promise.all([
-      memberProfilesMap(ctx.trx, [targetUserId]),
+      memberProfilesMap(ctx.trx, [normalizedTargetUserId]),
       isModuleActive(ctx, 'finance'),
       isModuleActive(ctx, 'hr'),
     ]);
-    const targetProfile = profiles.get(targetUserId);
+    const targetProfile = profiles.get(normalizedTargetUserId);
     const userDisplayName = targetProfile ? (targetProfile.displayName ?? targetProfile.email ?? null) : null;
 
-    // Live Finance draft status lookup (deduped by unique draftId, zero cross-schema SQL).
+    // Live Finance draft status lookup (deduped and bounded to FINANCE_DRAFT_LIVE_LOOKUP_MAX; zero cross-schema SQL).
     const financeStatusByDraftId = new Map<string, ProjectTimeFinanceLiveStatus>();
     const uniqueDraftIds = [
       ...new Set(
@@ -614,7 +606,16 @@ export const projectTimeWeeklyGrid = defineQuery({
     ];
     if (financeEnabled && uniqueDraftIds.length > 0) {
       const seesAll = await callerSeesEveryEntity(ctx.trx);
-      for (const draftId of uniqueDraftIds) {
+      const lookupIds = uniqueDraftIds.slice(0, FINANCE_DRAFT_LIVE_LOOKUP_MAX);
+      for (const draftId of uniqueDraftIds.slice(FINANCE_DRAFT_LIVE_LOOKUP_MAX)) {
+        financeStatusByDraftId.set(draftId, {
+          draftId,
+          state: 'unknown',
+          total: null,
+          invoiceNumber: null,
+        });
+      }
+      for (const draftId of lookupIds) {
         try {
           const lookup = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', {
             draftId,
@@ -656,41 +657,12 @@ export const projectTimeWeeklyGrid = defineQuery({
       }
     }
 
-    // Live HR contractor payout status lookup (single batched query for HR managers; zero N+1).
+    // HR contractor payout details (`hr.contractor.payout.list`) are marked `sensitive: true` and
+    // require a top-level `before_read` audit row; Runtime refuses nested sensitive queries
+    // (`400 SENSITIVE_ONLY`). Keep `hrLiveStatus` null here (preserving the audit invariant) while
+    // exposing `hrEnabled`, `hrContractorPayoutId`, and `hrPayoutHandoffAt` so clients can fetch
+    // payout details via a top-level HR query when authorized.
     const hrStatusByPayoutId = new Map<string, ProjectTimeHrPayoutLiveStatus>();
-    const uniquePayoutIds = new Set(
-      rows
-        .map((r) => r.hr_contractor_payout_id)
-        .filter((id): id is string => id !== null)
-        .map(canonicalUuid),
-    );
-    if (hrEnabled && uniquePayoutIds.size > 0 && (ctx.role === 'owner' || ctx.role === 'admin')) {
-      try {
-        const lookup = await ctx.query<HrContractorPayoutListItem[]>('hr.contractor.payout.list', {
-          status: 'all',
-          limit: 200,
-        });
-        if (lookup.status === 'ok') {
-          for (const item of lookup.value) {
-            const key = canonicalUuid(item.id);
-            if (!uniquePayoutIds.has(key)) continue;
-            hrStatusByPayoutId.set(key, {
-              payoutId: item.id,
-              contractorId: item.contractorId,
-              status: item.status,
-              payoutDate: item.payoutDate,
-              grossAmount: item.grossAmount,
-              pitAmount: item.pitAmount,
-              netAmount: item.netAmount,
-            });
-          }
-        }
-      } catch (err) {
-        if (!(err instanceof DomainError && (err.status === 403 || err.status === 404))) {
-          throw err;
-        }
-      }
-    }
 
     const dayIndexByDate = new Map<string, number>();
     for (let i = 0; i < days.length; i++) {
@@ -732,15 +704,18 @@ export const projectTimeWeeklyGrid = defineQuery({
     let totalBillableDec = money('0');
     let totalLaborCostDec = money('0');
     let hasVisibleLaborCost = false;
+    const distinctCurrencies = new Set<ProjectBudgetCurrency>();
 
     for (const row of rows) {
       const localDate = formatDateInZone(row.started_at, timeZone);
       const dayIdx = dayIndexByDate.get(localDate);
       if (dayIdx === undefined) continue;
 
+      distinctCurrencies.add(row.project_currency);
       const isManager = canManageProject(ctx.role, callerUserId, row.project_owner_user_id);
       const canWrite = canWriteProject(ctx.role, row.project_status);
-      const canManage = canWrite && (row.user_id === callerUserId || isManager);
+      const canManage =
+        canWrite && ((row.user_id !== null && sameUuid(row.user_id, callerUserId)) || isManager);
 
       const rate = formatHourlyRateOutput(row.hourly_rate);
       const billableAmount = computeTimeBillableAmount(row.duration_minutes, rate, row.billable);
@@ -893,6 +868,9 @@ export const projectTimeWeeklyGrid = defineQuery({
     }));
 
     const nonBillableMinutes = Math.max(0, totalMinutes - billableMinutes);
+    const mixedCurrency = distinctCurrencies.size > 1;
+    const totalsCurrency: ProjectBudgetCurrency | null =
+      distinctCurrencies.size === 1 ? ([...distinctCurrencies][0] ?? null) : null;
 
     return {
       weekStartOn,
@@ -921,10 +899,15 @@ export const projectTimeWeeklyGrid = defineQuery({
         totalHours: computeTimeHoursString(totalMinutes),
         billableHours: computeTimeHoursString(billableMinutes),
         nonBillableHours: computeTimeHoursString(nonBillableMinutes),
-        billableAmount: totalBillableDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
-        laborCostAmount: hasVisibleLaborCost
-          ? totalLaborCostDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4)
-          : null,
+        currency: totalsCurrency,
+        mixedCurrency,
+        billableAmount: mixedCurrency
+          ? null
+          : totalBillableDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
+        laborCostAmount:
+          mixedCurrency || !hasVisibleLaborCost
+            ? null
+            : totalLaborCostDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4),
       },
     };
   },
@@ -959,6 +942,9 @@ export const projectTimeBatchSubmit = defineCommand({
       ended_at: Date | string | null;
       duration_minutes: number | null;
       approval_status: ProjectTimeApprovalStatus;
+      billed_at: Date | string | null;
+      finance_draft_id: string | null;
+      hr_contractor_payout_id: string | null;
     }
 
     let lockedRows: SubmitLockRow[];
@@ -975,7 +961,10 @@ export const projectTimeBatchSubmit = defineCommand({
           te.user_id,
           te.ended_at,
           te.duration_minutes,
-          te.approval_status
+          te.approval_status,
+          te.billed_at,
+          te.finance_draft_id,
+          te.hr_contractor_payout_id
         FROM ludy_projects.time_entry te
         JOIN ludy_projects.project p
           ON p.org_id = te.org_id
@@ -1012,6 +1001,20 @@ export const projectTimeBatchSubmit = defineCommand({
           'Hãy dừng đồng hồ đang chạy trước khi gửi duyệt bảng chấm công',
         );
       }
+      if (
+        rows.some(
+          (r) =>
+            r.billed_at !== null ||
+            r.finance_draft_id !== null ||
+            r.hr_contractor_payout_id !== null,
+        )
+      ) {
+        throw new DomainError(
+          'TIME_ENTRY_HANDOFF_LOCKED',
+          409,
+          'Lượt ghi giờ đã gắn hóa đơn hoặc phiếu chi CTV nên không thể gửi duyệt',
+        );
+      }
       if (rows.some((r) => r.approval_status !== 'draft')) {
         throw new DomainError(
           'TIME_ENTRY_INVALID_APPROVAL_STATE',
@@ -1037,6 +1040,9 @@ export const projectTimeBatchSubmit = defineCommand({
         sql`te.org_id = ${ctx.orgId}::uuid`,
         sql`te.user_id = ${callerUserId}::uuid`,
         sql`te.approval_status = 'draft'`,
+        sql`te.billed_at IS NULL`,
+        sql`te.finance_draft_id IS NULL`,
+        sql`te.hr_contractor_payout_id IS NULL`,
         sql`p.is_template = false`,
         sql`te.started_at >= ${weekStartInstant}`,
         sql`te.started_at < ${weekEndExclusiveInstant}`,
@@ -1044,6 +1050,10 @@ export const projectTimeBatchSubmit = defineCommand({
       ];
       if (input.projectId !== undefined) {
         whereParts.push(sql`te.project_id = ${input.projectId}::uuid`);
+      } else {
+        // Skip archived projects during org-wide weekly submit so old drafts in archived projects
+        // never permanently block submitting the user's active week.
+        whereParts.push(sql`p.status <> 'archived'`);
       }
 
       const { rows } = await sql<SubmitLockRow>`
@@ -1056,7 +1066,10 @@ export const projectTimeBatchSubmit = defineCommand({
           te.user_id,
           te.ended_at,
           te.duration_minutes,
-          te.approval_status
+          te.approval_status,
+          te.billed_at,
+          te.finance_draft_id,
+          te.hr_contractor_payout_id
         FROM ludy_projects.time_entry te
         JOIN ludy_projects.project p
           ON p.org_id = te.org_id
@@ -1599,7 +1612,7 @@ export const projectTimeCreateFinanceInvoiceDraft = defineCommand({
 
     const requestedRef =
       input.invoiceRef !== undefined && input.invoiceRef !== null && input.invoiceRef.trim().length > 0
-        ? input.invoiceRef.trim().slice(0, PROJECT_TIME_INVOICE_REF_MAX)
+        ? sliceUtf16Safe(input.invoiceRef.trim(), PROJECT_TIME_INVOICE_REF_MAX)
         : null;
     const invoiceRef = requestedRef ?? `DRAFT-${savedDraft.id.slice(0, 8).toUpperCase()}`;
 

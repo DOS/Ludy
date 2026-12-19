@@ -27,6 +27,7 @@ import {
   zProjectTimeHandoffHrContractorPayoutResult,
   zProjectTimeUnmarkFinanceDraftResult,
   zProjectTimeWeeklyGridResult,
+  type HrContractorPayoutSummary,
   type HrContractorWriteResult,
   type ProjectTimeBatchApproveResult,
   type ProjectTimeBatchSubmitResult,
@@ -279,7 +280,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
   it('runs weekly grid, submit/reject/approve lifecycle, lock guards, and RBAC cleanly', async () => {
     const env = await seedOrg('lifecycle');
 
-    const proj = await execFull<{ id: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
+    const proj = await execFull<{ projectId: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
       name: 'Portal Khách Hàng',
       ownerUserId: env.projLead.userId,
       budgetCurrency: 'VND',
@@ -287,14 +288,15 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       clientPartyId: env.clientPartyId,
     });
     const task = await execFull<{ taskId: string }>(env.orgId, env.owner.userId, 'projects.task.create', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       title: 'Xây dựng API thanh toán',
+      assigneePositionId: null,
     });
 
     // Log 2 entries for member in week starting Mon 2026-06-01 (VN timezone +07:00)
     // Entry 1: Mon 2026-06-01 09:00+07:00 (2h = 120m), billable @ 600,000 VND/h
     const e1 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       taskId: task.taskId,
       startedAt: '2026-06-01T09:00:00+07:00',
       durationMinutes: 120,
@@ -306,7 +308,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
 
     // Entry 2: Sun 2026-06-07 22:00+07:00 (1h = 60m), non-billable (also checks VN Sunday boundary!)
     const e2 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       taskId: null,
       startedAt: '2026-06-07T22:00:00+07:00',
       durationMinutes: 60,
@@ -316,7 +318,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
 
     // Project manager sets internal costRate on e1
     await execFull(env.orgId, env.projLead.userId, 'projects.time.update', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       entryId: e1.entry.id,
       costRate: '250000.0000',
     });
@@ -372,7 +374,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       queryFull(env.orgId, env.member2.userId, 'projects.time.weekly_grid', {
         weekStartOn: '2026-06-01',
         userId: env.member.userId,
-        projectId: proj.id,
+        projectId: proj.projectId,
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
@@ -387,7 +389,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.orgId,
       env.projLead.userId,
       'projects.time.weekly_grid',
-      { weekStartOn: '2026-06-01', userId: env.member.userId, projectId: proj.id },
+      { weekStartOn: '2026-06-01', userId: env.member.userId, projectId: proj.projectId },
     );
     expect(leadGrid.totals.laborCostAmount).toBe('700000.0000'); // 2h*250k + 1h*200k default
 
@@ -396,7 +398,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.orgId,
       env.member.userId,
       'projects.time.start',
-      { projectId: proj.id, billable: true },
+      { projectId: proj.projectId, billable: true },
     );
     await expect(
       execFull(env.orgId, env.member.userId, 'projects.time.batch_submit', {
@@ -404,7 +406,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_RUNNING', status: 409 });
     await execFull(env.orgId, env.member.userId, 'projects.time.delete', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       entryId: running.entry.id,
     });
 
@@ -415,7 +417,34 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Member submits the week via weekStartOn
+    // Archived project draft does NOT block org-wide weekStartOn submit, while explicit entryIds rejects 409 PROJECT_ARCHIVED
+    const archivedProj = await execFull<{ projectId: string }>(
+      env.orgId,
+      env.owner.userId,
+      'projects.project.create',
+      { name: 'Dự án cũ sẽ lưu trữ' },
+    );
+    const archivedEntry = await execFull<ProjectTimeMutateResult>(
+      env.orgId,
+      env.member.userId,
+      'projects.time.log',
+      {
+        projectId: archivedProj.projectId,
+        startedAt: '2026-06-03T10:00:00+07:00',
+        durationMinutes: 30,
+        billable: false,
+      },
+    );
+    await execFull(env.orgId, env.owner.userId, 'projects.project.archive', {
+      projectId: archivedProj.projectId,
+    });
+    await expect(
+      execFull(env.orgId, env.member.userId, 'projects.time.batch_submit', {
+        entryIds: [archivedEntry.entry.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_ARCHIVED', status: 409 });
+
+    // Member submits the week via weekStartOn (skips archived project cleanly and submits e1 + e2)
     const submitted = await execFull<ProjectTimeBatchSubmitResult>(
       env.orgId,
       env.member.userId,
@@ -429,7 +458,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Lock guards: update & delete blocked while submitted (409 TIME_ENTRY_APPROVAL_LOCKED)
     await expect(
       execFull(env.orgId, env.member.userId, 'projects.time.update', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryId: e1.entry.id,
         note: 'Trying to edit after submit',
       }),
@@ -437,7 +466,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
 
     await expect(
       execFull(env.orgId, env.member.userId, 'projects.time.delete', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryId: e1.entry.id,
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_APPROVAL_LOCKED', status: 409 });
@@ -478,7 +507,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.member.userId,
       'projects.time.update',
       {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryId: e2.entry.id,
         note: 'Review API schema & error codes',
       },
@@ -506,7 +535,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Update & delete still blocked once approved (409 TIME_ENTRY_APPROVAL_LOCKED)
     await expect(
       execFull(env.orgId, env.projLead.userId, 'projects.time.update', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryId: e1.entry.id,
         note: 'Cannot edit approved',
       }),
@@ -516,19 +545,20 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
   it('creates Finance e-invoice drafts (VND + USD FX + MODULE_OFF) and enforces wildcard le_scope unmark safety', async () => {
     const env = await seedOrg('finance');
 
-    const vndProj = await execFull<{ id: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
+    const vndProj = await execFull<{ projectId: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
       name: 'Triển khai ERP',
       ownerUserId: env.projLead.userId,
       budgetCurrency: 'VND',
       clientPartyId: env.clientPartyId,
     });
     const taskA = await execFull<{ taskId: string }>(env.orgId, env.owner.userId, 'projects.task.create', {
-      projectId: vndProj.id,
+      projectId: vndProj.projectId,
       title: 'Tư vấn quy trình',
+      assigneePositionId: null,
     });
 
     const e1 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: vndProj.id,
+      projectId: vndProj.projectId,
       taskId: taskA.taskId,
       startedAt: '2026-06-08T09:00:00+07:00',
       durationMinutes: 150, // 2.5h @ 800,000 = 2,000,000 VND
@@ -536,7 +566,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       hourlyRate: '800000.00',
     });
     const e2 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: vndProj.id,
+      projectId: vndProj.projectId,
       taskId: taskA.taskId,
       startedAt: '2026-06-09T14:00:00+07:00',
       durationMinutes: 90, // 1.5h @ 800,000 = 1,200,000 VND
@@ -547,7 +577,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Draft entries cannot be handed off to Finance before approval (409 TIME_ENTRY_INVALID_APPROVAL_STATE)
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_INVALID_APPROVAL_STATE', status: 409 });
@@ -564,7 +594,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Finance OFF runtime returns 404 MODULE_OFF cleanly
     await expect(
       execNoFinance(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
@@ -572,7 +602,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // VND rejects unexpected exchangeRate (422 TIME_ENTRY_UNEXPECTED_RATE)
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
         exchangeRate: '25000',
       }),
@@ -584,7 +614,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.owner.userId,
       'projects.time.create_finance_invoice_draft',
       {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
         vatRate: '8%',
         groupBy: 'task',
@@ -608,7 +638,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.orgId,
       env.owner.userId,
       'projects.time.weekly_grid',
-      { weekStartOn: '2026-06-08', userId: env.member.userId, projectId: vndProj.id },
+      { weekStartOn: '2026-06-08', userId: env.member.userId, projectId: vndProj.projectId },
     );
     const monEntry = grid.rows[0]!.days[0]!.entries[0]!;
     expect(monEntry.financeDraftId).toBe(draftRes.financeDraftId);
@@ -622,7 +652,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Legacy unmark_billed is blocked when finance_draft_id is linked (409 TIME_ENTRY_FINANCE_DRAFT_LINKED)
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.time.unmark_billed', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_FINANCE_DRAFT_LINKED', status: 409 });
@@ -639,7 +669,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Active Finance draft refuses unmark_finance_draft (409 TIME_ENTRY_INVOICE_DRAFT_ACTIVE)
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.time.unmark_finance_draft', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_INVOICE_DRAFT_ACTIVE', status: 409 });
@@ -647,7 +677,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Finance OFF refuses unmark_finance_draft (409 TIME_ENTRY_INVOICE_UNVERIFIED)
     await expect(
       execNoFinance(env.orgId, env.owner.userId, 'projects.time.unmark_finance_draft', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_INVOICE_UNVERIFIED', status: 409 });
@@ -670,7 +700,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     );
     await expect(
       execFull(env.orgId, env.projLead.userId, 'projects.time.unmark_finance_draft', {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_INVOICE_UNVERIFIED', status: 409 });
@@ -683,7 +713,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.orgId,
       env.owner.userId,
       'projects.time.weekly_grid',
-      { weekStartOn: '2026-06-08', userId: env.member.userId, projectId: vndProj.id },
+      { weekStartOn: '2026-06-08', userId: env.member.userId, projectId: vndProj.projectId },
     );
     expect(gridAfterDelete.rows[0]!.days[0]!.entries[0]!.financeLiveStatus?.state).toBe('deleted');
 
@@ -692,7 +722,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.owner.userId,
       'projects.time.unmark_finance_draft',
       {
-        projectId: vndProj.id,
+        projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
       },
     );
@@ -701,13 +731,13 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     expect(unmarked.unlinkedDraftIds).toEqual([draftRes.financeDraftId]);
 
     // USD FX project: requires exchangeRate and converts exact decimal.js line totals
-    const usdProj = await execFull<{ id: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
+    const usdProj = await execFull<{ projectId: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
       name: 'Global Consulting USD',
       budgetCurrency: 'USD',
       clientPartyId: env.clientPartyId,
     });
     const u1 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: usdProj.id,
+      projectId: usdProj.projectId,
       startedAt: '2026-06-10T10:00:00+07:00',
       durationMinutes: 90, // 1.5h @ 100 USD = 150 USD * 25,400 = 3,810,000 VND
       billable: true,
@@ -719,9 +749,20 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       decision: 'approve',
     });
 
+    // Multi-currency weekly grid (VND + USD in same week) marks totals.mixedCurrency=true and nulls combined totals
+    const mixedGrid = await queryFull<ProjectTimeWeeklyGridResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.time.weekly_grid',
+      { weekStartOn: '2026-06-08', userId: env.member.userId },
+    );
+    expect(mixedGrid.totals.mixedCurrency).toBe(true);
+    expect(mixedGrid.totals.currency).toBeNull();
+    expect(mixedGrid.totals.billableAmount).toBeNull();
+
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
-        projectId: usdProj.id,
+        projectId: usdProj.projectId,
         entryIds: [u1.entry.id],
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_RATE_REQUIRED', status: 422 });
@@ -731,7 +772,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.owner.userId,
       'projects.time.create_finance_invoice_draft',
       {
-        projectId: usdProj.id,
+        projectId: usdProj.projectId,
         entryIds: [u1.entry.id],
         exchangeRate: '25400',
         vatRate: '0%',
@@ -748,7 +789,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Double billing blocked (409 TIME_ENTRY_ALREADY_BILLED)
     await expect(
       execFull(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
-        projectId: usdProj.id,
+        projectId: usdProj.projectId,
         entryIds: [u1.entry.id],
         exchangeRate: '25400',
       }),
@@ -759,7 +800,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.orgId,
       env.owner.userId,
       'projects.time.weekly_grid',
-      { weekStartOn: '2026-06-08', userId: env.member.userId, projectId: usdProj.id },
+      { weekStartOn: '2026-06-08', userId: env.member.userId, projectId: usdProj.projectId },
     );
     expect(noFinGrid.financeEnabled).toBe(false);
     expect(noFinGrid.rows[0]!.days[2]!.entries[0]!.financeLiveStatus).toBeNull();
@@ -768,7 +809,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
   it('hands off approved CTV entries to HR payouts (TT111/2013 PIT 0%/10%/20%, HR RBAC, single-user guard, MODULE_OFF)', async () => {
     const env = await seedOrg('hr');
 
-    const proj = await execFull<{ id: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
+    const proj = await execFull<{ projectId: string }>(env.orgId, env.owner.userId, 'projects.project.create', {
       name: 'Sản xuất Video CTV',
       ownerUserId: env.projLead.userId,
       budgetCurrency: 'VND',
@@ -803,14 +844,14 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
 
     // Log 2 entries for member (10h total @ 250k = 2,500,000 VND >= 2M -> 10% PIT = 250,000)
     const m1 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       startedAt: '2026-06-15T09:00:00+07:00',
       durationMinutes: 360, // 6h
       billable: true,
       hourlyRate: '500000.00',
     });
     const m2 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       startedAt: '2026-06-16T09:00:00+07:00',
       durationMinutes: 240, // 4h
       billable: true,
@@ -818,7 +859,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     });
     // Log 1 entry for member2 (4h @ 250k = 1,000,000 VND -> 20% non-resident PIT = 200,000)
     const m3 = await execFull<ProjectTimeMutateResult>(env.orgId, env.member2.userId, 'projects.time.log', {
-      projectId: proj.id,
+      projectId: proj.projectId,
       startedAt: '2026-06-16T14:00:00+07:00',
       durationMinutes: 240,
       billable: false,
@@ -839,7 +880,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // HR OFF returns 404 MODULE_OFF cleanly
     await expect(
       execNoHr(env.orgId, env.admin.userId, 'projects.time.handoff_hr_contractor_payout', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryIds: [m1.entry.id],
         contractorId: residentCtv.contractorId,
       }),
@@ -848,7 +889,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Mixed users rejected (422 TIME_ENTRY_MIXED_USERS)
     await expect(
       execFull(env.orgId, env.admin.userId, 'projects.time.handoff_hr_contractor_payout', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryIds: [m1.entry.id, m3.entry.id],
         contractorId: residentCtv.contractorId,
       }),
@@ -857,7 +898,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // HR RBAC enforced: projLead is project owner (member role), NOT an HR manager -> 403 FORBIDDEN from HR!
     await expect(
       execFull(env.orgId, env.projLead.userId, 'projects.time.handoff_hr_contractor_payout', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryIds: [m1.entry.id, m2.entry.id],
         contractorId: residentCtv.contractorId,
       }),
@@ -869,7 +910,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.admin.userId,
       'projects.time.handoff_hr_contractor_payout',
       {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryIds: [m1.entry.id, m2.entry.id],
         contractorId: residentCtv.contractorId,
         payoutDate: '2026-06-20',
@@ -896,7 +937,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.admin.userId,
       'projects.time.handoff_hr_contractor_payout',
       {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryIds: [m3.entry.id],
         contractorId: nonResidentCtv.contractorId,
         payoutDate: '2026-06-20',
@@ -913,7 +954,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Double HR handoff blocked (409 TIME_ENTRY_ALREADY_HANDED_OFF_HR)
     await expect(
       execFull(env.orgId, env.admin.userId, 'projects.time.handoff_hr_contractor_payout', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryIds: [m1.entry.id],
         contractorId: residentCtv.contractorId,
       }),
@@ -922,7 +963,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     // Update & delete blocked with TIME_ENTRY_HANDOFF_LOCKED (409)
     await expect(
       execFull(env.orgId, env.admin.userId, 'projects.time.update', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryId: m1.entry.id,
         note: 'Blocked after HR payout',
       }),
@@ -930,22 +971,33 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
 
     await expect(
       execFull(env.orgId, env.admin.userId, 'projects.time.delete', {
-        projectId: proj.id,
+        projectId: proj.projectId,
         entryId: m1.entry.id,
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_HANDOFF_LOCKED', status: 409 });
 
-    // Weekly grid hydrates live HR payout status for admin without N+1 queries
+    // Weekly grid stamps hrContractorPayoutId without breaking sensitive-read audit invariant;
+    // top-level HR query verifies the real contractor_payout record in HR.
     const grid = await queryFull<ProjectTimeWeeklyGridResult>(
       env.orgId,
       env.admin.userId,
       'projects.time.weekly_grid',
-      { weekStartOn: '2026-06-15', userId: env.member.userId, projectId: proj.id },
+      { weekStartOn: '2026-06-15', userId: env.member.userId, projectId: proj.projectId },
     );
     const monEntry = grid.rows[0]!.days[0]!.entries[0]!;
+    expect(grid.hrEnabled).toBe(true);
     expect(monEntry.hrContractorPayoutId).toBe(payout1.hrContractorPayoutId);
-    expect(monEntry.hrLiveStatus).toMatchObject({
-      payoutId: payout1.hrContractorPayoutId,
+    expect(monEntry.hrPayoutHandoffAt).not.toBeNull();
+    expect(monEntry.hrLiveStatus).toBeNull();
+
+    const hrPayouts = await queryFull<HrContractorPayoutSummary[]>(
+      env.orgId,
+      env.admin.userId,
+      'hr.contractor.payout.list',
+      { status: 'all', limit: 20 },
+    );
+    const createdPayout = hrPayouts.find((p) => p.id === payout1.hrContractorPayoutId);
+    expect(createdPayout).toMatchObject({
       contractorId: residentCtv.contractorId,
       status: 'draft',
       grossAmount: '2500000',
@@ -958,7 +1010,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       env.orgId,
       env.admin.userId,
       'projects.time.weekly_grid',
-      { weekStartOn: '2026-06-15', userId: env.member.userId, projectId: proj.id },
+      { weekStartOn: '2026-06-15', userId: env.member.userId, projectId: proj.projectId },
     );
     expect(noHrGrid.hrEnabled).toBe(false);
     expect(noHrGrid.rows[0]!.days[0]!.entries[0]!.hrLiveStatus).toBeNull();
@@ -968,14 +1020,14 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     const orgA = await seedOrg('rls-a');
     const orgB = await seedOrg('rls-b');
 
-    const privateProj = await execFull<{ id: string }>(
+    const privateProj = await execFull<{ projectId: string }>(
       orgA.orgId,
       orgA.owner.userId,
       'projects.project.create',
       {
         name: 'Dự án bảo mật M&A',
         visibility: 'private',
-        memberIds: [orgA.owner.userId, orgA.member.userId],
+        memberUserIds: [orgA.owner.userId, orgA.member.userId],
       },
     );
     const privEntry = await execFull<ProjectTimeMutateResult>(
@@ -983,7 +1035,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       orgA.member.userId,
       'projects.time.log',
       {
-        projectId: privateProj.id,
+        projectId: privateProj.projectId,
         startedAt: '2026-06-22T10:00:00+07:00',
         durationMinutes: 60,
         billable: true,
@@ -996,7 +1048,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       queryFull(orgA.orgId, orgA.member2.userId, 'projects.time.weekly_grid', {
         weekStartOn: '2026-06-22',
         userId: orgA.member.userId,
-        projectId: privateProj.id,
+        projectId: privateProj.projectId,
       }),
     ).rejects.toMatchObject({ status: 404 });
 
@@ -1012,7 +1064,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       queryFull(orgB.orgId, orgB.owner.userId, 'projects.time.weekly_grid', {
         weekStartOn: '2026-06-22',
         userId: orgA.member.userId,
-        projectId: privateProj.id,
+        projectId: privateProj.projectId,
       }),
     ).rejects.toMatchObject({ status: 404 });
   });

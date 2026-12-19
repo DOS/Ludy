@@ -5767,7 +5767,9 @@ export const zProjectTimeWeeklyGridTotals = z.object({
   totalHours: z.string(),
   billableHours: z.string(),
   nonBillableHours: z.string(),
-  billableAmount: zProjectTimeMoneyTotal,
+  currency: zProjectBudgetCurrency.nullable(),
+  mixedCurrency: z.boolean(),
+  billableAmount: zProjectTimeMoneyTotal.nullable(),
   laborCostAmount: zProjectExpenseNonNegMoney.nullable(),
 });
 export type ProjectTimeWeeklyGridTotals = z.infer<typeof zProjectTimeWeeklyGridTotals>;
@@ -5898,8 +5900,20 @@ export const zProjectTimeHandoffHrContractorPayoutInput = z.strictObject({
   rateSource: zProjectTimeHrRateSource.default('cost_rate'),
   overrideHourlyRate: zProjectCostRate.nullable().optional(),
   exchangeRate: zExchangeRate.nullable().optional(),
-  description: z.string().trim().min(1).max(300).optional(),
-  notes: z.string().trim().max(1000).nullable().optional(),
+  description: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .refine((v) => !v.includes('\u0000'), 'Must not contain NUL bytes')
+    .optional(),
+  notes: z
+    .string()
+    .trim()
+    .max(1000)
+    .refine((v) => !v.includes('\u0000'), 'Must not contain NUL bytes')
+    .nullable()
+    .optional(),
 });
 export type ProjectTimeHandoffHrContractorPayoutInput = z.input<
   typeof zProjectTimeHandoffHrContractorPayoutInput
