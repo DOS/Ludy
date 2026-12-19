@@ -622,9 +622,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     const mDecisions = await seedMeeting();
     await link(mDecisions, deal.id);
     await sqlAdmin(
-      `UPDATE ludy_meetings.meeting_result SET decisions = '["", "   ", "Chốt tiến độ quý 4", "\t\n"]'::jsonb
+      `UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb
        WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
-      [orgId, mDecisions],
+      [orgId, mDecisions, JSON.stringify(['', '   ', 'Chốt tiến độ quý 4', '\t\n'])],
     );
     const factsClean = await runtime.query<{ minutesKey: string; facts: { decisions: string[]; items: Array<{ title: string; whenDate: string | null }> } }>(
       'meetings.deal_update.facts',
@@ -634,9 +634,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     expect(factsClean.facts.decisions).toEqual(['Chốt tiến độ quý 4']);
 
     await sqlAdmin(
-      `UPDATE ludy_meetings.meeting_result SET decisions = '["Chốt tiến độ quý 4"]'::jsonb
+      `UPDATE ludy_meetings.meeting_result SET decisions = $3::jsonb
        WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
-      [orgId, mDecisions],
+      [orgId, mDecisions, JSON.stringify(['Chốt tiến độ quý 4'])],
     );
     const factsNoBlanks = await runtime.query<{ minutesKey: string; facts: { decisions: string[] } }>(
       'meetings.deal_update.facts',
@@ -650,9 +650,9 @@ suite('the recorder\'s Vy updating the deal a meeting is linked to (#4766)', () 
     await link(mBlankOnly, deal.id);
     await sqlAdmin(`DELETE FROM ludy_meetings.action_item WHERE org_id = $1 AND meeting_id = $2`, [orgId, mBlankOnly]);
     await sqlAdmin(
-      `UPDATE ludy_meetings.meeting_result SET summary = '   ', decisions = '["", "  "]'::jsonb
+      `UPDATE ludy_meetings.meeting_result SET summary = '   ', decisions = $3::jsonb
        WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
-      [orgId, mBlankOnly],
+      [orgId, mBlankOnly, JSON.stringify(['', '  '])],
     );
     expect(await status(mBlankOnly)).toMatchObject({ available: false, reason: 'no_minutes' });
 
