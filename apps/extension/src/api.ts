@@ -116,6 +116,90 @@ function composeTimeoutSignal(
   };
 }
 
+const BAD_RESPONSE_MESSAGE = 'Máy chủ trả lời không đúng dạng';
+
+function badResponse(): LudyError {
+  return new LudyError('BAD_RESPONSE', 502, BAD_RESPONSE_MESSAGE);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+export function clampNonNegativeInt(value: number, max?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  const floored = Math.floor(value);
+  return max !== undefined && Number.isFinite(max) && max >= 0 ? Math.min(Math.floor(max), floored) : floored;
+}
+
+export interface ExchangeCodeResponse {
+  token: string;
+  tokenId?: string;
+  orgId: string;
+  scopes: string[];
+  expiresAt: string;
+}
+
+export function readExchangeCodeResponse(raw: unknown): ExchangeCodeResponse {
+  if (!isPlainRecord(raw)) throw badResponse();
+  const { token, tokenId, orgId, scopes, expiresAt } = raw;
+  if (
+    !isNonEmptyString(token) ||
+    !isNonEmptyString(orgId) ||
+    !isNonEmptyString(expiresAt) ||
+    (tokenId !== undefined && !isNonEmptyString(tokenId)) ||
+    !Array.isArray(scopes) ||
+    !scopes.every((scope): scope is string => isNonEmptyString(scope))
+  ) {
+    throw badResponse();
+  }
+  return {
+    token,
+    ...(tokenId !== undefined ? { tokenId } : {}),
+    orgId,
+    scopes: [...scopes],
+    expiresAt,
+  };
+}
+
+export function readMeResponse(raw: unknown): Me {
+  if (!isPlainRecord(raw)) throw badResponse();
+  const { tokenId, orgId, orgName, scopes, expiresAt, features } = raw;
+  if (
+    !isNonEmptyString(tokenId) ||
+    !isNonEmptyString(orgId) ||
+    !isNonEmptyString(expiresAt) ||
+    (orgName !== undefined && orgName !== null && typeof orgName !== 'string') ||
+    !Array.isArray(scopes) ||
+    !scopes.every((scope): scope is string => isNonEmptyString(scope)) ||
+    !isPlainRecord(features)
+  ) {
+    throw badResponse();
+  }
+  const validatedFeatures: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(features)) {
+    if (typeof value !== 'boolean') throw badResponse();
+    Object.defineProperty(validatedFeatures, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return {
+    tokenId,
+    orgId,
+    ...(orgName !== undefined ? { orgName } : {}),
+    scopes: [...scopes],
+    expiresAt,
+    features: validatedFeatures,
+  };
+}
+
 interface UploadGrant {
   uploadId: string;
   url: string;
@@ -123,53 +207,35 @@ interface UploadGrant {
 }
 
 function readUploadGrant(raw: unknown): UploadGrant {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  }
-  const { uploadId, url, fields } = raw as { uploadId?: unknown; url?: unknown; fields?: unknown };
-  if (
-    typeof uploadId !== 'string' ||
-    uploadId.trim().length === 0 ||
-    typeof url !== 'string' ||
-    url.trim().length === 0 ||
-    typeof fields !== 'object' ||
-    fields === null ||
-    Array.isArray(fields)
-  ) {
-    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  if (!isPlainRecord(raw)) throw badResponse();
+  const { uploadId, url, fields } = raw;
+  if (!isNonEmptyString(uploadId) || !isNonEmptyString(url) || !isPlainRecord(fields)) {
+    throw badResponse();
   }
   try {
     new URL(url);
   } catch {
-    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+    throw badResponse();
   }
   const validatedFields = Object.create(null) as Record<string, string>;
   for (const [key, value] of Object.entries(fields)) {
-    if (typeof value !== 'string') {
-      throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-    }
+    if (typeof value !== 'string') throw badResponse();
     validatedFields[key] = value;
   }
   return { uploadId, url, fields: validatedFields };
 }
 
 function readUploaded(raw: unknown): Uploaded {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  }
-  const { fileId } = raw as { fileId?: unknown };
-  if (typeof fileId !== 'string' || fileId.trim().length === 0) {
-    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  }
+  if (!isPlainRecord(raw)) throw badResponse();
+  const { fileId } = raw;
+  if (!isNonEmptyString(fileId)) throw badResponse();
   return { fileId };
 }
 
 // A 200 that is not a JSON object (a captive portal's HTML, a proxy's error page) is a bad reply, never a raw SyntaxError.
 async function readJsonBody(response: Response): Promise<unknown> {
   const raw = await response.json().catch(() => null);
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  }
+  if (!isPlainRecord(raw)) throw badResponse();
   return raw;
 }
 
@@ -237,7 +303,24 @@ export interface MeetingLinkTargets {
 }
 
 const MAX_LINK_TARGETS = 20;
+const LINK_TARGET_NAME_MAX_CODE_POINTS = 200;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Strip ASCII/C1 controls and Unicode bidi override/isolate/direction controls (ALM, LRM, RLM, LRE..RLO, LRI..PDI).
+const LINK_TARGET_DISALLOWED_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu;
+
+export function sanitizeLinkTargetName(raw: string): string {
+  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+  const cleaned = wellFormed.replace(LINK_TARGET_DISALLOWED_RE, '').trim();
+  if (cleaned === '') return '';
+  let out = '';
+  let count = 0;
+  for (const ch of cleaned) {
+    if (count >= LINK_TARGET_NAME_MAX_CODE_POINTS) break;
+    out += ch;
+    count += 1;
+  }
+  return out.trim();
+}
 
 function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_LINK_TARGETS) return null;
@@ -248,7 +331,7 @@ function readLinkTargetList(raw: unknown): LinkTargetOption[] | null {
     const { id, name } = row as Record<string, unknown>;
     if (typeof id !== 'string' || !LINK_TARGET_UUID_RE.test(id)) return null;
     if (typeof name !== 'string') return null;
-    const trimmed = name.trim().slice(0, 200);
+    const trimmed = sanitizeLinkTargetName(name);
     if (trimmed === '' || seen.has(id)) continue;
     seen.add(id);
     out.push({ id, name: trimmed });
@@ -326,7 +409,7 @@ const VALID_MEETING_SERVER_STATUSES: ReadonlySet<string> = new Set<MeetingServer
 
 export interface Client {
   config(options?: { signal?: AbortSignal }): Promise<{ uploads: 'presigned' | 'direct'; modules?: readonly string[] }>;
-  exchangeCode(code: string, codeVerifier: string): Promise<{ token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string }>;
+  exchangeCode(code: string, codeVerifier: string): Promise<ExchangeCodeResponse>;
   me(options?: { signal?: AbortSignal }): Promise<Me>;
   // The member's next calendar meetings (B2, the agenda scope): null when the answer is not the expected shape. Throws LudyError with the HTTP status (403 when the token lacks the scope).
   agendaNext(): Promise<AgendaNext | null>;
@@ -474,10 +557,10 @@ export function createClient(
         : { uploads };
     },
     async exchangeCode(code, codeVerifier) {
-      return (await readJsonBody(await call('/api/extension/token', json({ code, codeVerifier }), false))) as { token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string };
+      return readExchangeCodeResponse(await readJsonBody(await call('/api/extension/token', json({ code, codeVerifier }), false)));
     },
     async me(options) {
-      return (await readJsonBody(await call('/api/extension/me', options?.signal ? { signal: options.signal } : {}))) as Me;
+      return readMeResponse(await readJsonBody(await call('/api/extension/me', options?.signal ? { signal: options.signal } : {})));
     },
     async agendaNext() {
       return readAgendaNext(await readJsonBody(await call('/api/rpc/meetings/agenda/next', json({ json: {} }))));
@@ -548,7 +631,10 @@ export function createClient(
       return { meetingId: out.json.meetingId };
     },
     async sendLiveChunk({ meetingId, seq, lengthSeconds, blob }) {
-      const query = new URLSearchParams({ seq: String(seq), lengthSeconds: String(lengthSeconds) });
+      const query = new URLSearchParams({
+        seq: String(clampNonNegativeInt(seq)),
+        lengthSeconds: String(clampNonNegativeInt(lengthSeconds)),
+      });
       // The recorder's type carries codecs ("audio/webm;codecs=opus"): the route wants the plain audio type.
       const base = (blob.type ?? '').split(';')[0]!.trim().toLowerCase();
       const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'application/octet-stream';
@@ -566,10 +652,19 @@ export function createClient(
       return 'unknown';
     },
     async recordingStopped({ meetingId, reason, lengthSeconds }) {
-      await call('/api/rpc/meetings/recordingStopped', json({ json: { meetingId, ...(reason ? { reason } : {}), ...(lengthSeconds !== undefined ? { lengthSeconds } : {}) } }));
+      await call(
+        '/api/rpc/meetings/recordingStopped',
+        json({
+          json: {
+            meetingId,
+            ...(reason ? { reason } : {}),
+            ...(lengthSeconds !== undefined ? { lengthSeconds: clampNonNegativeInt(lengthSeconds) } : {}),
+          },
+        }),
+      );
     },
     async appendMeetingNote({ meetingId, elapsedSeconds, text }, options) {
-      const clampedSeconds = Math.min(86_400, Math.max(0, Math.floor(elapsedSeconds)));
+      const clampedSeconds = clampNonNegativeInt(elapsedSeconds, 86_400);
       const payload = {
         json: {
           meetingId,
@@ -582,20 +677,22 @@ export function createClient(
         () => call('/api/rpc/meetings/notesAppend', { ...json(payload), ...(signal ? { signal } : {}) }),
         signal,
       );
-      const out = (await res.json().catch(() => null)) as {
-        json?: { meetingId?: unknown; saved?: unknown; updatedAt?: unknown };
-      } | null;
+      const out = (await res.json().catch(() => null)) as { json?: unknown } | null;
+      const body = out && isPlainRecord(out) && isPlainRecord(out.json) ? out.json : null;
       if (
-        typeof out?.json?.meetingId !== 'string' ||
-        out.json.saved !== true ||
-        typeof out.json.updatedAt !== 'string'
+        !body ||
+        typeof body.meetingId !== 'string' ||
+        body.meetingId !== meetingId ||
+        body.saved !== true ||
+        !isNonEmptyString(body.updatedAt)
       ) {
-        throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+        throw badResponse();
       }
-      return { meetingId: out.json.meetingId, saved: true, updatedAt: out.json.updatedAt };
+      return { meetingId, saved: true, updatedAt: body.updatedAt };
     },
     async uploadMedia({ meetingId, kind, file, lengthSeconds, uploads, stopReason, signal }) {
       const purpose = kind === 'audio' ? 'meeting_audio' : 'meeting_video';
+      const safeLengthSeconds = clampNonNegativeInt(lengthSeconds);
       if (uploads === 'presigned') {
         const grantRes = await retryWhileBusy(
           () => call('/api/files/uploads', { ...json({ purpose }), ...(signal ? { signal } : {}) }),
@@ -627,12 +724,15 @@ export function createClient(
           } finally {
             composed.cleanup();
           }
-          if (stored?.ok) break;
+          if (stored?.ok) {
+            await stored.body?.cancel().catch(() => undefined);
+            break;
+          }
           const status = stored?.status ?? 0;
+          const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
+          await stored?.body?.cancel().catch(() => undefined);
           const transient = status === 0 || status === 429 || status >= 500;
           if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
-          await stored?.body?.cancel().catch(() => undefined);
-          const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
           await sleepWithSignal(Math.max(1000 * 2 ** attempt, retryAfterMs ?? 0), signal);
         }
         if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', stored?.status ?? 0, 'Không tải được tệp lên kho lưu trữ');
@@ -641,7 +741,7 @@ export function createClient(
             call(
               `/api/meetings/${encodeURIComponent(meetingId)}/media`,
               {
-                ...json({ uploadId: grant.uploadId, kind, lengthSeconds, ...(stopReason ? { stopReason } : {}) }),
+                ...json({ uploadId: grant.uploadId, kind, lengthSeconds: safeLengthSeconds, ...(stopReason ? { stopReason } : {}) }),
                 ...(signal ? { signal } : {}),
               },
               true,
@@ -652,7 +752,7 @@ export function createClient(
         return readUploaded(await doneRes.json().catch(() => null));
       }
       // The file itself as the body (#2780), sealed by the server as it arrives; the kind and length are in the query.
-      const query = new URLSearchParams({ kind, lengthSeconds: String(lengthSeconds) });
+      const query = new URLSearchParams({ kind, lengthSeconds: String(safeLengthSeconds) });
       if (stopReason) query.set('stopReason', stopReason);
       const baseType = (file.type ?? '').split(';')[0]!.trim().toLowerCase();
       const type = /^(?:audio|video)\/[\w.+-]+$/.test(baseType) ? baseType : 'application/octet-stream';
