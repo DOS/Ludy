@@ -82,6 +82,12 @@ import {
   PROJECT_PORTAL_TASK_TITLE_MAX,
   PROJECT_PORTAL_UPDATE_BODY_MAX,
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
+  SOP_PLAYBOOK_NAME_MAX,
+  SOP_PLAYBOOK_RUN_KEY_MAX,
+  SOP_PLAYBOOK_SCHEDULE_CONFIG_MAX_BYTES,
+  SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX,
+  SOP_PLAYBOOK_STEP_DESCRIPTION_MAX,
+  SOP_PLAYBOOK_STEP_TITLE_MAX,
   PORTAL_OTP_MAIL_SOURCE,
   PROJECT_SAVED_VIEW_FILTERS_MAX_BYTES,
   PROJECT_SAVED_VIEW_NAME_MAX,
@@ -1308,6 +1314,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Template task titles and descriptions in a project template, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "An SOP playbook's name, which may mention a person: mentions are replaced with a redaction marker",
+  },
+  'ludy_projects.sop_playbook.steps': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Step titles, descriptions, and checklist items in an SOP playbook, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook.schedule_config': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional default milestone prefix in an SOP playbook schedule config, which may mention a person: mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.sop_playbook_run.run_key': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'User-provided run key on an SOP playbook run, which may mention a person: matching run keys are replaced with a unique redaction marker',
   },
   'ludy_projects.project_automation_rule.name': {
     kind: 'free_text',
@@ -2717,6 +2743,30 @@ const templateTasksMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuild
             AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
   )`;
 
+const sopPlaybookScheduleConfigMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'object'
+  AND pg_catalog.jsonb_typeof(${column} -> 'defaultMilestonePrefix') = 'string'
+  AND ${freeTextMatch(probe, sql`(${column} ->> 'defaultMilestonePrefix')`)}`;
+
+const sopPlaybookStepsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
+  pg_catalog.jsonb_typeof(${column}) = 'array'
+  AND EXISTS (
+    SELECT 1
+      FROM pg_catalog.jsonb_array_elements(${column}) AS item
+     WHERE (pg_catalog.jsonb_typeof(item -> 'title') = 'string'
+            AND ${freeTextMatch(probe, sql`item ->> 'title'`)})
+        OR (pg_catalog.jsonb_typeof(item -> 'description') = 'string'
+            AND ${freeTextMatch(probe, sql`item ->> 'description'`)})
+        OR (
+          pg_catalog.jsonb_typeof(item -> 'checklistItems') = 'array'
+          AND EXISTS (
+            SELECT 1
+              FROM pg_catalog.jsonb_array_elements_text(item -> 'checklistItems') AS ci(val)
+             WHERE ${freeTextMatch(probe, sql`ci.val`)}
+          )
+        )
+  )`;
+
 const recordMinutesDecisionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
   EXISTS (
     SELECT 1
@@ -2803,6 +2853,166 @@ const templateTasksRedact = (probe: Probe, column: RawBuilder<unknown>, mark: st
       FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS elem(item, ord)
     ),
     '[]'::jsonb
+  )`;
+
+const sopPlaybookScheduleConfigRedact = (
+  probe: Probe,
+  column: RawBuilder<unknown>,
+  mark: string,
+): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_cfg AS (
+      SELECT CASE
+               WHEN pg_catalog.jsonb_typeof(${column}) = 'object'
+                    AND pg_catalog.jsonb_typeof(${column} -> 'defaultMilestonePrefix') = 'string'
+                    AND ${freeTextMatch(probe, sql`(${column} ->> 'defaultMilestonePrefix')`)}
+                 THEN pg_catalog.jsonb_set(
+                   ${column},
+                   '{defaultMilestonePrefix}'::text[],
+                   pg_catalog.to_jsonb(
+                     COALESCE(
+                       NULLIF(
+                         pg_catalog.btrim(
+                           pg_catalog.left(${freeTextRedact(probe, sql`(${column} ->> 'defaultMilestonePrefix')`, mark)}, 80)
+                         ),
+                         ''
+                       ),
+                       ${mark}
+                     )
+                   ),
+                   false
+                 )
+               ELSE ${column}
+             END AS next_cfg
+    )
+    SELECT CASE
+             WHEN pg_catalog.jsonb_typeof(next_cfg) = 'object'
+                  AND pg_catalog.octet_length(next_cfg::text) <= ${SOP_PLAYBOOK_SCHEDULE_CONFIG_MAX_BYTES}::int
+               THEN next_cfg
+             WHEN pg_catalog.jsonb_typeof(${column}) = 'object'
+                  AND pg_catalog.octet_length(
+                    pg_catalog.jsonb_set(
+                      ${column},
+                      '{defaultMilestonePrefix}'::text[],
+                      pg_catalog.to_jsonb(${mark}::text),
+                      false
+                    )::text
+                  ) <= ${SOP_PLAYBOOK_SCHEDULE_CONFIG_MAX_BYTES}::int
+               THEN pg_catalog.jsonb_set(
+                 ${column},
+                 '{defaultMilestonePrefix}'::text[],
+                 pg_catalog.to_jsonb(${mark}::text),
+                 false
+               )
+             ELSE '{}'::jsonb
+           END
+      FROM redacted_cfg
+  )`;
+
+const sopPlaybookStepsRedact = (probe: Probe, column: RawBuilder<unknown>, mark: string): RawBuilder<unknown> => sql`
+  (
+    WITH redacted_steps AS (
+      SELECT COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'title',
+              COALESCE(
+                NULLIF(pg_catalog.btrim(pg_catalog.left(
+                  CASE
+                    WHEN pg_catalog.jsonb_typeof(elem.item -> 'title') = 'string'
+                         AND ${freeTextMatch(probe, sql`elem.item ->> 'title'`)}
+                      THEN ${freeTextRedact(probe, sql`elem.item ->> 'title'`, mark)}
+                    ELSE elem.item ->> 'title'
+                  END,
+                  ${SOP_PLAYBOOK_STEP_TITLE_MAX}::int
+                )), ''),
+                ${mark}
+              ),
+              'description',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'description') = 'string' THEN
+                  pg_catalog.left(
+                    CASE
+                      WHEN ${freeTextMatch(probe, sql`elem.item ->> 'description'`)}
+                        THEN ${freeTextRedact(probe, sql`elem.item ->> 'description'`, mark)}
+                      ELSE elem.item ->> 'description'
+                    END,
+                    ${SOP_PLAYBOOK_STEP_DESCRIPTION_MAX}::int
+                  )
+                ELSE NULL
+              END,
+              'relativeWorkingDays',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'relativeWorkingDays') = 'number'
+                  THEN elem.item -> 'relativeWorkingDays'
+                ELSE pg_catalog.to_jsonb(0)
+              END,
+              'checklistItems',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'checklistItems') = 'array' THEN
+                  COALESCE(
+                    (
+                      SELECT pg_catalog.jsonb_agg(
+                        pg_catalog.to_jsonb(
+                          COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(
+                              CASE
+                                WHEN ${freeTextMatch(probe, sql`ci.val`)}
+                                  THEN ${freeTextRedact(probe, sql`ci.val`, mark)}
+                                ELSE ci.val
+                              END,
+                              ${SOP_PLAYBOOK_STEP_CHECKLIST_ITEM_MAX}::int
+                            )), ''),
+                            ${mark}
+                          )
+                        )
+                        ORDER BY ci.ord
+                      )
+                      FROM pg_catalog.jsonb_array_elements_text(elem.item -> 'checklistItems') WITH ORDINALITY AS ci(val, ord)
+                    ),
+                    '[]'::jsonb
+                  )
+                ELSE '[]'::jsonb
+              END,
+              'defaultAssigneePositionId',
+              CASE
+                WHEN pg_catalog.jsonb_typeof(elem.item -> 'defaultAssigneePositionId') = 'string'
+                  THEN elem.item -> 'defaultAssigneePositionId'
+                ELSE NULL
+              END
+            )
+            ORDER BY elem.ord
+          )
+          FROM pg_catalog.jsonb_array_elements(${column}) WITH ORDINALITY AS elem(item, ord)
+        ),
+        pg_catalog.jsonb_build_array(
+          pg_catalog.jsonb_build_object(
+            'title', pg_catalog.to_jsonb(${mark}::text),
+            'description', NULL,
+            'relativeWorkingDays', pg_catalog.to_jsonb(0),
+            'checklistItems', '[]'::jsonb,
+            'defaultAssigneePositionId', NULL
+          )
+        )
+      ) AS next_steps
+    )
+    SELECT CASE
+             WHEN pg_catalog.jsonb_typeof(next_steps) = 'array'
+                  AND pg_catalog.jsonb_array_length(next_steps) BETWEEN 1 AND 100
+                  AND pg_catalog.octet_length(next_steps::text) <= 131072
+               THEN next_steps
+             ELSE pg_catalog.jsonb_build_array(
+               pg_catalog.jsonb_build_object(
+                 'title', pg_catalog.to_jsonb(${mark}::text),
+                 'description', NULL,
+                 'relativeWorkingDays', pg_catalog.to_jsonb(0),
+                 'checklistItems', '[]'::jsonb,
+                 'defaultAssigneePositionId', NULL
+               )
+             )
+           END
+      FROM redacted_steps
   )`;
 
 const projectIntakeCustomQuestionsMatch = (probe: Probe, column: RawBuilder<unknown>): RawBuilder<boolean> => sql<boolean>`
@@ -3814,7 +4024,11 @@ async function findPersonalData(
         ? cpMatchExpr
         : key === 'ludy_projects.project.template_tasks'
           ? templateTasksMatch(probe, ref)
-          : key === 'ludy_crm.dy_action_bundle.items'
+          : key === 'ludy_projects.sop_playbook.steps'
+            ? sopPlaybookStepsMatch(probe, ref)
+            : key === 'ludy_projects.sop_playbook.schedule_config'
+              ? sopPlaybookScheduleConfigMatch(probe, ref)
+              : key === 'ludy_crm.dy_action_bundle.items'
             ? dyBundleItemsMatch(probe, ref)
             : key === 'ludy_projects.project_saved_view.filters' || key === 'ludy_projects.project_automation_proposal.payload'
               ? projectSavedViewFiltersMatch(probe, ref)
@@ -4618,6 +4832,10 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project.name',
   'ludy_projects.project.description',
   'ludy_projects.project.template_tasks',
+  'ludy_projects.sop_playbook.name',
+  'ludy_projects.sop_playbook.steps',
+  'ludy_projects.sop_playbook.schedule_config',
+  'ludy_projects.sop_playbook_run.run_key',
   'ludy_projects.project_column.name',
   'ludy_projects.project_cycle.name',
   'ludy_projects.project_cycle.goal',
@@ -6976,6 +7194,52 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.project_intake_form.title', intakeForms.filter((r) => r.title).length);
       add('ludy_projects.project_intake_form.description', intakeForms.filter((r) => r.description).length);
       add('ludy_projects.project_intake_form.custom_questions', intakeForms.filter((r) => r.custom_questions).length);
+
+      // SOP playbook runs (#10092) lock before sop_playbook and project so child-before-parent ordering matches sopPlaybookRunNow.
+      const sopPlaybookRunKeyMatch = freeTextMatch(probe, sql.ref('spr.run_key'));
+      const { rows: sopPlaybookRuns } = await sql<{ id: string }>`
+        UPDATE ludy_projects.sop_playbook_run spr
+           SET run_key = pg_catalog.left(${REDACTED_MARK} || ':' || spr.id::text, ${SOP_PLAYBOOK_RUN_KEY_MAX}::int)
+         WHERE spr.org_id = ${ctx.orgId}::uuid
+           AND ${sopPlaybookRunKeyMatch}
+           AND spr.run_key IS DISTINCT FROM pg_catalog.left(${REDACTED_MARK} || ':' || spr.id::text, ${SOP_PLAYBOOK_RUN_KEY_MAX}::int)
+         RETURNING spr.id`.execute(ctx.trx);
+      add('ludy_projects.sop_playbook_run.run_key', sopPlaybookRuns.length);
+
+      // SOP playbooks (#10092) lock before ludy_projects.project so child-before-parent ordering matches sopPlaybookUpdate/runNow.
+      const sopPlaybookNameMatch = freeTextMatch(probe, sql.ref('sp.name'));
+      const sopPlaybookStepsMatchExpr = sopPlaybookStepsMatch(probe, sql.ref('sp.steps'));
+      const sopPlaybookScheduleConfigMatchExpr = sopPlaybookScheduleConfigMatch(probe, sql.ref('sp.schedule_config'));
+      const { rows: sopPlaybooks } = await sql<{ name: boolean; steps: boolean; schedule_config: boolean }>`
+        UPDATE ludy_projects.sop_playbook sp
+           SET name = CASE
+                        WHEN ${sopPlaybookNameMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('sp.name'), REDACTED_MARK)}, ${SOP_PLAYBOOK_NAME_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE sp.name
+                      END,
+               steps = CASE
+                         WHEN ${sopPlaybookStepsMatchExpr}
+                           THEN ${sopPlaybookStepsRedact(probe, sql.ref('sp.steps'), REDACTED_MARK)}
+                         ELSE sp.steps
+                       END,
+               schedule_config = CASE
+                                   WHEN ${sopPlaybookScheduleConfigMatchExpr}
+                                     THEN ${sopPlaybookScheduleConfigRedact(probe, sql.ref('sp.schedule_config'), REDACTED_MARK)}
+                                   ELSE sp.schedule_config
+                                 END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.sop_playbook o
+         WHERE o.org_id = sp.org_id AND o.id = sp.id AND sp.org_id = ${ctx.orgId}::uuid
+           AND (${sopPlaybookNameMatch} OR ${sopPlaybookStepsMatchExpr} OR ${sopPlaybookScheduleConfigMatchExpr})
+         RETURNING ${freeTextMatch(probe, sql.ref('o.name'))} AS name,
+                   ${sopPlaybookStepsMatch(probe, sql.ref('o.steps'))} AS steps,
+                   ${sopPlaybookScheduleConfigMatch(probe, sql.ref('o.schedule_config'))} AS schedule_config`.execute(ctx.trx);
+      add('ludy_projects.sop_playbook.name', sopPlaybooks.filter((r) => r.name).length);
+      add('ludy_projects.sop_playbook.steps', sopPlaybooks.filter((r) => r.steps).length);
+      add('ludy_projects.sop_playbook.schedule_config', sopPlaybooks.filter((r) => r.schedule_config).length);
 
       // Projects and project templates that quote the person (#2591, #2607): replace mentions in name, description, and template_tasks, bounded to column limits.
       const projectName = freeTextMatch(probe, sql.ref('p.name'));

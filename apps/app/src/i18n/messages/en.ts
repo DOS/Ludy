@@ -37689,6 +37689,9 @@ export const en = {
       PROJECT_MILESTONE_DUPLICATE: 'An active milestone with this name already exists in the project.',
       PROJECT_RETAINER_INVALID_CONFIG: 'Invalid recurring retainer configuration.',
       PROJECT_RETAINER_TEMPLATE_NOT_FOUND: 'One or more selected task templates do not belong to this project.',
+      SOP_PLAYBOOK_NOT_FOUND: 'This SOP playbook was not found.',
+      SOP_PLAYBOOK_INACTIVE: 'This SOP playbook is paused or archived and cannot be run.',
+      SOP_PLAYBOOK_NO_STEPS: 'This SOP playbook has no actionable steps to execute.',
       PROJECTS_GOALS_DISABLED: 'Project Goals are disabled for this organization.',
       PROJECT_GOAL_NOT_FOUND: 'This goal was not found.',
       PROJECT_GOAL_LINK_NOT_FOUND: 'This goal link was not found.',
@@ -43469,6 +43472,15 @@ export const en = {
       settings: {
         get: 'Read organization Projects Goals toggle setting',
         goals_toggle: 'Enable or disable Projects Goals for the organization',
+      },
+      sop_playbook: {
+        archive: 'Archive an SOP playbook',
+        create: 'Create an SOP playbook from a note or step list',
+        list: 'List SOP playbooks',
+        preview_from_note: 'Preview parsed steps from an SOP note',
+        run_now: 'Run an SOP playbook to create a milestone and tasks',
+        runs: 'List execution runs for an SOP playbook',
+        update: 'Update an SOP playbook configuration or sync steps from its source note',
       },
       okr: {
         linked_projects: 'List caller-visible projects linked directly or via goals to Company OKRs',

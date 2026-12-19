@@ -689,6 +689,39 @@ export const projectsManifest = defineModule({
         { email_sealed: 'contact', unsubscribe_token_sha256: 'sensitive', unsub_token_sealed: 'sensitive' },
       ),
       roadmap_vote: columns(['org_id', 'id', 'board_id', 'item_id', 'voter_email_hash', 'notify_on_ship', 'created_at']),
+      sop_playbook: columns(
+        [
+          'org_id',
+          'id',
+          'source_note_id',
+          'source_note_revision',
+          'project_id',
+          'cadence',
+          'active',
+          'next_run_on',
+          'last_run_at',
+          'created_by',
+          'created_at',
+          'updated_at',
+        ],
+        { name: 'pii', steps: 'pii', schedule_config: 'pii' },
+      ),
+      sop_playbook_run: columns(
+        [
+          'org_id',
+          'id',
+          'playbook_id',
+          'target_project_id',
+          'milestone_id',
+          'status',
+          'started_at',
+          'completed_at',
+          'task_count',
+          'done_task_count',
+          'late_task_count',
+        ],
+        { run_key: 'pii' },
+      ),
       task_attachment: columns(
         [
           'org_id',
@@ -780,6 +813,8 @@ export const projectsManifest = defineModule({
     { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_item', table: 'roadmap_item', legalEntityScoped: false, audit: 'command' },
     { type: 'projects.roadmap_signal', table: 'roadmap_signal', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.sop_playbook', table: 'sop_playbook', legalEntityScoped: false, audit: 'command' },
+    { type: 'projects.sop_playbook_run', table: 'sop_playbook_run', legalEntityScoped: false, audit: 'command' },
   ],
   ...MODULE_SCREENS.projects,
 });

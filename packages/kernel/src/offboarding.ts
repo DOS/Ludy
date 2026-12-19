@@ -487,6 +487,8 @@ export const EXPORT_TABLES = {
   'projects.roadmap_signal': { from: 'ludy_projects.roadmap_signal', omit: [] },
   'projects.roadmap_announcement': { from: 'ludy_projects.roadmap_announcement', omit: [] },
   'projects.roadmap_vote': { from: 'ludy_projects.roadmap_vote', omit: ['voter_email_hash'] },
+  'projects.sop_playbook': { from: 'ludy_projects.sop_playbook', omit: [] },
+  'projects.sop_playbook_run': { from: 'ludy_projects.sop_playbook_run', omit: [] },
   'projects.task_dependency': { from: 'ludy_projects.task_dependency', omit: [] },
   'projects.time_entry': { from: 'ludy_projects.time_entry', omit: [] },
   // ADR-0047 points 2 and 7: exclude attendees-only or expired meeting triage rows because system export bypasses ludy_meetings RLS.
@@ -738,6 +740,7 @@ export const exportSnapshot = defineQuery({
       // For crm.dy_action_bundle (#9313), exclude un-scrubbed meeting_published bundles unless their meeting has published minutes in meeting_export_rows() + meeting_result_export_rows() whose canonical minutesVersion matches source_version (closing V1 leakage before worker invalidation or when CRM is off).
       // For kernel.mail_suppression (#4584), source_message_id is nulled when it names a left-out mail (MAIL_SOURCES_LEFT_OUT), which kernel.mail_message leaves out of the snapshot (#4533, #5018): the row is kept (the address hash and why it is suppressed are the org's own), only the pointer at a mail the snapshot does not hold goes.
       // For projects.project_handover_pack (#10093), saved_wiki_note_id is nulled unless it names an org-visible note in ludy_notes.note so private-project author notes never leak their UUID into the org export.
+      // For projects.sop_playbook (#10092), source_note_id and source_note_revision are nulled when the linked note is private (hidden from notes.note export) or missing, so org offboarding export never leaks private note UUIDs/revisions stored on private-project playbooks.
       const liveMeetingIds: string[] = [];
       const liveMeetingVersions: string[] = [];
       if (table === 'crm.dy_action_bundle') {
@@ -816,6 +819,8 @@ export const exportSnapshot = defineQuery({
               ? sql`|| CASE WHEN t.source_type = 'meetings.meeting' AND vis.id IS NULL THEN pg_catalog.jsonb_build_object('quote_excerpt', NULL) ELSE '{}'::jsonb END`
               : table === 'projects.project_handover_pack'
                 ? sql`|| CASE WHEN t.saved_wiki_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.saved_wiki_note_id AND n.visibility = 'org') THEN pg_catalog.jsonb_build_object('saved_wiki_note_id', NULL) ELSE '{}'::jsonb END`
+                : table === 'projects.sop_playbook'
+                  ? sql`|| CASE WHEN t.source_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.source_note_id AND n.visibility <> 'private') THEN pg_catalog.jsonb_build_object('source_note_id', NULL, 'source_note_revision', NULL) ELSE '{}'::jsonb END`
                 : sql``;
       // spec.from is one of the constant names above, never input.
       await sql`

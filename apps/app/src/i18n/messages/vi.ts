@@ -37713,6 +37713,9 @@ export const vi = {
       PROJECT_MILESTONE_DUPLICATE: 'Tên cột mốc đã tồn tại trong dự án',
       PROJECT_RETAINER_INVALID_CONFIG: 'Cấu hình gói dịch vụ định kỳ không hợp lệ',
       PROJECT_RETAINER_TEMPLATE_NOT_FOUND: 'Một hoặc nhiều mẫu công việc không thuộc dự án này',
+      SOP_PLAYBOOK_NOT_FOUND: 'Không tìm thấy quy trình SOP này',
+      SOP_PLAYBOOK_INACTIVE: 'Quy trình SOP đã tạm dừng hoặc lưu trữ nên không thể chạy',
+      SOP_PLAYBOOK_NO_STEPS: 'Quy trình SOP chưa có bước công việc nào để thực thi',
       PROJECTS_GOALS_DISABLED: 'Tính năng Mục tiêu dự án đang tắt cho tổ chức này.',
       PROJECT_GOAL_NOT_FOUND: 'Không tìm thấy mục tiêu này.',
       PROJECT_GOAL_LINK_NOT_FOUND: 'Không tìm thấy liên kết mục tiêu này.',
@@ -43493,6 +43496,15 @@ export const vi = {
       settings: {
         get: 'Xem cài đặt bật hoặc tắt Mục tiêu dự án của tổ chức',
         goals_toggle: 'Bật hoặc tắt tính năng Mục tiêu dự án cho tổ chức',
+      },
+      sop_playbook: {
+        archive: 'Lưu trữ quy trình SOP',
+        create: 'Tạo quy trình SOP từ ghi chú hoặc danh sách bước',
+        list: 'Xem danh sách quy trình SOP',
+        preview_from_note: 'Xem trước các bước công việc tách từ ghi chú SOP',
+        run_now: 'Chạy quy trình SOP để tạo cột mốc và danh sách công việc',
+        runs: 'Xem lịch sử các lần chạy quy trình SOP',
+        update: 'Cập nhật cấu hình hoặc đồng bộ bước quy trình SOP',
       },
       okr: {
         linked_projects: 'Xem danh sách dự án liên kết trực tiếp hoặc qua mục tiêu với OKR Công ty theo quyền xem của người gọi',

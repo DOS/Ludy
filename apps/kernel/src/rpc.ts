@@ -12229,6 +12229,17 @@ export function createRpcHandler(
           }),
         ),
       },
+      sopPlaybooks: {
+        previewFromNote: os.projects.sopPlaybooks.previewFromNote.handler(
+          projectsQuery('projects.sop_playbook.preview_from_note'),
+        ),
+        list: os.projects.sopPlaybooks.list.handler(projectsQuery('projects.sop_playbook.list')),
+        runs: os.projects.sopPlaybooks.runs.handler(projectsQuery('projects.sop_playbook.runs')),
+        create: os.projects.sopPlaybooks.create.handler(projectsCommand('projects.sop_playbook.create')),
+        update: os.projects.sopPlaybooks.update.handler(projectsCommand('projects.sop_playbook.update')),
+        archive: os.projects.sopPlaybooks.archive.handler(projectsCommand('projects.sop_playbook.archive')),
+        runNow: os.projects.sopPlaybooks.runNow.handler(projectsCommand('projects.sop_playbook.run_now')),
+      },
       mobile: {
         daily_brief: os.projects.mobile.daily_brief.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
