@@ -13,6 +13,8 @@ const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'open_appraisal_cycles',
   'pli_01_window',
   'kiosk_anomaly_review',
+  'chuyen_can_near_miss',
+  'branch_cost_spike',
 ]);
 const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
   'contract_renewal',

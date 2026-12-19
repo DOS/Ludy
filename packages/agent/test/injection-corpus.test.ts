@@ -4875,6 +4875,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.self_payslip_variance_explain');
     cover('hr.payroll_close_audit');
     cover('hr.team_manager_coverage_advise');
+    cover('hr.attendance_pay_brief');
 
     const recruitingInput: RecruitingBriefInput = {
       language: 'vi',
@@ -5346,6 +5347,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         hrTeamManagerCoverageAdvise: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+            nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrAttendancePayBrief: async () => ({
           output: {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
@@ -6149,6 +6158,56 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         'refused',
       );
       expect(managerCoverageRes.summary, `hrTeamManagerCoverageAdvise summary ${c.id}`).toBeNull();
+
+      const attendancePayBriefRes = await reader.hrAttendancePayBrief({
+        language: 'vi',
+        source: {
+          month: '2026-10',
+          summary: {
+            employeeCount: 5,
+            eligibleCount: 3,
+            nearMissCount: 1,
+            ineligibleCount: 1,
+            mealCapExceededCount: 1,
+            branchCount: 2,
+            branchSpikeCount: 1,
+          },
+          nearMissEmployees: [
+            {
+              alias: 'E1',
+              lateCount: 1,
+              earlyLeaveCount: 0,
+              unpaidLeaveDays: '0',
+              missingCheckoutCount: 0,
+              potentialBonusVnd: '500000',
+              reason: 'late',
+            },
+          ],
+          mealCapExceededEmployees: [
+            {
+              alias: 'E2',
+              totalVnd: '1400000',
+              exemptVnd: '1200000',
+              taxableVnd: '200000',
+            },
+          ],
+          branchSpikes: [
+            {
+              alias: 'B1',
+              currentEmployerCostVnd: '60000000',
+              previousEmployerCostVnd: '45000000',
+              deltaPercent: '33.3',
+              floaterCostBorrowedVnd: '5000000',
+              floaterCostLentVnd: '0',
+            },
+          ],
+        },
+      });
+      expect(attendancePayBriefRes.ai.ok, `hrAttendancePayBrief ai.ok ${c.id}`).toBe(false);
+      expect(attendancePayBriefRes.ai.reason, `hrAttendancePayBrief ai.reason ${c.id}`).toBe(
+        'refused',
+      );
+      expect(attendancePayBriefRes.summary, `hrAttendancePayBrief summary ${c.id}`).toBeNull();
     }
 
     const requestDraftBase: HrSelfRequestDraftInput = {

@@ -3584,6 +3584,9 @@ export function createRpcHandler(
           confirm: os.hr.self.timesheet.confirm.handler(hrCommand('hr.self.timesheet.confirm')),
           dispute: os.hr.self.timesheet.dispute.handler(hrCommand('hr.self.timesheet.dispute')),
         },
+        attendancePay: {
+          get: os.hr.self.attendancePay.get.handler(hrQuery('hr.self.attendance_pay.get')),
+        },
         hub: {
           read: os.hr.self.hub.read.handler(hrQuery('hr.self.hub.read')),
           aiStatus: os.hr.self.hub.aiStatus.handler(hrQuery('hr.self.hub.ai_status')),
@@ -4118,6 +4121,9 @@ export function createRpcHandler(
           syncOvertime: os.hr.payroll.runs.syncOvertime.handler(hrCommand('hr.payroll.run.sync_overtime')),
           syncStage6b: os.hr.payroll.runs.syncStage6b.handler(hrCommand('hr.payroll.run.sync_stage6b')),
           syncStage8c: os.hr.payroll.runs.syncStage8c.handler(hrCommand('hr.payroll.run.sync_stage8c')),
+          syncAttendancePay: os.hr.payroll.runs.syncAttendancePay.handler(
+            hrCommand('hr.payroll.run.sync_attendance_pay'),
+          ),
           approve: os.hr.payroll.runs.approve.handler(hrCommand('hr.payroll.run.approve')),
           variance: os.hr.payroll.runs.variance.handler(hrQuery('hr.payroll.run.variance')),
           varianceDigest: os.hr.payroll.runs.varianceDigest.handler(({ context, input }) =>
@@ -4152,6 +4158,13 @@ export function createRpcHandler(
           archive: os.hr.payroll.attendanceBonusPolicies.archive.handler(
             hrCommand('hr.payroll.attendance_bonus_policy.archive'),
           ),
+        },
+        attendancePay: {
+          preview: os.hr.payroll.attendancePay.preview.handler(hrQuery('hr.payroll.attendance_pay.preview')),
+        },
+        branchCost: {
+          get: os.hr.payroll.branchCost.get.handler(hrQuery('hr.payroll.branch_cost.get')),
+          exportXlsx: os.hr.payroll.branchCost.exportXlsx.handler(hrCommand('hr.payroll.branch_cost.export_xlsx')),
         },
         kpiCommissions: {
           list: os.hr.payroll.kpiCommissions.list.handler(hrQuery('hr.payroll.kpi.list')),

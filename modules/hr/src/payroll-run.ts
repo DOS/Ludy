@@ -57,6 +57,11 @@ import { computeAnnualLeaveBalance } from './leave.ts';
 import { vietnamDay, workPermitAlertsFor } from './employees.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso, monthEnd, monthStart, previousMonth, termsInForceForMonth } from './payroll-dates.ts';
+import {
+  BRANCH_ALLOCATION_WRITE_COLUMNS,
+  freezeBranchAllocations,
+  materializeDraftBranchAllocations,
+} from './branch-payroll-cost.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const RUN = hrManifest.tables.ludy_hr.payroll_run;
@@ -74,7 +79,7 @@ const userOf = (actor: QueryContext['actor']): string => {
 const runTarget = (input: { runId: string }) => ({ type: 'hr.payroll_run', id: input.runId });
 export const runNotFound = () => new DomainError('HR_RUN_NOT_FOUND', 404, 'Không tìm thấy bảng lương này');
 const lineNotFound = () => new DomainError('HR_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng lương này');
-const notDraft = () => new DomainError('HR_RUN_NOT_DRAFT', 409, 'Bảng lương đã được duyệt, không sửa được nữa; sửa sai bằng dòng điều chỉnh ở kỳ lương sau');
+export const notDraft = () => new DomainError('HR_RUN_NOT_DRAFT', 409, 'Bảng lương đã được duyệt, không sửa được nữa; sửa sai bằng dòng điều chỉnh ở kỳ lương sau');
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // The calculation of one line
@@ -1203,7 +1208,7 @@ export function initialInputsFor(
   return inputs;
 }
 
-async function loadRunMeta(ctx: Ctx, runId: string) {
+export async function loadRunMeta(ctx: Ctx, runId: string) {
   const run = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'legal_entity_id', 'month'])
@@ -1214,7 +1219,7 @@ async function loadRunMeta(ctx: Ctx, runId: string) {
   return run;
 }
 
-async function loadRun(ctx: Ctx, runId: string) {
+export async function loadRun(ctx: Ctx, runId: string) {
   const run = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
     .select(['id', 'legal_entity_id', 'month', 'status', 'working_days', 'created_at'])
@@ -1818,10 +1823,52 @@ export const runImportTimekeeping = defineCommand({
   handler: async (ctx, input): Promise<HrRunWritten> => {
     userOf(ctx.actor);
     const { payRun, byLineId, people } = await lockDraftLines(ctx, input.runId, input.rows.map((r) => r.lineId));
-    const updates = input.rows.map((row) => {
-      const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.lineId);
+    const resolvedRows = input.rows.map((row) => ({
+      row,
+      ...resolveDraftLineTarget(byLineId, people, row.lineId),
+    }));
+    // Refresh per_worked_day catalog allowances in one batched query when unpaidLeaveDays or daysNotEmployed change.
+    const perDayRefreshWorkedDays = new Map<string, ReturnType<typeof money>>();
+    const perDayRefreshEmpIds: string[] = [];
+    for (const { row, line, existing } of resolvedRows) {
+      if (
+        existing.allowancesFromCatalog === true &&
+        existing.allowances.some((a) => a.calcBasis === 'per_worked_day') &&
+        (row.unpaidLeaveDays !== existing.unpaidLeaveDays || row.daysNotEmployed !== existing.daysNotEmployed)
+      ) {
+        perDayRefreshEmpIds.push(line.employee_id);
+        perDayRefreshWorkedDays.set(
+          line.employee_id,
+          effectiveWorkedDaysForAllowances(payRun.working_days, {
+            unpaidLeaveDays: row.unpaidLeaveDays,
+            daysNotEmployed: row.daysNotEmployed,
+            sicknessBhxhDays: existing.sicknessBhxhDays,
+            maternityBhxhDays: existing.maternityBhxhDays,
+          }),
+        );
+      }
+    }
+    const refreshedAllowances =
+      perDayRefreshEmpIds.length > 0
+        ? await loadActiveRecurringAllowancesByEmployee(
+            ctx,
+            [...new Set(perDayRefreshEmpIds)],
+            payRun.legal_entity_id,
+            payRun.month,
+            {
+              defaultWorkingDays: payRun.working_days,
+              workedDaysByEmployee: perDayRefreshWorkedDays,
+            },
+          )
+        : new Map<string, HrPayrollInputs['allowances']>();
+
+    const updates = resolvedRows.map(({ row, line, person, existing }) => {
+      const nextAllowances = perDayRefreshWorkedDays.has(line.employee_id)
+        ? (refreshedAllowances.get(line.employee_id) ?? [])
+        : existing.allowances;
       const merged: HrPayrollInputs = {
         ...existing,
+        allowances: nextAllowances,
         unpaidLeaveDays: row.unpaidLeaveDays,
         unpaidLeaveFromLedger: false,
         daysNotEmployed: row.daysNotEmployed,
@@ -2018,7 +2065,19 @@ export const runSyncLeave = defineCommand({
       payRun.created_at,
       legacyCandidates,
     );
-    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+    const pendingChanges: Array<{
+      line: StoredLine;
+      person: Person;
+      existing: HrPayrollInputs;
+      nextUnpaidDays: string;
+      nextFromLedger: boolean | null;
+      nextSickness: { days: string; fromLedger: boolean };
+      nextMaternity: { days: string; fromLedger: boolean };
+      needsPerDayRefresh: boolean;
+    }> = [];
+    const perDayRefreshWorkedDays = new Map<string, ReturnType<typeof money>>();
+    const perDayRefreshEmpIds: string[] = [];
+
     for (const row of locked) {
       if (!people.has(row.employee_id)) continue;
       const { line, person, existing } = resolveDraftLineTarget(byLineId, people, row.id);
@@ -2066,44 +2125,68 @@ export const runSyncLeave = defineCommand({
         }
         continue;
       }
-      let syncedAllowances = existing.allowances;
-      if (
+      const needsPerDayRefresh =
         existing.allowancesFromCatalog === true &&
-        existing.allowances.some((a) => a.calcBasis === 'per_worked_day')
-      ) {
-        const workedDays = effectiveWorkedDaysForAllowances(payRun.working_days, {
-          unpaidLeaveDays: nextUnpaidDays,
-          daysNotEmployed: existing.daysNotEmployed,
-          sicknessBhxhDays: nextSickness.days,
-          maternityBhxhDays: nextMaternity.days,
-        });
-        const refreshed = await loadActiveRecurringAllowancesByEmployee(
-          ctx,
-          [line.employee_id],
-          payRun.legal_entity_id,
-          payRun.month,
-          {
-            defaultWorkingDays: payRun.working_days,
-            workedDaysByEmployee: new Map([[line.employee_id, workedDays]]),
-          },
+        existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
+      if (needsPerDayRefresh) {
+        perDayRefreshEmpIds.push(line.employee_id);
+        perDayRefreshWorkedDays.set(
+          line.employee_id,
+          effectiveWorkedDaysForAllowances(payRun.working_days, {
+            unpaidLeaveDays: nextUnpaidDays,
+            daysNotEmployed: existing.daysNotEmployed,
+            sicknessBhxhDays: nextSickness.days,
+            maternityBhxhDays: nextMaternity.days,
+          }),
         );
-        syncedAllowances = refreshed.get(line.employee_id) ?? [];
       }
+      pendingChanges.push({
+        line,
+        person,
+        existing,
+        nextUnpaidDays,
+        nextFromLedger,
+        nextSickness,
+        nextMaternity,
+        needsPerDayRefresh,
+      });
+    }
+
+    // Batch per_worked_day catalog refresh in one pre-loop query rather than per-employee queries inside the loop.
+    const refreshedAllowances =
+      perDayRefreshEmpIds.length > 0
+        ? await loadActiveRecurringAllowancesByEmployee(
+            ctx,
+            [...new Set(perDayRefreshEmpIds)],
+            payRun.legal_entity_id,
+            payRun.month,
+            {
+              defaultWorkingDays: payRun.working_days,
+              workedDaysByEmployee: perDayRefreshWorkedDays,
+            },
+          )
+        : new Map<string, HrPayrollInputs['allowances']>();
+
+    const updates: { lineId: string; employmentId: string; inputs: HrPayrollInputs; figures: LineFigures }[] = [];
+    for (const change of pendingChanges) {
+      const syncedAllowances = change.needsPerDayRefresh
+        ? (refreshedAllowances.get(change.line.employee_id) ?? [])
+        : change.existing.allowances;
       const merged = zHrPayrollInputs.parse({
-        ...existing,
+        ...change.existing,
         allowances: syncedAllowances,
-        unpaidLeaveDays: nextUnpaidDays,
-        unpaidLeaveFromLedger: nextFromLedger,
-        sicknessBhxhDays: nextSickness.days,
-        sicknessBhxhFromLedger: nextSickness.fromLedger,
-        maternityBhxhDays: nextMaternity.days,
-        maternityBhxhFromLedger: nextMaternity.fromLedger,
+        unpaidLeaveDays: change.nextUnpaidDays,
+        unpaidLeaveFromLedger: change.nextFromLedger,
+        sicknessBhxhDays: change.nextSickness.days,
+        sicknessBhxhFromLedger: change.nextSickness.fromLedger,
+        maternityBhxhDays: change.nextMaternity.days,
+        maternityBhxhFromLedger: change.nextMaternity.fromLedger,
       });
       updates.push({
-        lineId: line.id,
-        employmentId: person.terms.id,
+        lineId: change.line.id,
+        employmentId: change.person.terms.id,
         inputs: merged,
-        figures: figuresOf(person, merged, payRun.month, payRun.working_days),
+        figures: figuresOf(change.person, merged, payRun.month, payRun.working_days),
       });
     }
     await applyBatchLineUpdates(ctx, payRun.id, updates);
@@ -2880,6 +2963,7 @@ export const runApprove = defineCommand({
   writes: [
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['status', 'approved_by', 'approved_at', 'approval', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', ['status', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_branch_allocation', [...BRANCH_ALLOCATION_WRITE_COLUMNS]),
   ],
   handler: async (ctx, input): Promise<HrRunWritten> => {
     const userId = userOf(ctx.actor);
@@ -2936,6 +3020,13 @@ export const runApprove = defineCommand({
       throw new DomainError('HR_FLAGS_NOT_ACCEPTED', 422, `${flagged} dòng có cảnh báo (lương tối thiểu, mức khấu trừ hoặc giới hạn làm thêm giờ); hãy xem và xác nhận đã xem`, { flagged });
     }
     const totals = totalsOf(lines);
+    // Stage 39A (#10360): materialize draft branch payroll cost allocations while status is still 'draft',
+    // then transition run status to 'approved' and freeze allocations atomically in the same transaction.
+    await materializeDraftBranchAllocations(ctx, {
+      id: run.id,
+      legal_entity_id: run.legal_entity_id,
+      month: run.month,
+    });
     await ctx.trx
       .updateTable('ludy_hr.payroll_run')
       .set({
@@ -2948,6 +3039,7 @@ export const runApprove = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', run.id)
       .execute();
+    await freezeBranchAllocations(ctx, run.id);
     await ctx.trx
       .updateTable('ludy_hr.salary_advance_installment')
       .set({ status: 'deducted', updated_at: ctx.now })

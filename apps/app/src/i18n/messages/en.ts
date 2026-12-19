@@ -7521,6 +7521,8 @@ export const en = {
         'overtime-cap-risk': 'Overtime approaching or exceeding Art. 107 caps',
         'kiosk-offline-pending': 'Offline kiosk punches awaiting manager approval',
         'kiosk-anomaly-review': 'Kiosk attendance anomalies needing review',
+        'chuyen-can-near-miss': 'Employees near attendance bonus threshold',
+        'branch-cost-spike': 'Branches with payroll cost up over 20% MoM',
       },
       brief: {
         probationOverdue: '{count, plural, one {# employee is} other {# employees are}} past probation end date (since {date}).',
@@ -7545,6 +7547,8 @@ export const en = {
         overtimeCapRisk: '{count, plural, one {# employee is} other {# employees are}} near or exceeding Art. 107 overtime caps (12h/day, 40h/month, 200h/300h year).',
         kioskOfflinePending: '{count, plural, one {# offline kiosk punch is} other {# offline kiosk punches are}} waiting for manager approval.',
         kioskAnomalyReview: '{count, plural, one {# kiosk attendance anomaly was} other {# kiosk attendance anomalies were}} flagged (PIN lockouts, clock skew, or burst punches) for review.',
+        chuyenCanNearMiss: '{count, plural, one {# employee is} other {# employees are}} near the monthly attendance bonus threshold and need review before payroll close.',
+        branchCostSpike: '{count, plural, one {# branch increased} other {# branches increased}} payroll cost by more than 20% month-over-month and need review.',
       },
     },
   },
@@ -28010,6 +28014,7 @@ export const en = {
       hr_self_payslip_variance_explain: 'Having {finance} explain monthly payslip variance from percentage bands and driver codes only (zero PII, zero VND)',
       hr_payroll_close_audit: 'Having {finance} audit monthly payroll close and pre-disbursement readiness gates using aggregate status flags and counts only (zero PII, zero VND)',
       hr_team_manager_coverage_advise: 'Having {finance} advise L1 department managers on coverage risk and queue triage using anonymized counts and D1..D14 / M1..Mk aliases only (zero PII, zero salary)',
+      hr_attendance_pay_brief: 'Summarizing attendance bonus, per-worked-day allowances, and branch labor cost variance using E1..En and B1..Bn aliases only (zero names or PII)',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -43359,6 +43364,9 @@ export const en = {
           get: 'View one published monthly timesheet snapshot for your profile',
           list: 'List published or locked monthly timesheet snapshots for your profile',
         },
+        attendance_pay: {
+          get: 'View your own month-to-date attendance bonus progress and per-worked-day allowance accrual',
+        },
         pulse: {
           list: 'List anonymous pulse eNPS surveys available to you',
           submit: 'Submit a single anonymous pulse eNPS survey response',
@@ -43658,6 +43666,7 @@ export const en = {
           sync_overtime: 'Sync approved overtime requests into a draft pay run',
           sync_stage6b: 'Sync approved salary advances and retro/offset adjustments into a draft pay run',
           sync_stage8c: 'Sync active recurring allowances and approved KPI bonuses/commissions into a draft pay run',
+          sync_attendance_pay: 'Sync attendance bonus and per-worked-day allowances from attendance into a draft pay run',
           thirteenth_month_preview: 'Preview prorated 13th-month salary for a draft pay run',
           variance: 'Compare month-over-month payroll variance against a baseline run',
         },
@@ -43676,6 +43685,13 @@ export const en = {
           create: 'Create an attendance bonus policy for the entity, branch, or department',
           list: 'List attendance bonus policies',
           update: 'Update an attendance bonus policy',
+        },
+        attendance_pay: {
+          preview: 'Preview attendance bonus, per-worked-day allowances, and diff against the draft pay run',
+        },
+        branch_cost: {
+          export_xlsx: 'Export actual multi-branch payroll cost and floater transfer report to Excel',
+          get: 'View actual multi-branch payroll cost allocation and cross-branch floater transfers',
         },
         kpi: {
           approve: 'Approve a KPI bonus or sales commission entry and sync into draft payroll',

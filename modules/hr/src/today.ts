@@ -31,7 +31,9 @@ import {
   type ContractAlert,
 } from '@ludy/l10n-vn';
 import { sql } from 'kysely';
+import { computeNearMissCountForEntity } from './attendance-pay.ts';
 import { loadBranchStaffingGaps } from './branch-gaps.ts';
+import { computeBranchCostSpikeCountForEntity } from './branch-payroll-cost.ts';
 import { legalEntityScopeSql, userOf, workPermitAlertsFor } from './employees.ts';
 import { evaluateAnnualOvertimeCap, loadEmployeeYtdOvertimeTotals } from './overtime.ts';
 import {
@@ -1606,6 +1608,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'overtime-cap-risk': 'overtimeCapRisk',
   'kiosk-offline-pending': 'kioskOfflinePending',
   'kiosk-anomaly-review': 'kioskAnomalyReview',
+  'chuyen-can-near-miss': 'chuyenCanNearMiss',
+  'branch-cost-spike': 'branchCostSpike',
 };
 
 function buildActionFeedBrief(
@@ -2302,6 +2306,8 @@ async function hrActionFeedForManager(
       managedLocationIds: new Set<string>(),
       legalEntityId,
     }),
+    // Stage 39A S39A-2 (#10360): Owner/admin-only deterministic attendance bonus near-miss & branch payroll cost spike watches (llmCost: 0).
+    appendAttendancePayAndBranchCostWatches(ctx, items, todayVn, legalEntityId),
   ]);
 
   return { items, pliPeriod };
@@ -2650,6 +2656,81 @@ async function appendKioskOperationalWatches(
       href: opts.isAdmin ? '/hr/attendance' : '/hr/my',
       tabHint: 'kiosk_anomalies',
       severity: lockedTotal > 0 ? 'critical' : 'warn',
+    });
+  }
+}
+
+async function appendAttendancePayAndBranchCostWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  legalEntityId?: string,
+): Promise<void> {
+  const month = todayVn.slice(0, 7);
+
+  // 1. Chuyen can near-miss watch: only inspect legal entities that have an active attendance bonus policy.
+  // 2. Branch cost spike watch: only inspect legal entities that have both active branches and a run for this month.
+  const [policyEntities, branchRunEntities] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.attendance_bonus_policy')
+      .select('legal_entity_id')
+      .distinct()
+      .where('org_id', '=', ctx.orgId)
+      .where('active', '=', true)
+      .where(leFilterSql('legal_entity_id', legalEntityId))
+      .limit(20)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run as r')
+      .innerJoin('ludy_hr.work_location as wl', (join) =>
+        join.onRef('wl.org_id', '=', 'r.org_id').onRef('wl.legal_entity_id', '=', 'r.legal_entity_id'),
+      )
+      .select('r.legal_entity_id')
+      .distinct()
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.month', '=', month)
+      .where('wl.archived_at', 'is', null)
+      .where(leFilterSql('r.legal_entity_id', legalEntityId))
+      .limit(20)
+      .execute(),
+  ]);
+
+  const [nearMissCounts, branchSpikeCounts] = await Promise.all([
+    policyEntities.length > 0
+      ? Promise.all(policyEntities.map((row) => computeNearMissCountForEntity(ctx, row.legal_entity_id, month)))
+      : Promise.resolve([]),
+    branchRunEntities.length > 0
+      ? Promise.all(branchRunEntities.map((row) => computeBranchCostSpikeCountForEntity(ctx, row.legal_entity_id, month)))
+      : Promise.resolve([]),
+  ]);
+
+  const nearMissTotal = nearMissCounts.reduce((acc, n) => acc + n, 0);
+  if (nearMissTotal > 0) {
+    items.push({
+      id: 'chuyen-can-near-miss',
+      category: 'chuyen_can_near_miss',
+      bucket: 'attention',
+      count: nearMissTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/payroll',
+      tabHint: 'attendance_pay',
+      severity: 'warn',
+    });
+  }
+
+  const branchSpikeTotal = branchSpikeCounts.reduce((acc, n) => acc + n, 0);
+  if (branchSpikeTotal > 0) {
+    items.push({
+      id: 'branch-cost-spike',
+      category: 'branch_cost_spike',
+      bucket: 'attention',
+      count: branchSpikeTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: '/hr/payroll',
+      tabHint: 'branch_cost',
+      severity: 'warn',
     });
   }
 }
