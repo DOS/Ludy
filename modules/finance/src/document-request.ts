@@ -901,7 +901,7 @@ export const documentRequestApproveMatch = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', voucherId)
         .executeTakeFirst();
-      if (voucher?.party_id && voucher.party_id !== doc.party_id) {
+      if (!voucher || voucher.party_id !== doc.party_id) {
         throw new DomainError('DOCUMENT_VOUCHER_MISMATCH', 422, 'Đối tượng trên chứng từ ngân hàng không khớp hóa đơn đã chọn');
       }
     };
@@ -1033,25 +1033,13 @@ export const documentRequestApproveMatch = defineCommand({
       input: voucherRequest,
     });
 
-    // Preserve the accountant's chosen document on the open item so approving the proposal (even for near-variance
-    // or non-131/331 counter accounts where invoiceAllocations is omitted) retains matched_document_id on auto-close.
-    if (doc && !canAllocateDoc) {
-      await ctx.trx
-        .updateTable('ludy_finance.document_request_item')
-        .set({ matched_document_id: doc.id })
-        .where('org_id', '=', ctx.orgId)
-        .where('request_id', '=', item.request_id)
-        .where('id', '=', item.item_id)
-        .where('status', 'in', ['pending', 'received'])
-        .execute();
-    }
-
+    const allocatedDocumentId = canAllocateDoc && doc ? doc.id : null;
     ctx.audit({
       requestId: item.request_id,
       itemId: item.item_id,
       bankLineId: item.bank_line_id,
       proposalId: proposal.proposalId,
-      matchedDocumentId: doc?.id ?? null,
+      matchedDocumentId: allocatedDocumentId,
     });
 
     return {
@@ -1059,7 +1047,7 @@ export const documentRequestApproveMatch = defineCommand({
       itemId: item.item_id,
       bankLineId: item.bank_line_id,
       outcome: 'proposal_created',
-      matchedDocumentId: doc?.id ?? null,
+      matchedDocumentId: allocatedDocumentId,
       voucherId: null,
       linkId: null,
       proposalId: proposal.proposalId,
@@ -1219,7 +1207,7 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
     .set({
       status: 'matched',
       resolved_at: now,
-      matched_document_id: sql<string | null>`COALESCE(${matchedDocumentId ?? null}::uuid, matched_document_id)`,
+      matched_document_id: matchedDocumentId ?? null,
     })
     .where('org_id', '=', orgId)
     .where('bank_line_id', 'in', bankLineIds)
