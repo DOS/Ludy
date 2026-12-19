@@ -13,6 +13,7 @@ import {
   EXPENSE_CLAIM_KIND,
   SUPPLIER_PAYMENT_COMMAND,
   VOUCHER_COMMAND,
+  VOUCHER_KIND,
   VOUCHER_MAX_LINES,
   zAdvanceRequestApproveInput,
   zAdvanceRequestCancelInput,
@@ -774,6 +775,21 @@ async function resolvePurchaseDocsForClaim(
   if (uniqueIds.length === 0) return map;
 
   if (options.lock) {
+    // Acquire advisory locks in the exact same order as supplier-payment.ts
+    // (lockFxPartyBalance in sorted supplierId order BEFORE SUPPLIER_PAYMENT_COMMAND:<docId> in sorted docId order)
+    // to prevent AB-BA PostgreSQL 40P01 deadlocks (#10238).
+    const preRows = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
+      .select([sql<string>`coalesce(p.duplicate_of, p.id)::text`.as('supplier_party_id')])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
+      .where('d.id', 'in', uniqueIds)
+      .execute();
+    const initialSupplierIds = [...new Set(preRows.map((r) => r.supplier_party_id))].sort();
+    for (const supplierId of initialSupplierIds) {
+      await lockFxPartyBalance(ctx, legalEntityId, 'purchase', supplierId);
+    }
     for (const docId of uniqueIds) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${SUPPLIER_PAYMENT_COMMAND}:${docId}`}, 0))`.execute(
         ctx.trx,
@@ -821,6 +837,7 @@ async function resolvePurchaseDocsForClaim(
       FROM ludy_kernel.proposal q
       CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(q.payload -> 'invoiceAllocations') AS elem
       WHERE q.org_id = d.org_id
+        AND q.kind = ${VOUCHER_KIND}
         AND q.command = ${VOUCHER_COMMAND}
         AND q.status IN ('pending', 'executed')
         AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
@@ -846,11 +863,6 @@ async function resolvePurchaseDocsForClaim(
   }
 
   const supplierIds = [...new Set(rows.map((r) => r.supplier_party_id))].sort();
-  if (options.lock) {
-    for (const supplierId of supplierIds) {
-      await lockFxPartyBalance(ctx, legalEntityId, 'purchase', supplierId);
-    }
-  }
   const balRes = await sql<{ supplier_party_id: string; open_payable: string }>`
     SELECT
       coalesce(dp.duplicate_of, l.party_id)::text AS supplier_party_id,
@@ -863,8 +875,28 @@ async function resolvePurchaseDocsForClaim(
       AND coalesce(dp.duplicate_of, l.party_id) = ANY(${sql.val(supplierIds)}::uuid[])
     GROUP BY coalesce(dp.duplicate_of, l.party_id)`.execute(ctx.trx);
 
+  const reservedSpRes = await sql<{ supplier_party_id: string; reserved_amount: string }>`
+    SELECT
+      coalesce(dp.duplicate_of, sp.party_id)::text AS supplier_party_id,
+      coalesce(pg_catalog.sum(sp.amount), 0)::text AS reserved_amount
+    FROM ludy_finance.supplier_payment sp
+    LEFT JOIN ludy_kernel.party dp ON dp.org_id = sp.org_id AND dp.id = sp.party_id
+    WHERE sp.org_id = ${ctx.orgId}::uuid
+      AND sp.legal_entity_id = ${legalEntityId}::uuid
+      AND sp.status = 'approved'
+      AND coalesce(dp.duplicate_of, sp.party_id) = ANY(${sql.val(supplierIds)}::uuid[])
+    GROUP BY coalesce(dp.duplicate_of, sp.party_id)`.execute(ctx.trx);
+
+  const reservedBySupplier = new Map<string, string>();
+  for (const r of reservedSpRes.rows) {
+    reservedBySupplier.set(r.supplier_party_id, canonical(money(r.reserved_amount)));
+  }
+
   const openBySupplier = new Map<string, string>();
-  for (const r of balRes.rows) openBySupplier.set(r.supplier_party_id, canonical(money(r.open_payable)));
+  for (const r of balRes.rows) {
+    const reserved = reservedBySupplier.get(r.supplier_party_id) ?? '0';
+    openBySupplier.set(r.supplier_party_id, canonical(money(r.open_payable).minus(money(reserved))));
+  }
 
   for (const r of rows) {
     map.set(r.id.toLowerCase(), {
