@@ -133,28 +133,25 @@ export const trackerHits = defineQuery({
     // Select the caller's active stage in SQL before the line cap, so a dual-stage meeting never truncates across both stages combined.
     // Only the recorder can read draft rows under RLS, so non-recorder readers filter directly to 'published' without scanning hidden draft rows.
     const isRecorder = meeting.recorder_user_id === userId;
-    const rows = await ctx.trx
+    let segQuery = ctx.trx
       .selectFrom('ludy_meetings.transcript_segment')
       .select(['text', sql<number>`pg_catalog.floor(start_seconds)::int`.as('second')])
       .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where(
-        'stage',
-        '=',
-        isRecorder
-          ? sql<string>`CASE WHEN EXISTS (
-              SELECT 1
-              FROM ludy_meetings.transcript_segment d
-              WHERE d.org_id = ${ctx.orgId}::uuid
-                AND d.meeting_id = ${input.meetingId}::uuid
-                AND d.stage = 'draft'
-            ) THEN 'draft' ELSE 'published' END`
-          : 'published',
-      )
-      .orderBy('start_seconds')
-      .orderBy('id')
-      .limit(MEETING_LINES_MAX)
-      .execute();
+      .where('meeting_id', '=', input.meetingId);
+    segQuery = isRecorder
+      ? segQuery.where(
+          'stage',
+          '=',
+          sql<string>`CASE WHEN EXISTS (
+            SELECT 1
+            FROM ludy_meetings.transcript_segment d
+            WHERE d.org_id = ${ctx.orgId}::uuid
+              AND d.meeting_id = ${input.meetingId}::uuid
+              AND d.stage = 'draft'
+          ) THEN 'draft' ELSE 'published' END`,
+        )
+      : segQuery.where('stage', '=', 'published');
+    const rows = await segQuery.orderBy('start_seconds').orderBy('id').limit(MEETING_LINES_MAX).execute();
     const lines = rows.map((r) => ({ second: r.second, words: lineWords(r.text) }));
     const hits = tracked.flatMap((t) => {
       let count = 0;
@@ -216,8 +213,11 @@ export const trackerWeek = defineQuery({
     // Guard EXISTS with nested CASE on p.is_recorder so non-recorder readers never evaluate RLS across hidden draft rows.
     const { rows: lines } = await sql<{ meeting_id: string; text: string }>`
       WITH picked(meeting_id, is_recorder, ord) AS (
-        SELECT meeting_id, is_recorder, ord
-        FROM pg_catalog.unnest(${sql.val(meetingIds)}::uuid[], ${sql.val(isRecorders)}::boolean[]) WITH ORDINALITY AS t(meeting_id, is_recorder, ord)
+        SELECT t.meeting_id, t.is_recorder, t.ord
+        FROM ROWS FROM (
+          pg_catalog.unnest(${sql.val(meetingIds)}::uuid[]),
+          pg_catalog.unnest(${sql.val(isRecorders)}::boolean[])
+        ) WITH ORDINALITY AS t(meeting_id, is_recorder, ord)
       ),
       active AS MATERIALIZED (
         SELECT
