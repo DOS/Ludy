@@ -257,7 +257,7 @@ test('Wave 29C E2E: cross-project heatmap drill-down, task reassignment, AI-off 
     `SELECT tk.id, tk.title
        FROM ludy_kernel.task tk
        JOIN ludy_kernel.tenant t ON t.org_id = tk.org_id
-      WHERE t.slug = :'slug' AND tk.deleted_at IS NULL`,
+      WHERE t.slug = :'slug'`,
     { slug },
   );
   const taskP1Id = createdTasks.find((t) => t.title === taskP1Title)?.id;

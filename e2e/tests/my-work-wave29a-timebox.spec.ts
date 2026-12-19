@@ -115,6 +115,7 @@ async function auditMyWorkCalendar(
   theme: 'light' | 'dark',
   label: string,
   shifts: number,
+  layout: 'timegrid' | 'agenda',
 ): Promise<string[]> {
   await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
   await page.goto(myWorkPath);
@@ -125,6 +126,10 @@ async function auditMyWorkCalendar(
   await expect(page.getByTestId('my-work-calendar-view')).toBeVisible({ timeout: 15_000 });
   await page.getByTestId('calendar-mode-week').click();
   await expect(page.getByTestId('calendar-week-capacity-strip')).toBeVisible({ timeout: 15_000 });
+  if (layout === 'agenda') {
+    await page.getByTestId('calendar-layout-agenda').click();
+    await expect(page.getByTestId('calendar-agenda-list')).toBeVisible({ timeout: 15_000 });
+  }
   for (let i = 0; i < shifts; i += 1) {
     await page.getByTestId('calendar-next').click();
   }
@@ -457,16 +462,17 @@ test('Wave 29A E2E: multi-day capacity bar, free-slot discovery, atomic batch ti
   await test.step('Step 6: Desktop (1440px) & mobile (360x800) light/dark WCAG 2.2 AA & >=44px touch targets', async () => {
     const problems: string[] = [];
     await page.setViewportSize({ width: 1440, height: 900 });
-    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'light', 'desktop-my-work-29a', shifts)));
-    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'dark', 'desktop-my-work-29a', shifts)));
+    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'light', 'desktop-my-work-29a', shifts, 'timegrid')));
+    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'dark', 'desktop-my-work-29a', shifts, 'timegrid')));
 
     await page.setViewportSize({ width: 360, height: 800 });
-    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'light', 'mobile-360-my-work-29a', shifts)));
+    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'light', 'mobile-360-my-work-29a', shifts, 'agenda')));
     await assertMinTouchHeight(page.getByTestId('my-work-tab-calendar'));
     await assertMinTouchHeight(page.getByTestId('calendar-mode-week'));
     await assertMinTouchHeight(page.getByTestId('calendar-layout-timegrid'));
+    await assertMinTouchHeight(page.getByTestId('calendar-layout-agenda'));
     await assertMinTouchHeight(page.getByTestId('calendar-week-vy-planner'));
-    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'dark', 'mobile-360-my-work-29a', shifts)));
+    problems.push(...(await auditMyWorkCalendar(page, myWorkPath, 'dark', 'mobile-360-my-work-29a', shifts, 'agenda')));
 
     expect(problems, `WCAG/overflow issues:\n${problems.join('\n')}`).toEqual([]);
   });
