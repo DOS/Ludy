@@ -12043,7 +12043,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
-      if (relation.entityColumn) {
+      if (relation.entityColumn && !MACHINERY.has(table)) {
         const column = relation.entityColumn;
         it('has the RESTRICTIVE le_scope policy, and a member limited to another entity reaches none of its rows', async () => {
           const factory = factoryFor(table);
@@ -12106,6 +12106,18 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expect(expectRows(deleted, `${where} (delete)`).rowCount, `${where}: rows of another entity deleted`).toBe(0);
           }
           await expectScopedVyOutside(table, others, parents ? built.row : null);
+        });
+      } else if (relation.entityColumn && MACHINERY.has(table)) {
+        const column = relation.entityColumn;
+        it('is definer-only (MACHINERY): entity-scoped actors are refused direct reads', async () => {
+          const others = `${column} <> '${branch}'::uuid`;
+          for (const actor of [scoped, scopedVy]) {
+            expectDenied(
+              await probe(actor, (c) => c.query(`SELECT org_id::text AS org FROM ${table} WHERE ${others}`)),
+              PRIVILEGE_DENIED,
+              `${actor.name} on ${table} (MACHINERY entity-scoped read)`,
+            );
+          }
         });
       }
 

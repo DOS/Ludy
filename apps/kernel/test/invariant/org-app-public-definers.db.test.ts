@@ -4,7 +4,7 @@
 // outside comments/dead branches plus ADR-0053 billing entitlement checks in TypeScript) or in EXEMPT with a concrete justification.
 // Any new unregistered SECURITY DEFINER executable by ludy_app fails CI. Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL.
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -41,6 +41,10 @@ interface CheckedDefiner {
 interface PendingEntry {
   readonly reason: string;
   readonly expires: string;
+  // Set only when the consolidated SQL migration (e.g. S38B-1) lands ahead of the HTTP caller file (e.g. S38B-2):
+  // Test 1 (catalog/grants) and Test 2 (org_app_on) still run immediately; Test 4 (TS caller entitlement) activates
+  // automatically as soon as callerFile exists on disk. Never available on graduated CHECKED entries.
+  readonly callerPending?: true;
 }
 
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
@@ -58,7 +62,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk device token_sha256 resolver enforcing org_app_on(org_id, hr); S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk device token_sha256 resolver enforcing org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
   {
@@ -69,7 +74,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk heartbeat updating last_seen_at with org_app_on(org_id, hr); S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk heartbeat updating last_seen_at with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
   {
@@ -80,7 +86,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk rotating lqr1.* token issuer with org_app_on(org_id, hr) without exposing hmac_key; S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk rotating lqr1.* token issuer with org_app_on(org_id, hr) without exposing hmac_key; migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
   {
@@ -91,7 +98,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk employee PIN salt/hash lookup for server-side scrypt check with org_app_on(org_id, hr); S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk employee PIN salt/hash lookup for server-side scrypt check with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
   {
@@ -102,7 +110,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk PIN failure counter and 5-fail/15m lockout updater with org_app_on(org_id, hr); S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk PIN failure counter and 5-fail/15m lockout updater with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
   {
@@ -113,7 +122,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk online PIN attendance_log writer with org_app_on(org_id, hr); S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk online PIN attendance_log writer with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
   {
@@ -124,7 +134,8 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     callerFile: 'hr-kiosk-http.ts',
     secdef: true,
     appExecutable: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk idempotent offline punch enqueue into kiosk_offline_punch with org_app_on(org_id, hr); S38B-2 PR pending)',
+    callerPending: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk idempotent offline punch enqueue into kiosk_offline_punch with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
 ];
@@ -1435,7 +1446,12 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
     try {
       for (const entry of PENDING_CHECKED) {
         const { sig } = await resolveCanonicalSignature(client, entry.fn, appRole);
-        if (sig !== null) activeEntries.push(entry);
+        if (sig !== null) {
+          if (entry.callerPending && entry.callerFile && !existsSync(new URL(entry.callerFile, SRC_DIR))) {
+            continue;
+          }
+          activeEntries.push(entry);
+        }
       }
     } finally {
       await client.end();
@@ -1524,7 +1540,7 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
           blockGateRe = bareName === 'public_preboarding_resolve_org' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolvePreboardingOrg\s*\(/;
         } else if (entry.callerFile === 'hr-kiosk-http.ts') {
           expect(src).toMatch(appOnRe);
-          blockGateRe = bareName === 'public_kiosk_resolve_device' ? /\bisHrAllowedForOrg\s*\(/ : /\b(?:resolveKioskDevice|isHrAllowedForOrg)\s*\(/;
+          blockGateRe = bareName === 'public_kiosk_resolve_device' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolveKioskDevice\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
