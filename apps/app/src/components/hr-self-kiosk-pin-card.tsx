@@ -28,11 +28,13 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
   const [pin, setPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
       setPin('');
       setConfirmPin('');
+      setSubmitError(null);
     };
   }, []);
 
@@ -44,14 +46,19 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
   });
 
   const setPinMut = useMutation({
+    gcTime: 0,
     mutationFn: (vars: Parameters<typeof client.hr.self.kiosk.pin.set>[0]) =>
       client.hr.self.kiosk.pin.set(vars),
-    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onMutate: () => {
+      setSubmitError(null);
+      return { startedOrg: getCurrentOrg() };
+    },
     onSuccess: async (_res, _vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setPin('');
       setConfirmPin('');
       setValidationError(null);
+      setSubmitError(null);
       setFormOpen(false);
       toast(t('toastSaved'), 'success');
       await queryClient.invalidateQueries({ queryKey: orpc.hr.self.kiosk.pin.key() });
@@ -60,7 +67,13 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setPin('');
       setConfirmPin('');
-      toast(errorMessage(err), 'error');
+      const msg = errorMessage(err);
+      setSubmitError(msg);
+      toast(msg, 'error');
+    },
+    onSettled: () => {
+      // Purge plaintext PIN from TanStack Query mutation cache immediately after settlement.
+      setPinMut.reset();
     },
   });
 
@@ -122,6 +135,7 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
             setPin('');
             setConfirmPin('');
             setValidationError(null);
+            setSubmitError(null);
           }}
           data-testid="hr-my-kiosk-pin-toggle"
         >
@@ -202,7 +216,7 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
             </div>
           </div>
           {validationError && <ErrorText>{validationError}</ErrorText>}
-          {setPinMut.error && <ErrorText>{errorMessage(setPinMut.error)}</ErrorText>}
+          {submitError && <ErrorText>{submitError}</ErrorText>}
           <div className="flex flex-wrap gap-2">
             <Button
               type="submit"
@@ -224,6 +238,7 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
                 setPin('');
                 setConfirmPin('');
                 setValidationError(null);
+                setSubmitError(null);
               }}
             >
               {t('cancelBtn')}

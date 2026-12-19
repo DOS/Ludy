@@ -112,15 +112,19 @@ export function HrKioskOfflineQueue({
     [selectedIds, selectablePendingSet],
   );
   const selectedSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
+  const selectableBatchIds = useMemo(
+    () => selectablePendingIds.slice(0, HR_KIOSK_OFFLINE_DECIDE_MAX_ITEMS),
+    [selectablePendingIds],
+  );
   const allPendingSelected =
-    selectablePendingIds.length > 0 && selectablePendingIds.every((id) => selectedSet.has(id));
+    selectableBatchIds.length > 0 && selectableBatchIds.every((id) => selectedSet.has(id));
 
   const toggleAllPending = (checked: boolean) => {
     if (!checked) {
       setSelectedIds([]);
       return;
     }
-    setSelectedIds(selectablePendingIds.slice(0, HR_KIOSK_OFFLINE_DECIDE_MAX_ITEMS));
+    setSelectedIds(selectableBatchIds);
   };
 
   const toggleRow = (id: string, checked: boolean) => {

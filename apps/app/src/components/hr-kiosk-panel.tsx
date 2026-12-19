@@ -42,7 +42,7 @@ import { ErrorText, LoadError } from './ui.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
-import { encodeQrMatrix, qrSvgPath } from '../lib/qr-svg.ts';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
@@ -97,6 +97,7 @@ export function HrKioskPanel({
   const [editingPinEmp, setEditingPinEmp] = useState<HrKioskPinMetaView | null>(null);
   const [editKioskCode, setEditKioskCode] = useState('');
   const [editPin, setEditPin] = useState('');
+  const [pinSubmitError, setPinSubmitError] = useState<string | null>(null);
 
   // Keep branch managers scoped to a valid workLocationId once workLocations load.
   useEffect(() => {
@@ -117,10 +118,12 @@ export function HrKioskPanel({
     setEditingPinEmp(null);
     setEditKioskCode('');
     setEditPin('');
+    setPinSubmitError(null);
     lastRefetchedExpRef.current = null;
     return () => {
       setOneTimePair(null);
       setEditPin('');
+      setPinSubmitError(null);
     };
   }, [legalEntityId]);
 
@@ -213,15 +216,8 @@ export function HrKioskPanel({
   const qrSvg = useMemo(() => {
     const token = rotatingQrQ.data?.token;
     if (!token) return null;
-    try {
-      const matrix = encodeQrMatrix(token);
-      return {
-        viewBox: `0 0 ${matrix.size + 8} ${matrix.size + 8}`,
-        d: qrSvgPath(matrix, 4),
-      };
-    } catch {
-      return null;
-    }
+    const result = safeQrSvgPath(token, 4);
+    return result.ok ? result : null;
   }, [rotatingQrQ.data?.token]);
 
   const refreshKiosk = async () => {
@@ -247,10 +243,12 @@ export function HrKioskPanel({
   });
 
   const pairDeviceMut = useMutation({
+    gcTime: 0,
     mutationFn: (vars: Parameters<typeof client.hr.kiosk.device.pair>[0]) =>
       client.hr.kiosk.device.pair(vars),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
     onSuccess: async (res, _vars, ctx) => {
+      pairDeviceMut.reset();
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setOneTimePair(res);
       setCopiedKind(null);
@@ -269,9 +267,11 @@ export function HrKioskPanel({
   });
 
   const rotateDeviceTokenMut = useMutation({
+    gcTime: 0,
     mutationFn: (deviceId: string) => client.hr.kiosk.device.rotateToken({ deviceId }),
     onMutate: () => ({ startedOrg: getCurrentOrg() }),
     onSuccess: async (res, _vars, ctx) => {
+      rotateDeviceTokenMut.reset();
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setOneTimePair(res);
       setCopiedKind(null);
@@ -299,21 +299,32 @@ export function HrKioskPanel({
   });
 
   const setPinMut = useMutation({
+    gcTime: 0,
     mutationFn: (vars: Parameters<typeof client.hr.kiosk.pin.set>[0]) =>
       client.hr.kiosk.pin.set(vars),
-    onMutate: () => ({ startedOrg: getCurrentOrg() }),
+    onMutate: () => {
+      setPinSubmitError(null);
+      return { startedOrg: getCurrentOrg() };
+    },
     onSuccess: async (_res, _vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setEditingPinEmp(null);
       setEditKioskCode('');
       setEditPin('');
+      setPinSubmitError(null);
       toast(t('pins.toastSaved'), 'success');
       await refreshKiosk();
     },
     onError: (err, _vars, ctx) => {
       if (ctx && ctx.startedOrg !== getCurrentOrg()) return;
       setEditPin('');
-      toast(errorMessage(err), 'error');
+      const msg = errorMessage(err);
+      setPinSubmitError(msg);
+      toast(msg, 'error');
+    },
+    onSettled: () => {
+      // Purge plaintext PIN from TanStack Query mutation cache immediately after settlement.
+      setPinMut.reset();
     },
   });
 
@@ -639,6 +650,8 @@ export function HrKioskPanel({
                   onClick={() => {
                     setOneTimePair(null);
                     setCopiedKind(null);
+                    pairDeviceMut.reset();
+                    rotateDeviceTokenMut.reset();
                   }}
                   data-testid="hr-kiosk-dismiss-token-btn"
                 >
@@ -900,7 +913,7 @@ export function HrKioskPanel({
                 />
               </div>
             </div>
-            {setPinMut.error && <ErrorText>{errorMessage(setPinMut.error)}</ErrorText>}
+            {pinSubmitError && <ErrorText>{pinSubmitError}</ErrorText>}
             <div className="flex flex-wrap gap-2">
               <Button
                 type="submit"
@@ -924,6 +937,7 @@ export function HrKioskPanel({
                   setEditingPinEmp(null);
                   setEditKioskCode('');
                   setEditPin('');
+                  setPinSubmitError(null);
                 }}
               >
                 {t('pins.cancelBtn')}
@@ -986,6 +1000,7 @@ export function HrKioskPanel({
                             setEditingPinEmp(emp);
                             setEditKioskCode(emp.kioskCode ?? '');
                             setEditPin('');
+                            setPinSubmitError(null);
                           }}
                           data-testid={`hr-kiosk-pin-edit-${emp.employeeId}`}
                         >

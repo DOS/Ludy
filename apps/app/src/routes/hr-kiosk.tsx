@@ -25,7 +25,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { ErrorText, Logo } from '../components/ui.tsx';
 import { apiUrl } from '../lib/api-base.ts';
-import { encodeQrMatrix, qrSvgPath } from '../lib/qr-svg.ts';
+import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { useScreenTitle } from '../lib/screen-title.ts';
 
 export const KIOSK_DEVICE_TOKEN_KEY = 'ludy.hr.kiosk.deviceToken';
@@ -332,6 +332,7 @@ export function HrKioskPage({
 
   const [qrState, setQrState] = useState<HrKioskEdgeQrResult | null>(initialQr ?? null);
   const [qrOfflinePaused, setQrOfflinePaused] = useState(false);
+  const [qrDisabled, setQrDisabled] = useState(false);
 
   const [kioskCode, setKioskCode] = useState('');
   // Transient PIN in memory ONLY; wiped immediately on submit, reset, error, or idle timeout.
@@ -346,7 +347,9 @@ export function HrKioskPage({
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
+  const sessionEpochRef = useRef(0);
   const qrFetchingRef = useRef(false);
+  const lastQrRefreshKeyRef = useRef<string | null>(null);
   const syncingRef = useRef(false);
   const autoSyncBlockedRef = useRef(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -368,8 +371,11 @@ export function HrKioskPage({
         writeOfflineQueue(safeLocalStorage(), []);
         setOfflineQueue([]);
       }
+      sessionEpochRef.current += 1;
+      lastQrRefreshKeyRef.current = null;
       setDeviceToken(hashToken);
       writeStoredDeviceToken(safeLocalStorage(), hashToken);
+      setQrDisabled(false);
       setRevokedNotice(false);
       setPairingError(null);
       autoSyncBlockedRef.current = false;
@@ -406,6 +412,7 @@ export function HrKioskPage({
     if (typeof window === 'undefined') return;
     const onOnline = () => {
       autoSyncBlockedRef.current = false;
+      lastQrRefreshKeyRef.current = null;
       setIsOnline(true);
       setQrOfflinePaused(false);
     };
@@ -443,15 +450,27 @@ export function HrKioskPage({
     };
   }, []);
 
+  const clearConfirmation = useCallback(() => {
+    if (confirmTimerRef.current) {
+      clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+    setConfirmation(null);
+  }, []);
+
   const showConfirmation = useCallback((banner: ConfirmationBanner) => {
     if (confirmTimerRef.current) clearTimeout(confirmTimerRef.current);
     setConfirmation(banner);
+    // Shared kiosk terminal requirement (#10096): auto-clear masked confirmation after 4s so the next employee in line does not see the prior employee's punch banner.
     confirmTimerRef.current = setTimeout(() => {
+      confirmTimerRef.current = null;
       setConfirmation(null);
     }, KIOSK_CONFIRM_MS);
   }, []);
 
   const clearDeviceSessionState = useCallback((markRevoked: boolean) => {
+    sessionEpochRef.current += 1;
+    lastQrRefreshKeyRef.current = null;
     const storage = safeLocalStorage();
     writeStoredDeviceToken(storage, null);
     // Clear offline queue on unpair/revoke so pending punches from one branch/org can never sync to another on re-pair.
@@ -462,12 +481,14 @@ export function HrKioskPage({
     setDeviceToken(null);
     setStatus(null);
     setQrState(null);
+    setQrDisabled(false);
+    setQrOfflinePaused(false);
     setPin('');
     setKioskCode('');
-    setConfirmation(null);
+    clearConfirmation();
     setPunchError(null);
     setRevokedNotice(markRevoked);
-  }, []);
+  }, [clearConfirmation]);
 
   const handleRevokedOrInvalidToken = useCallback(() => {
     clearDeviceSessionState(true);
@@ -475,11 +496,14 @@ export function HrKioskPage({
 
   // Load device status when paired.
   const refreshStatus = useCallback(async (token: string) => {
+    const epoch = sessionEpochRef.current;
     setStatusLoading(true);
     setPairingError(null);
     try {
       const next = await kioskPost<HrKioskEdgeStatusResult>('/api/hr/kiosk/status', token);
+      if (sessionEpochRef.current !== epoch) return;
       setStatus(next);
+      setQrDisabled(!next.qrEnabled);
       setRevokedNotice(false);
       writeStoredDeviceToken(safeLocalStorage(), token);
       const serverMs = Date.parse(next.serverNow);
@@ -488,6 +512,7 @@ export function HrKioskPage({
       }
       setIsOnline(true);
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       if (err instanceof KioskEdgeHttpError && err.status === 404) {
         handleRevokedOrInvalidToken();
         setPairingError(t('errors.invalidDeviceToken'));
@@ -498,7 +523,9 @@ export function HrKioskPage({
         setPairingError(t('errors.statusFailed'));
       }
     } finally {
-      setStatusLoading(false);
+      if (sessionEpochRef.current === epoch) {
+        setStatusLoading(false);
+      }
     }
   }, [handleRevokedOrInvalidToken, t]);
 
@@ -511,9 +538,13 @@ export function HrKioskPage({
   // Load rotating QR token when online and QR is enabled.
   const fetchQr = useCallback(async (token: string) => {
     if (qrFetchingRef.current) return;
+    const epoch = sessionEpochRef.current;
     qrFetchingRef.current = true;
     try {
       const nextQr = await kioskPost<HrKioskEdgeQrResult>('/api/hr/kiosk/qr', token);
+      if (sessionEpochRef.current !== epoch) return;
+      lastQrRefreshKeyRef.current = null;
+      setQrDisabled(false);
       setQrState(nextQr);
       setQrOfflinePaused(false);
       const serverMs = Date.parse(nextQr.serverNow);
@@ -521,11 +552,13 @@ export function HrKioskPage({
         setClockOffsetMs(serverMs - Date.now());
       }
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       if (err instanceof KioskEdgeHttpError) {
         if (err.status === 404) {
           handleRevokedOrInvalidToken();
         } else if (err.code === 'HR_KIOSK_QR_DISABLED') {
           setQrState(null);
+          setQrDisabled(true);
         }
       } else if (isNetworkFailure(err)) {
         setIsOnline(false);
@@ -537,53 +570,59 @@ export function HrKioskPage({
   }, [handleRevokedOrInvalidToken]);
 
   useEffect(() => {
-    if (!deviceToken || !status?.qrEnabled || !isOnline) return;
+    if (!deviceToken || !status?.qrEnabled || !isOnline || qrDisabled) return;
     if (initialQr && deviceToken === initialDeviceToken) return;
     void fetchQr(deviceToken);
-  }, [deviceToken, status?.qrEnabled, isOnline, initialQr, initialDeviceToken, fetchQr]);
+  }, [deviceToken, status?.qrEnabled, isOnline, qrDisabled, initialQr, initialDeviceToken, fetchQr]);
 
   const activeQr = useMemo(
     () => selectActiveRotatingQr(qrState, nowMs, clockOffsetMs),
     [qrState, nowMs, clockOffsetMs],
   );
 
-  // Proactively refresh rotating QR right before window rollover, with bounded retry if stuck at 0s after transient errors.
+  // Proactively refresh rotating QR once per active token/phase right before window rollover.
   useEffect(() => {
-    if (!deviceToken || !status?.qrEnabled || !isOnline) return;
-    if (!activeQr || activeQr.needsRefresh) {
-      void fetchQr(deviceToken);
-    }
-  }, [activeQr?.needsRefresh, activeQr?.usingNext, deviceToken, status?.qrEnabled, isOnline, fetchQr]);
+    if (!deviceToken || !status?.qrEnabled || !isOnline || qrDisabled) return;
+    if (!activeQr?.needsRefresh) return;
+    const refreshKey = `${activeQr.token}:${activeQr.usingNext ? 'next' : 'cur'}`;
+    if (lastQrRefreshKeyRef.current === refreshKey) return;
+    lastQrRefreshKeyRef.current = refreshKey;
+    void fetchQr(deviceToken);
+  }, [
+    activeQr?.token,
+    activeQr?.needsRefresh,
+    activeQr?.usingNext,
+    deviceToken,
+    status?.qrEnabled,
+    isOnline,
+    qrDisabled,
+    fetchQr,
+  ]);
 
+  // Bounded retry interval if initial QR fetch fails transiently or the window hits 0s while online.
+  const qrNeedsBoundedRetry = !qrDisabled && !qrOfflinePaused && (!activeQr || activeQr.secondsLeft === 0);
   useEffect(() => {
-    if (!deviceToken || !status?.qrEnabled || !isOnline) return;
-    if (!activeQr || activeQr.secondsLeft > 0) return;
+    if (!deviceToken || !status?.qrEnabled || !isOnline || !qrNeedsBoundedRetry) return;
     const retryId = setInterval(() => {
       void fetchQr(deviceToken);
     }, KIOSK_QR_RETRY_MS);
     return () => clearInterval(retryId);
-  }, [activeQr?.secondsLeft, deviceToken, status?.qrEnabled, isOnline, fetchQr]);
+  }, [qrNeedsBoundedRetry, deviceToken, status?.qrEnabled, isOnline, fetchQr]);
 
   const qrSvg = useMemo(() => {
     if (!activeQr?.token) return null;
-    try {
-      const matrix = encodeQrMatrix(activeQr.token);
-      return {
-        viewBox: `0 0 ${matrix.size + 8} ${matrix.size + 8}`,
-        d: qrSvgPath(matrix, 4),
-      };
-    } catch {
-      return null;
-    }
+    const result = safeQrSvgPath(activeQr.token, 4);
+    return result.ok ? result : null;
   }, [activeQr?.token]);
 
-  // Sync PIN-free offline queue back to server without tight retry loops or losing concurrent punches.
+  // Sync PIN-free offline queue in one bounded forward pass so un-echoed/rejected items never trigger infinite retries.
   const syncOfflineQueue = useCallback(async (manual = false) => {
     if (!deviceToken || syncingRef.current || !isOnline) return;
     if (!manual && autoSyncBlockedRef.current) return;
     const initialSnapshot = readOfflineQueue(safeLocalStorage());
     if (initialSnapshot.length === 0) return;
 
+    const epoch = sessionEpochRef.current;
     if (manual) autoSyncBlockedRef.current = false;
     syncingRef.current = true;
     setSyncing(true);
@@ -591,11 +630,12 @@ export function HrKioskPage({
     let totalAccepted = 0;
     let totalDuplicates = 0;
     let totalRejected = 0;
-    let remaining = [...initialSnapshot];
+    let unacknowledgedCount = 0;
 
     try {
-      while (remaining.length > 0) {
-        const batch = remaining.slice(0, HR_KIOSK_OFFLINE_SYNC_MAX_ITEMS);
+      for (let offset = 0; offset < initialSnapshot.length; offset += HR_KIOSK_OFFLINE_SYNC_MAX_ITEMS) {
+        if (sessionEpochRef.current !== epoch) return;
+        const batch = initialSnapshot.slice(offset, offset + HR_KIOSK_OFFLINE_SYNC_MAX_ITEMS);
         const result = await kioskPost<HrKioskEdgeOfflineSyncResult>('/api/hr/kiosk/offline-sync', deviceToken, {
           items: batch.map((item) => ({
             clientPunchId: item.clientPunchId,
@@ -604,26 +644,29 @@ export function HrKioskPage({
             deviceRecordedAt: item.deviceRecordedAt,
           })),
         });
+        if (sessionEpochRef.current !== epoch) return;
         totalAccepted += result.acceptedCount;
         totalDuplicates += result.duplicateCount;
         totalRejected += result.rejectedCount;
-        const processedIds = new Set(result.results.map((r) => r.clientPunchId));
-        if (processedIds.size === 0) {
-          autoSyncBlockedRef.current = true;
-          break;
+        const batchIds = new Set(batch.map((item) => item.clientPunchId));
+        const processedIds = new Set(
+          result.results.map((r) => r.clientPunchId).filter((id) => batchIds.has(id)),
+        );
+        if (processedIds.size < batch.length) {
+          unacknowledgedCount += batch.length - processedIds.size;
         }
-        const nextRemaining = remaining.filter((item) => !processedIds.has(item.clientPunchId));
-        if (nextRemaining.length >= remaining.length) {
-          autoSyncBlockedRef.current = true;
-          break;
+        if (processedIds.size > 0) {
+          // Functional update preserves any new punches enqueued while this batch request was in flight.
+          setOfflineQueue((latest) => {
+            const merged = latest.filter((item) => !processedIds.has(item.clientPunchId));
+            writeOfflineQueue(safeLocalStorage(), merged);
+            return merged;
+          });
         }
-        remaining = nextRemaining;
-        // Functional update preserves any new punches enqueued while this batch request was in flight.
-        setOfflineQueue((latest) => {
-          const merged = latest.filter((item) => !processedIds.has(item.clientPunchId));
-          writeOfflineQueue(safeLocalStorage(), merged);
-          return merged;
-        });
+      }
+      if (sessionEpochRef.current !== epoch) return;
+      if (unacknowledgedCount > 0) {
+        autoSyncBlockedRef.current = true;
       }
       setSyncNotice(
         t('offline.syncSummary', {
@@ -633,6 +676,7 @@ export function HrKioskPage({
         }),
       );
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       autoSyncBlockedRef.current = true;
       if (err instanceof KioskEdgeHttpError && err.status === 404) {
         handleRevokedOrInvalidToken();
@@ -645,7 +689,9 @@ export function HrKioskPage({
       }
     } finally {
       syncingRef.current = false;
-      setSyncing(false);
+      if (sessionEpochRef.current === epoch) {
+        setSyncing(false);
+      }
     }
   }, [deviceToken, handleRevokedOrInvalidToken, isOnline, t]);
 
@@ -675,9 +721,18 @@ export function HrKioskPage({
     }
   };
 
-  const enqueuePinFreeOfflinePunch = (normalizedCode: string, action: HrKioskPunchKind) => {
+  const enqueuePinFreeOfflinePunch = (
+    normalizedCode: string,
+    action: HrKioskPunchKind,
+    clientPunchId?: string,
+  ) => {
     const now = new Date();
-    const entry = buildOfflineQueueItem({ kioskCode: normalizedCode, action, now });
+    const entry = buildOfflineQueueItem({
+      kioskCode: normalizedCode,
+      action,
+      now,
+      ...(clientPunchId ? { clientPunchId } : {}),
+    });
     autoSyncBlockedRef.current = false;
     setOfflineQueue((latest) => {
       const nextQueue = [...latest, entry];
@@ -717,6 +772,7 @@ export function HrKioskPage({
       return;
     }
 
+    const epoch = sessionEpochRef.current;
     setPunching(true);
     const clientPunchId = generateClientPunchId();
     try {
@@ -727,6 +783,7 @@ export function HrKioskPage({
         clientPunchId,
         recordedAt: new Date().toISOString(),
       });
+      if (sessionEpochRef.current !== epoch) return;
       setKioskCode('');
       showConfirmation({
         action,
@@ -736,6 +793,7 @@ export function HrKioskPage({
         alreadyRecorded: result.alreadyRecorded,
       });
     } catch (err) {
+      if (sessionEpochRef.current !== epoch) return;
       if (err instanceof KioskEdgeHttpError) {
         if (err.status === 404) {
           handleRevokedOrInvalidToken();
@@ -746,14 +804,16 @@ export function HrKioskPage({
       } else if (isNetworkFailure(err)) {
         setIsOnline(false);
         setQrOfflinePaused(true);
-        // Never persist submittedPin: queue strictly PIN-free record for manager approval.
-        enqueuePinFreeOfflinePunch(normalizedCode, action);
+        // Never persist submittedPin: queue strictly PIN-free record reusing clientPunchId for idempotent sync.
+        enqueuePinFreeOfflinePunch(normalizedCode, action, clientPunchId);
         setKioskCode('');
       } else {
         setPunchError(t('errors.punchFailed'));
       }
     } finally {
-      setPunching(false);
+      if (sessionEpochRef.current === epoch) {
+        setPunching(false);
+      }
     }
   };
 
@@ -769,8 +829,11 @@ export function HrKioskPage({
       writeOfflineQueue(safeLocalStorage(), []);
       setOfflineQueue([]);
     }
+    sessionEpochRef.current += 1;
+    lastQrRefreshKeyRef.current = null;
     setPairingInput('');
     setPairingError(null);
+    setQrDisabled(false);
     autoSyncBlockedRef.current = false;
     // Setting deviceToken triggers the single status-check effect cleanly without duplicate requests.
     setDeviceToken(candidate);
@@ -781,6 +844,7 @@ export function HrKioskPage({
   };
 
   const appendPinDigit = (digit: string) => {
+    clearConfirmation();
     setPunchError(null);
     setPin((prev) => (prev.length >= 6 ? prev : `${prev}${digit}`));
   };
@@ -790,6 +854,7 @@ export function HrKioskPage({
   };
 
   const clearPin = () => {
+    clearConfirmation();
     setPin('');
     setPunchError(null);
   };
@@ -850,7 +915,7 @@ export function HrKioskPage({
   }
 
   const effectivePinEnabled = status ? status.pinEnabled : true;
-  const effectiveQrEnabled = status ? status.qrEnabled : false;
+  const effectiveQrEnabled = status ? status.qrEnabled && !qrDisabled : false;
   const canSubmitPunch =
     HR_KIOSK_CODE_REGEX.test(kioskCode.trim().toUpperCase()) &&
     (!isOnline || HR_KIOSK_PIN_REGEX.test(pin)) &&
@@ -1025,6 +1090,7 @@ export function HrKioskPage({
                 autoCapitalize="characters"
                 maxLength={24}
                 onChange={(e) => {
+                  clearConfirmation();
                   setPunchError(null);
                   setKioskCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24));
                 }}
