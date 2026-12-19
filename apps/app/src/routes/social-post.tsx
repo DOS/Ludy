@@ -6,18 +6,23 @@ import { Link, useBlocker, useNavigate, useParams, useSearch } from '@tanstack/r
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { hashtagSuggestions, hashtagsOf, REPOST_HOURS_MAX, REPOST_PROVIDERS, AUTO_REPLY_LIKES_MAX, AUTO_REPLY_RULES, COMMENT_RULES, THREAD_PARTS_MAX, THREAD_RULES, threadPartsOf, COVER_RULES, GBP_CTAS, GBP_LANGUAGES, GBP_TOPICS, gbpOf, POLL_RULES, POST_TYPE_RULES, TOPIC_TAG_RULES, coverKind, coverOf, isProvider, pollDurationOf, pollFlagOf, pollOptionsOf, pollQuestionOf, postTypeOf, REMOVE_READY, sentLink, topicTagOf, utmOf, type Cover, type CoverKind, type Issue, YOUTUBE_CATEGORIES, YOUTUBE_DEFAULT_CATEGORY, YOUTUBE_TAGS_MAX, youtubeTagsLength, YOUTUBE_PLAYLISTS_MAX, youtubePlaylistIdFrom, youtubePlaylistsOf, SENT_TO_APP, TIKTOK_NO_POST_ID, tiktokModeOf, tiktokDisclosureOf, type TikTokDisclosure, TIKTOK_PRIVACY_LEVELS, tiktokCreatorOf, type TikTokInteraction, type TikTokPrivacyLevel, removeAtFit, removeAtOf, WORDPRESS_CATEGORIES_MAX, WORDPRESS_EXCERPT_MAX, WORDPRESS_STATUSES, WORDPRESS_TAGS_MAX, WORDPRESS_DRAFT, WORDPRESS_PENDING, TELEGRAM_PIN_SCOPE, telegramOptionsOf, localTime, REPLY_SETTINGS, replySettingOf, linkedinVisibilities, telegramButtonsOf, TELEGRAM_BUTTON_ROWS_MAX, TELEGRAM_BUTTONS_PER_ROW_MAX, TELEGRAM_BUTTON_TEXT_MAX, isButtonUrl, countText, type TelegramButton, IG_REEL_FEEDS, IG_TRIAL_GRADUATIONS, instagramReelOf, isInstagramReel, variantTexts, wordsForChannel, wordsForChannels, DISCORD_TAGS_MAX, DISCORD_THREAD_NAME_MAX, discordOptionsOf, discordThreadName, isDiscordId, BLUESKY_REPLY_RULES, blueskyQuotesOff, blueskyRepliesOf, type BlueskyReplyRule, DOCUMENT_PROVIDERS, DOCUMENT_TITLE_MAX, documentTitleOf, mediaKindOf, pinterestSectionOf, DUPLICATE_CONTENT, POSSIBLE_DUPLICATE, duplicateText, type DuplicateOf, prefillUtm, signatureText, withChannelSignature, withSignature, editRefusal } from '@ludy/mod-social/contract';
 import { LINK_CARD_DESCRIPTION_MAX, LINK_CARD_PROVIDERS, LINK_CARD_THUMB_MAX_BYTES, LINK_CARD_TITLE_MAX, linkCardOf, linkCardSize, type Provider } from '@ludy/mod-social/contract';
-import { SOCIAL_RECURRENCE_TIMES_MAX } from '@ludy/kernel-contract';
+import {
+  SOCIAL_RECURRENCE_TIMES_MAX,
+  type SocialListeningAiState,
+  type SocialListeningSentiment,
+} from '@ludy/kernel-contract';
 import { BoostCard } from '../components/ads-boost.tsx';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { LeavePageDialog } from '../components/leave-page-dialog.tsx';
@@ -67,6 +72,7 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { clearDraft, loadDraft, saveDraft, type StoredDraft } from '../lib/social-draft.ts';
+import { buildListeningResponseTemplate } from '../lib/social-listening.ts';
 import { readShareFragment } from '../lib/social-share.ts';
 import { canMoveToFront } from '../lib/social-queue-order.ts';
 import { dayMonth, defaultPostTime, effectiveWhen, futureInstant, queueReady, type QueueState, type WhenMode } from '../lib/social-when.ts';
@@ -2678,12 +2684,31 @@ async function approveAndSchedule(postId: string, at: string | null): Promise<vo
   await client.social.variants.schedule({ postId, variantIds: ready, ...(at ? { at } : { queue: true as const }) });
 }
 
+function listeningSentimentVariant(sentiment: SocialListeningSentiment): 'destructive' | 'warning' | 'success' | 'secondary' | 'outline' {
+  switch (sentiment) {
+    case 'urgent_complaint':
+      return 'destructive';
+    case 'negative':
+      return 'warning';
+    case 'positive':
+      return 'success';
+    case 'neutral':
+      return 'secondary';
+    default:
+      return 'outline';
+  }
+}
+
 // What the composer keeps of a post not yet created (#634).
 type ComposeDraft = { base: Base; chosen: string[]; own: Record<string, Own>; utm: UtmTags | null; plannedAt: string | null; aiUsed: boolean; when?: WhenMode | null };
 
 export function SocialComposePage() {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const t = useTranslations('social');
+  const tListening = useTranslations('social.listening');
+  const tSurface = useTranslations('proposalSurface');
+  const locale = useLocale();
+  const marketingName = useCoworkerNames().marketing;
   const f = useFormat();
   const navigate = useNavigate();
   const channels = useQuery(orpc.channels.list.queryOptions({ input: {} }));
@@ -2707,7 +2732,7 @@ export function SocialComposePage() {
   const scope = useChannelScope();
   const live = (channels.data ?? []).filter((c) => c.status === 'active' && scope.allows(c.id));
   // A planned time from the calendar (#580), kept on the draft; scheduling starts from it.
-  const search: { at?: string; idea?: string; occasion?: string; on?: string; channel?: string; photo?: string; mail?: string } = useSearch({ strict: false });
+  const search: { at?: string; idea?: string; listening?: string; occasion?: string; on?: string; channel?: string; photo?: string; mail?: string } = useSearch({ strict: false });
   // A post for an occasion of the calendar (#702): named above the form, and the AI brief starts from it.
   const tOcc = useTranslations('social.occasions');
   const occasion = search.occasion && search.on ? { name: tOcc(`names.${search.occasion as 'tet'}`), date: f.date(search.on) } : null;
@@ -2738,6 +2763,86 @@ export function SocialComposePage() {
     });
   }, [idea.data]);
   const ideaId = idea.data && !idea.data.postId && idea.data.stage !== 'archived' ? idea.data.id : null;
+  // A response draft started from Social Listening (#10225): prefills Uy's existing draft (aiUsed=true) or a
+  // deterministic AI-off template (zero untrusted URLs/PII copied), with optional on-demand Uy suggestion.
+  const listening = useQuery({
+    ...orpc.social.listening.items.get.queryOptions({ input: { id: search.listening ?? '' } }),
+    enabled: Boolean(search.listening),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const listeningTakenId = useRef<string | null>(null);
+  const currentListeningIdRef = useRef<string | null>(search.listening ?? null);
+  currentListeningIdRef.current = search.listening ?? null;
+  const [listeningPrefillMode, setListeningPrefillMode] = useState<'ai' | 'template' | null>(null);
+  const [listeningProposal, setListeningProposal] = useState<{
+    itemId: string;
+    suggestedReply: string;
+    reason: string | null;
+    suggestCrmFollowup: boolean;
+    applied: boolean;
+  } | null>(null);
+  const [listeningAiNotice, setListeningAiNotice] = useState<SocialListeningAiState | null>(null);
+  const listeningTriageAi = useMutation({
+    mutationFn: (id: string) => client.social.listening.items.triageAi({ id }),
+    onSuccess: (res, id) => {
+      if (res.state === 'ok' || res.state === 'paused' || res.state === 'budget') {
+        void queryClient.invalidateQueries({ queryKey: orpc.social.listening.key() });
+      }
+      if (currentListeningIdRef.current !== id) return;
+      if (res.state !== 'ok') {
+        setListeningAiNotice(res.state);
+        return;
+      }
+      const suggested = res.suggestedReply?.trim() ?? '';
+      if (!suggested) {
+        setListeningAiNotice('refused');
+        return;
+      }
+      setListeningAiNotice(null);
+      setListeningProposal({
+        itemId: id,
+        suggestedReply: suggested,
+        reason: res.reason,
+        suggestCrmFollowup: res.suggestCrmFollowup,
+        applied: false,
+      });
+    },
+  });
+  const resetListeningTriageAi = listeningTriageAi.reset;
+  useEffect(() => {
+    resetListeningTriageAi();
+    if (!search.listening) {
+      listeningTakenId.current = null;
+      setListeningPrefillMode(null);
+      setListeningProposal(null);
+      setListeningAiNotice(null);
+      return;
+    }
+    setListeningProposal((prev) => (prev && prev.itemId !== search.listening ? null : prev));
+    setListeningAiNotice(null);
+  }, [search.listening, resetListeningTriageAi]);
+  useEffect(() => {
+    const item = listening.data?.item;
+    if (!item || listeningTakenId.current === item.id) return;
+    listeningTakenId.current = item.id;
+    const existingAiDraft = item.aiReplyDraft?.trim() ?? '';
+    if (existingAiDraft) {
+      setAiUsed(true);
+      setListeningPrefillMode('ai');
+      setBase((prev) => ({ ...prev, body: existingAiDraft }));
+    } else {
+      setAiUsed(false);
+      setListeningPrefillMode('template');
+      setBase((prev) => ({ ...prev, body: buildListeningResponseTemplate(item, locale) }));
+    }
+  }, [listening.data?.item, locale]);
+  const applyListeningSuggestion = () => {
+    if (!listeningProposal) return;
+    setBase((prev) => ({ ...prev, body: listeningProposal.suggestedReply }));
+    setAiUsed(true);
+    setListeningProposal((prev) => (prev ? { ...prev, applied: true } : null));
+  };
   useEffect(() => {
     // The only channel is chosen for you, and so is the channel a link names (a queue running low, #1079).
     if (chosen.length > 0) return;
@@ -2850,7 +2955,6 @@ export function SocialComposePage() {
   const [sourceUrl, setSourceUrl] = useState('');
   // http(s), with no user name or password in it, as the server takes it.
   const source = /^https?:\/\/[^\s@/?#]+(?:[/?#]\S*)?$/.test(sourceUrl.trim()) ? sourceUrl.trim() : null;
-  const locale = useLocale();
   const aiEnabled = getConfig().aiEnabled === true;
   // Writing from photos (#1191): the photos picked, in order; a library item's *Soạn bài từ ảnh này* opens with its photo.
   const [fromPhotos, setFromPhotos] = useState(() => Boolean(search.photo));
@@ -2891,7 +2995,7 @@ export function SocialComposePage() {
   });
   // Owners and admins may approve their own post: for one written by a person (no AI text), one action approves it and
   // schedules it (#638). A channel whose policy needs another reviewer still waits for them.
-  const { canDecide } = useRole(slug);
+  const { canDecide, canWrite } = useRole(slug);
   // Not where four-eyes (#740) asks for another reviewer: the author's approval would be refused.
   const policies = useQuery({ ...orpc.social.policies.list.queryOptions({ input: {} }), enabled: canDecide });
   const fourEyes = new Set((policies.data ?? []).filter((p) => p.fourEyes).map((p) => p.connectionId));
@@ -2972,6 +3076,195 @@ export function SocialComposePage() {
           <span>{t(ideaId ? 'ideas.fromIdea' : 'ideas.fromIdeaTaken', { title: idea.data.title })}</span>
         </Notice>
       )}
+      {search.listening && listening.isLoading && (
+        <Notice>
+          <span data-testid="listening-context-loading">{tListening('compose.loading')}</span>
+        </Notice>
+      )}
+      {search.listening && listening.error && (
+        <Notice>
+          <div className="flex flex-wrap items-center justify-between gap-2" data-testid="listening-context-error">
+            <ErrorText>{tListening('compose.loadError')}</ErrorText>
+            <Link
+              to="/$slug/social/listening"
+              params={{ slug }}
+              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
+            >
+              {tListening('compose.backToListening')}
+            </Link>
+          </div>
+        </Notice>
+      )}
+      {listening.data && (() => {
+        const item = listening.data.item;
+        const hasInitialAiDraft = Boolean(item.aiReplyDraft?.trim());
+        const prefilledAi = listeningPrefillMode === 'ai' || (listeningPrefillMode === null && hasInitialAiDraft);
+        const aiGateBlocked = listening.data.aiStopped || listening.data.aiBudgetSpent;
+        const activeProposal = listeningProposal && listeningProposal.itemId === item.id ? listeningProposal : null;
+        const canOfferUySuggestion = aiEnabled && canWrite && !prefilledAi && !aiGateBlocked && !activeProposal;
+        return (
+          <Card className="mb-4 block space-y-3 p-4" data-testid="listening-context-banner">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1.5">
+                <p className="text-sm font-semibold text-foreground">{tListening('compose.bannerTitle')}</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={listeningSentimentVariant(item.sentiment)}>
+                    {tListening(`sentiments.${item.sentiment}`)}
+                  </Badge>
+                  <Badge variant="outline">{item.platform}</Badge>
+                  {item.sourceLabel && item.sourceLabel !== item.platform && (
+                    <Badge variant="outline">{item.sourceLabel}</Badge>
+                  )}
+                  <Badge variant="outline">{tListening(`itemKinds.${item.itemKind}`)}</Badge>
+                  {item.rating !== null && (
+                    <Badge
+                      variant={item.rating <= 2 ? 'destructive' : item.rating >= 4 ? 'success' : 'secondary'}
+                      aria-label={tListening('ratingAria', { rating: item.rating })}
+                    >
+                      {item.rating}/5
+                    </Badge>
+                  )}
+                  <Badge variant="outline">{tListening('detail.taintedBadge')}</Badge>
+                </div>
+              </div>
+              <Link
+                to="/$slug/social/listening"
+                params={{ slug }}
+                className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'max-md:min-h-11')}
+              >
+                {tListening('compose.backToListening')}
+              </Link>
+            </div>
+
+            {(item.authorName || item.authorHandle) && (
+              <p className="text-xs text-muted-foreground" data-testid="listening-context-author">
+                {tListening('detail.author')}:{' '}
+                <span className="font-medium text-foreground">
+                  {item.authorName ?? ''}
+                  {item.authorHandle ? ` (${item.authorHandle})` : ''}
+                </span>
+              </p>
+            )}
+
+            {/* Plain-text tainted content snippet: never rendered as HTML and never copied verbatim into the draft */}
+            <div
+              className="rounded-lg border border-border bg-muted/40 p-3 text-sm whitespace-pre-wrap break-words text-foreground"
+              data-testid="listening-context-snippet"
+            >
+              {item.title && <p className="mb-1 font-medium">{item.title}</p>}
+              <p className="line-clamp-3">{item.body}</p>
+            </div>
+
+            {prefilledAi ? (
+              <ProposalSurface proposed className="p-3" data-testid="listening-prefilled-ai-banner">
+                <CoworkerAttribution
+                  coworker="marketing"
+                  badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                  badgeVariant="proposal"
+                  source={tListening('compose.prefilledFromAiHint', { marketing: marketingName })}
+                  tag="ai"
+                />
+              </ProposalSurface>
+            ) : !activeProposal?.applied ? (
+              <p className="text-xs text-muted-foreground" data-testid="listening-prefilled-template-note">
+                {tListening('compose.prefilledTemplateHint')}
+              </p>
+            ) : null}
+
+            {canOfferUySuggestion && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-md:min-h-11"
+                  disabled={listeningTriageAi.isPending}
+                  data-testid="listening-composer-triage-ai"
+                  onClick={() => listeningTriageAi.mutate(item.id)}
+                >
+                  <NavIcon name="appAi" className="mr-1.5 size-3.5" />
+                  {listeningTriageAi.isPending
+                    ? tListening('ai.running', { marketing: marketingName })
+                    : tListening('compose.suggestWithAi', { marketing: marketingName })}
+                </Button>
+              </div>
+            )}
+
+            {aiEnabled && canWrite && !prefilledAi && aiGateBlocked && (
+              <Notice>
+                <span data-testid="listening-ai-unavailable-notice">
+                  {tListening(listening.data.aiStopped ? 'ai.states.paused' : 'ai.states.budget')}
+                </span>
+              </Notice>
+            )}
+
+            {listeningAiNotice && (
+              <Notice>
+                <span data-testid="listening-ai-state-notice">{tListening(`ai.states.${listeningAiNotice}`)}</span>
+              </Notice>
+            )}
+
+            {listeningTriageAi.error && <ErrorText>{errorMessage(listeningTriageAi.error)}</ErrorText>}
+
+            <div role="status" aria-live="polite" aria-atomic="false" data-testid="listening-ai-proposal-region">
+              {activeProposal && !activeProposal.applied && (
+                <ProposalSurface proposed className="space-y-2.5 p-3" data-testid="listening-ai-proposal">
+                  <CoworkerAttribution
+                    coworker="marketing"
+                    badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                    badgeVariant="proposal"
+                    source={tListening('ai.advisoryHint')}
+                    tag="ai"
+                  />
+                  {activeProposal.reason && (
+                    <p className="text-xs text-muted-foreground" data-testid="listening-ai-proposal-reason">
+                      {activeProposal.reason}
+                    </p>
+                  )}
+                  <p
+                    className="rounded-lg border border-border bg-background p-3 text-sm whitespace-pre-wrap break-words text-foreground"
+                    data-testid="listening-ai-proposal-reply"
+                  >
+                    {activeProposal.suggestedReply}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="max-md:min-h-11"
+                      data-testid="listening-apply-ai-suggestion"
+                      onClick={applyListeningSuggestion}
+                    >
+                      {tListening('compose.applySuggestion')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="max-md:min-h-11"
+                      data-testid="listening-dismiss-ai-suggestion"
+                      onClick={() => setListeningProposal(null)}
+                    >
+                      {tListening('compose.dismissSuggestion')}
+                    </Button>
+                  </div>
+                </ProposalSurface>
+              )}
+              {activeProposal?.applied && (
+                <ProposalSurface proposed className="p-3" data-testid="listening-applied-ai-banner">
+                  <CoworkerAttribution
+                    coworker="marketing"
+                    badgeLabel={tSurface('draftLabels.assistedBy', { name: marketingName })}
+                    badgeVariant="proposal"
+                    source={tListening('compose.appliedSuggestionHint', { marketing: marketingName })}
+                    tag="ai"
+                  />
+                </ProposalSurface>
+              )}
+            </div>
+          </Card>
+        );
+      })()}
       {shared && (
         <Notice>
           <div className="space-y-1">

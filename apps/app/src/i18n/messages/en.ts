@@ -34113,6 +34113,7 @@ export const en = {
       emptyFilteredHint: 'No items match the current filters.',
       actions: {
         inspect: 'Inspect & triage',
+        draftResponse: 'Draft response post',
         acknowledge: 'Acknowledge',
         resolve: 'Mark resolved',
         dismiss: 'Dismiss',
@@ -34136,6 +34137,7 @@ export const en = {
         running: '{marketing} is analyzing…',
         reasonLabel: 'Assessment',
         replyDraftLabel: 'Suggested reply (copy only)',
+        useInPostDraft: 'Use in response draft',
         suggestCrmFollowup: 'CRM follow-up recommended',
         states: {
           ok: 'Analysis complete.',
@@ -34146,6 +34148,18 @@ export const en = {
           refused: 'Unable to generate a suggestion for this item.',
           failed: 'Could not run AI analysis right now, please try again.',
         },
+      },
+      compose: {
+        loading: 'Loading listening item…',
+        loadError: 'This listening item could not be found or is unavailable. You can still write a post manually below.',
+        bannerTitle: 'Drafting response to listening item',
+        backToListening: 'Back to Listening',
+        prefilledTemplateHint: 'Prefilled with a safe response template (no AI used; untrusted links and contact info are never copied). Review before saving.',
+        prefilledFromAiHint: "Prefilled from {marketing}'s suggested reply. Human review and approval are required before publishing.",
+        suggestWithAi: 'Suggest reply with {marketing}',
+        applySuggestion: 'Apply suggestion',
+        dismissSuggestion: 'Dismiss',
+        appliedSuggestionHint: "Applied {marketing}'s suggestion to this draft. Human review and approval are required before publishing.",
       },
       crm: {
         linkPartyLabel: 'Link CRM contact or company',

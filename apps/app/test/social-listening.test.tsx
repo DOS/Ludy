@@ -18,11 +18,14 @@ import {
   WEBHOOK_PRESET_IDS,
   WEBHOOK_SECRET_PLACEHOLDER,
   WEBHOOK_URL_PLACEHOLDER,
+  buildListeningResponseTemplate,
   buildWebhookCurlSnippet,
   buildWebhookPresetSnippet,
+  isUrgentOrNegativeListeningItem,
   parseKeywordList,
   parseSocialListeningSearch,
   safeExternalUrl,
+  sanitizePublicAuthorName,
 } from '../src/lib/social-listening.ts';
 import { notificationTarget } from '../src/lib/social-notifications.ts';
 
@@ -326,6 +329,9 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
     expect(html).toContain('1/5');
     expect(html).toContain('aria-label="Đánh giá 1 trên 5 sao"');
     expect(html).toContain(`href="/acme/social/inbox?c=${convId}"`);
+    expect(html).toContain(`href="/acme/social/new?listening=${state.items[0]!.id}"`);
+    expect(html).toContain(`data-testid="listening-draft-response-${state.items[0]!.id}"`);
+    expect(html).toContain('Soạn bài phản hồi');
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('max-md:min-h-11');
 
@@ -450,5 +456,106 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
     expect(zSocialListeningWebhookPayload.safeParse(JSON.parse(reviewsJson)).success).toBe(true);
 
     expect(notificationTarget({ kind: 'listening_urgent', postId: null, connectionId: null })).toEqual({ to: 'listening' });
+  });
+
+  it('hides 1-click draft response button on urgent cards for viewer role and on non-negative cards', () => {
+    const positiveId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    state.items = [
+      state.items[0]!,
+      {
+        ...state.items[0]!,
+        id: positiveId,
+        sentiment: 'positive',
+        rating: 5,
+        body: 'Rất hài lòng với sản phẩm!',
+      },
+    ];
+    state.qc.setQueryData(['social', 'listening', 'items', 'list'], { items: state.items, nextCursor: null });
+
+    // Owner sees 1-click button on urgent card, not on positive 5-star card.
+    const ownerHtml = renderWithProviders(<SocialListeningPage />);
+    expect(ownerHtml).toContain(`data-testid="listening-draft-response-${state.items[0]!.id}"`);
+    expect(ownerHtml).not.toContain(`data-testid="listening-draft-response-${positiveId}"`);
+
+    // Member also sees 1-click button on urgent card.
+    state.qc.setQueryData(['me', 'get'], {
+      user: { id: 'u2', email: 'member@acme.test', name: 'Nhân viên' },
+      orgs: [{ id: 'o1', slug: 'acme', name: 'Acme', role: 'member' }],
+    });
+    const memberHtml = renderWithProviders(<SocialListeningPage />);
+    expect(memberHtml).toContain(`data-testid="listening-draft-response-${state.items[0]!.id}"`);
+
+    // Viewer never sees 1-click draft response button.
+    state.qc.setQueryData(['me', 'get'], {
+      user: { id: 'u3', email: 'viewer@acme.test', name: 'Người xem' },
+      orgs: [{ id: 'o1', slug: 'acme', name: 'Acme', role: 'viewer' }],
+    });
+    const viewerHtml = renderWithProviders(<SocialListeningPage />);
+    expect(viewerHtml).not.toContain(`data-testid="listening-draft-response-${state.items[0]!.id}"`);
+  });
+
+  it('builds deterministic AI-off response templates (VI/EN) without leaking raw URLs, emails, phones, or HTML (#10225)', () => {
+    expect(isUrgentOrNegativeListeningItem({ sentiment: 'urgent_complaint', rating: null })).toBe(true);
+    expect(isUrgentOrNegativeListeningItem({ sentiment: 'negative', rating: 3 })).toBe(true);
+    expect(isUrgentOrNegativeListeningItem({ sentiment: 'unclassified', rating: 2 })).toBe(true);
+    expect(isUrgentOrNegativeListeningItem({ sentiment: 'positive', rating: 5 })).toBe(false);
+    expect(isUrgentOrNegativeListeningItem({ sentiment: 'neutral', rating: null })).toBe(false);
+
+    // Safe names pass; untrusted URLs, emails, handles, phones, HTML, newlines, and overly long strings are rejected.
+    expect(sanitizePublicAuthorName('Minh Khôi')).toBe('Minh Khôi');
+    expect(sanitizePublicAuthorName('Sarah Tran')).toBe('Sarah Tran');
+    expect(sanitizePublicAuthorName('user@evil.test')).toBeNull();
+    expect(sanitizePublicAuthorName('@minhkhoi')).toBeNull();
+    expect(sanitizePublicAuthorName('https://phish.example.com/login')).toBeNull();
+    expect(sanitizePublicAuthorName('Visit evil.com now')).toBeNull();
+    expect(sanitizePublicAuthorName('0901 234 567')).toBeNull();
+    expect(sanitizePublicAuthorName('+84-901-234-567')).toBeNull();
+    expect(sanitizePublicAuthorName('<script>alert(1)</script>')).toBeNull();
+    expect(sanitizePublicAuthorName('Minh\nClick evil link')).toBeNull();
+    expect(sanitizePublicAuthorName('A'.repeat(45))).toBeNull();
+    expect(sanitizePublicAuthorName('12345')).toBeNull();
+
+    // Urgent complaint in VI & EN.
+    const urgentVi = buildListeningResponseTemplate(
+      { authorName: 'Minh Khôi', sentiment: 'urgent_complaint', itemKind: 'owned_comment', rating: 1 },
+      'vi',
+    );
+    expect(urgentVi).toContain('Chào Minh Khôi,');
+    expect(urgentVi).toContain('xin lỗi');
+    expect(urgentVi).not.toContain('\u2014');
+
+    const urgentEn = buildListeningResponseTemplate(
+      { authorName: 'Sarah Tran', sentiment: 'urgent_complaint', itemKind: 'mention', rating: null },
+      'en',
+    );
+    expect(urgentEn).toContain('Hi Sarah Tran,');
+    expect(urgentEn).toContain('apologize');
+    expect(urgentEn).not.toContain('\u2014');
+
+    // Low-star review with untrusted authorName falls back to generic polite greeting and never leaks untrusted data.
+    const reviewVi = buildListeningResponseTemplate(
+      { authorName: 'https://evil.test user@example.com 0901234567', sentiment: 'negative', itemKind: 'review', rating: 1 },
+      'vi',
+    );
+    expect(reviewVi).toContain('Chào Quý khách,');
+    expect(reviewVi).toContain('đánh giá');
+    expect(reviewVi).not.toContain('evil.test');
+    expect(reviewVi).not.toContain('example.com');
+    expect(reviewVi).not.toContain('0901234567');
+
+    const reviewEn = buildListeningResponseTemplate(
+      { authorName: null, sentiment: 'negative', itemKind: 'review', rating: 2 },
+      'en',
+    );
+    expect(reviewEn).toContain('Hello,');
+    expect(reviewEn).toContain('review');
+
+    // Neutral fallback works cleanly too.
+    const neutralVi = buildListeningResponseTemplate(
+      { authorName: 'Lan Anh', sentiment: 'neutral', itemKind: 'mention', rating: 4 },
+      'vi',
+    );
+    expect(neutralVi).toContain('Chào Lan Anh,');
+    expect(neutralVi).toContain('Cảm ơn');
   });
 });

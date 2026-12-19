@@ -34137,6 +34137,7 @@ export const vi = {
       emptyFilteredHint: 'Không có mục nào khớp bộ lọc hiện tại.',
       actions: {
         inspect: 'Xem & xử lý',
+        draftResponse: 'Soạn bài phản hồi',
         acknowledge: 'Tiếp nhận',
         resolve: 'Đánh dấu đã xong',
         dismiss: 'Bỏ qua',
@@ -34160,6 +34161,7 @@ export const vi = {
         running: '{marketing} đang phân tích…',
         reasonLabel: 'Nhận định',
         replyDraftLabel: 'Gợi ý phản hồi (chỉ sao chép)',
+        useInPostDraft: 'Dùng gợi ý để soạn bài',
         suggestCrmFollowup: 'Nên tạo việc theo dõi CRM',
         states: {
           ok: 'Đã hoàn tất phân tích.',
@@ -34170,6 +34172,18 @@ export const vi = {
           refused: 'Không thể gợi ý cho nội dung này.',
           failed: 'Không thể chạy phân tích AI lúc này, vui lòng thử lại.',
         },
+      },
+      compose: {
+        loading: 'Đang tải phản hồi từ Lắng nghe…',
+        loadError: 'Không tìm thấy phản hồi này hoặc bạn không có quyền xem. Bạn vẫn có thể tự soạn bài đăng bên dưới.',
+        bannerTitle: 'Soạn phản hồi từ Lắng nghe & Đánh giá',
+        backToListening: 'Về Lắng nghe',
+        prefilledTemplateHint: 'Đã điền sẵn mẫu phản hồi an toàn (không dùng AI, không sao chép liên kết hay thông tin cá nhân). Hãy xem lại trước khi lưu.',
+        prefilledFromAiHint: 'Đã điền sẵn gợi ý phản hồi của {marketing}. Nội dung cần người xem lại và duyệt trước khi xuất bản.',
+        suggestWithAi: 'Gợi ý nội dung với {marketing}',
+        applySuggestion: 'Áp dụng gợi ý',
+        dismissSuggestion: 'Bỏ qua',
+        appliedSuggestionHint: 'Đã áp dụng gợi ý của {marketing} vào bản nháp. Bạn cần xem lại và duyệt trước khi xuất bản.',
       },
       crm: {
         linkPartyLabel: 'Gắn liên hệ / công ty CRM',

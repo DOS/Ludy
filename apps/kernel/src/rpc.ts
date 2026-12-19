@@ -6528,9 +6528,9 @@ export function createRpcHandler(
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
+          get: os.social.listening.items.get.handler(socialQuery('social.listening.item.get')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
           trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
-          get: os.social.listening.items.get.handler(socialQuery('social.listening.item.get')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
           triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
             inSocial(context, async (orgId, actor) => {
