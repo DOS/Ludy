@@ -273,6 +273,13 @@ export const zSocialListeningWeeklyDigest = z.strictObject({
 });
 export type SocialListeningWeeklyDigest = z.infer<typeof zSocialListeningWeeklyDigest>;
 
+export const zSocialListeningItemGetOutput = z.strictObject({
+  item: zSocialListeningItem,
+  aiStopped: z.boolean(),
+  aiBudgetSpent: z.boolean(),
+});
+export type SocialListeningItemGetOutput = z.infer<typeof zSocialListeningItemGetOutput>;
+
 export const zSocialListeningItemTriageInput = z.strictObject({
   id: zId,
   status: z.enum(SOCIAL_LISTENING_ITEM_STATUSES).optional(),
@@ -378,15 +385,9 @@ export const socialListeningContract = {
         nextCursor: z.string().nullable(),
       }),
     ),
+    get: oc.input(z.strictObject({ id: zId })).output(zSocialListeningItemGetOutput),
     summary: oc.input(z.strictObject({})).output(zSocialListeningItemsSummary),
     trends: oc.input(zSocialListeningItemsTrendsInput).output(zSocialListeningItemsTrends),
-    get: oc.input(z.strictObject({ id: zId })).output(
-      z.strictObject({
-        item: zSocialListeningItem,
-        aiStopped: z.boolean(),
-        aiBudgetSpent: z.boolean(),
-      }),
-    ),
     triage: oc.input(zSocialListeningItemTriageInput).output(z.strictObject({ item: zSocialListeningItem })),
     triageAi: oc.input(z.strictObject({ id: zId })).output(zSocialListeningItemTriageAiOutput),
     linkParty: oc

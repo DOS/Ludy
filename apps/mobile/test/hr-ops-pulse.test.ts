@@ -418,6 +418,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'pli-01-window',
       'shift-understaffed',
       'overtime-cap-risk',
+      'kiosk-offline-pending',
+      'kiosk-anomaly-review',
     ];
     for (const id of allItemIds) {
       expect(tVi(actionFeedItemTitleKey(id)).trim()).not.toBe('');
@@ -445,6 +447,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'pli01Window',
       'shiftUnderstaffed',
       'overtimeCapRisk',
+      'kioskOfflinePending',
+      'kioskAnomalyReview',
     ];
     for (const key of allBriefKeys) {
       const bullet: HrActionFeedBriefBullet = {

@@ -18,6 +18,7 @@ import {
 } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
+import { createRpcHandler, type RpcContext } from '../src/rpc.ts';
 import { listeningHookKeyHash } from '../src/social-listening-webhook.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -869,5 +870,131 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     await expect(
       api.query('social.listening.item.get', { id: urgentNewestId }, { actor: asUser(ownerB), orgId: orgB }),
     ).rejects.toMatchObject({ code: 'LISTENING_ITEM_NOT_FOUND', status: 404 });
+  });
+
+  it('exposes social.listening.items.get over RPC with org tenancy, RLS isolation, invalid UUID rejection, AI gate flags, and module gate (#10225)', async () => {
+    const ownerA = await person('get-owner-a');
+    const memberA = await person('get-member-a');
+    const viewerA = await person('get-viewer-a');
+    const ownerB = await person('get-owner-b');
+    const orgA = await createOrg(api, asUser(ownerA), `Listen Get A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(api, asUser(ownerB), `Listen Get B ${randomUUID().slice(0, 6)}`);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+        [orgA.orgId, memberA, viewerA],
+      );
+    });
+
+    const itemId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_social.listening_item
+           (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
+            author_name, title, body, rating, published_at, sentiment, ai_reply_draft, status, tainted, actor_origin)
+         VALUES
+           ($1, $2, NULL, 'manual', 'Google Reviews', $3, 'google_reviews', 'review',
+            'Minh Khoi', 'Don hang tre', 'Giao hang cham qua 2 ngay.', 1, now(), 'urgent_complaint',
+            'Chao anh Minh Khoi, shop xin loi ve su bat tien nay.', 'open', true, 'user')`,
+        [orgA.orgId, itemId, `get-ext-${itemId}`],
+      ),
+    );
+
+    const handler = createRpcHandler(api);
+    const callGet = async (userId: string, orgSlug: string, input: unknown) => {
+      const ctx: RpcContext = {
+        orgSlug,
+        user: {
+          userId,
+          email: `${userId}@social-listening.test`,
+          name: 'Test User',
+          aal: 'aal1',
+          sessionId: randomUUID(),
+          mfaAt: null,
+        },
+      };
+      const req = new Request('http://localhost/api/rpc/social/listening/items/get', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ json: input }),
+      });
+      const matched = await handler.handle(req, { prefix: '/api/rpc', context: ctx });
+      expect(matched.matched).toBe(true);
+      return matched.response!;
+    };
+
+    // 1. Owner, member, and viewer in Org A can fetch the item via RPC.
+    for (const uid of [ownerA, memberA, viewerA]) {
+      const res = await callGet(uid, orgA.slug, { id: itemId });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        json: { item: SocialListeningItem; aiStopped: boolean; aiBudgetSpent: boolean };
+      };
+      expect(body.json.item.id).toBe(itemId);
+      expect(body.json.item.tainted).toBe(true);
+      expect(body.json.item.sentiment).toBe('urgent_complaint');
+      expect(body.json.item.aiReplyDraft).toContain('Minh Khoi');
+      expect(body.json.aiStopped).toBe(false);
+      expect(body.json.aiBudgetSpent).toBe(false);
+    }
+
+    // 2. Cross-org isolation: Org B owner cannot fetch Org A's item via Org B slug (404) or Org A slug (403).
+    const crossOrgRes = await callGet(ownerB, orgB.slug, { id: itemId });
+    expect(crossOrgRes.status).toBe(404);
+
+    const nonMemberRes = await callGet(ownerB, orgA.slug, { id: itemId });
+    expect(nonMemberRes.status).toBe(403);
+
+    // 3. Unknown UUID returns 404; invalid UUID is rejected with 400 before hitting the DB.
+    const missingRes = await callGet(ownerA, orgA.slug, { id: randomUUID() });
+    expect(missingRes.status).toBe(404);
+
+    const invalidRes = await callGet(ownerA, orgA.slug, { id: 'not-a-valid-uuid' });
+    expect(invalidRes.status).toBe(400);
+
+    // 4. Org-level social kill-switch flips aiStopped to true cleanly.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, id, scope, target, reason, engaged_by)
+         VALUES ($1, $2, 'module', 'social', 'test pause', $3)`,
+        [orgA.orgId, randomUUID(), ownerA],
+      ),
+    );
+    const pausedRes = await callGet(ownerA, orgA.slug, { id: itemId });
+    expect(pausedRes.status).toBe(200);
+    const pausedBody = (await pausedRes.json()) as {
+      json: { item: SocialListeningItem; aiStopped: boolean; aiBudgetSpent: boolean };
+    };
+    expect(pausedBody.json.aiStopped).toBe(true);
+
+    // 5. Module gate: when social module is not installed, RPC answers 404.
+    const noSocialRuntime = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+    }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+    const noSocialHandler = createRpcHandler(noSocialRuntime);
+    const gateReq = new Request('http://localhost/api/rpc/social/listening/items/get', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { id: itemId } }),
+    });
+    const gateMatched = await noSocialHandler.handle(gateReq, {
+      prefix: '/api/rpc',
+      context: {
+        orgSlug: orgA.slug,
+        user: {
+          userId: ownerA,
+          email: `${ownerA}@social-listening.test`,
+          name: 'Test Owner',
+          aal: 'aal1',
+          sessionId: randomUUID(),
+          mfaAt: null,
+        },
+      },
+    });
+    expect(gateMatched.matched).toBe(true);
+    expect(gateMatched.response!.status).toBe(404);
   });
 });

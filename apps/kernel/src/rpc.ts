@@ -3602,6 +3602,10 @@ export function createRpcHandler(
           clear: os.hr.kiosk.pin.clear.handler(hrCommand('hr.kiosk.pin.clear')),
           unlock: os.hr.kiosk.pin.unlock.handler(hrCommand('hr.kiosk.pin.unlock')),
         },
+        offlinePunch: {
+          list: os.hr.kiosk.offlinePunch.list.handler(hrQuery('hr.kiosk.offlinePunch.list')),
+          decide: os.hr.kiosk.offlinePunch.decide.handler(hrCommand('hr.kiosk.offlinePunch.decide')),
+        },
       },
       onboarding: {
         list: os.hr.onboarding.list.handler(hrQuery('hr.onboarding.list')),
@@ -6529,9 +6533,9 @@ export function createRpcHandler(
         },
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
+          get: os.social.listening.items.get.handler(socialQuery('social.listening.item.get')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
           trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
-          get: os.social.listening.items.get.handler(socialQuery('social.listening.item.get')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
           triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
             inSocial(context, async (orgId, actor) => {

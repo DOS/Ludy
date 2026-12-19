@@ -400,4 +400,76 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     expect(usedBrief.ai).toBe('used');
     expect(usedBrief.text).toContain('bản nháp hóa đơn định kỳ');
   });
+
+  it('keeps next_run_on consistent across first run and idempotent re-run on paused schedules and batch-inserts all lines (#10238)', async () => {
+    const o = await makeOrg();
+    const schedule = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.create',
+      {
+        legalEntityId: o.entity,
+        name: 'Gói tạm dừng nhiều dòng',
+        cadence: 'monthly',
+        dayOfMonth: 10,
+        startDate: '2028-10-01',
+        buyer: { kind: 'consumer' },
+        lines: [
+          { description: 'Dòng 1', unit: 'Tháng', quantity: '1', unitPrice: '1000000', vatRate: '10%' },
+          { description: 'Dòng 2', unit: 'Tháng', quantity: '2', unitPrice: '500000', vatRate: '10%' },
+          { description: 'Dòng 3', unit: 'Gói', quantity: '1', unitPrice: '300000', vatRate: '0%' },
+        ],
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(schedule.nextRunOn).toBe('2028-10-10');
+
+    const paused = await rt.execute<RecurringSalesInvoice>(
+      'finance.recurring_sales_invoice.set_status',
+      { id: schedule.id, status: 'paused' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(paused.status).toBe('paused');
+    expect(paused.nextRunOn).toBe('2028-10-10');
+
+    // First manual run on paused schedule creates draft with all 3 lines and leaves next_run_on unchanged.
+    const first = await rt.execute<RecurringSalesInvoiceRunResult>(
+      'finance.recurring_sales_invoice.run_period',
+      { id: schedule.id, billingPeriod: '2028-10', runDate: '2028-10-10' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(first.created).toBe(true);
+    expect(first.scheduleStatus).toBe('paused');
+    expect(first.nextRunOn).toBe('2028-10-10');
+
+    // Idempotent re-run on the same paused schedule returns identical nextRunOn and scheduleStatus.
+    const second = await rt.execute<RecurringSalesInvoiceRunResult>(
+      'finance.recurring_sales_invoice.run_period',
+      { id: schedule.id, billingPeriod: '2028-10', runDate: '2028-10-10' },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(second.created).toBe(false);
+    expect(second.einvoiceDraftId).toBe(first.einvoiceDraftId);
+    expect(second.scheduleStatus).toBe('paused');
+    expect(second.nextRunOn).toBe('2028-10-10');
+
+    const detail = await rt.query<RecurringSalesInvoiceDetail>(
+      'finance.recurring_sales_invoice.get',
+      { id: schedule.id },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(detail.status).toBe('paused');
+    expect(detail.nextRunOn).toBe('2028-10-10');
+
+    const draftLines = await admin(async (c) => {
+      const res = await c.query<{ line_no: number; description: string; source_kind: string | null }>(
+        'SELECT line_no, description, source_kind FROM ludy_finance.einvoice_draft_line WHERE org_id = $1 AND draft_id = $2 ORDER BY line_no ASC',
+        [o.orgId, first.einvoiceDraftId],
+      );
+      return res.rows;
+    });
+    expect(draftLines).toEqual([
+      { line_no: 1, description: 'Dòng 1', source_kind: null },
+      { line_no: 2, description: 'Dòng 2', source_kind: null },
+      { line_no: 3, description: 'Dòng 3', source_kind: null },
+    ]);
+  });
 });

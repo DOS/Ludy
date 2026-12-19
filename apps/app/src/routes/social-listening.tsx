@@ -27,6 +27,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { SocialListeningDigestCard } from '../components/social-listening-digest-card.tsx';
 import { SocialListeningSourcesPanel } from '../components/social-listening-sources-panel.tsx';
 import { SocialListeningTrends } from '../components/social-listening-trends.tsx';
@@ -34,7 +35,14 @@ import { Empty, ErrorText, ListSkeleton, LoadError, Notice, PageCanvas, PageHead
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { parseSocialListeningSearch, safeExternalUrl, type SocialListeningSearch, type SocialListeningTab } from '../lib/social-listening.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
+import {
+  isUrgentOrNegativeListeningItem,
+  parseSocialListeningSearch,
+  safeExternalUrl,
+  type SocialListeningSearch,
+  type SocialListeningTab,
+} from '../lib/social-listening.ts';
 
 function StarIcon({ className }: { className?: string }) {
   return (
@@ -128,8 +136,10 @@ function ListeningDetailSheet({
   onUpdated: (next: SocialListeningItem) => void;
 }) {
   const t = useTranslations('social.listening');
+  const tSurface = useTranslations('proposalSurface');
   const tCommon = useTranslations('common');
   const f = useFormat();
+  const marketingName = useCoworkerNames().marketing;
 
   const [sentiment, setSentiment] = useState<SocialListeningSentiment>(item?.sentiment ?? 'unclassified');
   const [triageNote, setTriageNote] = useState(item?.triageNote ?? '');
@@ -285,8 +295,19 @@ function ListeningDetailSheet({
                 </div>
               )}
 
-              {/* External link & owned Inbox conversation link */}
+              {/* 1-click response draft, external link & owned Inbox conversation link */}
               <div className="flex flex-wrap gap-2">
+                {canWrite && (
+                  <Link
+                    to="/$slug/social/new"
+                    params={{ slug }}
+                    search={{ listening: item.id }}
+                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                    data-testid="listening-detail-draft-response"
+                  >
+                    {t('actions.draftResponse')}
+                  </Link>
+                )}
                 {safeUrl && (
                   <a
                     href={safeUrl}
@@ -313,7 +334,7 @@ function ListeningDetailSheet({
               </div>
 
               {/* Manual AI triage & draft reply (works strictly on-demand; core UI works 100% with AI off) */}
-              {(aiEnabled || item.aiReason || item.aiReplyDraft) && (
+              {(aiEnabled || item.aiReason || item.aiReplyDraft || item.aiSuggestCrmFollowup) && (
                 <Card className="block space-y-3 p-4" data-testid="listening-ai-card">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-0.5">
@@ -333,7 +354,9 @@ function ListeningDetailSheet({
                         onClick={() => triageAiMutation.mutate()}
                       >
                         <NavIcon name="appAi" className="mr-1.5 size-3.5" />
-                        {triageAiMutation.isPending ? t('ai.running') : t('ai.runButton')}
+                        {triageAiMutation.isPending
+                          ? t('ai.running')
+                          : t('ai.runButton')}
                       </Button>
                     )}
                   </div>
@@ -342,44 +365,71 @@ function ListeningDetailSheet({
                     <Notice>{t(`ai.states.${aiStateNotice}`)}</Notice>
                   )}
 
-                  {item.aiReason && (
-                    <div className="space-y-1">
-                      <p className="text-xs font-medium text-muted-foreground">{t('ai.reasonLabel')}</p>
-                      <p className="text-sm text-foreground" data-testid="listening-ai-reason">
-                        {item.aiReason}
-                      </p>
-                    </div>
-                  )}
+                  <div role="status" aria-live="polite" aria-atomic="false">
+                    {(item.aiReason || item.aiReplyDraft || item.aiSuggestCrmFollowup) && (
+                      <ProposalSurface proposed className="space-y-3 p-3.5" data-testid="listening-detail-ai-proposal">
+                        <CoworkerAttribution
+                          coworker="marketing"
+                          badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                          badgeVariant="proposal"
+                          source={t('ai.advisoryHint')}
+                          tag="ai"
+                        />
 
-                  {item.aiSuggestCrmFollowup && (
-                    <Badge variant="proposal" data-testid="listening-ai-crm-badge">
-                      {t('ai.suggestCrmFollowup')}
-                    </Badge>
-                  )}
+                        {item.aiReason && (
+                          <div className="space-y-1">
+                            <p className="text-xs font-medium text-muted-foreground">{t('ai.reasonLabel')}</p>
+                            <p className="text-sm text-foreground" data-testid="listening-ai-reason">
+                              {item.aiReason}
+                            </p>
+                          </div>
+                        )}
 
-                  {item.aiReplyDraft && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted-foreground">{t('ai.replyDraftLabel')}</p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="max-md:min-h-11"
-                          onClick={() => void handleCopyReply(item.aiReplyDraft ?? '')}
-                        >
-                          {copiedReply ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
-                          {copiedReply ? t('copied') : t('copy')}
-                        </Button>
-                      </div>
-                      <p
-                        className="rounded-lg border border-border bg-background p-3 text-sm whitespace-pre-wrap text-foreground"
-                        data-testid="listening-ai-reply-draft"
-                      >
-                        {item.aiReplyDraft}
-                      </p>
-                    </div>
-                  )}
+                        {item.aiSuggestCrmFollowup && (
+                          <Badge variant="proposal" data-testid="listening-ai-crm-badge">
+                            {t('ai.suggestCrmFollowup')}
+                          </Badge>
+                        )}
+
+                        {item.aiReplyDraft && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-medium text-muted-foreground">{t('ai.replyDraftLabel')}</p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="max-md:min-h-11"
+                                  onClick={() => void handleCopyReply(item.aiReplyDraft ?? '')}
+                                >
+                                  {copiedReply ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
+                                  {copiedReply ? t('copied') : t('copy')}
+                                </Button>
+                                {canWrite && (
+                                  <Link
+                                    to="/$slug/social/new"
+                                    params={{ slug }}
+                                    search={{ listening: item.id }}
+                                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                                    data-testid="listening-detail-use-ai-draft"
+                                  >
+                                    {t('ai.useInPostDraft')}
+                                  </Link>
+                                )}
+                              </div>
+                            </div>
+                            <p
+                              className="rounded-lg border border-border bg-background p-3 text-sm whitespace-pre-wrap break-words text-foreground"
+                              data-testid="listening-ai-reply-draft"
+                            >
+                              {item.aiReplyDraft}
+                            </p>
+                          </div>
+                        )}
+                      </ProposalSurface>
+                    )}
+                  </div>
                 </Card>
               )}
 
@@ -904,6 +954,17 @@ export function SocialListeningPage() {
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {canWrite && isUrgentOrNegativeListeningItem(item) && (
+                        <Link
+                          to="/$slug/social/new"
+                          params={{ slug }}
+                          search={{ listening: item.id }}
+                          className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                          data-testid={`listening-draft-response-${item.id}`}
+                        >
+                          {t('actions.draftResponse')}
+                        </Link>
+                      )}
                       <Button
                         type="button"
                         size="sm"

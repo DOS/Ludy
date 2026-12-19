@@ -4,7 +4,7 @@
 // outside comments/dead branches plus ADR-0053 billing entitlement checks in TypeScript) or in EXEMPT with a concrete justification.
 // Any new unregistered SECURITY DEFINER executable by ludy_app fails CI. Set LUDY_TEST_ADMIN_URL or CROVE_TEST_ADMIN_URL to a superuser URL.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -41,10 +41,6 @@ interface CheckedDefiner {
 interface PendingEntry {
   readonly reason: string;
   readonly expires: string;
-  // Set only when the consolidated SQL migration (e.g. S38B-1) lands ahead of the HTTP caller file (e.g. S38B-2):
-  // Test 1 (catalog/grants) and Test 2 (org_app_on) still run immediately; Test 4 (TS caller entitlement) activates
-  // automatically as soon as callerFile exists on disk. Never available on graduated CHECKED entries.
-  readonly callerPending?: true;
 }
 
 // Two-step escape hatches (docs/security/invariant-suite.md): pre-register an upcoming definer here in step 1
@@ -53,92 +49,9 @@ interface PendingEntry {
 // #9888 (Wave 5B-1): ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond graduated to CHECKED.
 // #9930 (Wave 34B Slice 100): ludy_sign.api_key_send_envelope and public_embed_frame_ancestors graduated to CHECKED.
 // #9894 (Slice 1): ludy_social.listening_webhook_lookup and listening_webhook_ingest graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_hr.public_kiosk_resolve_device(text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk device token_sha256 resolver enforcing org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_hr.public_kiosk_touch_device(uuid,uuid)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk heartbeat updating last_seen_at with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_hr.public_kiosk_issue_qr(uuid,uuid)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk rotating lqr1.* token issuer with org_app_on(org_id, hr) without exposing hmac_key; migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_hr.public_kiosk_pin_lookup(uuid,uuid,text)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk employee PIN salt/hash lookup for server-side scrypt check with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_hr.public_kiosk_pin_record_failure(uuid,uuid,uuid)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk PIN failure counter and 5-fail/15m lockout updater with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_hr.public_kiosk_pin_punch(uuid,uuid,uuid,text,text,timestamp with time zone)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk online PIN attendance_log writer with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_hr.public_kiosk_offline_enqueue(uuid,uuid,uuid,text,text,timestamp with time zone,boolean)',
-    app: 'hr',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'hr-kiosk-http.ts',
-    secdef: true,
-    appExecutable: true,
-    callerPending: true,
-    reason: '#10095 (Stage 38B S38B-2 paired kiosk idempotent offline punch enqueue into kiosk_offline_punch with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
-    expires: '2027-07-31',
-  },
-];
+// #10095 (Stage 38B S38B-2): all 7 ludy_hr.public_kiosk_* definers graduated to CHECKED below.
+// #10247 (Wave 35B Slice 102): ludy_sign.public_request_otp(text,text,text) graduated to CHECKED below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -336,6 +249,13 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_hr.public_preboarding_resolve_org(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_preboarding_view(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_hr.public_preboarding_submit(text,jsonb)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-preboarding-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_resolve_device(text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_touch_device(uuid,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_issue_qr(uuid,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_pin_lookup(uuid,uuid,text)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_pin_record_failure(uuid,uuid,uuid)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_pin_punch(uuid,uuid,uuid,text,text,timestamp with time zone)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_hr.public_kiosk_offline_enqueue(uuid,uuid,uuid,text,text,timestamp with time zone,boolean)', app: 'hr', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'hr-kiosk-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.public_page_org(text,text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.document_request_public_view(text)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_finance.document_request_public_preflight(text,uuid)', app: 'finance', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'document-request-link.ts', secdef: true, appExecutable: true },
@@ -1417,9 +1337,6 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
       for (const entry of PENDING_CHECKED) {
         const { sig } = await resolveCanonicalSignature(client, entry.fn, appRole);
         if (sig !== null) {
-          if (entry.callerPending && entry.callerFile && !existsSync(new URL(entry.callerFile, SRC_DIR))) {
-            continue;
-          }
           activeEntries.push(entry);
         }
       }

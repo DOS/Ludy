@@ -5,11 +5,15 @@
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  HR_KIOSK_LIST_LIMIT_MAX,
   tableWrite,
+  vietnamToday,
   zHrKioskDeviceList,
   zHrKioskDevicePair,
   zHrKioskDeviceRevoke,
   zHrKioskDeviceRotateToken,
+  zHrKioskOfflinePunchDecide,
+  zHrKioskOfflinePunchList,
   zHrKioskPinClear,
   zHrKioskPinList,
   zHrKioskPinSet,
@@ -18,6 +22,7 @@ import {
   zHrRotatingQrRotate,
   zHrSelfKioskPinSet,
   zHrSelfKioskPinStatus,
+  type HrAttendanceStatus,
   type HrKioskDeviceList,
   type HrKioskDeviceListResult,
   type HrKioskDevicePair,
@@ -26,6 +31,13 @@ import {
   type HrKioskDeviceRotateToken,
   type HrKioskDeviceStatus,
   type HrKioskDeviceView,
+  type HrKioskOfflinePunchDecide,
+  type HrKioskOfflinePunchDecideItemResult,
+  type HrKioskOfflinePunchDecideResult,
+  type HrKioskOfflinePunchList,
+  type HrKioskOfflinePunchListResult,
+  type HrKioskOfflinePunchView,
+  type HrKioskOfflineReviewStatus,
   type HrKioskPinClear,
   type HrKioskPinClearResult,
   type HrKioskPinList,
@@ -35,6 +47,7 @@ import {
   type HrKioskPinSetResult,
   type HrKioskPinUnlock,
   type HrKioskPinUnlockResult,
+  type HrKioskPunchKind,
   type HrRotatingQrGet,
   type HrRotatingQrInterval,
   type HrRotatingQrRotate,
@@ -45,6 +58,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
+import { assertNotSelfApprover } from './self-helpers.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isActiveLocationManager, loadManagedLocationSet, loadWorkLocationLabels } from './work-locations.ts';
@@ -63,6 +77,9 @@ export const HR_KIOSK_PIN_SCRYPT_PARAMS = {
 const KIOSK_TOKEN_PREFIX = 'lksk_';
 const DUMMY_SCRYPT_SALT = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const DAY_MS = 86_400_000;
+const HALF_DAY_THRESHOLD_MINUTES = 360;
+const HIGH_CLOCK_SKEW_SECONDS = 300;
 
 function scryptAsync(pin: string, salt: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -514,6 +531,7 @@ export const kioskDeviceList = defineQuery({
       .orderBy(sql`status = 'revoked'`, 'asc')
       .orderBy('created_at', 'desc')
       .orderBy('id', 'asc')
+      .limit(parsed.limit ?? HR_KIOSK_LIST_LIMIT_MAX)
       .execute();
 
     const devices = await toKioskDeviceViews(ctx.trx, ctx.orgId, rows);
@@ -780,9 +798,9 @@ export const kioskPinList = defineQuery({
       mapKioskDefinerError(error);
     }
 
-    const filtered = parsed.workLocationId
-      ? rows.filter((r) => r.home_location_id === parsed.workLocationId)
-      : rows;
+    const filtered = (
+      parsed.workLocationId ? rows.filter((r) => r.home_location_id === parsed.workLocationId) : rows
+    ).slice(0, parsed.limit ?? HR_KIOSK_LIST_LIMIT_MAX);
 
     const locMap = await loadWorkLocationLabels(
       ctx.trx,
@@ -1119,6 +1137,601 @@ export const selfKioskPinSet = defineCommand({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Stage 38B S38B-2 (#10095): Manager Offline Punch Review Queue & Approval
+// ---------------------------------------------------------------------------
+
+function toDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
+
+export const kioskOfflinePunchList = defineQuery({
+  name: 'hr.kiosk.offlinePunch.list',
+  input: zHrKioskOfflinePunchList,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrKioskOfflinePunchList): Promise<HrKioskOfflinePunchListResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskOfflinePunchList.parse(input);
+    const { legalEntityId, isAdmin, managedLocations } = await resolveKioskLegalEntity(
+      ctx,
+      parsed.legalEntityId,
+      callerUserId,
+    );
+
+    const managedLocationIds = managedLocations
+      .filter((m) => m.legal_entity_id === legalEntityId)
+      .map((m) => m.id);
+
+    if (!isAdmin) {
+      if (managedLocationIds.length === 0) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được xem hàng chờ chấm công ngoại tuyến',
+        );
+      }
+      if (parsed.workLocationId) {
+        await assertAdminOrLocationManager(ctx.trx, ctx.orgId, false, parsed.workLocationId);
+      }
+    }
+
+    let listQ = ctx.trx
+      .selectFrom('ludy_hr.kiosk_offline_punch as op')
+      .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'op.org_id')
+          .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+          .onRef('d.id', '=', 'op.kiosk_device_id'),
+      )
+      .select([
+        'op.id',
+        'op.legal_entity_id',
+        'op.kiosk_device_id',
+        'd.device_name',
+        'd.work_location_id',
+        'op.employee_id',
+        'op.client_punch_id',
+        'op.punch_kind',
+        'op.device_recorded_at',
+        'op.server_received_at',
+        'op.clock_skew_seconds',
+        'op.pin_verified',
+        'op.review_status',
+        'op.reviewed_by',
+        'op.reviewed_at',
+        'op.review_note',
+        'op.attendance_log_id',
+      ])
+      .where('op.org_id', '=', ctx.orgId)
+      .where('op.legal_entity_id', '=', legalEntityId);
+
+    let pendingQ = ctx.trx
+      .selectFrom('ludy_hr.kiosk_offline_punch as op')
+      .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'op.org_id')
+          .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+          .onRef('d.id', '=', 'op.kiosk_device_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('op.org_id', '=', ctx.orgId)
+      .where('op.legal_entity_id', '=', legalEntityId)
+      .where('op.review_status', '=', 'pending');
+
+    if (!isAdmin) {
+      listQ = listQ.where('d.work_location_id', 'in', managedLocationIds);
+      pendingQ = pendingQ.where('d.work_location_id', 'in', managedLocationIds);
+    }
+    if (parsed.workLocationId) {
+      listQ = listQ.where('d.work_location_id', '=', parsed.workLocationId);
+      pendingQ = pendingQ.where('d.work_location_id', '=', parsed.workLocationId);
+    }
+    if (parsed.kioskDeviceId) {
+      listQ = listQ.where('op.kiosk_device_id', '=', parsed.kioskDeviceId);
+      pendingQ = pendingQ.where('op.kiosk_device_id', '=', parsed.kioskDeviceId);
+    }
+    if (parsed.reviewStatus) {
+      listQ = listQ.where('op.review_status', '=', parsed.reviewStatus);
+    }
+
+    const [rawRows, pendingRow] = await Promise.all([
+      listQ
+        .orderBy(sql`op.review_status = 'pending'`, 'desc')
+        .orderBy('op.device_recorded_at', 'desc')
+        .orderBy('op.id', 'asc')
+        .limit(parsed.limit + 1)
+        .offset(parsed.offset)
+        .execute(),
+      pendingQ.executeTakeFirst(),
+    ]);
+
+    const hasMore = rawRows.length > parsed.limit;
+    const rows = rawRows.slice(0, parsed.limit);
+    const pendingCount = Number(pendingRow?.total ?? 0);
+
+    if (rows.length === 0) {
+      return { legalEntityId, items: [], pendingCount, hasMore: false };
+    }
+
+    let metaRows: KioskPinMetaRow[] = [];
+    try {
+      const res = await sql<KioskPinMetaRow>`
+        SELECT employee_id, display_name, home_location_id, has_pin, kiosk_code,
+               failed_attempts, locked_until, updated_at, kiosk_enabled
+          FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${legalEntityId}::uuid)
+      `.execute(ctx.trx);
+      metaRows = res.rows;
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+    const metaByEmp = new Map(metaRows.map((m) => [m.employee_id, m]));
+    const locMap = await loadWorkLocationLabels(
+      ctx.trx,
+      ctx.orgId,
+      rows.map((r) => r.work_location_id),
+    );
+
+    const items: HrKioskOfflinePunchView[] = rows.map((r) => {
+      const meta = metaByEmp.get(r.employee_id);
+      const loc = r.work_location_id ? locMap.get(r.work_location_id) : undefined;
+      const recordedAt = toDate(r.device_recorded_at);
+      const skew = Number(r.clock_skew_seconds ?? 0);
+      return {
+        id: r.id,
+        legalEntityId: r.legal_entity_id,
+        kioskDeviceId: r.kiosk_device_id,
+        deviceName: r.device_name,
+        workLocationId: r.work_location_id,
+        workLocationCode: loc?.code ?? null,
+        workLocationName: loc?.name ?? null,
+        employeeId: r.employee_id,
+        employeeName: meta?.display_name ?? '(Nhân sự đã ngừng hoạt động)',
+        kioskCode: meta?.kiosk_code ?? null,
+        clientPunchId: r.client_punch_id,
+        punchKind: r.punch_kind as HrKioskPunchKind,
+        workDate: vietnamToday(recordedAt),
+        deviceRecordedAt: recordedAt.toISOString(),
+        serverReceivedAt: isoTs(r.server_received_at),
+        clockSkewSeconds: skew,
+        highClockSkew: Math.abs(skew) > HIGH_CLOCK_SKEW_SECONDS,
+        pinVerified: Boolean(r.pin_verified),
+        reviewStatus: r.review_status as HrKioskOfflineReviewStatus,
+        reviewedBy: r.reviewed_by,
+        reviewedAt: isoTsNullable(r.reviewed_at),
+        reviewNote: r.review_note,
+        attendanceLogId: r.attendance_log_id,
+      };
+    });
+
+    return { legalEntityId, items, pendingCount, hasMore };
+  },
+});
+
+export const kioskOfflinePunchDecide = defineCommand({
+  name: 'hr.kiosk.offlinePunch.decide',
+  input: zHrKioskOfflinePunchDecide,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kiosk_offline_punch', [
+      'review_status',
+      'reviewed_by',
+      'reviewed_at',
+      'review_note',
+      'attendance_log_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'attendance_log', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'work_date',
+      'checked_in_at',
+      'checked_out_at',
+      'check_in_method',
+      'kiosk_device_id',
+      'work_location_id',
+      'offline_queued',
+      'worked_minutes',
+      'status',
+      'created_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrKioskOfflinePunchDecide): Promise<HrKioskOfflinePunchDecideResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskOfflinePunchDecide.parse(input);
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    const uniqueIds = [...new Set(parsed.ids)];
+
+    const lockedRows = await ctx.trx
+      .selectFrom('ludy_hr.kiosk_offline_punch')
+      .select([
+        'id',
+        'legal_entity_id',
+        'kiosk_device_id',
+        'employee_id',
+        'punch_kind',
+        'device_recorded_at',
+        'pin_verified',
+        'review_status',
+        'attendance_log_id',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', uniqueIds)
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    if (lockedRows.length !== uniqueIds.length) {
+      throw new DomainError(
+        'HR_KIOSK_OFFLINE_PUNCH_NOT_FOUND',
+        404,
+        'Không tìm thấy một hoặc nhiều bản ghi chấm công ngoại tuyến trong phạm vi quản lý của bạn',
+      );
+    }
+
+    const deviceIds = [...new Set(lockedRows.map((r) => r.kiosk_device_id))];
+    const deviceRows = await ctx.trx
+      .selectFrom('ludy_hr.kiosk_device')
+      .select(['id', 'legal_entity_id', 'work_location_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', deviceIds)
+      .execute();
+    const deviceById = new Map(deviceRows.map((d) => [d.id, d]));
+
+    if (!isAdmin) {
+      const checkedLocs = new Map<string, boolean>();
+      const pinUnverifiedEmployeeIds = new Set<string>();
+      for (const row of lockedRows) {
+        const device = deviceById.get(row.kiosk_device_id);
+        if (!device?.work_location_id) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Bạn chỉ được duyệt bản ghi chấm công ngoại tuyến thuộc chi nhánh do mình phụ trách',
+          );
+        }
+        let allowed = checkedLocs.get(device.work_location_id);
+        if (allowed === undefined) {
+          allowed = await isActiveLocationManager(ctx.trx, ctx.orgId, device.work_location_id);
+          checkedLocs.set(device.work_location_id, allowed);
+        }
+        if (!allowed) {
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Bạn chỉ được duyệt bản ghi chấm công ngoại tuyến thuộc chi nhánh do mình phụ trách',
+          );
+        }
+        if (parsed.decision === 'approve' && row.review_status === 'pending' && !row.pin_verified) {
+          pinUnverifiedEmployeeIds.add(row.employee_id);
+        }
+      }
+
+      if (pinUnverifiedEmployeeIds.size > 0) {
+        const entityIds = [...new Set(lockedRows.map((r) => r.legal_entity_id))];
+        const homeLocByEmp = new Map<string, string | null>();
+        for (const leId of entityIds) {
+          const { rows: metaRows } = await sql<{ employee_id: string; home_location_id: string | null }>`
+            SELECT employee_id, home_location_id
+              FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${leId}::uuid)
+          `.execute(ctx.trx);
+          for (const mr of metaRows) {
+            homeLocByEmp.set(mr.employee_id, mr.home_location_id);
+          }
+        }
+        for (const row of lockedRows) {
+          if (row.review_status !== 'pending' || row.pin_verified) continue;
+          const device = deviceById.get(row.kiosk_device_id);
+          if (!device?.work_location_id || homeLocByEmp.get(row.employee_id) !== device.work_location_id) {
+            throw new DomainError(
+              'FORBIDDEN',
+              403,
+              'Bản ghi ngoại tuyến chưa xác thực mã PIN của nhân sự ngoài chi nhánh cần quản trị viên nhân sự duyệt',
+            );
+          }
+        }
+      }
+    }
+
+    const resultById = new Map<string, HrKioskOfflinePunchDecideItemResult>();
+    const pendingRows: typeof lockedRows = [];
+
+    for (const row of lockedRows) {
+      if (row.review_status !== 'pending') {
+        resultById.set(row.id, {
+          id: row.id,
+          reviewStatus: row.review_status as HrKioskOfflineReviewStatus,
+          attendanceLogId: row.attendance_log_id,
+          alreadyDecided: true,
+        });
+      } else {
+        pendingRows.push(row);
+      }
+    }
+
+    const pendingEmployeeIds = [...new Set(pendingRows.map((r) => r.employee_id))];
+    for (const empId of pendingEmployeeIds) {
+      await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, ctx.role ?? 'member', empId, isAdmin);
+    }
+
+    const reviewNote = parsed.note && parsed.note.length > 0 ? parsed.note : null;
+
+    if (pendingRows.length > 0 && parsed.decision === 'reject') {
+      const pendingIds = pendingRows.map((r) => r.id);
+      await ctx.trx
+        .updateTable('ludy_hr.kiosk_offline_punch')
+        .set({
+          review_status: 'rejected',
+          reviewed_by: callerUserId,
+          reviewed_at: ctx.now,
+          review_note: reviewNote,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', pendingIds)
+        .execute();
+
+      for (const row of pendingRows) {
+        resultById.set(row.id, {
+          id: row.id,
+          reviewStatus: 'rejected',
+          attendanceLogId: null,
+          alreadyDecided: false,
+        });
+      }
+    } else if (pendingRows.length > 0 && parsed.decision === 'approve') {
+      // Refuse approval when the target month's timesheet is frozen or payroll run is approved/locked.
+      const checkedPeriods = new Set<string>();
+      const assertMonthOpen = async (legalEntityId: string, month: string) => {
+        const key = `${legalEntityId}:${month}`;
+        if (checkedPeriods.has(key)) return;
+        checkedPeriods.add(key);
+
+        const frozenPeriod = await ctx.trx
+          .selectFrom('ludy_hr.timesheet_period')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('month', '=', month)
+          .where('status', '=', 'locked')
+          .executeTakeFirst();
+        if (frozenPeriod) {
+          throw new DomainError(
+            'HR_KIOSK_TIMESHEET_LOCKED',
+            409,
+            `Bảng công tháng ${month} đã khóa nên không thể duyệt chấm công ngoại tuyến`,
+          );
+        }
+
+        const { rows: payrollLockRows } = await sql<{ locked: boolean }>`
+          SELECT ludy_hr.hr_stage6b_payroll_run_locked(
+            ${ctx.orgId}::uuid,
+            ${legalEntityId}::uuid,
+            ${month}::text
+          ) AS locked
+        `.execute(ctx.trx);
+        if (payrollLockRows[0]?.locked !== false) {
+          throw new DomainError(
+            'HR_KIOSK_PAYROLL_LOCKED',
+            409,
+            `Kỳ lương tháng ${month} đã duyệt hoặc đã khóa nên không thể duyệt chấm công ngoại tuyến`,
+          );
+        }
+      };
+
+      for (const row of pendingRows) {
+        const month = vietnamToday(toDate(row.device_recorded_at)).slice(0, 7);
+        await assertMonthOpen(row.legal_entity_id, month);
+      }
+
+      // Process chronologically (check_in before check_out at equal timestamps) so paired shifts approve cleanly.
+      const orderedPending = [...pendingRows].sort((a, b) => {
+        const diff = toDate(a.device_recorded_at).getTime() - toDate(b.device_recorded_at).getTime();
+        if (diff !== 0) return diff;
+        if (a.punch_kind !== b.punch_kind) return a.punch_kind === 'check_in' ? -1 : 1;
+        return a.id.localeCompare(b.id);
+      });
+
+      for (const row of orderedPending) {
+        const device = deviceById.get(row.kiosk_device_id);
+        const recordedAt = toDate(row.device_recorded_at);
+        const workDate = vietnamToday(recordedAt);
+        let savedLogId: string;
+
+        try {
+          if (row.punch_kind === 'check_in') {
+            const existing = await ctx.trx
+              .selectFrom('ludy_hr.attendance_log')
+              .select(['id', 'work_location_id', 'kiosk_device_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('employee_id', '=', row.employee_id)
+              .where('work_date', '=', workDate)
+              .forUpdate()
+              .executeTakeFirst();
+
+            if (existing) {
+              if (
+                !isAdmin &&
+                !(
+                  (device?.work_location_id && existing.work_location_id === device.work_location_id) ||
+                  existing.kiosk_device_id === row.kiosk_device_id
+                )
+              ) {
+                throw new DomainError(
+                  'FORBIDDEN',
+                  403,
+                  'Bản ghi chấm công trong ngày thuộc chi nhánh khác nên quản lý chi nhánh không thể liên kết lượt check-in ngoại tuyến này',
+                );
+              }
+              savedLogId = existing.id;
+            } else {
+              const inserted = await ctx.trx
+                .insertInto('ludy_hr.attendance_log')
+                .values({
+                  org_id: ctx.orgId,
+                  legal_entity_id: row.legal_entity_id,
+                  employee_id: row.employee_id,
+                  work_date: workDate,
+                  checked_in_at: recordedAt,
+                  check_in_method: 'kiosk_pin',
+                  kiosk_device_id: row.kiosk_device_id,
+                  work_location_id: device?.work_location_id ?? null,
+                  offline_queued: true,
+                  status: 'missing_checkout',
+                  created_by: callerUserId,
+                  updated_at: ctx.now,
+                })
+                .returning(['id'])
+                .executeTakeFirstOrThrow();
+              savedLogId = inserted.id;
+            }
+          } else {
+            let existing = await ctx.trx
+              .selectFrom('ludy_hr.attendance_log')
+              .select(['id', 'work_date', 'checked_in_at', 'checked_out_at', 'status', 'work_location_id', 'kiosk_device_id'])
+              .where('org_id', '=', ctx.orgId)
+              .where('employee_id', '=', row.employee_id)
+              .where('work_date', '=', workDate)
+              .forUpdate()
+              .executeTakeFirst();
+
+            if (!existing) {
+              const prevDate = vietnamToday(new Date(recordedAt.getTime() - DAY_MS));
+              existing = await ctx.trx
+                .selectFrom('ludy_hr.attendance_log')
+                .select(['id', 'work_date', 'checked_in_at', 'checked_out_at', 'status', 'work_location_id', 'kiosk_device_id'])
+                .where('org_id', '=', ctx.orgId)
+                .where('employee_id', '=', row.employee_id)
+                .where('work_date', '=', prevDate)
+                .where('status', '=', 'missing_checkout')
+                .where('checked_out_at', 'is', null)
+                .forUpdate()
+                .executeTakeFirst();
+            }
+
+            if (!existing || !existing.checked_in_at) {
+              throw new DomainError(
+                'HR_ATTENDANCE_NOT_CHECKED_IN',
+                409,
+                'Chưa có lượt check-in tương ứng để duyệt lượt check-out ngoại tuyến này',
+              );
+            }
+
+            // Re-check frozen timesheet and locked payroll against the matched attendance_log's
+            // actual work_date month (protects overnight shifts crossing a month boundary).
+            const rawWorkDate = existing.work_date as string | Date;
+            const matchedWorkDate =
+              typeof rawWorkDate === 'string'
+                ? rawWorkDate.slice(0, 10)
+                : rawWorkDate.toISOString().slice(0, 10);
+            await assertMonthOpen(row.legal_entity_id, matchedWorkDate.slice(0, 7));
+
+            if (
+              !isAdmin &&
+              !(
+                (device?.work_location_id && existing.work_location_id === device.work_location_id) ||
+                existing.kiosk_device_id === row.kiosk_device_id
+              )
+            ) {
+              throw new DomainError(
+                'FORBIDDEN',
+                403,
+                'Lượt check-in gốc thuộc chi nhánh khác nên quản lý chi nhánh không thể duyệt check-out ngoại tuyến này',
+              );
+            }
+
+            if (existing.checked_out_at === null && existing.status === 'missing_checkout') {
+              const checkedInMs = toDate(existing.checked_in_at).getTime();
+              if (recordedAt.getTime() < checkedInMs) {
+                throw new DomainError(
+                  'HR_ATTENDANCE_TIME_INVALID',
+                  409,
+                  'Thời điểm check-out ngoại tuyến sớm hơn thời điểm check-in',
+                );
+              }
+              const workedMinutes = Math.min(1440, Math.max(0, Math.floor((recordedAt.getTime() - checkedInMs) / 60_000)));
+              const nextStatus: HrAttendanceStatus =
+                workedMinutes >= HALF_DAY_THRESHOLD_MINUTES ? 'present' : 'half_day';
+
+              await ctx.trx
+                .updateTable('ludy_hr.attendance_log')
+                .set({
+                  checked_out_at: recordedAt,
+                  worked_minutes: workedMinutes,
+                  status: nextStatus,
+                  updated_at: ctx.now,
+                })
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', existing.id)
+                .execute();
+            }
+            savedLogId = existing.id;
+          }
+        } catch (error) {
+          if (error instanceof DomainError) throw error;
+          const pg = error as { code?: string; message?: string };
+          if (pg?.message?.includes('erased employee')) {
+            throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Không thể duyệt chấm công của nhân viên đã xóa dữ liệu');
+          }
+          if (pg?.message?.includes('work location must be active')) {
+            throw new DomainError(
+              'HR_WORK_LOCATION_NOT_FOUND',
+              409,
+              'Chi nhánh của máy chấm công đã bị lưu trữ nên không thể duyệt bản ghi này',
+            );
+          }
+          mapKioskDefinerError(error);
+        }
+
+        // Update offline punch AFTER attendance_log materialization so branch-manager RLS/triggers
+        // verify the pending kiosk_offline_punch record before it transitions to approved.
+        await ctx.trx
+          .updateTable('ludy_hr.kiosk_offline_punch')
+          .set({
+            review_status: 'approved',
+            reviewed_by: callerUserId,
+            reviewed_at: ctx.now,
+            review_note: reviewNote,
+            attendance_log_id: savedLogId,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.id)
+          .execute();
+
+        resultById.set(row.id, {
+          id: row.id,
+          reviewStatus: 'approved',
+          attendanceLogId: savedLogId,
+          alreadyDecided: false,
+        });
+      }
+    }
+
+    const items = uniqueIds.map((id) => resultById.get(id)!);
+    const processedCount = pendingRows.length;
+    const skippedAlreadyDecidedCount = uniqueIds.length - processedCount;
+
+    ctx.audit({
+      decision: parsed.decision,
+      processedCount,
+      skippedAlreadyDecidedCount,
+      punchIds: uniqueIds.slice(0, 50),
+    });
+
+    return {
+      decision: parsed.decision,
+      processedCount,
+      skippedAlreadyDecidedCount,
+      items,
+    };
+  },
+});
+
 export const hrKioskCommands = [
   rotatingQrGet,
   rotatingQrRotate,
@@ -1129,6 +1742,7 @@ export const hrKioskCommands = [
   kioskPinClear,
   kioskPinUnlock,
   selfKioskPinSet,
+  kioskOfflinePunchDecide,
 ];
 
-export const hrKioskQueries = [kioskDeviceList, kioskPinList, selfKioskPinStatus];
+export const hrKioskQueries = [kioskDeviceList, kioskPinList, selfKioskPinStatus, kioskOfflinePunchList];

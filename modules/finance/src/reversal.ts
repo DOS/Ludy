@@ -164,6 +164,71 @@ async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { sourc
   }
 }
 
+// Refuse reversing journal entries owned by active TK 141 employee advances or expense claims (#10238):
+// (a) a purchase_document entry linked to a non-cancelled/non-rejected expense_claim_line;
+// (b) an employee_advance payout entry while status is disbursed / partially_settled / settled;
+// (c) an approved expense_claim settlement entry or delta voucher entry.
+async function refuseEmployeeAdvanceOrClaimReversal(
+  ctx: QueryContext,
+  entry: { id: string; source_type: string; source_id: string },
+): Promise<void> {
+  if (entry.source_type === PURCHASE_SOURCE) {
+    const { rows } = await sql<{ claim_id: string }>`
+      SELECT ec.id AS claim_id
+        FROM ludy_finance.expense_claim_line ecl
+        JOIN ludy_finance.expense_claim ec
+          ON ec.org_id = ecl.org_id
+         AND ec.id = ecl.claim_id
+       WHERE ecl.org_id = ${ctx.orgId}::uuid
+         AND ecl.purchase_document_id = ${entry.source_id}::uuid
+         AND ec.status NOT IN ('cancelled', 'rejected')
+       LIMIT 1`.execute(ctx.trx);
+    if (rows[0]) {
+      throw new DomainError(
+        'EXPENSE_CLAIM_DOCUMENT_LINKED',
+        409,
+        'Hóa đơn mua vào này đang gắn với đề nghị quyết toán / hoàn chi nhân viên nên không đảo được',
+        { claimId: rows[0].claim_id },
+      );
+    }
+  }
+
+  const isCashVoucher = entry.source_type === 'finance.cash_voucher';
+  const payoutVoucherCond = isCashVoucher ? sql`OR a.payout_voucher_id = ${entry.source_id}::uuid` : sql``;
+  const { rows: advRows } = await sql<{ advance_id: string }>`
+    SELECT a.id AS advance_id
+      FROM ludy_finance.employee_advance a
+     WHERE a.org_id = ${ctx.orgId}::uuid
+       AND a.status IN ('disbursed', 'partially_settled', 'settled')
+       AND (a.payout_journal_entry_id = ${entry.id}::uuid ${payoutVoucherCond})
+     LIMIT 1`.execute(ctx.trx);
+  if (advRows[0]) {
+    throw new DomainError(
+      'EMPLOYEE_ADVANCE_DISBURSED',
+      409,
+      'Bút toán này ghi sổ khoản tạm ứng nhân viên đã giải ngân nên không đảo được',
+      { advanceId: advRows[0].advance_id },
+    );
+  }
+
+  const deltaVoucherCond = isCashVoucher ? sql`OR ec.delta_voucher_id = ${entry.source_id}::uuid` : sql``;
+  const { rows: claimRows } = await sql<{ claim_id: string }>`
+    SELECT ec.id AS claim_id
+      FROM ludy_finance.expense_claim ec
+     WHERE ec.org_id = ${ctx.orgId}::uuid
+       AND ec.status = 'approved'
+       AND (ec.settlement_journal_entry_id = ${entry.id}::uuid ${deltaVoucherCond})
+     LIMIT 1`.execute(ctx.trx);
+  if (claimRows[0]) {
+    throw new DomainError(
+      'EXPENSE_CLAIM_APPROVED',
+      409,
+      'Bút toán này thuộc đề nghị quyết toán / hoàn chi nhân viên đã duyệt nên không đảo được',
+      { claimId: claimRows[0].claim_id },
+    );
+  }
+}
+
 // The direction and party group of the document an entry records (a purchase or a sale, #313), or null for an entry with no document.
 async function documentLockInfo(
   ctx: CommandContext,
@@ -208,6 +273,7 @@ export const prepareReversal = defineCommand({
     const notes = await marketplaceReversalNotes(ctx, entry, request.entryDate);
     // The voucher of a settled supplier payment is not reversed while the payment is paid (#3700 S3c).
     await refuseSupplierPaymentReversal(ctx, entry);
+    await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
     await refuseFxSettledDocumentReversal(ctx, entry, request.entryDate);
     // The proposal belongs to the entry's legal entity (#1538), which the payload does not name.
     return {
@@ -234,6 +300,7 @@ export const reverseEntry = defineCommand({
     // Checked again at the approval: a payout posted after the request must not be left without its settlement (#3329).
     await marketplaceReversalNotes(ctx, entry, payload.entryDate);
     await refuseSupplierPaymentReversal(ctx, entry);
+    await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
     return postReversal(ctx, entry, payload.entryDate, payload.reason);
   },
 });
@@ -260,6 +327,7 @@ export async function postReversal(
     await lockFxDocument(ctx, entry.source_id);
   }
   await refuseFxSettledDocumentReversal(ctx, entry, entryDate);
+  await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')
     .select(['line_no', 'account_code', 'debit', 'credit', 'party_id', 'memo'])
