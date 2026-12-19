@@ -512,7 +512,7 @@ function createCardDriver() {
 
   async function settle(): Promise<ReactNode> {
     for (let round = 0; round < 10; round += 1) {
-      for (let tick = 0; tick < 6; tick += 1) {
+      for (let tick = 0; tick < 24; tick += 1) {
         await Promise.resolve();
       }
       if (!hookDriver.dirty) break;
