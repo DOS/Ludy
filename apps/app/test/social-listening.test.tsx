@@ -274,9 +274,9 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
     expect(parseKeywordList(' Brand A , brand a, x, Product B \n Refund ')).toEqual(['Brand A', 'Product B', 'Refund']);
 
     const curl = buildWebhookCurlSnippet('https://api.example.com/api/social/listening/webhook/abc123', 'secret-hex');
-    expect(curl).toContain('X-Ludy-Timestamp');
-    expect(curl).toContain('X-Ludy-Delivery');
-    expect(curl).toContain('X-Ludy-Signature: sha256=$SIG');
+    expect(curl).toContain('x-ludy-timestamp');
+    expect(curl).toContain('x-ludy-delivery');
+    expect(curl).toContain('x-ludy-signature: sha256=$SIG');
     expect(curl).toContain('https://api.example.com/api/social/listening/webhook/abc123');
 
     expect(notificationTarget({ kind: 'listening_urgent', postId: null, connectionId: null })).toEqual({ to: 'listening' });

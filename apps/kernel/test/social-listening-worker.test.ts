@@ -67,7 +67,6 @@ describe('social listening worker sweep & mail links (#9894 Slice 2)', () => {
       contentType: 'application/rss+xml; charset=utf-8',
       body: Buffer.from('<rss><channel><title>News</title><item><title>Brand alert</title></item></channel></rss>'),
       truncated: false,
-      finalUrl: 'https://news.example.com/rss.xml',
     });
 
     const extractMock: ExtractClient = {
@@ -164,7 +163,6 @@ describe('social listening worker sweep & mail links (#9894 Slice 2)', () => {
       contentType: 'application/xml',
       body: Buffer.from('<rss></rss>'),
       truncated: false,
-      finalUrl: 'https://news.example.com/rss.xml',
     });
     const extractMock = {
       extract: vi.fn().mockResolvedValue({ ok: false, code: 'unavailable' }),

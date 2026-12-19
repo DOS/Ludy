@@ -121,12 +121,15 @@ export const listeningSourceRequestScan = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_social.listening_source')
-      .select(['id', 'kind', 'feed_url'])
+      .select(['id', 'kind', 'feed_url', 'enabled'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (!row) throw new DomainError('LISTENING_SOURCE_NOT_FOUND', 404, 'Không tìm thấy nguồn theo dõi này');
+    if (!row.enabled) {
+      throw new DomainError('INVALID_SOURCE_FEED', 409, 'Nguồn theo dõi đang tắt; hãy bật lại trước khi quét');
+    }
     if (row.kind !== 'rss' && row.kind !== 'owned_mentions') {
       throw new DomainError('INVALID_SOURCE_FEED', 422, 'Chỉ nguồn RSS hoặc bình luận kênh đã kết nối mới hỗ trợ quét trực tiếp');
     }
@@ -136,7 +139,6 @@ export const listeningSourceRequestScan = defineCommand({
     await ctx.trx
       .updateTable('ludy_social.listening_source')
       .set({
-        enabled: true,
         paused: false,
         failures: 0,
         last_error: null,
@@ -198,7 +200,7 @@ export const listeningRssRecord = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', source.id)
         .execute();
-      ctx.audit({ source_id: source.id, ok: false, failures, paused, error: errCode });
+      ctx.audit({ source_id: source.id, ok: false, failures, paused });
       return { inserted: 0, urgent: 0, paused, error: errCode };
     }
 
@@ -464,8 +466,15 @@ export const listeningOwnedScanRecord = defineCommand({
 
     // When the batch was truncated by LISTENING_ITEMS_PER_RUN or OWNED_SCAN_RAW_LIMIT, advance the cursor only to
     // the newest message actually processed (oldest-first scan) so unprocessed newer messages are never skipped.
-    const truncated = stoppedEarly || messages.length >= OWNED_SCAN_RAW_LIMIT;
-    const nextCheckedAt = truncated ? (lastProcessedAt ?? source.last_checked_at) : ctx.now;
+    // If all OWNED_SCAN_RAW_LIMIT rows in the window were filtered out (inserted === 0), advance past the overlap
+    // window so the cursor moves forward and cannot stall on >200 non-matching messages inside 5 minutes.
+    const rawTruncated = !stoppedEarly && messages.length >= OWNED_SCAN_RAW_LIMIT;
+    const truncated = stoppedEarly || rawTruncated;
+    const nextCheckedAt = truncated
+      ? rawTruncated && inserted === 0 && lastProcessedAt
+        ? new Date(Math.min(ctx.now.getTime(), lastProcessedAt.getTime() + OWNED_SCAN_OVERLAP_MINUTES * 60_000 + 1))
+        : (lastProcessedAt ?? source.last_checked_at)
+      : ctx.now;
 
     await ctx.trx
       .updateTable('ludy_social.listening_source')

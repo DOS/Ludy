@@ -3,7 +3,6 @@
 // BYO Webhook (one-time secret reveal + curl snippet + rotate + testEvent), Public RSS/News (with failure indicator
 // + Scan Now), Owned-Channel Mentions (connected social channels + Scan Now), and MCP connector info card.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Check, Copy } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SocialListeningSource, SocialListeningSourceKind } from '@ludy/kernel-contract';
@@ -16,6 +15,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { Empty, ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -23,6 +23,23 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { serverOrigin } from '../lib/api-base.ts';
 import { providerName } from '../lib/social.ts';
 import { buildWebhookCurlSnippet, parseKeywordList, safeExternalUrl } from '../lib/social-listening.ts';
+
+function CopyIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3.5 shrink-0', className)}>
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </svg>
+  );
+}
+
+function CheckIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3.5 shrink-0', className)}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
 
 type Channel = Awaited<ReturnType<typeof client.channels.list>>[number];
 
@@ -104,6 +121,7 @@ function SourceRow({
   onRevealSecret: (state: SecretRevealState) => void;
 }) {
   const t = useTranslations('social.listening.sources');
+  const tFeedError = useTranslations('social.feeds.errors');
   const f = useFormat();
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -209,7 +227,7 @@ function SourceRow({
         <p className="text-xs text-destructive" data-testid="listening-source-error">
           {t('lastError', {
             failures: source.failures,
-            error: t(`errors.${Object.hasOwn(MONITOR_ERRORS, source.lastError) ? (source.lastError as keyof typeof MONITOR_ERRORS) : 'other'}`),
+            error: tFeedError(Object.hasOwn(MONITOR_ERRORS, source.lastError) ? (source.lastError as keyof typeof MONITOR_ERRORS) : 'other'),
           })}
         </p>
       )}
@@ -252,7 +270,7 @@ function SourceRow({
               </ConfirmDialog>
             </>
           )}
-          {(source.kind === 'rss' || source.kind === 'owned_mentions') && (
+          {(source.kind === 'rss' || source.kind === 'owned_mentions') && source.enabled && (
             <Button
               type="button"
               size="sm"
@@ -647,7 +665,7 @@ export function SocialListeningSourcesPanel({
                     className="max-md:min-h-11"
                     onClick={() => void copyCurl(buildWebhookCurlSnippet(reveal.webhookUrl, reveal.signingSecret))}
                   >
-                    {curlCopied ? <Check className="mr-1.5 size-3.5" aria-hidden="true" /> : <Copy className="mr-1.5 size-3.5" aria-hidden="true" />}
+                    {curlCopied ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
                     {curlCopied ? tCommon('copied') : tCommon('copy')}
                   </Button>
                 </div>

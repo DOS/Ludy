@@ -5,7 +5,7 @@
 // - RSS 5-failure auto-pause and recovery via admin social.listening.source.request_scan;
 // - Owned-channel public comment_thread scanning with conversation_id linking (excluding private direct DMs);
 // - Burst pagination (> 50 messages) preserving cursor so no messages are lost across runs;
-// - Strict admin RBAC on social.listening.source.request_scan under ludy_app.
+// - Strict admin RBAC on social.listening.source.request_scan under the app database role.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -81,8 +81,8 @@ suite('social listening RSS & owned-channel monitors on PostgreSQL (#9894 Slice 
       commands: [...kernelCommands, ...socialCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...socialQueries],
     };
-    appRt = new Runtime(appDb, { manifests: [kernelManifest, socialManifest] }).register(reg);
-    workerRt = new Runtime(workerDb, { manifests: [kernelManifest, socialManifest] }).register(reg);
+    appRt = new Runtime(appDb, { manifests: [kernelManifest.tables, socialManifest.tables] }).register(reg);
+    workerRt = new Runtime(workerDb, { manifests: [kernelManifest.tables, socialManifest.tables] }).register(reg);
   }, 60_000);
 
   afterAll(async () => {

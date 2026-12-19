@@ -88,9 +88,9 @@ export function buildWebhookCurlSnippet(webhookUrl: string, signingSecret: strin
     `SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac ${shellQuote(signingSecret)} -hex | awk '{print $NF}')`,
     `curl -X POST ${shellQuote(webhookUrl)} \\`,
     "  -H 'Content-Type: application/json' \\",
-    '  -H "X-Ludy-Timestamp: $TS" \\',
-    '  -H "X-Ludy-Delivery: evt-$TS" \\',
-    '  -H "X-Ludy-Signature: sha256=$SIG" \\',
+    '  -H "x-ludy-timestamp: $TS" \\',
+    '  -H "x-ludy-delivery: evt-$TS" \\',
+    '  -H "x-ludy-signature: sha256=$SIG" \\',
     '  -d "$BODY"',
   ].join('\n');
 }

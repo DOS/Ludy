@@ -5,7 +5,6 @@
 // CRM contact linking & follow-up task creation, and BYO Webhook/RSS/Owned/MCP source management.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Check, Copy, ExternalLink, MessageSquare, Sparkles, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -21,6 +20,7 @@ import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
@@ -31,8 +31,42 @@ import { Empty, ErrorText, ListSkeleton, LoadError, Notice, PageCanvas, PageHead
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { parseSocialListeningSearch, safeExternalUrl, type SocialListeningSearch, type SocialListeningTab } from '../lib/social-listening.ts';
+
+function StarIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3 shrink-0', className)}>
+      <polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5" />
+    </svg>
+  );
+}
+
+function ExternalLinkIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3.5 shrink-0', className)}>
+      <path d="M15 3h6v6" />
+      <path d="M10 14 21 3" />
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </svg>
+  );
+}
+
+function CopyIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3.5 shrink-0', className)}>
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </svg>
+  );
+}
+
+function CheckIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3.5 shrink-0', className)}>
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
 
 function sentimentVariant(sentiment: SocialListeningSentiment): 'destructive' | 'warning' | 'success' | 'secondary' | 'outline' {
   switch (sentiment) {
@@ -69,7 +103,7 @@ function invalidateListening() {
 function RatingBadge({ rating, label }: { rating: number; label: string }) {
   return (
     <Badge variant={rating <= 2 ? 'destructive' : rating >= 4 ? 'success' : 'secondary'} aria-label={label}>
-      <Star className="size-3 fill-current" aria-hidden="true" />
+      <StarIcon />
       <span>{rating}/5</span>
     </Badge>
   );
@@ -80,7 +114,6 @@ function ListeningDetailSheet({
   item,
   canWrite,
   aiEnabled,
-  marketingName,
   onClose,
   onUpdated,
 }: {
@@ -88,7 +121,6 @@ function ListeningDetailSheet({
   item: SocialListeningItem | null;
   canWrite: boolean;
   aiEnabled: boolean;
-  marketingName: string;
   onClose: () => void;
   onUpdated: (next: SocialListeningItem) => void;
 }) {
@@ -259,7 +291,7 @@ function ListeningDetailSheet({
                     rel="noopener noreferrer"
                     className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
                   >
-                    <ExternalLink className="mr-1.5 size-3.5" aria-hidden="true" />
+                    <ExternalLinkIcon className="mr-1.5" />
                     {t('detail.openExternal')}
                   </a>
                 )}
@@ -271,7 +303,7 @@ function ListeningDetailSheet({
                     className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'max-md:min-h-11')}
                     data-testid="listening-detail-inbox-link"
                   >
-                    <MessageSquare className="mr-1.5 size-3.5" aria-hidden="true" />
+                    <NavIcon name="comments" className="mr-1.5 size-3.5" />
                     {t('detail.openInbox')}
                   </Link>
                 )}
@@ -283,7 +315,7 @@ function ListeningDetailSheet({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-0.5">
                       <h3 className="text-sm font-semibold text-foreground">
-                        {t('ai.heading', { marketing: marketingName })}
+                        {t('ai.heading')}
                       </h3>
                       <p className="text-xs text-muted-foreground">{t('ai.advisoryHint')}</p>
                     </div>
@@ -297,10 +329,8 @@ function ListeningDetailSheet({
                         data-testid="listening-triage-ai-button"
                         onClick={() => triageAiMutation.mutate()}
                       >
-                        <Sparkles className="mr-1.5 size-3.5" aria-hidden="true" />
-                        {triageAiMutation.isPending
-                          ? t('ai.running', { marketing: marketingName })
-                          : t('ai.runButton', { marketing: marketingName })}
+                        <NavIcon name="appAi" className="mr-1.5 size-3.5" />
+                        {triageAiMutation.isPending ? t('ai.running') : t('ai.runButton')}
                       </Button>
                     )}
                   </div>
@@ -335,7 +365,7 @@ function ListeningDetailSheet({
                           className="max-md:min-h-11"
                           onClick={() => void handleCopyReply(item.aiReplyDraft ?? '')}
                         >
-                          {copiedReply ? <Check className="mr-1.5 size-3.5" aria-hidden="true" /> : <Copy className="mr-1.5 size-3.5" aria-hidden="true" />}
+                          {copiedReply ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
                           {copiedReply ? tCommon('copied') : tCommon('copy')}
                         </Button>
                       </div>
@@ -525,7 +555,6 @@ export function SocialListeningPage() {
   const navigate = useNavigate();
   const t = useTranslations('social.listening');
   const f = useFormat();
-  const marketingName = useCoworkerNames().marketing;
   const aiEnabled = getConfig().aiEnabled === true;
 
   const me = useQuery(orpc.me.get.queryOptions());
@@ -809,7 +838,7 @@ export function SocialListeningPage() {
                           className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'max-md:min-h-11')}
                           data-testid={`listening-inbox-link-${item.id}`}
                         >
-                          <MessageSquare className="mr-1.5 size-3.5" aria-hidden="true" />
+                          <NavIcon name="comments" className="mr-1.5 size-3.5" />
                           {t('detail.openInbox')}
                         </Link>
                       )}
@@ -820,7 +849,7 @@ export function SocialListeningPage() {
                           rel="noopener noreferrer"
                           className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'max-md:min-h-11')}
                         >
-                          <ExternalLink className="mr-1.5 size-3.5" aria-hidden="true" />
+                          <ExternalLinkIcon className="mr-1.5" />
                           {t('detail.openExternal')}
                         </a>
                       )}
@@ -838,7 +867,6 @@ export function SocialListeningPage() {
         item={selectedItem}
         canWrite={canWrite}
         aiEnabled={aiEnabled}
-        marketingName={marketingName}
         onClose={() => setSelectedItem(null)}
         onUpdated={(next) => setSelectedItem(next)}
       />
