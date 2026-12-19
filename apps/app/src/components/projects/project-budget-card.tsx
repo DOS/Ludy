@@ -14,7 +14,7 @@ import {
   type ProjectMilestoneBillingSummary,
 } from '@ludy/kernel-contract';
 import { Decimal, effectiveProjectBudgetBurnFloorInt, money } from '@ludy/l10n-vn';
-import { useId, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useId, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -23,7 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
-import { ErrorText } from '../ui.tsx';
+import { ErrorText, ListSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import {
   formatDecimalHours,
@@ -33,9 +33,21 @@ import {
 } from '../../lib/projects-time.ts';
 import type { ProjectAcceptanceCompletedTask } from '../project-acceptance-sign-handoff.tsx';
 import type { MilestoneBillingDrawerProject } from './milestone-billing-drawer.tsx';
-import { ProjectBudgetHealthBriefDialog } from './project-budget-health-brief-dialog.tsx';
-import { ProjectRetainerPanel } from './project-retainer-panel.tsx';
-import { ProjectRetainerRolloverCard } from './project-retainer-rollover-card.tsx';
+const LazyProjectBudgetHealthBriefDialog = lazy(() =>
+  import('./project-budget-health-brief-dialog.tsx').then((m) => ({
+    default: m.ProjectBudgetHealthBriefDialog,
+  })),
+);
+const LazyProjectRetainerPanel = lazy(() =>
+  import('./project-retainer-panel.tsx').then((m) => ({
+    default: m.ProjectRetainerPanel,
+  })),
+);
+const LazyProjectRetainerRolloverCard = lazy(() =>
+  import('./project-retainer-rollover-card.tsx').then((m) => ({
+    default: m.ProjectRetainerRolloverCard,
+  })),
+);
 
 const BUDGET_AMOUNT_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
 const BUDGET_HOURS_PATTERN = /^\d{1,8}(\.\d{1,2})?$/;
@@ -959,25 +971,27 @@ export function ProjectBudgetSection({
           onOpenVyBrief={summary.hasBudget ? () => setBriefOpen(true) : undefined}
         />
         {summary.hasBudget && summary.billingMode === 'retainer' && (
-          <>
-            <ProjectRetainerPanel
+          <Suspense fallback={<ListSkeleton rows={2} />}>
+            <LazyProjectRetainerPanel
               projectId={projectId}
               slug={slug}
               project={project}
               completedTasks={completedTasks}
               canManage={canManage}
             />
-            <ProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
-          </>
+            <LazyProjectRetainerRolloverCard projectId={projectId} timeZone={timeZone} />
+          </Suspense>
         )}
         {briefOpen && (
-          <ProjectBudgetHealthBriefDialog
-            open={briefOpen}
-            onOpenChange={setBriefOpen}
-            slug={slug}
-            projectId={projectId}
-            timeZone={timeZone}
-          />
+          <Suspense fallback={null}>
+            <LazyProjectBudgetHealthBriefDialog
+              open={briefOpen}
+              onOpenChange={setBriefOpen}
+              slug={slug}
+              projectId={projectId}
+              timeZone={timeZone}
+            />
+          </Suspense>
         )}
       </div>
     );
