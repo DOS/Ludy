@@ -37,9 +37,11 @@ async function auditPage(
   label: string,
   readyTestId: string,
 ): Promise<string[]> {
-  await page.goto(url);
+  if (page.url() === 'about:blank') {
+    await page.goto(url);
+  }
   await page.evaluate((value) => localStorage.setItem('ludy-theme', value), theme);
-  await page.reload();
+  await page.goto(url);
   await page.waitForLoadState('networkidle');
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
   await expect(page.getByTestId(readyTestId)).toBeVisible({ timeout: 15_000 });
@@ -272,7 +274,7 @@ test('Wave 29B E2E: Client Portal deliverable approval lifecycle, resolution aud
       await expect(intakeSection.getByTestId('portal-intake-brand-stripe')).toBeVisible();
       await expect(intakeSection.getByTestId('portal-intake-brand-header')).toContainText('Ludy Creative Studio');
       await expect(intakeSection.getByTestId('portal-intake-brand-logo')).toBeVisible();
-      await expect(intakeSection.getByTestId('portal-intake-required-progress')).toHaveAttribute('role', 'progressbar');
+      await expect(intakeSection.getByTestId('portal-intake-required-progress').getByRole('progressbar')).toBeVisible();
 
       // Trigger validation summary with empty required fields, then submit cleanly.
       await intakeSection.getByTestId('portal-intake-submit-btn').click();
@@ -345,11 +347,11 @@ test('Wave 29B E2E: Client Portal deliverable approval lifecycle, resolution aud
     await page.getByTestId(`portal-feedback-reply-btn-${changesFbId}`).click();
     await expect
       .poll(() => {
-        const rows = sql<{ reply_count: number; team_reply: string | null }>(
-          `SELECT reply_count, team_reply FROM ludy_projects.portal_feedback WHERE id = :'id'::uuid`,
+        const rows = sql<{ reply_count: number; reply_body: string | null }>(
+          `SELECT reply_count, reply_body FROM ludy_projects.portal_feedback WHERE id = :'id'::uuid`,
           { id: changesFbId },
         );
-        return (rows[0]?.reply_count ?? 0) >= 1 && (rows[0]?.team_reply ?? '').length > 0;
+        return (rows[0]?.reply_count ?? 0) >= 1 && (rows[0]?.reply_body ?? '').length > 0;
       })
       .toBe(true);
 

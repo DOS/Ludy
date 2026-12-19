@@ -258,14 +258,14 @@ test('Wave 29A E2E: multi-day capacity bar, free-slot discovery, atomic batch ti
       .poll(() => {
         const rows = sql<{
           due_on: string | null;
-          due_time: string | null;
+          due_at: string | null;
           duration_minutes: number | null;
           calendar_event_id: string | null;
           event_kind: string | null;
           event_title: string | null;
         }>(
           `SELECT to_char(td.due_on, 'YYYY-MM-DD') AS due_on,
-                  td.due_time,
+                  td.due_at::text AS due_at,
                   td.duration_minutes,
                   td.calendar_event_id,
                   ce.kind AS event_kind,
@@ -276,7 +276,9 @@ test('Wave 29A E2E: multi-day capacity bar, free-slot discovery, atomic batch ti
           { id: todoSmartId! },
         );
         const r = rows[0];
-        return r && r.due_on && r.due_time && r.calendar_event_id && r.event_kind === 'todo' && r.event_title === null;
+        return Boolean(
+          r && r.due_on && r.due_at && r.calendar_event_id && r.event_kind === 'todo' && r.event_title === null,
+        );
       })
       .toBe(true);
   });
@@ -292,8 +294,9 @@ test('Wave 29A E2E: multi-day capacity bar, free-slot discovery, atomic batch ti
     await expect(rail).toBeVisible({ timeout: 15_000 });
     await expect(rail.getByTestId('split-rail-capacity')).toBeVisible({ timeout: 15_000 });
 
-    // Advance split rail if today is a weekend/holiday so we verify the active progress bar too.
-    for (let step = 0; step < 3; step += 1) {
+    // Advance split rail across weekends or multi-day VN holidays until an active working day renders.
+    for (let step = 0; step < 10; step += 1) {
+      await expect(rail.getByTestId('split-rail-capacity')).toBeVisible({ timeout: 10_000 });
       if ((await rail.getByTestId('split-rail-capacity-bar').count()) > 0) break;
       await rail.getByTestId('split-rail-next').click();
       await page.waitForLoadState('networkidle');

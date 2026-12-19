@@ -77,12 +77,11 @@ function formatDateVi(iso: string): string {
   return `${d}/${m}/${y}`;
 }
 
-function pickNonHolidayWeekdayInWeek(weekMonday: string): string | null {
+function hasWeekdayVietnamHoliday(weekMonday: string): boolean {
   for (let offset = 0; offset < 5; offset += 1) {
-    const candidate = addIsoDays(weekMonday, offset);
-    if (!isVietnamHolidayIso(candidate)) return candidate;
+    if (isVietnamHolidayIso(addIsoDays(weekMonday, offset))) return true;
   }
-  return null;
+  return false;
 }
 
 async function waitOpacitySettled(locator: Locator): Promise<void> {
@@ -268,19 +267,20 @@ test('Wave 29C E2E: cross-project heatmap drill-down, task reassignment, AI-off 
   expect(taskP2AId).toBeTruthy();
   expect(taskP2BId).toBeTruthy();
 
-  // Choose a non-holiday weekday in Week 1 and Week 2 (shifting +2w if current window hits Tet holidays).
+  // Choose a 2-week window where both Week 1 and Week 2 have full 40h (zero VN weekday holidays)
+  // so 20h = 50% (healthy) and 25h fits cleanly into Week 2 on deterministic rebalance.
   const todayIso = todayHoChiMinhIso();
   const thisMonday = currentIsoWeekMonday(todayIso);
   let targetWeek1Monday = thisMonday;
-  let needShiftWindow = false;
-  let week1SafeDay = pickNonHolidayWeekdayInWeek(targetWeek1Monday);
-  let week2SafeDay = pickNonHolidayWeekdayInWeek(addIsoDays(targetWeek1Monday, 7));
-  if (!week1SafeDay || !week2SafeDay) {
-    needShiftWindow = true;
-    targetWeek1Monday = addIsoDays(thisMonday, 14);
-    week1SafeDay = pickNonHolidayWeekdayInWeek(targetWeek1Monday)!;
-    week2SafeDay = pickNonHolidayWeekdayInWeek(addIsoDays(targetWeek1Monday, 7))!;
+  let windowShifts = 0;
+  while (
+    windowShifts < 3 &&
+    (hasWeekdayVietnamHoliday(targetWeek1Monday) || hasWeekdayVietnamHoliday(addIsoDays(targetWeek1Monday, 7)))
+  ) {
+    windowShifts += 1;
+    targetWeek1Monday = addIsoDays(targetWeek1Monday, 14);
   }
+  const week1SafeDay = targetWeek1Monday;
   const week1DisplayVi = formatDateVi(week1SafeDay);
   const workloadPath = `/${slug}/projects?tab=workload`;
 
@@ -292,7 +292,7 @@ test('Wave 29C E2E: cross-project heatmap drill-down, task reassignment, AI-off 
     await expect(page.getByTestId('workload-view-heatmap')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('workload-heatmap-legend')).toBeVisible();
 
-    if (needShiftWindow) {
+    for (let i = 0; i < windowShifts; i += 1) {
       await page.getByTestId('workload-next-week').click();
       await page.waitForLoadState('networkidle');
     }
@@ -404,7 +404,7 @@ test('Wave 29C E2E: cross-project heatmap drill-down, task reassignment, AI-off 
     problems.push(...(await auditScreen(page, workloadPath, 'light', 'mobile-360-projects-workload', 'project-workload-panel')));
     await expect(page.getByTestId('workload-mobile-cards')).toBeVisible();
     const mobileCellTestId = `workload-heatmap-mobile-cell-${ownerUserId}-${targetWeek1Monday}`;
-    if (needShiftWindow) {
+    for (let i = 0; i < windowShifts; i += 1) {
       await page.getByTestId('workload-next-week').click();
       await page.waitForLoadState('networkidle');
     }
