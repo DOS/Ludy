@@ -93,6 +93,7 @@ describe('parseOrgPathname (#8760)', () => {
       '/marketplace/oauth/lazada/callback',
       '/connect',
       '/connect/done',
+      '/kiosk',
     ]) {
       expect(parseOrgPathname(path), path).toBeNull();
     }
