@@ -68,6 +68,25 @@ export interface MeetingSettingsCardProps {
   onMeetingNotFound: () => void;
 }
 
+type OrgTemplatesQueryError = Error & {
+  reason?: MeetingActionFailureReason;
+  retryAfterSeconds?: number | null;
+  epoch?: number;
+};
+
+interface LatestMeetingSettingsContext {
+  actionsDisabled: boolean;
+  canManageReaders: boolean;
+  canDelete: boolean;
+  isSameTenantEpoch: (activeScope: string, startEpoch: number) => boolean;
+  handleExecuteRemoveReader: (
+    entry: MeetingReaderEntry,
+    activeScope: string,
+    startEpoch: number,
+  ) => Promise<void>;
+  handleExecuteDeleteMeeting: (activeScope: string, startEpoch: number) => Promise<void>;
+}
+
 export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
   const {
     meetingId,
@@ -111,21 +130,31 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const confirmAlertOpenRef = useRef(false);
+  const alertSeqRef = useRef(0);
   const revokedQueryErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  const onRefreshMeetingRef = useRef(onRefreshMeeting);
+  const onMeetingDeletedRef = useRef(onMeetingDeleted);
+  const latestRef = useRef<LatestMeetingSettingsContext | null>(null);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+    onScopeRevokedRef.current = onScopeRevoked;
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+    onRefreshMeetingRef.current = onRefreshMeeting;
+    onMeetingDeletedRef.current = onMeetingDeleted;
+  }, [onScopeRevoked, onMeetingNotFound, onRefreshMeeting, onMeetingDeleted]);
 
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  function resetInteractiveState() {
+    requestSeqRef.current += 1;
+    alertSeqRef.current += 1;
     actingRef.current = false;
-    revokedQueryErrRef.current = null;
+    confirmAlertOpenRef.current = false;
+    if (!mountedRef.current) return;
     setTemplatePickerOpen(false);
     setSavingTemplateKey(null);
     setTemplateSyncPending(false);
@@ -136,24 +165,42 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     setReadersFeedback(null);
     setDeletingMeeting(false);
     setDeleteFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      resetInteractiveState();
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    revokedQueryErrRef.current = null;
+    resetInteractiveState();
   }, [currentScope]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const stillValid =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        setTemplatePickerOpen(false);
-        setAddReaderOpen(false);
+      if (!stillValid) {
+        resetInteractiveState();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   const canSwitchTemplate = canSwitchMeetingTemplate({
     isRecorder,
@@ -188,14 +235,23 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     }
   }, [isReadOnly, canManageReaders]);
 
+  useEffect(() => {
+    if (isReadOnly) {
+      alertSeqRef.current += 1;
+      confirmAlertOpenRef.current = false;
+    }
+  }, [isReadOnly]);
+
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
+    const bound = session.boundUserId();
     return (
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
     );
   }
 
@@ -224,10 +280,7 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     [serverUrl, orgSlug, userId],
   );
 
-  const orgTemplatesQuery = useQuery<
-    MinutesTemplateView[],
-    Error & { reason?: MeetingActionFailureReason; retryAfterSeconds?: number | null }
-  >({
+  const orgTemplatesQuery = useQuery<MinutesTemplateView[], OrgTemplatesQueryError>({
     queryKey: orgTemplatesQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
@@ -241,12 +294,14 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
       );
 
       const cur = session.state();
+      const bound = session.boundUserId();
       const stillActive =
         !signal.aborted &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId) &&
         meetingsCache.epoch() === startEpoch;
 
       if (!stillActive) {
@@ -257,6 +312,7 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
         });
       }
 
@@ -279,10 +335,14 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
       err !== revokedQueryErrRef.current &&
       (err.reason === 'module-disabled' || err.reason === 'auth')
     ) {
+      const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+      if (!isSameTenantSessionEpoch(errEpoch)) {
+        return;
+      }
       revokedQueryErrRef.current = err;
-      onScopeRevoked();
+      onScopeRevokedRef.current();
     }
-  }, [orgTemplatesQuery.isError, orgTemplatesQuery.error, onScopeRevoked]);
+  }, [orgTemplatesQuery.isError, orgTemplatesQuery.error, serverUrl, orgSlug, userId]);
 
   const orgTemplates = orgTemplatesQuery.data ?? [];
   const activeTemplateInfo = resolveActiveMeetingTemplateLabel({
@@ -333,7 +393,16 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
   const actionsDisabled = isReadOnly || isDetailPending || !hasLiveDetail;
 
   async function handleSelectBuiltInTemplate(code: BuiltInSummaryTemplate) {
-    if (actingRef.current || anyBusy || actionsDisabled || !canSwitchTemplate) return;
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      confirmAlertOpenRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canSwitchTemplate
+    ) {
+      return;
+    }
     if (
       !templateSyncPending &&
       isBuiltInTemplateActive({ summaryTemplate, minutesTemplate, candidate: code })
@@ -343,7 +412,10 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+
+    const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setSavingTemplateKey(code);
     setTemplateFeedback(null);
@@ -363,15 +435,17 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
         }
-        setTemplateFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        if (requestSeqRef.current === seq && mountedRef.current && scopeRef.current === activeScope) {
+          setTemplateFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        }
         return;
       }
 
@@ -391,17 +465,28 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
             : prev,
       );
 
-      const refreshedOk = await onRefreshMeeting();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      let refreshedOk = false;
+      try {
+        refreshedOk = await onRefreshMeetingRef.current();
+      } catch {
+        refreshedOk = false;
+      }
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
-        qc.invalidateQueries({
-          queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
-          exact: true,
-        }),
-        ...(!refreshedOk ? [qc.invalidateQueries({ queryKey: detailQueryKey, exact: true })] : []),
+        qc
+          .invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] })
+          .catch(() => undefined),
+        qc
+          .invalidateQueries({
+            queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
+            exact: true,
+          })
+          .catch(() => undefined),
+        ...(!refreshedOk
+          ? [qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }).catch(() => undefined)]
+          : []),
       ]);
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       const label = t(builtInSummaryTemplateLabelKey(code));
       setTemplateSyncPending(!refreshedOk);
@@ -416,7 +501,7 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         ),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setSavingTemplateKey(null);
@@ -426,10 +511,22 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
   }
 
   async function handleSelectCustomTemplate(tpl: MinutesTemplateView) {
-    if (actingRef.current || anyBusy || actionsDisabled || !canSwitchTemplate) return;
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      confirmAlertOpenRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canSwitchTemplate
+    ) {
+      return;
+    }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+
+    const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setSavingTemplateKey(`custom:${tpl.id}`);
     setTemplateFeedback(null);
@@ -450,35 +547,50 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
         } else if (
           outcome.reason === 'minutes-template-not-found' ||
           outcome.reason === 'minutes-template-archived'
         ) {
-          void qc.invalidateQueries({ queryKey: orgTemplatesQueryKey, exact: true });
+          void qc
+            .invalidateQueries({ queryKey: orgTemplatesQueryKey, exact: true })
+            .catch(() => undefined);
         }
-        setTemplateFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        if (requestSeqRef.current === seq && mountedRef.current && scopeRef.current === activeScope) {
+          setTemplateFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        }
         return;
       }
 
       const detailQueryKey = ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', meetingId] as const;
-      const refreshedOk = await onRefreshMeeting();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      let refreshedOk = false;
+      try {
+        refreshedOk = await onRefreshMeetingRef.current();
+      } catch {
+        refreshedOk = false;
+      }
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] }),
-        qc.invalidateQueries({
-          queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
-          exact: true,
-        }),
-        ...(!refreshedOk ? [qc.invalidateQueries({ queryKey: detailQueryKey, exact: true })] : []),
+        qc
+          .invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] })
+          .catch(() => undefined),
+        qc
+          .invalidateQueries({
+            queryKey: ['meetings', 'summary-status', serverUrl, orgSlug, userId ?? '', meetingId],
+            exact: true,
+          })
+          .catch(() => undefined),
+        ...(!refreshedOk
+          ? [qc.invalidateQueries({ queryKey: detailQueryKey, exact: true }).catch(() => undefined)]
+          : []),
       ]);
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       setTemplateSyncPending(!refreshedOk);
       setTemplatePickerOpen(false);
@@ -492,7 +604,7 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         ),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setSavingTemplateKey(null);
@@ -502,10 +614,22 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
   }
 
   async function handleAddReader(targetUserId: string, displayName: string) {
-    if (actingRef.current || anyBusy || actionsDisabled || !canManageReaders) return;
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      confirmAlertOpenRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canManageReaders
+    ) {
+      return;
+    }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+
+    const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setAddingReaderId(targetUserId);
     setReadersFeedback(null);
@@ -528,24 +652,36 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
         } else if (outcome.reason === 'reader-already-added') {
-          void onRefreshMeeting();
+          try {
+            void Promise.resolve(onRefreshMeetingRef.current()).catch(() => undefined);
+          } catch {
+            // Ignore unexpected synchronous refresh failures.
+          }
         }
-        setReadersFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        if (requestSeqRef.current === seq && mountedRef.current && scopeRef.current === activeScope) {
+          setReadersFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        }
         return;
       }
 
-      await onRefreshMeeting();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
-      await qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] });
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      try {
+        await onRefreshMeetingRef.current();
+      } catch {
+        // Ignore refresh rejections; reader was already added on the server.
+      }
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
+      await qc
+        .invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] })
+        .catch(() => undefined);
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       setAddReaderOpen(false);
       setReadersFeedback({
@@ -553,7 +689,7 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         text: t('meetings.detail.settings.readers.addedSuccess', { name: displayName }),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setAddingReaderId(null);
@@ -567,7 +703,18 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     activeScope: string,
     startEpoch: number,
   ) {
-    if (!isSameTenantEpoch(activeScope, startEpoch) || actingRef.current || anyBusy) return;
+    if (
+      !mountedRef.current ||
+      !isSameTenantEpoch(activeScope, startEpoch) ||
+      actingRef.current ||
+      confirmAlertOpenRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canManageReaders
+    ) {
+      return;
+    }
+    const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setRemovingReaderId(entry.userId);
     setReadersFeedback(null);
@@ -590,29 +737,37 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
         }
-        setReadersFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        if (requestSeqRef.current === seq && mountedRef.current && scopeRef.current === activeScope) {
+          setReadersFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        }
         return;
       }
 
-      await onRefreshMeeting();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
-      await qc.invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug] });
-      if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+      try {
+        await onRefreshMeetingRef.current();
+      } catch {
+        // Ignore refresh rejections; reader was already removed on the server.
+      }
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
+      await qc
+        .invalidateQueries({ queryKey: ['meetings', 'list', serverUrl, orgSlug, userId ?? ''] })
+        .catch(() => undefined);
+      if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
 
       setReadersFeedback({
         tone: 'info',
         text: t('meetings.detail.settings.readers.removedSuccess', { name: entry.displayName }),
       });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setRemovingReaderId(null);
@@ -621,32 +776,19 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     }
   }
 
-  function handleConfirmRemoveReader(entry: MeetingReaderEntry) {
-    if (entry.isRecorder || !entry.canRemove || actionsDisabled || anyBusy || actingRef.current) {
-      return;
-    }
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    Alert.alert(
-      t('meetings.detail.settings.readers.removeConfirmTitle'),
-      t('meetings.detail.settings.readers.removeConfirmBody', { name: entry.displayName }),
-      [
-        { text: t('meetings.detail.settings.readers.removeCancel'), style: 'cancel' },
-        {
-          text: t('meetings.detail.settings.readers.removeConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            void handleExecuteRemoveReader(entry, activeScope, startEpoch);
-          },
-        },
-      ],
-    );
-  }
-
   async function handleExecuteDeleteMeeting(activeScope: string, startEpoch: number) {
-    if (!isSameTenantEpoch(activeScope, startEpoch) || actingRef.current || anyBusy || !canDelete) {
+    if (
+      !mountedRef.current ||
+      !isSameTenantEpoch(activeScope, startEpoch) ||
+      actingRef.current ||
+      confirmAlertOpenRef.current ||
+      anyBusy ||
+      actionsDisabled ||
+      !canDelete
+    ) {
       return;
     }
+    const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setDeletingMeeting(true);
     setDeleteFeedback(null);
@@ -667,21 +809,27 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
       );
 
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (requestSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
         } else if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
         }
-        setDeleteFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        if (requestSeqRef.current === seq && mountedRef.current && scopeRef.current === activeScope) {
+          setDeleteFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
+        }
         return;
       }
 
       if (isSameTenantSessionEpoch(startEpoch)) {
-        await onMeetingDeleted(meetingId);
+        try {
+          await onMeetingDeletedRef.current(meetingId);
+        } catch {
+          // Ignore unexpected callback rejections after server deletion succeeded.
+        }
       }
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (requestSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setDeletingMeeting(false);
@@ -690,24 +838,163 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
     }
   }
 
-  function handleConfirmDeleteMeeting() {
-    if (!canDelete || actionsDisabled || anyBusy || actingRef.current) return;
+  useEffect(() => {
+    latestRef.current = {
+      actionsDisabled,
+      canManageReaders,
+      canDelete,
+      isSameTenantEpoch,
+      handleExecuteRemoveReader,
+      handleExecuteDeleteMeeting,
+    };
+  });
+
+  function handleConfirmRemoveReader(entry: MeetingReaderEntry) {
+    if (
+      !mountedRef.current ||
+      entry.isRecorder ||
+      !entry.canRemove ||
+      !canManageReaders ||
+      actionsDisabled ||
+      anyBusy ||
+      actingRef.current ||
+      confirmAlertOpenRef.current
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-    Alert.alert(
-      t('meetings.detail.settings.delete.confirmTitle'),
-      t('meetings.detail.settings.delete.confirmBody', { title: meetingTitle }),
-      [
-        { text: t('meetings.detail.settings.delete.cancel'), style: 'cancel' },
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const alertSeq = ++alertSeqRef.current;
+    confirmAlertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (alertSeqRef.current === alertSeq) {
+        confirmAlertOpenRef.current = false;
+      }
+    };
+
+    try {
+      Alert.alert(
+        t('meetings.detail.settings.readers.removeConfirmTitle'),
+        t('meetings.detail.settings.readers.removeConfirmBody', { name: entry.displayName }),
+        [
+          {
+            text: t('meetings.detail.settings.readers.removeCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.settings.readers.removeConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = alertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              const latest = latestRef.current;
+              if (
+                !stillCurrentAlert ||
+                !latest ||
+                latest.actionsDisabled ||
+                !latest.canManageReaders ||
+                !latest.isSameTenantEpoch(activeScope, startEpoch)
+              ) {
+                return;
+              }
+              void latest.handleExecuteRemoveReader(entry, activeScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.settings.delete.confirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            void handleExecuteDeleteMeeting(activeScope, startEpoch);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
+  }
+
+  function handleConfirmDeleteMeeting() {
+    if (
+      !mountedRef.current ||
+      !canDelete ||
+      actionsDisabled ||
+      anyBusy ||
+      actingRef.current ||
+      confirmAlertOpenRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const alertSeq = ++alertSeqRef.current;
+    confirmAlertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (alertSeqRef.current === alertSeq) {
+        confirmAlertOpenRef.current = false;
+      }
+    };
+
+    try {
+      Alert.alert(
+        t('meetings.detail.settings.delete.confirmTitle'),
+        t('meetings.detail.settings.delete.confirmBody', { title: meetingTitle }),
+        [
+          {
+            text: t('meetings.detail.settings.delete.cancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.settings.delete.confirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = alertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              const latest = latestRef.current;
+              if (
+                !stillCurrentAlert ||
+                !latest ||
+                latest.actionsDisabled ||
+                !latest.canDelete ||
+                !latest.isSameTenantEpoch(activeScope, startEpoch)
+              ) {
+                return;
+              }
+              void latest.handleExecuteDeleteMeeting(activeScope, startEpoch);
+            },
+          },
+        ],
+        {
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
+          },
+        },
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
 
   return (
@@ -751,6 +1038,9 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
               busy={savingTemplateKey !== null}
               disabled={actionsDisabled || anyBusy}
               onPress={() => {
+                if (actingRef.current || confirmAlertOpenRef.current || anyBusy || actionsDisabled) {
+                  return;
+                }
                 setTemplateFeedback(null);
                 setTemplatePickerOpen((prev) => !prev);
               }}
@@ -846,7 +1136,16 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
                     <SecondaryButton
                       label={t('meetings.prep.retry')}
                       disabled={isReadOnly || anyBusy}
-                      onPress={() => void orgTemplatesQuery.refetch()}
+                      onPress={() => {
+                        if (actingRef.current || confirmAlertOpenRef.current || anyBusy || isReadOnly) {
+                          return;
+                        }
+                        try {
+                          void Promise.resolve(orgTemplatesQuery.refetch()).catch(() => undefined);
+                        } catch {
+                          // Ignore unexpected synchronous refetch failures.
+                        }
+                      }}
                     />
                   </View>
                 ) : orgTemplates.length === 0 ? (
@@ -1013,6 +1312,9 @@ export function MeetingSettingsCard(props: MeetingSettingsCardProps) {
                   expanded={addReaderOpen}
                   disabled={actionsDisabled || anyBusy}
                   onPress={() => {
+                    if (actingRef.current || confirmAlertOpenRef.current || anyBusy || actionsDisabled) {
+                      return;
+                    }
                     setReadersFeedback(null);
                     setAddReaderOpen((prev) => !prev);
                   }}
