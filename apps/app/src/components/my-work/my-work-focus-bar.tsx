@@ -23,6 +23,7 @@ import {
   type MyWorkFocusMode,
   type MyWorkFocusSession,
 } from '../../lib/my-work-focus-timer.ts';
+import { useSuppressVyDock } from '../../lib/vy-floating-dock.ts';
 
 export interface MyWorkFocusBarProps {
   session: MyWorkFocusSession;
@@ -316,6 +317,7 @@ export function MyWorkFocusBar({
 }: MyWorkFocusBarProps) {
   const t = useTranslations('myWork');
   const common = useTranslations('common');
+  useSuppressVyDock(true);
   const countdown = formatFocusCountdown(remainingSeconds);
 
   return (

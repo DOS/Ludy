@@ -480,6 +480,118 @@ export const vi = {
       actionApprove: 'Duyệt',
       actionView: 'Xem',
     },
+    vyDock: {
+      regionLabel: 'Thanh hỏi nhanh {name}',
+      inputLabel: 'Hỏi hoặc giao việc cho {name}',
+      placeholder: 'Hỏi hoặc giao việc cho {name}...',
+      sendLabel: 'Gửi cho {name}',
+      minimizeLabel: 'Thu gọn thanh hỏi nhanh',
+      expandLabel: 'Mở rộng thanh hỏi nhanh {name}',
+      runningDefault: '{name} đang xử lý...',
+      suggestionsLabel: 'Gợi ý nhanh cho {name}',
+      suggestions: {
+        overviewToday: {
+          label: 'Tóm tắt hôm nay',
+          prompt: 'Tóm tắt các đầu việc và đề xuất quan trọng nhất cần tôi xem hôm nay.',
+        },
+        overviewPriorities: {
+          label: 'Lập thứ tự ưu tiên',
+          prompt: 'Gợi ý thứ tự ưu tiên xử lý công việc hôm nay theo mức độ gấp.',
+        },
+        overviewDelegate: {
+          label: 'Giao việc nhanh',
+          prompt: 'Giúp tôi liệt kê các đầu việc có thể giao cho đồng nghiệp xử lý trước.',
+        },
+        crmPipeline: {
+          label: 'Cơ hội sắp chốt',
+          prompt: 'Tóm tắt các cơ hội bán hàng sắp đến hạn chốt và rủi ro bị chậm.',
+        },
+        crmFollowUps: {
+          label: 'Khách cần theo dõi',
+          prompt: 'Liệt kê khách hàng và đầu mối cần liên hệ lại trong tuần này.',
+        },
+        crmQuotes: {
+          label: 'Báo giá đang mở',
+          prompt: 'Kiểm tra các báo giá đang chờ khách phản hồi và đề xuất bước tiếp theo.',
+        },
+        financeApAr: {
+          label: 'Công nợ quá hạn',
+          prompt: 'Tóm tắt công nợ phải thu 131 và phải trả 331 quá hạn hiện tại.',
+        },
+        financeCashflow: {
+          label: 'Dòng tiền 30 ngày',
+          prompt: 'Dự báo dòng tiền thu chi trong 30 ngày tới và các khoản cần chú ý.',
+        },
+        financeClose: {
+          label: 'Khóa sổ & chứng từ',
+          prompt: 'Kiểm tra chứng từ chờ duyệt và danh mục khóa sổ cuối tháng.',
+        },
+        financeMargin: {
+          label: 'Biên lãi & rủi ro',
+          prompt: 'Phân tích biên lãi gộp và các cảnh báo rủi ro thuế cần lưu ý.',
+        },
+        teamworkPriorities: {
+          label: 'Việc gấp hôm nay',
+          prompt: 'Tổng hợp các việc quá hạn và việc đến hạn hôm nay cần xử lý trước.',
+        },
+        teamworkBlockers: {
+          label: 'Điểm nghẽn dự án',
+          prompt: 'Rà soát các đầu việc đang bị tắc nghẽn hoặc chậm tiến độ trong dự án.',
+        },
+        teamworkNotes: {
+          label: 'Tóm tắt ghi chú',
+          prompt: 'Tóm tắt các ghi chú và biên bản họp gần đây thành danh sách hành động.',
+        },
+        marketingPosts: {
+          label: 'Lịch bài đăng',
+          prompt: 'Rà soát các bài đăng sắp lên lịch và đề xuất nội dung cần hoàn thiện.',
+        },
+        marketingCampaigns: {
+          label: 'Hiệu quả chiến dịch',
+          prompt: 'Tóm tắt hiệu quả quảng cáo và ngân sách marketing tuần này.',
+        },
+        marketingEmail: {
+          label: 'Chiến dịch email',
+          prompt: 'Tóm tắt kết quả các chiến dịch email gần đây và gợi ý cải thiện.',
+        },
+        hrManagerApprovals: {
+          label: 'Đơn từ chờ duyệt',
+          prompt: 'Tổng hợp các đơn nghỉ phép và tăng ca đang chờ quản lý duyệt.',
+        },
+        hrManagerPayroll: {
+          label: 'Kiểm tra kỳ lương',
+          prompt: 'Rà soát bảng công và các mục còn thiếu trước khi chạy bảng lương.',
+        },
+        hrManagerRecruiting: {
+          label: 'Tiến độ tuyển dụng',
+          prompt: 'Tóm tắt các vị trí đang tuyển và ứng viên cần phản hồi sớm.',
+        },
+        hrMemberLeave: {
+          label: 'Phép năm của tôi',
+          prompt: 'Kiểm tra số ngày phép năm còn lại của tôi và hướng dẫn tạo đơn nghỉ phép.',
+        },
+        hrMemberPayslip: {
+          label: 'Giải thích phiếu lương',
+          prompt: 'Giải thích các khoản thu nhập và khấu trừ trong phiếu lương gần nhất của tôi.',
+        },
+        hrMemberAttendance: {
+          label: 'Bảng công tháng này',
+          prompt: 'Tóm tắt lịch sử chấm công tháng này của tôi và các ngày cần bổ sung.',
+        },
+        signWaiting: {
+          label: 'Hồ sơ chờ ký',
+          prompt: 'Liệt kê các hợp đồng và tài liệu đang chờ ký cần nhắc sớm.',
+        },
+        signExpiring: {
+          label: 'Hợp đồng sắp hết hạn',
+          prompt: 'Kiểm tra các tài liệu ký điện tử sắp hết hạn hiệu lực.',
+        },
+        signPrepare: {
+          label: 'Chuẩn bị gửi ký',
+          prompt: 'Hướng dẫn tôi chuẩn bị danh sách người ký và mẫu tài liệu để gửi ký nhanh.',
+        },
+      },
+    },
     aiPill: {
       label: 'Ngân sách AI tháng này: {percent}%',
       short: 'AI {percent}%',
