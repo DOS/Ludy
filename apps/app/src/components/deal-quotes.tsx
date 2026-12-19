@@ -795,13 +795,15 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
     }
   }
   const projectsEnabled = useProjectsAppEnabled();
-  const eligibleProjectQuoteIds = (quotes.data ?? [])
-    .filter(
-      (q) =>
-        q.status === 'accepted' ||
-        isCompletedSignQuoteBannerVisible(q, signEnvelopeByQuote.get(q.id), signEnabled),
-    )
-    .map((q) => q.id);
+  const eligibleProjectQuoteIds = projectsEnabled
+    ? (quotes.data ?? [])
+        .filter(
+          (q) =>
+            q.status === 'accepted' ||
+            isCompletedSignQuoteBannerVisible(q, signEnvelopeByQuote.get(q.id), signEnabled),
+        )
+        .map((q) => q.id)
+    : [];
   const projectQuoteIdChunks: string[][] = [];
   for (let i = 0; i < eligibleProjectQuoteIds.length; i += PROJECT_CRM_SOURCE_LOOKUP_MAX) {
     projectQuoteIdChunks.push(

@@ -109,6 +109,25 @@ export interface QuoteProjectKickoffFormProps {
   onCreated?: ((projectId: string) => void) | undefined;
 }
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+    bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 export function QuoteProjectKickoffForm({
   quote,
   slug,
@@ -132,7 +151,7 @@ export function QuoteProjectKickoffForm({
   const [createMilestonesFromLines, setCreateMilestonesFromLines] = useState(true);
   const [selectedLineNosOverride, setSelectedLineNosOverride] = useState<number[] | null>(null);
   const [enableClientPortal, setEnableClientPortal] = useState(false);
-  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [idempotencyKey, setIdempotencyKey] = useState(() => generateIdempotencyKey());
   const [alreadyLinkedProjectId, setAlreadyLinkedProjectId] = useState<string | null>(null);
   const [alreadyLinkedConflict, setAlreadyLinkedConflict] = useState(false);
 
@@ -164,7 +183,7 @@ export function QuoteProjectKickoffForm({
     setCreateMilestonesFromLines(true);
     setSelectedLineNosOverride(null);
     setEnableClientPortal(false);
-    setIdempotencyKey(crypto.randomUUID());
+    setIdempotencyKey(generateIdempotencyKey());
     setAlreadyLinkedProjectId(null);
     setAlreadyLinkedConflict(false);
     createFromQuote.reset();
@@ -344,7 +363,7 @@ export function QuoteProjectKickoffForm({
           )}
         </div>
         <div className="flex flex-col items-end gap-0.5">
-          <span className="text-[11px] text-subtle-foreground">{t('budgetLabel')}</span>
+          <span className="text-xs text-subtle-foreground">{t('budgetLabel')}</span>
           <Badge
             variant="secondary"
             className="tabular-nums font-medium"
@@ -535,7 +554,7 @@ export function QuoteProjectKickoffForm({
         <Button
           type="submit"
           className="min-h-11"
-          disabled={createFromQuote.isPending}
+          disabled={createFromQuote.isPending || (needsQuoteDetail && quoteDetailQuery.isPending)}
           loading={createFromQuote.isPending}
           data-testid="quote-kickoff-submit-btn"
         >

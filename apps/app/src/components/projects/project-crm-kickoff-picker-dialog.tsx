@@ -32,6 +32,7 @@ import { QuoteProjectKickoffForm } from './quote-project-kickoff-dialog.tsx';
 
 function normalizeSearchText(value: string): string {
   return value
+    .replace(/[đĐ]/g, 'd')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -136,7 +137,7 @@ function ProjectCrmKickoffPickerBody({
 
       {quotesQuery.error && <ErrorText>{errorMessage(quotesQuery.error)}</ErrorText>}
 
-      {quotesQuery.isPending ? (
+      {quotesQuery.isPending || (quoteIds.length > 0 && linkedProjectsQuery.isPending) ? (
         <p className="py-6 text-center text-sm text-muted-foreground" role="status">
           {t('loadingQuotes')}
         </p>

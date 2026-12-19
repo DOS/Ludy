@@ -322,7 +322,7 @@ suite('Wave 32A Slice 2: oRPC projects.byCrmSource & projects.createFromCrmQuote
     const partyId = await withAdmin((c) =>
       c
         .query<{ id: string }>(
-          "INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, 'Khách hàng Beta', 'organization', '0312345602', '456 Hai Bà Trưng') RETURNING id",
+          "INSERT INTO ludy_kernel.party (org_id, name, kind, tax_code, address) VALUES ($1, 'Khách hàng Beta', 'organization', '0312345603', '456 Hai Bà Trưng') RETURNING id",
           [org.orgId],
         )
         .then((r) => r.rows[0]!.id),
