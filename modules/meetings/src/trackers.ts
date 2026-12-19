@@ -142,7 +142,7 @@ export const trackerHits = defineQuery({
       ? segQuery.where(
           'stage',
           '=',
-          sql<string>`CASE WHEN EXISTS (
+          sql<'draft' | 'published'>`CASE WHEN EXISTS (
             SELECT 1
             FROM ludy_meetings.transcript_segment d
             WHERE d.org_id = ${ctx.orgId}::uuid
