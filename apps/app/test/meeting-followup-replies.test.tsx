@@ -20,7 +20,7 @@ type Deferred<T = unknown> = {
   reject: (reason?: unknown) => void;
 };
 
-type QueueItem = { value: unknown } | { error: unknown } | { deferred: Deferred<unknown> };
+type QueueItem = { value: unknown } | { error: unknown } | { deferred: Pick<Deferred<unknown>, 'promise'> };
 
 const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 const modules = vi.hoisted(() => ({ installed: ['kernel', 'social'] as string[] }));
