@@ -254,6 +254,8 @@ const PENDING_TABLES = new Set<string>([
   // #10093 Step 0 (#10112) -> Slice 1 (Wave 31C): ludy_projects.project_handover_pack graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #10092 Step 0 (#10110) -> Slice 1: ludy_projects.sop_playbook and ludy_projects.sop_playbook_run graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #10250 Step 0 (#10264) -> Slice 1 (Wave 32B): ludy_projects.portal_document_request graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
+  // #10401 (Projects Wave 33B Slice 1, Step 0): scope change orders (Phat sinh du an) under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true. Lands before its table.
+  'ludy_projects.project_change_order',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -489,6 +491,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_automation_rule', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_automation_run', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6621, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_calendar_feed', () => 'false'], // Per-project member ICS feed (#9409, ADR-0037); owner-only in user context, agent contexts read none.
+  ['ludy_projects.project_change_order', () => 'false'], // Projects Scope Change Orders (#10401, Wave 33B Slice 1 Step 0); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_attachment', () => 'false'], // Projects Comms v2 Wave 17D (#8340); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_comms_bookmark', () => 'false'], // Author-only personal Comms message bookmarks (#8340); owner-only in user context, agent contexts read none.
   ['ludy_projects.project_comms_channel', () => 'false'], // Projects Comms Wave 15G (#7715 / #7716 / #7717); read in user and system contexts only, agent contexts read none.
@@ -900,6 +903,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
   'ludy_projects.portal_document_request',
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_change_order',
   'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
   'ludy_projects.project_comms_message',
@@ -926,6 +930,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
 // to the project owner / org owner / org admin; invariant write controls use a project owned by the test member while reads stay tested on a plain project_member.
 const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_automation_rule',
+  'ludy_projects.project_change_order',
   'ludy_projects.project_custom_field',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
@@ -951,6 +956,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.project_change_order', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_message', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -8844,6 +8850,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 33B Slice 1 (#10401, Step 0): scope change orders under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_change_order': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix change order'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          seq_no: 1,
+          code: 'CO-001',
+          title: 'RLS matrix change order',
+          amount_delta: '1500000.00',
+          hours_delta_minutes: 120,
+          schedule_delta_days: 3,
+          status: 'draft',
+          tainted: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // Projects v2 (#2605, step 0 via #4360): per-project custom board columns mapped to canonical task statuses; lands in PENDING_TABLES before its migration.
   'ludy_projects.project_column': {
     make: (o) => {
@@ -12823,6 +12853,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               .rows.map((r) => r.org)
               .sort();
 
+          let freshSeqNo = 1;
           const freshRowValues = (
             baseRow: Values,
             actorUserId: string,
@@ -12842,6 +12873,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
               ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
+              ...('seq_no' in baseRow
+                ? (() => {
+                    const nextSeq = ++freshSeqNo;
+                    return {
+                      seq_no: nextSeq,
+                      ...('code' in baseRow ? { code: `CO-${String(nextSeq).padStart(3, '0')}` } : {}),
+                    };
+                  })()
+                : {}),
               ...('hook_key_hash' in baseRow ? { hook_key_hash: hex64() } : {}),
               ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
               ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),
