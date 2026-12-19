@@ -26,14 +26,21 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
-import type { CachedMyWorkSnapshot, CachedMyWorkTodo } from './cache.ts';
+import type {
+  CachedMyWorkSnapshot,
+  CachedMyWorkTodo,
+  CachedProjectAlertsSnapshot,
+} from './cache.ts';
 import {
   applyTodoCompletedToSnapshot,
   applyTodoRescheduledToSnapshot,
   canUseTeamwork,
   completeMyWorkTodo,
+  countProjectAlerts,
   groupMyWorkItems,
+  isOrgManagerRole,
   loadMyWorkFromServer,
+  loadProjectAlertsFromServer,
   rescheduleMyWorkTodo,
   resolveDeviceTimeZone,
   resolveTeamworkDeepLink,
@@ -42,6 +49,7 @@ import {
   type TeamworkSubTab,
 } from './model.ts';
 import { MyWorkMobileView, type TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
+import { ProjectsAlertsView } from './ProjectsAlertsView.tsx';
 import {
   MAX_OFFLINE_CAPTURE_ITEMS,
   flushTeamworkCaptureQueue,
@@ -66,8 +74,12 @@ export interface TeamworkWorkspaceScreenProps {
   initialTeamworkRoute?: TeamworkDeepLinkRoute | null;
   onInitialTeamworkRouteConsumed?: () => void;
   onPendingCountChange?: (count: number) => void;
+  onAlertCountChange?: (count: number) => void;
+  onOpenApprovals?: () => void;
   /** Extension slot reserved for Slice 3 @Vy Mobile Daily Brief; core works 100% when omitted. */
   dailyBriefSlot?: ReactNode;
+  /** Render-prop variant for Slice 3 @Vy Mobile Daily Brief to read live alert/sync counts. */
+  renderDailyBriefSlot?: (context: { alertCount: number; pendingSyncCount: number }) => ReactNode;
 }
 
 export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
@@ -85,7 +97,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     initialTeamworkRoute = null,
     onInitialTeamworkRouteConsumed,
     onPendingCountChange,
+    onAlertCountChange,
+    onOpenApprovals,
     dailyBriefSlot,
+    renderDailyBriefSlot,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -97,6 +112,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [captureDefaultKind, setCaptureDefaultKind] = useState<OfflineCaptureKind>('todo');
   const [activeProjectFilterId, setActiveProjectFilterId] = useState<string | null>(null);
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMyWorkSnapshot | null>(null);
+  const [cachedAlerts, setCachedAlerts] = useState<CachedProjectAlertsSnapshot | null>(null);
   const [verifiedOrgId, setVerifiedOrgId] = useState<string | null>(orgId);
   const [queuedItems, setQueuedItems] = useState<QueuedTeamworkCaptureItem[]>([]);
   const [submittingCapture, setSubmittingCapture] = useState(false);
@@ -134,12 +150,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setTodayIso(todayIsoInTimeZone(timeZone));
   }, [timeZone, isActiveTab]);
 
-  // Hydrate encrypted My Work cache and offline quick-capture queue for this exact (serverUrl, orgId, userId) scope.
+  // Hydrate encrypted My Work cache, Project Alerts cache, and offline quick-capture queue for this exact (serverUrl, orgId, userId) scope.
   useEffect(() => {
     let cancelled = false;
     setHydratingLocal(true);
     setVerifiedOrgId(orgId);
     setCachedSnapshot(null);
+    setCachedAlerts(null);
     setQueuedItems([]);
     onPendingCountChange?.(0);
 
@@ -152,8 +169,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       try {
         let resolvedOrg = orgId;
         let loadedSnapshot: CachedMyWorkSnapshot | null = null;
+        let loadedAlerts: CachedProjectAlertsSnapshot | null = null;
         if (resolvedOrg) {
           loadedSnapshot = await teamworkCache.load({
+            serverUrl,
+            orgId: resolvedOrg,
+            userId,
+          });
+          loadedAlerts = await teamworkCache.loadAlerts({
             serverUrl,
             orgId: resolvedOrg,
             userId,
@@ -161,6 +184,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         } else {
           resolvedOrg = await teamworkCache.resolveVerifiedOrgId(serverUrl, orgSlug, userId);
           loadedSnapshot = await teamworkCache.loadByVerifiedSlug(serverUrl, orgSlug, userId);
+          loadedAlerts = await teamworkCache.loadAlertsByVerifiedSlug(serverUrl, orgSlug, userId);
         }
 
         const loadedQueue = resolvedOrg
@@ -175,6 +199,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         if (cancelled) return;
         setVerifiedOrgId(resolvedOrg);
         setCachedSnapshot(loadedSnapshot);
+        setCachedAlerts(loadedAlerts);
         setQueuedItems(loadedQueue);
         onPendingCountChange?.(loadedQueue.length);
       } finally {
@@ -205,6 +230,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const myWorkQueryKey = useMemo(
     () => ['teamwork', 'myWork', serverUrl, orgId ?? '', orgSlug, userId ?? '', timeZone] as const,
     [serverUrl, orgId, orgSlug, userId, timeZone],
+  );
+
+  const alertsQueryKey = useMemo(
+    () => ['teamwork', 'projectAlerts', serverUrl, orgId ?? '', orgSlug, userId ?? '', role] as const,
+    [serverUrl, orgId, orgSlug, userId, role],
   );
 
   const myWorkQuery = useQuery({
@@ -247,6 +277,52 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           await teamworkCache.save(snapshotData, { expectedEpoch: startEpoch });
         } catch {
           // Cache persistence is best-effort and must never hide fresh server data.
+        }
+      }
+      return outcome;
+    },
+  });
+
+  const alertsQuery = useQuery({
+    queryKey: alertsQueryKey,
+    enabled: Boolean(allowed && !isReadOnly && orgId && userId),
+    retry: false,
+    queryFn: async () => {
+      if (!orgId || !userId) {
+        return { ok: false as const, kind: 'auth' as const, code: null, message: null };
+      }
+      const startAlertsEpoch = teamworkCache.alertsEpoch();
+      const outcome = await loadProjectAlertsFromServer({
+        client,
+        role,
+        serverUrl,
+        orgId,
+        orgSlug,
+        userId,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!outcome.ok) {
+        if (
+          outcome.kind === 'auth' ||
+          outcome.kind === 'forbidden' ||
+          outcome.kind === 'module-disabled'
+        ) {
+          void teamworkCache.clearAlertsScope({ serverUrl, orgId, userId });
+          if (isScopeStillActive()) {
+            setCachedAlerts(null);
+          }
+        }
+        return outcome;
+      }
+      if (isScopeStillActive()) {
+        setCachedAlerts(outcome.value);
+        if (!outcome.partial) {
+          const { v: _version, ...withoutVersion } = outcome.value;
+          try {
+            await teamworkCache.saveAlerts(withoutVersion, { expectedEpoch: startAlertsEpoch });
+          } catch {
+            // Cache persistence is best-effort and must never hide live alerts.
+          }
         }
       }
       return outcome;
@@ -361,12 +437,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTodayIso(todayIsoInTimeZone(timeZone));
       if (!allowed || isReadOnly || !effectiveOrgId || !userId) return;
       void qc.invalidateQueries({ queryKey: myWorkQueryKey });
+      void qc.invalidateQueries({ queryKey: alertsQueryKey });
       if (queuedItemsRef.current.some((item) => item.status === 'pending')) {
         void runQueueFlush({ forceRetry: false, showFeedback: false });
       }
     });
     return () => subscription.remove();
-  }, [allowed, isReadOnly, effectiveOrgId, userId, runQueueFlush, timeZone, qc, myWorkQueryKey]);
+  }, [allowed, isReadOnly, effectiveOrgId, userId, runQueueFlush, timeZone, qc, myWorkQueryKey, alertsQueryKey]);
 
   async function handleVerifyMfa() {
     if (verifyingMfa) return;
@@ -384,7 +461,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         );
         return;
       }
-      await myWorkQuery.refetch();
+      await Promise.all([myWorkQuery.refetch(), alertsQuery.refetch()]);
       if (queuedItems.length > 0) {
         await runQueueFlush({ forceRetry: true, showFeedback: true });
       }
@@ -660,6 +737,34 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const serverOffline = Boolean(queryOutcome && !queryOutcome.ok && queryOutcome.kind === 'offline');
   const isOfflineOrReadOnly = isReadOnly || serverOffline;
 
+  const alertsOutcome = alertsQuery.data;
+  const alertsServerOffline = Boolean(
+    alertsOutcome && !alertsOutcome.ok && alertsOutcome.kind === 'offline',
+  );
+  const alertsOfflineOrReadOnly = isReadOnly || alertsServerOffline;
+  const cachedManagerStillValid =
+    cachedAlerts?.isManagerScoped === true &&
+    typeof cachedAlerts.cachedRole === 'string' &&
+    cachedAlerts.cachedRole === role;
+  const isManagerScoped = isOrgManagerRole(role) || cachedManagerStillValid;
+
+  const alertCount = useMemo(
+    () => countProjectAlerts(cachedAlerts, { isManagerScoped }),
+    [cachedAlerts, isManagerScoped],
+  );
+
+  useEffect(() => {
+    onAlertCountChange?.(alertCount);
+  }, [alertCount, onAlertCountChange]);
+
+  const resolvedDailyBriefSlot = useMemo(
+    () =>
+      renderDailyBriefSlot
+        ? renderDailyBriefSlot({ alertCount, pendingSyncCount: queuedItems.length })
+        : dailyBriefSlot,
+    [renderDailyBriefSlot, dailyBriefSlot, alertCount, queuedItems.length],
+  );
+
   const grouped = useMemo(
     () =>
       groupMyWorkItems({
@@ -691,11 +796,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     !isReadOnly && queryOutcome && !queryOutcome.ok && queryOutcome.kind !== 'offline'
       ? queryOutcome
       : null;
-  const accessBlocked =
+  const orgAccessBlocked =
     blockingError !== null &&
-    (blockingError.kind === 'forbidden' ||
-      blockingError.kind === 'module-disabled' ||
-      blockingError.kind === 'auth');
+    (blockingError.kind === 'forbidden' || blockingError.kind === 'auth');
+  const notesModuleDisabled =
+    blockingError !== null && blockingError.kind === 'module-disabled';
 
   return (
     <View style={{ flex: 1, backgroundColor: palette.background }}>
@@ -704,7 +809,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           <View style={{ flex: 1 }}>
             <Title>{t('teamwork.title')}</Title>
           </View>
-          {!accessBlocked ? (
+          {!orgAccessBlocked && !notesModuleDisabled ? (
             <PrimaryButton
               label={t('teamwork.quickAddTrigger')}
               accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
@@ -716,7 +821,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           ) : null}
         </View>
 
-        {!accessBlocked ? (
+        {!orgAccessBlocked ? (
           <View style={styles.actionsRow} accessibilityRole="tablist">
             <ChoiceChip
               accessibilityRole="tab"
@@ -727,18 +832,33 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             <ChoiceChip
               accessibilityRole="tab"
               label={
-                queuedItems.length > 0
-                  ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
-                  : t('teamwork.tabs.quickCapture')
+                alertCount > 0
+                  ? t('teamwork.tabs.alertsBadge', { count: String(alertCount) })
+                  : t('teamwork.tabs.alerts')
               }
-              selected={subTab === 'quick-capture'}
-              onPress={() => setSubTab('quick-capture')}
+              selected={subTab === 'alerts'}
+              onPress={() => setSubTab('alerts')}
             />
+            {!notesModuleDisabled ? (
+              <ChoiceChip
+                accessibilityRole="tab"
+                label={
+                  queuedItems.length > 0
+                    ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
+                    : t('teamwork.tabs.quickCapture')
+                }
+                selected={subTab === 'quick-capture'}
+                onPress={() => setSubTab('quick-capture')}
+              />
+            ) : null}
           </View>
         ) : null}
       </View>
 
-      {blockingError && (accessBlocked || subTab !== 'quick-capture') ? (
+      {blockingError &&
+      (orgAccessBlocked ||
+        subTab === 'my-work' ||
+        (subTab === 'quick-capture' && notesModuleDisabled)) ? (
         <View style={[styles.scrollContent, { flex: 1 }]}>
           <Banner tone="danger">
             <Body tone="danger">
@@ -772,6 +892,118 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             </View>
           </Banner>
         </View>
+      ) : subTab === 'alerts' ? (
+        !isReadOnly && alertsOutcome && !alertsOutcome.ok && alertsOutcome.kind === 'module-disabled' ? (
+          <View style={[styles.scrollContent, { flex: 1 }]}>
+            <Banner tone="info">
+              <Body>{t('teamwork.alerts.moduleOff')}</Body>
+              <View style={styles.actionsRow}>
+                {onOpenApprovals ? (
+                  <PrimaryButton
+                    label={t('teamwork.alerts.openApprovals')}
+                    accessibilityLabel={t('teamwork.alerts.openApprovalsA11y')}
+                    onPress={onOpenApprovals}
+                  />
+                ) : null}
+                <SecondaryButton
+                  label={t('teamwork.alerts.backToMyWork')}
+                  onPress={() => setSubTab('my-work')}
+                />
+              </View>
+            </Banner>
+          </View>
+        ) : !isReadOnly &&
+          alertsOutcome &&
+          !alertsOutcome.ok &&
+          alertsOutcome.kind !== 'offline' &&
+          (alertsOutcome.kind === 'mfa' ||
+            alertsOutcome.kind === 'auth' ||
+            alertsOutcome.kind === 'forbidden' ||
+            !cachedAlerts) ? (
+          <View style={[styles.scrollContent, { flex: 1 }]}>
+            <Banner tone="danger">
+              <Body tone="danger">
+                {alertsOutcome.kind === 'mfa'
+                  ? t('teamwork.error.mfa')
+                  : alertsOutcome.kind === 'forbidden'
+                    ? t('teamwork.error.forbidden')
+                    : alertsOutcome.kind === 'auth'
+                      ? t('teamwork.error.auth')
+                      : t('teamwork.alerts.errorGeneric')}
+              </Body>
+              {mfaFeedback ? <Body tone="warning">{mfaFeedback}</Body> : null}
+              <View style={styles.actionsRow}>
+                {alertsOutcome.kind === 'mfa' ? (
+                  <PrimaryButton
+                    label={verifyingMfa ? t('stepUp.verifying') : t('stepUp.verifyButton')}
+                    busy={verifyingMfa}
+                    onPress={() => void handleVerifyMfa()}
+                  />
+                ) : (
+                  <PrimaryButton
+                    label={t('teamwork.refresh')}
+                    onPress={() => void alertsQuery.refetch()}
+                  />
+                )}
+                {canSwitchOrg ? (
+                  <SecondaryButton label={t('account.switchOrg')} onPress={onSwitchOrg} />
+                ) : null}
+              </View>
+            </Banner>
+          </View>
+        ) : (hydratingLocal || (!isReadOnly && alertsQuery.isPending)) && !cachedAlerts ? (
+          <View style={[styles.scrollContent, { alignItems: 'center', paddingTop: 32 }]}>
+            <ActivityIndicator accessibilityLabel={t('teamwork.alerts.loading')} />
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.alerts.loading')}
+            </Text>
+          </View>
+        ) : alertsOfflineOrReadOnly && !cachedAlerts ? (
+          <View style={[styles.scrollContent, { flex: 1 }]}>
+            <Banner tone="warn">
+              <Body tone="warning">{t('teamwork.alerts.offlineNoCache')}</Body>
+              <View style={styles.actionsRow}>
+                {onOpenApprovals ? (
+                  <PrimaryButton
+                    label={t('teamwork.alerts.openApprovals')}
+                    accessibilityLabel={t('teamwork.alerts.openApprovalsA11y')}
+                    onPress={onOpenApprovals}
+                  />
+                ) : null}
+                {!isReadOnly ? (
+                  <SecondaryButton
+                    label={t('teamwork.refresh')}
+                    onPress={() => void alertsQuery.refetch()}
+                  />
+                ) : null}
+              </View>
+            </Banner>
+          </View>
+        ) : (
+          <ProjectsAlertsView
+            locale={locale}
+            snapshot={cachedAlerts}
+            isManagerScoped={isManagerScoped}
+            refreshing={alertsQuery.isRefetching}
+            isOfflineOrReadOnly={alertsOfflineOrReadOnly}
+            errorBannerText={
+              !isReadOnly &&
+              alertsOutcome &&
+              ((!alertsOutcome.ok && alertsOutcome.kind === 'generic') ||
+                (alertsOutcome.ok && alertsOutcome.partial))
+                ? t('teamwork.alerts.errorGeneric')
+                : null
+            }
+            dailyBriefSlot={resolvedDailyBriefSlot}
+            onRefresh={() => {
+              if (!isReadOnly) {
+                void alertsQuery.refetch();
+              }
+            }}
+            onOpenApprovals={onOpenApprovals}
+            onOpenMyWork={() => setSubTab('my-work')}
+          />
+        )
       ) : subTab === 'quick-capture' ? (
         <QuickCaptureSheet
           locale={locale}
@@ -827,7 +1059,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           completingTodoId={completingTodoId}
           reschedulingTodoId={reschedulingTodoId}
           feedback={myWorkFeedback}
-          dailyBriefSlot={dailyBriefSlot}
+          dailyBriefSlot={resolvedDailyBriefSlot}
           onRefresh={() => {
             setTodayIso(todayIsoInTimeZone(timeZone));
             if (!isReadOnly) {

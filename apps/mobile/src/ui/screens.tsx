@@ -936,6 +936,7 @@ export function HomeScreen(props: {
             isReadOnly={isReadOnly}
             locale={locale}
             onInitialTeamworkRouteConsumed={handleInitialTeamworkRouteConsumed}
+            onOpenApprovals={() => setActiveTab('approvals')}
             onPendingCountChange={setTeamworkPendingCount}
             onSwitchOrg={activeWorkspace.onSwitchOrg}
             orgId={activeWorkspace.orgId}
