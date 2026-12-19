@@ -1257,21 +1257,21 @@ async function computeRaiseSimulation(
       const calc = calculatePerWorkedDayAllowance({
         code: row.code,
         dailyRate: row.amount,
-        dailyExemptRate: row.tax_exempt_amount,
+        dailyTaxExemptRate: row.tax_exempt_amount,
         workedDays: workingDays,
         prorateCapDays: row.prorate_cap_days,
         month,
       });
-      if (money(row.tax_exempt_amount).times(calc.effectiveDays).greaterThan(capInfo.cap)) {
+      if (calc.capExceeded) {
         allowanceCapExceededCount += 1;
       }
-      entry.total = entry.total.plus(calc.grossAmount);
+      entry.total = entry.total.plus(calc.amount);
       entry.exempt = entry.exempt.plus(calc.taxExemptAmount);
       entry.taxable = entry.taxable.plus(calc.taxableAmount);
       if (entry.items.length < 20) {
         entry.items.push({
           label: row.label,
-          amount: calc.grossAmount,
+          amount: calc.amount,
           type: row.code === 'lunch' ? 'meal_cash' : 'other',
           namedInContract: row.named_in_contract,
           code: row.code,

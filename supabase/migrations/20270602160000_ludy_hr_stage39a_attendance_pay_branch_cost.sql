@@ -239,7 +239,8 @@ BEGIN
     END IF;
   END IF;
 
-  IF NEW.work_location_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.work_location_id IS DISTINCT FROM OLD.work_location_id) THEN
+  IF NEW.work_location_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.work_location_id IS DISTINCT FROM OLD.work_location_id OR (NEW.active = true AND OLD.active = false)) THEN
     SELECT wl.legal_entity_id, wl.archived_at
       INTO v_loc_entity, v_loc_archived
       FROM ludy_hr.work_location wl
@@ -250,7 +251,8 @@ BEGIN
     END IF;
   END IF;
 
-  IF NEW.department_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.department_id IS DISTINCT FROM OLD.department_id) THEN
+  IF NEW.department_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.department_id IS DISTINCT FROM OLD.department_id OR (NEW.active = true AND OLD.active = false)) THEN
     SELECT d.legal_entity_id, d.archived_at
       INTO v_dept_entity, v_dept_archived
       FROM ludy_hr.department d
@@ -364,7 +366,16 @@ BEGIN
     'CREATE POLICY attendance_bonus_policy_select ON ludy_hr.attendance_bonus_policy AS RESTRICTIVE FOR SELECT TO ludy_tenant '
     'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
     '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = attendance_bonus_policy.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
-    '  OR (attendance_bonus_policy.active = true AND ludy_hr.is_active_linked_employee(attendance_bonus_policy.org_id, attendance_bonus_policy.legal_entity_id))'
+    '  OR (attendance_bonus_policy.active = true'
+    '      AND EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = attendance_bonus_policy.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role = ''member'')'
+    '      AND EXISTS (SELECT 1 FROM ludy_hr.payroll_employee e'
+    '                  WHERE e.org_id = attendance_bonus_policy.org_id'
+    '                    AND e.legal_entity_id = attendance_bonus_policy.legal_entity_id'
+    '                    AND e.user_id = (SELECT ludy_kernel.ctx_user_id())'
+    '                    AND e.erased_at IS NULL'
+    '                    AND e.status = ''active'''
+    '                    AND (attendance_bonus_policy.work_location_id IS NULL OR e.home_location_id = attendance_bonus_policy.work_location_id)'
+    '                    AND (attendance_bonus_policy.department_id IS NULL OR e.department_id = attendance_bonus_policy.department_id)))'
     '))';
 
   EXECUTE 'DROP POLICY IF EXISTS attendance_bonus_policy_insert ON ludy_hr.attendance_bonus_policy';
@@ -452,6 +463,7 @@ AS $$
 DECLARE
   v_run_status text;
   v_run_month text;
+  v_is_freeze_only boolean := false;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF OLD.frozen_at IS NOT NULL THEN
@@ -466,12 +478,32 @@ BEGIN
        OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
       RAISE EXCEPTION 'HR_BRANCH_ALLOCATION_IMMUTABLE_COLUMN' USING ERRCODE = '23514';
     END IF;
+    v_is_freeze_only :=
+      NEW.frozen_at IS NOT NULL
+      AND NEW.employee_count IS NOT DISTINCT FROM OLD.employee_count
+      AND NEW.gross_vnd IS NOT DISTINCT FROM OLD.gross_vnd
+      AND NEW.employer_bhxh_vnd IS NOT DISTINCT FROM OLD.employer_bhxh_vnd
+      AND NEW.employer_bhyt_vnd IS NOT DISTINCT FROM OLD.employer_bhyt_vnd
+      AND NEW.employer_bhtn_vnd IS NOT DISTINCT FROM OLD.employer_bhtn_vnd
+      AND NEW.employer_union_vnd IS NOT DISTINCT FROM OLD.employer_union_vnd
+      AND NEW.overtime_vnd IS NOT DISTINCT FROM OLD.overtime_vnd
+      AND NEW.attendance_bonus_vnd IS NOT DISTINCT FROM OLD.attendance_bonus_vnd
+      AND NEW.per_day_allowance_vnd IS NOT DISTINCT FROM OLD.per_day_allowance_vnd
+      AND NEW.net_vnd IS NOT DISTINCT FROM OLD.net_vnd
+      AND NEW.employer_cost_vnd IS NOT DISTINCT FROM OLD.employer_cost_vnd
+      AND NEW.floater_hours_lent IS NOT DISTINCT FROM OLD.floater_hours_lent
+      AND NEW.floater_hours_borrowed IS NOT DISTINCT FROM OLD.floater_hours_borrowed
+      AND NEW.floater_cost_lent_vnd IS NOT DISTINCT FROM OLD.floater_cost_lent_vnd
+      AND NEW.floater_cost_borrowed_vnd IS NOT DISTINCT FROM OLD.floater_cost_borrowed_vnd
+      AND NEW.allocation_method IS NOT DISTINCT FROM OLD.allocation_method
+      AND NEW.computed_at IS NOT DISTINCT FROM OLD.computed_at;
   END IF;
 
   SELECT r.status, r.month
     INTO v_run_status, v_run_month
     FROM ludy_hr.payroll_run r
    WHERE r.org_id = NEW.org_id
+     AND r.legal_entity_id = NEW.legal_entity_id
      AND r.id = NEW.run_id;
 
   -- Unauthorized or cross-org INSERT cannot see the run under SECURITY INVOKER; let RLS WITH CHECK refuse with 42501.
@@ -479,7 +511,7 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF v_run_status IS DISTINCT FROM 'draft' THEN
+  IF v_run_status IS DISTINCT FROM 'draft' AND NOT (TG_OP = 'UPDATE' AND v_is_freeze_only AND v_run_status IS NOT NULL) THEN
     RAISE EXCEPTION 'HR_BRANCH_ALLOCATION_RUN_FROZEN' USING ERRCODE = '42501';
   END IF;
 

@@ -2,9 +2,10 @@
 // Stage 39A S39A-1 DB integration tests (#10359, docs/plan/payroll.md section 38) on real PostgreSQL 17:
 // 1. Recurring allowance calc_basis ('flat_monthly' default vs 'per_worked_day' + prorate_cap_days),
 //    CHECK constraints, draft payroll sync (no double-proration + 1,200,000 VND lunch PIT cap split),
-//    and self-service read-only view.
+//    automatic per_worked_day re-evaluation on unpaidLeaveDays change, and self-service read-only view.
 // 2. Attendance bonus ("Chuyen can") policy CRUD, partial active scope uniqueness (NULLS NOT DISTINCT),
-//    archived branch/department rejection, zero raw VND in audit_event, and role/tenant RLS.
+//    archived branch/department rejection, zero raw VND in audit_event, and scoped role/tenant RLS
+//    (linked active member sees only org-wide + own branch/dept active policies, never another branch/dept).
 // 3. Multi-branch payroll cost allocation (`ludy_hr.payroll_branch_allocation`) strict owner/admin-only RLS
 //    (branch managers, linked active employees, members, viewers, and other orgs denied), draft/freeze write guard,
 //    and DELETE denial.
@@ -16,17 +17,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  HrAttendanceBonusPolicyActionResult,
-  HrAttendanceBonusPolicyView,
-  HrDepartmentWritten,
-  HrRecurringAllowanceActionResult,
-  HrRecurringAllowanceView,
-  HrRunSheet,
-  HrRunWritten,
-  HrSelfCompensationResult,
-  HrWorkLocationView,
-  HrWritten,
+import {
+  zHrPayrollInputs,
+  type HrAttendanceBonusPolicyActionResult,
+  type HrAttendanceBonusPolicyView,
+  type HrDepartmentWritten,
+  type HrRecurringAllowanceActionResult,
+  type HrRecurringAllowanceView,
+  type HrRunSheet,
+  type HrRunWritten,
+  type HrSelfCompensationResult,
+  type HrWorkLocationView,
+  type HrWritten,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -37,7 +39,7 @@ import {
   sha256Hex,
   type BlobStore,
 } from '@ludy/kernel-runtime';
-import { setRuleStatus } from '@ludy/l10n-vn';
+import { setRuleStatus, type PayrollBreakdown } from '@ludy/l10n-vn';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -207,15 +209,20 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
     await rootPool.end();
   });
 
-  it('covers per_worked_day recurring allowances, attendance bonus policy CRUD/RLS, strict owner/admin branch allocation RLS/freeze guards, and org_purge', async () => {
+  it('covers per_worked_day recurring allowances, attendance bonus policy CRUD/scoped RLS, strict owner/admin branch allocation RLS/freeze guards, and org_purge', async () => {
     const o = await setupOrg();
     const o2 = await setupOrg();
 
-    // 1. Setup branch, department, and employees
+    // 1. Setup branches, departments, and linked employee
     const locQ1 = await o.exec<HrWorkLocationView>(o.owner, 'hr.workLocation.create', {
       code: 'CN-Q1',
       name: 'Chi nhanh Quan 1',
       address: '123 Le Loi, Q1',
+    });
+    const locQ7 = await o.exec<HrWorkLocationView>(o.owner, 'hr.workLocation.create', {
+      code: 'CN-Q7',
+      name: 'Chi nhanh Quan 7',
+      address: '456 Nguyen Van Linh, Q7',
     });
     await o.exec<HrWorkLocationView>(o.owner, 'hr.workLocation.setManager', {
       locationId: locQ1.id,
@@ -229,12 +236,15 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
 
     const deptSales = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
       name: 'Kinh doanh',
-      payFunction: 'selling',
+      payFunction: 'sales',
+    });
+    const deptOps = await o.exec<HrDepartmentWritten>(o.owner, 'hr.department.add', {
+      name: 'Van hanh',
+      payFunction: 'production',
     });
 
     const empRes = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
       displayName: 'Nguyen Van An',
-      userId: o.staffLinked,
       homeLocationId: locQ1.id,
       departmentId: deptSales.departmentId,
       employment: {
@@ -245,6 +255,17 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
       },
     });
     const empId = empRes.employeeId as string;
+    await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.link_member', {
+      employeeId: empId,
+      userId: o.staffLinked,
+    });
+
+    const defaultLeId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 ORDER BY is_default DESC, id ASC LIMIT 1`,
+        [o.orgId],
+      )
+    ).rows[0]!.id;
 
     // 2. Recurring allowance: flat_monthly default (backward compatibility) + per_worked_day + prorateCapDays
     const flatPhone = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
@@ -256,7 +277,7 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
     });
     const dailyLunch = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
       employeeId: empId,
-      code: 'meal',
+      code: 'lunch',
       label: 'Tien an trua theo ngay cong',
       amount: '60000',
       calcBasis: 'per_worked_day',
@@ -279,7 +300,7 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
         `UPDATE ludy_hr.recurring_allowance SET prorate_cap_days = 20 WHERE org_id = $1 AND id = $2`,
         [o.orgId, flatPhone.allowanceId],
       ),
-    ).rejects.toThrow(/recurring_allowance_prorate_cap_basis_chk/);
+    ).rejects.toThrow(/recurring_allowance_calc_basis_cap_ck/);
 
     const listedAllowances = await o.query<HrRecurringAllowanceView[]>(o.owner, 'hr.payroll.allowance.list', {
       employeeId: empId,
@@ -306,41 +327,42 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
     const sheetFull = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
     const lineFull = sheetFull.lines.find((l) => l.employeeId === empId);
     expect(lineFull).toBeTruthy();
-    const lunchInput = lineFull!.inputs.allowances.find((a) => a.code === 'meal');
-    expect(lunchInput).toMatchObject({
+    const parsedFull = zHrPayrollInputs.parse(lineFull!.inputs);
+    const lunchInputFull = parsedFull.allowances.find((a) => a.code === 'lunch');
+    expect(lunchInputFull).toMatchObject({
       amount: '1320000',
-      taxExemptAmount: '1200000',
+      exemptAmount: '1200000',
       calcBasis: 'per_worked_day',
       prorateWithBase: false,
     });
 
-    // Reduce workedDays on the draft line to 20 -> monthly base is prorated (20/26),
-    // while per_worked_day lunch is re-evaluated as 60,000 * 20 = 1,200,000 (NOT double-prorated by 20/26!)
-    await o.exec(o.owner, 'hr.payroll.line.update', {
+    // Set unpaidLeaveDays = '6' (20 worked days out of 26) via hr.payroll.line.inputs.set:
+    // - monthly base & flat phone allowance ARE prorated (500,000 * 20/26 = 384,615)
+    // - per_worked_day lunch is automatically re-evaluated as 60,000 * 20 = 1,200,000 (100% PIT-exempt, NOT double-prorated!)
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.line.inputs.set', {
       lineId: lineFull!.id,
-      patch: {
-        workedDays: '20',
-        allowances: [
-          ...lineFull!.inputs.allowances.filter((a) => a.code !== 'meal'),
-          {
-            code: 'meal',
-            label: 'Tien an trua theo ngay cong',
-            amount: '1200000',
-            taxExemptAmount: '1200000',
-            namedInContract: true,
-            calcBasis: 'per_worked_day',
-            prorateWithBase: false,
-          },
-        ],
+      inputs: {
+        ...parsedFull,
+        unpaidLeaveDays: '6',
       },
     });
     const sheet20 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: run.runId });
     const line20 = sheet20.lines.find((l) => l.employeeId === empId);
     expect(line20).toBeTruthy();
-    // Flat phone (500,000 * 20/26 = 384,615) + per-day lunch (1,200,000 unprorated) = 1,584,615
-    expect(line20!.breakdown.pay.allowancesPaid).toBe('1584615');
+    const parsed20 = zHrPayrollInputs.parse(line20!.inputs);
+    expect(parsed20.allowances.find((a) => a.code === 'lunch')).toMatchObject({
+      amount: '1200000',
+      exemptAmount: '1200000',
+      calcBasis: 'per_worked_day',
+      prorateWithBase: false,
+    });
+    const breakdown20 = line20!.breakdown as unknown as PayrollBreakdown;
+    const phonePaid = breakdown20.pay.allowances.find((a) => a.label === 'Phu cap dien thoai')?.paid;
+    const lunchPaid = breakdown20.pay.allowances.find((a) => a.label === 'Tien an trua theo ngay cong')?.paid;
+    expect(phonePaid).toBe('384615');
+    expect(lunchPaid).toBe('1200000');
 
-    // 3. Attendance bonus policy CRUD, uniqueness, archived scope validation, audit privacy, and RLS
+    // 3. Attendance bonus policy CRUD, uniqueness, archived scope validation, audit privacy, and scoped RLS
     const orgWidePolicy = await o.exec<HrAttendanceBonusPolicyActionResult>(
       o.owner,
       'hr.payroll.attendance_bonus_policy.create',
@@ -365,8 +387,8 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
       }),
     ).rejects.toMatchObject({ code: 'HR_ATTENDANCE_BONUS_POLICY_CONFLICT', status: 409 });
 
-    // Branch + department specific policy succeeds alongside org-wide policy
-    const branchPolicy = await o.exec<HrAttendanceBonusPolicyActionResult>(
+    // Branch + department specific policies: Q1/Sales (matches staffLinked), Q7 (other branch), Ops (other dept)
+    const branchQ1SalesPolicy = await o.exec<HrAttendanceBonusPolicyActionResult>(
       o.admin,
       'hr.payroll.attendance_bonus_policy.create',
       {
@@ -380,7 +402,24 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
         minWorkedDays: '24',
       },
     );
-    expect(branchPolicy.active).toBe(true);
+    const branchQ7Policy = await o.exec<HrAttendanceBonusPolicyActionResult>(
+      o.admin,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        name: 'Thuong chuyen can Q7',
+        bonusAmount: '820000',
+        workLocationId: locQ7.id,
+      },
+    );
+    const deptOpsPolicy = await o.exec<HrAttendanceBonusPolicyActionResult>(
+      o.admin,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        name: 'Thuong chuyen can Van hanh',
+        bonusAmount: '880000',
+        departmentId: deptOps.departmentId,
+      },
+    );
 
     // Archived work_location is rejected with 422
     await expect(
@@ -418,10 +457,12 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
     );
     expect(replacementPolicy.active).toBe(true);
 
-    const policies = await o.query<HrAttendanceBonusPolicyView[]>(o.owner, 'hr.payroll.attendance_bonus_policy.list', {
-      activeOnly: true,
-    });
-    expect(policies.map((p) => p.id).sort()).toEqual([branchPolicy.policyId, replacementPolicy.policyId].sort());
+    const activeOrgWide = await o.query<HrAttendanceBonusPolicyView[]>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.list',
+      { activeOnly: true, workLocationId: null, departmentId: null },
+    );
+    expect(activeOrgWide.map((p) => p.id)).toEqual([replacementPolicy.policyId]);
 
     // Member / viewer cannot call manager-only attendance bonus policy list or create
     await expect(o.query(o.staffLinked, 'hr.payroll.attendance_bonus_policy.list', {})).rejects.toMatchObject({
@@ -443,27 +484,31 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
         [o.orgId],
       )
     ).rows;
-    expect(auditRows.length).toBeGreaterThanOrEqual(4);
+    expect(auditRows.length).toBeGreaterThanOrEqual(6);
     for (const r of auditRows) {
       const serialized = JSON.stringify(r.detail);
-      expect(serialized).not.toContain('500000');
-      expect(serialized).not.toContain('550000');
-      expect(serialized).not.toContain('650000');
-      expect(serialized).not.toContain('750000');
+      for (const secret of ['500000', '550000', '650000', '750000', '820000', '880000']) {
+        expect(serialized).not.toContain(secret);
+      }
     }
 
     // Direct SQL RLS on attendance_bonus_policy:
-    // - Active linked employee can SELECT active rows only (archived orgWidePolicy hidden), cannot INSERT/UPDATE/DELETE
+    // - Active linked employee (in Q1 + Sales) sees org-wide + Q1/Sales active policies ONLY;
+    //   archived orgWidePolicy, other branch (Q7), and other dept (Ops) are ALL hidden; DELETE refused (42501).
     await withTenantUser(o.orgId, o.staffLinked, 'member', async (client) => {
       const visible = (
         await client.query<{ id: string }>(`SELECT id FROM ludy_hr.attendance_bonus_policy ORDER BY id`)
       ).rows.map((r) => r.id);
-      expect(visible).toContain(branchPolicy.policyId);
-      expect(visible).toContain(replacementPolicy.policyId);
+      expect(visible.sort()).toEqual([branchQ1SalesPolicy.policyId, replacementPolicy.policyId].sort());
       expect(visible).not.toContain(orgWidePolicy.policyId);
-      await expect(
-        client.query(`DELETE FROM ludy_hr.attendance_bonus_policy WHERE id = $1`, [branchPolicy.policyId]),
-      ).rejects.toMatchObject({ code: '42501' });
+      expect(visible).not.toContain(branchQ7Policy.policyId);
+      expect(visible).not.toContain(deptOpsPolicy.policyId);
+      await expectSqlError(
+        client,
+        `DELETE FROM ludy_hr.attendance_bonus_policy WHERE id = $1`,
+        [branchQ1SalesPolicy.policyId],
+        { code: '42501' },
+      );
     });
     // - Unlinked plain member, viewer, and Org 2 owner see 0 rows
     for (const [orgIdCheck, userIdCheck, roleCheck] of [
@@ -527,24 +572,23 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
       );
     });
 
-    // Persist one real allocation row via adminPool (so it commits outside the rolled-back withTenantUser tx)
-    // to test SELECT isolation and org_purge!
+    // Persist one real allocation row via adminPool so it survives for SELECT isolation and org_purge checks
     const persistedAllocId = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_branch_allocation (
-         org_id, id, run_id, month, work_location_id, employee_count,
+         org_id, id, legal_entity_id, run_id, month, work_location_id, employee_count,
          gross_vnd, employer_bhxh_vnd, employer_bhyt_vnd, employer_bhtn_vnd, employer_union_vnd,
          overtime_vnd, attendance_bonus_vnd, per_day_allowance_vnd, net_vnd, employer_cost_vnd,
          floater_hours_lent, floater_hours_borrowed, floater_cost_lent_vnd, floater_cost_borrowed_vnd,
          allocation_method
        ) VALUES (
-         $1, $2, $3, '2026-10', $4, 1,
+         $1, $2, $3, $4, '2026-10', $5, 1,
          15000000, 2625000, 450000, 150000, 300000,
          0, 500000, 1200000, 14000000, 18525000,
          0, 0, 0, 0,
          'home_location'
        )`,
-      [o.orgId, persistedAllocId, run.runId, locQ1.id],
+      [o.orgId, persistedAllocId, defaultLeId, run.runId, locQ1.id],
     );
 
     // Owner and admin CAN see persisted allocation row
@@ -561,7 +605,7 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
       });
     }
 
-    // Branch manager, active linked employee, plain member, viewer, and Org 2 owner ALL see 0 rows and fail writes!
+    // Branch manager, active linked employee, plain member, viewer, and Org 2 owner ALL see 0 rows and fail INSERT with 42501
     for (const [orgIdCheck, userIdCheck, roleCheck] of [
       [o.orgId, o.branchMgr, 'member'],
       [o.orgId, o.staffLinked, 'member'],
@@ -572,14 +616,14 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
       await withTenantUser(orgIdCheck, userIdCheck, roleCheck, async (client) => {
         const res = await client.query(`SELECT id FROM ludy_hr.payroll_branch_allocation WHERE org_id = $1`, [o.orgId]);
         expect(res.rows).toEqual([]);
-        await expect(
-          client.query(
-            `INSERT INTO ludy_hr.payroll_branch_allocation (
-               org_id, id, run_id, month, employee_count, allocation_method
-             ) VALUES ($1, $2, $3, '2026-10', 1, 'home_location')`,
-            [orgIdCheck, randomUUID(), run.runId],
-          ),
-        ).rejects.toMatchObject({ code: '42501' });
+        await expectSqlError(
+          client,
+          `INSERT INTO ludy_hr.payroll_branch_allocation (
+             org_id, id, legal_entity_id, run_id, month, employee_count, allocation_method
+           ) VALUES ($1, $2, $3, $4, '2026-10', 1, 'home_location')`,
+          [o.orgId, randomUUID(), defaultLeId, run.runId],
+          { code: '42501' },
+        );
       });
     }
 

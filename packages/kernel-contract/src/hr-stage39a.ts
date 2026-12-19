@@ -31,8 +31,8 @@ export const zHrProrateCapDays = zHrDays.refine(
 export const zHrAttendanceBonusPolicyList = z.strictObject({
   legalEntityId: zId.optional(),
   activeOnly: z.boolean().default(false),
-  workLocationId: zId.optional(),
-  departmentId: zId.optional(),
+  workLocationId: zId.nullable().optional(),
+  departmentId: zId.nullable().optional(),
   limit: z.number().int().min(1).max(200).default(100),
 });
 export type HrAttendanceBonusPolicyList = z.input<typeof zHrAttendanceBonusPolicyList>;

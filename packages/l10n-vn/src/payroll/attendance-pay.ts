@@ -120,6 +120,9 @@ export function evaluateAttendanceBonusPolicy(
   metrics: AttendanceBonusMetrics,
 ): AttendanceBonusEvaluation {
   const bonus = positiveDecimal('bonusAmount', policy.bonusAmount).toDecimalPlaces(0);
+  if (!bonus.greaterThan(0)) {
+    throw new PayrollRefusedError('invalid_input', 'invalid payroll input: bonusAmount must round to at least 1 VND');
+  }
   const maxLate = nonNegInt('maxLateCount', policy.maxLateCount);
   const maxEarly = nonNegInt('maxEarlyLeaveCount', policy.maxEarlyLeaveCount);
   const maxUnpaid = nonNegDecimal('maxUnpaidLeaveDays', policy.maxUnpaidLeaveDays);
