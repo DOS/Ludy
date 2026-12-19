@@ -6,8 +6,9 @@ import {
   buildBankFeeSettlementPlan,
   computeBankFeeDelta,
   defaultBankFeeTolerance,
+  detectBankFeeGatewayHint,
+  isAllowedBankFeeAccount,
   isWithinDefaultFeeTolerance,
-  maskBankFeeDescriptionForAi,
   scoreFeeSettlementCandidate,
 } from '../src/domain/bank-fee-settlement.ts';
 import { proposeBankFeeSettlementsWithLy } from '../src/bank-fee-settlement.ts';
@@ -182,17 +183,24 @@ describe('bank-fee-settlement domain (#10432)', () => {
       bankLineAmount: '9989000',
       invoiceOpenAmount: '10000000',
       cashAccount: '1121',
-      feeAccount: '131',
+      feeAccount: '511',
       invoiceSeries: 'C26T',
       invoiceNumber: '1',
     });
     expect(badFeeAcct.ok).toBe(false);
     if (!badFeeAcct.ok) expect(badFeeAcct.problems).toContain('FEE_ACCOUNT_INVALID');
 
+    expect(isAllowedBankFeeAccount('6425')).toBe(true);
+    expect(isAllowedBankFeeAccount('6425.VNPAY')).toBe(true);
+    expect(isAllowedBankFeeAccount('6422')).toBe(true);
+    expect(isAllowedBankFeeAccount('511')).toBe(false);
+    expect(isAllowedBankFeeAccount('3331')).toBe(false);
+    expect(isAllowedBankFeeAccount('4211')).toBe(false);
+
     expect(computeBankFeeDelta('sale', '9989000.5', '10000000')).toBeNull();
   });
 
-  it('scores candidate confidence deterministically and masks PII before any AI call', () => {
+  it('scores candidate confidence deterministically, downgrades multi-line invoices, and derives PII-free gateway hints', () => {
     const high = scoreFeeSettlementCandidate({
       bankDescription: 'VNPAY SETTLEMENT HD 00000123 MST 0312345678',
       invoiceNumber: '00000123',
@@ -201,20 +209,31 @@ describe('bank-fee-settlement domain (#10432)', () => {
       partyName: 'Cong ty ABC',
       feeRatePct: '0.11',
       candidateCountForLine: 1,
+      candidateCountForDocument: 1,
       hasLdyTagMatch: false,
     });
     expect(high.confidence).toBe('high');
     expect(high.reasons).toContain('invoice_number_match');
     expect(high.reasons).toContain('unique_open_invoice_in_tolerance');
 
-    const masked = maskBankFeeDescriptionForAi('CK 0123456789012 user@company.vn https://pay.example/abc MST 0312345678');
-    expect(masked).not.toContain('0123456789012');
-    expect(masked).not.toContain('user@company.vn');
-    expect(masked).not.toContain('https://pay.example/abc');
-    expect(masked).not.toContain('0312345678');
-    expect(masked).toContain('[NUM]');
-    expect(masked).toContain('[EMAIL]');
-    expect(masked).toContain('[URL]');
+    const duplicatedDoc = scoreFeeSettlementCandidate({
+      bankDescription: 'VNPAY SETTLEMENT HD 00000123 MST 0312345678',
+      invoiceNumber: '00000123',
+      invoiceSeries: '1C26TAA',
+      partyTaxCode: '0312345678',
+      partyName: 'Cong ty ABC',
+      feeRatePct: '0.11',
+      candidateCountForLine: 1,
+      candidateCountForDocument: 2,
+      hasLdyTagMatch: false,
+    });
+    expect(duplicatedDoc.confidence).toBe('medium');
+    expect(duplicatedDoc.reasons).toContain('multiple_bank_lines_for_invoice');
+
+    expect(detectBankFeeGatewayHint('VNPAY NGUYEN VAN AN 090 123 4567')).toBe('vnpay');
+    expect(detectBankFeeGatewayHint('MOMO SETTLEMENT 0123456789012')).toBe('momo');
+    expect(detectBankFeeGatewayHint('CHI CHUYEN KHOAN IBFT')).toBe('wire');
+    expect(detectBankFeeGatewayHint('RANDOM MEMO')).toBe('other');
   });
 
   it('works 100% deterministically with AI off and falls back cleanly on AI budget exhaustion', async () => {
@@ -247,9 +266,14 @@ describe('bank-fee-settlement domain (#10432)', () => {
       ],
     };
 
+    const duplicateDocCandidate: BankFeeSettlementCandidate = {
+      ...sampleCandidate,
+      bankLineId: '01900000-0000-7000-8000-000000000009',
+    };
+
     const queued: string[] = [];
     const aiOff = await proposeBankFeeSettlementsWithLy({
-      candidates: [sampleCandidate],
+      candidates: [sampleCandidate, duplicateDocCandidate],
       aiReader: null,
       queueProposal: async (c) => {
         queued.push(c.bankLineId);
@@ -257,16 +281,17 @@ describe('bank-fee-settlement domain (#10432)', () => {
       },
     });
     expect(aiOff.ai).toBe('off');
+    // Deduplicated per documentId: at most one proposal queued for the same invoice!
     expect(aiOff.flagged).toHaveLength(1);
     expect(aiOff.queuedProposalIds).toEqual(['01900000-0000-7000-8000-000000000099']);
     expect(queued).toEqual([sampleCandidate.bankLineId]);
 
-    const seenFacts: string[] = [];
+    const seenHints: string[] = [];
     const aiBudgetExhausted = await proposeBankFeeSettlementsWithLy({
       candidates: [sampleCandidate],
       aiReader: {
         confirmFeeSettlement: async (facts) => {
-          seenFacts.push(facts.maskedDescription);
+          seenHints.push(facts.gatewayHint);
           const err = new Error('budget');
           err.name = 'AiBudgetExhaustedError';
           throw err;
@@ -275,6 +300,6 @@ describe('bank-fee-settlement domain (#10432)', () => {
     });
     expect(aiBudgetExhausted.ai).toBe('budget');
     expect(aiBudgetExhausted.flagged).toHaveLength(1);
-    expect(seenFacts[0]).not.toContain('012345678901');
+    expect(seenHints).toEqual(['vnpay']);
   });
 });

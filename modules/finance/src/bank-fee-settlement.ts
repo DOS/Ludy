@@ -6,15 +6,18 @@
 //   prevent AB-BA deadlocks with cash-voucher.ts and supplier-payment.ts.
 // - finance.bank.fee_settlement_candidates (query): deterministic candidate finder surfacing unmatched bank lines
 //   within default fee tolerance (0 < delta <= max(50,000 VND, 2% of invoiceOpenAmount)) in bounded batched reads.
-// - finance.bank.fee_settlement_propose (R1, internal): queues a human-approved proposal in ludy_kernel.proposal
-//   (never posts directly to the ledger).
-// - proposeBankFeeSettlementsWithLy: optional PII-free, budget-metered Ly helper that flags high-confidence net-of-fee
-//   matches and suggests learned fee accounts (6425 / 6422); core works 100% deterministically with AI off.
+// - finance.bank.fee_settlement_propose (R1, internal): queues a human-approved finance.voucher.record proposal in
+//   ludy_kernel.proposal carrying bankLineId + feeSettlement so the bank line is immediately marked proposed,
+//   duplicate proposals are refused, and approval links cash_voucher.bank_line_id atomically.
+// - proposeBankFeeSettlementsWithLy: optional PII-free, budget-metered Ly helper (closed-enum gatewayHint, zero raw
+//   bank descriptions) that flags high-confidence net-of-fee matches and suggests learned fee accounts (6425 / 6422);
+//   core works 100% deterministically with AI off.
 import { sql } from 'kysely';
 import {
   BANK_FEE_SETTLEMENT_CANDIDATES_MAX,
-  JOURNAL_VOUCHER_COMMAND,
   SUPPLIER_PAYMENT_COMMAND,
+  VOUCHER_COMMAND,
+  isInflow,
   voucherCode,
   zBankFeeSettlementCandidatesInput,
   zBankFeeSettlementProposeInput,
@@ -23,7 +26,9 @@ import {
   type BankFeeSettlementCandidates,
   type BankFeeSettlementProposeResult,
   type BankMatchWithFeeResult,
-  type JournalVoucherRequest,
+  type CashVoucherRequest,
+  type VoucherBankFeeSettlement,
+  type VoucherType,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
@@ -39,13 +44,15 @@ import {
   DEFAULT_BANK_FEE_ACCOUNT_TT99,
   LEARNABLE_BANK_FEE_ACCOUNTS,
   buildBankFeeSettlementPlan,
-  maskBankFeeDescriptionForAi,
+  detectBankFeeGatewayHint,
+  isAllowedBankFeeAccount,
   scoreFeeSettlementCandidate,
+  type BankFeeGatewayHint,
   type BankFeeSettlementPlan,
   type BankFeeSettlementProblem,
 } from './domain/bank-fee-settlement.ts';
 import { layOpenInvoices, type MultiMatchInvoiceRow } from './domain/bank-multi-match.ts';
-import { VOUCHER_LABELS, VOUCHER_SOURCE, voucherEntryDescription } from './domain/cash-voucher.ts';
+import { VOUCHER_LABELS, VOUCHER_SOURCE, voucherEntryDescription, voucherTotal } from './domain/cash-voucher.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
@@ -59,6 +66,7 @@ import { latestRevision } from './source-entry.ts';
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const STAFF: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const INVOICE_PAGE_SIZE = 500;
+const INVOICE_PAGES_MAX = 4;
 const CANDIDATE_OPEN_PARTIES_MAX = 200;
 const CANDIDATE_INVOICES_MAX = 1000;
 
@@ -109,10 +117,41 @@ function throwSettlementProblem(
     case 'CONTROL_ACCOUNT_INVALID':
       throw new DomainError('BANK_FEE_SETTLEMENT_ACCOUNT', 422, 'Tài khoản công nợ phải thuộc 131 (thu) hoặc 331 (chi)', { problem });
     case 'FEE_ACCOUNT_INVALID':
-      throw new DomainError('BANK_FEE_SETTLEMENT_ACCOUNT', 422, 'Tài khoản phí ngân hàng không hợp lệ (không được trùng 111/112/131/331)', { problem });
+      throw new DomainError(
+        'BANK_FEE_SETTLEMENT_ACCOUNT',
+        422,
+        'Tài khoản phí ngân hàng phải thuộc nhóm chi phí phí ngân hàng hợp lệ (6425, 6422, 6427, 6428, 635 hoặc tài khoản con)',
+        { problem },
+      );
     case 'INVALID_AMOUNT':
     default:
       throw new DomainError('BANK_FEE_SETTLEMENT_INVALID_AMOUNT', 422, 'Số tiền sao kê hoặc công nợ còn mở không hợp lệ', { problem });
+  }
+}
+
+async function refusePendingFeeProposalForDocument(
+  ctx: QueryContext,
+  documentId: string,
+  excludeProposalId?: string | null,
+): Promise<void> {
+  let query = ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('command', '=', VOUCHER_COMMAND)
+    .where('status', '=', 'pending')
+    .where(sql<string>`pg_catalog.lower(payload #>> '{feeSettlement,documentId}')`, '=', documentId.toLowerCase());
+  if (excludeProposalId) {
+    query = query.where('id', '!=', excludeProposalId);
+  }
+  const existing = await query.executeTakeFirst();
+  if (existing) {
+    throw new DomainError(
+      'INVOICE_FEE_SETTLEMENT_PENDING',
+      409,
+      'Hóa đơn này đã có đề xuất tất toán kèm phí ngân hàng đang chờ duyệt',
+      { proposalId: existing.id },
+    );
   }
 }
 
@@ -216,7 +255,7 @@ async function computeSingleInvoiceOpenAmount(
   let exhausted = false;
   const targetKey = params.documentId.toLowerCase();
 
-  while (!exhausted && new Decimal(remainingBalance).greaterThan(0)) {
+  for (let page = 0; page < INVOICE_PAGES_MAX && !exhausted && new Decimal(remainingBalance).greaterThan(0); page++) {
     let query = ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
@@ -272,13 +311,133 @@ async function computeSingleInvoiceOpenAmount(
     remainingBalance = laid.remainingBalance;
     const hit = laid.invoices.find((inv) => inv.id.toLowerCase() === targetKey);
     if (hit) {
-      return Decimal.min(money(hit.open), currentBal).toFixed(0);
+      return Decimal.min(money(hit.open), currentBal).toFixed();
     }
     if (pageRows.some((r) => r.id.toLowerCase() === targetKey)) {
       return '0';
     }
   }
   return '0';
+}
+
+/**
+ * Validates `feeSettlement` carried on a `finance.voucher.record` proposal during both prepare and approval
+ * (under advisory locks in cash-voucher.ts). Ensures bankLineId is present, single control line, no FX/counter-line
+ * conflict, open invoice matches exact open amount, fee is within default tolerance, and no duplicate pending
+ * proposal targets the same invoice.
+ */
+export async function validateVoucherFeeSettlement(
+  ctx: QueryContext,
+  params: {
+    type: VoucherType;
+    date: string;
+    cashAccount: string;
+    legalEntityId: string;
+    partyGroupId: string | null;
+    bankLineId: string | undefined;
+    counterBankLineId: string | undefined;
+    lines: ReadonlyArray<{ account: string; amount: string; fxSettlement?: unknown }>;
+    feeSettlement: VoucherBankFeeSettlement;
+    excludeProposalId?: string | null;
+  },
+): Promise<void> {
+  if (params.type !== 'bank_credit' && params.type !== 'bank_debit') {
+    throwSettlementProblem('CASH_ACCOUNT_TYPE');
+  }
+  if (!params.bankLineId || params.counterBankLineId) {
+    throw new DomainError(
+      'BANK_FEE_SETTLEMENT_INVALID',
+      422,
+      'Tất toán kèm phí ngân hàng bắt buộc gắn với một dòng sao kê đơn lẻ',
+    );
+  }
+  if (params.lines.length !== 1 || params.lines[0]!.fxSettlement !== undefined) {
+    throw new DomainError(
+      'BANK_FEE_SETTLEMENT_INVALID',
+      422,
+      'Chứng từ tất toán kèm phí ngân hàng phải có đúng một dòng công nợ VND (131/331)',
+    );
+  }
+  if (!params.partyGroupId) {
+    throw new DomainError('PARTY_NOT_FOUND', 422, 'Tất toán kèm phí ngân hàng cần chọn đối tượng công nợ');
+  }
+
+  const fee = params.feeSettlement;
+  await refusePendingFeeProposalForDocument(ctx, fee.documentId, params.excludeProposalId);
+
+  const inflow = isInflow(params.type);
+  const direction: 'sale' | 'purchase' = inflow ? 'sale' : 'purchase';
+  const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.partyGroupId}::uuid OR pg.duplicate_of = ${params.partyGroupId}::uuid)`;
+
+  const doc = await ctx.trx
+    .selectFrom('ludy_finance.purchase_document as d')
+    .leftJoin('ludy_finance.purchase_document_void as v', (join) => join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'))
+    .select(['d.id', 'd.direction', 'd.invoice_series', 'd.invoice_number', 'd.invoice_date', 'd.currency'])
+    .where('d.org_id', '=', ctx.orgId)
+    .where('d.id', '=', fee.documentId.toLowerCase())
+    .where('d.legal_entity_id', '=', params.legalEntityId)
+    .where(sql<boolean>`d.party_id IN (${partyGroupIdsSql})`)
+    .where('d.direction', '=', direction)
+    .where('v.document_id', 'is', null)
+    .where(
+      sql<boolean>`exists (select 1 from ludy_finance.journal_entry je where je.org_id = d.org_id and je.source_type = 'finance.purchase_document' and je.source_id = d.id and je.reverses_entry_id is null and je.entry_date <= ${params.date}::date)`,
+    )
+    .executeTakeFirst();
+
+  if (!doc) {
+    throw new DomainError('INVOICE_NOT_FOUND', 404, 'Không tìm thấy hóa đơn đã ghi sổ thuộc đối tượng và pháp nhân này tại ngày sao kê');
+  }
+
+  const openNow = await computeSingleInvoiceOpenAmount(ctx, {
+    legalEntityId: params.legalEntityId,
+    partyGroupId: params.partyGroupId,
+    direction,
+    documentId: doc.id,
+    invoiceDate: doc.invoice_date,
+    asOfDate: params.date,
+  });
+  if (money(openNow).lessThanOrEqualTo(0)) {
+    throw new DomainError('INVOICE_ALREADY_SETTLED', 409, 'Hóa đơn này đã được tất toán hết công nợ tại ngày sao kê');
+  }
+  if (!money(openNow).equals(money(fee.invoiceOpenAmount))) {
+    throw new DomainError(
+      'BANK_FEE_SETTLEMENT_STALE',
+      409,
+      'Số dư công nợ còn mở của hóa đơn đã thay đổi từ khi lập đề xuất; hãy lập lại đề xuất tất toán phí',
+      { expected: openNow, requested: fee.invoiceOpenAmount },
+    );
+  }
+
+  const lockedThrough = await periodLockedThrough(ctx, params.legalEntityId);
+  const signedBankAmount = inflow ? voucherTotal(params.lines) : `-${voucherTotal(params.lines)}`;
+  const built = buildBankFeeSettlementPlan({
+    direction,
+    currency: doc.currency,
+    bankLineDate: params.date,
+    lockedThrough,
+    bankLineAmount: signedBankAmount,
+    invoiceOpenAmount: openNow,
+    cashAccount: params.cashAccount,
+    controlAccount: params.lines[0]!.account,
+    feeAccount: fee.feeAccount,
+    invoiceSeries: doc.invoice_series,
+    invoiceNumber: doc.invoice_number,
+  });
+  if (!built.ok) {
+    throwSettlementProblem(built.problems[0]!, {
+      lockedThrough,
+      entryDate: params.date,
+      toleranceMax: built.toleranceMax,
+      feeAmount: built.feeAmount,
+    });
+  }
+  if (!money(built.plan.feeAmount).equals(money(fee.feeAmount))) {
+    throw new DomainError(
+      'BANK_FEE_SETTLEMENT_STALE',
+      409,
+      'Số tiền phí ngân hàng không khớp với chênh lệch thực tế giữa sao kê và hóa đơn',
+    );
+  }
 }
 
 interface ValidatedSettlement {
@@ -371,6 +530,8 @@ async function validateSettlement(
     await lockFxPartyBalance(ctx, legalEntityId, doc.direction, partyGroupId);
     await lockFxDocument(ctx, doc.id.toLowerCase());
   }
+
+  await refusePendingFeeProposalForDocument(ctx, doc.id);
 
   if (doc.direction === 'purchase') {
     const activePayment = await ctx.trx
@@ -504,7 +665,7 @@ export const bankMatchWithFee = defineCommand({
       .returning(['id', 'number'])
       .executeTakeFirstOrThrow()
       .catch((error: { code?: string; message?: string }) => {
-        if (error?.code === '23505' && /is already settled by another cash voucher/.test(error.message ?? '')) {
+        if (error?.code === '23505' && /is already settled by (another cash voucher|a marketplace payout)/.test(error.message ?? '')) {
           throw new DomainError('BANK_LINE_MATCHED', 409, 'Dòng sao kê này vừa được ghi chứng từ khác; hãy tải lại trang ngân hàng');
         }
         throw error;
@@ -575,8 +736,12 @@ export const bankMatchWithFee = defineCommand({
 });
 
 /**
- * R1 internal helper: validates a net-of-fee bank settlement and queues a human-approved proposal
- * in ludy_kernel.proposal (never posts directly to the ledger; human must approve in Inbox).
+ * R1 internal helper: validates a net-of-fee bank settlement and queues a human-approved
+ * `finance.voucher.record` proposal in `ludy_kernel.proposal` carrying `bankLineId` + `feeSettlement`.
+ * While pending, `bankLineStates` immediately reports `status: 'proposed'` (blocking duplicate proposals);
+ * when a human approves the proposal in Inbox (R3, four-eyes, fresh MFA), `finance.voucher.record` posts
+ * the balanced 3-line cash_voucher + journal_entry, links `cash_voucher.bank_line_id`, zeroes 131/331,
+ * and auto-closes any linked document requests.
  */
 export const bankFeeSettlementPropose = defineCommand({
   name: 'finance.bank.fee_settlement_propose',
@@ -589,21 +754,33 @@ export const bankFeeSettlementPropose = defineCommand({
     const validated = await validateSettlement(ctx, input, { lockForPost: false });
     const { legalEntityId, line, doc, party, feeAccountSource, plan } = validated;
 
-    const voucherRequest: JournalVoucherRequest = {
+    const controlLine = plan.journalLines.find((j) => j.partyLine);
+    const voucherRequest: CashVoucherRequest = {
+      type: plan.voucherType,
       date: line.date,
+      cashAccount: plan.cashAccount,
+      partyId: party.id,
+      ...(input.personName?.trim() ? { personName: input.personName.trim() } : {}),
       description: plan.description,
+      lines: [
+        {
+          account: plan.controlAccount,
+          amount: plan.bankAmount,
+          memo: controlLine?.memo ?? plan.description,
+        },
+      ],
+      bankLineId: line.id,
+      feeSettlement: {
+        documentId: doc.id,
+        feeAccount: plan.feeAccount,
+        feeAmount: plan.feeAmount,
+        invoiceOpenAmount: plan.invoiceOpenAmount,
+      },
       legalEntityId,
-      lines: plan.journalLines.map((j) => ({
-        account: j.accountCode,
-        partyId: j.partyLine ? party.id : null,
-        debit: j.debit,
-        credit: j.credit,
-        memo: j.memo,
-      })),
     };
 
     const { proposalId } = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
-      command: JOURNAL_VOUCHER_COMMAND,
+      command: VOUCHER_COMMAND,
       input: voucherRequest,
     });
 
@@ -692,7 +869,7 @@ export const bankFeeSettlementCandidates = defineQuery({
     const resolvedFee = await resolveFeeAccount(ctx, legalEntityId, maxDate);
     const feeAccountSource: 'learned' | 'default' = resolvedFee.source === 'learned' ? 'learned' : 'default';
 
-    // Single batched read of parties with open 131 or 331 balances in this legal entity.
+    // Single batched read of parties with open 131 or 331 balances in this legal entity (deterministic ORDER BY).
     const { rows: balanceRows } = await sql<{
       party_group_id: string;
       open131: string;
@@ -711,6 +888,7 @@ export const bankFeeSettlementCandidates = defineQuery({
        GROUP BY coalesce(p.duplicate_of, p.id)
       HAVING coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '131')} THEN l.debit - l.credit ELSE 0 END), 0) > 0
           OR coalesce(pg_catalog.sum(CASE WHEN ${prefixConditionSql(sql.ref('l.account_code'), '331')} THEN l.credit - l.debit ELSE 0 END), 0) > 0
+       ORDER BY coalesce(p.duplicate_of, p.id) ASC
        LIMIT ${CANDIDATE_OPEN_PARTIES_MAX + 1}`.execute(ctx.trx);
 
     const truncatedParties = balanceRows.length > CANDIDATE_OPEN_PARTIES_MAX;
@@ -723,7 +901,8 @@ export const bankFeeSettlementCandidates = defineQuery({
     const open131ByGroup = new Map(activeBalances.map((b) => [b.party_group_id, b.open131]));
     const open331ByGroup = new Map(activeBalances.map((b) => [b.party_group_id, b.open331]));
 
-    // Single batched read of posted, non-voided VND invoices for those open-balance party groups.
+    // Single batched read of posted, non-voided invoices (all currencies laid against balance, then filtered to VND
+    // after layOpenInvoices so mixed FX + VND parties do not misattribute balances).
     const { rows: docRows } = await sql<{
       id: string;
       party_id: string;
@@ -731,6 +910,7 @@ export const bankFeeSettlementCandidates = defineQuery({
       party_name: string;
       party_tax_code: string | null;
       direction: 'sale' | 'purchase';
+      currency: string;
       invoice_series: string;
       invoice_number: string;
       invoice_date: string;
@@ -742,6 +922,7 @@ export const bankFeeSettlementCandidates = defineQuery({
              pa.name AS party_name,
              pa.tax_code AS party_tax_code,
              d.direction,
+             d.currency,
              d.invoice_series,
              d.invoice_number,
              pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
@@ -753,7 +934,6 @@ export const bankFeeSettlementCandidates = defineQuery({
          AND d.legal_entity_id = ${legalEntityId}::uuid
          AND coalesce(pa.duplicate_of, pa.id) = ANY(${partyGroupIds}::uuid[])
          AND d.direction IN ('sale', 'purchase')
-         AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = 'VND'
          AND d.total > 0
          AND d.invoice_date <= ${maxDate}::date
          AND v.document_id IS NULL
@@ -779,7 +959,6 @@ export const bankFeeSettlementCandidates = defineQuery({
       purchaseDocIds.length > 0 ? namedPaymentsByDocument(ctx, purchaseDocIds, maxDate) : Promise.resolve(new Map<string, string>()),
     ]);
 
-    // Lay open amounts per (partyGroupId, direction).
     interface OpenDoc {
       id: string;
       partyId: string;
@@ -827,7 +1006,7 @@ export const bankFeeSettlementCandidates = defineQuery({
       );
       for (const inv of laid.invoices) {
         const meta = metaById.get(inv.id.toLowerCase());
-        if (!meta) continue;
+        if (!meta || meta.currency.trim().toUpperCase() !== 'VND') continue;
         const item: OpenDoc = {
           id: meta.id,
           partyId: meta.party_id,
@@ -844,7 +1023,17 @@ export const bankFeeSettlementCandidates = defineQuery({
       }
     }
 
-    const candidates: BankFeeSettlementCandidate[] = [];
+    // First pass: collect all valid (line, doc, plan) matches and count how many lines match each documentId
+    // so an invoice matching 2+ lines (e.g. a retried transfer) is never scored high confidence.
+    const rawMatches: Array<{
+      line: (typeof validLines)[number];
+      isSale: boolean;
+      doc: OpenDoc;
+      plan: BankFeeSettlementPlan;
+      lineMatchCount: number;
+    }> = [];
+    const docMatchCounts = new Map<string, number>();
+
     for (const line of validLines) {
       const signed = new Decimal(line.amount);
       const isSale = signed.isPositive();
@@ -871,44 +1060,51 @@ export const bankFeeSettlementCandidates = defineQuery({
       }
 
       for (const { doc, plan } of lineMatches) {
-        const hasLdyTagMatch = isSale && matchesInvoiceTransferTag(line.description, { series: doc.series, number: doc.number });
-        const scored = scoreFeeSettlementCandidate({
-          bankDescription: line.description,
-          invoiceNumber: doc.number,
-          invoiceSeries: doc.series,
-          partyTaxCode: doc.partyTaxCode,
-          partyName: doc.partyName,
-          feeRatePct: plan.feeRatePct,
-          candidateCountForLine: lineMatches.length,
-          hasLdyTagMatch,
-        });
-
-        candidates.push({
-          bankLineId: line.id,
-          bankAccount: line.bank_account,
-          date: line.value_date,
-          bankDescription: line.description,
-          bankAmount: plan.bankAmount,
-          direction: plan.direction,
-          documentId: doc.id,
-          invoiceSeries: doc.series,
-          invoiceNumber: doc.number,
-          invoiceDate: doc.date,
-          partyId: doc.partyId,
-          partyName: doc.partyName,
-          invoiceOpenAmount: plan.invoiceOpenAmount,
-          feeAmount: plan.feeAmount,
-          feeRatePct: plan.feeRatePct,
-          toleranceMax: plan.toleranceMax,
-          suggestedFeeAccount: plan.feeAccount,
-          feeAccountSource,
-          controlAccount: plan.controlAccount,
-          confidence: scored.confidence,
-          confidenceReasons: scored.reasons,
-          journalPreview: plan.journalLines,
-        });
+        const dk = doc.id.toLowerCase();
+        docMatchCounts.set(dk, (docMatchCounts.get(dk) ?? 0) + 1);
+        rawMatches.push({ line, isSale, doc, plan, lineMatchCount: lineMatches.length });
       }
     }
+
+    const candidates: BankFeeSettlementCandidate[] = rawMatches.map(({ line, isSale, doc, plan, lineMatchCount }) => {
+      const hasLdyTagMatch = isSale && matchesInvoiceTransferTag(line.description, { series: doc.series, number: doc.number });
+      const scored = scoreFeeSettlementCandidate({
+        bankDescription: line.description,
+        invoiceNumber: doc.number,
+        invoiceSeries: doc.series,
+        partyTaxCode: doc.partyTaxCode,
+        partyName: doc.partyName,
+        feeRatePct: plan.feeRatePct,
+        candidateCountForLine: lineMatchCount,
+        candidateCountForDocument: docMatchCounts.get(doc.id.toLowerCase()) ?? 1,
+        hasLdyTagMatch,
+      });
+
+      return {
+        bankLineId: line.id,
+        bankAccount: line.bank_account,
+        date: line.value_date,
+        bankDescription: line.description,
+        bankAmount: plan.bankAmount,
+        direction: plan.direction,
+        documentId: doc.id,
+        invoiceSeries: doc.series,
+        invoiceNumber: doc.number,
+        invoiceDate: doc.date,
+        partyId: doc.partyId,
+        partyName: doc.partyName,
+        invoiceOpenAmount: plan.invoiceOpenAmount,
+        feeAmount: plan.feeAmount,
+        feeRatePct: plan.feeRatePct,
+        toleranceMax: plan.toleranceMax,
+        suggestedFeeAccount: plan.feeAccount,
+        feeAccountSource,
+        controlAccount: plan.controlAccount,
+        confidence: scored.confidence,
+        confidenceReasons: scored.reasons,
+        journalPreview: plan.journalLines,
+      };
+    });
 
     candidates.sort((a, b) => {
       const rankDiff = CONFIDENCE_RANK[a.confidence] - CONFIDENCE_RANK[b.confidence];
@@ -927,13 +1123,13 @@ export const bankFeeSettlementCandidates = defineQuery({
 });
 
 /**
- * PII-free facts sent to an optional budget-metered Ly AI reader to confirm high-confidence
- * net-of-fee bank settlement proposals. Never contains party names, tax codes, account numbers,
- * emails, phone numbers, or raw unmasked bank text.
+ * Strictly PII-free structured facts sent to an optional budget-metered Ly AI reader to confirm
+ * high-confidence net-of-fee bank settlement proposals. Zero raw or free-text `bank_line.description`
+ * (classified `pii` in manifest.ts), party names, tax codes, account numbers, emails, or phones.
  */
 export interface LyBankFeeAiFacts {
   direction: BankFeeSettlementCandidate['direction'];
-  maskedDescription: string;
+  gatewayHint: BankFeeGatewayHint;
   feeRatePct: string;
   suggestedFeeAccount: string;
   feeAccountSource: 'learned' | 'default';
@@ -952,7 +1148,8 @@ export interface LyFeeProposalSweepResult {
 
 /**
  * Autonomous Ly coworker helper (DESIGN.md 1.1 / #1210):
- * - Evaluates deterministic net-of-fee candidates.
+ * - Evaluates deterministic net-of-fee candidates, deduplicating by both bankLineId and documentId
+ *   so at most one proposal is ever queued per bank line and per invoice.
  * - Flags high-confidence matches using PII-free, budget-metered AI when available, or 100%
  *   deterministically when AI is off or budget is exhausted.
  * - Queues human-approved proposals in the approval queue via `queueProposal` (never posts directly).
@@ -965,15 +1162,23 @@ export async function proposeBankFeeSettlementsWithLy(options: {
   const highConfidence = options.candidates.filter((c) => c.confidence === 'high');
   let aiState: LyFeeProposalSweepResult['ai'] = options.aiReader ? 'used' : 'off';
   const flagged: BankFeeSettlementCandidate[] = [];
+  const seenLines = new Set<string>();
+  const seenDocs = new Set<string>();
 
   for (const candidate of highConfidence) {
+    const lineKey = candidate.bankLineId.toLowerCase();
+    const docKey = candidate.documentId.toLowerCase();
+    if (seenLines.has(lineKey) || seenDocs.has(docKey)) continue;
+
     if (!options.aiReader || aiState === 'budget' || aiState === 'failed') {
+      seenLines.add(lineKey);
+      seenDocs.add(docKey);
       flagged.push(candidate);
       continue;
     }
     const facts: LyBankFeeAiFacts = {
       direction: candidate.direction,
-      maskedDescription: maskBankFeeDescriptionForAi(candidate.bankDescription),
+      gatewayHint: detectBankFeeGatewayHint(candidate.bankDescription),
       feeRatePct: candidate.feeRatePct,
       suggestedFeeAccount: candidate.suggestedFeeAccount,
       feeAccountSource: candidate.feeAccountSource,
@@ -983,9 +1188,11 @@ export async function proposeBankFeeSettlementsWithLy(options: {
       const verdict = await options.aiReader.confirmFeeSettlement(facts);
       if (verdict.approveProposal) {
         const pickedFeeAccount =
-          verdict.feeAccount && LEARNABLE_BANK_FEE_ACCOUNTS.includes(verdict.feeAccount)
+          verdict.feeAccount && isAllowedBankFeeAccount(verdict.feeAccount)
             ? verdict.feeAccount
             : candidate.suggestedFeeAccount;
+        seenLines.add(lineKey);
+        seenDocs.add(docKey);
         flagged.push({ ...candidate, suggestedFeeAccount: pickedFeeAccount });
       }
     } catch (error: unknown) {
@@ -995,6 +1202,8 @@ export async function proposeBankFeeSettlementsWithLy(options: {
         aiState = 'failed';
       }
       // Deterministic fallback: still flag the high-confidence candidate for human approval.
+      seenLines.add(lineKey);
+      seenDocs.add(docKey);
       flagged.push(candidate);
     }
   }

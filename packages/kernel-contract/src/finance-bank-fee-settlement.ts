@@ -10,6 +10,13 @@ import { zAccountCode, zId, zJournalAmount, zLedgerPeriod, zLocalDate, zMoney } 
 
 export const BANK_FEE_SETTLEMENT_CANDIDATES_MAX = 200;
 
+export const ALLOWED_BANK_FEE_ACCOUNT_ROOTS = ['6425', '6422', '6427', '6428', '635'] as const;
+
+export const zBankFeeAccountCode = zAccountCode.refine(
+  (code) => ALLOWED_BANK_FEE_ACCOUNT_ROOTS.some((root) => code === root || code.startsWith(`${root}.`)),
+  'Fee account must be a bank fee expense account (6425, 6422, 6427, 6428, 635 or a sub-account)',
+);
+
 export const zBankFeeSettlementDirection = z.enum(['ar_net_of_fee', 'ap_plus_fee']);
 export type BankFeeSettlementDirection = z.infer<typeof zBankFeeSettlementDirection>;
 
@@ -29,7 +36,7 @@ export type BankFeeSettlementJournalLine = z.infer<typeof zBankFeeSettlementJour
 export const zBankMatchWithFeeInput = z.object({
   bankLineId: zId,
   documentId: zId,
-  feeAccount: zAccountCode.optional(),
+  feeAccount: zBankFeeAccountCode.optional(),
   controlAccount: zAccountCode.optional(),
   personName: z.string().trim().max(200).optional(),
   description: z.string().trim().min(1).max(300).optional(),

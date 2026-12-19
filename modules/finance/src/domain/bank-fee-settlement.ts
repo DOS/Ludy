@@ -19,8 +19,13 @@ export const DEFAULT_BANK_FEE_ACCOUNT_TT133 = '6422';
 export const DEFAULT_BANK_FEE_ACCOUNT = DEFAULT_BANK_FEE_ACCOUNT_TT99;
 export const LEARNABLE_BANK_FEE_ACCOUNTS: readonly string[] = ['6425', '6422', '6427', '6428', '635'];
 
+export type BankFeeGatewayHint = 'vnpay' | 'momo' | 'zalopay' | 'napas' | 'vietqr' | 'card' | 'wire' | 'other';
+
 const MAX_VND_AMOUNT = '999999999999999';
-const DISALLOWED_FEE_ROOTS: readonly string[] = ['111', '112', '131', '331'];
+
+export function isAllowedBankFeeAccount(code: string): boolean {
+  return LEARNABLE_BANK_FEE_ACCOUNTS.some((root) => code === root || code.startsWith(`${root}.`));
+}
 
 export type BankFeeSettlementProblem =
   | 'PERIOD_LOCKED'
@@ -156,7 +161,7 @@ export function buildBankFeeSettlementPlan(input: BankFeeSettlementInput): BankF
   if (
     feeAccount === input.cashAccount ||
     feeAccount === controlAccount ||
-    DISALLOWED_FEE_ROOTS.includes(levelOneAccount(feeAccount))
+    !isAllowedBankFeeAccount(feeAccount)
   ) {
     problems.push('FEE_ACCOUNT_INVALID');
   }
@@ -255,6 +260,7 @@ export interface FeeCandidateScoringInput {
   partyName: string;
   feeRatePct: string;
   candidateCountForLine: number;
+  candidateCountForDocument?: number | undefined;
   hasLdyTagMatch: boolean;
 }
 
@@ -295,33 +301,38 @@ export function scoreFeeSettlementCandidate(input: FeeCandidateScoringInput): {
   if (input.candidateCountForLine === 1) reasons.push('unique_open_invoice_in_tolerance');
   else reasons.push('multiple_invoices_in_tolerance');
 
+  const docMatches = input.candidateCountForDocument ?? 1;
+  if (docMatches > 1) reasons.push('multiple_bank_lines_for_invoice');
+
   const rate = money(input.feeRatePct);
   if (rate.lessThanOrEqualTo('0.5')) reasons.push('fee_under_0_5_pct');
   else if (rate.lessThanOrEqualTo('2')) reasons.push('fee_within_2_pct');
 
   const hasStrongTextSignal = hasInvoiceRef || hasTaxCode;
-  if (hasStrongTextSignal && input.candidateCountForLine === 1) {
+  if (hasStrongTextSignal && input.candidateCountForLine === 1 && docMatches === 1) {
     return { confidence: 'high', reasons };
   }
   if ((hasStrongTextSignal || hasPartyName) && input.candidateCountForLine <= 2) {
     return { confidence: 'medium', reasons };
   }
-  if (input.candidateCountForLine === 1 && rate.lessThanOrEqualTo('0.5')) {
+  if (input.candidateCountForLine === 1 && docMatches === 1 && rate.lessThanOrEqualTo('0.5')) {
     return { confidence: 'medium', reasons };
   }
   return { confidence: 'low', reasons };
 }
 
 /**
- * Strips PII (account numbers, tax codes, emails, phone numbers, URLs, long digit runs) from bank
- * statement descriptions before any optional Ly AI call.
+ * Derives a closed-enum payment channel hint from a bank statement description so no raw or
+ * free-text `bank_line.description` (classified `pii` in manifest.ts) is ever sent to an LLM.
  */
-export function maskBankFeeDescriptionForAi(description: string): string {
-  return description
-    .replace(/https?:\/\/\S+/gi, '[URL]')
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[EMAIL]')
-    .replace(/\b\d{4,}\b/g, '[NUM]')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 200);
+export function detectBankFeeGatewayHint(description: string): BankFeeGatewayHint {
+  const norm = normalizeSearchText(description);
+  if (/\bvnpay\b/.test(norm)) return 'vnpay';
+  if (/\bmomo\b/.test(norm)) return 'momo';
+  if (/\bzalopay\b/.test(norm)) return 'zalopay';
+  if (/\bvietqr\b/.test(norm)) return 'vietqr';
+  if (/\bnapas\b/.test(norm)) return 'napas';
+  if (/\b(pos|visa|mastercard|card|the)\b/.test(norm)) return 'card';
+  if (/\b(wire|swift|ck|chuyen khoan|ibft|phi ck|phi chuyen)\b/.test(norm)) return 'wire';
+  return 'other';
 }

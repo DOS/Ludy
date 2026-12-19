@@ -539,11 +539,50 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     // Ledger balance is still 5,000,000 until a human approves the proposal!
     expect(await partyLedgerBalance(custD, '131')).toBe('5000000');
 
-    const proposal = await rt.query<{ status: string }>(
+    // Bank line is immediately marked 'proposed', blocking duplicate proposals and direct match_with_fee!
+    const whilePending = await rt.query<BankLines>(
+      'finance.bank.lines',
+      { bankAccount: '1121', period: '2026-10', legalEntityId: entity },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(whilePending.lines.find((l) => l.id === bankLineId)?.state.status).toBe('proposed');
+
+    await expect(
+      rt.execute(
+        'finance.bank.fee_settlement_propose',
+        { bankLineId, documentId: docId, feeAccount: '6425', legalEntityId: entity },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'BANK_LINE_PROPOSED', status: 409 });
+
+    await expect(
+      rt.execute(
+        'finance.bank.match_with_fee',
+        { bankLineId, documentId: docId, feeAccount: '6425', legalEntityId: entity },
+        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'BANK_LINE_PROPOSED', status: 409 });
+
+    const proposal = await rt.query<{ status: string; revision: number }>(
       'kernel.inbox.get',
       { id: sweep.queuedProposalIds[0]! },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(proposal.status).toBe('pending');
+
+    // Human owner approves the proposal with fresh MFA -> posts balanced 3-line cash_voucher + links bank_line_id + zeroes 131!
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: sweep.queuedProposalIds[0]!, revision: proposal.revision },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    expect(await partyLedgerBalance(custD, '131')).toBe('0');
+    const afterApproval = await rt.query<BankLines>(
+      'finance.bank.lines',
+      { bankAccount: '1121', period: '2026-10', legalEntityId: entity },
+      { actor: asUser(o.member), orgId: o.orgId },
+    );
+    expect(afterApproval.lines.find((l) => l.id === bankLineId)?.state.status).toBe('matched');
   });
 });
