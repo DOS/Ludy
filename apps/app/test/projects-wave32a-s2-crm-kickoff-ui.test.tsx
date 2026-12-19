@@ -41,6 +41,7 @@ const ENVELOPE_1_ID = '01900000-0000-7000-8000-000000000501';
 
 const state = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
+  currentOrg: 'acme' as string | null,
   modules: ['crm', 'projects', 'sign'] as string[],
   orgApps: [
     { id: 'crm', deployment: true, entitled: true, enabled: true, effective: true },
@@ -48,8 +49,14 @@ const state = vi.hoisted(() => ({
     { id: 'sign', deployment: true, entitled: true, enabled: true, effective: true },
   ] as Array<{ id: string; deployment: boolean; entitled: boolean; enabled: boolean; effective: boolean }>,
   executedQueries: [] as Array<{ path: string; input: unknown }>,
+  clientForOrgCalls: [] as Array<{ org: string; path: string; input: unknown }>,
   createFromCrmQuoteCalls: [] as unknown[],
   createFromCrmQuoteError: null as unknown,
+  createFromCrmQuotePending: null as {
+    promise: Promise<unknown>;
+    resolve: (v: unknown) => void;
+    reject: (e: unknown) => void;
+  } | null,
   byCrmSourceResult: [] as ProjectByCrmSourceItem[],
   quoteDetail: null as Quote | null,
   acceptedQuotesList: [] as QuoteSummary[],
@@ -189,7 +196,7 @@ vi.mock('../src/lib/api.ts', async () => {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
 
-  const makeProxy = (path: string[]): unknown =>
+  const makeProxy = (path: string[], pinnedOrg?: string): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') {
@@ -278,6 +285,11 @@ vi.mock('../src/lib/api.ts', async () => {
               const joined = path.join('.');
               if (joined === 'projects.createFromCrmQuote') {
                 state.createFromCrmQuoteCalls.push(input);
+                if (state.createFromCrmQuotePending) {
+                  const pending = state.createFromCrmQuotePending;
+                  state.createFromCrmQuotePending = null;
+                  return pending.promise;
+                }
                 if (state.createFromCrmQuoteError) {
                   const err = state.createFromCrmQuoteError;
                   state.createFromCrmQuoteError = null;
@@ -307,10 +319,13 @@ vi.mock('../src/lib/api.ts', async () => {
           });
         }
         if (prop === 'key') return () => path;
-        return makeProxy([...path, prop]);
+        return makeProxy([...path, prop], pinnedOrg);
       },
       apply: async (_t, _thisArg, args: unknown[]) => {
         const joined = path.join('.');
+        if (pinnedOrg) {
+          state.clientForOrgCalls.push({ org: pinnedOrg, path: joined, input: args[0] });
+        }
         state.executedQueries.push({ path: joined, input: args[0] });
         if (joined === 'projects.byCrmSource') {
           return { projects: state.byCrmSourceResult };
@@ -322,14 +337,14 @@ vi.mock('../src/lib/api.ts', async () => {
   return {
     orpc: makeProxy([]),
     client: makeProxy([]),
-    clientForOrg: () => makeProxy([]),
+    clientForOrg: (org: string) => makeProxy([], org),
     queryClient: state.queryClient,
     errorMessage: (e: unknown) =>
       typeof (e as { message?: unknown } | null)?.message === 'string'
         ? (e as { message: string }).message
         : String(e),
     apiFetch: vi.fn(),
-    getCurrentOrg: () => 'acme',
+    getCurrentOrg: () => state.currentOrg,
   };
 });
 
@@ -489,6 +504,7 @@ const domHarness = createScopedDomHarness();
 beforeEach(() => {
   setActiveLocale('vi');
   state.queryClient.clear();
+  state.currentOrg = 'acme';
   state.modules = ['crm', 'projects', 'sign'];
   state.orgApps = [
     { id: 'crm', deployment: true, entitled: true, enabled: true, effective: true },
@@ -496,8 +512,10 @@ beforeEach(() => {
     { id: 'sign', deployment: true, entitled: true, enabled: true, effective: true },
   ];
   state.executedQueries.length = 0;
+  state.clientForOrgCalls.length = 0;
   state.createFromCrmQuoteCalls.length = 0;
   state.createFromCrmQuoteError = null;
+  state.createFromCrmQuotePending = null;
   state.byCrmSourceResult = [];
   state.quoteDetail = makeQuoteDetail(QUOTE_1_ID);
   state.acceptedQuotesList = [
@@ -882,6 +900,143 @@ describe('Wave 32A Slice 2 QuoteProjectKickoffDialog & ProjectCrmKickoffPickerDi
       to: '/$slug/projects/$id',
       params: { slug: 'acme', id: PROJECT_NEW_ID },
     });
+  });
+
+  it('skips post-await navigate/callbacks on org or cache-epoch switch during submit and pins 409 fallback lookup to slug org', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const quote = makeQuoteDetail(QUOTE_1_ID);
+
+    let resolvePending!: (v: unknown) => void;
+    let rejectPending!: (e: unknown) => void;
+    const pendingPromise = new Promise<unknown>((res, rej) => {
+      resolvePending = res;
+      rejectPending = rej;
+    });
+    state.createFromCrmQuotePending = {
+      promise: pendingPromise,
+      resolve: resolvePending,
+      reject: rejectPending,
+    };
+
+    const onCreated = vi.fn();
+    const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapIntl(
+          'vi',
+          <QuoteProjectKickoffDialog
+            open
+            onOpenChange={() => undefined}
+            quote={quote}
+            slug="acme"
+            onCreated={onCreated}
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    const form = container.querySelector('[data-testid="quote-kickoff-form"]');
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await Promise.resolve();
+    });
+
+    // Cancel button is disabled while the mutation is in flight.
+    await waitUntil(
+      () => container.querySelector('[data-testid="quote-kickoff-cancel-btn"]')?.disabled === true,
+      'cancel button disabled while pending',
+    );
+
+    // Switch org & clear cache (bumping cache epoch) before the in-flight mutation resolves.
+    state.currentOrg = 'other-org';
+    state.queryClient.clear();
+
+    await act(async () => {
+      resolvePending({
+        projectId: PROJECT_NEW_ID,
+        name: quote.dealTitle,
+        crmQuoteId: quote.id,
+        crmDealId: DEAL_ID,
+        crmSalesOrderId: null,
+        clientPartyId: PARTY_ID,
+        budgetAmount: '30000000.0000',
+        budgetCurrency: 'VND',
+        taskIds: [],
+        createdMilestonesCount: 2,
+        playbookRunId: null,
+        playbookTasksCreatedCount: 0,
+        portalLinkId: null,
+        portalToken: null,
+        portalPath: null,
+      });
+      await flushAsync();
+    });
+
+    expect(state.navigateCalls).toEqual([]);
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    invalidateSpy.mockRestore();
+
+    // Now test 409 without existingProjectId -> pins fallback byCrmSource lookup to clientForOrg('acme').
+    state.currentOrg = 'acme';
+    state.byCrmSourceResult = [
+      {
+        id: PROJECT_1_ID,
+        name: 'Dự án đã tồn tại',
+        status: 'active',
+        crmQuoteId: QUOTE_1_ID,
+        crmDealId: DEAL_ID,
+        crmSalesOrderId: null,
+        createdAt: '2026-12-15T08:00:00.000Z',
+      },
+    ];
+    state.createFromCrmQuoteError = {
+      code: 'PROJECT_CRM_QUOTE_ALREADY_LINKED',
+      status: 409,
+      message: 'Báo giá này đã được tạo dự án trước đó',
+    };
+
+    await act(async () => {
+      root.unmount();
+    });
+    const root2 = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root2);
+    await act(async () => {
+      root2.render(
+        wrapIntl(
+          'vi',
+          <QuoteProjectKickoffDialog open onOpenChange={() => undefined} quote={quote} slug="acme" />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    const form2 = container.querySelector('[data-testid="quote-kickoff-form"]');
+    expect(form2).not.toBeNull();
+    await act(async () => {
+      form2!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="quote-kickoff-open-existing-project"]') !== null,
+      '409 fallback resolved via clientForOrg',
+    );
+    expect(state.clientForOrgCalls).toContainEqual({
+      org: 'acme',
+      path: 'projects.byCrmSource',
+      input: { quoteIds: [QUOTE_1_ID] },
+    });
+    expect(
+      container.querySelector('[data-testid="quote-kickoff-open-existing-project"]')?.getAttribute('href'),
+    ).toBe(`/acme/projects/${PROJECT_1_ID}`);
   });
 
   it('hides "Từ báo giá CRM" and fires 0 crm.* queries in ProjectsPage when CRM is OFF; shows picker and marks linked quotes when CRM is ON', () => {

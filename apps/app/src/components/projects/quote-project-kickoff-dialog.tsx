@@ -13,7 +13,7 @@ import {
   type QuoteLine,
   type QuoteStatus,
 } from '@ludy/kernel-contract';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -31,7 +31,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { quoteLabel } from '../quote-send.tsx';
 import { ErrorText } from '../ui.tsx';
-import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { client, clientForOrg, errorMessage, getCurrentOrg, orpc, queryClient } from '../../lib/api.ts';
+import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { formatMoney } from '../../lib/format.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 
@@ -155,6 +156,17 @@ export function QuoteProjectKickoffForm({
   const [alreadyLinkedProjectId, setAlreadyLinkedProjectId] = useState<string | null>(null);
   const [alreadyLinkedConflict, setAlreadyLinkedConflict] = useState(false);
 
+  const mountedRef = useRef(true);
+  const activeQuoteIdRef = useRef(quote.id);
+  activeQuoteIdRef.current = quote.id;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const needsQuoteDetail = quote.lines === undefined;
   const quoteDetailQuery = useQuery({
     ...orpc.crm.quotes.get.queryOptions({ input: { quoteId: quote.id } }),
@@ -264,9 +276,19 @@ export function QuoteProjectKickoffForm({
     const shouldCreateMilestones =
       createMilestonesFromLines && (!linesLoaded || selectedLineNos.length > 0);
 
+    const originEpoch = getCacheEpoch(queryClient);
+    const originOrg = getCurrentOrg();
+    const submitQuoteId = quote.id;
+    const submitSlug = slug;
+    const isStillCurrent = () =>
+      mountedRef.current &&
+      activeQuoteIdRef.current === submitQuoteId &&
+      getCacheEpoch(queryClient) === originEpoch &&
+      getCurrentOrg() === originOrg;
+
     try {
       const res = await createFromQuote.mutateAsync({
-        quoteId: quote.id,
+        quoteId: submitQuoteId,
         ...(salesOrderId ? { salesOrderId } : {}),
         name: trimmedName,
         visibility,
@@ -283,16 +305,20 @@ export function QuoteProjectKickoffForm({
         idempotencyKey,
       });
 
+      if (!isStillCurrent()) return;
+
       void queryClient.invalidateQueries({ queryKey: orpc.projects.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.projects.byCrmSource.key() });
       onCreated?.(res.projectId);
-      if (slug && res.projectId) {
+      if (submitSlug && res.projectId) {
         void navigate({
           to: '/$slug/projects/$id',
-          params: { slug, id: res.projectId },
+          params: { slug: submitSlug, id: res.projectId },
         });
       }
     } catch (error) {
+      if (!isStillCurrent()) return;
+
       if (isQuoteAlreadyLinkedError(error)) {
         setAlreadyLinkedConflict(true);
         void queryClient.invalidateQueries({ queryKey: orpc.projects.byCrmSource.key() });
@@ -300,11 +326,13 @@ export function QuoteProjectKickoffForm({
         if (extracted) {
           setAlreadyLinkedProjectId(extracted);
         } else {
-          void client.projects
-            .byCrmSource({ quoteIds: [quote.id] })
+          const scopedClient = submitSlug ? clientForOrg(submitSlug) : client;
+          void scopedClient.projects
+            .byCrmSource({ quoteIds: [submitQuoteId] })
             .then((lookup) => {
+              if (!isStillCurrent()) return;
               const found =
-                lookup.projects.find((p) => p.crmQuoteId === quote.id) ?? lookup.projects[0];
+                lookup.projects.find((p) => p.crmQuoteId === submitQuoteId) ?? lookup.projects[0];
               if (found?.id) {
                 setAlreadyLinkedProjectId(found.id);
               }
@@ -542,13 +570,21 @@ export function QuoteProjectKickoffForm({
             type="button"
             variant="ghost"
             className="min-h-11 sm:mr-auto"
+            disabled={createFromQuote.isPending}
             onClick={onBack}
             data-testid="quote-kickoff-back-btn"
           >
             {backLabel}
           </Button>
         )}
-        <Button type="button" variant="outline" className="min-h-11" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          disabled={createFromQuote.isPending}
+          onClick={onCancel}
+          data-testid="quote-kickoff-cancel-btn"
+        >
           {t('cancelBtn')}
         </Button>
         <Button
