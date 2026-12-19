@@ -764,11 +764,21 @@ async function resolvePurchaseDocsForClaim(
   ctx: QueryContext,
   legalEntityId: string,
   docIds: readonly string[],
-): Promise<Map<string, { supplierPartyId: string; total: string }>> {
-  const uniqueIds = [...new Set(docIds.map((id) => id.toLowerCase()))];
-  const map = new Map<string, { supplierPartyId: string; total: string }>();
+  options: { excludeClaimId?: string; lock?: boolean } = {},
+): Promise<Map<string, { supplierPartyId: string; total: string; openPayable: string }>> {
+  const uniqueIds = [...new Set(docIds.map((id) => id.toLowerCase()))].sort();
+  const map = new Map<string, { supplierPartyId: string; total: string; openPayable: string }>();
   if (uniqueIds.length === 0) return map;
 
+  if (options.lock) {
+    for (const docId of uniqueIds) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.expense_claim.doc:${ctx.orgId}:${docId}`}, 0))`.execute(
+        ctx.trx,
+      );
+    }
+  }
+
+  const excludeSql = options.excludeClaimId ? sql`AND ec.id <> ${options.excludeClaimId.toLowerCase()}::uuid` : sql``;
   const rows = await ctx.trx
     .selectFrom('ludy_finance.purchase_document as d')
     .innerJoin('ludy_kernel.party as p', (join) => join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'))
@@ -791,19 +801,86 @@ async function resolvePurchaseDocsForClaim(
       WHERE e.org_id = d.org_id AND e.legal_entity_id = d.legal_entity_id
         AND e.source_type = 'finance.purchase_document' AND e.source_id = d.id
     )`)
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1 FROM ludy_finance.supplier_payment sp
+      WHERE sp.org_id = d.org_id AND sp.legal_entity_id = d.legal_entity_id
+        AND sp.purchase_document_id = d.id AND sp.status IN ('approved', 'paid')
+    )`)
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1
+      FROM ludy_finance.expense_claim_line ecl
+      JOIN ludy_finance.expense_claim ec ON ec.org_id = ecl.org_id AND ec.id = ecl.claim_id
+      WHERE ecl.org_id = d.org_id
+        AND ecl.purchase_document_id = d.id
+        AND ec.status NOT IN ('cancelled', 'rejected')
+        ${excludeSql}
+    )`)
     .execute();
 
   if (rows.length !== uniqueIds.length) {
     throw new DomainError(
       'EXPENSE_CLAIM_INVALID_DOCUMENT',
       422,
-      'Chứng từ mua vào liên kết không tồn tại, đã hủy hoặc chưa ghi sổ',
+      'Chứng từ mua vào liên kết không tồn tại, đã hủy, chưa ghi sổ hoặc đã được thanh toán/gắn với đề nghị quyết toán khác',
     );
   }
+
+  const supplierIds = [...new Set(rows.map((r) => r.supplier_party_id))];
+  const balRes = await sql<{ supplier_party_id: string; open_payable: string }>`
+    SELECT
+      coalesce(dp.duplicate_of, l.party_id)::text AS supplier_party_id,
+      coalesce(sum(l.credit) - sum(l.debit), 0)::text AS open_payable
+    FROM ludy_finance.journal_line l
+    LEFT JOIN ludy_kernel.party dp ON dp.org_id = l.org_id AND dp.id = l.party_id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${legalEntityId}::uuid
+      AND (l.account_code = '331' OR l.account_code LIKE '331%')
+      AND coalesce(dp.duplicate_of, l.party_id) = ANY(${sql.val(supplierIds)}::uuid[])
+    GROUP BY coalesce(dp.duplicate_of, l.party_id)`.execute(ctx.trx);
+
+  const openBySupplier = new Map<string, string>();
+  for (const r of balRes.rows) openBySupplier.set(r.supplier_party_id, canonical(money(r.open_payable)));
+
   for (const r of rows) {
-    map.set(r.id.toLowerCase(), { supplierPartyId: r.supplier_party_id, total: canonical(money(r.total)) });
+    map.set(r.id.toLowerCase(), {
+      supplierPartyId: r.supplier_party_id,
+      total: canonical(money(r.total)),
+      openPayable: openBySupplier.get(r.supplier_party_id) ?? '0',
+    });
   }
   return map;
+}
+
+function assertPurchaseDocLineBounds(
+  lines: ReadonlyArray<{ lineNo: number; total: string; purchaseDocumentId: string | null }>,
+  docMap: Map<string, { supplierPartyId: string; total: string; openPayable: string }>,
+): void {
+  const claimedBySupplier = new Map<string, ReturnType<typeof money>>();
+  for (const l of lines) {
+    if (!l.purchaseDocumentId) continue;
+    const doc = docMap.get(l.purchaseDocumentId.toLowerCase());
+    if (!doc) {
+      throw new DomainError('EXPENSE_CLAIM_INVALID_DOCUMENT', 422, `Chứng từ mua vào ở dòng ${l.lineNo} không hợp lệ`);
+    }
+    const lineTotal = money(l.total);
+    if (lineTotal.greaterThan(money(doc.total))) {
+      throw new DomainError(
+        'EXPENSE_CLAIM_INVALID_DOCUMENT',
+        422,
+        `Số tiền dòng ${l.lineNo} vượt quá tổng tiền của chứng từ mua vào liên kết`,
+      );
+    }
+    const prev = claimedBySupplier.get(doc.supplierPartyId) ?? money(0);
+    const next = prev.plus(lineTotal);
+    if (next.greaterThan(money(doc.openPayable))) {
+      throw new DomainError(
+        'EXPENSE_CLAIM_INVALID_DOCUMENT',
+        422,
+        `Số tiền dòng ${l.lineNo} vượt quá số dư công nợ phải trả TK 331 còn mở của nhà cung cấp`,
+      );
+    }
+    claimedBySupplier.set(doc.supplierPartyId, next);
+  }
 }
 
 export const expenseClaimCreate = defineCommand({
@@ -825,7 +902,7 @@ export const expenseClaimCreate = defineCommand({
       }
       const advance = await ctx.trx
         .selectFrom('ludy_finance.employee_advance')
-        .select(['id', 'legal_entity_id', 'party_id', 'amount', 'settled_amount', 'status'])
+        .select(['id', 'legal_entity_id', 'party_id', 'advance_date', 'amount', 'settled_amount', 'status'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', advanceId)
         .executeTakeFirst();
@@ -838,6 +915,9 @@ export const expenseClaimCreate = defineCommand({
       if (advance.status !== 'disbursed' && advance.status !== 'partially_settled') {
         throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng chưa giải ngân hoặc đã quyết toán hết');
       }
+      if (input.claimDate < advance.advance_date) {
+        throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Ngày quyết toán không được sớm hơn ngày tạm ứng');
+      }
       openAdvanceRemaining = canonical(money(advance.amount).minus(money(advance.settled_amount)));
     } else if (advanceId !== null) {
       throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Hoàn chi trực tiếp không gắn với khoản tạm ứng');
@@ -848,7 +928,7 @@ export const expenseClaimCreate = defineCommand({
     if (linkedDocIds.length !== new Set(linkedDocIds).size) {
       throw new DomainError('EXPENSE_CLAIM_INVALID_DOCUMENT', 422, 'Không thể chọn trùng một chứng từ mua vào nhiều lần trong cùng một đề nghị');
     }
-    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds);
+    const docMap = await resolvePurchaseDocsForClaim(ctx, legalEntityId, linkedDocIds, { lock: true });
 
     const linkedFileIds = [...new Set(input.lines.flatMap((l) => (l.receiptFileId ? [l.receiptFileId.toLowerCase()] : [])))];
     if (linkedFileIds.length > 0) {
@@ -897,6 +977,7 @@ export const expenseClaimCreate = defineCommand({
     });
 
     const evaluated = evaluateExpenseClaimLines(rawLines);
+    assertPurchaseDocLineBounds(evaluated.lines, docMap);
     const deltaRes = resolveClaimDelta({
       kind: input.kind,
       claimTotal: evaluated.totalAmount,
@@ -1061,12 +1142,15 @@ export const expenseClaimPrepare = defineCommand({
       }
       const advance = await ctx.trx
         .selectFrom('ludy_finance.employee_advance')
-        .select(['amount', 'settled_amount', 'status', 'legal_entity_id', 'party_id'])
+        .select(['advance_date', 'amount', 'settled_amount', 'status', 'legal_entity_id', 'party_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', detail.advanceId)
         .executeTakeFirst();
       if (!advance || advance.legal_entity_id !== legalEntityId || (advance.status !== 'disbursed' && advance.status !== 'partially_settled')) {
         throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng không còn số dư mở để quyết toán');
+      }
+      if (detail.claimDate < advance.advance_date) {
+        throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Ngày quyết toán không được sớm hơn ngày tạm ứng');
       }
       openAdvanceRemaining = canonical(money(advance.amount).minus(money(advance.settled_amount)));
     }
@@ -1095,11 +1179,13 @@ export const expenseClaimPrepare = defineCommand({
     }
 
     await assertPeriodOpen(ctx, legalEntityId, detail.claimDate);
-    await resolvePurchaseDocsForClaim(
+    const prepareDocMap = await resolvePurchaseDocsForClaim(
       ctx,
       legalEntityId,
       detail.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
+      { excludeClaimId: detail.id, lock: true },
     );
+    assertPurchaseDocLineBounds(evaluated.lines, prepareDocMap);
 
     const accountsToCheck = collectClaimAccounts(detail.kind, evaluated.lines, detail.payoutAccount);
     await assertUsableAccounts(ctx, accountsToCheck, { legalEntityId, date: detail.claimDate });
@@ -1199,7 +1285,7 @@ export const expenseClaimApprove = defineCommand({
     }
 
     let lockedAdvance:
-      | { id: string; amount: string; settled_amount: string; status: string; party_id: string; legal_entity_id: string }
+      | { id: string; advance_date: string; amount: string; settled_amount: string; status: string; party_id: string; legal_entity_id: string }
       | undefined;
     let openAdvanceRemaining: string | null = null;
     if (lockedClaim.kind === 'advance_settlement') {
@@ -1208,7 +1294,7 @@ export const expenseClaimApprove = defineCommand({
       }
       lockedAdvance = await ctx.trx
         .selectFrom('ludy_finance.employee_advance')
-        .select(['id', 'amount', 'settled_amount', 'status', 'party_id', 'legal_entity_id'])
+        .select(['id', 'advance_date', 'amount', 'settled_amount', 'status', 'party_id', 'legal_entity_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', lockedClaim.advance_id)
         .forUpdate()
@@ -1218,6 +1304,9 @@ export const expenseClaimApprove = defineCommand({
       }
       if (lockedAdvance.status !== 'disbursed' && lockedAdvance.status !== 'partially_settled') {
         throw new DomainError('ADVANCE_NOT_OPEN', 409, 'Khoản tạm ứng không còn số dư mở để quyết toán');
+      }
+      if (lockedClaim.claim_date < lockedAdvance.advance_date) {
+        throw new DomainError('EXPENSE_CLAIM_INVALID', 422, 'Ngày quyết toán không được sớm hơn ngày tạm ứng');
       }
       openAdvanceRemaining = canonical(money(lockedAdvance.amount).minus(money(lockedAdvance.settled_amount)));
     }
@@ -1294,7 +1383,9 @@ export const expenseClaimApprove = defineCommand({
       ctx,
       legalEntityId,
       evaluated.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
+      { excludeClaimId: lockedClaim.id, lock: true },
     );
+    assertPurchaseDocLineBounds(evaluated.lines, docMap);
 
     let settlementJournalEntryId: string | null = null;
     let deltaVoucherId: string | null = null;

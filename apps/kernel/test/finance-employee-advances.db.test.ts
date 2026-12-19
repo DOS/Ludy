@@ -359,4 +359,135 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     );
     expect(advList.items.some((a) => a.id === draftAdv.id)).toBe(true);
   });
+
+  it('refuses double-settling a pre-booked 331 purchase document and refuses claimDate < advanceDate', async () => {
+    const o = await makeOrg();
+    const supplierPartyId = randomUUID();
+    const docId = randomUUID();
+    const docEntryId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'company', 'NCC Thiết Bị XYZ')", [
+        o.orgId,
+        supplierPartyId,
+      ]);
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', '0007777', '2026-10-02', 'VND', 1000000, 100000, 1100000)`,
+        [o.orgId, docId, o.entity, supplierPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-02', 'Hóa đơn mua vào NCC', 'finance.purchase_document', $3, $4)`,
+        [o.orgId, docEntryId, docId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1, $2, 1, '6422', 1000000, 0, NULL, $4),
+           ($1, $2, 2, '1331', 100000, 0, NULL, $4),
+           ($1, $2, 3, '331', 0, 1100000, $3, $4)`,
+        [o.orgId, docEntryId, supplierPartyId, o.entity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const adv = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: o.employeePartyId,
+        advanceDate: '2026-10-05',
+        amount: '3000000',
+        payoutAccount: '1111',
+        purpose: 'Tạm ứng thanh toán NCC',
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: adv.id });
+
+    // Refuses settlement dated before advance_date.
+    await expect(
+      rt.execute(
+        'finance.expense_claim.create',
+        {
+          partyId: o.employeePartyId,
+          kind: 'advance_settlement',
+          advanceId: adv.id,
+          claimDate: '2026-10-04',
+          title: 'Quyết toán sai ngày',
+          deltaMode: 'keep_open',
+          lines: [
+            {
+              expenseDate: '2026-10-04',
+              description: 'Thanh toán hóa đơn NCC',
+              expenseAccount: '6422',
+              amountNet: '1100000',
+              vatAmount: '0',
+              vatDeductible: false,
+              paymentMethod: 'bank',
+              purchaseDocumentId: docId,
+            },
+          ],
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow(/Ngày quyết toán/);
+
+    // First claim linked to docId succeeds and settles 331.
+    const claim1 = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'advance_settlement',
+        advanceId: adv.id,
+        claimDate: '2026-10-06',
+        title: 'Quyết toán hóa đơn NCC lần 1',
+        deltaMode: 'keep_open',
+        lines: [
+          {
+            expenseDate: '2026-10-06',
+            description: 'Thanh toán hóa đơn NCC',
+            expenseAccount: '6422',
+            amountNet: '1100000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+            purchaseDocumentId: docId,
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: claim1.id });
+
+    // Second claim referencing the same already-settled purchase document is refused.
+    await expect(
+      rt.execute(
+        'finance.expense_claim.create',
+        {
+          partyId: o.employeePartyId,
+          kind: 'advance_settlement',
+          advanceId: adv.id,
+          claimDate: '2026-10-07',
+          title: 'Quyết toán trùng hóa đơn NCC',
+          deltaMode: 'keep_open',
+          lines: [
+            {
+              expenseDate: '2026-10-07',
+              description: 'Thanh toán trùng hóa đơn NCC',
+              expenseAccount: '6422',
+              amountNet: '1100000',
+              vatAmount: '0',
+              vatDeductible: false,
+              paymentMethod: 'bank',
+              purchaseDocumentId: docId,
+            },
+          ],
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow(/Chứng từ mua vào liên kết/);
+  });
 });
