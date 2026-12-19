@@ -13,7 +13,7 @@ import {
   type ProjectChangeOrderItem,
   type ProjectChangeOrderStatus,
 } from '@ludy/kernel-contract';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -133,6 +133,8 @@ export function ProjectChangeOrdersPanel({
   const [cancellingItem, setCancellingItem] = useState<ProjectChangeOrderItem | null>(null);
   const [quickSendingId, setQuickSendingId] = useState<string | null>(null);
   const [appliedBannerCode, setAppliedBannerCode] = useState<string | null>(null);
+  const quickSendInFlightRef = useRef<Set<string>>(new Set());
+  const quickSendKeysRef = useRef<Map<string, string>>(new Map());
 
   const quickSendMutation = useMutation(
     orpc.projects.changeOrders.sendToPortal.mutationOptions({}),
@@ -154,6 +156,8 @@ export function ProjectChangeOrdersPanel({
     setCancellingItem(null);
     setQuickSendingId(null);
     setAppliedBannerCode(null);
+    quickSendInFlightRef.current.clear();
+    quickSendKeysRef.current.clear();
     resetQuickSend();
     resetCancel();
   }, [projectId, resetQuickSend, resetCancel]);
@@ -198,30 +202,41 @@ export function ProjectChangeOrdersPanel({
 
   const handleSendClick = (item: ProjectChangeOrderItem) => {
     if (!effectiveCanManage || item.status !== 'draft') return;
-    if (quickSendMutation.isPending) return;
+    if (quickSendInFlightRef.current.has(item.id) || quickSendMutation.isPending) return;
     if (!item.portalLinkId) {
       setSendingItem(item);
       return;
     }
     const capturedOrg = captureCurrentOrg();
     const capturedEpoch = getCacheEpoch(queryClient);
+    const keyScope = `${item.id}:${item.portalLinkId}`;
+    let idempotencyKey = quickSendKeysRef.current.get(keyScope);
+    if (!idempotencyKey) {
+      idempotencyKey = crypto.randomUUID();
+      quickSendKeysRef.current.set(keyScope, idempotencyKey);
+    }
+    quickSendInFlightRef.current.add(item.id);
     setQuickSendingId(item.id);
     quickSendMutation.mutate(
       {
         projectId,
         changeOrderId: item.id,
         portalLinkId: item.portalLinkId,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey,
       },
       {
         onSuccess: () => {
+          quickSendInFlightRef.current.delete(item.id);
+          quickSendKeysRef.current.delete(keyScope);
           setQuickSendingId(null);
           if (!isSameOrgContext(capturedOrg) || getCacheEpoch(queryClient) !== capturedEpoch) return;
           invalidateProjectChangeOrderQueries();
         },
         onError: (err) => {
+          quickSendInFlightRef.current.delete(item.id);
           setQuickSendingId(null);
           if (isPortalLinkMissingOrInactiveError(err)) {
+            quickSendKeysRef.current.delete(keyScope);
             setSendingItem(item);
           }
         },
