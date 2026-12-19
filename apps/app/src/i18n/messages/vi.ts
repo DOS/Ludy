@@ -43922,6 +43922,11 @@ export const vi = {
         send: 'Gửi thư tóm tắt hằng ngày của một tổ chức',
         set: 'Bật hoặc tắt thư tóm tắt hằng ngày',
       },
+      onboarding: {
+        welcome: {
+          enqueue: 'Xếp hàng gửi email chào mừng một lần',
+        },
+      },
       usage: {
         defer: 'Hoãn việc vì vượt hạn mức',
         over: 'Kiểm tra hạn mức sử dụng',

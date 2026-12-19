@@ -43898,6 +43898,11 @@ export const en = {
         send: 'Send the daily brief mails of an org',
         set: 'Turn the daily brief mail on or off',
       },
+      onboarding: {
+        welcome: {
+          enqueue: 'Queue one-time welcome email',
+        },
+      },
       usage: {
         defer: 'Defer an item over a usage limit',
         over: 'Check the usage limits',
