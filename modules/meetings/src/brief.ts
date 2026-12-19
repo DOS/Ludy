@@ -196,18 +196,20 @@ async function briefFactsWithPartyVersion(
   return { brief, partyVersion };
 }
 
-async function readablePartyOf(
+async function readablePartiesOf(
   trx: Trx,
   orgId: string,
-  partyId: string,
-): Promise<{ id: string; name: string; version: number } | undefined> {
-  return trx
+  partyIds: readonly string[],
+): Promise<Map<string, { id: string; name: string; version: number }>> {
+  if (partyIds.length === 0) return new Map();
+  const rows = await trx
     .selectFrom('ludy_kernel.party')
     .select(['id', 'name', 'version'])
     .where('org_id', '=', orgId)
-    .where('id', '=', partyId)
+    .where('id', 'in', partyIds)
     .where('erased_at', 'is', null)
-    .executeTakeFirst();
+    .execute();
+  return new Map(rows.map((r) => [r.id, r] as const));
 }
 
 // The customer linked to the meeting, else to the previous meeting of the series (a party link, else the party of a linked deal), and that customer's open deals with their stage. A party is read under the
@@ -228,17 +230,25 @@ async function customerOfWithVersion(
       .select(['party_id', 'deal_id'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', id)
+      .where((eb) => eb.or([eb('party_id', 'is not', null), eb('deal_id', 'is not', null)]))
       .orderBy('created_at')
       .orderBy('id')
       .execute();
+    const candidatePartyIds: string[] = [];
     for (const link of links) {
       if (link.party_id === null || triedParties.has(link.party_id)) continue;
       triedParties.add(link.party_id);
-      // A party the caller may not read or that was erased is no customer for them; keep duplicate_of resolvable for legacy/merged links.
-      const party = await readablePartyOf(ctx.trx, ctx.orgId, link.party_id);
-      if (!party) continue;
-      const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
-      return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
+      candidatePartyIds.push(link.party_id);
+    }
+    if (candidatePartyIds.length > 0) {
+      // A party the caller may not read or that was erased is no customer for them; duplicate_of is intentionally not filtered so legacy links to merged parties still resolve.
+      const parties = await readablePartiesOf(ctx.trx, ctx.orgId, candidatePartyIds);
+      for (const candidateId of candidatePartyIds) {
+        const party = parties.get(candidateId);
+        if (!party) continue;
+        const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
+        return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };
+      }
     }
     if (!crmInstalled) continue;
     for (const link of links) {
@@ -252,6 +262,10 @@ async function customerOfWithVersion(
         }
         partyId = deal.value.partyId;
       } catch (error) {
+        if (error instanceof DomainError && error.code === 'MODULE_OFF') {
+          crmInstalled = false;
+          break;
+        }
         if ((error instanceof DomainError && error.code === 'DEAL_NOT_FOUND') || isForbiddenOrPartial(error)) {
           continue;
         }
@@ -259,7 +273,7 @@ async function customerOfWithVersion(
       }
       if (partyId === null || triedParties.has(partyId)) continue;
       triedParties.add(partyId);
-      const party = await readablePartyOf(ctx.trx, ctx.orgId, partyId);
+      const party = (await readablePartiesOf(ctx.trx, ctx.orgId, [partyId])).get(partyId);
       if (!party) continue;
       const { deals, more } = await openDealsOf(ctx, party.id, stageNames);
       return { customer: { partyId: party.id, name: party.name }, partyVersion: party.version, deals, moreDeals: more };

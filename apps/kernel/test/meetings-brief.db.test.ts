@@ -1844,12 +1844,16 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(expiredSeriesOut.deals.map((d) => d.id)).toEqual([prevDeal.id]);
     expect(JSON.stringify(expiredSeriesOut)).not.toContain('Khách Mật Đã Hết Hạn');
 
-    // Standalone calendar event linked to the expired meeting degrades cleanly to empty with zero link leakage.
+    // Standalone calendar event linked to a separate expired meeting (calendar_agenda_meeting_uq is unique per meeting_id) degrades cleanly to empty with zero link leakage.
+    const mExpiredStandalone = await meeting('rec', 'Buổi đơn đã hết hạn 10161', -25, ['lan'], null);
+    await linkParty(mExpiredStandalone, pExpiredSecret);
+    await expireText(mExpiredStandalone);
+
     const agExpiredStandalone = (
       await sqlAdmin<{ id: string }>(
         `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, meeting_id)
          VALUES ($1, $2, $3, $4, 'Sự kiện đơn hết hạn', $5, $6, 'Asia/Ho_Chi_Minh', NULL, $7) RETURNING id`,
-        [orgId, connection, users.lan, randomUUID(), iso(45), iso(105), mExpired],
+        [orgId, connection, users.lan, randomUUID(), iso(45), iso(105), mExpiredStandalone],
       )
     ).rows[0]!.id;
 
@@ -1903,6 +1907,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
 
     const pCurDeal = await party('Khách Deal Bị Chặn 10161');
     const curDeal = await deal(pCurDeal, 'Gói bị chặn', '8000000');
+    await purchaseBill(pCurDeal, 'CRM-DENY-02', dRecent, '3000000');
     const mCurDeal = await meeting('rec', 'Buổi hiện tại gắn deal', -10, ['lan'], series);
     await linkDeal(mCurDeal, curDeal.id);
 
@@ -1932,6 +1937,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
       expect(dealListOut.items.map((i) => i.title)).toEqual(['Giữ lại đầu việc khi CRM bị chặn']);
       expect(dealListOut.customer).toEqual({ partyId: pCurDeal, name: 'Khách Deal Bị Chặn 10161' });
       expect(dealListOut.deals).toEqual([]);
+      expect(dealListOut.supplier).toMatchObject({ payableCount: 1 });
     }
 
     // 3. crm.stage.list partial-view/FORBIDDEN resolves empty stage names cleanly without crashing the brief.
