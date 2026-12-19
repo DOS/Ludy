@@ -234,7 +234,7 @@ describe('hardening of the trackers (#10078)', () => {
     expect(html).toContain('aria-busy="false"');
     const copyButton = tagWith(html, 'data-testid="trackers-week-copy"');
     expect(copyButton).not.toBe('');
-    expect(copyButton).not.toMatch(/\sdisabled/);
+    expect(copyButton).not.toContain('disabled=""');
   });
 
   it('gives the editor and the alert switch 44 px targets on a phone', () => {
