@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mobile Ask Vy card scoped to one meeting's readable transcript: status gating, AI-off/budget fallback via meetings.ask.lines, and >=48px citation chips that seek audio or jump to transcript lines (issue #9459, #4889 Slice 3h).
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
@@ -122,9 +122,9 @@ function PlainHitsList(props: {
       <Text style={[styles.meta, { color: palette.muted, fontWeight: '600' }]}>
         {t('meetings.detail.ask.noneHits')}
       </Text>
-      {hits.map((hit) => (
+      {hits.map((hit, index) => (
         <View
-          key={hit.segmentId}
+          key={`${hit.segmentId}-${index}`}
           style={[
             styles.card,
             {
@@ -175,8 +175,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     onScopeRevoked,
     onMeetingNotFound,
   } = props;
+  const queryClient = useQueryClient();
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const canRender = role !== 'viewer' && hasTranscript;
 
   const [questionText, setQuestionText] = useState('');
   const [asking, setAsking] = useState(false);
@@ -187,23 +190,58 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const retryingStatusRef = useRef(false);
   const requestSeqRef = useRef(0);
-  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
-  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const retrySeqRef = useRef(0);
+  const sessionEpochRef = useRef(meetingsCache.epoch());
+  const scopeRef = useRef(currentScope);
   const transcriptSignatureRef = useRef(transcriptSignature);
-  transcriptSignatureRef.current = transcriptSignature;
   const prevTranscriptSignatureRef = useRef(transcriptSignature);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  const onDismissCitationNoticeRef = useRef(onDismissCitationNotice);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      retryingStatusRef.current = false;
+      requestSeqRef.current += 1;
+      retrySeqRef.current += 1;
     };
   }, []);
 
+  useEffect(() => {
+    scopeRef.current = currentScope;
+  }, [currentScope]);
+
+  useEffect(() => {
+    transcriptSignatureRef.current = transcriptSignature;
+  }, [transcriptSignature]);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+  }, [onScopeRevoked]);
+
+  useEffect(() => {
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onMeetingNotFound]);
+
+  useEffect(() => {
+    onDismissCitationNoticeRef.current = onDismissCitationNotice;
+  }, [onDismissCitationNotice]);
+
+  const askStatusQueryKey = useMemo(
+    () => ['meetings', 'ask-status', serverUrl, orgSlug, userId ?? '', aiEnabled ? 'ai1' : 'ai0'] as const,
+    [serverUrl, orgSlug, userId, aiEnabled],
+  );
+
   function clearAnswersAndInFlight() {
     actingRef.current = false;
+    retryingStatusRef.current = false;
     requestSeqRef.current += 1;
+    retrySeqRef.current += 1;
     setAsking(false);
     setValidationError(null);
     setSubmitError(null);
@@ -214,11 +252,12 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   function resetConversationState() {
     clearAnswersAndInFlight();
     setQuestionText('');
-    onDismissCitationNotice?.();
+    onDismissCitationNoticeRef.current?.();
   }
 
   useEffect(() => {
-    prevTranscriptSignatureRef.current = transcriptSignature;
+    prevTranscriptSignatureRef.current = transcriptSignatureRef.current;
+    sessionEpochRef.current = meetingsCache.epoch();
     resetConversationState();
   }, [serverUrl, orgSlug, userId, meetingId]);
 
@@ -227,9 +266,16 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     prevTranscriptSignatureRef.current = transcriptSignature;
     if (shouldResetAskVyForTranscriptChange(prev, transcriptSignature)) {
       clearAnswersAndInFlight();
-      onDismissCitationNotice?.();
+      onDismissCitationNoticeRef.current?.();
     }
   }, [transcriptSignature]);
+
+  useEffect(() => {
+    if (!canRender) {
+      resetConversationState();
+      queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
+    }
+  }, [canRender, askStatusQueryKey, queryClient]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -240,19 +286,18 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        resetConversationState();
+        userId !== null &&
+        bound === userId &&
+        meetingsCache.epoch() === sessionEpochRef.current;
+      if (!stillValid) {
+        sessionEpochRef.current = meetingsCache.epoch();
+        queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
+        if (mountedRef.current) {
+          resetConversationState();
+        }
       }
     });
-  }, [serverUrl, orgSlug, userId]);
-
-  const canRender = role !== 'viewer' && hasTranscript;
-
-  const askStatusQueryKey = useMemo(
-    () => ['meetings', 'ask-status', serverUrl, orgSlug, userId ?? '', aiEnabled ? 'ai1' : 'ai0'] as const,
-    [serverUrl, orgSlug, userId, aiEnabled],
-  );
+  }, [serverUrl, orgSlug, userId, askStatusQueryKey, queryClient]);
 
   const askStatusQuery = useQuery<
     MeetingAskStatus,
@@ -261,33 +306,50 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     queryKey: askStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const isStatusSessionActive = (): boolean => {
+        const cur = session.state();
+        const bound = session.boundUserId();
+        return (
+          !signal.aborted &&
+          cur.status === 'active' &&
+          !cur.readOnly &&
+          cur.serverUrl === serverUrl &&
+          cur.orgSlug === orgSlug &&
+          userId !== null &&
+          bound === userId &&
+          meetingsCache.epoch() === startEpoch
+        );
+      };
+
+      if (!mountedRef.current || !isStatusSessionActive()) {
+        throw new Error('stale-session');
+      }
+
       const outcome = await loadMeetingAskStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (mountedRef.current && isStatusSessionActive()) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         { role, aiEnabled },
       );
 
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId) &&
-        meetingsCache.epoch() === startEpoch;
+      const stillActive = mountedRef.current && isStatusSessionActive();
 
       if (!stillActive) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+        if (
+          mountedRef.current &&
+          (outcome.reason === 'module-disabled' || outcome.reason === 'auth')
+        ) {
+          onScopeRevokedRef.current();
         }
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
@@ -297,7 +359,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
       return outcome.value;
     },
-    enabled: canRender && !isReadOnly && aiEnabled,
+    enabled: canRender && !isReadOnly && aiEnabled && userId !== null,
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -318,7 +380,8 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      userId !== null &&
+      bound === userId
     );
   }
 
@@ -357,6 +420,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     const startEpoch = meetingsCache.epoch();
     const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
     const startTranscriptSignature = transcriptSignatureRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
+      resetConversationState();
+      return;
+    }
     const seq = ++requestSeqRef.current;
     actingRef.current = true;
     setAsking(true);
@@ -364,7 +432,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     setSubmitError(null);
     setAskAnswer(null);
     setPlainLines(null);
-    onDismissCitationNotice?.();
+    onDismissCitationNoticeRef.current?.();
 
     try {
       if (availability.mode === 'vy') {
@@ -372,7 +440,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           {
             client,
             isOffline: isReadOnly,
-            onKernelError: (err) => void session.reportKernelError(err),
+            onKernelError: (err) => {
+              if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+                void session.reportKernelError(err);
+              }
+            },
           },
           {
             meetingId,
@@ -392,11 +464,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
         if (!outcome.ok) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            onScopeRevoked();
+            onScopeRevokedRef.current();
             return;
           }
           if (outcome.reason === 'not-found') {
-            onMeetingNotFound();
+            onMeetingNotFoundRef.current();
             return;
           }
           if (outcome.reason === 'ask-busy' && outcome.retryAfterSeconds) {
@@ -434,7 +506,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           {
             client,
             isOffline: isReadOnly,
-            onKernelError: (err) => void session.reportKernelError(err),
+            onKernelError: (err) => {
+              if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+                void session.reportKernelError(err);
+              }
+            },
           },
           {
             meetingId,
@@ -453,11 +529,11 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
 
         if (!outcome.ok) {
           if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            onScopeRevoked();
+            onScopeRevokedRef.current();
             return;
           }
           if (outcome.reason === 'not-found') {
-            onMeetingNotFound();
+            onMeetingNotFoundRef.current();
             return;
           }
           if (outcome.reason === 'ask-busy' && outcome.retryAfterSeconds) {
@@ -487,8 +563,37 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
   }
 
   function handleClear() {
-    if (asking) return;
+    if (actingRef.current || asking) return;
     resetConversationState();
+  }
+
+  async function handleRetryStatus() {
+    if (
+      !mountedRef.current ||
+      retryingStatusRef.current ||
+      askStatusQuery.isFetching ||
+      actingRef.current ||
+      asking ||
+      isReadOnly
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      queryClient.removeQueries({ queryKey: askStatusQueryKey, exact: true });
+      resetConversationState();
+      return;
+    }
+    const retrySeq = ++retrySeqRef.current;
+    retryingStatusRef.current = true;
+    try {
+      await askStatusQuery.refetch();
+    } finally {
+      if (retrySeqRef.current === retrySeq) {
+        retryingStatusRef.current = false;
+      }
+    }
   }
 
   const hasResultOrText =
@@ -497,8 +602,9 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
     plainLines !== null ||
     validationError !== null ||
     submitError !== null;
-  const showVySubmitLabel =
-    availability.mode === 'vy' || (aiEnabled && !isReadOnly && askStatusQuery.isPending);
+  const isStatusChecking =
+    aiEnabled && !isReadOnly && userId !== null && askStatusQuery.isPending;
+  const showVySubmitLabel = availability.mode === 'vy' || isStatusChecking;
 
   return (
     <View style={[styles.card, { borderColor: palette.border, backgroundColor: palette.surface }]}>
@@ -508,7 +614,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
         <Banner tone="warn">
           <Body tone="warning">{t('meetings.detail.ask.status.offline')}</Body>
         </Banner>
-      ) : aiEnabled && askStatusQuery.isPending ? (
+      ) : isStatusChecking ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator accessibilityLabel={t('meetings.detail.ask.checking')} />
           <Body tone="muted">{t('meetings.detail.ask.checking')}</Body>
@@ -526,7 +632,9 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
           </Banner>
           <SecondaryButton
             label={t('meetings.prep.retry')}
-            onPress={() => void askStatusQuery.refetch()}
+            busy={askStatusQuery.isFetching || asking}
+            disabled={askStatusQuery.isFetching || asking}
+            onPress={() => void handleRetryStatus()}
           />
         </View>
       ) : availability.blockedReason ? (
@@ -589,7 +697,7 @@ export function AskVyMeetingCard(props: AskVyMeetingCardProps) {
                 : t('meetings.detail.ask.submitPlain')
           }
           busy={asking}
-          disabled={isReadOnly || asking || (aiEnabled && askStatusQuery.isPending)}
+          disabled={isReadOnly || userId === null || asking || isStatusChecking}
           onPress={() => void handleSubmit()}
         />
         {hasResultOrText ? (
