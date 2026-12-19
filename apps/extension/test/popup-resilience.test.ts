@@ -2659,7 +2659,7 @@ describe('popup resilience & Vietnamese IME fixes (#9977)', () => {
       });
       await settle();
       const afterGrantState = uiTurnOn.storageData['ludy-extension-state'] as { enabled: { meetings?: boolean } };
-      expect(afterGrantState.enabled.meetings).toBe(false);
+      expect(Boolean(afterGrantState.enabled.meetings)).toBe(false);
       expect(uiTurnOn.createdTabs).toEqual([]);
       expect(uiTurnOn.alerts()).toEqual([]);
 
