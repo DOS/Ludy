@@ -85,7 +85,25 @@ vi.mock('../src/lib/api.ts', async () => {
     },
   });
 
+  const orpc = {
+    chart: {
+      get: {
+        queryOptions: () => ({
+          queryKey: ['chart', 'get'],
+          queryFn: async () => ({ agents: [] }),
+        }),
+      },
+      templates: {
+        queryOptions: () => ({
+          queryKey: ['chart', 'templates'],
+          queryFn: async () => [],
+        }),
+      },
+    },
+  };
+
   return {
+    orpc,
     client: makeOrgClient('org-a'),
     clientForOrg: (slug: string) => makeOrgClient(slug),
     queryClient: state.client,
