@@ -22,12 +22,14 @@ import {
   zProjectExpensePassthroughHandoffResult,
   zProjectExpenseProposeFinanceVoucherResult,
   zProjectExpenseResetRejectedProposalResult,
+  zProjectExpenseUnmarkBilledResult,
   type ProjectExpenseCreatePassthroughInvoiceDraftResult,
   type ProjectExpenseLiveFinanceStatusResult,
   type ProjectExpenseMutateResult,
   type ProjectExpensePassthroughHandoffResult,
   type ProjectExpenseProposeFinanceVoucherResult,
   type ProjectExpenseResetRejectedProposalResult,
+  type ProjectExpenseUnmarkBilledResult,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeManifest, financeQueries } from '@ludy/mod-finance';
@@ -827,8 +829,56 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       financeDraftTotal: '7020000',
     });
 
+    // 5b. Draft deleted in Finance -> unmark_billed unlocks expenses -> re-bill succeeds cleanly
+    await execFull(env.orgId, env.owner.userId, 'finance.einvoice_draft.delete', {
+      draftId: drafted.financeInvoiceDraftId!,
+    });
+
+    const unmarkedAfterDelete = await execFull<ProjectExpenseUnmarkBilledResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.unmark_billed',
+      {
+        projectId: projId,
+        expenseIds: [billable1.expense.id, billable2.expense.id],
+      },
+    );
+    expect(() => zProjectExpenseUnmarkBilledResult.parse(unmarkedAfterDelete)).not.toThrow();
+    expect(unmarkedAfterDelete.unmarkedCount).toBe(2);
+    expect(unmarkedAfterDelete.expenses.every((e) => e.billedAt === null && e.financeInvoiceDraftId === null)).toBe(true);
+    expect(unmarkedAfterDelete.marginSummary.unbilledExpenseAmount).toBe('6500000.0000');
+
+    // Re-bill into a fresh Finance e-invoice draft
+    const rebilled = await execFull<ProjectExpenseCreatePassthroughInvoiceDraftResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.create_passthrough_invoice_draft',
+      {
+        projectId: projId,
+        expenseIds: [billable1.expense.id, billable2.expense.id],
+        vatRate: '8%',
+      },
+    );
+    expect(rebilled.financeInvoiceDraftId).toBeTruthy();
+    expect(rebilled.financeInvoiceDraftId).not.toBe(drafted.financeInvoiceDraftId);
+
+    // 5c. Once the Finance e-invoice is issued, unmark_billed is strictly refused (409 PROJECT_EXPENSE_INVOICE_ISSUED)
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_finance.einvoice_draft SET state = 'issued' WHERE org_id = $1 AND id = $2`, [
+        env.orgId,
+        rebilled.financeInvoiceDraftId,
+      ]),
+    );
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.expense.unmark_billed', {
+        projectId: projId,
+        expenseIds: [billable1.expense.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_INVOICE_ISSUED', status: 409 });
+
     // 6. Finance OFF fallback: propose_finance_voucher fails with 404 MODULE_OFF,
-    //    passthrough invoice draft falls back cleanly to manual_ref, and live_finance_status reports financeEnabled=false
+    //    passthrough invoice draft falls back cleanly to manual_ref, unmark_billed works for manual_ref
+    //    (but refuses linked Finance drafts when Finance is off), and live_finance_status reports financeEnabled=false
     const billable3 = await execNoFinance<ProjectExpenseMutateResult>(
       env.orgId,
       env.owner.userId,
@@ -865,6 +915,26 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     expect(manualBilled.financeEnabled).toBe(false);
     expect(manualBilled.financeInvoiceDraftId).toBeNull();
     expect(manualBilled.invoiceRef).toBe('INV-MANUAL-2026-09');
+
+    // Manual ref can be unmarked even when Finance is OFF; linked Finance draft cannot be verified when Finance is OFF
+    const unmarkedManual = await execNoFinance<ProjectExpenseUnmarkBilledResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.unmark_billed',
+      {
+        projectId: projId,
+        expenseIds: [billable3.expense.id],
+      },
+    );
+    expect(unmarkedManual.unmarkedCount).toBe(1);
+    expect(unmarkedManual.expenses[0]?.billedAt).toBeNull();
+
+    await expect(
+      execNoFinance(env.orgId, env.owner.userId, 'projects.expense.unmark_billed', {
+        projectId: projId,
+        expenseIds: [billable1.expense.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_INVOICE_UNVERIFIED', status: 409 });
 
     const liveNoFinance = await queryNoFinance<ProjectExpenseLiveFinanceStatusResult>(
       env.orgId,

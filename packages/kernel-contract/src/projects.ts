@@ -4429,6 +4429,21 @@ export type ProjectExpenseCreatePassthroughInvoiceDraftResult = z.infer<
   typeof zProjectExpenseCreatePassthroughInvoiceDraftResult
 >;
 
+export const zProjectExpenseUnmarkBilledInput = z.strictObject({
+  projectId: zId,
+  expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX),
+});
+export type ProjectExpenseUnmarkBilledInput = z.infer<typeof zProjectExpenseUnmarkBilledInput>;
+
+export const zProjectExpenseUnmarkBilledResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  expenseIds: z.array(zId),
+  expenses: z.array(zProjectExpense),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseUnmarkBilledResult = z.infer<typeof zProjectExpenseUnmarkBilledResult>;
+
 export const zProjectExpenseLiveFinanceStatusInput = z.strictObject({
   projectId: zId,
   expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_LIVE_STATUS_MAX).optional(),

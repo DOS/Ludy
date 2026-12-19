@@ -17,6 +17,7 @@ import {
   zProjectExpensePassthroughHandoffInput,
   zProjectExpenseProposeFinanceVoucherInput,
   zProjectExpenseResetRejectedProposalInput,
+  zProjectExpenseUnmarkBilledInput,
   zVoucherCode,
   type ProjectBudgetCurrency,
   type ProjectExpenseCategory,
@@ -27,6 +28,7 @@ import {
   type ProjectExpensePassthroughLine,
   type ProjectExpenseProposeFinanceVoucherResult,
   type ProjectExpenseResetRejectedProposalResult,
+  type ProjectExpenseUnmarkBilledResult,
   type ProjectExpenseVoucherHandoffStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -433,8 +435,10 @@ export const projectExpenseProposeFinanceVoucher = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  // Intentionally omits `writes`: calls `ctx.run('kernel.proposal.request', ...)`, which inserts
-  // into `ludy_kernel.proposal` without its own `writes` declaration (mirroring HR business trips).
+  // Intentionally omits `writes`: calls nested `ctx.run('kernel.proposal.request', ...)`, which
+  // declares no `writes` of its own. Per packages/kernel-runtime/src/runtime.ts (#1710), a nested
+  // command without `writes` counts its table writes (`ludy_kernel.proposal`) against its caller's
+  // declared write set, so declaring `writes` here would fail at runtime (mirroring HR business trips).
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectExpenseProposeFinanceVoucherResult> => {
     const userId = userOf(ctx.actor);
@@ -846,8 +850,10 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  // Intentionally omits `writes`: when Finance is enabled, calls `ctx.run('finance.einvoice_draft.save', ...)`,
-  // which writes into `ludy_finance.einvoice_draft` without declaring writes on this module's manifest.
+  // Intentionally omits `writes`: when Finance is enabled, calls nested `ctx.run('finance.einvoice_draft.save', ...)`,
+  // which declares no `writes` of its own. Per packages/kernel-runtime/src/runtime.ts (#1710), a nested
+  // command without `writes` counts its table writes (`ludy_finance.einvoice_draft`) against its caller's
+  // declared write set, and Projects must not declare Finance manifest tables.
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectExpenseCreatePassthroughInvoiceDraftResult> => {
     const userId = userOf(ctx.actor);
@@ -1134,6 +1140,207 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
   },
 });
 
+export const projectExpenseUnmarkBilled = defineCommand({
+  name: 'projects.expense.unmark_billed',
+  input: zProjectExpenseUnmarkBilledInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_expense', [
+      'billed_at',
+      'invoice_ref',
+      'finance_invoice_draft_id',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectExpenseUnmarkBilledResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadExpenseProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    const uniqueIds = [...new Set(input.expenseIds.map(canonicalUuid))].sort();
+
+    // Lock selected rows in deterministic `id` order to prevent AB-BA deadlocks under concurrency.
+    const { rows: lockedRows } = await sql<RawExpenseRow>`
+      SELECT
+        pe.id,
+        pe.project_id,
+        pe.category,
+        pe.title,
+        pe.vendor_name,
+        pe.incurred_on::text AS incurred_on,
+        pe.amount::text AS amount,
+        pe.currency,
+        pe.billable,
+        pe.billed_at,
+        pe.invoice_ref,
+        pe.voucher_handoff_status,
+        pe.finance_voucher_proposal_id,
+        pe.finance_invoice_draft_id,
+        pe.note,
+        pe.created_by,
+        pe.created_at,
+        pe.updated_at
+      FROM ludy_projects.project_expense pe
+      WHERE pe.org_id = ${ctx.orgId}::uuid
+        AND pe.project_id = ${project.id}::uuid
+        AND pe.id = ANY(${uniqueIds}::uuid[])
+      ORDER BY pe.id ASC
+      FOR UPDATE`.execute(ctx.trx);
+
+    if (lockedRows.length !== uniqueIds.length) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_NOT_FOUND',
+        404,
+        'Không tìm thấy một hoặc nhiều khoản chi phí trong dự án này',
+      );
+    }
+
+    const linkedDraftIds = [
+      ...new Set(
+        lockedRows
+          .map((row) => row.finance_invoice_draft_id)
+          .filter((id): id is string => typeof id === 'string'),
+      ),
+    ];
+
+    if (linkedDraftIds.length > 0) {
+      const financeEnabled = await isFinanceActive(ctx);
+      if (!financeEnabled) {
+        throw new DomainError(
+          'PROJECT_EXPENSE_INVOICE_UNVERIFIED',
+          409,
+          'Ứng dụng Tài chính đang tắt nên không thể xác minh trạng thái hóa đơn điện tử trước khi gỡ đánh dấu',
+        );
+      }
+
+      for (const draftId of linkedDraftIds) {
+        let draftState: string | null = null;
+        try {
+          const lookup = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', {
+            draftId,
+          });
+          if (lookup.status !== 'ok') {
+            throw new DomainError(
+              'PROJECT_EXPENSE_INVOICE_UNVERIFIED',
+              409,
+              'Không thể xác minh trạng thái bản nháp hóa đơn điện tử trước khi gỡ đánh dấu',
+            );
+          }
+          draftState = lookup.value.state;
+        } catch (err) {
+          if (err instanceof DomainError && err.status === 404) {
+            // Draft was deleted in Finance: safe to unlink and re-bill.
+            draftState = null;
+          } else if (err instanceof DomainError && err.status === 403) {
+            throw new DomainError(
+              'PROJECT_EXPENSE_INVOICE_UNVERIFIED',
+              409,
+              'Bạn không có quyền xem hóa đơn điện tử liên kết để xác minh trạng thái trước khi gỡ đánh dấu',
+            );
+          } else {
+            throw err;
+          }
+        }
+
+        if (draftState !== null && draftState !== 'draft') {
+          throw new DomainError(
+            'PROJECT_EXPENSE_INVOICE_ISSUED',
+            409,
+            'Không thể gỡ đánh dấu hóa đơn cho chi phí thuộc hóa đơn điện tử đã phát hành hoặc đang xử lý',
+          );
+        }
+      }
+    }
+
+    const billedIds = lockedRows
+      .filter(
+        (row) =>
+          row.billed_at !== null ||
+          row.invoice_ref !== null ||
+          row.finance_invoice_draft_id !== null,
+      )
+      .map((row) => row.id);
+
+    if (billedIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_projects.project_expense')
+        .set({
+          billed_at: null,
+          invoice_ref: null,
+          finance_invoice_draft_id: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', 'in', billedIds)
+        .execute();
+
+      ctx.audit({
+        projectId: project.id,
+        unmarkedCount: billedIds.length,
+        expenseIds: billedIds,
+        unlinkedDraftIds: linkedDraftIds,
+      });
+      await ctx.emit('projects.expense.unmarked_billed', {
+        projectId: project.id,
+        unmarkedCount: billedIds.length,
+        expenseIds: billedIds,
+      });
+      await ctx.activity(
+        'projects.project',
+        project.id,
+        'projects.expense.unmarked_billed',
+        'Gỡ đánh dấu hóa đơn thu hộ cho chi phí dự án',
+      );
+    }
+
+    const { rows: updatedRows } = await sql<RawExpenseRow>`
+      SELECT
+        pe.id,
+        pe.project_id,
+        pe.category,
+        pe.title,
+        pe.vendor_name,
+        pe.incurred_on::text AS incurred_on,
+        pe.amount::text AS amount,
+        pe.currency,
+        pe.billable,
+        pe.billed_at,
+        pe.invoice_ref,
+        pe.voucher_handoff_status,
+        pe.finance_voucher_proposal_id,
+        pe.finance_invoice_draft_id,
+        pe.note,
+        pe.created_by,
+        pe.created_at,
+        pe.updated_at
+      FROM ludy_projects.project_expense pe
+      WHERE pe.org_id = ${ctx.orgId}::uuid
+        AND pe.project_id = ${project.id}::uuid
+        AND pe.id = ANY(${uniqueIds}::uuid[])
+      ORDER BY pe.incurred_on ASC, pe.id ASC`.execute(ctx.trx);
+
+    const creatorIds = updatedRows
+      .map((r) => r.created_by)
+      .filter((id): id is string => typeof id === 'string');
+    const profiles = await memberProfilesMap(ctx.trx, creatorIds);
+    const expenses = hydrateExpenses(updatedRows, profiles, true);
+    const marginSummary = await loadProjectMarginSummary(ctx.trx, ctx.orgId, project);
+
+    return {
+      projectId: project.id,
+      unmarkedCount: billedIds.length,
+      expenseIds: billedIds,
+      expenses,
+      marginSummary,
+    };
+  },
+});
+
 export const projectExpenseLiveFinanceStatus = defineQuery({
   name: 'projects.expense.live_finance_status',
   input: zProjectExpenseLiveFinanceStatusInput,
@@ -1307,6 +1514,7 @@ export const projectExpenseFinanceHandoffCommands = [
   projectExpenseProposeFinanceVoucher,
   projectExpenseResetRejectedProposal,
   projectExpenseCreatePassthroughInvoiceDraft,
+  projectExpenseUnmarkBilled,
 ] as const;
 
 export const projectExpenseFinanceHandoffQueries = [

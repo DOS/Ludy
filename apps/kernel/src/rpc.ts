@@ -12407,6 +12407,9 @@ export function createRpcHandler(
         createPassthroughInvoiceDraft: os.projects.expenses.createPassthroughInvoiceDraft.handler(
           projectsCommand('projects.expense.create_passthrough_invoice_draft'),
         ),
+        unmarkBilled: os.projects.expenses.unmarkBilled.handler(
+          projectsCommand('projects.expense.unmark_billed'),
+        ),
         liveFinanceStatus: os.projects.expenses.liveFinanceStatus.handler(
           projectsQuery('projects.expense.live_finance_status'),
         ),

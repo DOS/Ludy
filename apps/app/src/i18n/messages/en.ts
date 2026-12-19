@@ -43695,6 +43695,7 @@ export const en = {
         passthrough_handoff: 'Preview unbilled pass-through project expenses for client invoicing',
         propose_finance_voucher: 'Submit a Finance voucher or journal proposal for a project expense',
         reset_rejected_proposal: 'Reset a rejected or failed Finance proposal link on a project expense',
+        unmark_billed: 'Unmark billed pass-through expenses on a project',
         update: 'Update a non-labor project expense',
       },
       goal: {

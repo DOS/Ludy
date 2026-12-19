@@ -223,6 +223,8 @@ import {
   zProjectExpenseProposeFinanceVoucherResult,
   zProjectExpenseResetRejectedProposalInput,
   zProjectExpenseResetRejectedProposalResult,
+  zProjectExpenseUnmarkBilledInput,
+  zProjectExpenseUnmarkBilledResult,
   zProjectExpenseUpdateFields,
   validProjectExpenseUpdateInput,
   PROJECT_EXPENSE_UPDATE_ISSUE,
@@ -1491,6 +1493,9 @@ export const projectsContract = {
     createPassthroughInvoiceDraft: oc
       .input(zProjectExpenseCreatePassthroughInvoiceDraftInput.extend({ idempotencyKey: zId }))
       .output(zProjectExpenseCreatePassthroughInvoiceDraftResult),
+    unmarkBilled: oc
+      .input(zProjectExpenseUnmarkBilledInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseUnmarkBilledResult),
     liveFinanceStatus: oc
       .input(zProjectExpenseLiveFinanceStatusInput)
       .output(zProjectExpenseLiveFinanceStatusResult),
