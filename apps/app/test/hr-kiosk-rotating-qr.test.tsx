@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Stage 38B Slice 3 (#10096): /kiosk shared terminal, rotating branch QR,
 // paired device admin, PIN-free offline queue, manager offline review queue, self PIN card, and Vy watches.
+import type { ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -71,7 +72,7 @@ const { HrKioskPanel, buildKioskPairingUrl } = await import('../src/components/h
 const { HrKioskOfflineQueue } = await import('../src/components/hr-kiosk-offline-queue.tsx');
 const { HrSelfKioskPinCard } = await import('../src/components/hr-self-kiosk-pin-card.tsx');
 
-function wrap(ui: React.ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+function wrap(ui: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   setActiveLocale(locale);
   return renderToStaticMarkup(
     <QueryClientProvider client={cache.current}>
@@ -255,6 +256,8 @@ describe('HR Stage 38B Slice 3: Kiosk Web UI & Rotating QR (#10096)', () => {
     expect(pairedHtml).toContain('Cong ty ABC');
     expect(pairedHtml).toContain('Chi nhanh Quan 1');
     expect(pairedHtml).toContain('data-testid="hr-kiosk-qr-svg"');
+    expect(pairedHtml).toContain('viewBox="0 0 ');
+    expect(pairedHtml).toContain('<path d="M');
     expect(pairedHtml).toContain('data-testid="hr-kiosk-key-5"');
     expect(pairedHtml).toContain('data-testid="hr-kiosk-checkin-btn"');
     expect(pairedHtml).toContain('data-testid="hr-kiosk-checkout-btn"');
