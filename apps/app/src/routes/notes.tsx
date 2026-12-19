@@ -2314,6 +2314,12 @@ function Editor({
                 error={sopUpdate.error}
                 todayIso={todayIso}
                 onUpdateSop={(payload) => sopUpdate.mutate(payload)}
+                noteId={note.id}
+                noteTitle={note.title}
+                slug={slug}
+                projectsEnabled={hasProjects}
+                canConvertToPlaybook={hasProjects && writer && !inTrash}
+                isOrgManager={role === 'owner' || role === 'admin'}
                 readReceiptSlot={
                   note.visibility === 'org' && note.docKind === 'sop' && note.sopStatus === 'active' && writer ? (
                     <NoteSopReadReceipt note={note} slug={slug} role={role} inline />

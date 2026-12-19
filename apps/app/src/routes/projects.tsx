@@ -192,6 +192,11 @@ const LazyProjectIssueTemplatesDialog = lazy(() =>
     default: m.ProjectIssueTemplatesDialog,
   })),
 );
+const LazyProjectPlaybooksPanel = lazy(() =>
+  import('../components/projects/project-playbooks-panel.tsx').then((m) => ({
+    default: m.ProjectPlaybooksPanel,
+  })),
+);
 const LazyProjectLabelsDialog = lazy(() =>
   import('../components/project-labels-dialog.tsx').then((m) => ({
     default: m.ProjectLabelsDialog,
@@ -1433,6 +1438,7 @@ export function ProjectDetailView({
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [milestonesOpen, setMilestonesOpen] = useState(false);
   const [issueTemplatesOpen, setIssueTemplatesOpen] = useState(false);
+  const [playbooksOpen, setPlaybooksOpen] = useState(false);
   const [createFromTemplateOpen, setCreateFromTemplateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customFieldsOpen, setCustomFieldsOpen] = useState(false);
@@ -1638,6 +1644,7 @@ export function ProjectDetailView({
       labelsOpen ||
       milestonesOpen ||
       issueTemplatesOpen ||
+      playbooksOpen ||
       createFromTemplateOpen ||
       settingsOpen ||
       customFieldsOpen ||
@@ -1663,6 +1670,7 @@ export function ProjectDetailView({
     labelsOpen,
     milestonesOpen,
     issueTemplatesOpen,
+    playbooksOpen,
     createFromTemplateOpen,
     settingsOpen,
     customFieldsOpen,
@@ -3398,6 +3406,14 @@ export function ProjectDetailView({
                 >
                   <ProjectIcon name="template" />
                   <span>{t('softwareMeta.issueTemplatesButton')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setPlaybooksOpen(true)}
+                  data-testid="project-playbooks-button"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="checklist" />
+                  <span>{t('playbooks.toolbarButton')}</span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => setAutomationsOpen(true)}
@@ -5238,6 +5254,19 @@ export function ProjectDetailView({
             templates={board.issueTemplates ?? []}
             labels={board.labels ?? []}
             canManage={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {playbooksOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectPlaybooksPanel
+            open={playbooksOpen}
+            onOpenChange={setPlaybooksOpen}
+            slug={slug}
+            projectId={project.id}
+            projectName={project.name}
+            projectArchived={project.status === 'archived'}
+            canManageProject={project.canManage && project.status !== 'archived'}
           />
         </Suspense>
       )}

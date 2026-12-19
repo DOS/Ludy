@@ -44,7 +44,13 @@ import {
   type SopPlaybookView,
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
-import { addVietnamWorkingDays, parseSopMarkdownSteps } from '@ludy/l10n-vn';
+import {
+  addVietnamWorkingDays,
+  computeNextSopPlaybookRunOn,
+  extractScheduledPeriodLabel,
+  isSopPlaybookRecurringCadence,
+  parseSopMarkdownSteps,
+} from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
@@ -786,6 +792,18 @@ export const sopPlaybookCreate = defineCommand({
     const persistSourceNoteRef =
       sourceNote !== null && (sourceNote.visibility !== 'private' || boundProjectVisibility === 'private');
 
+    const createScheduleConfig = input.scheduleConfig ?? {};
+    const resolvedCreateNextRunOn =
+      !isSopPlaybookRecurringCadence(input.cadence) || createScheduleConfig.autoRun === false
+        ? null
+        : input.nextRunOn !== undefined
+          ? input.nextRunOn
+          : createScheduleConfig.autoRun === true
+            ? computeNextSopPlaybookRunOn(input.cadence, createScheduleConfig, await queryVnToday(ctx.trx), {
+                strictAfter: false,
+              })
+            : null;
+
     const inserted = await ctx.trx
       .insertInto('ludy_projects.sop_playbook')
       .values({
@@ -795,10 +813,10 @@ export const sopPlaybookCreate = defineCommand({
         project_id: projectId,
         name: input.name.trim(),
         cadence: input.cadence,
-        schedule_config: JSON.stringify(input.scheduleConfig ?? {}),
+        schedule_config: JSON.stringify(createScheduleConfig),
         steps: serializedSteps,
         active: true,
-        next_run_on: input.nextRunOn ?? null,
+        next_run_on: resolvedCreateNextRunOn,
         last_run_at: null,
         created_by: userId,
         created_at: ctx.now,
@@ -948,11 +966,23 @@ export const sopPlaybookUpdate = defineCommand({
     }
 
     const nextActive = input.active !== undefined ? input.active : existing.active;
-    const nextRunOn =
-      !nextActive
-        ? null
-        : input.nextRunOn !== undefined
-          ? input.nextRunOn
+    const nextCadence = input.cadence !== undefined ? input.cadence : existing.cadence;
+    const nextScheduleConfig =
+      input.scheduleConfig !== undefined ? input.scheduleConfig : parseScheduleConfig(existing.schedule_config);
+    const scheduleAutoDisabled =
+      !nextActive || !isSopPlaybookRecurringCadence(nextCadence) || nextScheduleConfig.autoRun === false;
+    const shouldRecomputeNextRun =
+      input.cadence !== undefined ||
+      input.scheduleConfig !== undefined ||
+      (!existing.active && nextActive);
+    const nextRunOn = scheduleAutoDisabled
+      ? null
+      : input.nextRunOn !== undefined
+        ? input.nextRunOn
+        : shouldRecomputeNextRun && nextScheduleConfig.autoRun === true
+          ? computeNextSopPlaybookRunOn(nextCadence, nextScheduleConfig, await queryVnToday(ctx.trx), {
+              strictAfter: false,
+            })
           : existing.next_run_on;
 
     const updated = await ctx.trx
@@ -960,11 +990,8 @@ export const sopPlaybookUpdate = defineCommand({
       .set({
         name: input.name !== undefined ? input.name.trim() : existing.name,
         project_id: effectiveProjectId,
-        cadence: input.cadence !== undefined ? input.cadence : existing.cadence,
-        schedule_config:
-          input.scheduleConfig !== undefined
-            ? JSON.stringify(input.scheduleConfig)
-            : JSON.stringify(parseScheduleConfig(existing.schedule_config)),
+        cadence: nextCadence,
+        schedule_config: JSON.stringify(nextScheduleConfig),
         steps: serializedSteps,
         source_note_id: nextSourceNoteId,
         source_note_revision: nextSourceNoteRevision,
@@ -1156,7 +1183,8 @@ export const sopPlaybookRunNow = defineCommand({
       userId = userOf(ctx.actor);
     }
 
-    const baseDateOn = input.baseDateOn ?? (await queryVnToday(ctx.trx));
+    const todayVn = await queryVnToday(ctx.trx);
+    const baseDateOn = input.baseDateOn ?? todayVn;
     const runKey = (input.runKey?.trim() || `manual:${baseDateOn}`).slice(0, SOP_PLAYBOOK_RUN_KEY_MAX);
 
     // Serialize concurrent runs for the same (org, playbook, run_key) before row locking.
@@ -1167,6 +1195,21 @@ export const sopPlaybookRunNow = defineCommand({
     const playbook = await loadPlaybookRow(ctx.trx, ctx.orgId, input.playbookId, true);
     if (!playbook.active) {
       throw new DomainError('SOP_PLAYBOOK_INACTIVE', 409, 'Quy trình SOP đã tạm dừng hoặc lưu trữ');
+    }
+
+    const scheduleConfig = parseScheduleConfig(playbook.schedule_config);
+    let nextScheduledRunOn: string | null = null;
+    if (isSystem) {
+      if (!isSopPlaybookRecurringCadence(playbook.cadence) || scheduleConfig.autoRun === false) {
+        throw new DomainError('SOP_PLAYBOOK_PAUSED', 409, 'Quy trình SOP đã tạm dừng lịch chạy tự động');
+      }
+      const advanceAnchor =
+        playbook.next_run_on !== null && playbook.next_run_on > todayVn
+          ? playbook.next_run_on
+          : todayVn;
+      nextScheduledRunOn = computeNextSopPlaybookRunOn(playbook.cadence, scheduleConfig, advanceAnchor, {
+        strictAfter: true,
+      });
     }
 
     // Pre-check target project authorization without locking ludy_projects.project so kernel.task.create
@@ -1231,6 +1274,19 @@ export const sopPlaybookRunNow = defineCommand({
       .executeTakeFirst();
 
     if (existingRun) {
+      // If a scheduled worker tick hits an already-recorded run_key while next_run_on is still due,
+      // advance next_run_on transactionally so sop_playbooks_due stops re-selecting the stale row.
+      if (isSystem && playbook.next_run_on !== null && playbook.next_run_on <= todayVn) {
+        await ctx.trx
+          .updateTable('ludy_projects.sop_playbook')
+          .set({
+            next_run_on: nextScheduledRunOn,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', playbook.id)
+          .execute();
+      }
       const liveCountsMap = existingRun.milestone_id
         ? await loadLiveCountsByMilestone(ctx.trx, ctx.orgId, [existingRun.milestone_id])
         : new Map<string, LiveRunCounts>();
@@ -1392,13 +1448,13 @@ export const sopPlaybookRunNow = defineCommand({
       throw new DomainError('PROJECT_MILESTONES_MAX', 422, 'Mỗi dự án tối đa 50 cột mốc đang hoạt động');
     }
 
-    const scheduleConfig = parseScheduleConfig(playbook.schedule_config);
     const defaultPrefix =
       typeof scheduleConfig.defaultMilestonePrefix === 'string' &&
       scheduleConfig.defaultMilestonePrefix.trim().length > 0
         ? scheduleConfig.defaultMilestonePrefix.trim()
         : playbook.name;
-    const requestedMilestoneName = input.milestoneName?.trim() || `${defaultPrefix} (${runKey})`;
+    const periodSuffix = isSystem ? (extractScheduledPeriodLabel(runKey) ?? runKey) : runKey;
+    const requestedMilestoneName = input.milestoneName?.trim() || `${defaultPrefix} (${periodSuffix})`;
     const activeNamesLower = new Set(activeMilestones.map((m) => m.name.toLowerCase()));
     const milestoneName = buildRunMilestoneName(requestedMilestoneName, activeNamesLower);
     const milestoneSortKey = await nextMilestoneSortKey(ctx, targetProject.id, existingMilestones);
@@ -1510,6 +1566,9 @@ export const sopPlaybookRunNow = defineCommand({
       .set({
         last_run_at: ctx.now,
         updated_at: ctx.now,
+        ...(isSystem && playbook.next_run_on !== null && playbook.next_run_on <= todayVn
+          ? { next_run_on: nextScheduledRunOn }
+          : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', playbook.id)
