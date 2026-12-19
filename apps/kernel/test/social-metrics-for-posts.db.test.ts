@@ -134,6 +134,7 @@ suite('social per-post metrics preview and outperforming flag (#10272)', () => {
 
     await admin(async (c) => {
       // Publish multiPost on both channels; mark fbVariant as outperforming.
+      await c.query("UPDATE ludy_social.post SET status = 'published' WHERE id = $1", [multiPost]);
       await c.query(
         "UPDATE ludy_social.post_variant SET status = 'published', published_at = '2026-12-01T00:00:00Z', outperform_notified_at = CASE WHEN id = $1 THEN '2026-12-02T01:00:00Z'::timestamptz ELSE NULL END WHERE post_id = $2",
         [fbVariantId, multiPost],
@@ -175,6 +176,7 @@ suite('social per-post metrics preview and outperforming flag (#10272)', () => {
       );
 
       // Publish emptyMetricsPost with only an empty {} snapshot.
+      await c.query("UPDATE ludy_social.post SET status = 'published' WHERE id = $1", [emptyMetricsPost]);
       await c.query("UPDATE ludy_social.post_variant SET status = 'published', published_at = now() WHERE id = $1", [emptyVariantId]);
       await c.query(
         "INSERT INTO ludy_social.metric_snapshot (org_id, variant_id, capture_key, metrics, captured_at) VALUES ($1, $2, 'fail1', '{}'::jsonb, now())",

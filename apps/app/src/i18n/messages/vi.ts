@@ -44651,6 +44651,7 @@ export const vi = {
         check_outperforming: 'Kiểm tra bài hiệu quả hơn thường lệ',
         export: 'Xuất số liệu bài đăng',
         external: 'Xem số liệu bài đăng trực tiếp trên kênh',
+        for_posts: 'Xem số liệu hiệu suất bài đăng',
         insights: 'Xem nhận định về số liệu',
         record: 'Ghi số liệu bài đăng',
         summary: 'Xem tóm tắt số liệu',

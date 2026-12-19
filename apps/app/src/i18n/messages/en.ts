@@ -44627,6 +44627,7 @@ export const en = {
         check_outperforming: 'Check for a post doing better than usual',
         export: 'Export post metrics',
         external: 'Read metrics of posts published directly on channels',
+        for_posts: 'Read post performance metrics',
         insights: 'Read metric insights',
         record: 'Record post metrics',
         summary: 'Read the metrics summary',
