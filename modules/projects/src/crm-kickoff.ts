@@ -1,0 +1,674 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 32A Slice 1 (#10249, per docs/plan/cross-app-deep-linking.md section 6 Wave 2A):
+// CRM Quote/Deal -> Project Kickoff Engine.
+// Strictly follows cross-app isolation: zero SQL on ludy_crm or ludy_sign, zero imports from modules/crm or modules/sign.
+// Reads CRM quotes, sales orders, and eSign envelopes exclusively through caller-scoped ctx.query gated by module enablement.
+import { createHash, randomBytes } from 'node:crypto';
+import { sql } from 'kysely';
+import {
+  DEFAULT_TIME_ZONE,
+  PROJECT_MILESTONE_DESCRIPTION_MAX,
+  PROJECT_MILESTONE_NAME_MAX,
+  PROJECT_MILESTONES_ACTIVE_MAX,
+  PROJECT_NAME_MAX,
+  PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
+  PROJECT_PORTAL_LABEL_MAX,
+  auditValue,
+  spreadKeys,
+  todoDueInstant,
+  zProjectByCrmSourceInput,
+  zProjectCreateFromCrmQuoteInput,
+  zonedDate,
+  type ProjectBillingMode,
+  type ProjectBudgetCurrency,
+  type ProjectByCrmSourceItem,
+  type ProjectByCrmSourceResult,
+  type ProjectCreateFromCrmQuoteResult,
+  type ProjectPortalLinkMutateResult,
+  type ProjectStatus,
+  type ProjectTemplateMilestoneSpec,
+  type ProjectTemplateTaskItem,
+  type ProjectVisibility,
+  type Quote,
+  type QuoteLine,
+  type SalesOrder,
+  type SalesOrderSummary,
+  type SignEnvelopeBySourceItem,
+  type SopPlaybookRunNowResult,
+} from '@ludy/kernel-contract';
+import { money } from '@ludy/l10n-vn';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type QueryContext,
+} from '@ludy/kernel-runtime';
+import { insertProjectColumns, resolveTaskColumnId, type DefaultColumnSpec } from './columns.ts';
+import { projectsManifest } from './manifest.ts';
+import { STARTER_TEMPLATES } from './playbook-catalog.ts';
+import { addLocalDays } from './recurring.ts';
+import {
+  READERS,
+  WRITERS,
+  assertCanSetPrivateVisibility,
+  assertClientPartyExists,
+  assertOrgMembers,
+  assertValidProjectDateRange,
+  descriptionOf,
+  normalizeBudgetAmountInput,
+  normalizeMilestoneBillableAmountInput,
+  resolveCreateMemberIds,
+  userOf,
+} from './shared.ts';
+import { parseStoredTemplateTasks, starterProjectTemplates } from './templates.ts';
+
+const TABLES = projectsManifest.tables;
+const PROJECT = TABLES.ludy_projects.project;
+const CRM_SOURCE_PROJECT_LIST_LIMIT = 200;
+
+async function isModuleActive(
+  ctx: Pick<CommandContext, 'installed' | 'appEnabled'> | Pick<QueryContext, 'installed' | 'appEnabled'>,
+  mod: 'crm' | 'sign',
+): Promise<boolean> {
+  if (!ctx.installed(mod)) return false;
+  if (!ctx.appEnabled) return true;
+  return ctx.appEnabled(mod);
+}
+
+function isPgUniqueViolation(error: unknown, constraintName: string): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const pg = error as { code?: unknown; constraint?: unknown };
+  return pg.code === '23505' && pg.constraint === constraintName;
+}
+
+function sanitizeProjectName(raw: string, fallback: string): string {
+  const cleaned = raw.replaceAll('\u0000', '').trim().slice(0, PROJECT_NAME_MAX).trim();
+  if (cleaned.length > 0) return cleaned;
+  const fb = fallback.replaceAll('\u0000', '').trim().slice(0, PROJECT_NAME_MAX).trim();
+  return fb.length > 0 ? fb : 'Dự án từ báo giá CRM';
+}
+
+function dedupeMilestoneName(raw: string, lineNo: number, usedLower: Set<string>): string {
+  const cleaned = raw.replaceAll('\u0000', '').trim();
+  const base = (cleaned.length > 0 ? cleaned : `Hạng mục #${lineNo}`)
+    .slice(0, PROJECT_MILESTONE_NAME_MAX)
+    .trim();
+  const fallbackBase = base.length > 0 ? base : `Hạng mục #${lineNo}`;
+  if (!usedLower.has(fallbackBase.toLowerCase())) {
+    usedLower.add(fallbackBase.toLowerCase());
+    return fallbackBase;
+  }
+  const lineSuffix = ` (#${lineNo})`;
+  const withLine = `${fallbackBase.slice(0, PROJECT_MILESTONE_NAME_MAX - lineSuffix.length).trim()}${lineSuffix}`;
+  if (!usedLower.has(withLine.toLowerCase())) {
+    usedLower.add(withLine.toLowerCase());
+    return withLine;
+  }
+  for (let n = 2; n <= 999; n++) {
+    const suffix = ` (${n})`;
+    const candidate = `${fallbackBase.slice(0, PROJECT_MILESTONE_NAME_MAX - suffix.length).trim()}${suffix}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      usedLower.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  throw new DomainError(
+    'PROJECT_MILESTONE_NAME_CONFLICT',
+    409,
+    'Không thể tạo tên cột mốc duy nhất từ danh sách hạng mục báo giá',
+  );
+}
+
+interface PendingMilestone {
+  name: string;
+  description: string | null;
+  targetOn: string | null;
+  billableAmount: string | null;
+  billingCurrency: ProjectBudgetCurrency;
+}
+
+function selectQuoteItemLines(quote: Quote, selectedLineNos?: readonly number[]): QuoteLine[] {
+  const itemLines = quote.lines.filter((line) => line.kind === 'item');
+  if (selectedLineNos !== undefined) {
+    const uniqueRequested = [...new Set(selectedLineNos)];
+    const byLineNo = new Map(itemLines.map((line) => [line.lineNo, line]));
+    const missing = uniqueRequested.filter((n) => !byLineNo.has(n));
+    if (missing.length > 0) {
+      throw new DomainError(
+        'PROJECT_CRM_QUOTE_LINE_NOT_FOUND',
+        422,
+        'Một số dòng hạng mục được chọn không tồn tại trong báo giá',
+        { missingLineNos: missing },
+      );
+    }
+    const requestedSet = new Set(uniqueRequested);
+    return itemLines.filter((line) => requestedSet.has(line.lineNo));
+  }
+  if (quote.acceptedLineNos && quote.acceptedLineNos.length > 0) {
+    const acceptedSet = new Set(quote.acceptedLineNos);
+    return itemLines.filter((line) => acceptedSet.has(line.lineNo));
+  }
+  return itemLines.filter((line) => line.selected !== false);
+}
+
+function normalizeQuoteLineBillableAmount(rawAmount: string): string | null {
+  let parsed: ReturnType<typeof money>;
+  try {
+    parsed = money(rawAmount);
+  } catch {
+    throw new DomainError(
+      'PROJECT_CRM_QUOTE_INVALID_AMOUNT',
+      422,
+      'Giá trị hạng mục trên báo giá không hợp lệ',
+    );
+  }
+  if (parsed.lte(0)) return null;
+  return normalizeMilestoneBillableAmountInput(parsed.toFixed(4)) ?? null;
+}
+
+function resolveQuoteBudgetAmount(quote: Quote): string | null {
+  const candidate =
+    typeof quote.subtotal === 'string' && quote.subtotal.trim().length > 0
+      ? quote.subtotal.trim()
+      : typeof quote.total === 'string' && quote.total.trim().length > 0
+        ? quote.total.trim()
+        : null;
+  if (candidate === null) return null;
+  return normalizeBudgetAmountInput(candidate) ?? null;
+}
+
+async function resolveCrmSalesOrderId(
+  ctx: CommandContext,
+  quote: Quote,
+  requestedSalesOrderId?: string,
+): Promise<string | null> {
+  if (requestedSalesOrderId !== undefined) {
+    const orderLookup = await ctx.query<SalesOrder>('crm.sales_order.get', { orderId: requestedSalesOrderId });
+    if (orderLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM đang tắt nên không thể kiểm tra đơn hàng', {
+        module: 'crm',
+      });
+    }
+    const order = orderLookup.value;
+    if (order.quoteId !== quote.id || order.dealId !== quote.dealId || order.status !== 'confirmed') {
+      throw new DomainError(
+        'PROJECT_CRM_SALES_ORDER_MISMATCH',
+        422,
+        'Đơn hàng không khớp với báo giá hoặc đã bị hủy',
+      );
+    }
+    return order.id;
+  }
+  if (quote.status !== 'accepted') return null;
+  try {
+    const dealOrdersLookup = await ctx.query<SalesOrderSummary[]>('crm.deal.sales_orders', { dealId: quote.dealId });
+    if (dealOrdersLookup.status !== 'ok') return null;
+    const match = dealOrdersLookup.value.find((o) => o.quoteId === quote.id && o.status === 'confirmed');
+    return match?.id ?? null;
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'QUERY_NOT_FOUND') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export const projectCreateFromCrmQuote = defineCommand({
+  name: 'projects.project.create_from_crm_quote',
+  input: zProjectCreateFromCrmQuoteInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Runs nested kernel.task.create_from_template, projects.sop_playbook.run_now, and projects.portal.link.create
+  // inside the same transaction, so omits writes (human-only).
+  handler: async (ctx, input): Promise<ProjectCreateFromCrmQuoteResult> => {
+    const userId = userOf(ctx.actor);
+    const tz = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const language = input.language ?? 'vi';
+
+    const ownerUserId = input.ownerUserId ?? userId;
+    const visibility: ProjectVisibility = input.visibility ?? 'org';
+    assertCanSetPrivateVisibility(ctx, ownerUserId, userId, visibility);
+    if (input.enableClientPortal === true && visibility === 'private') {
+      throw new DomainError(
+        'PROJECT_PORTAL_PRIVATE_FORBIDDEN',
+        422,
+        'Dự án riêng tư không hỗ trợ tạo liên kết cổng khách hàng',
+      );
+    }
+    assertValidProjectDateRange(input.startOn ?? null, input.targetOn ?? null);
+
+    const memberIds = resolveCreateMemberIds(visibility, input.memberUserIds, userId, ownerUserId);
+    const checkIds = [...new Set([ownerUserId, ...memberIds])];
+    const orgRoles = await assertOrgMembers(ctx.trx, ctx.orgId, checkIds);
+    if (orgRoles.get(ownerUserId) === 'viewer') {
+      throw new DomainError('PROJECT_OWNER_FORBIDDEN', 422, 'Người chỉ có quyền xem không thể phụ trách dự án');
+    }
+
+    if (!(await isModuleActive(ctx, 'crm'))) {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM đang tắt nên không thể tạo dự án từ báo giá', {
+        module: 'crm',
+      });
+    }
+
+    const quoteLookup = await ctx.query<Quote>('crm.quote.get', { quoteId: input.quoteId });
+    if (quoteLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng CRM đang tắt nên không thể tạo dự án từ báo giá', {
+        module: 'crm',
+      });
+    }
+    const quote = quoteLookup.value;
+
+    if (quote.status === 'draft' || quote.status === 'declined' || quote.status === 'superseded') {
+      throw new DomainError(
+        'PROJECT_CRM_QUOTE_INVALID_STATUS',
+        409,
+        'Chỉ có thể tạo dự án từ báo giá đã được chấp nhận hoặc đã ký số',
+        { quoteStatus: quote.status },
+      );
+    }
+
+    let kickoffApproved = quote.status === 'accepted';
+    if (!kickoffApproved && quote.status === 'sent') {
+      if (input.allowSentQuote === true) {
+        kickoffApproved = true;
+      } else if (await isModuleActive(ctx, 'sign')) {
+        const envelopesLookup = await ctx.query<{ items: SignEnvelopeBySourceItem[] }>('sign.envelope.by_source', {
+          sourceKind: 'crm_quote',
+          sourceIds: [quote.id],
+        });
+        kickoffApproved =
+          envelopesLookup.status === 'ok' &&
+          envelopesLookup.value.items.some(
+            (item) => item.sourceId === quote.id && item.status === 'completed' && item.stale !== true,
+          );
+      }
+    }
+    if (!kickoffApproved) {
+      throw new DomainError(
+        'PROJECT_CRM_QUOTE_INVALID_STATUS',
+        409,
+        'Báo giá chưa được khách hàng chấp nhận hoặc hoàn tất ký số',
+        { quoteStatus: quote.status },
+      );
+    }
+
+    await assertClientPartyExists(ctx.trx, ctx.orgId, quote.partyId);
+
+    const crmSalesOrderId = await resolveCrmSalesOrderId(ctx, quote, input.salesOrderId);
+    const budgetAmount = resolveQuoteBudgetAmount(quote);
+    const budgetCurrency: ProjectBudgetCurrency = 'VND';
+    const billingMode: ProjectBillingMode = input.billingMode ?? 'fixed_fee';
+
+    // Pre-check caller-visible duplicate before creating any kernel tasks to fail fast cleanly.
+    const existingVisible = await ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('crm_quote_id', '=', quote.id)
+      .where('is_template', '=', false)
+      .limit(1)
+      .executeTakeFirst();
+    if (existingVisible) {
+      throw new DomainError(
+        'PROJECT_CRM_QUOTE_ALREADY_LINKED',
+        409,
+        'Báo giá này đã được tạo dự án trước đó',
+        { existingProjectId: existingVisible.id },
+      );
+    }
+
+    // Resolve optional project template (builtin or custom) before touching kernel tasks.
+    let templateDescription: string | null = null;
+    let templateItems: ProjectTemplateTaskItem[] = [];
+    let starterColumnSpecs: ReadonlyArray<DefaultColumnSpec> | undefined;
+    let starterMilestones: ReadonlyArray<ProjectTemplateMilestoneSpec> = [];
+
+    if (input.builtinKey !== undefined) {
+      const entry = STARTER_TEMPLATES.find((t) => t.key === input.builtinKey);
+      const starter = starterProjectTemplates(language).find((t) => t.builtinKey === input.builtinKey);
+      if (!starter || !entry) {
+        throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');
+      }
+      templateDescription = starter.description;
+      templateItems = starter.tasks;
+      starterColumnSpecs = entry.defaultColumns;
+      starterMilestones = starter.defaultMilestones ?? [];
+    } else if (input.templateId !== undefined) {
+      const row = await ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select(['id', 'name', 'description', 'status', 'template_tasks'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.templateId)
+        .where('is_template', '=', true)
+        .executeTakeFirst();
+      if (!row) {
+        throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');
+      }
+      if (row.status === 'archived') {
+        throw new DomainError('PROJECT_TEMPLATE_ARCHIVED', 409, 'Mẫu dự án này đã được lưu trữ');
+      }
+      templateDescription = row.description;
+      templateItems = parseStoredTemplateTasks(row.template_tasks);
+    }
+
+    const startDate = input.startOn ?? zonedDate(tz, ctx.now.getTime());
+    const usedMilestoneNames = new Set<string>();
+    const pendingMilestones: PendingMilestone[] = [];
+
+    for (const [idx, ms] of starterMilestones.entries()) {
+      const msName = dedupeMilestoneName(ms.name, idx + 1, usedMilestoneNames);
+      pendingMilestones.push({
+        name: msName,
+        description: null,
+        targetOn: addLocalDays(startDate, ms.dueOffsetDays),
+        billableAmount: null,
+        billingCurrency,
+      });
+    }
+
+    if (input.createMilestonesFromLines === true) {
+      const selectedLines = selectQuoteItemLines(quote, input.selectedLineNos);
+      for (const line of selectedLines) {
+        const msName = dedupeMilestoneName(line.description, line.lineNo, usedMilestoneNames);
+        const trimmedDesc = line.description.replaceAll('\u0000', '').trim();
+        const msDescription =
+          trimmedDesc.length > PROJECT_MILESTONE_NAME_MAX
+            ? trimmedDesc.slice(0, PROJECT_MILESTONE_DESCRIPTION_MAX)
+            : null;
+        pendingMilestones.push({
+          name: msName,
+          description: msDescription,
+          targetOn: input.targetOn ?? null,
+          billableAmount: normalizeQuoteLineBillableAmount(line.amount),
+          billingCurrency,
+        });
+      }
+    }
+
+    if (pendingMilestones.length > PROJECT_MILESTONES_ACTIVE_MAX) {
+      throw new DomainError(
+        'PROJECT_MILESTONE_LIMIT_EXCEEDED',
+        422,
+        `Dự án chỉ hỗ trợ tối đa ${PROJECT_MILESTONES_ACTIVE_MAX} cột mốc đang mở`,
+      );
+    }
+
+    const projectName = sanitizeProjectName(
+      input.name ?? quote.dealTitle ?? quote.number ?? '',
+      quote.number ?? '',
+    );
+    const projectDescription =
+      input.description !== undefined
+        ? descriptionOf(input.description)
+        : descriptionOf(templateDescription);
+    const quoteTainted = quote.tainted === true;
+
+    // Create kernel tasks before inserting project/project_task so position -> project lock order stays consistent.
+    const templateTaskIds: string[] = [];
+    for (const item of templateItems) {
+      const dueDate =
+        item.dueOffsetDays !== undefined && item.dueOffsetDays !== null
+          ? addLocalDays(startDate, item.dueOffsetDays)
+          : null;
+      const due = dueDate ? new Date(todoDueInstant(dueDate, '23:59', tz)).toISOString() : undefined;
+      const { taskId } = await ctx.run<{ taskId: string }>('kernel.task.create_from_template', {
+        templateId: input.templateId ?? null,
+        title: item.title,
+        description: item.description ?? null,
+        due: due ?? null,
+        tainted: item.tainted === true || quoteTainted,
+      });
+      templateTaskIds.push(taskId);
+    }
+
+    // Insert project guarded by SAVEPOINT so a 23505 race on project_crm_quote_uq can check caller-visible
+    // RLS without leaking hidden private project IDs, while still rolling back the outer tx completely.
+    let created: { id: string };
+    await sql`SAVEPOINT crm_quote_project_insert`.execute(ctx.trx);
+    try {
+      created = await ctx.trx
+        .insertInto('ludy_projects.project')
+        .values({
+          org_id: ctx.orgId,
+          name: projectName,
+          description: projectDescription,
+          owner_user_id: ownerUserId,
+          status: 'active',
+          visibility,
+          billing_mode: billingMode,
+          budget_amount: budgetAmount,
+          budget_currency: budgetCurrency,
+          client_party_id: quote.partyId,
+          crm_quote_id: quote.id,
+          crm_deal_id: quote.dealId,
+          crm_sales_order_id: crmSalesOrderId,
+          start_on: input.startOn ?? null,
+          target_on: input.targetOn ?? null,
+          is_template: false,
+          template_tasks: '[]',
+          created_by: userId,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await sql`RELEASE SAVEPOINT crm_quote_project_insert`.execute(ctx.trx);
+    } catch (error) {
+      if (isPgUniqueViolation(error, 'project_crm_quote_uq')) {
+        await sql`ROLLBACK TO SAVEPOINT crm_quote_project_insert`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT crm_quote_project_insert`.execute(ctx.trx);
+        const visibleAfterRace = await ctx.trx
+          .selectFrom('ludy_projects.project')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('crm_quote_id', '=', quote.id)
+          .where('is_template', '=', false)
+          .limit(1)
+          .executeTakeFirst();
+        throw new DomainError(
+          'PROJECT_CRM_QUOTE_ALREADY_LINKED',
+          409,
+          'Báo giá này đã được tạo dự án trước đó',
+          visibleAfterRace ? { existingProjectId: visibleAfterRace.id } : undefined,
+        );
+      }
+      throw error;
+    }
+
+    if (memberIds.length > 0) {
+      await ctx.trx
+        .insertInto('ludy_projects.project_member')
+        .values(
+          memberIds.map((uid) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            user_id: uid,
+            created_at: ctx.now,
+          })),
+        )
+        .execute();
+    }
+
+    const createdColumns =
+      starterColumnSpecs && starterColumnSpecs.length > 0
+        ? await insertProjectColumns(ctx, created.id, starterColumnSpecs, language)
+        : [];
+    const defaultTodoColumnId = resolveTaskColumnId(createdColumns, null, 'todo');
+
+    if (pendingMilestones.length > 0) {
+      const milestoneKeys = spreadKeys(pendingMilestones.length);
+      await ctx.trx
+        .insertInto('ludy_projects.project_milestone')
+        .values(
+          pendingMilestones.map((ms, i) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            name: ms.name,
+            description: ms.description,
+            target_on: ms.targetOn,
+            status: 'open',
+            sort_key: milestoneKeys[i]!,
+            billable_amount: ms.billableAmount,
+            billing_currency: ms.billingCurrency,
+            created_by: userId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })),
+        )
+        .execute();
+    }
+
+    if (templateTaskIds.length > 0) {
+      const keys = spreadKeys(templateTaskIds.length);
+      await ctx.trx
+        .insertInto('ludy_projects.project_task')
+        .values(
+          templateTaskIds.map((taskId, i) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            task_id: taskId,
+            column_id: defaultTodoColumnId,
+            sort_key: keys[i] ?? null,
+            added_by: userId,
+            created_at: ctx.now,
+          })),
+        )
+        .execute();
+    }
+
+    let playbookRunId: string | null = null;
+    let playbookTaskIds: string[] = [];
+    if (input.playbookId !== undefined) {
+      const playbookRes = await ctx.run<SopPlaybookRunNowResult>('projects.sop_playbook.run_now', {
+        playbookId: input.playbookId,
+        targetProjectId: created.id,
+        runKey: `crm_quote:${quote.id}`,
+        ...(input.startOn !== undefined ? { baseDateOn: input.startOn } : {}),
+      });
+      playbookRunId = playbookRes.run.id;
+      playbookTaskIds = playbookRes.taskIds;
+    }
+
+    let portalLinkId: string | null = null;
+    if (input.enableClientPortal === true) {
+      const tokenHash =
+        input.portalTokenHash ??
+        createHash('sha256').update(randomBytes(32).toString('base64url')).digest('hex');
+      const rawPortalLabel = input.portalLabel ?? `Cổng khách hàng - ${projectName}`;
+      const portalLabel =
+        rawPortalLabel.replaceAll('\u0000', '').trim().slice(0, PROJECT_PORTAL_LABEL_MAX).trim() ||
+        'Cổng khách hàng';
+      const portalRes = await ctx.run<ProjectPortalLinkMutateResult>('projects.portal.link.create', {
+        projectId: created.id,
+        label: portalLabel,
+        allowClientFeedback: true,
+        showDueDate: true,
+        expiresInDays: PROJECT_PORTAL_EXPIRY_DAYS_DEFAULT,
+        tokenHash,
+      });
+      portalLinkId = portalRes.link.id;
+    }
+
+    const allTaskIds = [...templateTaskIds, ...playbookTaskIds];
+
+    ctx.audit({
+      projectId: created.id,
+      name: auditValue(PROJECT, 'name', projectName),
+      description: auditValue(PROJECT, 'description', projectDescription),
+      crmQuoteId: quote.id,
+      crmDealId: quote.dealId,
+      crmSalesOrderId,
+      clientPartyId: quote.partyId,
+      billingMode,
+      budgetCurrency,
+      hasBudgetAmount: budgetAmount !== null,
+      visibility,
+      templateId: input.templateId ?? null,
+      builtinKey: input.builtinKey ?? null,
+      playbookId: input.playbookId ?? null,
+      playbookRunId,
+      taskCount: allTaskIds.length,
+      milestoneCount: pendingMilestones.length,
+      portalLinkId,
+      tainted: quoteTainted,
+    });
+    await ctx.emit('projects.project.created', {
+      projectId: created.id,
+      ownerUserId,
+      crmQuoteId: quote.id,
+      crmDealId: quote.dealId,
+    });
+    await ctx.activity('projects.project', created.id, 'projects.project.created', 'Tạo dự án từ báo giá CRM');
+
+    return {
+      projectId: created.id,
+      name: projectName,
+      crmQuoteId: quote.id,
+      crmDealId: quote.dealId,
+      crmSalesOrderId,
+      clientPartyId: quote.partyId,
+      budgetAmount,
+      budgetCurrency,
+      taskIds: allTaskIds,
+      createdMilestonesCount: pendingMilestones.length,
+      playbookRunId,
+      playbookTasksCreatedCount: playbookTaskIds.length,
+      portalLinkId,
+    };
+  },
+});
+
+export const projectByCrmSource = defineQuery({
+  name: 'projects.project.by_crm_source',
+  input: zProjectByCrmSourceInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectByCrmSourceResult> => {
+    const quoteIds = [...new Set(input.quoteIds ?? [])];
+    const dealIds = [...new Set(input.dealIds ?? [])];
+    if (quoteIds.length === 0 && dealIds.length === 0) {
+      return { projects: [] };
+    }
+
+    let q = ctx.trx
+      .selectFrom('ludy_projects.project')
+      .select(['id', 'name', 'status', 'crm_quote_id', 'crm_deal_id', 'crm_sales_order_id', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('is_template', '=', false);
+
+    if (quoteIds.length > 0 && dealIds.length > 0) {
+      q = q.where((eb) =>
+        eb.or([
+          eb('crm_quote_id', 'in', quoteIds),
+          eb('crm_deal_id', 'in', dealIds),
+        ]),
+      );
+    } else if (quoteIds.length > 0) {
+      q = q.where('crm_quote_id', 'in', quoteIds);
+    } else {
+      q = q.where('crm_deal_id', 'in', dealIds);
+    }
+
+    const rows = await q
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(CRM_SOURCE_PROJECT_LIST_LIMIT)
+      .execute();
+
+    const projects: ProjectByCrmSourceItem[] = rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status as ProjectStatus,
+      crmQuoteId: row.crm_quote_id,
+      crmDealId: row.crm_deal_id,
+      crmSalesOrderId: row.crm_sales_order_id,
+      createdAt: new Date(row.created_at).toISOString(),
+    }));
+
+    return { projects };
+  },
+});
+
+export const projectCrmKickoffCommands = [projectCreateFromCrmQuote] as const;
+export const projectCrmKickoffQueries = [projectByCrmSource] as const;

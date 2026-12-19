@@ -345,6 +345,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.update.save_draft',
       'projects.project.archive',
       'projects.project.create',
+      'projects.project.create_from_crm_quote',
       'projects.project.create_from_template',
       'projects.project.set_owner',
       'projects.project.set_status',
@@ -497,6 +498,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.portal.status_draft_source',
       'projects.portfolio.executive_brief_inputs',
       'projects.portfolio.overview',
+      'projects.project.by_crm_source',
       'projects.project.delivery_analytics',
       'projects.project.delivery_insights_source',
       'projects.project.extension_link_targets',
@@ -585,6 +587,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.task.move_column' ||
         command.name === 'projects.task.bulk_update' ||
         command.name === 'projects.column.delete' ||
+        command.name === 'projects.project.create_from_crm_quote' ||
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||

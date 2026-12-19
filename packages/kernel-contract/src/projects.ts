@@ -743,6 +743,9 @@ export const zProjectSummary = z.object({
   defaultHourlyCostRate: z.string().nullable().optional(),
   costAlertTier: zProjectCostAlertTier.optional(),
   clientPartyId: zId.nullable().optional(),
+  crmQuoteId: zId.nullable().optional(),
+  crmDealId: zId.nullable().optional(),
+  crmSalesOrderId: zId.nullable().optional(),
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
@@ -781,6 +784,9 @@ export const zProjectDetail = z.object({
   costAlertTier: zProjectCostAlertTier.optional(),
   marginNegativeAlerted: z.boolean().optional(),
   clientPartyId: zId.nullable().optional(),
+  crmQuoteId: zId.nullable().optional(),
+  crmDealId: zId.nullable().optional(),
+  crmSalesOrderId: zId.nullable().optional(),
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
@@ -5141,3 +5147,119 @@ export const zProjectHandoverPackVyDraftRetrospectiveResult = z.object({
   humanApprovalRequired: z.literal(true),
 });
 export type ProjectHandoverPackVyDraftRetrospectiveResult = z.infer<typeof zProjectHandoverPackVyDraftRetrospectiveResult>;
+
+// Wave 32A Slice 1 (#10249, docs/plan/cross-app-deep-linking.md section 6 Wave 2A):
+// CRM Quote/Deal -> Project Kickoff Engine contracts.
+export const PROJECT_CRM_SOURCE_LOOKUP_MAX = 50;
+export const PROJECT_CRM_QUOTE_SELECTED_LINES_MAX = 100;
+
+export const zProjectCreateFromCrmQuoteFields = z.strictObject({
+  quoteId: zId,
+  salesOrderId: zId.optional(),
+  name: zProjectName.optional(),
+  description: zProjectDescription.nullable().optional(),
+  ownerUserId: zId.optional(),
+  memberUserIds: z.array(zId).max(200).optional(),
+  visibility: zProjectVisibility.optional(),
+  billingMode: zProjectBillingMode.optional(),
+  templateId: zId.optional(),
+  builtinKey: zBuiltinProjectTemplateKey.optional(),
+  playbookId: zId.optional(),
+  createMilestonesFromLines: z.boolean().optional(),
+  selectedLineNos: z.array(z.number().int().min(1).max(100)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
+  enableClientPortal: z.boolean().optional(),
+  portalLabel: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine((s) => !s.includes('\u0000'), 'NUL is not allowed')
+    .optional(),
+  portalTokenHash: z.string().regex(/^[0-9a-f]{64}$/, 'SHA-256 hex token hash').optional(),
+  startOn: zLocalDate.optional(),
+  targetOn: zLocalDate.optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  language: z.enum(['vi', 'en']).default('vi'),
+  allowSentQuote: z.boolean().optional(),
+});
+
+export const zProjectCreateFromCrmQuoteInput = zProjectCreateFromCrmQuoteFields.superRefine((v, ctx) => {
+  if (v.templateId !== undefined && v.builtinKey !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Provide at most one of templateId or builtinKey',
+      path: ['templateId'],
+    });
+  }
+  if (v.startOn !== undefined && v.targetOn !== undefined && v.startOn > v.targetOn) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'startOn must be on or before targetOn',
+      path: ['targetOn'],
+    });
+  }
+  if (v.portalTokenHash !== undefined && v.enableClientPortal !== true) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'portalTokenHash requires enableClientPortal = true',
+      path: ['portalTokenHash'],
+    });
+  }
+});
+export type ProjectCreateFromCrmQuoteInput = z.input<typeof zProjectCreateFromCrmQuoteInput>;
+
+export const zProjectCreateFromCrmQuoteResult = z.object({
+  projectId: zId,
+  name: z.string(),
+  crmQuoteId: zId,
+  crmDealId: zId,
+  crmSalesOrderId: zId.nullable(),
+  clientPartyId: zId,
+  budgetAmount: z.string().nullable(),
+  budgetCurrency: zProjectBudgetCurrency,
+  taskIds: z.array(zId),
+  createdMilestonesCount: z.number().int().nonnegative(),
+  playbookRunId: zId.nullable(),
+  playbookTasksCreatedCount: z.number().int().nonnegative(),
+  portalLinkId: zId.nullable(),
+});
+export type ProjectCreateFromCrmQuoteResult = z.infer<typeof zProjectCreateFromCrmQuoteResult>;
+
+export const zProjectByCrmSourceInput = z
+  .strictObject({
+    quoteIds: z.array(zId).max(PROJECT_CRM_SOURCE_LOOKUP_MAX).optional(),
+    dealIds: z.array(zId).max(PROJECT_CRM_SOURCE_LOOKUP_MAX).optional(),
+  })
+  .superRefine((v, ctx) => {
+    const total = (v.quoteIds?.length ?? 0) + (v.dealIds?.length ?? 0);
+    if (total === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide at least one quoteId or dealId',
+        path: ['quoteIds'],
+      });
+    } else if (total > PROJECT_CRM_SOURCE_LOOKUP_MAX) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Provide at most ${PROJECT_CRM_SOURCE_LOOKUP_MAX} quoteIds and dealIds combined`,
+        path: ['quoteIds'],
+      });
+    }
+  });
+export type ProjectByCrmSourceInput = z.input<typeof zProjectByCrmSourceInput>;
+
+export const zProjectByCrmSourceItem = z.object({
+  id: zId,
+  name: z.string(),
+  status: zProjectStatus,
+  crmQuoteId: zId.nullable(),
+  crmDealId: zId.nullable(),
+  crmSalesOrderId: zId.nullable(),
+  createdAt: z.string(),
+});
+export type ProjectByCrmSourceItem = z.infer<typeof zProjectByCrmSourceItem>;
+
+export const zProjectByCrmSourceResult = z.object({
+  projects: z.array(zProjectByCrmSourceItem),
+});
+export type ProjectByCrmSourceResult = z.infer<typeof zProjectByCrmSourceResult>;

@@ -122,7 +122,7 @@ function normalizeTemplateTask(item: ProjectTemplateTaskItem): ProjectTemplateTa
   };
 }
 
-function parseStoredTemplateTasks(raw: unknown): ProjectTemplateTaskItem[] {
+export function parseStoredTemplateTasks(raw: unknown): ProjectTemplateTaskItem[] {
   const parsed = z.array(zProjectTemplateTaskItem).safeParse(raw);
   return parsed.success ? parsed.data.map(normalizeTemplateTask) : [];
 }
