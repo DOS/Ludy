@@ -11,7 +11,11 @@ import {
   PILL_DETACH_LABEL,
   PILL_NOTE_FAILED_TEXT,
   PILL_NOTE_SAVE_LABEL,
+  PILL_PAUSE_LABEL,
+  PILL_PAUSING_LABEL,
   PILL_QUICK_TAGS,
+  PILL_RESUME_LABEL,
+  PILL_RESUMING_LABEL,
   PILL_STOPPING_LABEL,
   PILL_STOP_LABEL,
   applyPillQuickTagPrefix,
@@ -1641,6 +1645,623 @@ describe('pill-ui DOM and styles', () => {
       await flush();
       expect(stopBtn.disabled).toBe(false);
       expect(stopBtn.textContent).toBe(PILL_STOP_LABEL);
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('recovers all pill controls and surfaces errors when IPC bridge methods throw synchronously (#10060)', async () => {
+    const makeHardenedEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        setSelectionRange: () => undefined,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-shell',
+        'pill-paused-badge',
+        'pill-pause',
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-mac-settings',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-bookmark',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+        'pill-tag-decision',
+      ].map((id) => [id, makeHardenedEl(id)]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+    byId.get('pill-note-status')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    let throwQuickNote = true;
+    let throwMacSettingsSync = true;
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: () => {
+            throw new Error('sync init failure');
+          },
+          pillStop: () => {
+            throw new Error('sync stop failure');
+          },
+          pillPause: () => {
+            throw new Error('sync pause failure');
+          },
+          pillResume: () => {
+            throw new Error('sync resume failure');
+          },
+          pillDetachEvent: () => {
+            throw new Error('sync detach failure');
+          },
+          pillBookmark: () => {
+            throw new Error('sync bookmark failure');
+          },
+          pillQuickNote: () => {
+            if (throwQuickNote) throw new Error('sync quick-note failure');
+            return Promise.resolve({ ok: true, notesCount: 1, statusText: 'Đã lưu ghi chú' });
+          },
+          pillSetExpanded: async (expanded: boolean) => ({ ok: true, expanded }),
+          openMacAudioSettings: () => {
+            if (throwMacSettingsSync) throw new Error('sync settings failure');
+            return Promise.reject(new Error('async settings failure'));
+          },
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      // Synchronous pillInit throw must not crash bootPillUi; subsequent updates still render.
+      expect(() => bootPillUi()).not.toThrow();
+      await flush();
+
+      pushUpdate({
+        meetingId: 'm-sync-throw',
+        title: 'Họp kiểm thử',
+        elapsedMs: 45_000,
+        warning: 'Thiếu quyền âm thanh',
+        macAudioSettingsAvailable: true,
+        eventTitle: 'Weekly Sync',
+        eventDetached: false,
+      });
+
+      const stopBtn = byId.get('pill-stop')!;
+      const pauseBtn = byId.get('pill-pause')!;
+      const bookmarkBtn = byId.get('pill-bookmark')!;
+      const detachBtn = byId.get('pill-detach')!;
+      const detachStatus = byId.get('pill-detach-status')!;
+      const noteToggleBtn = byId.get('pill-note-toggle')!;
+      const noteInputEl = byId.get('pill-note-input')!;
+      const noteSaveBtn = byId.get('pill-note-save')!;
+      const noteStatusEl = byId.get('pill-note-status')!;
+      const tsBadge = byId.get('pill-note-timestamp')!;
+      const decisionChip = byId.get('pill-tag-decision')!;
+      const macSettingsBtn = byId.get('pill-mac-settings')!;
+
+      expect(byId.get('pill-title')!.textContent).toBe('Họp kiểm thử');
+
+      // Synchronous pillStop throw recovers all controls instead of permanently deadlocking the pill.
+      expect(() => stopBtn.dispatch('click')).not.toThrow();
+      await flush();
+      expect(stopBtn.disabled).toBe(false);
+      expect(stopBtn.textContent).toBe(PILL_STOP_LABEL);
+      expect(pauseBtn.disabled).toBe(false);
+      expect(bookmarkBtn.disabled).toBe(false);
+      expect(noteToggleBtn.disabled).toBe(false);
+      expect(detachBtn.disabled).toBe(false);
+      expect(decisionChip.disabled).toBe(false);
+
+      // Synchronous pillQuickNote throw unlocks composer, preserves draft + frozen timestamp, and shows error.
+      noteToggleBtn.dispatch('click');
+      await flush();
+      noteInputEl.value = 'Ghi chú quan trọng';
+      noteInputEl.dispatch('input');
+      expect(() => noteInputEl.dispatch('keydown', 'Enter')).not.toThrow();
+      await flush();
+      expect(noteInputEl.disabled).toBe(false);
+      expect(noteSaveBtn.disabled).toBe(false);
+      expect(noteSaveBtn.textContent).toBe(PILL_NOTE_SAVE_LABEL);
+      expect(decisionChip.disabled).toBe(false);
+      expect(noteInputEl.value).toBe('Ghi chú quan trọng');
+      expect(tsBadge.textContent).toBe('[00:45]');
+      expect(tsBadge.dataset.frozen).toBe('true');
+      expect(noteStatusEl.textContent).toBe(PILL_NOTE_FAILED_TEXT);
+      expect(noteStatusEl.classList.contains('is-error')).toBe(true);
+
+      // Retrying quick-note after recovery works cleanly.
+      throwQuickNote = false;
+      noteSaveBtn.dispatch('click');
+      await flush();
+      expect(noteInputEl.value).toBe('');
+      expect(noteStatusEl.textContent).toBe('Đã lưu ghi chú');
+      expect(noteStatusEl.classList.contains('is-error')).toBe(false);
+
+      // Synchronous pillBookmark throw unlocks bookmark button and shows error feedback.
+      expect(() => bookmarkBtn.dispatch('click')).not.toThrow();
+      await flush();
+      expect(bookmarkBtn.disabled).toBe(false);
+      expect(noteStatusEl.textContent).toBe(PILL_NOTE_FAILED_TEXT);
+      expect(noteStatusEl.classList.contains('is-error')).toBe(true);
+
+      // Synchronous pillDetachEvent throw unlocks detach button and shows retry message.
+      expect(() => detachBtn.dispatch('click')).not.toThrow();
+      await flush();
+      expect(detachBtn.disabled).toBe(false);
+      expect(detachBtn.textContent).toBe(PILL_DETACH_LABEL);
+      expect(detachStatus.textContent).toBe(PILL_DETACH_FAILED_TEXT);
+
+      // Synchronous pillPause throw unlocks pause button and restores label.
+      expect(() => pauseBtn.dispatch('click')).not.toThrow();
+      await flush();
+      expect(pauseBtn.disabled).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_PAUSE_LABEL);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Synchronous pillResume throw while paused unlocks resume button and preserves paused state.
+      pushUpdate({
+        meetingId: 'm-sync-throw',
+        title: 'Họp kiểm thử',
+        elapsedMs: 46_000,
+        paused: true,
+        warning: null,
+      });
+      expect(() => pauseBtn.dispatch('click')).not.toThrow();
+      await flush();
+      expect(pauseBtn.disabled).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_RESUME_LABEL);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Synchronous throw and async rejection from openMacAudioSettings do not escape.
+      expect(() => macSettingsBtn.dispatch('click')).not.toThrow();
+      throwMacSettingsSync = false;
+      expect(() => macSettingsBtn.dispatch('click')).not.toThrow();
+      await flush();
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('reconciles notesExpanded with pillSetExpanded throws, rejections, ok:false, mismatched expanded, and superseding toggles (#10060)', async () => {
+    const makeExpandEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-note-toggle',
+        'pill-notes-count',
+        'pill-note-bar',
+        'pill-note-timestamp',
+        'pill-note-input',
+        'pill-note-save',
+        'pill-note-status',
+      ].map((id) => [id, makeExpandEl(id)]),
+    );
+    byId.get('pill-note-bar')!.classList.add('hidden');
+
+    type ExpandBehavior = (expanded: boolean) => Promise<{ ok: boolean; expanded: boolean }>;
+    let expandHandler: ExpandBehavior = async (expanded) => ({ ok: true, expanded });
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-expand-reconcile',
+            title: 'Họp giao ban',
+            elapsedMs: 10_000,
+            warning: null,
+            notesExpanded: false,
+          }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          pillSetExpanded: (expanded: boolean) => expandHandler(expanded),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const toggleBtn = byId.get('pill-note-toggle')!;
+      const noteBar = byId.get('pill-note-bar')!;
+      const tsBadge = byId.get('pill-note-timestamp')!;
+
+      // 1. Synchronous throw from pillSetExpanded reconciles back to collapsed immediately.
+      expandHandler = () => {
+        throw new Error('resize threw synchronously');
+      };
+      expect(() => toggleBtn.dispatch('click')).not.toThrow();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(tsBadge.dataset.frozen).toBe('false');
+
+      // 2. Rejected Promise from pillSetExpanded reconciles back to collapsed.
+      expandHandler = () => Promise.reject(new Error('resize ipc failed'));
+      toggleBtn.dispatch('click');
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // 3. { ok: false, expanded: false } reconciles back to collapsed.
+      expandHandler = async () => ({ ok: false, expanded: false });
+      toggleBtn.dispatch('click');
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // 4. { ok: true, expanded: false } (mismatched expanded) reconciles to actual window state (false).
+      expandHandler = async () => ({ ok: true, expanded: false });
+      toggleBtn.dispatch('click');
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // 4b. { ok: false } without an expanded field falls back to lastConfirmedExpanded (false).
+      expandHandler = async () => ({ ok: false }) as { ok: boolean; expanded: boolean };
+      toggleBtn.dispatch('click');
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // 5. After a successful expand, a failed collapse reconciles back to expanded.
+      expandHandler = async (expanded) => ({ ok: true, expanded });
+      toggleBtn.dispatch('click');
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+      expandHandler = () => Promise.reject(new Error('collapse failed'));
+      toggleBtn.dispatch('click');
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // 6. Stale response from a superseded toggle must not clobber the newer toggle.
+      const pending: Array<{
+        resolve: (res: { ok: boolean; expanded: boolean }) => void;
+        reject: (err: Error) => void;
+      }> = [];
+      expandHandler = () =>
+        new Promise<{ ok: boolean; expanded: boolean }>((resolve, reject) => {
+          pending.push({ resolve, reject });
+        });
+
+      // Collapse (#1), then immediately re-expand (#2) before #1 settles.
+      toggleBtn.dispatch('click');
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      toggleBtn.dispatch('click');
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+
+      // #1 resolves collapsed after #2 was already issued -> must NOT collapse #2.
+      pending[0]!.resolve({ ok: false, expanded: false });
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // #2 resolves expanded -> stays expanded and pendingExpandTarget clears cleanly.
+      pending[1]!.resolve({ ok: true, expanded: true });
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(false);
+
+      // Server updates continue syncing normally once settled.
+      pushUpdate({
+        meetingId: 'm-expand-reconcile',
+        title: 'Họp giao ban',
+        elapsedMs: 12_000,
+        warning: null,
+        notesExpanded: false,
+      });
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // 7. Out-of-order settlement: #2 settles collapsed before stale #1 resolves expanded, then #3 rejects -> still collapses.
+      const outOfOrder: Array<{
+        resolve: (res: { ok: boolean; expanded: boolean }) => void;
+        reject: (err: Error) => void;
+      }> = [];
+      expandHandler = () =>
+        new Promise<{ ok: boolean; expanded: boolean }>((resolve, reject) => {
+          outOfOrder.push({ resolve, reject });
+        });
+
+      toggleBtn.dispatch('click'); // #1 expand
+      toggleBtn.dispatch('click'); // #2 collapse
+      outOfOrder[1]!.resolve({ ok: true, expanded: false });
+      await flush();
+      outOfOrder[0]!.resolve({ ok: true, expanded: true });
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+
+      toggleBtn.dispatch('click'); // #3 expand -> rejects
+      outOfOrder[2]!.reject(new Error('expand #3 failed'));
+      await flush();
+      expect(noteBar.classList.contains('hidden')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('prevents 1s onPillUpdate ticks from overwriting pause UI mid-toggle until IPC settles or meeting changes (#10060)', async () => {
+    const makePauseEl = (id: string) => {
+      const listeners = new Map<string, Array<(ev: { key?: string; preventDefault(): void }) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener(type: string, cb: (ev: { key?: string; preventDefault(): void }) => void) {
+          const list = listeners.get(type) ?? [];
+          list.push(cb);
+          listeners.set(type, list);
+        },
+        dispatch(type: string, key?: string) {
+          for (const cb of listeners.get(type) ?? []) cb({ ...(key !== undefined ? { key } : {}), preventDefault() {} });
+        },
+      };
+    };
+
+    const byId = new Map(
+      [
+        'pill-shell',
+        'pill-paused-badge',
+        'pill-pause',
+        'pill-title',
+        'pill-clock',
+        'pill-warning',
+        'pill-stop',
+        'pill-event',
+        'pill-event-title',
+        'pill-detach',
+        'pill-detach-status',
+        'pill-audio-health',
+        'pill-health-app',
+        'pill-health-mic',
+      ].map((id) => [id, makePauseEl(id)]),
+    );
+    byId.get('pill-paused-badge')!.classList.add('hidden');
+    byId.get('pill-audio-health')!.classList.add('hidden');
+
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    let resolvePause!: (res: { ok: boolean }) => void;
+    let resolveResume!: (res: { ok: boolean }) => void;
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-pause-1',
+            title: 'Họp sản phẩm',
+            elapsedMs: 14_000,
+            paused: false,
+            warning: null,
+            audioHealth: { app: 'active', mic: 'active' },
+          }),
+          pillPause: () =>
+            new Promise<{ ok: boolean }>((resolve) => {
+              resolvePause = resolve;
+            }),
+          pillResume: () =>
+            new Promise<{ ok: boolean }>((resolve) => {
+              resolveResume = resolve;
+            }),
+          pillStop: async () => undefined,
+          pillDetachEvent: async () => ({ ok: true }),
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const shellEl = byId.get('pill-shell')!;
+      const pausedBadgeEl = byId.get('pill-paused-badge')!;
+      const pauseBtn = byId.get('pill-pause')!;
+      const clockEl = byId.get('pill-clock')!;
+      const healthAppEl = byId.get('pill-health-app')!;
+
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(pausedBadgeEl.classList.contains('hidden')).toBe(true);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(healthAppEl.getAttribute('data-state')).toBe('active');
+
+      // Start pause toggle -> mid-toggle 1s tick with paused: true must NOT flip pause visuals early.
+      pauseBtn.dispatch('click');
+      expect(pauseBtn.disabled).toBe(true);
+      expect(pauseBtn.textContent).toBe(PILL_PAUSING_LABEL);
+
+      pushUpdate({
+        meetingId: 'm-pause-1',
+        title: 'Họp sản phẩm',
+        elapsedMs: 15_000,
+        paused: true,
+        warning: null,
+        audioHealth: { app: 'active', mic: 'active' },
+      });
+      expect(clockEl.textContent).toBe('00:15');
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(pausedBadgeEl.classList.contains('hidden')).toBe(true);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(pauseBtn.getAttribute('aria-label')).toBe('Tạm dừng ghi âm');
+      expect(pauseBtn.disabled).toBe(true);
+      expect(pauseBtn.textContent).toBe(PILL_PAUSING_LABEL);
+      expect(healthAppEl.getAttribute('data-state')).toBe('active');
+
+      // Settling pillPause transitions all pause visuals cleanly at once.
+      resolvePause({ ok: true });
+      await flush();
+      expect(shellEl.classList.contains('is-paused')).toBe(true);
+      expect(pausedBadgeEl.classList.contains('hidden')).toBe(false);
+      expect(pauseBtn.disabled).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_RESUME_LABEL);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(pauseBtn.getAttribute('aria-label')).toBe('Tiếp tục ghi âm');
+      expect(healthAppEl.getAttribute('data-state')).toBe('paused');
+
+      // Start resume toggle -> mid-toggle 1s tick with paused: false must NOT overwrite pause state early.
+      pauseBtn.dispatch('click');
+      expect(pauseBtn.disabled).toBe(true);
+      expect(pauseBtn.textContent).toBe(PILL_RESUMING_LABEL);
+
+      pushUpdate({
+        meetingId: 'm-pause-1',
+        title: 'Họp sản phẩm',
+        elapsedMs: 16_000,
+        paused: false,
+        warning: null,
+        audioHealth: { app: 'active', mic: 'active' },
+      });
+      expect(shellEl.classList.contains('is-paused')).toBe(true);
+      expect(pausedBadgeEl.classList.contains('hidden')).toBe(false);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(pauseBtn.getAttribute('aria-label')).toBe('Tiếp tục ghi âm');
+      expect(pauseBtn.disabled).toBe(true);
+      expect(pauseBtn.textContent).toBe(PILL_RESUMING_LABEL);
+      expect(healthAppEl.getAttribute('data-state')).toBe('paused');
+
+      // Failed resume restores Resume button and keeps paused state.
+      resolveResume({ ok: false });
+      await flush();
+      expect(shellEl.classList.contains('is-paused')).toBe(true);
+      expect(pauseBtn.disabled).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_RESUME_LABEL);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // Meeting switch while resume is pending resets togglingPause and syncs the new meeting's pause state.
+      pauseBtn.dispatch('click');
+      expect(pauseBtn.disabled).toBe(true);
+      expect(pauseBtn.textContent).toBe(PILL_RESUMING_LABEL);
+
+      pushUpdate({
+        meetingId: 'm-pause-2',
+        title: 'Cuộc họp mới',
+        elapsedMs: 1_000,
+        paused: false,
+        warning: null,
+        audioHealth: { app: 'active', mic: 'active' },
+      });
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(pausedBadgeEl.classList.contains('hidden')).toBe(true);
+      expect(pauseBtn.disabled).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_PAUSE_LABEL);
+      expect(pauseBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(healthAppEl.getAttribute('data-state')).toBe('active');
+
+      // Late settlement of old meeting's pillResume does not affect the new meeting.
+      resolveResume({ ok: true });
+      await flush();
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(pauseBtn.textContent).toBe(PILL_PAUSE_LABEL);
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;
