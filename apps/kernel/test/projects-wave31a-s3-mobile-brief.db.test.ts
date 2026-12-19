@@ -75,6 +75,7 @@ suite('Projects Wave 31A Slice 3: Metered @Vy Mobile Daily Brief for Teamwork (#
     userId,
     aal: 'aal2' as const,
     sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
   });
 
   beforeAll(async () => {

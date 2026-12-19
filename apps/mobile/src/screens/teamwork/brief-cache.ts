@@ -741,6 +741,15 @@ export function selectBriefQuickActions(options: {
   return actions;
 }
 
+function readNestedErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const data = (error as { data?: unknown }).data;
+  if (data && typeof data === 'object' && typeof (data as { code?: unknown }).code === 'string') {
+    return (data as { code: string }).code;
+  }
+  return null;
+}
+
 export async function loadTeamworkDailyBriefFromServer(
   client: Pick<LudyClient, 'projects'>,
   params: { language: 'vi' | 'en'; timeZone: string; onKernelError?: (error: unknown) => void },
@@ -754,8 +763,12 @@ export async function loadTeamworkDailyBriefFromServer(
   } catch (error) {
     const rawKind = classifyTeamworkError(error);
     const { code, status, message } = readErrorCodeAndStatus(error);
+    const resolvedCode = code ?? readNestedErrorCode(error);
     const kind: TeamworkErrorKind =
-      code === 'MODULE_OFF' || code === 'MODULE_DISABLED' || rawKind === 'not-found' || status === 404
+      resolvedCode === 'MODULE_OFF' ||
+      resolvedCode === 'MODULE_DISABLED' ||
+      rawKind === 'not-found' ||
+      status === 404
         ? 'module-disabled'
         : rawKind;
     if (kind === 'auth' || kind === 'mfa') {
@@ -764,7 +777,7 @@ export async function loadTeamworkDailyBriefFromServer(
     return {
       ok: false,
       kind,
-      code,
+      code: resolvedCode,
       message: message || null,
     };
   }

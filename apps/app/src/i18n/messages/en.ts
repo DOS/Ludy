@@ -43226,6 +43226,9 @@ export const en = {
         update: 'Update a project milestone',
         update_billing: 'Update milestone acceptance and billing status',
       },
+      mobile: {
+        daily_brief_status: 'Check AI availability and budget status for the mobile daily brief',
+      },
       portal: {
         feedback: {
           convert_to_task: 'Convert client portal feedback into a project revision task',

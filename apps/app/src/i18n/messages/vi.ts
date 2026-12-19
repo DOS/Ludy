@@ -43250,6 +43250,9 @@ export const vi = {
         update: 'Cập nhật cột mốc của dự án',
         update_billing: 'Cập nhật trạng thái nghiệm thu và thu tiền của cột mốc',
       },
+      mobile: {
+        daily_brief_status: 'Kiểm tra trạng thái AI và hạn mức cho bản tin ngày trên di động',
+      },
       portal: {
         feedback: {
           convert_to_task: 'Chuyển phản hồi từ cổng khách hàng thành công việc chỉnh sửa',

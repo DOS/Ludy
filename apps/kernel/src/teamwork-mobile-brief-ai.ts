@@ -11,6 +11,7 @@ import {
   TEAMWORK_MOBILE_BRIEF_PRIORITIES_MAX,
   TEAMWORK_MOBILE_BRIEF_RISKS_MAX,
   buildDeterministicTeamworkMobileBrief,
+  makeTeamworkMobileBriefPriorityItem,
   withAiScope,
   type AiMeter,
   type InboxReader,
@@ -166,46 +167,46 @@ export function buildTeamworkMobileDailyBriefSource(
   const candidates: CandidatePriority[] = [];
 
   for (const todo of input.myWork?.todos ?? []) {
-    const group = normalizeDueGroup(todo.group, todo.overdue);
-    if (group === 'overdue') overdueCount += 1;
-    else if (group === 'today') todayCount += 1;
-    else if (group === 'next7') next7Count += 1;
+    const dueGroup = normalizeDueGroup(todo.group, todo.overdue);
+    if (dueGroup === 'overdue') overdueCount += 1;
+    else if (dueGroup === 'today') todayCount += 1;
+    else if (dueGroup === 'next7') next7Count += 1;
     const dueOn = isoDateFromDue(todo.dueOn, input.timeZone);
     candidates.push({
-      groupOrder: DUE_GROUP_ORDER[group],
+      groupOrder: DUE_GROUP_ORDER[dueGroup],
       priorityRank: todo.priority ?? 4,
       dueKey: dueOn ?? '9999-12-31',
-      item: {
+      item: makeTeamworkMobileBriefPriorityItem({
         id: todo.id,
         kind: 'todo',
         title: sanitizeShortTitle(todo.title),
-        group,
-        overdue: group === 'overdue',
+        dueGroup,
+        overdue: dueGroup === 'overdue',
         dueOn,
         projectName: null,
-      },
+      }),
     });
   }
 
   for (const task of input.myWork?.tasks ?? []) {
-    const group = normalizeDueGroup(task.group, task.overdue);
-    if (group === 'overdue') overdueCount += 1;
-    else if (group === 'today') todayCount += 1;
-    else if (group === 'next7') next7Count += 1;
+    const dueGroup = normalizeDueGroup(task.group, task.overdue);
+    if (dueGroup === 'overdue') overdueCount += 1;
+    else if (dueGroup === 'today') todayCount += 1;
+    else if (dueGroup === 'next7') next7Count += 1;
     const dueOn = isoDateFromDue(task.due, input.timeZone);
     candidates.push({
-      groupOrder: DUE_GROUP_ORDER[group],
+      groupOrder: DUE_GROUP_ORDER[dueGroup],
       priorityRank: 2,
       dueKey: dueOn ?? '9999-12-31',
-      item: {
+      item: makeTeamworkMobileBriefPriorityItem({
         id: task.id,
         kind: 'task',
         title: sanitizeShortTitle(task.title),
-        group,
-        overdue: group === 'overdue',
+        dueGroup,
+        overdue: dueGroup === 'overdue',
         dueOn,
         projectName: task.project?.name ? sanitizeShortTitle(task.project.name) : null,
-      },
+      }),
     });
   }
 

@@ -62,6 +62,26 @@ export interface TeamworkMobileBriefPriorityFact {
   projectName: string | null;
 }
 
+export function makeTeamworkMobileBriefPriorityItem(params: {
+  id: string;
+  kind: TeamworkMobileBriefPriorityKind;
+  title: string;
+  dueGroup: TeamworkMobileBriefDueGroup;
+  overdue: boolean;
+  dueOn: string | null;
+  projectName: string | null;
+}): TeamworkMobileBriefPriorityFact {
+  return {
+    id: params.id,
+    kind: params.kind,
+    title: params.title,
+    group: params.dueGroup,
+    overdue: params.overdue,
+    dueOn: params.dueOn,
+    projectName: params.projectName,
+  };
+}
+
 export interface TeamworkMobileBriefRiskBadge {
   kind: TeamworkMobileBriefRiskKind;
   severity: TeamworkMobileBriefRiskSeverity;
