@@ -1085,12 +1085,12 @@ describe('ChatRecapModal - Requirement 4: statusQuery.error recovery, fenced eff
       data: undefined,
       isPending: false,
       isFetching: false,
-      error: makeQueryError('network', { epoch: 1, scope: `${SERVER}:${ORG_A}:${USER_1}:${MEETING_1}` }),
+      error: makeQueryError('refused', { epoch: 1, scope: `${SERVER}:${ORG_A}:${USER_1}:${MEETING_1}` }),
       refetch,
     };
 
     let tree = driver.render(makeProps());
-    expect(findBodyTexts(tree)).toContain(t('meetings.detail.error.network'));
+    expect(findBodyTexts(tree)).toContain(t('meetings.detail.error.refused'));
 
     const retryBtn = findSecondaryButtonByLabel(tree, t('meetings.prep.retry'));
     expect(retryBtn).toBeDefined();
@@ -1271,14 +1271,14 @@ describe('ChatRecapModal - Requirement 5: non-blocking Close & fenced reportKern
     // 1. Live active online session -> forwards error.
     actionsMock.loadMeetingChatRecapStatus.mockImplementationOnce(async (deps: MeetingActionDeps) => {
       deps.onKernelError?.(liveError);
-      return { ok: false, reason: 'network' as const };
+      return { ok: false, reason: 'refused' as const };
     });
 
     driver.render(makeProps());
     const liveController = new AbortController();
     await expect(
       queryHarness.registeredStatus!.queryFn({ signal: liveController.signal }),
-    ).rejects.toThrow('network');
+    ).rejects.toThrow('refused');
     expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(1);
     expect(runtimeHarness.reportKernelError).toHaveBeenCalledWith(liveError);
 
