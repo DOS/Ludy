@@ -14,7 +14,7 @@ import { classifyAiError } from './errors.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import { AiBudgetExhaustedError, metered } from './meter.ts';
 import { statedFiguresProblem } from './overview.ts';
-import { PayrollPromptLeakError, promptLeaks, restoreAliases } from './payroll-coworker.ts';
+import { PayrollPromptLeakError, promptLeaks } from './payroll-coworker.ts';
 import { hasMarkdownNoise } from './project-weekly-status.ts';
 import { hasAddress } from './reminder.ts';
 
@@ -81,6 +81,25 @@ export interface AttendanceImportAnomalyItem {
   kind: AttendanceImportAnomalyKind;
 }
 
+export type AttendanceKioskAnomalyKind =
+  | 'kiosk_burst_punch'
+  | 'kiosk_off_shift'
+  | 'kiosk_pin_failed_burst'
+  | 'kiosk_offline_skew';
+
+export interface AttendanceKioskAnomalyItem {
+  kind: AttendanceKioskAnomalyKind;
+  severity: 'high' | 'medium';
+  employeeId?: string | null | undefined;
+  employeeName?: string | null | undefined;
+  deviceId?: string | null | undefined;
+  deviceName?: string | null | undefined;
+  workDate: string | null;
+  count: number;
+  clockSkewSeconds?: number | null | undefined;
+  detail: string;
+}
+
 export const ATTENDANCE_SUMMARY_MAX = 360;
 export const ATTENDANCE_HIGHLIGHT_MAX = 200;
 export const ATTENDANCE_HIGHLIGHTS_MAX = 6;
@@ -95,6 +114,7 @@ export interface AttendanceAnomalyNarrateInput {
   ytdOvertimeAlerts?: readonly AttendanceYtdOvertimeAlertItem[] | undefined;
   compensatoryWorkdayOverlaps?: readonly AttendanceCompensatoryOverlapItem[] | undefined;
   importAnomalies?: readonly AttendanceImportAnomalyItem[] | undefined;
+  kioskAnomalies?: readonly AttendanceKioskAnomalyItem[] | undefined;
 }
 
 export interface AttendanceAnomalyNarrateResult {
@@ -141,6 +161,7 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   const ytdOvertimeAlerts = input.ytdOvertimeAlerts ?? [];
   const compensatoryOverlaps = input.compensatoryWorkdayOverlaps ?? [];
   const importAnomalies = input.importAnomalies ?? [];
+  const kioskAnomalies = input.kioskAnomalies ?? [];
   const cleanCount = pendingCorrections.filter((c) => c.cleanMatch).length;
   const unverifiedCount = pendingCorrections.length - cleanCount;
 
@@ -149,7 +170,8 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
     pendingCorrections.length === 0 &&
     ytdOvertimeAlerts.length === 0 &&
     compensatoryOverlaps.length === 0 &&
-    importAnomalies.length === 0
+    importAnomalies.length === 0 &&
+    kioskAnomalies.length === 0
   ) {
     return {
       summary:
@@ -236,6 +258,29 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
   if (importCounts.locked_period > 0) {
     partsVi.push(`${importCounts.locked_period} dòng rơi vào kỳ lương đã khóa`);
     partsEn.push(`${importCounts.locked_period} row(s) in locked payroll period`);
+  }
+  const kioskCounts: Record<AttendanceKioskAnomalyKind, number> = {
+    kiosk_burst_punch: 0,
+    kiosk_off_shift: 0,
+    kiosk_pin_failed_burst: 0,
+    kiosk_offline_skew: 0,
+  };
+  for (const ka of kioskAnomalies) kioskCounts[ka.kind] += 1;
+  if (kioskCounts.kiosk_pin_failed_burst > 0) {
+    partsVi.push(`${kioskCounts.kiosk_pin_failed_burst} cảnh báo nhập sai/khóa PIN kiosk`);
+    partsEn.push(`${kioskCounts.kiosk_pin_failed_burst} kiosk PIN failed-attempt burst alert(s)`);
+  }
+  if (kioskCounts.kiosk_offline_skew > 0) {
+    partsVi.push(`${kioskCounts.kiosk_offline_skew} lượt ngoại tuyến lệch giờ thiết bị`);
+    partsEn.push(`${kioskCounts.kiosk_offline_skew} offline punch(es) with device clock skew`);
+  }
+  if (kioskCounts.kiosk_burst_punch > 0) {
+    partsVi.push(`${kioskCounts.kiosk_burst_punch} cụm chấm công dồn trên kiosk`);
+    partsEn.push(`${kioskCounts.kiosk_burst_punch} burst-punch cluster(s) on kiosk`);
+  }
+  if (kioskCounts.kiosk_off_shift > 0) {
+    partsVi.push(`${kioskCounts.kiosk_off_shift} lượt kiosk ngoài lịch ca`);
+    partsEn.push(`${kioskCounts.kiosk_off_shift} off-shift kiosk punch(es)`);
   }
 
   const summary =
@@ -345,7 +390,25 @@ function deterministicSummaryAndHighlights(input: AttendanceAnomalyNarrateInput)
           }[imp.kind];
     highlights.push(normalizeSentence(`${who}${datePart}: ${impLabel}`, ATTENDANCE_HIGHLIGHT_MAX));
   }
+  for (const ka of kioskAnomalies) {
+    if (highlights.length >= ATTENDANCE_HIGHLIGHTS_MAX) break;
+    const subjectParts = [ka.employeeName, ka.deviceName].filter((v): v is string => Boolean(v));
+    const subject =
+      subjectParts.length > 0
+        ? subjectParts.join(' @ ')
+        : input.language === 'vi'
+          ? 'Kiosk chấm công'
+          : 'Kiosk';
+    const datePart = ka.workDate ? ` (${ka.workDate})` : '';
+    highlights.push(normalizeSentence(`${subject}${datePart}: ${ka.detail}`, ATTENDANCE_HIGHLIGHT_MAX));
+  }
   return { summary: normalizeSentence(summary, ATTENDANCE_SUMMARY_MAX), highlights };
+}
+
+function restoreAttendanceAliases(text: string, names: ReadonlyMap<string, string>): string {
+  return text
+    .normalize('NFKC')
+    .replace(/(?<![\p{L}\p{N}])[EK]\d+(?![\p{L}\p{N}])/giu, (alias) => names.get(alias.toUpperCase()) ?? alias);
 }
 
 function buildAliases(
@@ -354,12 +417,15 @@ function buildAliases(
   ytdOvertimeAlerts: readonly AttendanceYtdOvertimeAlertItem[] = [],
   compensatoryOverlaps: readonly AttendanceCompensatoryOverlapItem[] = [],
   importAnomalies: readonly AttendanceImportAnomalyItem[] = [],
+  kioskAnomalies: readonly AttendanceKioskAnomalyItem[] = [],
 ): {
   aliasByEmployeeId: Map<string, string>;
+  aliasByDeviceId: Map<string, string>;
   realNameByAlias: Map<string, string>;
   forbidden: string[];
 } {
   const uniqueEmployees = new Map<string, string>();
+  const uniqueDevices = new Map<string, string>();
   for (const a of anomalies) {
     if (!uniqueEmployees.has(a.employeeId)) uniqueEmployees.set(a.employeeId, a.employeeName);
   }
@@ -377,6 +443,14 @@ function buildAliases(
       uniqueEmployees.set(imp.employeeId, imp.employeeName);
     }
   }
+  for (const ka of kioskAnomalies) {
+    if (ka.employeeId && ka.employeeName && !uniqueEmployees.has(ka.employeeId)) {
+      uniqueEmployees.set(ka.employeeId, ka.employeeName);
+    }
+    if (ka.deviceId && ka.deviceName && !uniqueDevices.has(ka.deviceId)) {
+      uniqueDevices.set(ka.deviceId, ka.deviceName);
+    }
+  }
   const entries = [...uniqueEmployees.entries()].slice(0, ATTENDANCE_ALIASES_MAX);
   for (let i = entries.length - 1; i > 0; i -= 1) {
     const j = randomInt(0, i + 1);
@@ -384,7 +458,15 @@ function buildAliases(
     entries[i] = entries[j]!;
     entries[j] = tmp;
   }
+  const deviceEntries = [...uniqueDevices.entries()].slice(0, ATTENDANCE_ALIASES_MAX);
+  for (let i = deviceEntries.length - 1; i > 0; i -= 1) {
+    const j = randomInt(0, i + 1);
+    const tmp = deviceEntries[i]!;
+    deviceEntries[i] = deviceEntries[j]!;
+    deviceEntries[j] = tmp;
+  }
   const aliasByEmployeeId = new Map<string, string>();
+  const aliasByDeviceId = new Map<string, string>();
   const realNameByAlias = new Map<string, string>();
   const forbidden: string[] = [];
   entries.forEach(([employeeId, displayName], idx) => {
@@ -393,7 +475,13 @@ function buildAliases(
     realNameByAlias.set(alias, displayName);
     if (displayName.trim().length >= 3) forbidden.push(displayName.trim());
   });
-  return { aliasByEmployeeId, realNameByAlias, forbidden };
+  deviceEntries.forEach(([deviceId, deviceName], idx) => {
+    const alias = `K${idx + 1}`;
+    aliasByDeviceId.set(deviceId, alias);
+    realNameByAlias.set(alias, deviceName);
+    if (deviceName.trim().length >= 3) forbidden.push(deviceName.trim());
+  });
+  return { aliasByEmployeeId, aliasByDeviceId, realNameByAlias, forbidden };
 }
 
 function containsForbiddenPii(text: string, forbidden: readonly string[]): boolean {
@@ -402,8 +490,8 @@ function containsForbiddenPii(text: string, forbidden: readonly string[]): boole
 
 function attendanceInstructions(lang: 'vi' | 'en'): string {
   return lang === 'vi'
-    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công, cảnh báo trần OT năm và trùng ngày làm bù dựa trên dữ liệu đã ẩn danh (E1, E2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Ghi khoảng cách bằng đơn vị mét. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
-    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance, annual OT cap alerts, and compensatory workday overlaps (E1, E2...) for manager/HR human review. Write distances using meters. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
+    ? 'Bạn là Ly, cộng sự chấm công trong Ludy. Chỉ tóm tắt ngắn gọn các bất thường chấm công, cảnh báo kiosk (máy K1, K2...), trần OT năm và trùng ngày làm bù dựa trên dữ liệu đã ẩn danh (E1, E2..., K1, K2...) để quản lý/nhân sự xem xét duyệt ngoại lệ. Ghi khoảng cách bằng đơn vị mét. Không bịa số liệu, không tự động chỉnh công, duyệt ngoại lệ hay duyệt lương, trả về văn bản thuần tiếng Việt.'
+    : 'You are Ly, the attendance coworker in Ludy. Concisely summarize the anonymized attendance, kiosk anomalies (K1, K2...), annual OT cap alerts, and compensatory workday overlaps (E1, E2..., K1, K2...) for manager/HR human review. Write distances using meters. Never invent numbers, never claim to modify attendance, approve exceptions, or approve payroll, plain text only.';
 }
 
 /** Creates the metered OpenAI-compatible generator for attendance anomaly narration (`hr.attendance_anomaly`). */
@@ -438,12 +526,14 @@ export async function reviewAttendanceAnomalies(
   const ytdOvertimeAlerts = input.ytdOvertimeAlerts ?? [];
   const compensatoryOverlaps = input.compensatoryWorkdayOverlaps ?? [];
   const importAnomalies = input.importAnomalies ?? [];
+  const kioskAnomalies = input.kioskAnomalies ?? [];
   if (
     input.anomalies.length === 0 &&
     pendingCorrections.length === 0 &&
     ytdOvertimeAlerts.length === 0 &&
     compensatoryOverlaps.length === 0 &&
-    importAnomalies.length === 0
+    importAnomalies.length === 0 &&
+    kioskAnomalies.length === 0
   ) {
     return { ...fallback, ai: { ok: false, reason: options.aiDisabledReason ?? 'off' } };
   }
@@ -454,12 +544,13 @@ export async function reviewAttendanceAnomalies(
     return { ...fallback, ai: { ok: false, reason: 'off' } };
   }
 
-  const { aliasByEmployeeId, realNameByAlias, forbidden } = buildAliases(
+  const { aliasByEmployeeId, aliasByDeviceId, realNameByAlias, forbidden } = buildAliases(
     input.anomalies,
     pendingCorrections,
     ytdOvertimeAlerts,
     compensatoryOverlaps,
     importAnomalies,
+    kioskAnomalies,
   );
   const items = input.anomalies
     .filter((a) => aliasByEmployeeId.has(a.employeeId))
@@ -515,6 +606,19 @@ export async function reviewAttendanceAnomalies(
     exceeds_24h: importAnomalies.filter((i) => i.kind === 'exceeds_24h').length,
     locked_period: importAnomalies.filter((i) => i.kind === 'locked_period').length,
   };
+  const kioskAnomalyItems = kioskAnomalies.slice(0, ATTENDANCE_ALIASES_MAX).map((ka) => ({
+    kind: ka.kind,
+    severity: ka.severity,
+    ...(ka.employeeId && aliasByEmployeeId.has(ka.employeeId)
+      ? { employeeAlias: aliasByEmployeeId.get(ka.employeeId)! }
+      : {}),
+    ...(ka.deviceId && aliasByDeviceId.has(ka.deviceId)
+      ? { kioskAlias: aliasByDeviceId.get(ka.deviceId)! }
+      : {}),
+    ...(ka.workDate ? { workDate: ka.workDate } : {}),
+    count: ka.count,
+    ...(typeof ka.clockSkewSeconds === 'number' ? { clockSkewSeconds: Math.abs(ka.clockSkewSeconds) } : {}),
+  }));
   const cleanCorrectionCount = pendingCorrections.filter((c) => c.cleanMatch).length;
 
   const prompt = JSON.stringify({
@@ -546,6 +650,12 @@ export async function reviewAttendanceAnomalies(
           importAnomaliesTotal: importAnomalies.length,
           importKindCounts,
           importAnomalies: importClusterItems,
+        }
+      : {}),
+    ...(kioskAnomalyItems.length > 0
+      ? {
+          kioskAnomaliesTotal: kioskAnomalies.length,
+          kioskAnomalies: kioskAnomalyItems,
         }
       : {}),
   });
@@ -612,8 +722,8 @@ export async function reviewAttendanceAnomalies(
   }
 
   return {
-    summary: restoreAliases(summaryRaw, realNameByAlias),
-    highlights: highlightsRaw.map((h) => restoreAliases(h, realNameByAlias)),
+    summary: restoreAttendanceAliases(summaryRaw, realNameByAlias),
+    highlights: highlightsRaw.map((h) => restoreAttendanceAliases(h, realNameByAlias)),
     ai: { ok: true, reason: 'ok' },
   };
 }

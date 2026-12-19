@@ -56,6 +56,7 @@ import {
   type HrAttendanceSummary,
   type HrAttendanceYtdOvertimeAlert,
   type HrGeofenceEnforcementMode,
+  type HrKioskAnomalyItem,
   type HrOvertimeDayKind,
   type HrPayBasis,
   type HrPayrollInputs,
@@ -1124,11 +1125,12 @@ export const selfAttendanceCheckOut = defineCommand({
       throw new DomainError('HR_ATTENDANCE_TIME_INVALID', 422, 'Chỉ tự check-out được cho ngày hôm nay hoặc ca qua đêm hôm qua');
     }
 
+    let qrCheckOutLocationId: string | null = null;
     if (parsed.qrToken) {
       const rawQrToken = parsed.qrToken.trim();
       if (isRotatingAttendanceQrToken(rawQrToken)) {
-        const { rows } = await sql<{ valid: boolean }>`
-          SELECT valid
+        const { rows } = await sql<{ valid: boolean; work_location_id: string | null }>`
+          SELECT valid, work_location_id
             FROM ludy_hr.verify_rotating_attendance_qr(
               ${ctx.orgId}::uuid,
               ${emp.legal_entity_id}::uuid,
@@ -1138,6 +1140,7 @@ export const selfAttendanceCheckOut = defineCommand({
         if (!rows[0]?.valid) {
           throw new DomainError('HR_ATTENDANCE_QR_INVALID', 400, 'Mã QR điểm danh không hợp lệ hoặc đã hết hạn');
         }
+        qrCheckOutLocationId = rows[0].work_location_id ?? null;
       } else {
         const qrHash = hashAttendanceQrSecret(ctx.orgId, emp.legal_entity_id, rawQrToken);
         const { rows } = await sql<{ ok: boolean }>`
@@ -1160,6 +1163,13 @@ export const selfAttendanceCheckOut = defineCommand({
 
     if (!existing) {
       throw new DomainError('HR_ATTENDANCE_NOT_CHECKED_IN', 404, 'Chưa có lượt check-in cho ngày này');
+    }
+    if (existing.work_location_id && qrCheckOutLocationId && existing.work_location_id !== qrCheckOutLocationId) {
+      throw new DomainError(
+        'HR_ATTENDANCE_QR_INVALID',
+        400,
+        'Mã QR check-out không khớp với chi nhánh đã check-in',
+      );
     }
     if (!existing.checked_in_at || existing.checked_out_at !== null || existing.status === 'adjusted') {
       throw new DomainError('HR_ATTENDANCE_ALREADY_CHECKED_OUT', 409, 'Ngày công này đã check-out hoặc đã được điều chỉnh');
@@ -2208,6 +2218,308 @@ export const attendanceQrRotate = defineCommand({
   },
 });
 
+const KIOSK_OFFLINE_SKEW_THRESHOLD_SECONDS = 300;
+const KIOSK_OFFLINE_HIGH_SKEW_SECONDS = 900;
+const KIOSK_BURST_WINDOW_MS = 60_000;
+const KIOSK_BURST_MIN_COUNT = 3;
+const KIOSK_OFF_SHIFT_TOLERANCE_MINUTES = 90;
+const KIOSK_ANOMALIES_CAP = 60;
+
+function vnMinuteOfDay(ts: Date): number {
+  const vnMs = ts.getTime() + 7 * 3_600_000;
+  const mod = ((vnMs % DAY_MS) + DAY_MS) % DAY_MS;
+  return Math.floor(mod / 60_000);
+}
+
+function circularMinuteDistance(a: number, b: number): number {
+  const diff = Math.abs(a - b);
+  return Math.min(diff, 1440 - diff);
+}
+
+function isWithinShiftWindowWithTolerance(
+  punchMin: number,
+  shift: ShiftTemplateWindow,
+  toleranceMinutes: number,
+): boolean {
+  const start = shift.startMinute;
+  const end = shift.crossesMidnight ? shift.endMinute + 1440 : shift.endMinute;
+  const candidates = [punchMin, punchMin + 1440, punchMin - 1440];
+  for (const p of candidates) {
+    if (p >= start - toleranceMinutes && p <= end + toleranceMinutes) {
+      return true;
+    }
+  }
+  return circularMinuteDistance(punchMin, start) <= toleranceMinutes;
+}
+
+async function loadKioskAnomalies(
+  trx: QueryContext['trx'],
+  args: {
+    orgId: string;
+    legalEntityId: string;
+    monthStart: string;
+    monthEnd: string;
+    lang: 'vi' | 'en';
+  },
+): Promise<HrKioskAnomalyItem[]> {
+  const [statsRes, offlineRows, kioskLogs] = await Promise.all([
+    sql<{
+      locked_count: number;
+      elevated_failure_count: number;
+      total_failed_attempts: number;
+      offline_pending_count: number;
+      offline_high_skew_count: number;
+    }>`
+      SELECT locked_count, elevated_failure_count, total_failed_attempts,
+             offline_pending_count, offline_high_skew_count
+        FROM ludy_hr.kiosk_pin_anomaly_stats(
+          ${args.orgId}::uuid,
+          ${args.legalEntityId}::uuid,
+          ${args.monthStart}::date,
+          ${args.monthEnd}::date
+        )
+    `.execute(trx),
+    trx
+      .selectFrom('ludy_hr.kiosk_offline_punch as op')
+      .innerJoin('ludy_hr.kiosk_device as d', (j) =>
+        j
+          .onRef('d.org_id', '=', 'op.org_id')
+          .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+          .onRef('d.id', '=', 'op.kiosk_device_id'),
+      )
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'op.org_id').onRef('e.id', '=', 'op.employee_id'),
+      )
+      .select([
+        'op.employee_id',
+        'e.display_name',
+        'op.kiosk_device_id',
+        'd.device_name',
+        'op.device_recorded_at',
+        'op.clock_skew_seconds',
+      ])
+      .where('op.org_id', '=', args.orgId)
+      .where('op.legal_entity_id', '=', args.legalEntityId)
+      .where('e.erased_at', 'is', null)
+      .where(
+        sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${args.monthStart}::date`,
+      )
+      .where(
+        sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${args.monthEnd}::date`,
+      )
+      .orderBy('op.device_recorded_at', 'desc')
+      .limit(500)
+      .execute(),
+    trx
+      .selectFrom('ludy_hr.attendance_log as a')
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'),
+      )
+      .leftJoin('ludy_hr.kiosk_device as d', (j) =>
+        j
+          .onRef('d.org_id', '=', 'a.org_id')
+          .onRef('d.legal_entity_id', '=', 'a.legal_entity_id')
+          .onRef('d.id', '=', 'a.kiosk_device_id'),
+      )
+      .select([
+        'a.employee_id',
+        'e.display_name',
+        'a.work_date',
+        'a.checked_in_at',
+        'a.checked_out_at',
+        'a.check_in_method',
+        'a.kiosk_device_id',
+        'd.device_name',
+      ])
+      .where('a.org_id', '=', args.orgId)
+      .where('a.legal_entity_id', '=', args.legalEntityId)
+      .where('a.work_date', '>=', args.monthStart)
+      .where('a.work_date', '<=', args.monthEnd)
+      .where('e.erased_at', 'is', null)
+      .where((eb) => eb.or([eb('a.kiosk_device_id', 'is not', null), eb('a.check_in_method', '=', 'kiosk_pin')]))
+      .orderBy('a.work_date', 'desc')
+      .limit(1000)
+      .execute(),
+  ]);
+
+  const out: HrKioskAnomalyItem[] = [];
+
+  // Rule 1: kiosk_pin_failed_burst (zero PII, zero PINs/hashes)
+  const stats = statsRes.rows[0];
+  if (stats) {
+    const lockedCount = Number(stats.locked_count ?? 0);
+    const elevatedCount = Number(stats.elevated_failure_count ?? 0);
+    const totalFailures = Number(stats.total_failed_attempts ?? 0);
+    if (lockedCount > 0 || elevatedCount > 0) {
+      const count = Math.max(1, totalFailures > 0 ? totalFailures : lockedCount + elevatedCount);
+      out.push({
+        kind: 'kiosk_pin_failed_burst',
+        severity: lockedCount > 0 ? 'high' : 'medium',
+        employeeId: null,
+        employeeName: null,
+        deviceId: null,
+        deviceName: null,
+        workDate: null,
+        count,
+        clockSkewSeconds: null,
+        detail:
+          args.lang === 'vi'
+            ? `Phát hiện ${lockedCount} mã PIN đang bị khóa tạm và ${elevatedCount} tài khoản nhập sai PIN liên tiếp (${totalFailures} lần thử sai).`
+            : `Detected ${lockedCount} temporarily locked PIN(s) and ${elevatedCount} account(s) with repeated failed PIN attempts (${totalFailures} failed attempts).`,
+      });
+    }
+  }
+
+  // Rule 2: kiosk_offline_skew (abs(clock_skew_seconds) > 300s)
+  const burstBuckets = new Map<string, { deviceId: string; deviceName: string; workDate: string; times: number[] }>();
+  const recordBurst = (deviceId: string, deviceName: string, workDate: string, tsMs: number) => {
+    const key = `${deviceId}:${workDate}`;
+    let bucket = burstBuckets.get(key);
+    if (!bucket) {
+      bucket = { deviceId, deviceName, workDate, times: [] };
+      burstBuckets.set(key, bucket);
+    }
+    bucket.times.push(tsMs);
+  };
+
+  for (const op of offlineRows) {
+    const rec = op.device_recorded_at instanceof Date ? op.device_recorded_at : new Date(op.device_recorded_at);
+    const workDate = vietnamToday(rec);
+    recordBurst(op.kiosk_device_id, op.device_name, workDate, rec.getTime());
+
+    const skew = Number(op.clock_skew_seconds ?? 0);
+    const absSkew = Math.abs(skew);
+    if (absSkew > KIOSK_OFFLINE_SKEW_THRESHOLD_SECONDS) {
+      out.push({
+        kind: 'kiosk_offline_skew',
+        severity: absSkew > KIOSK_OFFLINE_HIGH_SKEW_SECONDS ? 'high' : 'medium',
+        employeeId: op.employee_id,
+        employeeName: op.display_name,
+        deviceId: op.kiosk_device_id,
+        deviceName: op.device_name,
+        workDate,
+        count: 1,
+        clockSkewSeconds: skew,
+        detail:
+          args.lang === 'vi'
+            ? `Bản ghi ngoại tuyến lệch đồng hồ ${absSkew} giây so với giờ máy chủ.`
+            : `Offline punch device clock skew of ${absSkew}s relative to server time.`,
+      });
+    }
+  }
+
+  for (const log of kioskLogs) {
+    const workDate = isoDateOnly(log.work_date);
+    if (log.kiosk_device_id && log.device_name) {
+      if (log.checked_in_at) {
+        const ts = log.checked_in_at instanceof Date ? log.checked_in_at : new Date(log.checked_in_at);
+        recordBurst(log.kiosk_device_id, log.device_name, workDate, ts.getTime());
+      }
+      if (log.checked_out_at) {
+        const ts = log.checked_out_at instanceof Date ? log.checked_out_at : new Date(log.checked_out_at);
+        recordBurst(log.kiosk_device_id, log.device_name, workDate, ts.getTime());
+      }
+    }
+  }
+
+  // Rule 3: kiosk_burst_punch (>= 3 punches on same kiosk device within 60 seconds)
+  for (const bucket of burstBuckets.values()) {
+    if (bucket.times.length < KIOSK_BURST_MIN_COUNT) continue;
+    bucket.times.sort((a, b) => a - b);
+    let left = 0;
+    let maxWindow = 1;
+    for (let right = 0; right < bucket.times.length; right += 1) {
+      while (bucket.times[right]! - bucket.times[left]! > KIOSK_BURST_WINDOW_MS) {
+        left += 1;
+      }
+      const winSize = right - left + 1;
+      if (winSize > maxWindow) maxWindow = winSize;
+    }
+    if (maxWindow >= KIOSK_BURST_MIN_COUNT) {
+      out.push({
+        kind: 'kiosk_burst_punch',
+        severity: maxWindow >= 5 ? 'high' : 'medium',
+        employeeId: null,
+        employeeName: null,
+        deviceId: bucket.deviceId,
+        deviceName: bucket.deviceName,
+        workDate: bucket.workDate,
+        count: maxWindow,
+        clockSkewSeconds: null,
+        detail:
+          args.lang === 'vi'
+            ? `Ghi nhận ${maxWindow} lượt chấm công liên tiếp trong vòng 60 giây trên cùng thiết bị kiosk.`
+            : `Detected ${maxWindow} punches within 60 seconds on the same kiosk device.`,
+      });
+    }
+  }
+
+  // Rule 4: kiosk_off_shift (kiosk punch outside assigned shift window or on unassigned off-day)
+  const kioskEmpIds = [...new Set(kioskLogs.map((l) => l.employee_id))];
+  if (kioskEmpIds.length > 0) {
+    const shiftMap = await loadShiftWindowsMap(trx, args.orgId, kioskEmpIds, args.monthStart, args.monthEnd);
+    const empsWithRoster = new Set<string>();
+    for (const key of shiftMap.keys()) {
+      const empId = key.slice(0, key.indexOf(':'));
+      if (empId) empsWithRoster.add(empId);
+    }
+
+    for (const log of kioskLogs) {
+      if (!log.checked_in_at) continue;
+      const workDate = isoDateOnly(log.work_date);
+      const shift = shiftMap.get(`${log.employee_id}:${workDate}`);
+      const checkedIn = log.checked_in_at instanceof Date ? log.checked_in_at : new Date(log.checked_in_at);
+
+      if (shift) {
+        const punchMin = vnMinuteOfDay(checkedIn);
+        if (!isWithinShiftWindowWithTolerance(punchMin, shift, KIOSK_OFF_SHIFT_TOLERANCE_MINUTES)) {
+          out.push({
+            kind: 'kiosk_off_shift',
+            severity: 'medium',
+            employeeId: log.employee_id,
+            employeeName: log.display_name,
+            deviceId: log.kiosk_device_id,
+            deviceName: log.device_name ?? null,
+            workDate,
+            count: 1,
+            clockSkewSeconds: null,
+            detail:
+              args.lang === 'vi'
+                ? 'Chấm công kiosk lệch quá 90 phút so với khung giờ ca được phân công.'
+                : 'Kiosk check-in fell more than 90 minutes outside the assigned shift window.',
+          });
+        }
+      } else if (empsWithRoster.has(log.employee_id)) {
+        out.push({
+          kind: 'kiosk_off_shift',
+          severity: 'high',
+          employeeId: log.employee_id,
+          employeeName: log.display_name,
+          deviceId: log.kiosk_device_id,
+          deviceName: log.device_name ?? null,
+          workDate,
+          count: 1,
+          clockSkewSeconds: null,
+          detail:
+            args.lang === 'vi'
+              ? 'Chấm công kiosk vào ngày không có lịch phân ca trong tháng.'
+              : 'Kiosk check-in recorded on a day with no assigned shift in the roster.',
+        });
+      }
+    }
+  }
+
+  out.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'high' ? -1 : 1;
+    const da = a.workDate ?? '';
+    const db = b.workDate ?? '';
+    if (da !== db) return db.localeCompare(da);
+    return a.kind.localeCompare(b.kind);
+  });
+
+  return out.slice(0, KIOSK_ANOMALIES_CAP);
+}
+
 export const attendanceAnomaliesRead = defineQuery({
   name: 'hr.attendance.anomalies.read',
   input: zHrAttendanceAnomaliesAsk,
@@ -2220,25 +2532,33 @@ export const attendanceAnomaliesRead = defineQuery({
     const year = month.slice(0, 4);
     const { start: monthStart, end: monthEnd } = monthRange(month);
 
-    const [{ today, anomalies }, pendingCorrections, otSettings, holidayOverrides, ytdOtRows] = await Promise.all([
-      loadAdminAttendanceData(ctx, { month, legalEntityId }),
-      loadPendingCorrectionAnomalies(ctx.trx, ctx.orgId, legalEntityId, month),
-      readOvertimeSettings(ctx.trx, ctx.orgId),
-      loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, monthStart, monthEnd),
-      ctx.trx
-        .selectFrom('ludy_hr.overtime_request as o')
-        .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-          j.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.employee_id'),
-        )
-        .select(['o.employee_id', 'e.display_name', 'o.hours'])
-        .where('o.org_id', '=', ctx.orgId)
-        .where('o.legal_entity_id', '=', legalEntityId)
-        .where('o.month', '>=', `${year}-01`)
-        .where('o.month', '<=', `${year}-12`)
-        .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
-        .where('e.erased_at', 'is', null)
-        .execute(),
-    ]);
+    const [{ today, anomalies }, pendingCorrections, otSettings, holidayOverrides, ytdOtRows, kioskAnomalies] =
+      await Promise.all([
+        loadAdminAttendanceData(ctx, { month, legalEntityId }),
+        loadPendingCorrectionAnomalies(ctx.trx, ctx.orgId, legalEntityId, month),
+        readOvertimeSettings(ctx.trx, ctx.orgId),
+        loadHolidayOverrides(ctx.trx, ctx.orgId, legalEntityId, monthStart, monthEnd),
+        ctx.trx
+          .selectFrom('ludy_hr.overtime_request as o')
+          .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+            j.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.employee_id'),
+          )
+          .select(['o.employee_id', 'e.display_name', 'o.hours'])
+          .where('o.org_id', '=', ctx.orgId)
+          .where('o.legal_entity_id', '=', legalEntityId)
+          .where('o.month', '>=', `${year}-01`)
+          .where('o.month', '<=', `${year}-12`)
+          .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
+          .where('e.erased_at', 'is', null)
+          .execute(),
+        loadKioskAnomalies(ctx.trx, {
+          orgId: ctx.orgId,
+          legalEntityId,
+          monthStart,
+          monthEnd,
+          lang: parsed.lang,
+        }),
+      ]);
 
     const ytdByEmp = new Map<string, { employeeName: string; total: ReturnType<typeof money> }>();
     for (const r of ytdOtRows) {
@@ -2338,6 +2658,7 @@ export const attendanceAnomaliesRead = defineQuery({
       annualCapHours: otSettings.annualCapHours,
       ytdOvertimeAlerts,
       compensatoryWorkdayOverlaps,
+      kioskAnomalies,
     };
   },
 });

@@ -76,6 +76,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.items.pli-01-window': 'Kỳ nộp báo cáo tình hình sử dụng lao động 01/PLI',
   'hr.ops.feed.items.shift-understaffed': 'Ca làm việc thiếu nhân sự theo chi nhánh (7 ngày tới)',
   'hr.ops.feed.items.overtime-cap-risk': 'Nhân sự sắp đạt hoặc vượt trần làm thêm Điều 107',
+  'hr.ops.feed.items.kiosk-offline-pending': 'Lượt chấm công kiosk ngoại tuyến chờ duyệt',
+  'hr.ops.feed.items.kiosk-anomaly-review': 'Cảnh báo bất thường chấm công kiosk cần rà soát',
 
   'hr.ops.feed.brief.probationOverdue': '{count} nhân sự đã quá hạn kết thúc thử việc (từ {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} nhân sự sắp kết thúc thử việc (hạn gần nhất {date}).',
@@ -98,6 +100,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.brief.pli01Window': 'Đang trong kỳ nộp báo cáo lao động 01/PLI ({period}), hạn {date}.',
   'hr.ops.feed.brief.shiftUnderstaffed': 'Có {count} khung ca chi nhánh bị thiếu nhân sự trong 7 ngày tới (gần nhất {date}).',
   'hr.ops.feed.brief.overtimeCapRisk': 'Có {count} nhân sự gần hoặc vượt giới hạn làm thêm Điều 107 (12g/ngày, 40g/tháng, 200g/300g/năm).',
+  'hr.ops.feed.brief.kioskOfflinePending': 'Có {count} lượt chấm công kiosk ngoại tuyến đang chờ quản lý xác nhận trước khi chốt công.',
+  'hr.ops.feed.brief.kioskAnomalyReview': 'Ly phát hiện {count} dấu hiệu bất thường chấm công kiosk cần rà soát.',
 
   'hr.ops.exec.title': 'Nhịp đập Nhân sự & Quỹ lương',
   'hr.ops.exec.subtitle': 'Chỉ số điều hành chuẩn xác theo kỳ lương và biến động nhân sự theo phòng ban.',
@@ -260,6 +264,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.items.pli-01-window': '01/PLI labor usage filing window',
   'hr.ops.feed.items.shift-understaffed': 'Understaffed branch shifts (next 7 days)',
   'hr.ops.feed.items.overtime-cap-risk': 'Overtime approaching or exceeding Art. 107 caps',
+  'hr.ops.feed.items.kiosk-offline-pending': 'Offline kiosk punches awaiting manager approval',
+  'hr.ops.feed.items.kiosk-anomaly-review': 'Kiosk attendance anomalies needing review',
 
   'hr.ops.feed.brief.probationOverdue': '{count} employee(s) have overdue probation end dates (since {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} employee(s) finish probation soon (earliest {date}).',
@@ -282,6 +288,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.brief.pli01Window': '01/PLI labor usage filing window ({period}) is open, due {date}.',
   'hr.ops.feed.brief.shiftUnderstaffed': '{count} branch shift slot(s) are understaffed in the next 7 days (earliest {date}).',
   'hr.ops.feed.brief.overtimeCapRisk': '{count} employee(s) are near or exceeding Art. 107 overtime caps (12h/day, 40h/month, 200h/300h year).',
+  'hr.ops.feed.brief.kioskOfflinePending': '{count} offline kiosk punch(es) are waiting for manager approval.',
+  'hr.ops.feed.brief.kioskAnomalyReview': 'Ly flagged {count} kiosk attendance anomaly/anomalies for review.',
 
   'hr.ops.exec.title': 'Executive HR & Payroll Pulse',
   'hr.ops.exec.subtitle': 'Deterministic headcount, payroll cost, leave liability, and department metrics.',

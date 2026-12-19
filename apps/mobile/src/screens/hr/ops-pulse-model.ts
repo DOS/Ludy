@@ -334,6 +334,10 @@ export function actionFeedItemTitleKey(id: HrActionFeedItemId): MessageKey {
       return 'hr.ops.feed.items.shift-understaffed';
     case 'overtime-cap-risk':
       return 'hr.ops.feed.items.overtime-cap-risk';
+    case 'kiosk-offline-pending':
+      return 'hr.ops.feed.items.kiosk-offline-pending';
+    case 'kiosk-anomaly-review':
+      return 'hr.ops.feed.items.kiosk-anomaly-review';
   }
 }
 
@@ -379,6 +383,10 @@ export function actionFeedBriefMessageKey(key: HrActionFeedBriefKey): MessageKey
       return 'hr.ops.feed.brief.shiftUnderstaffed';
     case 'overtimeCapRisk':
       return 'hr.ops.feed.brief.overtimeCapRisk';
+    case 'kioskOfflinePending':
+      return 'hr.ops.feed.brief.kioskOfflinePending';
+    case 'kioskAnomalyReview':
+      return 'hr.ops.feed.brief.kioskAnomalyReview';
   }
 }
 

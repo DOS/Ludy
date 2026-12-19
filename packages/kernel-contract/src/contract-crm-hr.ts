@@ -680,6 +680,10 @@ import {
   zHrKioskDeviceRevoke,
   zHrKioskDeviceRotateToken,
   zHrKioskDeviceView,
+  zHrKioskOfflinePunchDecide,
+  zHrKioskOfflinePunchDecideResult,
+  zHrKioskOfflinePunchList,
+  zHrKioskOfflinePunchListResult,
   zHrKioskPinClear,
   zHrKioskPinClearResult,
   zHrKioskPinList,
@@ -1812,6 +1816,10 @@ export const hrContract = {
       set: oc.input(zHrKioskPinSet).output(zHrKioskPinSetResult),
       clear: oc.input(zHrKioskPinClear).output(zHrKioskPinClearResult),
       unlock: oc.input(zHrKioskPinUnlock).output(zHrKioskPinUnlockResult),
+    },
+    offlinePunch: {
+      list: oc.input(zHrKioskOfflinePunchList).output(zHrKioskOfflinePunchListResult),
+      decide: oc.input(zHrKioskOfflinePunchDecide).output(zHrKioskOfflinePunchDecideResult),
     },
   },
   onboarding: {

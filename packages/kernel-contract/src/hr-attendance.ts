@@ -411,6 +411,28 @@ export const zHrAttendanceCompensatoryOverlap = z.object({
 });
 export type HrAttendanceCompensatoryOverlap = z.infer<typeof zHrAttendanceCompensatoryOverlap>;
 
+export const HR_KIOSK_ANOMALY_KINDS = [
+  'kiosk_burst_punch',
+  'kiosk_off_shift',
+  'kiosk_pin_failed_burst',
+  'kiosk_offline_skew',
+] as const;
+export type HrKioskAnomalyKind = (typeof HR_KIOSK_ANOMALY_KINDS)[number];
+
+export const zHrKioskAnomalyItem = z.object({
+  kind: z.enum(HR_KIOSK_ANOMALY_KINDS),
+  severity: z.enum(['high', 'medium']),
+  employeeId: zId.nullable(),
+  employeeName: z.string().nullable(),
+  deviceId: zId.nullable(),
+  deviceName: z.string().nullable(),
+  workDate: zLocalDate.nullable(),
+  count: z.number().int().positive(),
+  clockSkewSeconds: z.number().int().nullable(),
+  detail: z.string().max(240),
+});
+export type HrKioskAnomalyItem = z.infer<typeof zHrKioskAnomalyItem>;
+
 export const zHrAttendanceAnomaliesSnapshot = z.object({
   month: zHrMonth,
   today: zLocalDate,
@@ -435,6 +457,7 @@ export const zHrAttendanceAnomaliesSnapshot = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   ytdOvertimeAlerts: z.array(zHrAttendanceYtdOvertimeAlert).optional(),
   compensatoryWorkdayOverlaps: z.array(zHrAttendanceCompensatoryOverlap).optional(),
+  kioskAnomalies: z.array(zHrKioskAnomalyItem).optional(),
 });
 export type HrAttendanceAnomaliesSnapshot = z.infer<typeof zHrAttendanceAnomaliesSnapshot>;
 
@@ -461,6 +484,7 @@ export const zHrAttendanceAnomaliesBrief = z.object({
   annualCapHours: zHrOvertimeAnnualCapHours.optional(),
   ytdOvertimeAlerts: z.array(zHrAttendanceYtdOvertimeAlert).optional(),
   compensatoryWorkdayOverlaps: z.array(zHrAttendanceCompensatoryOverlap).optional(),
+  kioskAnomalies: z.array(zHrKioskAnomalyItem).optional(),
   summary: z.string().nullable(),
   highlights: z.array(z.string()),
   ai: z.object({
