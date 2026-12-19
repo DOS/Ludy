@@ -147,6 +147,9 @@ export function MessengerVyThreadPackagerDialog({
   const [maxMessages, setMaxMessages] = useState<number>(
     PROJECTS_MESSENGER_THREAD_ACTIONS_DEFAULT_MESSAGES,
   );
+  const [packagedMaxMessages, setPackagedMaxMessages] = useState<number>(
+    PROJECTS_MESSENGER_THREAD_ACTIONS_DEFAULT_MESSAGES,
+  );
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [result, setResult] = useState<ProjectMessengerThreadActionsResult | null>(null);
   const [runError, setRunError] = useState<unknown>(null);
@@ -194,6 +197,7 @@ export function MessengerVyThreadPackagerDialog({
     requestSeqRef.current += 1;
     didAutoSelectProjectRef.current = false;
     setMaxMessages(PROJECTS_MESSENGER_THREAD_ACTIONS_DEFAULT_MESSAGES);
+    setPackagedMaxMessages(PROJECTS_MESSENGER_THREAD_ACTIONS_DEFAULT_MESSAGES);
     setSelectedProjectId('');
     setResult(null);
     setRunError(null);
@@ -291,6 +295,7 @@ export function MessengerVyThreadPackagerDialog({
 
       if (!isStillCurrent()) return;
 
+      setPackagedMaxMessages(maxMessages);
       setResult(response);
       if (response.projectId && !selectedProjectId && projects.some((p) => p.id === response.projectId)) {
         setSelectedProjectId(response.projectId);
@@ -350,43 +355,55 @@ export function MessengerVyThreadPackagerDialog({
 
     let createdCount = 0;
     let existingCount = 0;
+    let staleAbort = false;
 
-    for (const item of pendingCheckedTasks) {
-      const trimmedTitle = item.title.trim();
-      const trimmedDesc = item.description.trim();
-      try {
-        const created = await createTaskMutation.mutateAsync({
-          projectId: selectedProjectId,
-          channelId: submitChannelId,
-          messageId: item.sourceMessageId,
-          ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
-          ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
-          priority: item.priority,
-          issueType: item.issueType,
-          idempotencyKey: newIdempotencyKey(),
-        });
-        if (!isStillCurrent()) return;
-        if (created.alreadyExisted) {
-          existingCount += 1;
-        } else {
-          createdCount += 1;
+    try {
+      for (const item of pendingCheckedTasks) {
+        const trimmedTitle = item.title.trim();
+        const trimmedDesc = item.description.trim();
+        try {
+          const created = await createTaskMutation.mutateAsync({
+            projectId: selectedProjectId,
+            channelId: submitChannelId,
+            messageId: item.sourceMessageId,
+            ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+            ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+            priority: item.priority,
+            issueType: item.issueType,
+            idempotencyKey: newIdempotencyKey(),
+          });
+          if (!isStillCurrent()) {
+            staleAbort = true;
+            break;
+          }
+          if (created.alreadyExisted) {
+            existingCount += 1;
+          } else {
+            createdCount += 1;
+          }
+          setTasks((prev) =>
+            prev.map((row) =>
+              row.key === item.key ? { ...row, createdResult: created, errorText: null } : row,
+            ),
+          );
+        } catch (error) {
+          if (!isStillCurrent()) {
+            staleAbort = true;
+            break;
+          }
+          const msg = errorMessage(error);
+          setTasks((prev) =>
+            prev.map((row) => (row.key === item.key ? { ...row, errorText: msg } : row)),
+          );
         }
-        setTasks((prev) =>
-          prev.map((row) =>
-            row.key === item.key ? { ...row, createdResult: created, errorText: null } : row,
-          ),
-        );
-      } catch (error) {
-        if (!isStillCurrent()) return;
-        const msg = errorMessage(error);
-        setTasks((prev) =>
-          prev.map((row) => (row.key === item.key ? { ...row, errorText: msg } : row)),
-        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setApprovingTasks(false);
       }
     }
 
-    if (!isStillCurrent()) return;
-    setApprovingTasks(false);
+    if (staleAbort || !isStillCurrent()) return;
 
     if (createdCount > 0 || existingCount > 0) {
       toast(
@@ -424,7 +441,7 @@ export function MessengerVyThreadPackagerDialog({
       const response = await saveNoteMutation.mutateAsync({
         channelId: submitChannelId,
         ...(submitRootId ? { rootMessageId: submitRootId } : {}),
-        maxMessages,
+        maxMessages: packagedMaxMessages,
         ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
         visibility: effectiveNoteVisibility,
         ...(projectsEnabled && selectedProjectId ? { projectId: selectedProjectId } : {}),
@@ -684,9 +701,8 @@ export function MessengerVyThreadPackagerDialog({
                                       : t('taskCreatedBadge')}
                                   </Badge>
                                   <Link
-                                    to="/$slug/projects/$projectId"
-                                    params={{ slug, projectId: task.createdResult.projectId }}
-                                    search={{ task: task.createdResult.taskId } as never}
+                                    to="/$slug/tasks/$id"
+                                    params={{ slug, id: task.createdResult.taskId }}
                                     onClick={() => onOpenChange(false)}
                                     className="inline-flex min-h-11 items-center font-medium text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
                                   >

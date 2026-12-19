@@ -296,16 +296,16 @@ suite('Wave 33C Slice 3: Metered @Vy Thread-to-Action & Decision Packager (#1047
       slug: 's3-empty-room',
     });
 
-    const pubProject = await exec<{ id: string }>(orgId, users.owner.userId, 'projects.project.create', {
+    const pubProject = await exec<{ projectId: string }>(orgId, users.owner.userId, 'projects.project.create', {
       name: 'Du an Cong khai S3',
       visibility: 'org',
     });
-    const privProject = await exec<{ id: string }>(orgId, users.owner.userId, 'projects.project.create', {
+    const privProject = await exec<{ projectId: string }>(orgId, users.owner.userId, 'projects.project.create', {
       name: 'Du an Rieng tu S3',
       visibility: 'private',
     });
 
-    // Seed thread messages including nameless author, soft-deleted message, long body, and NUL byte.
+    // Seed thread messages including nameless author, soft-deleted message, CRLF, and long body (>600 chars).
     const rootMsg = await exec<MessengerMessageSendResult>(orgId, users.owner.userId, 'messenger.message.send', {
       channelId: pubChannel.id,
       body: 'Can sua loi dong bo don hang truoc thu 6.',
@@ -313,7 +313,7 @@ suite('Wave 33C Slice 3: Metered @Vy Thread-to-Action & Decision Packager (#1047
     const namelessReply = await exec<MessengerMessageSendResult>(orgId, users.nameless.userId, 'messenger.message.send', {
       channelId: pubChannel.id,
       parentMessageId: rootMsg.message.id,
-      body: `Chot phuong an trien khai cho khach hang.\0 ${'A'.repeat(700)}`,
+      body: `Chot phuong an trien khai cho khach hang.\r\n${'A'.repeat(700)}`,
     });
     const deletedReply = await exec<MessengerMessageSendResult>(orgId, users.member.userId, 'messenger.message.send', {
       channelId: pubChannel.id,
@@ -397,7 +397,7 @@ suite('Wave 33C Slice 3: Metered @Vy Thread-to-Action & Decision Packager (#1047
       {
         channelId: pubChannel.id,
         rootMessageId: rootMsg.message.id,
-        projectId: pubProject.id,
+        projectId: pubProject.projectId,
         maxMessages: 2,
         language: 'vi',
       },
@@ -419,7 +419,7 @@ suite('Wave 33C Slice 3: Metered @Vy Thread-to-Action & Decision Packager (#1047
       {
         channelId: pubChannel.id,
         rootMessageId: rootMsg.message.id,
-        projectId: pubProject.id,
+        projectId: pubProject.projectId,
         maxMessages: 10,
       },
     );
@@ -430,7 +430,7 @@ suite('Wave 33C Slice 3: Metered @Vy Thread-to-Action & Decision Packager (#1047
     ]);
     const namelessMsg = fullThreadSource.messages.find((m) => m.id === namelessReply.message.id);
     expect(namelessMsg?.authorName).toBe('Thành viên');
-    expect(namelessMsg?.body.includes('\0')).toBe(false);
+    expect(namelessMsg?.body.includes('\r')).toBe(false);
     expect(Array.from(namelessMsg?.body ?? '').length).toBeLessThanOrEqual(600);
     expect(namelessMsg?.tainted).toBe(true);
     expect(JSON.stringify(fullThreadSource)).not.toContain(users.nameless.email);
@@ -459,7 +459,7 @@ suite('Wave 33C Slice 3: Metered @Vy Thread-to-Action & Decision Packager (#1047
       orgId,
       users.owner.userId,
       'projects.messenger.thread_actions_source',
-      { channelId: pubChannel.id, projectId: privProject.id },
+      { channelId: pubChannel.id, projectId: privProject.projectId },
     );
     expect(privProjectOnPubChannel.allowedVisibilities).toEqual(['private']);
     expect(privProjectOnPubChannel.defaultVisibility).toBe('private');

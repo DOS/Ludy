@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 33C Slice 3 (#10474): Caller-scoped read-only source query for Metered @Vy Thread-to-Action & Decision Packager.
-// Strictly cross-module isolated: ZERO ludy_messenger.* SQL and ZERO @ludy/mod-messenger imports.
+// Strictly cross-module isolated: zero direct Messenger schema SQL and zero @ludy/mod-messenger imports.
 // All Messenger reads run through caller-scoped ctx.query('messenger....') enforcing channel RLS.
 // Enforces viewer/vy.use/member_vy gating before reading message bodies, ADR-0037 private visibility lock,
 // display_name-only author attribution (never email), NUL-byte stripping, 600-char body bounds, and tainted tagging.

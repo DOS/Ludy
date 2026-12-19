@@ -21,7 +21,7 @@ import type {
   ProjectMessengerThreadActionsResult,
 } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
-import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { SOURCE_CATALOGS, catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -834,8 +834,8 @@ describe('Wave 33C Slice 3 MessengerVyThreadPackagerDialog (#10474)', () => {
 
 describe('Wave 33C Slice 3 i18n parity, coworker naming hygiene, and 44 px targets (#10474)', () => {
   it('maintains recursive VI/EN parity for messenger.vyPackager with zero literal Vy, zero em/en dashes, and 44 px phone targets', () => {
-    const viVy = (catalog('vi').messenger as Record<string, unknown>).vyPackager;
-    const enVy = (catalog('en').messenger as Record<string, unknown>).vyPackager;
+    const viVy = (SOURCE_CATALOGS.vi.messenger as Record<string, unknown>).vyPackager;
+    const enVy = (SOURCE_CATALOGS.en.messenger as Record<string, unknown>).vyPackager;
     const viEntries = collectLeafEntries(viVy);
     const enEntries = collectLeafEntries(enVy);
 

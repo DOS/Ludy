@@ -243,7 +243,8 @@ describe('Wave 33C Slice 3: project-messenger-thread-actions (#10474)', () => {
       ['vietnamese assistant term', { ...base, summary: 'Trợ lý đã tóm tắt chuỗi này.' }],
       ['em dash in title', { ...base, decisionNoteDraft: { ...base.decisionNoteDraft, title: 'Quyet dinh \u2014 thu 6' } }],
       ['en dash in summary', { ...base, summary: 'Phat hanh thu 5 \u2013 thu 6.' }],
-      ['mutation claim VN', { ...base, summary: 'Da tao cong viec va luu ghi chu cho ban.' }],
+      ['mutation claim VN unaccented', { ...base, summary: 'Da tao cong viec va luu ghi chu cho ban.' }],
+      ['mutation claim VN accented', { ...base, summary: 'Đã tạo công việc và lưu ghi chú cho bạn.' }],
       ['mutation claim EN', { ...base, summary: 'I have already created the tasks for you.' }],
       ['prompt fence leak', { ...base, summary: 'Ket qua <<<injected>>> day.' }],
       [
