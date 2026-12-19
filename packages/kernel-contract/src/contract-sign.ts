@@ -43,6 +43,9 @@ import {
   zSignCommentReplyResult,
   zSignCommentResolveInput,
   zSignCommentResolveResult,
+  zSignDriveImportResult,
+  zSignDriveImportStartInput,
+  zSignDriveImportStatusInput,
   zSignDepositProfile,
   zSignDepositProfileClearInput,
   zSignDepositProfileClearResult,
@@ -568,5 +571,9 @@ export const signContract = {
   },
   analytics: {
     summary: oc.input(zSignAnalyticsSummaryInput).output(zSignAnalyticsSummaryResult),
+  },
+  driveImport: {
+    start: oc.input(zSignDriveImportStartInput).output(zSignDriveImportResult),
+    status: oc.input(zSignDriveImportStatusInput).output(zSignDriveImportResult),
   },
 };

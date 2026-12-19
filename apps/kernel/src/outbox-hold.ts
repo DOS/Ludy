@@ -80,6 +80,7 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'sign.approval.': 'sign',
   'sign.kyc.': 'sign',
   'sign.docx_merge.': 'sign',
+  'sign.drive_import.': 'sign',
   'sign.vault.': 'sign',
 };
 

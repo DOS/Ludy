@@ -57,6 +57,7 @@ import { signClauseSnippetCommands } from './clause-snippets.ts';
 import { signFolderCommands } from './folders.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
+import { signDriveImportCommands } from './drive-import.ts';
 import { signDossierCommands } from './dossier.ts';
 import { signEnvelopeDocumentCommands } from './envelope-documents.ts';
 import { appendSigningEvent } from './events.ts';
@@ -4234,6 +4235,7 @@ export const signCommands: SignCommandList = [
   ...signPlaybookCommands,
   ...signApiKeyCommands,
   ...signDocxConvertCommands,
+  ...signDriveImportCommands,
   ...signEnvelopeDocumentCommands,
   ...signDepositCommands,
   ...signInstallmentCommands,

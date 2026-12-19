@@ -62,6 +62,7 @@ import { formatEnvelopeDeposit, signDepositQueries } from './deposit.ts';
 import { signInstallmentQueries } from './installments.ts';
 import { signCommentQueries } from './comments.ts';
 import { signDocxConvertQueries } from './docx-convert.ts';
+import { signDriveImportQueries } from './drive-import.ts';
 import { signDossierQueries } from './dossier.ts';
 import { signEnvelopeDocumentQueries } from './envelope-documents.ts';
 import { signMcpQueries } from './mcp.ts';
@@ -3481,6 +3482,7 @@ export const signQueries: SignQueryList = [
   ...signApiKeyQueries,
   ...signMcpQueries,
   ...signDocxConvertQueries,
+  ...signDriveImportQueries,
   ...signEnvelopeDocumentQueries,
   ...signDepositQueries,
   ...signInstallmentQueries,
