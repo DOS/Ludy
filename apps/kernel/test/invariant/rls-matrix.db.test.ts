@@ -235,6 +235,9 @@ const PENDING_TABLES = new Set<string>([
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
   // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
+  // #10092 Step 0 (Wave 31B Slice 1): reusable SOP playbooks and idempotent execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed. Land before their tables.
+  'ludy_projects.sop_playbook',
+  'ludy_projects.sop_playbook_run',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -486,6 +489,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.sop_playbook', () => 'false'], // Projects Wave 31B Slice 1 (#10092); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.sop_playbook_run', () => 'false'], // Projects Wave 31B Slice 1 (#10092); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
@@ -884,6 +889,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_saved_view',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
+  'ludy_projects.sop_playbook',
+  'ludy_projects.sop_playbook_run',
   'ludy_projects.task_attachment',
   'ludy_social.listening_source',
 ]);
@@ -897,6 +904,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_issue_template',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.sop_playbook',
+  'ludy_projects.sop_playbook_run',
 ]);
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose shared rows are readable across project members, while UPDATE/DELETE are owned by user_id (or org owner/admin).
 const USER_OWNED_WRITE_TABLES = new Set<string>([
@@ -929,6 +938,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.sop_playbook', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.sop_playbook_run', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_social.listening_source', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
 ]);
@@ -9026,6 +9037,81 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 31B Slice 1 (#10092): reusable SOP playbooks under #2604 project_visibility + user/system read + project_owner_write_allowed (or org admin when project_id IS NULL); lands in PENDING_TABLES before its migration.
+  'ludy_projects.sop_playbook': {
+    update: { set: 'name = name', blindSet: "name = 'RLS matrix playbook'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          name: `RLS matrix playbook ${tag()}`,
+          cadence: 'manual',
+          schedule_config: '{}',
+          steps: JSON.stringify([
+            {
+              title: 'RLS step 1',
+              description: null,
+              defaultAssigneePositionId: null,
+              relativeWorkingDays: 1,
+              checklistItems: [],
+            },
+          ]),
+          active: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 31B Slice 1 (#10092): idempotent SOP playbook execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.sop_playbook_run': {
+    update: { set: 'done_task_count = done_task_count', blindSet: 'done_task_count = 0' },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const playbookId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          {
+            table: 'ludy_projects.sop_playbook',
+            values: {
+              org_id: o.id,
+              id: playbookId,
+              project_id: project.id,
+              name: `RLS matrix playbook ${tag()}`,
+              cadence: 'manual',
+              schedule_config: '{}',
+              steps: JSON.stringify([
+                {
+                  title: 'RLS step 1',
+                  description: null,
+                  defaultAssigneePositionId: null,
+                  relativeWorkingDays: 1,
+                  checklistItems: [],
+                },
+              ]),
+              active: 'true',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          playbook_id: playbookId,
+          run_key: `rls-run-${tag()}`,
+          target_project_id: project.id,
+          status: 'running',
+          task_count: 1,
+          done_task_count: 0,
+          late_task_count: 0,
+        },
+      };
+    },
+  },
   // Projects Software Core Slice 2 (#6290 / #6338 Step 0 / #6340, ADR-0064): isolated per-task attachment metadata (BlobStore key projects/<org_id>/<id>, never ludy_kernel.file); lands in PENDING_TABLES before its migration.
   'ludy_projects.task_attachment': {
     make: (o) => {
@@ -12308,6 +12394,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('label' in baseRow ? { label: `RLS label ${tag()}` } : {}),
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
+              ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('hook_key_hash' in baseRow ? { hook_key_hash: hex64() } : {}),
               ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
               ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),
