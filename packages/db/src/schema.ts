@@ -2484,8 +2484,16 @@ export type HrLeaveRequestTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
+export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual', 'kiosk_pin'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
+export const HR_ATTENDANCE_QR_MODES = ['static', 'rotating'] as const;
+export type HrAttendanceQrMode = (typeof HR_ATTENDANCE_QR_MODES)[number];
+export const HR_KIOSK_DEVICE_STATUSES = ['active', 'revoked'] as const;
+export type HrKioskDeviceStatus = (typeof HR_KIOSK_DEVICE_STATUSES)[number];
+export const HR_KIOSK_PUNCH_KINDS = ['check_in', 'check_out'] as const;
+export type HrKioskPunchKind = (typeof HR_KIOSK_PUNCH_KINDS)[number];
+export const HR_KIOSK_OFFLINE_REVIEW_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type HrKioskOfflineReviewStatus = (typeof HR_KIOSK_OFFLINE_REVIEW_STATUSES)[number];
 export const HR_ATTENDANCE_STATUSES = ['present', 'half_day', 'missing_checkout', 'adjusted'] as const;
 export type HrAttendanceStatus = (typeof HR_ATTENDANCE_STATUSES)[number];
 export const HR_GEOFENCE_ENFORCEMENT_MODES = ['advisory', 'strict'] as const;
@@ -2554,6 +2562,24 @@ export type HrAttendanceLogTable = Refine<
     geofence_status: Generated<HrAttendanceGeofenceStatus>;
     checkout_geofence_status: HrAttendanceGeofenceStatus | null;
     exception_status: HrAttendanceExceptionStatus | null;
+    qr_mode: ColumnType<HrAttendanceQrMode | null, HrAttendanceQrMode | null, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrKioskDeviceTable = Refine<
+  G.HrKioskDeviceTable,
+  {
+    status: Generated<HrKioskDeviceStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrKioskOfflinePunchTable = Refine<
+  G.HrKioskOfflinePunchTable,
+  {
+    punch_kind: ColumnType<HrKioskPunchKind, G.NotGranted, G.NotGranted>;
+    review_status: ColumnType<HrKioskOfflineReviewStatus, G.NotGranted, HrKioskOfflineReviewStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -4279,6 +4305,8 @@ type Refined = Tables<{
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
+  'ludy_hr.kiosk_device': HrKioskDeviceTable;
+  'ludy_hr.kiosk_offline_punch': HrKioskOfflinePunchTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;

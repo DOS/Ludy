@@ -210,11 +210,7 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
-  // #10094 (Stage 38B, Step 0): branch rotating QR secrets (MACHINERY), employee kiosk PINs (MACHINERY), paired kiosk devices (apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false), and offline kiosk punches (same + tenant INSERT false). Land before their tables.
-  'ludy_hr.branch_qr_secret',
-  'ludy_hr.employee_kiosk_pin',
-  'ludy_hr.kiosk_device',
-  'ludy_hr.kiosk_offline_punch',
+  // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.

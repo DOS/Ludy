@@ -356,6 +356,8 @@ export function attendanceMethodMessageKey(method: HrAttendanceLogView['checkInM
       return 'hr.attendance.methods.qr';
     case 'manual':
       return 'hr.attendance.methods.manual';
+    case 'kiosk_pin':
+      return 'hr.attendance.methods.kiosk_pin';
   }
 }
 

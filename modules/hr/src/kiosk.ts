@@ -1,0 +1,1134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// HR Stage 38B S38B-1 (#10094): Rotating anti-buddy-punch branch QR, paired shared-device kiosk
+// management, and salted-scrypt employee kiosk PIN commands and queries.
+// Zero biometric, FaceID, photo, or plaintext PIN storage (Vietnam PDPL 91/2025/QH15).
+import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { sql } from 'kysely';
+import {
+  tableWrite,
+  zHrKioskDeviceList,
+  zHrKioskDevicePair,
+  zHrKioskDeviceRevoke,
+  zHrKioskDeviceRotateToken,
+  zHrKioskPinClear,
+  zHrKioskPinList,
+  zHrKioskPinSet,
+  zHrKioskPinUnlock,
+  zHrRotatingQrGet,
+  zHrRotatingQrRotate,
+  zHrSelfKioskPinSet,
+  zHrSelfKioskPinStatus,
+  type HrKioskDeviceList,
+  type HrKioskDeviceListResult,
+  type HrKioskDevicePair,
+  type HrKioskDevicePairResult,
+  type HrKioskDeviceRevoke,
+  type HrKioskDeviceRotateToken,
+  type HrKioskDeviceStatus,
+  type HrKioskDeviceView,
+  type HrKioskPinClear,
+  type HrKioskPinClearResult,
+  type HrKioskPinList,
+  type HrKioskPinListResult,
+  type HrKioskPinMetaView,
+  type HrKioskPinSet,
+  type HrKioskPinSetResult,
+  type HrKioskPinUnlock,
+  type HrKioskPinUnlockResult,
+  type HrRotatingQrGet,
+  type HrRotatingQrInterval,
+  type HrRotatingQrRotate,
+  type HrRotatingQrTokenView,
+  type HrSelfKioskPinSet,
+  type HrSelfKioskPinStatus,
+  type HrSelfKioskPinStatusResult,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
+import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
+import { hrManifest } from './manifest.ts';
+import { isActiveLocationManager, loadManagedLocationSet, loadWorkLocationLabels } from './work-locations.ts';
+
+type Trx = QueryContext['trx'];
+
+export const HR_KIOSK_PIN_SCRYPT_PARAMS = {
+  N: 16_384,
+  r: 8,
+  p: 1,
+  keyLen: 32,
+  saltBytes: 16,
+  maxmem: 32 * 1024 * 1024,
+} as const;
+
+const KIOSK_TOKEN_PREFIX = 'lksk_';
+const DUMMY_SCRYPT_SALT = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+const HEX64_RE = /^[0-9a-f]{64}$/;
+
+function scryptAsync(pin: string, salt: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scryptCallback(
+      pin,
+      salt,
+      HR_KIOSK_PIN_SCRYPT_PARAMS.keyLen,
+      {
+        N: HR_KIOSK_PIN_SCRYPT_PARAMS.N,
+        r: HR_KIOSK_PIN_SCRYPT_PARAMS.r,
+        p: HR_KIOSK_PIN_SCRYPT_PARAMS.p,
+        maxmem: HR_KIOSK_PIN_SCRYPT_PARAMS.maxmem,
+      },
+      (err, derivedKey) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(derivedKey);
+      },
+    );
+  });
+}
+
+/** Hashes a 4-6 digit employee kiosk PIN using Node scrypt (N=16384, r=8, p=1) and a 16-byte salt. */
+export async function hashKioskPin(pin: string, salt?: Buffer): Promise<{ salt: Buffer; hash: string }> {
+  const saltBuf = salt ?? randomBytes(HR_KIOSK_PIN_SCRYPT_PARAMS.saltBytes);
+  if (saltBuf.length !== HR_KIOSK_PIN_SCRYPT_PARAMS.saltBytes) {
+    throw new Error('kiosk PIN salt must be exactly 16 bytes');
+  }
+  const derived = await scryptAsync(pin, saltBuf);
+  return { salt: saltBuf, hash: derived.toString('hex') };
+}
+
+/** Constant-time verification of an employee kiosk PIN against its 16-byte salt and 64-char hex scrypt digest. */
+export async function verifyKioskPin(
+  pin: string,
+  salt: Buffer | Uint8Array,
+  expectedHashHex: string,
+): Promise<boolean> {
+  const saltBuf = Buffer.isBuffer(salt) ? salt : Buffer.from(salt);
+  if (saltBuf.length !== HR_KIOSK_PIN_SCRYPT_PARAMS.saltBytes || !HEX64_RE.test(expectedHashHex)) {
+    await runDummyKioskPinScrypt(pin);
+    return false;
+  }
+  const derived = await scryptAsync(pin, saltBuf);
+  const expected = Buffer.from(expectedHashHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return timingSafeEqual(derived, expected);
+}
+
+/** Runs an equivalent scrypt derivation on lookup miss to eliminate timing-based employee code enumeration. */
+export async function runDummyKioskPinScrypt(pin: string): Promise<void> {
+  await scryptAsync(pin, DUMMY_SCRYPT_SALT);
+}
+
+/** Mints an opaque kiosk device token (returned once to the pairing admin) and its SHA-256 hex digest. */
+export function mintKioskDeviceToken(): { rawToken: string; tokenSha256: string } {
+  const rawToken = `${KIOSK_TOKEN_PREFIX}${randomBytes(32).toString('base64url')}`;
+  return { rawToken, tokenSha256: hashKioskDeviceToken(rawToken) };
+}
+
+/** Computes the SHA-256 hex digest persisted in ludy_hr.kiosk_device.token_sha256. */
+export function hashKioskDeviceToken(rawToken: string): string {
+  return createHash('sha256').update(rawToken.trim(), 'utf8').digest('hex');
+}
+
+/** Returns true when a scanned QR payload uses the Stage 38B rotating HMAC-SHA256 token format. */
+export function isRotatingAttendanceQrToken(token: string | null | undefined): boolean {
+  return typeof token === 'string' && token.trim().startsWith('lqr1.');
+}
+
+function isoTs(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function isoTsNullable(value: Date | string | null | undefined): string | null {
+  return value ? isoTs(value) : null;
+}
+
+function mapKioskDefinerError(error: unknown): never {
+  const pg = error as { code?: string; message?: string; constraint?: string };
+  if (pg?.code === '23505' && pg?.constraint === 'employee_kiosk_pin_code_uq') {
+    throw new DomainError('HR_KIOSK_CODE_TAKEN', 409, 'Mã chấm công kiosk này đã được gán cho nhân viên khác trong pháp nhân');
+  }
+  if (pg?.code === '42501') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được thao tác mục này');
+  }
+  if (pg?.code === 'P0002') {
+    if (pg.message?.includes('HR_EMPLOYEE_NOT_ACTIVE')) {
+      throw new DomainError('HR_EMPLOYEE_NOT_ACTIVE', 404, 'Không tìm thấy hồ sơ nhân viên đang hoạt động này');
+    }
+    if (pg.message?.includes('HR_WORK_LOCATION_NOT_FOUND')) {
+      throw new DomainError('HR_WORK_LOCATION_NOT_FOUND', 404, 'Không tìm thấy chi nhánh đang hoạt động này');
+    }
+    if (pg.message?.includes('LEGAL_ENTITY_NOT_FOUND')) {
+      throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân này');
+    }
+  }
+  if (pg?.code === '22023') {
+    if (pg.message?.includes('HR_KIOSK_CODE_INVALID')) {
+      throw new DomainError('HR_KIOSK_CODE_INVALID', 422, 'Mã chấm công kiosk phải dài 2-24 ký tự gồm chữ không dấu, số, gạch ngang hoặc gạch dưới');
+    }
+    if (pg.message?.includes('HR_ROTATING_QR_INVALID_ROTATION')) {
+      throw new DomainError('HR_ROTATING_QR_INVALID_ROTATION', 422, 'Chu kỳ xoay mã QR chỉ chấp nhận 30, 45 hoặc 60 giây');
+    }
+    if (pg.message?.includes('HR_ROTATING_QR_INTERVAL_MISMATCH')) {
+      throw new DomainError(
+        'HR_ROTATING_QR_INTERVAL_MISMATCH',
+        409,
+        'Chu kỳ xoay mã QR đang khác giá trị yêu cầu; hãy dùng lệnh xoay lại mã QR để đổi chu kỳ',
+      );
+    }
+  }
+  throw error;
+}
+
+async function resolveKioskLegalEntity(
+  ctx: QueryContext,
+  explicitEntityId: string | undefined,
+  callerUserId: string,
+  employeeId?: string,
+): Promise<{ legalEntityId: string; isAdmin: boolean; managedLocations: Array<{ id: string; legal_entity_id: string }> }> {
+  const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+  const managedLocations = isAdmin ? [] : await loadManagedLocationSet(ctx.trx, ctx.orgId, callerUserId);
+
+  if (explicitEntityId) {
+    const legalEntityId = await resolveEntity(ctx, explicitEntityId);
+    return { legalEntityId, isAdmin, managedLocations };
+  }
+
+  if (isAdmin && employeeId) {
+    const empRow = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', employeeId)
+      .executeTakeFirst();
+    if (empRow) {
+      const legalEntityId = await resolveEntity(ctx, empRow.legal_entity_id);
+      return { legalEntityId, isAdmin, managedLocations };
+    }
+  }
+
+  if (!isAdmin && managedLocations.length > 0) {
+    const legalEntityId = await resolveEntity(ctx, managedLocations[0]!.legal_entity_id);
+    return { legalEntityId, isAdmin, managedLocations };
+  }
+
+  const legalEntityId = await resolveEntity(ctx, undefined);
+  return { legalEntityId, isAdmin, managedLocations };
+}
+
+async function assertAdminOrLocationManager(
+  trx: Trx,
+  orgId: string,
+  isAdmin: boolean,
+  workLocationId: string | null,
+): Promise<void> {
+  if (isAdmin) return;
+  if (!workLocationId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới được thao tác ở cấp toàn pháp nhân');
+  }
+  const allowed = await isActiveLocationManager(trx, orgId, workLocationId);
+  if (!allowed) {
+    throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ được quản lý mã QR và thiết bị kiosk của chi nhánh do mình phụ trách');
+  }
+}
+
+async function toKioskDeviceViews(
+  trx: Trx,
+  orgId: string,
+  rows: readonly {
+    id: string;
+    legal_entity_id: string;
+    work_location_id: string | null;
+    device_name: string;
+    status: HrKioskDeviceStatus;
+    pin_enabled: boolean;
+    qr_enabled: boolean;
+    last_seen_at: Date | string | null;
+    revoked_at: Date | string | null;
+    created_at: Date | string;
+    updated_at: Date | string;
+  }[],
+): Promise<HrKioskDeviceView[]> {
+  if (rows.length === 0) return [];
+  const locMap = await loadWorkLocationLabels(
+    trx,
+    orgId,
+    rows.map((r) => r.work_location_id),
+  );
+  return rows.map((r) => {
+    const loc = r.work_location_id ? locMap.get(r.work_location_id) : undefined;
+    return {
+      id: r.id,
+      legalEntityId: r.legal_entity_id,
+      workLocationId: r.work_location_id,
+      workLocationCode: loc?.code ?? null,
+      workLocationName: loc?.name ?? null,
+      deviceName: r.device_name,
+      status: r.status,
+      pinEnabled: r.pin_enabled,
+      qrEnabled: r.qr_enabled,
+      lastSeenAt: isoTsNullable(r.last_seen_at),
+      revokedAt: isoTsNullable(r.revoked_at),
+      createdAt: isoTs(r.created_at),
+      updatedAt: isoTs(r.updated_at),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Rotating Branch QR Commands
+// ---------------------------------------------------------------------------
+
+export const rotatingQrGet = defineCommand({
+  name: 'hr.attendance.qr.rotating.get',
+  input: zHrRotatingQrGet,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'branch_qr_secret', [
+      'org_id',
+      'legal_entity_id',
+      'work_location_id',
+      'hmac_key',
+      'rotation_seconds',
+      'active',
+      'created_by',
+    ]),
+  ],
+  handler: async (ctx, input: HrRotatingQrGet): Promise<HrRotatingQrTokenView> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrRotatingQrGet.parse(input);
+    const { legalEntityId, isAdmin } = await resolveKioskLegalEntity(ctx, parsed.legalEntityId, callerUserId);
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, parsed.workLocationId ?? null);
+    const workLocationId = parsed.workLocationId
+      ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
+      : null;
+
+    const rotationSeconds = parsed.rotationSeconds ?? null;
+    let row:
+      | {
+          secret_id: string;
+          work_location_id: string | null;
+          rotation_seconds: number;
+          token: string;
+          expires_at: Date | string;
+          step: string | number;
+        }
+      | undefined;
+    try {
+      const { rows } = await sql<{
+        secret_id: string;
+        work_location_id: string | null;
+        rotation_seconds: number;
+        token: string;
+        expires_at: Date | string;
+        step: string | number;
+      }>`
+        SELECT secret_id, work_location_id, rotation_seconds, token, expires_at, step
+          FROM ludy_hr.rotating_qr_get_or_create(
+            ${ctx.orgId}::uuid,
+            ${legalEntityId}::uuid,
+            ${workLocationId}::uuid,
+            ${rotationSeconds}::integer
+          )
+      `.execute(ctx.trx);
+      row = rows[0];
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+    if (!row) {
+      throw new DomainError('HR_ROTATING_QR_UNAVAILABLE', 500, 'Không thể khởi tạo mã QR động cho chi nhánh');
+    }
+
+    const locMap = await loadWorkLocationLabels(ctx.trx, ctx.orgId, [row.work_location_id]);
+    const loc = row.work_location_id ? locMap.get(row.work_location_id) : undefined;
+
+    ctx.audit({
+      secretId: row.secret_id,
+      legalEntityId,
+      workLocationId: row.work_location_id,
+      rotationSeconds: row.rotation_seconds,
+    });
+
+    return {
+      secretId: row.secret_id,
+      legalEntityId,
+      workLocationId: row.work_location_id,
+      workLocationCode: loc?.code ?? null,
+      workLocationName: loc?.name ?? null,
+      rotationSeconds: row.rotation_seconds as HrRotatingQrInterval,
+      token: row.token,
+      expiresAt: isoTs(row.expires_at),
+      step: Number(row.step),
+    };
+  },
+});
+
+export const rotatingQrRotate = defineCommand({
+  name: 'hr.attendance.qr.rotating.rotate',
+  input: zHrRotatingQrRotate,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'branch_qr_secret', [
+      'org_id',
+      'legal_entity_id',
+      'work_location_id',
+      'hmac_key',
+      'rotation_seconds',
+      'active',
+      'created_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrRotatingQrRotate): Promise<HrRotatingQrTokenView> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrRotatingQrRotate.parse(input);
+    const { legalEntityId, isAdmin } = await resolveKioskLegalEntity(ctx, parsed.legalEntityId, callerUserId);
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, parsed.workLocationId ?? null);
+    const workLocationId = parsed.workLocationId
+      ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
+      : null;
+
+    const rotationSeconds = parsed.rotationSeconds ?? null;
+    let row:
+      | {
+          secret_id: string;
+          work_location_id: string | null;
+          rotation_seconds: number;
+          token: string;
+          expires_at: Date | string;
+          step: string | number;
+          rotated_at: Date | string;
+        }
+      | undefined;
+    try {
+      const { rows } = await sql<{
+        secret_id: string;
+        work_location_id: string | null;
+        rotation_seconds: number;
+        token: string;
+        expires_at: Date | string;
+        step: string | number;
+        rotated_at: Date | string;
+      }>`
+        SELECT secret_id, work_location_id, rotation_seconds, token, expires_at, step, rotated_at
+          FROM ludy_hr.rotating_qr_rotate(
+            ${ctx.orgId}::uuid,
+            ${legalEntityId}::uuid,
+            ${workLocationId}::uuid,
+            ${rotationSeconds}::integer
+          )
+      `.execute(ctx.trx);
+      row = rows[0];
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+    if (!row) {
+      throw new DomainError('HR_ROTATING_QR_UNAVAILABLE', 500, 'Không thể xoay mới khóa bí mật QR động');
+    }
+
+    const locMap = await loadWorkLocationLabels(ctx.trx, ctx.orgId, [row.work_location_id]);
+    const loc = row.work_location_id ? locMap.get(row.work_location_id) : undefined;
+    const rotatedAt = isoTs(row.rotated_at);
+
+    ctx.audit({
+      secretId: row.secret_id,
+      legalEntityId,
+      workLocationId: row.work_location_id,
+      rotationSeconds: row.rotation_seconds,
+      rotatedAt,
+    });
+
+    return {
+      secretId: row.secret_id,
+      legalEntityId,
+      workLocationId: row.work_location_id,
+      workLocationCode: loc?.code ?? null,
+      workLocationName: loc?.name ?? null,
+      rotationSeconds: row.rotation_seconds as HrRotatingQrInterval,
+      token: row.token,
+      expiresAt: isoTs(row.expires_at),
+      step: Number(row.step),
+      rotatedAt,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Paired Kiosk Device Commands & Queries
+// ---------------------------------------------------------------------------
+
+export const kioskDeviceList = defineQuery({
+  name: 'hr.kiosk.device.list',
+  input: zHrKioskDeviceList,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrKioskDeviceList): Promise<HrKioskDeviceListResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskDeviceList.parse(input);
+    const { legalEntityId, isAdmin, managedLocations } = await resolveKioskLegalEntity(
+      ctx,
+      parsed.legalEntityId,
+      callerUserId,
+    );
+
+    if (!isAdmin) {
+      const hasManagedInEntity = managedLocations.some((m) => m.legal_entity_id === legalEntityId);
+      if (!hasManagedInEntity) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được xem danh sách máy chấm công');
+      }
+      if (parsed.workLocationId) {
+        await assertAdminOrLocationManager(ctx.trx, ctx.orgId, false, parsed.workLocationId);
+      }
+    }
+
+    let q = ctx.trx
+      .selectFrom('ludy_hr.kiosk_device')
+      .select([
+        'id',
+        'legal_entity_id',
+        'work_location_id',
+        'device_name',
+        'status',
+        'pin_enabled',
+        'qr_enabled',
+        'last_seen_at',
+        'revoked_at',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId);
+
+    if (parsed.workLocationId) {
+      q = q.where('work_location_id', '=', parsed.workLocationId);
+    }
+    if (!parsed.includeRevoked) {
+      q = q.where('status', '=', 'active');
+    }
+
+    const rows = await q
+      .orderBy(sql`status = 'revoked'`, 'asc')
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    const devices = await toKioskDeviceViews(ctx.trx, ctx.orgId, rows);
+    return { legalEntityId, devices };
+  },
+});
+
+export const kioskDevicePair = defineCommand({
+  name: 'hr.kiosk.device.pair',
+  input: zHrKioskDevicePair,
+  risk: 'R2',
+  sideEffect: 'internal',
+  noIdempotency: true,
+  access: STAFF_ROLES,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'kiosk_device', [
+      'org_id',
+      'legal_entity_id',
+      'work_location_id',
+      'device_name',
+      'token_sha256',
+      'pin_enabled',
+      'qr_enabled',
+      'status',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrKioskDevicePair): Promise<HrKioskDevicePairResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskDevicePair.parse(input);
+    const { legalEntityId, isAdmin } = await resolveKioskLegalEntity(ctx, parsed.legalEntityId, callerUserId);
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, parsed.workLocationId ?? null);
+    const workLocationId = parsed.workLocationId
+      ? (await resolveWorkLocation(ctx.trx, ctx.orgId, parsed.workLocationId, legalEntityId)).id
+      : null;
+
+    const { rawToken, tokenSha256 } = mintKioskDeviceToken();
+
+    const inserted = await ctx.trx
+      .insertInto('ludy_hr.kiosk_device')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: legalEntityId,
+        work_location_id: workLocationId,
+        device_name: parsed.deviceName,
+        token_sha256: tokenSha256,
+        pin_enabled: parsed.pinEnabled,
+        qr_enabled: parsed.qrEnabled,
+        status: 'active',
+        created_by: callerUserId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning([
+        'id',
+        'legal_entity_id',
+        'work_location_id',
+        'device_name',
+        'status',
+        'pin_enabled',
+        'qr_enabled',
+        'last_seen_at',
+        'revoked_at',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    const [device] = await toKioskDeviceViews(ctx.trx, ctx.orgId, [inserted]);
+
+    ctx.audit({
+      deviceId: inserted.id,
+      legalEntityId,
+      workLocationId,
+      deviceName: inserted.device_name,
+      pinEnabled: inserted.pin_enabled,
+      qrEnabled: inserted.qr_enabled,
+    });
+
+    return { device: device!, token: rawToken };
+  },
+});
+
+export const kioskDeviceRotateToken = defineCommand({
+  name: 'hr.kiosk.device.rotateToken',
+  input: zHrKioskDeviceRotateToken,
+  risk: 'R2',
+  sideEffect: 'internal',
+  noIdempotency: true,
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.kiosk_device', id: input.deviceId }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'kiosk_device', ['token_sha256', 'updated_at'])],
+  handler: async (ctx, input: HrKioskDeviceRotateToken): Promise<HrKioskDevicePairResult> => {
+    userOf(ctx.actor);
+    const parsed = zHrKioskDeviceRotateToken.parse(input);
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.kiosk_device')
+      .select(['id', 'legal_entity_id', 'work_location_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.deviceId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!existing) {
+      throw new DomainError('HR_KIOSK_DEVICE_NOT_FOUND', 404, 'Không tìm thấy thiết bị kiosk này');
+    }
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, existing.work_location_id);
+    if (existing.status === 'revoked') {
+      throw new DomainError('HR_KIOSK_DEVICE_REVOKED', 409, 'Thiết bị kiosk này đã bị thu hồi nên không thể cấp lại mã kết nối');
+    }
+
+    const { rawToken, tokenSha256 } = mintKioskDeviceToken();
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.kiosk_device')
+      .set({
+        token_sha256: tokenSha256,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'legal_entity_id',
+        'work_location_id',
+        'device_name',
+        'status',
+        'pin_enabled',
+        'qr_enabled',
+        'last_seen_at',
+        'revoked_at',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    const [device] = await toKioskDeviceViews(ctx.trx, ctx.orgId, [updated]);
+
+    ctx.audit({
+      deviceId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      workLocationId: existing.work_location_id,
+    });
+
+    return { device: device!, token: rawToken };
+  },
+});
+
+export const kioskDeviceRevoke = defineCommand({
+  name: 'hr.kiosk.device.revoke',
+  input: zHrKioskDeviceRevoke,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.kiosk_device', id: input.deviceId }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'kiosk_device', ['status', 'revoked_at', 'revoked_by', 'updated_at'])],
+  handler: async (ctx, input: HrKioskDeviceRevoke): Promise<HrKioskDeviceView> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskDeviceRevoke.parse(input);
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.kiosk_device')
+      .select(['id', 'legal_entity_id', 'work_location_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.deviceId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!existing) {
+      throw new DomainError('HR_KIOSK_DEVICE_NOT_FOUND', 404, 'Không tìm thấy thiết bị kiosk này');
+    }
+    await assertAdminOrLocationManager(ctx.trx, ctx.orgId, isAdmin, existing.work_location_id);
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.kiosk_device')
+      .set({
+        status: 'revoked',
+        revoked_at: sql`COALESCE(revoked_at, ${ctx.now})`,
+        revoked_by: sql`COALESCE(revoked_by, ${callerUserId}::uuid)`,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returning([
+        'id',
+        'legal_entity_id',
+        'work_location_id',
+        'device_name',
+        'status',
+        'pin_enabled',
+        'qr_enabled',
+        'last_seen_at',
+        'revoked_at',
+        'created_at',
+        'updated_at',
+      ])
+      .executeTakeFirstOrThrow();
+
+    const [device] = await toKioskDeviceViews(ctx.trx, ctx.orgId, [updated]);
+
+    ctx.audit({
+      deviceId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      workLocationId: existing.work_location_id,
+    });
+
+    return device!;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Employee Kiosk PIN Admin Commands & Queries
+// ---------------------------------------------------------------------------
+
+interface KioskPinMetaRow {
+  employee_id: string;
+  display_name: string;
+  home_location_id: string | null;
+  has_pin: boolean;
+  kiosk_code: string | null;
+  failed_attempts: number;
+  locked_until: Date | string | null;
+  updated_at: Date | string | null;
+  kiosk_enabled: boolean;
+}
+
+export const kioskPinList = defineQuery({
+  name: 'hr.kiosk.pin.list',
+  input: zHrKioskPinList,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrKioskPinList): Promise<HrKioskPinListResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskPinList.parse(input);
+    const { legalEntityId, isAdmin, managedLocations } = await resolveKioskLegalEntity(
+      ctx,
+      parsed.legalEntityId,
+      callerUserId,
+    );
+
+    if (!isAdmin) {
+      const hasManagedInEntity = managedLocations.some((m) => m.legal_entity_id === legalEntityId);
+      if (!hasManagedInEntity) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được xem danh sách mã PIN kiosk');
+      }
+      if (parsed.workLocationId) {
+        await assertAdminOrLocationManager(ctx.trx, ctx.orgId, false, parsed.workLocationId);
+      }
+    }
+
+    let rows: KioskPinMetaRow[] = [];
+    try {
+      const res = await sql<KioskPinMetaRow>`
+        SELECT employee_id, display_name, home_location_id, has_pin, kiosk_code,
+               failed_attempts, locked_until, updated_at, kiosk_enabled
+          FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${legalEntityId}::uuid)
+      `.execute(ctx.trx);
+      rows = res.rows;
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+
+    const filtered = parsed.workLocationId
+      ? rows.filter((r) => r.home_location_id === parsed.workLocationId)
+      : rows;
+
+    const locMap = await loadWorkLocationLabels(
+      ctx.trx,
+      ctx.orgId,
+      filtered.map((r) => r.home_location_id),
+    );
+    const nowMs = Date.now();
+    const items: HrKioskPinMetaView[] = filtered.map((r) => {
+      const loc = r.home_location_id ? locMap.get(r.home_location_id) : undefined;
+      const lockedUntil = isoTsNullable(r.locked_until);
+      const isLocked = lockedUntil !== null && new Date(lockedUntil).getTime() > nowMs;
+      return {
+        employeeId: r.employee_id,
+        displayName: r.display_name,
+        homeLocationId: r.home_location_id,
+        homeLocationCode: loc?.code ?? null,
+        homeLocationName: loc?.name ?? null,
+        hasPin: Boolean(r.has_pin),
+        kioskCode: r.kiosk_code,
+        failedAttempts: Number(r.failed_attempts ?? 0),
+        lockedUntil,
+        isLocked,
+        updatedAt: isoTsNullable(r.updated_at),
+      };
+    });
+
+    return { legalEntityId, items };
+  },
+});
+
+export const kioskPinSet = defineCommand({
+  name: 'hr.kiosk.pin.set',
+  input: zHrKioskPinSet,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.payroll_employee', id: input.employeeId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_kiosk_pin', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'kiosk_code',
+      'pin_salt',
+      'pin_hash',
+      'failed_attempts',
+      'locked_until',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrKioskPinSet): Promise<HrKioskPinSetResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskPinSet.parse(input);
+    const { legalEntityId, isAdmin, managedLocations } = await resolveKioskLegalEntity(
+      ctx,
+      parsed.legalEntityId,
+      callerUserId,
+      parsed.employeeId,
+    );
+    if (!isAdmin && !managedLocations.some((m) => m.legal_entity_id === legalEntityId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được đặt mã PIN kiosk cho nhân viên');
+    }
+
+    const { salt, hash } = await hashKioskPin(parsed.pin);
+    let saved: { employee_id: string; kiosk_code: string; updated_at: Date | string } | undefined;
+    try {
+      const { rows } = await sql<{ employee_id: string; kiosk_code: string; updated_at: Date | string }>`
+        SELECT employee_id, kiosk_code, updated_at
+          FROM ludy_hr.kiosk_pin_upsert(
+            ${ctx.orgId}::uuid,
+            ${legalEntityId}::uuid,
+            ${parsed.employeeId}::uuid,
+            ${parsed.kioskCode}::text,
+            ${salt}::bytea,
+            ${hash}::text
+          )
+      `.execute(ctx.trx);
+      saved = rows[0];
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+
+    if (!saved) {
+      throw new DomainError('HR_KIOSK_PIN_SAVE_FAILED', 500, 'Không thể lưu mã PIN kiosk cho nhân viên');
+    }
+
+    ctx.audit({
+      employeeId: saved.employee_id,
+      legalEntityId,
+      kioskCode: saved.kiosk_code,
+    });
+
+    return {
+      employeeId: saved.employee_id,
+      legalEntityId,
+      kioskCode: saved.kiosk_code,
+      updatedAt: isoTs(saved.updated_at),
+    };
+  },
+});
+
+export const kioskPinClear = defineCommand({
+  name: 'hr.kiosk.pin.clear',
+  input: zHrKioskPinClear,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.payroll_employee', id: input.employeeId }),
+  writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'employee_kiosk_pin', ['employee_id'])],
+  handler: async (ctx, input: HrKioskPinClear): Promise<HrKioskPinClearResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskPinClear.parse(input);
+    const { legalEntityId, isAdmin, managedLocations } = await resolveKioskLegalEntity(
+      ctx,
+      parsed.legalEntityId,
+      callerUserId,
+      parsed.employeeId,
+    );
+    if (!isAdmin && !managedLocations.some((m) => m.legal_entity_id === legalEntityId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được xóa mã PIN kiosk của nhân viên');
+    }
+
+    let cleared = false;
+    try {
+      const { rows } = await sql<{ cleared: boolean }>`
+        SELECT ludy_hr.kiosk_pin_clear(
+          ${ctx.orgId}::uuid,
+          ${legalEntityId}::uuid,
+          ${parsed.employeeId}::uuid
+        ) AS cleared
+      `.execute(ctx.trx);
+      cleared = Boolean(rows[0]?.cleared);
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+
+    ctx.audit({
+      employeeId: parsed.employeeId,
+      legalEntityId,
+      cleared,
+    });
+
+    return {
+      employeeId: parsed.employeeId,
+      legalEntityId,
+      cleared,
+    };
+  },
+});
+
+export const kioskPinUnlock = defineCommand({
+  name: 'hr.kiosk.pin.unlock',
+  input: zHrKioskPinUnlock,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  target: (input) => ({ type: 'hr.payroll_employee', id: input.employeeId }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_kiosk_pin', [
+      'failed_attempts',
+      'locked_until',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrKioskPinUnlock): Promise<HrKioskPinUnlockResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const parsed = zHrKioskPinUnlock.parse(input);
+    const { legalEntityId, isAdmin, managedLocations } = await resolveKioskLegalEntity(
+      ctx,
+      parsed.legalEntityId,
+      callerUserId,
+      parsed.employeeId,
+    );
+    if (!isAdmin && !managedLocations.some((m) => m.legal_entity_id === legalEntityId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên nhân sự hoặc quản lý chi nhánh mới được mở khóa mã PIN kiosk của nhân viên');
+    }
+
+    let unlocked = false;
+    try {
+      const { rows } = await sql<{ unlocked: boolean }>`
+        SELECT ludy_hr.kiosk_pin_unlock(
+          ${ctx.orgId}::uuid,
+          ${legalEntityId}::uuid,
+          ${parsed.employeeId}::uuid
+        ) AS unlocked
+      `.execute(ctx.trx);
+      unlocked = Boolean(rows[0]?.unlocked);
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+
+    ctx.audit({
+      employeeId: parsed.employeeId,
+      legalEntityId,
+      unlocked,
+    });
+
+    return {
+      employeeId: parsed.employeeId,
+      legalEntityId,
+      unlocked,
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Employee Self-Service Kiosk PIN Commands & Queries
+// ---------------------------------------------------------------------------
+
+export const selfKioskPinStatus = defineQuery({
+  name: 'hr.self.kiosk.pin.status',
+  input: zHrSelfKioskPinStatus,
+  access: STAFF_ROLES,
+  sensitive: true,
+  handler: async (ctx, input: HrSelfKioskPinStatus): Promise<HrSelfKioskPinStatusResult> => {
+    zHrSelfKioskPinStatus.parse(input);
+    const uid = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, uid);
+    if (!emp) {
+      throw new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên nào');
+    }
+
+    let rows: KioskPinMetaRow[] = [];
+    try {
+      const res = await sql<KioskPinMetaRow>`
+        SELECT employee_id, display_name, home_location_id, has_pin, kiosk_code,
+               failed_attempts, locked_until, updated_at, kiosk_enabled
+          FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${emp.legal_entity_id}::uuid)
+      `.execute(ctx.trx);
+      rows = res.rows;
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+
+    const own = rows.find((r) => r.employee_id === emp.id);
+    const lockedUntil = isoTsNullable(own?.locked_until);
+    const isLocked = lockedUntil !== null && new Date(lockedUntil).getTime() > Date.now();
+
+    return {
+      employeeId: emp.id,
+      legalEntityId: emp.legal_entity_id,
+      kioskEnabled: Boolean(own?.kiosk_enabled),
+      hasPin: Boolean(own?.has_pin),
+      kioskCode: own?.kiosk_code ?? null,
+      isLocked,
+      lockedUntil,
+      updatedAt: isoTsNullable(own?.updated_at),
+    };
+  },
+});
+
+export const selfKioskPinSet = defineCommand({
+  name: 'hr.self.kiosk.pin.set',
+  input: zHrSelfKioskPinSet,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: STAFF_ROLES,
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'employee_kiosk_pin', [
+      'org_id',
+      'legal_entity_id',
+      'employee_id',
+      'kiosk_code',
+      'pin_salt',
+      'pin_hash',
+      'failed_attempts',
+      'locked_until',
+      'updated_by',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input: HrSelfKioskPinSet): Promise<HrKioskPinSetResult> => {
+    const parsed = zHrSelfKioskPinSet.parse(input);
+    const uid = userOf(ctx.actor);
+    const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, uid);
+    if (!emp) {
+      throw new DomainError('HR_SELF_NOT_LINKED', 403, 'Tài khoản của bạn chưa được liên kết với hồ sơ nhân viên nào');
+    }
+    if (emp.status !== 'active') {
+      throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Hồ sơ nhân viên này đã kết thúc làm việc');
+    }
+
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    let resolvedCode = isAdmin ? parsed.kioskCode : undefined;
+    if (!resolvedCode) {
+      const { rows: metaRows } = await sql<KioskPinMetaRow>`
+        SELECT employee_id, display_name, home_location_id, has_pin, kiosk_code,
+               failed_attempts, locked_until, updated_at, kiosk_enabled
+          FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${emp.legal_entity_id}::uuid)
+      `.execute(ctx.trx);
+      const existingCode = metaRows.find((r) => r.employee_id === emp.id)?.kiosk_code;
+      // Use the random tail of UUIDv7 (not the leading timestamp bits) to avoid deterministic collisions.
+      resolvedCode = existingCode ?? `NV${emp.id.replace(/-/g, '').slice(-8).toUpperCase()}`;
+    }
+
+    const { salt, hash } = await hashKioskPin(parsed.pin);
+    let saved: { employee_id: string; kiosk_code: string; updated_at: Date | string } | undefined;
+    try {
+      const { rows } = await sql<{ employee_id: string; kiosk_code: string; updated_at: Date | string }>`
+        SELECT employee_id, kiosk_code, updated_at
+          FROM ludy_hr.kiosk_pin_upsert(
+            ${ctx.orgId}::uuid,
+            ${emp.legal_entity_id}::uuid,
+            ${emp.id}::uuid,
+            ${resolvedCode}::text,
+            ${salt}::bytea,
+            ${hash}::text
+          )
+      `.execute(ctx.trx);
+      saved = rows[0];
+    } catch (error) {
+      mapKioskDefinerError(error);
+    }
+
+    if (!saved) {
+      throw new DomainError('HR_KIOSK_PIN_SAVE_FAILED', 500, 'Không thể lưu mã PIN kiosk cá nhân');
+    }
+
+    ctx.audit({
+      employeeId: emp.id,
+      legalEntityId: emp.legal_entity_id,
+      kioskCode: saved.kiosk_code,
+      selfService: true,
+    });
+
+    return {
+      employeeId: saved.employee_id,
+      legalEntityId: emp.legal_entity_id,
+      kioskCode: saved.kiosk_code,
+      updatedAt: isoTs(saved.updated_at),
+    };
+  },
+});
+
+export const hrKioskCommands = [
+  rotatingQrGet,
+  rotatingQrRotate,
+  kioskDevicePair,
+  kioskDeviceRotateToken,
+  kioskDeviceRevoke,
+  kioskPinSet,
+  kioskPinClear,
+  kioskPinUnlock,
+  selfKioskPinSet,
+];
+
+export const hrKioskQueries = [kioskDeviceList, kioskPinList, selfKioskPinStatus];

@@ -44,6 +44,8 @@ import {
   type HrAttendanceList,
   type HrAttendanceListResult,
   type HrAttendanceLogView,
+  type HrAttendanceMethod,
+  type HrAttendanceQrMode,
   type HrAttendanceQrRotate,
   type HrAttendanceQrRotateResult,
   type HrAttendanceRollupResult,
@@ -77,6 +79,7 @@ import { loadPendingCorrectionAnomalies } from './attendance-corrections.ts';
 import { MANAGERS, resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
 import { loadHolidayOverrides } from './holidays.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
+import { isRotatingAttendanceQrToken } from './kiosk.ts';
 import { hrManifest } from './manifest.ts';
 import { evaluateAnnualOvertimeCap, readOvertimeSettings } from './overtime.ts';
 import { termsInForceForMonth } from './payroll-dates.ts';
@@ -702,7 +705,7 @@ function toAttendanceLogView(
     work_date: Date | string;
     checked_in_at: Date | null;
     checked_out_at: Date | null;
-    check_in_method: 'web' | 'qr' | 'manual';
+    check_in_method: HrAttendanceMethod;
     worked_minutes: number | null;
     status: HrAttendanceStatus;
     note: string | null;
@@ -715,6 +718,10 @@ function toAttendanceLogView(
     checkout_wifi_verified?: boolean | null;
     exception_status?: HrAttendanceExceptionStatus | null;
     exception_decided_at?: Date | null;
+    work_location_id?: string | null;
+    kiosk_device_id?: string | null;
+    offline_queued?: boolean;
+    qr_mode?: HrAttendanceQrMode | null;
     updated_at: Date;
   },
   today: string,
@@ -781,6 +788,10 @@ function toAttendanceLogView(
     checkoutWifiVerified: row.checkout_wifi_verified ?? null,
     exceptionStatus,
     exceptionDecidedAt: row.exception_decided_at ? row.exception_decided_at.toISOString() : null,
+    workLocationId: row.work_location_id ?? null,
+    kioskDeviceId: row.kiosk_device_id ?? null,
+    offlineQueued: Boolean(row.offline_queued),
+    qrMode: row.qr_mode ?? null,
     updatedAt: row.updated_at.toISOString(),
   };
 }
@@ -962,6 +973,8 @@ export const selfAttendanceCheckIn = defineCommand({
       'geofence_distance_meters',
       'wifi_verified',
       'exception_status',
+      'work_location_id',
+      'qr_mode',
       'created_by',
       'updated_at',
     ]),
@@ -971,13 +984,38 @@ export const selfAttendanceCheckIn = defineCommand({
     const { uid, emp } = await requireLinkedActiveEmployee(ctx);
     const today = vietnamToday(ctx.now);
 
+    let qrMode: HrAttendanceQrMode | null = null;
+    let qrWorkLocationId: string | null = null;
     if (parsed.method === 'qr') {
-      const qrHash = hashAttendanceQrSecret(ctx.orgId, emp.legal_entity_id, parsed.qrToken ?? '');
-      const { rows } = await sql<{ ok: boolean }>`
-        SELECT ludy_hr.verify_attendance_qr(${ctx.orgId}::uuid, ${emp.legal_entity_id}::uuid, ${qrHash}) AS ok
-      `.execute(ctx.trx);
-      if (!rows[0]?.ok) {
-        throw new DomainError('HR_ATTENDANCE_QR_INVALID', 400, 'Mã QR điểm danh không hợp lệ hoặc đã thay đổi');
+      const rawQrToken = (parsed.qrToken ?? '').trim();
+      if (isRotatingAttendanceQrToken(rawQrToken)) {
+        const { rows } = await sql<{
+          valid: boolean;
+          work_location_id: string | null;
+          secret_id: string | null;
+        }>`
+          SELECT valid, work_location_id, secret_id
+            FROM ludy_hr.verify_rotating_attendance_qr(
+              ${ctx.orgId}::uuid,
+              ${emp.legal_entity_id}::uuid,
+              ${rawQrToken}::text
+            )
+        `.execute(ctx.trx);
+        const verified = rows[0];
+        if (!verified?.valid) {
+          throw new DomainError('HR_ATTENDANCE_QR_INVALID', 400, 'Mã QR điểm danh không hợp lệ hoặc đã hết hạn');
+        }
+        qrMode = 'rotating';
+        qrWorkLocationId = verified.work_location_id ?? null;
+      } else {
+        const qrHash = hashAttendanceQrSecret(ctx.orgId, emp.legal_entity_id, rawQrToken);
+        const { rows } = await sql<{ ok: boolean }>`
+          SELECT ludy_hr.verify_attendance_qr(${ctx.orgId}::uuid, ${emp.legal_entity_id}::uuid, ${qrHash}) AS ok
+        `.execute(ctx.trx);
+        if (!rows[0]?.ok) {
+          throw new DomainError('HR_ATTENDANCE_QR_INVALID', 400, 'Mã QR điểm danh không hợp lệ hoặc đã thay đổi');
+        }
+        qrMode = 'static';
       }
     }
 
@@ -1021,6 +1059,8 @@ export const selfAttendanceCheckIn = defineCommand({
         geofence_distance_meters: geoVerdict.distance_meters,
         wifi_verified: geoVerdict.wifi_verified,
         exception_status: exceptionStatus,
+        work_location_id: qrWorkLocationId,
+        qr_mode: qrMode,
         created_by: uid,
         updated_at: ctx.now,
       })
@@ -1036,6 +1076,8 @@ export const selfAttendanceCheckIn = defineCommand({
       employeeId: emp.id,
       workDate: today,
       method: parsed.method,
+      qrMode,
+      workLocationId: qrWorkLocationId,
       status: 'missing_checkout',
       geofenceStatus: geoVerdict.status,
     });
@@ -1080,6 +1122,31 @@ export const selfAttendanceCheckOut = defineCommand({
     const workDate = parsed.workDate ?? today;
     if (workDate !== today && workDate !== yesterday) {
       throw new DomainError('HR_ATTENDANCE_TIME_INVALID', 422, 'Chỉ tự check-out được cho ngày hôm nay hoặc ca qua đêm hôm qua');
+    }
+
+    if (parsed.qrToken) {
+      const rawQrToken = parsed.qrToken.trim();
+      if (isRotatingAttendanceQrToken(rawQrToken)) {
+        const { rows } = await sql<{ valid: boolean }>`
+          SELECT valid
+            FROM ludy_hr.verify_rotating_attendance_qr(
+              ${ctx.orgId}::uuid,
+              ${emp.legal_entity_id}::uuid,
+              ${rawQrToken}::text
+            )
+        `.execute(ctx.trx);
+        if (!rows[0]?.valid) {
+          throw new DomainError('HR_ATTENDANCE_QR_INVALID', 400, 'Mã QR điểm danh không hợp lệ hoặc đã hết hạn');
+        }
+      } else {
+        const qrHash = hashAttendanceQrSecret(ctx.orgId, emp.legal_entity_id, rawQrToken);
+        const { rows } = await sql<{ ok: boolean }>`
+          SELECT ludy_hr.verify_attendance_qr(${ctx.orgId}::uuid, ${emp.legal_entity_id}::uuid, ${qrHash}) AS ok
+        `.execute(ctx.trx);
+        if (!rows[0]?.ok) {
+          throw new DomainError('HR_ATTENDANCE_QR_INVALID', 400, 'Mã QR điểm danh không hợp lệ hoặc đã thay đổi');
+        }
+      }
     }
 
     const existing = await ctx.trx
@@ -1331,6 +1398,10 @@ async function loadAdminAttendanceData(
       'a.checkout_wifi_verified',
       'a.exception_status',
       'a.exception_decided_at',
+      'a.work_location_id',
+      'a.kiosk_device_id',
+      'a.offline_queued',
+      'a.qr_mode',
       'a.updated_at',
       'e.display_name as employee_name',
       'g.name as geofence_name',

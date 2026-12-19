@@ -415,6 +415,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_projects_sop_playbooks.sql',
       // #10100 (Wave 5C-A1 recurring sales invoices): org_purge restates the full table list adding ludy_finance.recurring_sales_invoice_run and recurring_sales_invoice ahead of einvoice_draft, preserving the meetings translation policy intact.
       'ludy_finance_recurring_sales_invoices.sql',
+      // #10094 (HR Stage 38B S38B-1): org_purge restates the full table list adding ludy_hr.kiosk_offline_punch, employee_kiosk_pin, branch_qr_secret, and kiosk_device, preserving the meetings translation policy intact.
+      'ludy_hr_stage38b_kiosk_rotating_qr.sql',
     ]);
   });
 });
