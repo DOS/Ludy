@@ -114,6 +114,22 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     const storageKey = `org/${orgId}/${sourceSha}`;
     const generation = `content:${sourceSha}`;
 
+    let sourceId: string | null = null;
+    if (opts.sourceKind === 'meeting_minutes') {
+      sourceId = randomUUID();
+      await adminSql(
+        `INSERT INTO ludy_meetings.meeting (
+           org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id,
+           visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at,
+           consent_notice_version, audio_retention_date, text_retention_date
+         ) VALUES (
+           $1, $2, 'Weekly Sync', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T04:00:00Z', 3600, $3,
+           'attendees', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365
+         )`,
+        [orgId, sourceId, ownerId],
+      );
+    }
+
     await adminSql(
       `INSERT INTO ludy_kernel.file (
          org_id, id, sha256, storage_key, generation, filename, content_type, size_bytes, source, created_by
@@ -122,11 +138,11 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     );
     await adminSql(
       `INSERT INTO ludy_sign.envelope (
-         org_id, id, title, status, source_kind, routing_mode, allow_delegation,
+         org_id, id, title, status, source_kind, source_id, routing_mode, allow_delegation,
          source_file_id, source_storage_key, source_generation, source_sha256, inspect_status, page_count,
          created_by
-       ) VALUES ($1, $2, $3, 'sent', $4, 'parallel', false, $5, $6, $7, $8, 'passed', 1, $9)`,
-      [orgId, envelopeId, `Doc ${envelopeId.slice(0, 6)}`, opts.sourceKind ?? 'standalone', fileId, storageKey, generation, sourceSha, ownerId],
+       ) VALUES ($1, $2, $3, 'sent', $4, $5, 'parallel', false, $6, $7, $8, $9, 'passed', 1, $10)`,
+      [orgId, envelopeId, `Doc ${envelopeId.slice(0, 6)}`, opts.sourceKind ?? 'standalone', sourceId, fileId, storageKey, generation, sourceSha, ownerId],
     );
     await adminSql(
       `INSERT INTO ludy_sign.signer (
