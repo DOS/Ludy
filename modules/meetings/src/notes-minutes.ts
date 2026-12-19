@@ -28,7 +28,6 @@ const ATTENDEES_MAX = 100;
 const NOTE_LINE_BREAK_RE = /\r\n|\r|\n|\u2028|\u2029/;
 const INLINE_CONTROL_WS_RE = /[\t\v\f\u0085]+/g;
 const CONTROL_AND_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
-const FORMAT_CHARS_RE = /\p{Cf}+/gu;
 const WHITESPACE_RE = /[\s\u0085\u2028\u2029]+/gu;
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const NORMALIZED_REDACTION_MARKS: readonly string[] = [
@@ -51,7 +50,14 @@ export function splitNoteLines(body: string): string[] {
 }
 
 export function hasRedactedNotes(body: string): boolean {
-  const normalized = body.normalize('NFC').replace(FORMAT_CHARS_RE, '').toLowerCase();
+  // Normalize whitespace and strip control/format characters BEFORE NFC composition so format chars
+  // placed between a base letter and combining mark or tabs/NBSP inside markers cannot bypass detection.
+  const normalized = body
+    .replace(WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_FORMAT_RE, '')
+    .replace(/\s+/gu, ' ')
+    .normalize('NFC')
+    .toLowerCase();
   return hasRedactedMinutes([body]) || NORMALIZED_REDACTION_MARKS.some((mark) => normalized.includes(mark));
 }
 
@@ -71,19 +77,20 @@ export function sanitizeAttendeeNames(
   maxUnits = ITEM_TEXT_MAX,
   maxCount = ATTENDEES_MAX,
 ): string[] {
+  if (maxCount <= 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of names) {
     const cleaned = raw
-      .normalize('NFC')
       .replace(LONE_SURROGATE_RE, '')
       .replace(WHITESPACE_RE, ' ')
       .replace(CONTROL_AND_FORMAT_RE, '')
       .replace(/\s+/gu, ' ')
-      .trim();
+      .trim()
+      .normalize('NFC');
     const bounded = truncateCodePointSafe(cleaned, maxUnits);
     if (bounded === '') continue;
-    const key = bounded.normalize('NFC').toLowerCase();
+    const key = bounded.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(bounded);

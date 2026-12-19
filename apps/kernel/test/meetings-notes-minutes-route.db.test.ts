@@ -1021,7 +1021,10 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
         recorder(),
       );
       expect(facts.noteLines).toEqual(['Dòng 1', 'Dòng 2', 'Dòng 3']);
-      expect(facts.attendees).toEqual(['Thu Lan', 'Văn Hùng', 'Minh Anh 🚀']);
+      // Recorder ('Thu Lan') is always first; reader order is unspecified by SQL, while duplicate-case/NFD readers collapse.
+      expect(facts.attendees[0]).toBe('Thu Lan');
+      expect(facts.attendees).toHaveLength(3);
+      expect(new Set(facts.attendees)).toEqual(new Set(['Thu Lan', 'Văn Hùng', 'Minh Anh 🚀']));
       expect(modelCalls).toBe(0);
     });
 

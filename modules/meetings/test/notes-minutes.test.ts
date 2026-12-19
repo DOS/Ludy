@@ -37,6 +37,10 @@ describe('notes-minutes helpers (#5129, #10333)', () => {
     expect(hasRedactedNotes('Ghi chu: [ĐÃ XÓA]')).toBe(true);
     expect(hasRedactedNotes(`Ghi chu: ${'[ĐÃ XÓA]'.normalize('NFD')}`)).toBe(true);
     expect(hasRedactedNotes('Ghi chu: [đã\u200B xóa]')).toBe(true);
+    expect(hasRedactedNotes('Ghi chu: [đa\u200B\u0303 xóa]')).toBe(true);
+    expect(hasRedactedNotes('Ghi chu: [đã\txóa]')).toBe(true);
+    expect(hasRedactedNotes('Ghi chu: [đã\u00A0xóa]')).toBe(true);
+    expect(hasRedactedNotes('Ghi chu: [đã\u0007 xóa]')).toBe(true);
   });
 
   it('sanitizes attendee names, truncates without splitting UTF-16 surrogates, and deduplicates case/NFC-insensitively before capping at 100', () => {
@@ -47,7 +51,7 @@ describe('notes-minutes helpers (#5129, #10333)', () => {
     const cleaned = sanitizeAttendeeNames([
       '  \u202EThu\t  Lan\u202C  ',
       'THU LAN',
-      'Va\u0306n Hu\u0300ng',
+      'Va\u200B\u0306n Hu\u0300ng',
       'Văn Hùng',
       '\u200B\u202E\u0007   ',
       atBoundary,
@@ -61,6 +65,7 @@ describe('notes-minutes helpers (#5129, #10333)', () => {
     expect(cleaned[3]).toBe(`${'a'.repeat(ITEM_TEXT_MAX - 2)}🚀`);
     expect(cleaned[4]).toBe('🚀'.repeat(ITEM_TEXT_MAX / 2));
     expect(cleaned).toHaveLength(5);
+    expect(sanitizeAttendeeNames(['Thu Lan'], ITEM_TEXT_MAX, 0)).toEqual([]);
 
     const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
     for (const name of cleaned) {
