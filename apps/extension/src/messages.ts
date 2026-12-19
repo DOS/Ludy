@@ -14,6 +14,45 @@ import {
   type MeetingLanguage,
   type MeetingVisibility,
 } from './consent.ts';
+import { parseAddress } from './ludy-address.ts';
+
+const TITLE_MAX_CODE_POINTS = 200;
+const CONTROL_OR_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+const CONTROL_OR_BIDI_GLOBAL_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+const EXPLICIT_HTTP_SCHEME_RE = /^https?:\/\//i;
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isFiniteNonNegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+function cleanNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string' || CONTROL_OR_BIDI_RE.test(value)) return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function sanitizeTitle(raw: string): string {
+  const cleaned = raw.toWellFormed().replace(CONTROL_OR_BIDI_GLOBAL_RE, '');
+  const codePoints = Array.from(cleaned);
+  return codePoints.length <= TITLE_MAX_CODE_POINTS ? cleaned : codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('');
+}
+
+function readOriginAddress(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || CONTROL_OR_BIDI_RE.test(raw)) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '' || !EXPLICIT_HTTP_SCHEME_RE.test(trimmed)) return undefined;
+  const afterScheme = trimmed.replace(EXPLICIT_HTTP_SCHEME_RE, '');
+  if (
+    afterScheme.includes('/') ||
+    afterScheme.includes('?') ||
+    afterScheme.includes('#') ||
+    afterScheme.includes('@') ||
+    afterScheme.includes('\\')
+  ) {
+    return undefined;
+  }
+  const parsed = parseAddress(trimmed, { allowLoopbackIp: true });
+  return 'origin' in parsed ? parsed.origin : undefined;
+}
 
 export interface StartRequest {
   title: string;
@@ -38,7 +77,7 @@ export interface StartRequest {
 // The part of a tab's address the server needs to tell which call it is: https, the host and the path, with no query and no fragment (a Zoom address carries the meeting passcode in its query, and a Teams one a long
 // context). Undefined for anything else. The server reads the call from the same host and path, and is the authority on what they mean.
 export function tabAddress(raw: unknown): string | undefined {
-  if (typeof raw !== 'string' || raw === '') return undefined;
+  if (typeof raw !== 'string' || raw === '' || CONTROL_OR_BIDI_RE.test(raw)) return undefined;
   try {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return undefined;
@@ -131,10 +170,17 @@ export const RECORDING_KEY = 'ludy-extension-recording';
 
 // Active recorded duration excluding paused spans, safe across popup reopens and service-worker restarts.
 export function recordingElapsedMs(recording: RecordingState, nowMs = Date.now()): number {
-  const banked = typeof recording.elapsedMs === 'number' && Number.isFinite(recording.elapsedMs) && recording.elapsedMs >= 0 ? recording.elapsedMs : 0;
+  const banked = isFiniteNonNegative(recording.elapsedMs) ? recording.elapsedMs : 0;
   if (recording.paused === true) return banked;
-  const anchor = typeof recording.resumedAt === 'number' && Number.isFinite(recording.resumedAt) ? recording.resumedAt : recording.startedAt;
-  return banked + Math.max(0, nowMs - anchor);
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return banked;
+  const anchor = isFiniteNonNegative(recording.resumedAt)
+    ? recording.resumedAt
+    : isFiniteNonNegative(recording.startedAt)
+      ? recording.startedAt
+      : null;
+  if (anchor === null) return banked;
+  const total = banked + Math.max(0, nowMs - anchor);
+  return Number.isFinite(total) ? total : banked;
 }
 
 // A recording that ended without the member's click (A1, #3159): what the popup shows as "Ghi âm đã dừng lúc ..." until the member
@@ -163,23 +209,28 @@ export interface Lost {
 export function parseLost(raw: unknown): Lost | null {
   if (!isObject(raw) || raw.type !== 'lost') return null;
   const { reason, meetingId, title, uploaded } = raw;
-  if (!isRecordingStopReason(reason) || typeof meetingId !== 'string' || meetingId === '' || typeof title !== 'string' || typeof uploaded !== 'boolean') return null;
-  return { type: 'lost', reason, meetingId, title: title.slice(0, 200), uploaded };
+  const validMeetingId = cleanNonEmptyString(meetingId);
+  if (!isRecordingStopReason(reason) || !validMeetingId || typeof title !== 'string' || typeof uploaded !== 'boolean') return null;
+  return { type: 'lost', reason, meetingId: validMeetingId, title: sanitizeTitle(title), uploaded };
 }
 
 export function readLost(raw: unknown): LostState | null {
   if (!isObject(raw)) return null;
   const { meetingId, title, reason, at, uploaded, orgId, address, tokenId } = raw;
-  if (typeof meetingId !== 'string' || typeof title !== 'string' || !isRecordingStopReason(reason) || typeof at !== 'number' || !Number.isFinite(at) || typeof uploaded !== 'boolean') return null;
+  const validMeetingId = cleanNonEmptyString(meetingId);
+  if (!validMeetingId || typeof title !== 'string' || !isRecordingStopReason(reason) || !isFiniteNonNegative(at) || typeof uploaded !== 'boolean') return null;
+  const validOrgId = cleanNonEmptyString(orgId);
+  const validAddress = readOriginAddress(address);
+  const validTokenId = cleanNonEmptyString(tokenId);
   return {
-    meetingId,
-    title,
+    meetingId: validMeetingId,
+    title: sanitizeTitle(title),
     reason,
     at,
     uploaded,
-    ...(typeof orgId === 'string' && orgId !== '' ? { orgId } : {}),
-    ...(typeof address === 'string' && address !== '' ? { address } : {}),
-    ...(typeof tokenId === 'string' && tokenId !== '' ? { tokenId } : {}),
+    ...(validOrgId ? { orgId: validOrgId } : {}),
+    ...(validAddress ? { address: validAddress } : {}),
+    ...(validTokenId ? { tokenId: validTokenId } : {}),
   };
 }
 
@@ -188,7 +239,6 @@ export function readLost(raw: unknown): LostState | null {
 export const isOwnSender = (sender: unknown, ownId: string | undefined): boolean =>
   typeof ownId === 'string' && ownId !== '' && typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === ownId;
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const optionalUuid = (value: unknown): string | undefined => (typeof value === 'string' && UUID_RE.test(value) ? value : undefined);
 const optionalSummaryTemplate = (value: unknown): BuiltInSummaryTemplate | undefined =>
@@ -203,7 +253,8 @@ const optionalMeetingVisibility = (value: unknown): MeetingVisibility | undefine
 export function parseStartRequest(raw: unknown): StartRequest | null {
   if (!isObject(raw)) return null;
   const { title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, language, visibility, streamId, joinUrl, projectId, partyId } = raw;
-  if (typeof title !== 'string' || typeof consentMethod !== 'string' || typeof streamId !== 'string' || streamId === '') return null;
+  const validStreamId = cleanNonEmptyString(streamId);
+  if (typeof title !== 'string' || typeof consentMethod !== 'string' || !validStreamId) return null;
   if (typeof consentAgreed !== 'boolean' || typeof keepVideo !== 'boolean' || typeof liveNotes !== 'boolean') return null;
   // The tab's address is a hint: anything that is not an https address is left out, never a reason to refuse the start, and only its host and path are kept.
   const address = tabAddress(joinUrl);
@@ -213,12 +264,12 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
   const validProjectId = optionalUuid(projectId);
   const validPartyId = optionalUuid(partyId);
   return {
-    title,
+    title: sanitizeTitle(title),
     consentMethod,
     consentAgreed,
     keepVideo,
     liveNotes,
-    streamId,
+    streamId: validStreamId,
     ...(validTemplate ? { summaryTemplate: validTemplate } : {}),
     ...(validLanguage ? { language: validLanguage } : {}),
     ...(validVisibility ? { visibility: validVisibility } : {}),
@@ -231,11 +282,14 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
 export function readPendingScope(raw: unknown): RecordingScope | null {
   if (!isObject(raw)) return null;
   const { orgId, address, tokenId } = raw;
-  if (typeof orgId !== 'string' || orgId === '' || typeof address !== 'string' || address === '') return null;
+  const validOrgId = cleanNonEmptyString(orgId);
+  const validAddress = readOriginAddress(address);
+  if (!validOrgId || !validAddress) return null;
+  const validTokenId = cleanNonEmptyString(tokenId);
   return {
-    orgId,
-    address,
-    ...(typeof tokenId === 'string' && tokenId !== '' ? { tokenId } : {}),
+    orgId: validOrgId,
+    address: validAddress,
+    ...(validTokenId ? { tokenId: validTokenId } : {}),
   };
 }
 
@@ -244,8 +298,21 @@ export function parseCaptureStart(raw: unknown): CaptureStart | null {
   if (!isObject(raw) || raw.target !== 'offscreen' || raw.type !== 'capture-start') return null;
   const { address, token, orgId, uploads, title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, language, visibility, streamId, joinUrl, projectId, partyId } = raw;
   const request = parseStartRequest({ title, consentMethod, consentAgreed, keepVideo, liveNotes, summaryTemplate, language, visibility, streamId, joinUrl, projectId, partyId });
-  if (!request || typeof address !== 'string' || typeof token !== 'string' || typeof orgId !== 'string') return null;
+  if (!request || request.consentAgreed !== true) return null;
+  const validAddress = readOriginAddress(address);
+  const validToken = cleanNonEmptyString(token);
+  const validOrgId = cleanNonEmptyString(orgId);
+  if (!validAddress || !validToken || !validOrgId) return null;
   if (uploads !== 'presigned' && uploads !== 'direct') return null;
   if (!(CONSENT_METHODS as readonly string[]).includes(request.consentMethod)) return null;
-  return { target: 'offscreen', type: 'capture-start', address, token, orgId, uploads, ...request, consentMethod: request.consentMethod as ConsentMethod };
+  return {
+    target: 'offscreen',
+    type: 'capture-start',
+    address: validAddress,
+    token: validToken,
+    orgId: validOrgId,
+    uploads,
+    ...request,
+    consentMethod: request.consentMethod as ConsentMethod,
+  };
 }
