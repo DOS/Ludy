@@ -448,13 +448,33 @@ export async function validateVoucherFeeSettlement(
     throw new DomainError('PARTY_NOT_FOUND', 422, 'Tất toán kèm phí ngân hàng cần chọn đối tượng công nợ');
   }
 
+  const inflow = isInflow(params.type);
+  const direction: 'sale' | 'purchase' = inflow ? 'sale' : 'purchase';
+  const expectedControlRoot = inflow ? '131' : '331';
+  if (params.lines[0]!.account.slice(0, 3) !== expectedControlRoot) {
+    throwSettlementProblem('CONTROL_ACCOUNT_INVALID');
+  }
+
+  // Re-read the bank statement line directly under lock so fee validation never relies solely on
+  // the stored voucher line amount (defense-in-depth alongside checkBankLineVoucher and DB trigger).
+  const bankLine = await findBankLine(ctx, params.bankLineId);
+  if (!bankLine || bankLine.legalEntityId !== params.legalEntityId) {
+    throw new DomainError('BANK_LINE_NOT_FOUND', 404, 'Không tìm thấy dòng sao kê; hãy tải lại trang ngân hàng');
+  }
+  const signedVoucherAmount = inflow ? voucherTotal(params.lines) : `-${voucherTotal(params.lines)}`;
+  if (!money(bankLine.amount).equals(money(signedVoucherAmount))) {
+    throw new DomainError(
+      'BANK_FEE_SETTLEMENT_STALE',
+      409,
+      'Số tiền chứng từ không khớp dòng sao kê ngân hàng hiện tại; hãy lập lại đề xuất tất toán phí',
+    );
+  }
+
   const fee = params.feeSettlement;
   // Serialize concurrent fee-settlement proposals targeting the same invoice across different bank lines.
   await lockFxDocument(ctx, fee.documentId.toLowerCase());
   await refusePendingFeeProposalForDocument(ctx, fee.documentId, params.excludeProposalId);
 
-  const inflow = isInflow(params.type);
-  const direction: 'sale' | 'purchase' = inflow ? 'sale' : 'purchase';
   const partyGroupIdsSql = sql`SELECT pg.id FROM ludy_kernel.party pg WHERE pg.org_id = ${ctx.orgId}::uuid AND (pg.id = ${params.partyGroupId}::uuid OR pg.duplicate_of = ${params.partyGroupId}::uuid)`;
 
   const doc = await ctx.trx
@@ -500,13 +520,12 @@ export async function validateVoucherFeeSettlement(
   }
 
   const lockedThrough = await periodLockedThrough(ctx, params.legalEntityId);
-  const signedBankAmount = inflow ? voucherTotal(params.lines) : `-${voucherTotal(params.lines)}`;
   const built = buildBankFeeSettlementPlan({
     direction,
     currency: doc.currency,
     bankLineDate: params.date,
     lockedThrough,
-    bankLineAmount: signedBankAmount,
+    bankLineAmount: bankLine.amount,
     invoiceOpenAmount: openNow,
     cashAccount: params.cashAccount,
     controlAccount: params.lines[0]!.account,
