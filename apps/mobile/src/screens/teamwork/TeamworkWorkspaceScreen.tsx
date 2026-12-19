@@ -253,7 +253,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const runQueueFlush = useCallback(
     async (options: { forceRetry: boolean; showFeedback: boolean }) => {
-      if (!allowed || isReadOnly || !orgId || !userId || !queueScope) return;
+      if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
       setSyncingQueue(true);
       try {
         const result = await flushTeamworkCaptureQueue({
@@ -298,6 +298,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             setCaptureFeedback({ tone: 'danger', text: t('teamwork.feedback.actionFailed') });
           }
         }
+      } catch {
+        if (options.showFeedback && isScopeStillActive()) {
+          setCaptureFeedback({ tone: 'danger', text: t('teamwork.capture.feedback.saveFailed') });
+        }
       } finally {
         setSyncingQueue(false);
       }
@@ -305,7 +309,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     [
       allowed,
       isReadOnly,
-      orgId,
+      effectiveOrgId,
       userId,
       queueScope,
       client,
@@ -329,10 +333,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       wasReadOnlyRef.current = true;
       return;
     }
-    if (!allowed || !orgId || !userId || hydratingLocal) return;
+    if (!allowed || !effectiveOrgId || !userId || hydratingLocal) return;
     const wasReadOnly = wasReadOnlyRef.current;
     wasReadOnlyRef.current = false;
-    const scopeToken = `${serverUrl}|${orgId}|${orgSlug}|${userId}`;
+    const scopeToken = `${serverUrl}|${effectiveOrgId}|${orgSlug}|${userId}`;
     const pendingItems = queuedItemsRef.current;
     if (pendingItems.length === 0) {
       autoFlushedScopeRef.current = scopeToken;
@@ -346,20 +350,20 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (transitionedOnline || hasPending) {
       void runQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
     }
-  }, [allowed, isReadOnly, serverUrl, orgId, orgSlug, userId, hydratingLocal, runQueueFlush]);
+  }, [allowed, isReadOnly, serverUrl, effectiveOrgId, orgSlug, userId, hydratingLocal, runQueueFlush]);
 
   // Flush pending captures and refresh local day rollover when app returns to foreground.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') return;
       setTodayIso(todayIsoInTimeZone(timeZone));
-      if (!allowed || isReadOnly || !orgId || !userId) return;
+      if (!allowed || isReadOnly || !effectiveOrgId || !userId) return;
       if (queuedItemsRef.current.some((item) => item.status === 'pending')) {
         void runQueueFlush({ forceRetry: false, showFeedback: false });
       }
     });
     return () => subscription.remove();
-  }, [allowed, isReadOnly, orgId, userId, runQueueFlush, timeZone]);
+  }, [allowed, isReadOnly, effectiveOrgId, userId, runQueueFlush, timeZone]);
 
   async function handleVerifyMfa() {
     if (verifyingMfa) return;
@@ -524,6 +528,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               max: String(MAX_OFFLINE_CAPTURE_ITEMS),
             }),
           });
+        } else if (enqueued.reason === 'too_large') {
+          setCaptureFeedback({
+            tone: 'danger',
+            text: t('teamwork.capture.validation.queueTooLarge'),
+          });
         } else {
           setCaptureFeedback({
             tone: 'danger',
@@ -536,7 +545,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setQueuedItems(enqueued.items);
       onPendingCountChange?.(enqueued.items.length);
 
-      if (!isReadOnly && orgId && userId) {
+      if (!isReadOnly && effectiveOrgId && userId) {
         setSyncingQueue(true);
         let flushed;
         try {
@@ -548,6 +557,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             isScopeStillActive,
             onKernelError: (err) => void session.reportKernelError(err),
           });
+        } catch {
+          if (isScopeStillActive()) {
+            setCaptureFeedback({
+              tone: 'warn',
+              text: t('teamwork.capture.feedback.queuedOffline'),
+            });
+          }
+          return true;
         } finally {
           setSyncingQueue(false);
         }

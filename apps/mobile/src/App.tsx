@@ -81,6 +81,7 @@ export default function App() {
         queryClient.removeQueries({ queryKey: ['hr'] });
         queryClient.removeQueries({ queryKey: ['teamwork'] });
         void meetingsCache.clear();
+        // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();
         void teamworkCaptureQueue.clear();
       }

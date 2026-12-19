@@ -252,7 +252,7 @@ describe('offline quick-capture queue persistence and idempotent sync', () => {
     expect(overflow).toEqual({ ok: false, reason: 'queue_full' });
   });
 
-  it('rejects enqueue with queue_full when UTF-8 byte budget would overflow without silently dropping older drafts', async () => {
+  it('rejects enqueue with too_large when UTF-8 byte budget would overflow without silently dropping older drafts', async () => {
     const store = memoryStore();
     const crypto = counterCrypto();
     const queue = createTeamworkCaptureQueue(store);
@@ -270,7 +270,7 @@ describe('offline quick-capture queue persistence and idempotent sync', () => {
       if (res.ok) {
         addedIds.push(res.item.id);
       } else {
-        expect(res.reason).toBe('queue_full');
+        expect(res.reason).toBe('too_large');
         rejected = true;
         break;
       }

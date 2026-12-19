@@ -78,7 +78,7 @@ export interface EnqueueTeamworkCaptureResult {
 
 export interface EnqueueTeamworkCaptureFailure {
   ok: false;
-  reason: 'invalid_scope' | 'queue_full' | 'stale_epoch' | 'storage_error';
+  reason: 'invalid_scope' | 'queue_full' | 'too_large' | 'stale_epoch' | 'storage_error';
 }
 
 export interface QueueWriteGuard {
@@ -559,7 +559,7 @@ export function createTeamworkCaptureQueue(store: KeyValue): TeamworkCaptureQueu
           const nextItems = [item, ...current];
           const persisted = await saveUnlocked(scope, nextItems, guard);
           if (!persisted.saved) {
-            return { ok: false, reason: persisted.reason === 'too_large' ? 'queue_full' : 'stale_epoch' };
+            return { ok: false, reason: persisted.reason === 'too_large' ? 'too_large' : 'stale_epoch' };
           }
           return { ok: true, item, items: persisted.items };
         } catch {
