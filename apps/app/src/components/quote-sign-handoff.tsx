@@ -10,6 +10,7 @@ import { z } from 'zod';
 import {
   vietnamDate,
   vietnamToday,
+  type ProjectByCrmSourceItem,
   type Quote,
   type QuoteDecided,
   type QuoteStatus,
@@ -707,6 +708,9 @@ export interface QuoteSignedBannerProps {
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
   heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
   onAccepted?: ((decided: QuoteDecided) => void) | undefined;
+  projectsEnabled?: boolean | undefined;
+  linkedProject?: Pick<ProjectByCrmSourceItem, 'id' | 'name'> | null | undefined;
+  onCreateProject?: (() => void) | undefined;
 }
 
 function QuoteSignedBannerView({
@@ -716,6 +720,9 @@ function QuoteSignedBannerView({
   confirmedOrder,
   heldLines,
   onAccepted,
+  projectsEnabled,
+  linkedProject,
+  onCreateProject,
 }: {
   quote: QuoteSignSource & Pick<QuoteSummary, 'version'>;
   canEdit: boolean;
@@ -723,8 +730,12 @@ function QuoteSignedBannerView({
   confirmedOrder?: Pick<SalesOrderSummary, 'id' | 'number'> | null | undefined;
   heldLines?: ReadonlyMap<number, 'draft' | 'issued'> | null | undefined;
   onAccepted?: ((decided: QuoteDecided) => void) | undefined;
+  projectsEnabled?: boolean | undefined;
+  linkedProject?: Pick<ProjectByCrmSourceItem, 'id' | 'name'> | null | undefined;
+  onCreateProject?: (() => void) | undefined;
 }) {
   const t = useTranslations('quotes.sign');
+  const tProjectKickoff = useTranslations('quotes.projectKickoff');
   const qc = useQueryClient();
   const { locale } = useLocaleSetting();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
@@ -911,6 +922,32 @@ function QuoteSignedBannerView({
           {draft.invoice.error && <ErrorText>{errorMessage(draft.invoice.error)}</ErrorText>}
         </div>
       )}
+
+      {projectsEnabled && (linkedProject || (canEdit && onCreateProject)) && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-success/25 pt-2">
+          {linkedProject ? (
+            <Link
+              to="/$slug/projects/$id"
+              params={{ slug, id: linkedProject.id }}
+              className="inline-flex min-h-11 md:min-h-8 items-center justify-center rounded-md border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              data-testid="quote-signed-open-project"
+            >
+              {tProjectKickoff('openProject')}
+            </Link>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-11 md:min-h-8"
+              onClick={onCreateProject}
+              data-testid="quote-signed-create-project"
+            >
+              {tProjectKickoff('createProject')}
+            </Button>
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -927,6 +964,9 @@ function QuoteSignedBannerOwn(props: Omit<QuoteSignedBannerProps, 'envelope' | '
       confirmedOrder={props.confirmedOrder}
       heldLines={props.heldLines}
       onAccepted={props.onAccepted}
+      projectsEnabled={props.projectsEnabled}
+      linkedProject={props.linkedProject}
+      onCreateProject={props.onCreateProject}
     />
   );
 }
@@ -947,6 +987,9 @@ export function QuoteSignedBanner(props: QuoteSignedBannerProps) {
         confirmedOrder={props.confirmedOrder}
         heldLines={props.heldLines}
         onAccepted={props.onAccepted}
+        projectsEnabled={props.projectsEnabled}
+        linkedProject={props.linkedProject}
+        onCreateProject={props.onCreateProject}
       />
     );
   }
@@ -957,6 +1000,9 @@ export function QuoteSignedBanner(props: QuoteSignedBannerProps) {
       confirmedOrder={props.confirmedOrder}
       heldLines={props.heldLines}
       onAccepted={props.onAccepted}
+      projectsEnabled={props.projectsEnabled}
+      linkedProject={props.linkedProject}
+      onCreateProject={props.onCreateProject}
     />
   );
 }

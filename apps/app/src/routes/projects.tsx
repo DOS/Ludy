@@ -228,6 +228,11 @@ const LazyProjectTemplateDialog = lazy(() =>
     default: m.ProjectTemplateDialog,
   })),
 );
+const LazyProjectCrmKickoffPickerDialog = lazy(() =>
+  import('../components/projects/project-crm-kickoff-picker-dialog.tsx').then((m) => ({
+    default: m.ProjectCrmKickoffPickerDialog,
+  })),
+);
 const LazyProjectTimeTab = lazy(() =>
   import('../components/project-time-panel.tsx').then((m) => ({
     default: m.ProjectTimeTab,
@@ -267,6 +272,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import type { TaskStatus } from '../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import { useCrmAppEnabled } from '../lib/cross-app-modules.ts';
 import {
   ISSUE_TYPE_ICON_NAME,
   PRIORITY_ICON_NAME,
@@ -580,6 +586,7 @@ export function ProjectsPage() {
   const [portfolioIncludeArchived, setPortfolioIncludeArchived] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [crmKickoffOpen, setCrmKickoffOpen] = useState(false);
   const [metaFieldsOpen, setMetaFieldsOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
@@ -671,6 +678,7 @@ export function ProjectsPage() {
   const filterGoals = goalsFilterQuery.data?.goals ?? [];
 
   const canWrite = query.data?.canWrite ?? portfolioQuery.data?.canWrite ?? false;
+  const crmEnabled = useCrmAppEnabled(canWrite && workspaceTab === 'projects');
   const projects = filterProjects(query.data?.projects ?? [], search);
   const moneyRollups = (query.data?.metaFieldRollups ?? []).filter(
     (rollup) => rollup.fieldType === 'money' && rollup.totalsByCurrency.length > 0,
@@ -738,6 +746,17 @@ export function ProjectsPage() {
               )}
               {canWrite && workspaceTab === 'projects' && (
                 <>
+                  {crmEnabled && (
+                    <Button
+                      variant="outline"
+                      className="min-h-11 md:min-h-9"
+                      onClick={() => setCrmKickoffOpen(true)}
+                      data-testid="create-from-crm-quote-button"
+                    >
+                      <ProjectIcon name="file" />
+                      {t('crmKickoff.openPickerBtn')}
+                    </Button>
+                  )}
                   <Button variant="outline" onClick={() => setTemplateOpen(true)} data-testid="create-from-template-button">
                     <ProjectIcon name="template" />
                     {t('createFromTemplate')}
@@ -870,6 +889,16 @@ export function ProjectsPage() {
                     });
                   }
                 }}
+              />
+            </Suspense>
+          )}
+
+          {crmEnabled && crmKickoffOpen && (
+            <Suspense fallback={null}>
+              <LazyProjectCrmKickoffPickerDialog
+                open={crmKickoffOpen}
+                onOpenChange={setCrmKickoffOpen}
+                slug={slug}
               />
             </Suspense>
           )}

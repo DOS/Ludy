@@ -89,7 +89,11 @@ import {
   zProjectColumnReorderFields,
   zProjectColumnReorderResult,
   zProjectColumnUpdateInput,
+  zProjectByCrmSourceInput,
+  zProjectByCrmSourceResult,
   zProjectCreate,
+  zProjectCreateFromCrmQuoteFields,
+  zProjectCreateFromCrmQuoteResult,
   zProjectCreateFromTemplateFields,
   zProjectCreateFromTemplateResult,
   zProjectDetail,
@@ -1011,6 +1015,35 @@ export const projectsContract = {
         .refine(validTemplateCreateFromSource, TEMPLATE_CREATE_FROM_SOURCE_ISSUE),
     )
     .output(zProjectCreateFromTemplateResult),
+  byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
+  createFromCrmQuote: oc
+    .input(
+      zProjectCreateFromCrmQuoteFields
+        .omit({ portalTokenHash: true })
+        .extend({ idempotencyKey: zId })
+        .superRefine((v, ctx) => {
+          if (v.templateId !== undefined && v.builtinKey !== undefined) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'Provide at most one of templateId or builtinKey',
+              path: ['templateId'],
+            });
+          }
+          if (v.startOn !== undefined && v.targetOn !== undefined && v.startOn > v.targetOn) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'startOn must be on or before targetOn',
+              path: ['targetOn'],
+            });
+          }
+        }),
+    )
+    .output(
+      zProjectCreateFromCrmQuoteResult.extend({
+        portalToken: z.string().nullable().optional(),
+        portalPath: z.string().nullable().optional(),
+      }),
+    ),
   getTaskRecurrence: oc.input(zProjectTaskRecurrenceGetInput).output(zProjectTaskRecurrenceView.nullable()),
   setTaskRecurrence: oc
     .input(zProjectTaskRecurrenceSetInput.extend({ idempotencyKey: zId }))
