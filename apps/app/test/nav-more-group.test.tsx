@@ -271,9 +271,9 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
     const menu = (path: string) => currentMenuItem(`/acme/${path}`);
     for (const path of ['sales-invoices', 'sales-invoices/0190-abc', 'customers', 'customers/0190-abc', 'payment-reminders']) expect(menu(path), path).toBe('/$slug/sales-invoices');
     for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets', 'budgets']) expect(menu(path), path).toBe('/$slug/journal');
-    // Phiếu thu chi is the third tab of Chứng từ (F3, #4793): the item stays current on it, and it keeps its address and its app.
-    for (const path of ['inbox', 'documents', 'vouchers']) expect(menu(path), path).toBe('/$slug/inbox');
-    expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers']);
+    // Phiếu thu chi is the third tab of Chứng từ (F3, #4793), and Tạm ứng 141 is the fourth (#10103): the item stays current on each, and it keeps its address and its app.
+    for (const path of ['inbox', 'documents', 'vouchers', 'accounting/advances']) expect(menu(path), path).toBe('/$slug/inbox');
+    expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers', 'accounting/advances']);
     expect(appOfPath('/acme/vouchers')).toBe('finance');
     expect(menu('vendors')).toBe('/$slug/vendors');
     expect(menu('bank')).toBe('/$slug/bank');

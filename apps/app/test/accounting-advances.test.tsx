@@ -252,8 +252,8 @@ describe('accounting-advances pure domain helpers (#10103)', () => {
         vatAmount: '600000',
         vatDeductible: true,
         paymentMethod: 'bank',
-        vendorName: 'Vietnam Airlines',
-        vendorTaxCode: '0100107518',
+        vendorName: 'Hãng hàng không mẫu',
+        vendorTaxCode: '0100000000',
         invoiceSeries: '1C26T',
         invoiceNumber: '0009999',
         invoiceDate: '2026-12-15',
@@ -442,7 +442,7 @@ describe('navigation, i18n, and Audit R8 / #1210 guardrails (#10103)', () => {
       app: 'finance',
       find: 'staffAdvances',
     });
-    expect(MODULE_SCREENS.finance.nav.some((item) => item.path === 'accounting/advances')).toBe(false);
+    expect(MODULE_SCREENS.finance.nav.some((item) => (item.path as string) === 'accounting/advances')).toBe(false);
     const inboxGroup = TAB_GROUPS.find((g) => g.menu === 'inbox');
     expect(inboxGroup?.tabs).toContainEqual({ path: 'accounting/advances', label: 'staffAdvances' });
     expect(viMessages.nav.staffAdvances).toBeTruthy();
