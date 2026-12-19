@@ -5,7 +5,7 @@
 // and cancellation inside a responsive PeekSheet. Works 100% with AI off; never adds "Hoi Ly" chat UI.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   vietnamToday,
@@ -243,7 +243,7 @@ function RequestDetailBody({
               <div className="flex flex-wrap items-center gap-2">
                 {data.lyAssist.ai === 'used' && data.lyAssist.text ? (
                   <>
-                    <CoworkerAttribution agent="ly" />
+                    <CoworkerAttribution coworker="finance" showRole={false} />
                     <span className="font-medium text-foreground">{t('lyNoteTitle')}</span>
                   </>
                 ) : (
@@ -519,6 +519,30 @@ export function DocumentRequestListPanel({
   const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
 
+  useEffect(() => {
+    setExpandedId(initialExpandedRequestId);
+    setRotatedLink(null);
+    setApproveFeedback(null);
+    setPanelError(null);
+    setConfirmCancelRow(null);
+    setConfirmRotateRow(null);
+    setConfirmRevokeRow(null);
+  }, [legalEntityId, initialExpandedRequestId]);
+
+  useEffect(() => {
+    if (!open) {
+      setRotatedLink(null);
+      setApproveFeedback(null);
+      setPanelError(null);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const listQuery = useQuery({
     ...orpc.financeDocumentRequests.list.queryOptions({
       input: { legalEntityId },
@@ -655,6 +679,7 @@ export function DocumentRequestListPanel({
   const handleClose = () => {
     setPanelError(null);
     setRotatedLink(null);
+    setApproveFeedback(null);
     onOpenChange(false);
     const trigger = triggerRef?.current;
     if (trigger && trigger.isConnected) {
@@ -728,7 +753,7 @@ export function DocumentRequestListPanel({
                 </p>
                 <p className="text-xs text-muted-foreground">{t('rotatedLinkNotice')}</p>
                 <p className="text-xs text-muted-foreground">
-                  {t('dueDate', { date: f.date(vietnamToday(new Date(rotatedLink.expiresAt))) })}
+                  {t('rotatedLinkExpires', { date: f.date(vietnamToday(new Date(rotatedLink.expiresAt))) })}
                 </p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
@@ -775,7 +800,7 @@ export function DocumentRequestListPanel({
           {listQuery.isPending ? (
             <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
               <Spinner />
-              <span>{t('loadingCandidates')}</span>
+              <span>{t('loadingList')}</span>
             </div>
           ) : listQuery.isError ? (
             <LoadError
@@ -866,7 +891,7 @@ export function DocumentRequestListPanel({
                           approveFeedback={approveFeedback}
                           onCopyReminder={(text) => void handleCopy(text, t('copiedReminder'))}
                           onRemind={() => remindMutation.mutate(row.id)}
-                          reminding={remindMutation.isPending}
+                          reminding={remindMutation.isPending && remindMutation.variables === row.id}
                           onRequestRotate={(btn) => {
                             rotateTriggerRef.current = btn;
                             setConfirmRotateRow(row);

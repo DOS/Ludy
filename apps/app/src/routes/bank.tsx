@@ -3,7 +3,7 @@
 // per month. Each line shows its voucher (stage 2a): none yet, a báo Có or báo Nợ waiting for approval, or the posted
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -660,6 +660,7 @@ export function BankPage() {
   const t = useTranslations('bank');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
+  const navigate = useNavigate();
   const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
   const org = useQuery(orpc.org.get.queryOptions());
   const accounts = useQuery(orpc.accounts.list.queryOptions());
@@ -807,7 +808,7 @@ export function BankPage() {
         ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       },
     }),
-    enabled: entity.ready,
+    enabled: entity.ready && /^\d{4}-(0[1-9]|1[0-2])$/.test(month),
     staleTime: BANK_MATCH_STALE_TIME_MS,
   });
   const docRequestAlertCount =
@@ -1503,10 +1504,24 @@ export function BankPage() {
       })()}
       {entity.legalEntityId && (
         <DocumentRequestListPanel
+          key={entity.legalEntityId}
           slug={slug}
           legalEntityId={entity.legalEntityId}
           open={docRequestsPanelOpen}
-          onOpenChange={setDocRequestsPanelOpen}
+          onOpenChange={(next) => {
+            setDocRequestsPanelOpen(next);
+            if (!next && search.docRequests === 'open') {
+              void navigate({
+                to: '/$slug/bank',
+                params: { slug },
+                search: (prev: { account?: string; month?: string; docRequests?: 'open' }) => ({
+                  ...prev,
+                  docRequests: undefined,
+                }),
+                replace: true,
+              });
+            }
+          }}
           canManage={canImport}
           triggerRef={docRequestsTriggerRef}
         />
