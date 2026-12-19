@@ -409,6 +409,19 @@ CREATE POLICY sop_playbook_run_owner_update ON ludy_projects.sop_playbook_run
           FROM ludy_projects.sop_playbook sp
          WHERE sp.org_id = sop_playbook_run.org_id
            AND sp.id = sop_playbook_run.playbook_id
+           AND (
+             (
+               sp.project_id IS NULL
+               AND EXISTS (
+                 SELECT 1
+                   FROM ludy_kernel.tenant_member m
+                  WHERE m.org_id = sop_playbook_run.org_id
+                    AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+                    AND m.role IN ('owner', 'admin')
+               )
+             )
+             OR sp.project_id = sop_playbook_run.target_project_id
+           )
       )
     )
   )
@@ -452,6 +465,19 @@ CREATE POLICY sop_playbook_run_owner_delete ON ludy_projects.sop_playbook_run
           FROM ludy_projects.sop_playbook sp
          WHERE sp.org_id = sop_playbook_run.org_id
            AND sp.id = sop_playbook_run.playbook_id
+           AND (
+             (
+               sp.project_id IS NULL
+               AND EXISTS (
+                 SELECT 1
+                   FROM ludy_kernel.tenant_member m
+                  WHERE m.org_id = sop_playbook_run.org_id
+                    AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+                    AND m.role IN ('owner', 'admin')
+               )
+             )
+             OR sp.project_id = sop_playbook_run.target_project_id
+           )
       )
     )
   );

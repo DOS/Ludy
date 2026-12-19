@@ -65,7 +65,41 @@ import {
 import { assertSeatsAllowed, loadReadableNote } from './tasks-from-note.ts';
 
 const PLAYBOOK_TABLE = projectsManifest.tables.ludy_projects.sop_playbook;
-const PLAYBOOK_WRITE = [tableWrite(projectsManifest.tables, 'ludy_projects', 'sop_playbook')];
+const PLAYBOOK_CREATE_WRITE = [
+  tableWrite(projectsManifest.tables, 'ludy_projects', 'sop_playbook', [
+    'org_id',
+    'source_note_id',
+    'source_note_revision',
+    'project_id',
+    'name',
+    'cadence',
+    'schedule_config',
+    'steps',
+    'active',
+    'next_run_on',
+    'last_run_at',
+    'created_by',
+    'created_at',
+    'updated_at',
+  ]),
+];
+const PLAYBOOK_UPDATE_WRITE = [
+  tableWrite(projectsManifest.tables, 'ludy_projects', 'sop_playbook', [
+    'name',
+    'project_id',
+    'cadence',
+    'schedule_config',
+    'steps',
+    'source_note_id',
+    'source_note_revision',
+    'active',
+    'next_run_on',
+    'updated_at',
+  ]),
+];
+const PLAYBOOK_ARCHIVE_WRITE = [
+  tableWrite(projectsManifest.tables, 'ludy_projects', 'sop_playbook', ['active', 'next_run_on', 'updated_at']),
+];
 const SOP_PLAYBOOK_WORKER_COMPONENT = 'worker:projects-sop-playbook';
 const DEFAULT_LIST_LIMIT = 50;
 const DEFAULT_RUNS_LIMIT = 50;
@@ -76,7 +110,7 @@ interface RawPlaybookRow {
   source_note_revision: number | null;
   project_id: string | null;
   name: string;
-  cadence: string;
+  cadence: SopPlaybookCadence;
   schedule_config: unknown;
   steps: unknown;
   active: boolean;
@@ -159,7 +193,7 @@ function parseStoredSteps(raw: unknown): SopPlaybookStepView[] {
       typeof obj.description === 'string' && obj.description.trim().length > 0 ? obj.description : null;
     const relativeWorkingDays =
       typeof obj.relativeWorkingDays === 'number' && Number.isFinite(obj.relativeWorkingDays)
-        ? Math.trunc(obj.relativeWorkingDays)
+        ? Math.max(-365, Math.min(365, Math.trunc(obj.relativeWorkingDays)))
         : 0;
     const checklistItems = Array.isArray(obj.checklistItems)
       ? obj.checklistItems.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
@@ -589,6 +623,27 @@ export const sopPlaybookList = defineQuery({
       latestRunByPlaybook.set(runRow.playbook_id, toRunView(runRow, liveCounts));
     }
 
+    // Mask sourceNoteId/sourceNoteRevision if the caller cannot read the linked note under caller RLS
+    // (for example, after a private project becomes org-visible or another private-project member views the list).
+    const uniqueSourceNoteIds = [
+      ...new Set(rows.map((r) => r.source_note_id).filter((id): id is string => id !== null)),
+    ];
+    const readableSourceNoteIds = new Set<string>();
+    if (uniqueSourceNoteIds.length > 0 && ctx.installed('notes')) {
+      for (const noteId of uniqueSourceNoteIds) {
+        try {
+          const answer = await ctx.query<Note>('notes.note.get', { noteId });
+          if (answer.status === 'ok') {
+            readableSourceNoteIds.add(noteId);
+          }
+        } catch (error) {
+          if (!(error instanceof DomainError && (error.status === 404 || error.code === 'MODULE_OFF'))) {
+            throw error;
+          }
+        }
+      }
+    }
+
     const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
     return {
       playbooks: rows.map((row) => {
@@ -596,7 +651,11 @@ export const sopPlaybookList = defineQuery({
           row.project_id !== null
             ? canManageProject(ctx.role, userId, ownerByProjectId.get(row.project_id) ?? null)
             : isOrgAdmin;
-        return toPlaybookView(row, canManage, latestRunByPlaybook.get(row.id) ?? null);
+        const canSeeSourceNote = row.source_note_id !== null && readableSourceNoteIds.has(row.source_note_id);
+        const maskedRow: RawPlaybookRow = canSeeSourceNote
+          ? row
+          : { ...row, source_note_id: null, source_note_revision: null };
+        return toPlaybookView(maskedRow, canManage, latestRunByPlaybook.get(row.id) ?? null);
       }),
     };
   },
@@ -657,7 +716,7 @@ export const sopPlaybookCreate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: PLAYBOOK_WRITE,
+  writes: PLAYBOOK_CREATE_WRITE,
   handler: async (ctx, input): Promise<SopPlaybookMutateResult> => {
     const userId = userOf(ctx.actor);
     const projectId = input.projectId ?? null;
@@ -757,7 +816,7 @@ export const sopPlaybookUpdate = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: PLAYBOOK_WRITE,
+  writes: PLAYBOOK_UPDATE_WRITE,
   handler: async (ctx, input): Promise<SopPlaybookMutateResult> => {
     const userId = userOf(ctx.actor);
     if (input.syncFromSourceNote === true && input.steps !== undefined) {
@@ -917,7 +976,7 @@ export const sopPlaybookArchive = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: WRITERS,
-  writes: PLAYBOOK_WRITE,
+  writes: PLAYBOOK_ARCHIVE_WRITE,
   handler: async (ctx, input): Promise<SopPlaybookMutateResult> => {
     const userId = userOf(ctx.actor);
     const existing = await loadPlaybookRow(ctx.trx, ctx.orgId, input.playbookId, true);
@@ -1038,12 +1097,13 @@ export const sopPlaybookRunNow = defineCommand({
   access: WRITERS,
   // Calls kernel.task.create and best-effort notes.link.add via ctx.run / ctx.tryRun, so omits `writes`.
   handler: async (ctx, input): Promise<SopPlaybookRunNowResult> => {
-    const isSystem = ctx.actor.type === 'system';
     let userId: string | null = null;
-    if (isSystem) {
+    let isSystem = false;
+    if (ctx.actor.type === 'system') {
       if (ctx.actor.component !== SOP_PLAYBOOK_WORKER_COMPONENT) {
         throw new DomainError('FORBIDDEN', 403, 'Không có quyền chạy tự động quy trình SOP');
       }
+      isSystem = true;
     } else {
       userId = userOf(ctx.actor);
     }

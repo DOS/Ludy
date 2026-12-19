@@ -8614,6 +8614,22 @@ export interface ProjectsRoadmapVoteTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.sop_playbook_run */
+export interface ProjectsSopPlaybookRunTable {
+  org_id: string;
+  id: Generated<string>;
+  playbook_id: string;
+  run_key: string;
+  target_project_id: string;
+  milestone_id: string | null;
+  status: Generated<string>;
+  started_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  task_count: Generated<number>;
+  done_task_count: Generated<number>;
+  late_task_count: Generated<number>;
+}
+
 /** ludy_projects.sop_playbook */
 export interface ProjectsSopPlaybookTable {
   org_id: string;
@@ -8631,22 +8647,6 @@ export interface ProjectsSopPlaybookTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_projects.sop_playbook_run */
-export interface ProjectsSopPlaybookRunTable {
-  org_id: string;
-  id: Generated<string>;
-  playbook_id: string;
-  run_key: string;
-  target_project_id: string;
-  milestone_id: string | null;
-  status: Generated<string>;
-  started_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  task_count: Generated<number>;
-  done_task_count: Generated<number>;
-  late_task_count: Generated<number>;
 }
 
 /** ludy_projects.task_attachment */
