@@ -215,9 +215,7 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
-  // Stage 39A HR (#10359, Step 0): attendance bonus ("Chuyen can") policies and per-run multi-branch payroll cost allocations. Land before their tables.
-  'ludy_hr.attendance_bonus_policy',
-  'ludy_hr.payroll_branch_allocation',
+  // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -5331,7 +5329,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #10359 (Stage 39A, Step 0): attendance ("Chuyen can") bonus policy per legal entity and optional work location/department (owner/admin write and owner/admin or matching active linked-member read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows. Lands in PENDING_TABLES before its migration.
+  // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): attendance ("Chuyen can") bonus policy per legal entity and optional work location/department (owner/admin write and owner/admin or matching active linked-member read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows. Graduated to active RLS checks in S39A-1.
   'ludy_hr.attendance_bonus_policy': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => ({
@@ -6157,7 +6155,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // #10359 (Stage 39A, Step 0): actual multi-branch payroll cost and cross-branch floater allocation per payroll run and optional work location (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Each row seeds a fresh draft payroll_run so UNIQUE NULLS NOT DISTINCT (org_id, run_id, work_location_id) never collides and frozen_at stays NULL. Lands in PENDING_TABLES before its migration.
+  // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): actual multi-branch payroll cost and cross-branch floater allocation per payroll run and optional work location (strict owner/admin-only SELECT/INSERT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Each row seeds a fresh draft payroll_run so UNIQUE NULLS NOT DISTINCT (org_id, run_id, work_location_id) never collides and frozen_at stays NULL. Graduated to active RLS checks in S39A-1.
   'ludy_hr.payroll_branch_allocation': {
     update: { set: 'updated_at = updated_at' },
     make: (o) => {

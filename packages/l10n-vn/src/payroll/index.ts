@@ -8,3 +8,4 @@ export * from './leave-balance.ts';
 export * from './leave-carryover.ts';
 export * from './timekeeping-sheet.ts';
 export * from './contractor.ts';
+export * from './attendance-pay.ts';
