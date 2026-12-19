@@ -71,6 +71,10 @@ export async function sweepFinanceRecurringSales(deps: {
     }
 
     if (rows.length < pageSize) break;
+    if (page === SWEEP_MAX_PAGES - 1) {
+      console.warn('[finance-recurring-sales] reached sweep page cap; remaining due schedules will run on next pass');
+      break;
+    }
     const last = rows[rows.length - 1];
     if (!last) break;
     afterNextRunOn = last.next_run_on;

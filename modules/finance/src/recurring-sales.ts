@@ -536,14 +536,22 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
 
     let nextRunOn = before.next_run_on;
     let nextStatus = before.status;
-    if (before.status !== 'ended') {
-      const candidate = before.last_run_on
-        ? advanceRunDate(before.last_run_on, input.dayOfMonth, input.cadence, endDate)
-        : firstRunDate(input.startDate, input.dayOfMonth, input.cadence, endDate);
-      if (candidate !== null && candidate < input.startDate) {
-        nextRunOn = firstRunDate(input.startDate, input.dayOfMonth, input.cadence, endDate);
+    const scheduleChanged =
+      before.cadence !== input.cadence ||
+      Number(before.day_of_month) !== input.dayOfMonth ||
+      before.start_date !== input.startDate ||
+      before.end_date !== endDate;
+
+    if (scheduleChanged && before.status !== 'ended') {
+      const today = await databaseToday(ctx.trx);
+      const floor = input.startDate >= today ? input.startDate : today;
+      if (before.next_run_on !== null && before.next_run_on >= floor) {
+        // Re-anchor inside the same billing month as before.next_run_on without skipping or rewinding before floor.
+        const monthStart = `${before.next_run_on.slice(0, 7)}-01`;
+        const anchorStart = monthStart >= floor ? monthStart : floor;
+        nextRunOn = firstRunDate(anchorStart, input.dayOfMonth, input.cadence, endDate);
       } else {
-        nextRunOn = candidate;
+        nextRunOn = firstRunDate(floor, input.dayOfMonth, input.cadence, endDate);
       }
       if (nextRunOn === null && before.status === 'active') {
         nextStatus = 'ended';
@@ -825,7 +833,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       .where('billing_period', '=', billingPeriod)
       .executeTakeFirst()) as unknown as RunRow | undefined;
 
-    if (existing && existing.status === 'generated') {
+    if (existing && existing.status === 'generated' && existing.einvoice_draft_id !== null) {
       let nextRunOn = schedule.next_run_on;
       let nextStatus = schedule.status;
       if (nextRunOn !== null && billingPeriodForDate(nextRunOn, schedule.cadence) === billingPeriod) {
@@ -840,14 +848,12 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
           .where('id', '=', schedule.id)
           .execute();
       }
-      const draftRow = existing.einvoice_draft_id
-        ? await ctx.trx
-            .selectFrom('ludy_finance.einvoice_draft')
-            .select(['state'])
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', existing.einvoice_draft_id)
-            .executeTakeFirst()
-        : undefined;
+      const draftRow = await ctx.trx
+        .selectFrom('ludy_finance.einvoice_draft')
+        .select(['state'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.einvoice_draft_id)
+        .executeTakeFirst();
       return zRecurringSalesInvoiceRunResult.parse({
         run: toRunDto({ ...existing, einvoice_draft_state: draftRow?.state ?? null }),
         created: false,
@@ -857,7 +863,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       });
     }
 
-    if (existing && existing.status === 'failed') {
+    if (existing && (existing.status === 'failed' || existing.einvoice_draft_id === null)) {
       await ctx.trx
         .deleteFrom('ludy_finance.recurring_sales_invoice_run')
         .where('org_id', '=', ctx.orgId)
