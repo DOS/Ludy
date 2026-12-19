@@ -882,6 +882,7 @@ export {
   projectTimeCreateFinanceInvoiceDraft,
   projectTimeHandoffHrContractorPayout,
   projectTimeUnmarkFinanceDraft,
+  projectTimeUnmarkHrPayout,
   projectTimeWeeklyGrid,
   resolveContractorHourlyRate,
 } from './timesheet-bridge.ts';

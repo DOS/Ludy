@@ -39104,6 +39104,8 @@ export const vi = {
       TIME_ENTRY_UNEXPECTED_RATE: 'Dự án dùng đơn vị VND không sử dụng tỷ giá quy đổi',
       TIME_ENTRY_INVALID_VND_AMOUNT: 'Số tiền quy đổi sang VND không hợp lệ hoặc vượt giới hạn chứng từ',
       TIME_ENTRY_ALREADY_HANDED_OFF_HR: 'Một hoặc nhiều lượt ghi giờ đã được bàn giao sang phiếu chi CTV trước đó',
+      TIME_ENTRY_HR_PAYOUT_ACTIVE: 'Phiếu chi CTV liên kết vẫn đang hoạt động; hãy hủy phiếu chi trong Nhân sự trước khi gỡ liên kết',
+      TIME_ENTRY_HR_PAYOUT_UNVERIFIED: 'Không thể xác minh trạng thái phiếu chi CTV liên kết trước khi gỡ liên kết giờ công',
       TIME_ENTRY_MISSING_RATE: 'Một hoặc nhiều lượt ghi giờ chưa có đơn giá giờ dương phù hợp',
       TIME_ENTRY_BATCH_TOO_LARGE: 'Số lượng lượt ghi giờ trong một lần xử lý vượt quá giới hạn cho phép',
       INVALID_SNOOZE_TIME: 'Thời điểm tạm ẩn phải lớn hơn thời điểm hiện tại',

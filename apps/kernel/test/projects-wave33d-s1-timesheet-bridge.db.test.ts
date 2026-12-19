@@ -26,6 +26,7 @@ import {
   zProjectTimeCreateFinanceInvoiceDraftResult,
   zProjectTimeHandoffHrContractorPayoutResult,
   zProjectTimeUnmarkFinanceDraftResult,
+  zProjectTimeUnmarkHrPayoutResult,
   zProjectTimeWeeklyGridResult,
   type HrContractorPayoutSummary,
   type HrContractorWriteResult,
@@ -35,6 +36,7 @@ import {
   type ProjectTimeHandoffHrContractorPayoutResult,
   type ProjectTimeMutateResult,
   type ProjectTimeUnmarkFinanceDraftResult,
+  type ProjectTimeUnmarkHrPayoutResult,
   type ProjectTimeWeeklyGridResult,
 } from '@ludy/kernel-contract';
 import {
@@ -976,8 +978,8 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_HANDOFF_LOCKED', status: 409 });
 
-    // Weekly grid stamps hrContractorPayoutId without breaking sensitive-read audit invariant;
-    // top-level HR query verifies the real contractor_payout record in HR.
+    // Weekly grid stamps hrContractorPayoutId and resolves live zero-PII status via hr.contractor.payout.statuses;
+    // top-level sensitive HR query verifies the full contractor_payout record in HR.
     const grid = await queryFull<ProjectTimeWeeklyGridResult>(
       env.orgId,
       env.admin.userId,
@@ -988,7 +990,19 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     expect(grid.hrEnabled).toBe(true);
     expect(monEntry.hrContractorPayoutId).toBe(payout1.hrContractorPayoutId);
     expect(monEntry.hrPayoutHandoffAt).not.toBeNull();
-    expect(monEntry.hrLiveStatus).toBeNull();
+    expect(monEntry.hrLiveStatus).toEqual({
+      payoutId: payout1.hrContractorPayoutId,
+      status: 'draft',
+    });
+
+    // Non-manager member viewing their own grid does not leak HR live status (graceful null degradation)
+    const memberGrid = await queryFull<ProjectTimeWeeklyGridResult>(
+      env.orgId,
+      env.member.userId,
+      'projects.time.weekly_grid',
+      { weekStartOn: '2026-06-15', projectId: proj.projectId },
+    );
+    expect(memberGrid.rows[0]!.days[0]!.entries[0]!.hrLiveStatus).toBeNull();
 
     const hrPayouts = await queryFull<HrContractorPayoutSummary[]>(
       env.orgId,
@@ -1004,6 +1018,94 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       pitAmount: '250000',
       netAmount: '2250000',
     });
+
+    // Safe unmark_hr_payout recovery:
+    // 1) Refuses active 'draft' payout with 409 TIME_ENTRY_HR_PAYOUT_ACTIVE
+    await expect(
+      execFull(env.orgId, env.admin.userId, 'projects.time.unmark_hr_payout', {
+        projectId: proj.projectId,
+        entryIds: [m1.entry.id],
+      }),
+    ).rejects.toMatchObject({ code: 'TIME_ENTRY_HR_PAYOUT_ACTIVE', status: 409 });
+
+    // 2) Refuses when HR module is OFF with 409 TIME_ENTRY_HR_PAYOUT_UNVERIFIED
+    await expect(
+      execNoHr(env.orgId, env.admin.userId, 'projects.time.unmark_hr_payout', {
+        projectId: proj.projectId,
+        entryIds: [m1.entry.id],
+      }),
+    ).rejects.toMatchObject({ code: 'TIME_ENTRY_HR_PAYOUT_UNVERIFIED', status: 409 });
+
+    // 3) Project-owner member without HR manager access cannot verify/unmark (409 TIME_ENTRY_HR_PAYOUT_UNVERIFIED)
+    await expect(
+      execFull(env.orgId, env.projLead.userId, 'projects.time.unmark_hr_payout', {
+        projectId: proj.projectId,
+        entryIds: [m1.entry.id],
+      }),
+    ).rejects.toMatchObject({ code: 'TIME_ENTRY_HR_PAYOUT_UNVERIFIED', status: 409 });
+
+    // 4) Void the HR contractor payout -> weekly_grid reflects 'void', then unmark_hr_payout succeeds
+    await execFull(env.orgId, env.admin.userId, 'hr.contractor.payout.void', {
+      payoutId: payout1.hrContractorPayoutId,
+      notes: 'Hủy để sửa số giờ CTV',
+    });
+
+    const voidGrid = await queryFull<ProjectTimeWeeklyGridResult>(
+      env.orgId,
+      env.admin.userId,
+      'projects.time.weekly_grid',
+      { weekStartOn: '2026-06-15', userId: env.member.userId, projectId: proj.projectId },
+    );
+    expect(voidGrid.rows[0]!.days[0]!.entries[0]!.hrLiveStatus).toEqual({
+      payoutId: payout1.hrContractorPayoutId,
+      status: 'void',
+    });
+
+    const unmarkedHr = await execFull<ProjectTimeUnmarkHrPayoutResult>(
+      env.orgId,
+      env.admin.userId,
+      'projects.time.unmark_hr_payout',
+      {
+        projectId: proj.projectId,
+        entryIds: [m1.entry.id, m2.entry.id],
+      },
+    );
+    expect(() => zProjectTimeUnmarkHrPayoutResult.parse(unmarkedHr)).not.toThrow();
+    expect(unmarkedHr.unmarkedCount).toBe(2);
+    expect(unmarkedHr.unlinkedPayoutIds).toEqual([payout1.hrContractorPayoutId]);
+
+    // After unmarking the voided payout, m2 can be rejected back to draft and edited,
+    // and m1 can be re-handed off cleanly to a replacement HR payout.
+    await execFull(env.orgId, env.admin.userId, 'projects.time.batch_approve', {
+      entryIds: [m2.entry.id],
+      decision: 'reject_to_draft',
+      note: 'Điều chỉnh lại giờ sau khi hủy phiếu chi CTV',
+    });
+    const editedM2 = await execFull<ProjectTimeMutateResult>(
+      env.orgId,
+      env.member.userId,
+      'projects.time.update',
+      {
+        projectId: proj.projectId,
+        entryId: m2.entry.id,
+        description: 'Đã sửa sau khi hủy phiếu chi CTV',
+      },
+    );
+    expect(editedM2.entry.description).toBe('Đã sửa sau khi hủy phiếu chi CTV');
+
+    const replacementPayout = await execFull<ProjectTimeHandoffHrContractorPayoutResult>(
+      env.orgId,
+      env.admin.userId,
+      'projects.time.handoff_hr_contractor_payout',
+      {
+        projectId: proj.projectId,
+        entryIds: [m1.entry.id],
+        contractorId: residentCtv.contractorId,
+        payoutDate: '2026-06-21',
+        rateSource: 'cost_rate',
+      },
+    );
+    expect(replacementPayout.hrContractorPayoutId).not.toBe(payout1.hrContractorPayoutId);
 
     // No-HR grid reports hrEnabled=false cleanly
     const noHrGrid = await queryNoHr<ProjectTimeWeeklyGridResult>(

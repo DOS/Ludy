@@ -10,6 +10,8 @@ import {
   computeContractorPayoutGrossVnd,
   computeEntryLaborCost,
   computeTimesheetInvoiceLineVnd,
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
   resolveContractorHourlyRate,
 } from '../src/index.ts';
 
@@ -222,5 +224,23 @@ describe('Wave 33D Slice 1 timesheet bridge pure helpers (#10397)', () => {
     });
     expect(payoutDesc).toContain('[FX 480 USD x 25500]');
     expect(payoutDesc.length).toBeLessThanOrEqual(300);
+  });
+
+  it('registers all Wave 33D S1 timesheet bridge commands and queries with expected writes and access', () => {
+    const commandNames = projectTimesheetBridgeCommands.map((c) => c.name);
+    expect(commandNames).toEqual([
+      'projects.time.batch_submit',
+      'projects.time.batch_approve',
+      'projects.time.create_finance_invoice_draft',
+      'projects.time.unmark_finance_draft',
+      'projects.time.handoff_hr_contractor_payout',
+      'projects.time.unmark_hr_payout',
+    ]);
+    expect(projectTimesheetBridgeQueries.map((q) => q.name)).toEqual(['projects.time.weekly_grid']);
+
+    const unmarkHr = projectTimesheetBridgeCommands.find((c) => c.name === 'projects.time.unmark_hr_payout');
+    expect(unmarkHr?.risk).toBe('R1');
+    expect(unmarkHr?.writes?.length).toBeGreaterThan(0);
+    expect(unmarkHr?.target).toBeDefined();
   });
 });

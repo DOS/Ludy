@@ -18,7 +18,9 @@ import {
   zProjectTimeCreateFinanceInvoiceDraftInput,
   zProjectTimeHandoffHrContractorPayoutInput,
   zProjectTimeUnmarkFinanceDraftInput,
+  zProjectTimeUnmarkHrPayoutInput,
   zProjectTimeWeeklyGridInput,
+  type HrContractorPayoutStatusItem,
   type ProjectBudgetCurrency,
   type ProjectStatus,
   type ProjectTimeApprovalStatus,
@@ -30,6 +32,7 @@ import {
   type ProjectTimeHrPayoutLiveStatus,
   type ProjectTimeHrRateSource,
   type ProjectTimeUnmarkFinanceDraftResult,
+  type ProjectTimeUnmarkHrPayoutResult,
   type ProjectTimeWeeklyGridCell,
   type ProjectTimeWeeklyGridDayTotal,
   type ProjectTimeWeeklyGridEntry,
@@ -65,6 +68,7 @@ const TIME_ENTRY = TABLES.ludy_projects.time_entry;
 const EINVOICE_UNIT_PRICE_MAX_INT_DIGITS = 12;
 const HR_PAYOUT_MAX_INT_DIGITS = 15;
 const FINANCE_DRAFT_LIVE_LOOKUP_MAX = 50;
+const HR_PAYOUT_LIVE_LOOKUP_MAX = 100;
 const UNASSIGNED_TASK_KEY = '__none__';
 
 function canonicalUuid(id: string): string {
@@ -657,12 +661,55 @@ export const projectTimeWeeklyGrid = defineQuery({
       }
     }
 
-    // HR contractor payout details (`hr.contractor.payout.list`) are marked `sensitive: true` and
-    // require a top-level `before_read` audit row; Runtime refuses nested sensitive queries
-    // (`400 SENSITIVE_ONLY`). Keep `hrLiveStatus` null here (preserving the audit invariant) while
-    // exposing `hrEnabled`, `hrContractorPayoutId`, and `hrPayoutHandoffAt` so clients can fetch
-    // payout details via a top-level HR query when authorized.
+    // Live HR contractor payout status lookup via zero-PII batch query (`hr.contractor.payout.statuses`,
+    // capped at HR_PAYOUT_LIVE_LOOKUP_MAX). Non-managers receive `403` and gracefully degrade to `null`
+    // without leaking HR status; wages/PII remain behind sensitive `hr.contractor.payout.list`.
     const hrStatusByPayoutId = new Map<string, ProjectTimeHrPayoutLiveStatus>();
+    const uniquePayoutIds = [
+      ...new Set(
+        rows
+          .map((r) => r.hr_contractor_payout_id)
+          .filter((id): id is string => id !== null)
+          .map(canonicalUuid),
+      ),
+    ];
+    if (hrEnabled && uniquePayoutIds.length > 0) {
+      const lookupPayoutIds = uniquePayoutIds.slice(0, HR_PAYOUT_LIVE_LOOKUP_MAX);
+      for (const payoutId of uniquePayoutIds.slice(HR_PAYOUT_LIVE_LOOKUP_MAX)) {
+        hrStatusByPayoutId.set(payoutId, { payoutId, status: 'unknown' });
+      }
+      try {
+        const lookup = await ctx.query<HrContractorPayoutStatusItem[]>('hr.contractor.payout.statuses', {
+          payoutIds: lookupPayoutIds,
+        });
+        if (lookup.status === 'ok') {
+          const found = new Map<string, HrContractorPayoutStatusItem['status']>();
+          for (const item of lookup.value) {
+            found.set(canonicalUuid(item.payoutId), item.status);
+          }
+          const missingIds = lookupPayoutIds.filter((id) => !found.has(id));
+          const seesAllForHr = missingIds.length > 0 ? await callerSeesEveryEntity(ctx.trx) : false;
+          for (const payoutId of lookupPayoutIds) {
+            const status = found.get(payoutId);
+            if (status !== undefined) {
+              hrStatusByPayoutId.set(payoutId, { payoutId, status });
+            } else {
+              hrStatusByPayoutId.set(payoutId, {
+                payoutId,
+                status: seesAllForHr ? 'deleted' : 'unknown',
+              });
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof DomainError && err.status === 403) {
+          // Caller does not hold HR manager access; leave `hrLiveStatus` null rather than leaking HR state.
+          hrStatusByPayoutId.clear();
+        } else {
+          throw err;
+        }
+      }
+    }
 
     const dayIndexByDate = new Map<string, number>();
     for (let i = 0; i < days.length; i++) {
@@ -2098,12 +2145,182 @@ export const projectTimeHandoffHrContractorPayout = defineCommand({
   },
 });
 
+export const projectTimeUnmarkHrPayout = defineCommand({
+  name: 'projects.time.unmark_hr_payout',
+  input: zProjectTimeUnmarkHrPayoutInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'time_entry', [
+      'hr_contractor_payout_id',
+      'hr_payout_handoff_at',
+      'updated_at',
+    ]),
+  ],
+  target: (input) => ({ type: 'projects.project', id: input.projectId }),
+  handler: async (ctx, input): Promise<ProjectTimeUnmarkHrPayoutResult> => {
+    const callerUserId = userOf(ctx.actor);
+    const project = await loadNonTemplateProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertCanManage(ctx, project, callerUserId);
+    assertNotArchived(project);
+
+    const uniqueIds = [...new Set(input.entryIds.map(canonicalUuid))].sort();
+    const { rows: lockedRows } = await sql<{
+      id: string;
+      task_visible: boolean;
+      hr_contractor_payout_id: string | null;
+      hr_payout_handoff_at: Date | string | null;
+    }>`
+      SELECT
+        te.id,
+        (te.task_id IS NULL OR t.id IS NOT NULL) AS task_visible,
+        te.hr_contractor_payout_id,
+        te.hr_payout_handoff_at
+      FROM ludy_projects.time_entry te
+      LEFT JOIN ludy_kernel.task t
+        ON t.org_id = te.org_id
+       AND t.id = te.task_id
+      WHERE te.org_id = ${ctx.orgId}::uuid
+        AND te.project_id = ${project.id}::uuid
+        AND te.id = ANY(${uniqueIds}::uuid[])
+      ORDER BY te.id ASC
+      FOR UPDATE OF te`.execute(ctx.trx);
+
+    if (lockedRows.length !== uniqueIds.length || lockedRows.some((r) => !r.task_visible)) {
+      throw new DomainError('TIME_ENTRY_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều lượt ghi giờ trong dự án này');
+    }
+
+    const linkedPayoutIds = [
+      ...new Set(
+        lockedRows
+          .map((r) => r.hr_contractor_payout_id)
+          .filter((id): id is string => typeof id === 'string')
+          .map(canonicalUuid),
+      ),
+    ];
+
+    if (linkedPayoutIds.length > 0) {
+      const hrEnabled = await isModuleActive(ctx, 'hr');
+      if (!hrEnabled) {
+        throw new DomainError(
+          'TIME_ENTRY_HR_PAYOUT_UNVERIFIED',
+          409,
+          'Ứng dụng Nhân sự (HR) đang tắt nên không thể xác minh trạng thái phiếu chi CTV trước khi gỡ liên kết',
+        );
+      }
+
+      const statusByPayoutId = new Map<string, HrContractorPayoutStatusItem['status']>();
+      for (let i = 0; i < linkedPayoutIds.length; i += HR_PAYOUT_LIVE_LOOKUP_MAX) {
+        const chunk = linkedPayoutIds.slice(i, i + HR_PAYOUT_LIVE_LOOKUP_MAX);
+        try {
+          const lookup = await ctx.query<HrContractorPayoutStatusItem[]>('hr.contractor.payout.statuses', {
+            payoutIds: chunk,
+          });
+          if (lookup.status !== 'ok') {
+            throw new DomainError(
+              'TIME_ENTRY_HR_PAYOUT_UNVERIFIED',
+              409,
+              'Không thể xác minh trạng thái phiếu chi CTV trước khi gỡ liên kết',
+            );
+          }
+          for (const item of lookup.value) {
+            statusByPayoutId.set(canonicalUuid(item.payoutId), item.status);
+          }
+        } catch (err) {
+          if (err instanceof DomainError && err.status === 403) {
+            throw new DomainError(
+              'TIME_ENTRY_HR_PAYOUT_UNVERIFIED',
+              409,
+              'Bạn không có quyền quản lý Nhân sự để xác minh trạng thái phiếu chi CTV trước khi gỡ liên kết',
+            );
+          }
+          throw err;
+        }
+      }
+
+      let seesEveryEntity: boolean | null = null;
+      for (const payoutId of linkedPayoutIds) {
+        const status = statusByPayoutId.get(payoutId);
+        if (status === undefined) {
+          if (seesEveryEntity === null) {
+            seesEveryEntity = await callerSeesEveryEntity(ctx.trx);
+          }
+          if (!seesEveryEntity) {
+            throw new DomainError(
+              'TIME_ENTRY_HR_PAYOUT_UNVERIFIED',
+              409,
+              'Chỉ người dùng có quyền xem toàn bộ pháp nhân mới có thể xác minh phiếu chi CTV đã bị xóa trước khi gỡ liên kết',
+            );
+          }
+          // Verified with wildcard `le_scope`: payout no longer exists in HR.
+          continue;
+        }
+        if (status === 'void') {
+          continue;
+        }
+        throw new DomainError(
+          'TIME_ENTRY_HR_PAYOUT_ACTIVE',
+          409,
+          'Phiếu chi CTV liên kết vẫn đang hoạt động (nháp, đã duyệt hoặc đã chi); hãy hủy phiếu chi trong Nhân sự trước khi gỡ liên kết',
+        );
+      }
+    }
+
+    const handedOffIds = lockedRows
+      .filter((r) => r.hr_contractor_payout_id !== null || r.hr_payout_handoff_at !== null)
+      .map((r) => r.id);
+
+    if (handedOffIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_projects.time_entry')
+        .set({
+          hr_contractor_payout_id: null,
+          hr_payout_handoff_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', 'in', handedOffIds)
+        .execute();
+
+      await ctx.emit('projects.time.hr_payout_unmarked', {
+        projectId: project.id,
+        unmarkedCount: handedOffIds.length,
+        entryIds: handedOffIds,
+        unlinkedPayoutIds: linkedPayoutIds,
+      });
+      await ctx.activity(
+        'projects.project',
+        project.id,
+        'projects.time.hr_payout_unmarked',
+        'Gỡ liên kết phiếu chi CTV (HR) đã hủy khỏi giờ công',
+      );
+    }
+
+    ctx.audit({
+      projectId: project.id,
+      unmarkedCount: handedOffIds.length,
+      entryIds: handedOffIds,
+      unlinkedPayoutIds: linkedPayoutIds,
+    });
+
+    return {
+      projectId: project.id,
+      unmarkedCount: handedOffIds.length,
+      entryIds: handedOffIds,
+      unlinkedPayoutIds: linkedPayoutIds,
+    };
+  },
+});
+
 export const projectTimesheetBridgeCommands = [
   projectTimeBatchSubmit,
   projectTimeBatchApprove,
   projectTimeCreateFinanceInvoiceDraft,
   projectTimeUnmarkFinanceDraft,
   projectTimeHandoffHrContractorPayout,
+  projectTimeUnmarkHrPayout,
 ] as const;
 
 export const projectTimesheetBridgeQueries = [projectTimeWeeklyGrid] as const;

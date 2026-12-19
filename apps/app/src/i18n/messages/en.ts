@@ -39080,6 +39080,8 @@ export const en = {
       TIME_ENTRY_UNEXPECTED_RATE: 'Exchange rate must not be provided for VND projects.',
       TIME_ENTRY_INVALID_VND_AMOUNT: 'The converted VND amount is invalid or exceeds document limits.',
       TIME_ENTRY_ALREADY_HANDED_OFF_HR: 'One or more time entries have already been handed off to an HR contractor payout.',
+      TIME_ENTRY_HR_PAYOUT_ACTIVE: 'The linked HR contractor payout is still active; void it in HR before unlinking these time entries.',
+      TIME_ENTRY_HR_PAYOUT_UNVERIFIED: 'Unable to verify the linked HR contractor payout status before unlinking these time entries.',
       TIME_ENTRY_MISSING_RATE: 'One or more time entries are missing a positive hourly rate.',
       TIME_ENTRY_BATCH_TOO_LARGE: 'Too many time entries selected for a single batch operation.',
       INVALID_SNOOZE_TIME: 'The snooze time must be in the future.',

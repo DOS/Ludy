@@ -5683,12 +5683,7 @@ export type ProjectTimeFinanceLiveStatus = z.infer<typeof zProjectTimeFinanceLiv
 
 export const zProjectTimeHrPayoutLiveStatus = z.object({
   payoutId: zId,
-  contractorId: zId,
-  status: z.string(),
-  payoutDate: zLocalDate,
-  grossAmount: z.string(),
-  pitAmount: z.string(),
-  netAmount: z.string(),
+  status: z.enum(['draft', 'approved', 'paid', 'void', 'deleted', 'unknown']),
 });
 export type ProjectTimeHrPayoutLiveStatus = z.infer<typeof zProjectTimeHrPayoutLiveStatus>;
 
@@ -5945,3 +5940,17 @@ export const zProjectTimeHandoffHrContractorPayoutResult = z.object({
 export type ProjectTimeHandoffHrContractorPayoutResult = z.infer<
   typeof zProjectTimeHandoffHrContractorPayoutResult
 >;
+
+export const zProjectTimeUnmarkHrPayoutInput = z.strictObject({
+  projectId: zId,
+  entryIds: z.array(zId).min(1).max(PROJECT_TIMESHEET_BATCH_MAX),
+});
+export type ProjectTimeUnmarkHrPayoutInput = z.infer<typeof zProjectTimeUnmarkHrPayoutInput>;
+
+export const zProjectTimeUnmarkHrPayoutResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  entryIds: z.array(zId),
+  unlinkedPayoutIds: z.array(zId),
+});
+export type ProjectTimeUnmarkHrPayoutResult = z.infer<typeof zProjectTimeUnmarkHrPayoutResult>;

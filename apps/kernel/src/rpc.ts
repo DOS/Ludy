@@ -12631,6 +12631,9 @@ export function createRpcHandler(
         handoffHrContractorPayout: os.projects.timesheet.handoffHrContractorPayout.handler(
           projectsCommand('projects.time.handoff_hr_contractor_payout'),
         ),
+        unmarkHrPayout: os.projects.timesheet.unmarkHrPayout.handler(
+          projectsCommand('projects.time.unmark_hr_payout'),
+        ),
       },
       handoverPack: {
         generateDraft: os.projects.handoverPack.generateDraft.handler(
