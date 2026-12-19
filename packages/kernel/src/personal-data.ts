@@ -608,13 +608,13 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_finance.einvoice_draft.buyer_email': { kind: 'email', handling: 'keep_legal', reason: 'Where the buyer asked for the invoice on a sales e-invoice draft, which becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41)' },
   // The reason a person typed for an invoice issued after the next working day (Decree 254 Art. 9): free text on the draft, which becomes the record of an invoice kept by law. Found by an email or a number it mentions.
   'ludy_finance.einvoice_draft.late_reason': { kind: 'free_text', handling: 'keep_legal', reason: 'The reason a person typed for issuing a sales e-invoice after the next working day (Decree 254 Art. 9), kept with the draft that becomes the record of an invoice kept by law (Accounting Law 88/2015, Art. 41); free text, so it may mention a person' },
-  // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): buyer billing fields and free-text schedule name/note used to generate draft sales e-invoices, kept with the org and deleted on org purge.
-  'ludy_finance.recurring_sales_invoice.name': { kind: 'free_text', handling: 'keep_org', reason: 'Schedule label entered by the org for a recurring sales invoice (#10100), which may mention a customer or person; deleted on org purge' },
-  'ludy_finance.recurring_sales_invoice.buyer_tax_code': { kind: 'tax_code', handling: 'keep_org', reason: 'Buyer tax code stored on a recurring sales invoice schedule (#10100); operational billing template deleted on org purge' },
-  'ludy_finance.recurring_sales_invoice.buyer_name': { kind: 'name', handling: 'keep_org', reason: 'Buyer name stored on a recurring sales invoice schedule (#10100); operational billing template deleted on org purge' },
-  'ludy_finance.recurring_sales_invoice.buyer_address': { kind: 'address', handling: 'keep_org', reason: 'Buyer address stored on a recurring sales invoice schedule (#10100); operational billing template deleted on org purge' },
-  'ludy_finance.recurring_sales_invoice.buyer_email': { kind: 'email', handling: 'keep_org', reason: 'Buyer email stored on a recurring sales invoice schedule (#10100); operational billing template deleted on org purge' },
-  'ludy_finance.recurring_sales_invoice.note': { kind: 'free_text', handling: 'keep_org', reason: 'Internal note entered on a recurring sales invoice schedule (#10100), which may mention a person; deleted on org purge' },
+  // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): mutable operational billing templates (not issued Accounting Law 88/2015 records) that support individual buyers; erasure redacts schedule name and nulls matched buyer fields and note so future sweeps never copy erased PII.
+  'ludy_finance.recurring_sales_invoice.name': { kind: 'free_text', handling: 'erase', reason: 'Schedule label entered by the org for a recurring sales invoice (#10100), which may mention a person; mentions are replaced with a redaction marker' },
+  'ludy_finance.recurring_sales_invoice.buyer_tax_code': { kind: 'tax_code', handling: 'erase', reason: 'Buyer tax code stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.buyer_name': { kind: 'name', handling: 'erase', reason: 'Buyer name stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.buyer_address': { kind: 'address', handling: 'erase', reason: 'Buyer address stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.buyer_email': { kind: 'email', handling: 'erase', reason: 'Buyer email stored on a mutable recurring sales invoice schedule (#10100); cleared on erasure' },
+  'ludy_finance.recurring_sales_invoice.note': { kind: 'free_text', handling: 'erase', reason: 'Internal note entered on a mutable recurring sales invoice schedule (#10100), which may mention a person; cleared on erasure' },
   // The corrected text of a 04/SS notice (#6648): the buyer name or address as it should read on the issued invoice, or the amount in words. A notice is immutable for the tenant role (no update, no delete), so the erasure reports it as kept. A notice
   // carries no tax code, email or phone of its own, so the finder also returns the notices of every e-invoice draft it matched (see findPersonalData).
   'ludy_finance.einvoice_notice.correct_text': { kind: 'free_text', handling: 'keep_legal', reason: 'The corrected buyer name or address (or the amount in words) of a 04/SS notice about an issued e-invoice: part of the record of an invoice kept by law (Accounting Law 88/2015, Art. 41), immutable once written, so it is reported as kept and never erased' },
@@ -4614,6 +4614,12 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.portal_update.body_md',
   'ludy_finance.cash_forecast_item.label',
   'ludy_finance.recurring_expense_template.label',
+  'ludy_finance.recurring_sales_invoice.name',
+  'ludy_finance.recurring_sales_invoice.buyer_tax_code',
+  'ludy_finance.recurring_sales_invoice.buyer_name',
+  'ludy_finance.recurring_sales_invoice.buyer_address',
+  'ludy_finance.recurring_sales_invoice.buyer_email',
+  'ludy_finance.recurring_sales_invoice.note',
   'ludy_projects.roadmap_board.title',
   'ludy_projects.roadmap_board.description',
   'ludy_projects.roadmap_item.public_title',
@@ -7872,6 +7878,68 @@ export const personalDataErase = defineCommand({
          WHERE o.org_id = r.org_id AND o.id = r.id AND r.org_id = ${ctx.orgId}::uuid AND ${recurringLabel}
          RETURNING ${freeTextMatch(probe, sql.ref('o.label'))} AS label`.execute(ctx.trx);
       add('ludy_finance.recurring_expense_template.label', recurringTemplates.filter((r) => r.label).length);
+
+      // Recurring sales invoice schedules (#10100, Wave 5C-A1; Refs #10099): mutable operational billing templates
+      // whose buyer fields, note, or name match the person (or point at an erased party). Redact name (bounded to 200 chars)
+      // and null matched buyer fields & note so active schedules never copy erased PII into future e-invoice drafts.
+      const recurringSalesPartyIds = parties.map((p) => p.id);
+      const rsName = freeTextMatch(probe, sql.ref('s.name'));
+      const rsTax = columnMatch('tax_code', probe, sql.ref('s.buyer_tax_code')) ?? sql<boolean>`false`;
+      const rsBuyerName = columnMatch('name', probe, sql.ref('s.buyer_name')) ?? sql<boolean>`false`;
+      const rsBuyerAddr = columnMatch('address', probe, sql.ref('s.buyer_address')) ?? sql<boolean>`false`;
+      const rsBuyerEmail = columnMatch('email', probe, sql.ref('s.buyer_email')) ?? sql<boolean>`false`;
+      const rsNote = freeTextMatch(probe, sql.ref('s.note'));
+      const rsParty =
+        recurringSalesPartyIds.length > 0
+          ? sql<boolean>`s.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
+          : sql<boolean>`false`;
+      const rsNameOld = freeTextMatch(probe, sql.ref('o.name'));
+      const rsTaxOld = columnMatch('tax_code', probe, sql.ref('o.buyer_tax_code')) ?? sql<boolean>`false`;
+      const rsBuyerNameOld = columnMatch('name', probe, sql.ref('o.buyer_name')) ?? sql<boolean>`false`;
+      const rsBuyerAddrOld = columnMatch('address', probe, sql.ref('o.buyer_address')) ?? sql<boolean>`false`;
+      const rsBuyerEmailOld = columnMatch('email', probe, sql.ref('o.buyer_email')) ?? sql<boolean>`false`;
+      const rsNoteOld = freeTextMatch(probe, sql.ref('o.note'));
+      const rsPartyOld =
+        recurringSalesPartyIds.length > 0
+          ? sql<boolean>`o.buyer_party_id = ANY(${recurringSalesPartyIds}::uuid[])`
+          : sql<boolean>`false`;
+      const { rows: recurringSalesRows } = await sql<{
+        name: boolean;
+        buyer_tax_code: boolean;
+        buyer_name: boolean;
+        buyer_address: boolean;
+        buyer_email: boolean;
+        note: boolean;
+      }>`
+        UPDATE ludy_finance.recurring_sales_invoice s
+           SET name = CASE WHEN ${rsName} THEN COALESCE(
+                 NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('s.name'), REDACTED_MARK)}, 200)), ''),
+                 ${REDACTED_MARK}
+               ) ELSE s.name END,
+               buyer_tax_code = CASE WHEN (${rsTax} OR ${rsParty}) THEN NULL ELSE s.buyer_tax_code END,
+               buyer_name = CASE WHEN (${rsBuyerName} OR ${rsParty}) THEN NULL ELSE s.buyer_name END,
+               buyer_address = CASE WHEN (${rsBuyerAddr} OR ${rsParty}) THEN NULL ELSE s.buyer_address END,
+               buyer_email = CASE WHEN (${rsBuyerEmail} OR ${rsParty}) THEN NULL ELSE s.buyer_email END,
+               note = CASE WHEN ${rsNote} THEN NULL ELSE s.note END,
+               updated_at = ${ctx.now}
+          FROM ludy_finance.recurring_sales_invoice o
+         WHERE o.org_id = s.org_id
+           AND o.id = s.id
+           AND s.org_id = ${ctx.orgId}::uuid
+           AND (${rsName} OR ${rsTax} OR ${rsBuyerName} OR ${rsBuyerAddr} OR ${rsBuyerEmail} OR ${rsNote} OR ${rsParty})
+         RETURNING
+           ${rsNameOld} AS name,
+           (${rsTaxOld} OR (${rsPartyOld} AND o.buyer_tax_code IS NOT NULL)) AS buyer_tax_code,
+           (${rsBuyerNameOld} OR (${rsPartyOld} AND o.buyer_name IS NOT NULL)) AS buyer_name,
+           (${rsBuyerAddrOld} OR (${rsPartyOld} AND o.buyer_address IS NOT NULL)) AS buyer_address,
+           (${rsBuyerEmailOld} OR (${rsPartyOld} AND o.buyer_email IS NOT NULL)) AS buyer_email,
+           ${rsNoteOld} AS note`.execute(ctx.trx);
+      add('ludy_finance.recurring_sales_invoice.name', recurringSalesRows.filter((r) => r.name).length);
+      add('ludy_finance.recurring_sales_invoice.buyer_tax_code', recurringSalesRows.filter((r) => r.buyer_tax_code).length);
+      add('ludy_finance.recurring_sales_invoice.buyer_name', recurringSalesRows.filter((r) => r.buyer_name).length);
+      add('ludy_finance.recurring_sales_invoice.buyer_address', recurringSalesRows.filter((r) => r.buyer_address).length);
+      add('ludy_finance.recurring_sales_invoice.buyer_email', recurringSalesRows.filter((r) => r.buyer_email).length);
+      add('ludy_finance.recurring_sales_invoice.note', recurringSalesRows.filter((r) => r.note).length);
 
       // Project cycles whose name or goal quotes the person (#4361): replace mentions bounded to column limits.
       const cycleName = freeTextMatch(probe, sql.ref('c.name'));

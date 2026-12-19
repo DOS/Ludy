@@ -40473,6 +40473,16 @@ export const en = {
         set: 'Create or update a recurring fixed-expense voucher template',
         remove: 'Remove a recurring fixed-expense voucher template',
       },
+      recurring_sales_invoice: {
+        create: 'Create a recurring sales e-invoice draft schedule',
+        update: 'Update a recurring sales e-invoice draft schedule',
+        set_status: 'Change status of a recurring sales e-invoice schedule (active, paused, or ended)',
+        delete: 'Delete a recurring sales e-invoice schedule',
+        run_period: 'Generate an unissued sales e-invoice draft for one billing period',
+        list: 'List recurring sales e-invoice schedules',
+        get: 'View recurring sales e-invoice schedule details and run history',
+        summary: 'View recurring sales e-invoice upcoming billing and unissued draft summary',
+      },
       recurring_expense: {
         generate_drafts: 'Generate unposted monthly voucher drafts from recurring expense templates for approval',
       },

@@ -40497,6 +40497,16 @@ export const vi = {
         set: 'Tạo hoặc cập nhật một mẫu chứng từ chi phí định kỳ',
         remove: 'Xóa một mẫu chứng từ chi phí định kỳ',
       },
+      recurring_sales_invoice: {
+        create: 'Tạo lịch lập bản nháp hóa đơn bán ra định kỳ',
+        update: 'Cập nhật lịch lập bản nháp hóa đơn bán ra định kỳ',
+        set_status: 'Đổi trạng thái hoạt động, tạm dừng hoặc kết thúc của lịch hóa đơn bán ra định kỳ',
+        delete: 'Xóa một lịch hóa đơn bán ra định kỳ',
+        run_period: 'Tạo bản nháp hóa đơn bán ra chưa phát hành cho một kỳ của lịch định kỳ',
+        list: 'Xem danh sách lịch hóa đơn bán ra định kỳ',
+        get: 'Xem chi tiết và lịch sử chạy của một lịch hóa đơn bán ra định kỳ',
+        summary: 'Xem tổng hợp lịch hóa đơn bán ra định kỳ sắp đến hạn và bản nháp chờ phát hành',
+      },
       recurring_expense: {
         generate_drafts: 'Tạo chứng từ chi nháp chờ duyệt cho tháng từ các mẫu chi phí định kỳ',
       },

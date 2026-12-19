@@ -50,6 +50,9 @@ CREATE INDEX IF NOT EXISTS recurring_sales_invoice_org_party_idx
   ON ludy_finance.recurring_sales_invoice (org_id, buyer_party_id)
   WHERE buyer_party_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS recurring_sales_invoice_org_series_idx
+  ON ludy_finance.recurring_sales_invoice (org_id, series_id);
+
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.recurring_sales_invoice');
 
 DROP POLICY IF EXISTS le_scope ON ludy_finance.recurring_sales_invoice;
@@ -95,6 +98,9 @@ CREATE TABLE IF NOT EXISTS ludy_finance.recurring_sales_invoice_run (
 
 CREATE INDEX IF NOT EXISTS recurring_sales_invoice_run_schedule_idx
   ON ludy_finance.recurring_sales_invoice_run (org_id, schedule_id, run_date DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS recurring_sales_invoice_run_le_schedule_idx
+  ON ludy_finance.recurring_sales_invoice_run (org_id, legal_entity_id, schedule_id);
 
 CREATE INDEX IF NOT EXISTS recurring_sales_invoice_run_le_date_idx
   ON ludy_finance.recurring_sales_invoice_run (org_id, legal_entity_id, run_date DESC, id DESC);

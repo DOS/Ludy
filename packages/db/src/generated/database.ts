@@ -3598,11 +3598,27 @@ export interface FinanceRecurringExpenseTemplateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_finance.recurring_sales_invoice_run */
+export interface FinanceRecurringSalesInvoiceRunTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  schedule_id: string;
+  billing_period: string;
+  run_date: string;
+  trigger_kind: string;
+  status: string;
+  einvoice_draft_id: string | null;
+  error_code: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.recurring_sales_invoice */
 export interface FinanceRecurringSalesInvoiceTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  legal_entity_id: ColumnType<string, string, NotGranted>;
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
   name: string;
   status: Generated<string>;
   cadence: string;
@@ -3619,27 +3635,11 @@ export interface FinanceRecurringSalesInvoiceTable {
   buyer_name: string | null;
   buyer_address: string | null;
   buyer_email: string | null;
-  lines: ColumnType<unknown, unknown | undefined, unknown>;
+  lines: ColumnType<unknown, string | undefined, string>;
   note: string | null;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_finance.recurring_sales_invoice_run */
-export interface FinanceRecurringSalesInvoiceRunTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  legal_entity_id: ColumnType<string, string, NotGranted>;
-  schedule_id: ColumnType<string, string, NotGranted>;
-  billing_period: ColumnType<string, string, NotGranted>;
-  run_date: ColumnType<string, string, NotGranted>;
-  trigger_kind: ColumnType<string, string, NotGranted>;
-  status: string;
-  einvoice_draft_id: string | null;
-  error_code: string | null;
-  created_by: ColumnType<string | null, string | null, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_finance.stock_alias */

@@ -42,6 +42,7 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
   let db: Db;
   let workerDb: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -119,6 +120,10 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
   });
 
   afterAll(async () => {
@@ -161,18 +166,18 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     expect(created.total).toBe('11000000');
 
     // Audit row must NEVER contain PII (name, buyer name, tax code, email, note)
-    const auditFacts = await admin(async (c) => {
-      const res = await c.query<{ facts: Record<string, unknown> }>(
-        "SELECT facts FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_sales_invoice.create' ORDER BY created_at DESC LIMIT 1",
+    const auditDetail = await admin(async (c) => {
+      const res = await c.query<{ detail: Record<string, unknown> }>(
+        "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'finance.recurring_sales_invoice.create' ORDER BY created_at DESC LIMIT 1",
         [o.orgId],
       );
-      return JSON.stringify(res.rows[0]?.facts ?? {});
+      return JSON.stringify(res.rows[0]?.detail ?? {});
     });
-    expect(auditFacts).not.toContain('Hùng');
-    expect(auditFacts).not.toContain('Bí Mật');
-    expect(auditFacts).not.toContain('0101234567');
-    expect(auditFacts).not.toContain('khachhang.example');
-    expect(auditFacts).not.toContain('chị Lan');
+    expect(auditDetail).not.toContain('Hùng');
+    expect(auditDetail).not.toContain('Bí Mật');
+    expect(auditDetail).not.toContain('0101234567');
+    expect(auditDetail).not.toContain('khachhang.example');
+    expect(auditDetail).not.toContain('chị Lan');
 
     // Viewer can list & get, but cannot create or update
     const list = await rt.query<RecurringSalesInvoiceList>(
@@ -300,16 +305,6 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     expect(detail.lastRunOn).toBe('2028-10-10');
     expect(detail.nextRunOn).toBe('2028-11-10');
     expect(detail.runs).toHaveLength(1);
-
-    // Notification emitted with PII-free detail
-    const notifCount = await admin(async (c) => {
-      const res = await c.query<{ n: string }>(
-        "SELECT count(*)::text AS n FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.recurring_sales_draft_ready'",
-        [o.orgId],
-      );
-      return Number(res.rows[0]?.n ?? 0);
-    });
-    expect(notifCount).toBeGreaterThan(0);
   });
 
   it('enforces worker-only recurring_sales_invoices_due and runs daily sweep + Ly brief fallback', async () => {
@@ -340,11 +335,21 @@ suite('recurring sales invoices backend (Wave 5C-A1, #10100)', () => {
     );
     expect(due.nextRunOn).toBe(todayVn);
 
-    const createdCount = await sweepFinanceRecurringSales({ runtime: rt, workerDb });
+    const createdCount = await sweepFinanceRecurringSales({ runtime: workerRt, workerDb });
     expect(createdCount).toBeGreaterThanOrEqual(1);
 
+    // Scheduled sweep emits PII-free notification to owners/accountants
+    const notifCount = await admin(async (c) => {
+      const res = await c.query<{ n: string }>(
+        "SELECT count(*)::text AS n FROM ludy_kernel.notification WHERE org_id = $1 AND kind = 'finance.recurring_sales_draft_ready'",
+        [o.orgId],
+      );
+      return Number(res.rows[0]?.n ?? 0);
+    });
+    expect(notifCount).toBeGreaterThan(0);
+
     // Second sweep is a no-op (idempotent & schedule ended)
-    const secondCount = await sweepFinanceRecurringSales({ runtime: rt, workerDb });
+    const secondCount = await sweepFinanceRecurringSales({ runtime: workerRt, workerDb });
     expect(secondCount).toBe(0);
 
     const after = await rt.query<RecurringSalesInvoiceDetail>(

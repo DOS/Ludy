@@ -496,7 +496,7 @@ export const financeRecurringSalesInvoiceCreateCommand = defineCommand({
       seriesId: inserted.series_id,
       buyerKind: inserted.buyer_kind,
       buyerPartyId: inserted.buyer_party_id,
-      lines: normalized.length,
+      lineCount: normalized.length,
       total: plain(computed.total),
     });
 
@@ -591,7 +591,7 @@ export const financeRecurringSalesInvoiceUpdateCommand = defineCommand({
       seriesId: updated.series_id,
       buyerKind: updated.buyer_kind,
       buyerPartyId: updated.buyer_party_id,
-      lines: normalized.length,
+      lineCount: normalized.length,
       total: plain(computed.total),
     });
 
@@ -835,7 +835,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
 
     if (existing && existing.status === 'generated' && existing.einvoice_draft_id !== null) {
       let nextRunOn = schedule.next_run_on;
-      let nextStatus = schedule.status;
+      let nextStatus: RecurringSalesInvoiceStatus = schedule.status;
       if (nextRunOn !== null && billingPeriodForDate(nextRunOn, schedule.cadence) === billingPeriod) {
         nextRunOn = advanceRunDate(nextRunOn, schedule.day_of_month, schedule.cadence, schedule.end_date);
         if (nextRunOn === null && nextStatus === 'active') {
@@ -1001,7 +1001,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
     const nextLastRunOn =
       schedule.last_run_on === null || runDate > schedule.last_run_on ? runDate : schedule.last_run_on;
     let nextRunOn = schedule.next_run_on;
-    let nextStatus = schedule.status;
+    let nextStatus: RecurringSalesInvoiceStatus = schedule.status;
     // Advance next_run_on ONLY when this run billed the exact period that next_run_on points to (never skip unbilled periods).
     if (
       schedule.status === 'active' &&
@@ -1026,28 +1026,30 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       .where('id', '=', schedule.id)
       .execute();
 
-    // Notify finance accountants and org owners/admins (PII-free detail: IDs, period, and VND total only).
-    const [owners, accountants] = await Promise.all([
-      ownersAndAdmins(ctx),
-      financeAccountants(ctx, schedule.legal_entity_id),
-    ]);
-    const recipients = [...new Set([...owners, ...accountants])];
-    if (recipients.length > 0) {
-      await notifyMembers(ctx, {
-        kind: 'finance.recurring_sales_draft_ready',
-        users: recipients,
-        key: `recurring_sales_draft:${schedule.id}:${billingPeriod}`,
-        legalEntityId: schedule.legal_entity_id,
-        detail: {
-          scheduleId: schedule.id,
-          einvoiceDraftId: draftId,
-          billingPeriod,
-          runDate,
-          triggerKind,
-          total: plain(computed.total),
-          currency: schedule.currency,
-        },
-      });
+    // Notify finance accountants and org owners/admins on scheduled system runs (notifyMembers requires a system actor).
+    if (ctx.actor.type === 'system') {
+      const [owners, accountants] = await Promise.all([
+        ownersAndAdmins(ctx),
+        financeAccountants(ctx, schedule.legal_entity_id),
+      ]);
+      const recipients = [...new Set([...owners, ...accountants])];
+      if (recipients.length > 0) {
+        await notifyMembers(ctx, {
+          kind: 'finance.recurring_sales_draft_ready',
+          users: recipients,
+          key: `recurring_sales_draft:${schedule.id}:${billingPeriod}`,
+          legalEntityId: schedule.legal_entity_id,
+          detail: {
+            scheduleId: schedule.id,
+            einvoiceDraftId: draftId,
+            billingPeriod,
+            runDate,
+            triggerKind,
+            total: plain(computed.total),
+            currency: schedule.currency,
+          },
+        });
+      }
     }
 
     ctx.audit({
@@ -1058,7 +1060,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       billingPeriod,
       runDate,
       triggerKind,
-      lines: computed.lines.length,
+      lineCount: computed.lines.length,
       total: plain(computed.total),
       nextRunOn,
       scheduleStatus: nextStatus,
