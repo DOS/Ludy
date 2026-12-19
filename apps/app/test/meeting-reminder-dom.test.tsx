@@ -44,6 +44,7 @@ const state = vi.hoisted(() => ({
   wordingPromise: null as Promise<unknown> | null,
   handoffOk: true,
   handoffs: [] as Array<{ id: string; text: string }>,
+  clearedHandoffs: [] as string[],
   navigated: [] as unknown[],
   navigateResult: null as (() => Promise<unknown>) | null,
   copyOk: true,
@@ -66,7 +67,10 @@ vi.mock('../src/lib/reply-handoff.ts', () => ({
     state.handoffs.push({ id, text });
     return state.handoffOk;
   },
-  takeReplyHandoff: () => null,
+  takeReplyHandoff: (id: string) => {
+    state.clearedHandoffs.push(id);
+    return null;
+  },
 }));
 vi.mock('../src/lib/meeting-delivery-workbench.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/meeting-delivery-workbench.ts')>();
@@ -178,6 +182,7 @@ describe('the reminder panel, clicked (#7504)', () => {
     state.wordingPromise = null;
     state.handoffOk = true;
     state.handoffs = [];
+    state.clearedHandoffs = [];
     state.navigated = [];
     state.navigateResult = null;
     state.copyOk = true;
@@ -394,10 +399,11 @@ describe('the reminder panel, clicked (#7504)', () => {
     vi.restoreAllMocks();
     await dom.teardownScopedDom();
     state.queryClient.clear();
-    state.details = { t1: detail('t1', OPEN, new Date(Date.now() + 120).toISOString()) };
+    state.details = { t1: detail('t1', OPEN, new Date(Date.now() + 300).toISOString()) };
     const timedRoot = await mount();
     await pickItem(timedRoot, 0);
-    await waitUntil(() => timedRoot.querySelector('[data-testid="meeting-reminder-closed"]') !== null, 'closed automatically via expiry tick', 400);
+    await waitUntil(() => !openButton(timedRoot).disabled, 'open enabled before expiry tick');
+    await waitUntil(() => timedRoot.querySelector('[data-testid="meeting-reminder-closed"]') !== null, 'closed automatically via expiry tick', 500);
     expect(openButton(timedRoot).disabled).toBe(true);
     expect(state.handoffs).toEqual([]);
   });
@@ -458,6 +464,7 @@ describe('the reminder panel, clicked (#7504)', () => {
       await Promise.resolve();
     });
     await waitUntil(() => !openButton(root).disabled, 'open unlocked after rejected navigation');
+    expect(state.clearedHandoffs).toEqual(['t1']);
 
     state.navigateResult = null;
     await act(async () => {

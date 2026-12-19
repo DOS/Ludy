@@ -26,7 +26,7 @@ import {
   formatReminderDraftCopy,
   sortReminderItemsByOverdue,
 } from '../lib/meeting-delivery-workbench.ts';
-import { putReplyHandoff } from '../lib/reply-handoff.ts';
+import { putReplyHandoff, takeReplyHandoff } from '../lib/reply-handoff.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 
 // The window can close between two looks: the thread is read again when the panel is seen, never trusted for long.
@@ -228,22 +228,29 @@ function ReminderPanel({
   const open = () => {
     if (openingRef.current || !canOpen || !thread || !draft || inboxSlug === null) return;
     if (isWindowExpired(windowEnd, Date.now())) {
+      setStorageFailed(false);
       setWindowTick((n) => n + 1);
       return;
     }
     openingRef.current = true;
     const reqEpoch = ++openEpochRef.current;
     const reqMeetingId = meetingId;
+    const threadId = thread.id;
     setOpening(true);
     // The text waits for the reply box of that thread (it only exists once the Inbox shows the thread); the address carries the thread, never the text. A second click puts the same text in the same
     // single slot: there is no stored draft to duplicate, and the Send there carries its own key.
-    if (!putReplyHandoff(thread.id, draft.text)) {
+    if (!putReplyHandoff(threadId, draft.text)) {
       openingRef.current = false;
       setStorageFailed(true);
       setOpening(false);
       return;
     }
     setStorageFailed(false);
+    const clearFailedHandoff = () => {
+      if (openEpochRef.current === reqEpoch) {
+        takeReplyHandoff(threadId);
+      }
+    };
     const finish = () => {
       if (openEpochRef.current === reqEpoch) {
         openingRef.current = false;
@@ -254,13 +261,16 @@ function ReminderPanel({
     };
     let navResult: unknown;
     try {
-      navResult = navigate({ to: '/$slug/social/inbox', params: { slug: inboxSlug }, search: { c: thread.id } });
+      navResult = navigate({ to: '/$slug/social/inbox', params: { slug: inboxSlug }, search: { c: threadId } });
     } catch {
+      clearFailedHandoff();
       finish();
       return;
     }
     Promise.resolve(navResult)
-      .catch(() => undefined)
+      .catch(() => {
+        clearFailedHandoff();
+      })
       .finally(finish);
   };
 
