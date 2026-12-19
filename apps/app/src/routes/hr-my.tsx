@@ -42,6 +42,7 @@ import {
 } from '../components/hr-stage11c-cards.tsx';
 import { HrSelfPitAuthorizationCard } from '../components/hr-pit-finalization-self-card.tsx';
 import { HrSelfChatLinkCard } from '../components/hr-self-chat-link-card.tsx';
+import { HrSelfKioskPinCard } from '../components/hr-self-kiosk-pin-card.tsx';
 import { HrSelfCoworkerCard,
   type HrSelfCorrectionPrefill,
   type HrSelfEmploymentLetterDraftPrefill,
@@ -893,6 +894,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               />
             )}
             {linked && <HrSelfShiftsCard enabled={linked} />}
+            {linked && <HrSelfKioskPinCard enabled={linked} />}
             {linked && (
               <Card className="block space-y-4 p-4" data-testid="hr-my-leave-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
