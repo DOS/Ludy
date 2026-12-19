@@ -228,7 +228,6 @@ export function SpeakingStyleCard(props: SpeakingStyleCardProps) {
   useEffect(() => {
     const err = styleQuery.error;
     if (!err || !err.reason || isReadOnly || accessRevoked) return;
-    if (!isSameOnlineTenantEpoch(observedEpochRef.current)) return;
     if (scopeRef.current !== currentScope || !mountedRef.current) return;
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
