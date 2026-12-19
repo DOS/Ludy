@@ -24,6 +24,8 @@ interface MicElement {
   alt?: string;
   width?: number;
   height?: number;
+  disabled?: boolean;
+  focus?: () => void;
   addEventListener: (type: string, listener: () => void) => void;
   setAttribute: (name: string, value: string) => void;
   append: (...items: MicElement[]) => void;
@@ -38,6 +40,7 @@ export interface MicPageDeps {
     top: unknown;
     close: () => void;
     addEventListener: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
   };
   getUserMedia: (() => Promise<MicStream>) | null;
   currentTabId: () => Promise<number | undefined>;
@@ -51,36 +54,123 @@ export interface MicPage {
   dispose: () => void;
 }
 
+export interface ChromeTabsApi {
+  tabs?:
+    | {
+        getCurrent?: (() => Promise<{ id?: number | undefined } | undefined>) | undefined;
+        remove?: ((id: number) => Promise<void>) | undefined;
+      }
+    | undefined;
+}
+
+export function createChromeTabClosers(
+  chromeApi: ChromeTabsApi | undefined,
+): Pick<MicPageDeps, 'currentTabId' | 'removeTab'> {
+  return {
+    currentTabId: async () => {
+      const tabs = chromeApi?.tabs;
+      if (typeof tabs?.getCurrent !== 'function') return undefined;
+      return (await tabs.getCurrent())?.id;
+    },
+    removeTab: async (id) => {
+      const tabs = chromeApi?.tabs;
+      if (typeof tabs?.remove !== 'function') {
+        throw new Error('chrome.tabs.remove unavailable');
+      }
+      await tabs.remove(id);
+    },
+  };
+}
+
 const CLOSE_DELAY_MS = 1600;
+
+function classifyMediaError(err: unknown): 'denied' | 'unavailable' {
+  try {
+    const name = typeof err === 'object' && err !== null ? (err as { name?: unknown }).name : undefined;
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'unavailable';
+  } catch {
+    // Fall back to 'denied' if reading error metadata throws.
+  }
+  return 'denied';
+}
+
+function stopStreamTracks(stream: MicStream): void {
+  try {
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Keep stopping remaining tracks if one track.stop() throws.
+      }
+    }
+  } catch {
+    // Ignore getTracks() or iteration errors so cleanup never traps inFlight.
+  }
+}
 
 export function bootMicPage(deps: MicPageDeps): MicPage | null {
   const { document: doc, window: win } = deps;
-  // Framed by another page: render nothing and never request media devices.
-  if (win.top !== win) return null;
+  // Framed by another page (or cross-origin access denied): render nothing and never request media devices.
+  let isTopWindow = false;
+  try {
+    isTopWindow = win.top === win;
+  } catch {
+    return null;
+  }
+  if (!isTopWindow) return null;
   const root = doc.getElementById('root');
   doc.title = T.micTitle;
 
   let inFlight = false;
   let requestSeq = 0;
   let disposed = false;
+  let closing = false;
   let closeTimer: unknown = null;
+  let closeTimerSeq = 0;
+  let closeButton: MicElement | null = null;
 
-  async function closeThisTab(): Promise<void> {
-    if (closeTimer !== null) deps.clearTimeout(closeTimer);
+  function clearCloseTimer(): void {
+    closeTimerSeq += 1;
+    if (closeTimer === null) return;
+    const handle = closeTimer;
     closeTimer = null;
     try {
-      const id = await deps.currentTabId();
-      if (id !== undefined) {
-        await deps.removeTab(id);
-        return;
-      }
+      deps.clearTimeout(handle);
     } catch {
-      // fall through to window.close()
+      // Ignore timer teardown failures so disposal and close paths still complete.
     }
+  }
+
+  async function closeThisTab(): Promise<void> {
+    if (disposed || closing) return;
+    closing = true;
+    if (closeButton) closeButton.disabled = true;
+    clearCloseTimer();
+    let closed = false;
     try {
-      win.close();
-    } catch {
-      // nothing more to do
+      try {
+        const id = await deps.currentTabId();
+        if (disposed) return;
+        if (id !== undefined) {
+          await deps.removeTab(id);
+          closed = true;
+          return;
+        }
+      } catch {
+        // fall through to window.close()
+      }
+      if (disposed) return;
+      try {
+        win.close();
+        closed = true;
+      } catch {
+        // nothing more to do
+      }
+    } finally {
+      if (!closed && !disposed) {
+        closing = false;
+        if (closeButton) closeButton.disabled = false;
+      }
     }
   }
 
@@ -96,6 +186,7 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
   }
 
   function renderCard(state: MicViewState): void {
+    closeButton = null;
     if (!root) return;
     const card = doc.createElement('div');
     card.className = 'connected-card';
@@ -129,25 +220,42 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
             : T.micPrompt;
 
     card.append(logo, badge, heading, status);
+    let primaryButton: MicElement | null = null;
     if (state === 'granted') {
       const countdown = doc.createElement('p');
       countdown.id = 'close-countdown';
       countdown.className = 'countdown';
       countdown.setAttribute('role', 'status');
       countdown.textContent = T.connectedCountdown.replace('{seconds}', '1');
-      card.append(countdown, button(T.micClose, () => void closeThisTab(), 'mic-close'));
+      closeButton = button(T.micClose, () => void closeThisTab(), 'mic-close');
+      if (closing) closeButton.disabled = true;
+      primaryButton = closeButton;
+      card.append(countdown, closeButton);
     } else if (failed) {
       const actions = doc.createElement('div');
       actions.className = 'actions';
-      if (state === 'denied') actions.append(button(T.micRetry, request, 'mic-retry'));
-      actions.append(button(T.micClose, () => void closeThisTab(), 'mic-close'));
+      if (state === 'denied') {
+        const retryButton = button(T.micRetry, request, 'mic-retry');
+        primaryButton = retryButton;
+        actions.append(retryButton);
+      }
+      closeButton = button(T.micClose, () => void closeThisTab(), 'mic-close');
+      if (closing) closeButton.disabled = true;
+      if (!primaryButton) primaryButton = closeButton;
+      actions.append(closeButton);
       card.append(actions);
     }
     root.replaceChildren(card);
+    try {
+      primaryButton?.focus?.();
+    } catch {
+      // Ignore focus errors in non-interactive or detached environments.
+    }
   }
 
   function request(): void {
-    if (disposed || inFlight) return;
+    if (disposed || inFlight || closing) return;
+    clearCloseTimer();
     if (!deps.getUserMedia) {
       renderCard('unavailable');
       return;
@@ -158,37 +266,54 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
     let pending: Promise<MicStream>;
     try {
       pending = deps.getUserMedia();
-    } catch {
+    } catch (err) {
       inFlight = false;
-      renderCard('denied');
+      renderCard(classifyMediaError(err));
       return;
     }
     pending.then(
       (stream) => {
         // Always release the microphone, even for a stale or disposed request.
-        for (const track of stream.getTracks()) track.stop();
-        if (seq !== requestSeq) return;
-        inFlight = false;
-        if (disposed) return;
+        try {
+          stopStreamTracks(stream);
+        } finally {
+          if (seq === requestSeq) inFlight = false;
+        }
+        if (seq !== requestSeq || disposed || closing) return;
         renderCard('granted');
+        clearCloseTimer();
+        const timerSeq = closeTimerSeq;
         closeTimer = deps.setTimeout(() => {
+          if (timerSeq !== closeTimerSeq) return;
           closeTimer = null;
           void closeThisTab();
         }, CLOSE_DELAY_MS);
       },
-      () => {
+      (err) => {
         if (seq !== requestSeq) return;
         inFlight = false;
-        if (disposed) return;
-        renderCard('denied');
+        if (disposed || closing) return;
+        renderCard(classifyMediaError(err));
       },
     );
   }
 
   function dispose(): void {
+    if (disposed) return;
     disposed = true;
-    if (closeTimer !== null) deps.clearTimeout(closeTimer);
-    closeTimer = null;
+    requestSeq += 1;
+    inFlight = false;
+    clearCloseTimer();
+    try {
+      win.removeEventListener?.('pagehide', dispose);
+    } catch {
+      // Ignore listener teardown failures during page unload.
+    }
+    try {
+      win.removeEventListener?.('beforeunload', dispose);
+    } catch {
+      // Ignore listener teardown failures during page unload.
+    }
   }
   win.addEventListener('pagehide', dispose);
   win.addEventListener('beforeunload', dispose);
@@ -198,14 +323,15 @@ export function bootMicPage(deps: MicPageDeps): MicPage | null {
 }
 
 if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof chrome !== 'undefined') {
+  const tabClosers = createChromeTabClosers(chrome);
   bootMicPage({
     document: document as unknown as MicPageDeps['document'],
     window: window as unknown as MicPageDeps['window'],
     getUserMedia: navigator.mediaDevices?.getUserMedia
       ? () => navigator.mediaDevices.getUserMedia({ audio: true })
       : null,
-    currentTabId: async () => (await chrome.tabs.getCurrent())?.id,
-    removeTab: (id) => chrome.tabs.remove(id),
+    currentTabId: tabClosers.currentTabId,
+    removeTab: tabClosers.removeTab,
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   });
