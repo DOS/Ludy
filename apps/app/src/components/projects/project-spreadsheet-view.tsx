@@ -48,8 +48,24 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import type { TaskStatus } from '../../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc } from '../../lib/api.ts';
+import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import type { TaskGroupSeedPatch } from '../../lib/project-board-grouping.ts';
-import { isOptimisticTaskPending } from '../../lib/project-optimistic.ts';
+import {
+  applyOptimisticTaskCustomFieldPatch,
+  applyOptimisticTaskFieldPatch,
+  applyOptimisticTaskLabelPatch,
+  captureCurrentOrg,
+  commitOptimisticTaskFieldBaseline,
+  finishOptimisticTaskFieldPatch,
+  invalidateClientProjectQueries,
+  isOptimisticTaskPending,
+  isSameProjectOrgEpoch,
+  readLatestTaskRevision,
+  rollbackOptimisticTaskFieldPatch,
+  serializeTaskMutation,
+  updateOptimisticTaskRevision,
+  type OptimisticFieldContext,
+} from '../../lib/project-optimistic.ts';
 import {
   DEFAULT_PROJECT_DISPLAY_PREFS,
   useCollapsedListGroups,
@@ -100,7 +116,7 @@ import {
   InlinePriorityEditor,
 } from '../project-inline-meta-editors.tsx';
 import { refreshProjectQueries, seatOptionLabel } from '../project-task-dialog.tsx';
-import { isTaskStaleRevision, taskRevisionPrecondition } from '../task-checklist.tsx';
+import { taskRevisionPrecondition } from '../task-checklist.tsx';
 import { Empty, ErrorText } from '../ui.tsx';
 
 const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
@@ -166,11 +182,13 @@ export interface ProjectSpreadsheetViewProps {
 }
 
 function InlineSpreadsheetTitleCell({
+  projectId,
   task,
   canEdit,
   onEditTask,
   onTitleSaved,
 }: {
+  projectId: string;
   task: ProjectTaskCard;
   canEdit: boolean;
   onEditTask: (task: ProjectTaskCard) => void;
@@ -186,17 +204,83 @@ function InlineSpreadsheetTitleCell({
   const displayTitle = taskTitleText(task);
   const hiddenWarning = editing ? taskTitleHidden({ title: draft, tainted: task.tainted }) : null;
 
-  const updateTitle = useMutation(
-    orpc.tasks.update.mutationOptions({
-      onSuccess: () => {
-        void refreshProjectQueries();
-      },
-      onError: (err) => {
-        if (isTaskStaleRevision(err)) void refreshProjectQueries();
-        toast(errorMessage(err), 'error');
-      },
-    }),
-  );
+  type TitleUpdatePayload = {
+    id: string;
+    title: string;
+    expectedRevision?: number | undefined;
+    idempotencyKey: string;
+  };
+  type TitleUpdateVars = {
+    taskId: string;
+    projectId: string;
+    title: string;
+    fallbackRevision?: number | undefined;
+    idempotencyKey: string;
+    originOrg: string | null;
+    originEpoch: number;
+  };
+  type TaskUpdateResult = { revision?: number | undefined };
+
+  const baseUpdateTask = orpc.tasks.update.mutationOptions();
+  const updateTitle = useMutation<TaskUpdateResult | undefined, unknown, TitleUpdateVars, OptimisticFieldContext>({
+    ...(baseUpdateTask.mutationKey ? { mutationKey: baseUpdateTask.mutationKey } : {}),
+    mutationFn: (vars) =>
+      serializeTaskMutation(activeQueryClient, vars.taskId, async () => {
+        if (!isSameProjectOrgEpoch(activeQueryClient, vars)) return undefined;
+        const latestRev = readLatestTaskRevision(
+          activeQueryClient,
+          vars.taskId,
+          vars.fallbackRevision,
+          vars.projectId,
+          vars.originOrg,
+        );
+        const payload: TitleUpdatePayload = {
+          id: vars.taskId,
+          title: vars.title,
+          ...taskRevisionPrecondition(latestRev),
+          idempotencyKey: vars.idempotencyKey,
+        };
+        if (typeof baseUpdateTask.mutationFn === 'function') {
+          return (baseUpdateTask.mutationFn as (v: TitleUpdatePayload) => Promise<TaskUpdateResult>)(payload);
+        }
+        return orpc.tasks.update.call(payload);
+      }),
+    onMutate: (vars) =>
+      applyOptimisticTaskFieldPatch(activeQueryClient, {
+        taskId: vars.taskId,
+        projectId: vars.projectId,
+        field: 'title',
+        patch: { title: vars.title },
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+      }),
+    onSuccess: (res, vars, ctx) => {
+      if (!isSameProjectOrgEpoch(activeQueryClient, vars) || !isSameProjectOrgEpoch(activeQueryClient, ctx)) {
+        return;
+      }
+      if (typeof res?.revision === 'number') {
+        updateOptimisticTaskRevision(activeQueryClient, vars.taskId, res.revision, vars.projectId, vars.originOrg);
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { title: vars.title });
+    },
+    onError: (err, vars, ctx) => {
+      if (!isSameProjectOrgEpoch(activeQueryClient, vars) || !isSameProjectOrgEpoch(activeQueryClient, ctx)) {
+        return;
+      }
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
+        invalidateClientProjectQueries(
+          activeQueryClient,
+          refreshProjectQueries,
+          vars.originOrg,
+          vars.originEpoch,
+        );
+      });
+    },
+  });
 
   useEffect(() => {
     if (!editing) setDraft(task.title);
@@ -214,10 +298,13 @@ function InlineSpreadsheetTitleCell({
       return;
     }
     updateTitle.mutate({
-      id: task.id,
+      taskId: task.id,
+      projectId,
       title: trimmed,
-      ...taskRevisionPrecondition(task.revision),
+      fallbackRevision: task.revision,
       idempotencyKey: crypto.randomUUID(),
+      originOrg: captureCurrentOrg(),
+      originEpoch: getCacheEpoch(activeQueryClient),
     });
   };
 
@@ -235,7 +322,6 @@ function InlineSpreadsheetTitleCell({
             type="text"
             autoFocus
             value={draft}
-            disabled={updateTitle.isPending}
             aria-label={t('spreadsheet.editTitleAria', { title: displayTitle })}
             data-testid={`spreadsheet-title-input-${task.id}`}
             onChange={(e) => setDraft(e.target.value)}
@@ -276,7 +362,6 @@ function InlineSpreadsheetTitleCell({
             setDraft(task.title);
             setEditing(true);
           }}
-          disabled={updateTitle.isPending}
           aria-label={t('spreadsheet.editTitleAria', { title: displayTitle })}
           data-testid={`spreadsheet-title-trigger-${task.id}`}
           className="inline-flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
@@ -500,16 +585,61 @@ function InlineSpreadsheetIssueTypeCell({
   const editable = canEdit && !task.checkedOut && !pendingCreate;
   const label = t(`softwareMeta.issueTypes.${current}`);
 
-  const setMetadata = useMutation(
-    orpc.projects.task.setMetadata.mutationOptions({
-      onSuccess: () => {
-        void refreshProjectQueries();
-      },
-      onError: (err) => {
-        toast(errorMessage(err), 'error');
-      },
-    }),
-  );
+  type IssueTypePayload = {
+    projectId: string;
+    taskId: string;
+    issueType: ProjectTaskIssueType;
+    idempotencyKey: string;
+  };
+  type IssueTypeVars = {
+    payload: IssueTypePayload;
+    originOrg: string | null;
+    originEpoch: number;
+  };
+  const baseSetMetadata = orpc.projects.task.setMetadata.mutationOptions();
+  const setMetadata = useMutation<unknown, unknown, IssueTypeVars, OptimisticFieldContext>({
+    ...(baseSetMetadata.mutationKey ? { mutationKey: baseSetMetadata.mutationKey } : {}),
+    mutationFn: (vars) =>
+      serializeTaskMutation(activeQueryClient, vars.payload.taskId, async () => {
+        if (!isSameProjectOrgEpoch(activeQueryClient, vars)) return undefined;
+        if (typeof baseSetMetadata.mutationFn === 'function') {
+          return (baseSetMetadata.mutationFn as (v: IssueTypePayload) => Promise<unknown>)(vars.payload);
+        }
+        return orpc.projects.task.setMetadata.call(vars.payload);
+      }),
+    onMutate: (vars) =>
+      applyOptimisticTaskFieldPatch(activeQueryClient, {
+        taskId: vars.payload.taskId,
+        projectId: vars.payload.projectId,
+        field: 'issueType',
+        patch: { issueType: vars.payload.issueType },
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+      }),
+    onSuccess: (_data, vars, ctx) => {
+      if (!isSameProjectOrgEpoch(activeQueryClient, vars) || !isSameProjectOrgEpoch(activeQueryClient, ctx)) {
+        return;
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx, { issueType: vars.payload.issueType });
+    },
+    onError: (err, vars, ctx) => {
+      if (!isSameProjectOrgEpoch(activeQueryClient, vars) || !isSameProjectOrgEpoch(activeQueryClient, ctx)) {
+        return;
+      }
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
+      toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
+        invalidateClientProjectQueries(
+          activeQueryClient,
+          refreshProjectQueries,
+          vars.originOrg,
+          vars.originEpoch,
+        );
+      });
+    },
+  });
 
   const renderBadge = () =>
     current === 'task' ? (
@@ -534,7 +664,6 @@ function InlineSpreadsheetIssueTypeCell({
         render={
           <button
             type="button"
-            disabled={setMetadata.isPending}
             className="inline-flex min-h-11 items-center rounded-md px-1.5 text-xs transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50 md:min-h-7"
           />
         }
@@ -565,10 +694,14 @@ function InlineSpreadsheetIssueTypeCell({
                     return;
                   }
                   setMetadata.mutate({
-                    projectId,
-                    taskId: task.id,
-                    issueType: kind,
-                    idempotencyKey: crypto.randomUUID(),
+                    payload: {
+                      projectId,
+                      taskId: task.id,
+                      issueType: kind,
+                      idempotencyKey: crypto.randomUUID(),
+                    },
+                    originOrg: captureCurrentOrg(),
+                    originEpoch: getCacheEpoch(activeQueryClient),
                   });
                 }}
                 className={cn(
@@ -842,25 +975,76 @@ function InlineSpreadsheetLabelsCell({
 }) {
   const t = useTranslations('projects');
   const activeQueryClient = useQueryClient();
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
   const [open, setOpen] = useState(false);
   const taskLabels = task.labels ?? [];
   const taskLabelIds = new Set(taskLabels.map((l) => l.id));
   const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
   const editable = canEdit && !task.checkedOut && !pendingCreate && labels.length > 0;
 
-  const toggleLabel = useMutation({
-    mutationFn: ({ labelId, present }: { labelId: string; present: boolean }) =>
-      clientForOrg(slug).projects.task.bulkUpdate({
-        projectId,
-        taskIds: [task.id],
-        ...(present ? { removeLabelIds: [labelId] } : { addLabelIds: [labelId] }),
-        idempotencyKey: crypto.randomUUID(),
+  type ToggleLabelVars = {
+    label: ProjectLabel;
+    present: boolean;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+  };
+  const toggleLabel = useMutation<unknown, unknown, ToggleLabelVars, OptimisticFieldContext>({
+    mutationFn: (vars) =>
+      serializeTaskMutation(activeQueryClient, task.id, async () => {
+        if (!isSameProjectOrgEpoch(activeQueryClient, vars) || activeSlugRef.current !== vars.originSlug) {
+          return undefined;
+        }
+        return clientForOrg(vars.originSlug).projects.task.bulkUpdate({
+          projectId,
+          taskIds: [task.id],
+          ...(vars.present ? { removeLabelIds: [vars.label.id] } : { addLabelIds: [vars.label.id] }),
+          idempotencyKey: crypto.randomUUID(),
+        });
       }),
-    onSuccess: () => {
-      void refreshProjectQueries();
+    onMutate: (vars) =>
+      applyOptimisticTaskLabelPatch(activeQueryClient, {
+        projectId,
+        taskId: task.id,
+        labelId: vars.label.id,
+        label: vars.label,
+        action: vars.present ? 'remove' : 'add',
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+      }),
+    onSuccess: (_data, vars, ctx) => {
+      if (
+        !isSameProjectOrgEpoch(activeQueryClient, vars) ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeSlugRef.current !== vars.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx);
     },
-    onError: (err) => {
+    onError: (err, vars, ctx) => {
+      if (
+        !isSameProjectOrgEpoch(activeQueryClient, vars) ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeSlugRef.current !== vars.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
+        if (activeSlugRef.current === vars.originSlug) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            vars.originOrg,
+            vars.originEpoch,
+          );
+        }
+      });
     },
   });
 
@@ -923,10 +1107,15 @@ function InlineSpreadsheetLabelsCell({
               <label key={lbl.id} className="flex min-h-11 cursor-pointer items-center gap-2 rounded px-1 text-xs hover:bg-muted/50 md:min-h-7">
                 <Checkbox
                   checked={checked}
-                  disabled={toggleLabel.isPending}
                   onCheckedChange={() => {
                     if (!isOptimisticTaskPending(activeQueryClient, task.id)) {
-                      toggleLabel.mutate({ labelId: lbl.id, present: checked });
+                      toggleLabel.mutate({
+                        label: lbl,
+                        present: checked,
+                        originOrg: captureCurrentOrg(),
+                        originEpoch: getCacheEpoch(activeQueryClient),
+                        originSlug: activeSlugRef.current,
+                      });
                     }
                   }}
                 />
@@ -964,6 +1153,8 @@ function InlineSpreadsheetCustomFieldCell({
 }) {
   const t = useTranslations('projects');
   const activeQueryClient = useQueryClient();
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<CustomFieldInputDraft>(() => draftFromTaskCustomFieldValue(value));
   const [errorKind, setErrorKind] = useState<'url' | 'money' | null>(null);
@@ -973,23 +1164,69 @@ function InlineSpreadsheetCustomFieldCell({
     setOptimisticBool(null);
   }, [value?.boolValue]);
 
-  const setCustomField = useMutation({
-    mutationFn: (nextValue: ProjectCustomFieldWriteValue | null) =>
-      clientForOrg(slug).projects.task.setCustomField({
+  type CustomFieldVars = {
+    nextValue: ProjectCustomFieldWriteValue | null;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+  };
+  const setCustomField = useMutation<unknown, unknown, CustomFieldVars, OptimisticFieldContext>({
+    mutationFn: (vars) =>
+      serializeTaskMutation(activeQueryClient, task.id, async () => {
+        if (!isSameProjectOrgEpoch(activeQueryClient, vars) || activeSlugRef.current !== vars.originSlug) {
+          return undefined;
+        }
+        return clientForOrg(vars.originSlug).projects.task.setCustomField({
+          projectId,
+          taskId: task.id,
+          fieldId: field.id,
+          value: vars.nextValue,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }),
+    onMutate: (vars) =>
+      applyOptimisticTaskCustomFieldPatch(activeQueryClient, {
         projectId,
         taskId: task.id,
         fieldId: field.id,
-        value: nextValue,
-        idempotencyKey: crypto.randomUUID(),
+        field,
+        value: vars.nextValue,
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
       }),
-    onSuccess: () => {
-      setOpen(false);
-      setErrorKind(null);
-      void refreshProjectQueries();
+    onSuccess: (_data, vars, ctx) => {
+      if (
+        !isSameProjectOrgEpoch(activeQueryClient, vars) ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeSlugRef.current !== vars.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticTaskFieldBaseline(activeQueryClient, ctx);
     },
-    onError: (err) => {
+    onError: (err, vars, ctx) => {
+      if (
+        !isSameProjectOrgEpoch(activeQueryClient, vars) ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeSlugRef.current !== vars.originSlug
+      ) {
+        return;
+      }
       setOptimisticBool(null);
+      rollbackOptimisticTaskFieldPatch(activeQueryClient, ctx);
       toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, vars, ctx) => {
+      finishOptimisticTaskFieldPatch(activeQueryClient, ctx, () => {
+        if (activeSlugRef.current === vars.originSlug) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            vars.originOrg,
+            vars.originEpoch,
+          );
+        }
+      });
     },
   });
 
@@ -1062,7 +1299,6 @@ function InlineSpreadsheetCustomFieldCell({
         role="checkbox"
         aria-checked={checked}
         aria-label={`${field.name}: ${boolLabel} (${titleText})`}
-        disabled={setCustomField.isPending}
         data-testid={`spreadsheet-cf-cell-${task.id}-${field.id}`}
         onClick={(e) => {
           e.stopPropagation();
@@ -1073,7 +1309,12 @@ function InlineSpreadsheetCustomFieldCell({
             return;
           }
           setOptimisticBool(next);
-          setCustomField.mutate({ boolValue: next });
+          setCustomField.mutate({
+            nextValue: { boolValue: next },
+            originOrg: captureCurrentOrg(),
+            originEpoch: getCacheEpoch(activeQueryClient),
+            originSlug: activeSlugRef.current,
+          });
         }}
         className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-1.5 text-xs text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7"
       >
@@ -1104,12 +1345,17 @@ function InlineSpreadsheetCustomFieldCell({
     }
     setErrorKind(null);
     const writeVal = draftToCustomFieldWriteValue(field.fieldType, draft);
+    setOpen(false);
     if (onCustomFieldSaved) {
       onCustomFieldSaved(task.id, field.id, writeVal);
-      setOpen(false);
       return;
     }
-    setCustomField.mutate(writeVal);
+    setCustomField.mutate({
+      nextValue: writeVal,
+      originOrg: captureCurrentOrg(),
+      originEpoch: getCacheEpoch(activeQueryClient),
+      originSlug: activeSlugRef.current,
+    });
   };
 
   return (
@@ -1161,7 +1407,6 @@ function InlineSpreadsheetCustomFieldCell({
               idPrefix={`spreadsheet-${task.id}`}
               field={field}
               draft={draft}
-              disabled={setCustomField.isPending}
               errorKind={errorKind}
               onChange={(nextDraft) => {
                 setDraft(nextDraft);
@@ -1174,7 +1419,6 @@ function InlineSpreadsheetCustomFieldCell({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={setCustomField.isPending}
                 onClick={() => setOpen(false)}
                 className="min-h-11 md:min-h-8"
               >
@@ -1183,7 +1427,6 @@ function InlineSpreadsheetCustomFieldCell({
               <Button
                 type="submit"
                 size="sm"
-                loading={setCustomField.isPending}
                 data-testid={`spreadsheet-cf-save-${task.id}-${field.id}`}
                 className="min-h-11 md:min-h-8"
               >
@@ -1530,6 +1773,7 @@ export function ProjectSpreadsheetView({
       case 'title':
         return (
           <InlineSpreadsheetTitleCell
+            projectId={projectId}
             task={task}
             canEdit={canEdit}
             onEditTask={onEditTask}

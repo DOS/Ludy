@@ -3,16 +3,23 @@
 // per-task serialized write queues, and snapshot rollback for Projects (#9216).
 import type {
   ProjectBoard,
+  ProjectBulkCustomFieldUpdateItem,
+  ProjectColumn,
+  ProjectCustomField,
+  ProjectCustomFieldWriteValue,
   ProjectLabel,
   ProjectMilestone,
   ProjectTaskCard,
+  ProjectTaskCustomFieldValue,
   ProjectTaskIssueType,
   ProjectTaskPriority,
+  ProjectTimeline,
   TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import type { TaskStatus } from './agents.ts';
 import * as apiModule from './api.ts';
+import { getCacheEpoch } from './cache-epoch.ts';
 import { getCurrentOrg as getHttpCurrentOrg } from './http-fetch.ts';
 
 function liveOrpc(): unknown {
@@ -43,6 +50,26 @@ export function isSameOrgContext(originOrg: string | null | undefined): boolean 
   return captureCurrentOrg() === originOrg;
 }
 
+export interface ProjectOrgEpochGuard {
+  originOrg: string | null;
+  originEpoch: number;
+}
+
+export function captureProjectOrgEpoch(client: QueryClient): ProjectOrgEpochGuard {
+  return {
+    originOrg: captureCurrentOrg(),
+    originEpoch: getCacheEpoch(client),
+  };
+}
+
+export function isSameProjectOrgEpoch(
+  client: QueryClient,
+  guard: ProjectOrgEpochGuard | undefined,
+): boolean {
+  if (!guard) return true;
+  return isSameOrgContext(guard.originOrg) && getCacheEpoch(client) === guard.originEpoch;
+}
+
 function orgScopeKey(originOrg: string | null | undefined): string {
   const resolved = originOrg !== undefined ? originOrg : captureCurrentOrg();
   return resolved === null ? '__no_org__' : `org:${resolved}`;
@@ -52,12 +79,39 @@ function taskScopeKey(taskId: string, originOrg: string | null | undefined): str
   return `${orgScopeKey(originOrg)}::${taskId}`;
 }
 
-export type OptimisticTaskField = 'priority' | 'assigneePositionId' | 'milestone' | 'due';
+export type OptimisticTaskField =
+  | 'priority'
+  | 'assigneePositionId'
+  | 'milestone'
+  | 'due'
+  | 'storyPoints'
+  | 'cycleId'
+  | 'dates'
+  | 'title'
+  | 'issueType'
+  | 'column'
+  | 'labels'
+  | 'customFields';
+
+type TaskLabelItem = NonNullable<ProjectTaskCard['labels']>[number];
+
+interface LabelBaselineSnapshot {
+  existed: boolean;
+  label: TaskLabelItem | null;
+}
+
+interface TimelineDatesSnapshot {
+  startOn: string | null;
+  due: string | null;
+}
 
 interface FieldBaseline {
   pendingCount: number;
   latestToken: number;
   snapshots: Map<string, Partial<ProjectTaskCard>>;
+  timelineSnapshots?: Map<string, TimelineDatesSnapshot>;
+  labelSnapshots?: Map<string, LabelBaselineSnapshot>;
+  customFieldSnapshots?: Map<string, ProjectTaskCustomFieldValue | null>;
 }
 
 interface TrackedRevisionEntry {
@@ -105,8 +159,19 @@ export function projectBoardRootKey(): QueryKey {
   return Array.isArray(candidate) ? candidate : ['projects', 'board'];
 }
 
+export function projectTimelineRootKey(): QueryKey {
+  const timelineApi = (liveOrpc() as { projects?: { timeline?: { key?: () => QueryKey } } } | undefined)?.projects
+    ?.timeline;
+  const candidate = typeof timelineApi?.key === 'function' ? timelineApi.key() : undefined;
+  return Array.isArray(candidate) ? candidate : ['projects', 'timeline'];
+}
+
 export function cancelProjectBoardQueries(client: QueryClient): void {
   void client.cancelQueries({ queryKey: projectBoardRootKey() });
+}
+
+export function cancelProjectTimelineQueries(client: QueryClient): void {
+  void client.cancelQueries({ queryKey: projectTimelineRootKey() });
 }
 
 export function beginProjectBoardWave(
@@ -138,8 +203,10 @@ export function invalidateClientProjectQueries(
   client: QueryClient,
   refreshDefault: () => Promise<void>,
   originOrg?: string | null,
+  originEpoch?: number,
 ): void {
   if (!isSameOrgContext(originOrg)) return;
+  if (originEpoch !== undefined && getCacheEpoch(client) !== originEpoch) return;
   if (client === liveDefaultQueryClient()) {
     void refreshDefault();
     return;
@@ -172,8 +239,29 @@ function matchingBoardEntries(
   return matched;
 }
 
-function fieldKey(taskId: string, field: OptimisticTaskField): string {
-  return `${taskId}::${field}`;
+function matchingTimelineEntries(
+  client: QueryClient,
+  opts: { projectId?: string | undefined; taskId?: string | undefined },
+): Array<[QueryKey, ProjectTimeline]> {
+  const entries = client.getQueriesData<ProjectTimeline>({ queryKey: projectTimelineRootKey() });
+  const matched: Array<[QueryKey, ProjectTimeline]> = [];
+  for (const [key, data] of entries) {
+    if (!data || !Array.isArray(data.tasks)) continue;
+    if (opts.projectId !== undefined && data.project?.id !== opts.projectId) continue;
+    if (opts.taskId !== undefined && !data.tasks.some((item) => item.id === opts.taskId)) continue;
+    matched.push([key, data]);
+  }
+  return matched;
+}
+
+function fieldScopeKey(
+  taskId: string,
+  field: OptimisticTaskField,
+  originOrg: string | null | undefined,
+  subKey?: string | undefined,
+): string {
+  const base = `${taskScopeKey(taskId, originOrg)}::${field}`;
+  return subKey ? `${base}::${subKey}` : base;
 }
 
 function extractFieldSnapshot(
@@ -192,6 +280,35 @@ function extractFieldSnapshot(
       };
     case 'due':
       return { due: task.due };
+    case 'storyPoints':
+      return task.storyPoints !== undefined ? { storyPoints: task.storyPoints } : {};
+    case 'cycleId':
+      return task.cycleId !== undefined ? { cycleId: task.cycleId } : {};
+    case 'dates':
+      return {
+        ...(task.startOn !== undefined ? { startOn: task.startOn } : {}),
+        due: task.due,
+      };
+    case 'title':
+      return { title: task.title };
+    case 'issueType':
+      return task.issueType !== undefined ? { issueType: task.issueType } : {};
+    case 'column':
+      return {
+        status: task.status,
+        ...(task.columnId !== undefined ? { columnId: task.columnId } : {}),
+      };
+    case 'labels':
+      return task.labels !== undefined ? { labels: task.labels.map((item) => ({ ...item })) } : {};
+    case 'customFields':
+      return task.customFields !== undefined
+        ? {
+            customFields: task.customFields.map((item) => ({
+              ...item,
+              optionKeys: item.optionKeys ? [...item.optionKeys] : null,
+            })),
+          }
+        : {};
   }
 }
 
@@ -212,6 +329,57 @@ function applyFieldRestore(
   if (field === 'due') {
     return { ...task, due: saved.due ?? null };
   }
+  if (field === 'storyPoints') {
+    const next: ProjectTaskCard = { ...task };
+    if ('storyPoints' in saved) next.storyPoints = saved.storyPoints ?? null;
+    else delete next.storyPoints;
+    return next;
+  }
+  if (field === 'cycleId') {
+    const next: ProjectTaskCard = { ...task };
+    if ('cycleId' in saved) next.cycleId = saved.cycleId ?? null;
+    else delete next.cycleId;
+    return next;
+  }
+  if (field === 'dates') {
+    const next: ProjectTaskCard = { ...task, due: saved.due ?? null };
+    if ('startOn' in saved) next.startOn = saved.startOn ?? null;
+    else delete next.startOn;
+    return next;
+  }
+  if (field === 'title') {
+    return { ...task, title: saved.title ?? task.title };
+  }
+  if (field === 'issueType') {
+    if (saved.issueType !== undefined) return { ...task, issueType: saved.issueType };
+    const next: ProjectTaskCard = { ...task };
+    delete next.issueType;
+    return next;
+  }
+  if (field === 'column') {
+    const next: ProjectTaskCard = { ...task, status: saved.status ?? task.status };
+    if ('columnId' in saved) next.columnId = saved.columnId ?? null;
+    else delete next.columnId;
+    return next;
+  }
+  if (field === 'labels') {
+    const next: ProjectTaskCard = { ...task };
+    if (saved.labels !== undefined) next.labels = saved.labels.map((item) => ({ ...item }));
+    else delete next.labels;
+    return next;
+  }
+  if (field === 'customFields') {
+    const next: ProjectTaskCard = { ...task };
+    if (saved.customFields !== undefined) {
+      next.customFields = saved.customFields.map((item) => ({
+        ...item,
+        optionKeys: item.optionKeys ? [...item.optionKeys] : null,
+      }));
+    } else {
+      delete next.customFields;
+    }
+    return next;
+  }
   const next: ProjectTaskCard = { ...task };
   if ('milestoneId' in saved) next.milestoneId = saved.milestoneId ?? null;
   else delete next.milestoneId;
@@ -220,17 +388,80 @@ function applyFieldRestore(
   return next;
 }
 
+function cloneCustomFieldValue(
+  entry: ProjectTaskCustomFieldValue | null | undefined,
+): ProjectTaskCustomFieldValue | null {
+  if (!entry) return null;
+  return {
+    ...entry,
+    optionKeys: entry.optionKeys ? [...entry.optionKeys] : null,
+  };
+}
+
+export function buildOptimisticCustomFieldValue(
+  field: Pick<ProjectCustomField, 'id' | 'key' | 'name' | 'fieldType' | 'showOnCard' | 'showInPortal'>,
+  writeValue: ProjectCustomFieldWriteValue | null,
+): ProjectTaskCustomFieldValue | null {
+  if (writeValue === null) return null;
+  return {
+    fieldId: field.id,
+    key: field.key,
+    name: field.name,
+    fieldType: field.fieldType,
+    showOnCard: field.showOnCard,
+    showInPortal: field.showInPortal,
+    textValue: writeValue.textValue ?? null,
+    numericValue: writeValue.numericValue ?? null,
+    currencyCode: writeValue.currencyCode ?? null,
+    dateValue: writeValue.dateValue ?? null,
+    boolValue: writeValue.boolValue ?? null,
+    optionKeys: writeValue.optionKeys ? [...writeValue.optionKeys] : null,
+  };
+}
+
+function applyLabelSnapshotRestore(
+  task: ProjectTaskCard,
+  labelId: string,
+  saved: LabelBaselineSnapshot,
+): ProjectTaskCard {
+  const currentLabels = task.labels ?? [];
+  if (saved.existed && saved.label) {
+    if (currentLabels.some((item) => item.id === labelId)) return task;
+    return { ...task, labels: [...currentLabels, { ...saved.label }] };
+  }
+  if (!currentLabels.some((item) => item.id === labelId)) return task;
+  return { ...task, labels: currentLabels.filter((item) => item.id !== labelId) };
+}
+
+function applyCustomFieldSnapshotRestore(
+  task: ProjectTaskCard,
+  fieldId: string,
+  saved: ProjectTaskCustomFieldValue | null,
+): ProjectTaskCard {
+  const base = (task.customFields ?? []).filter((entry) => entry.fieldId !== fieldId);
+  if (!saved) {
+    return { ...task, customFields: base };
+  }
+  const cloned = cloneCustomFieldValue(saved);
+  return { ...task, customFields: cloned ? [...base, cloned] : base };
+}
+
 export interface OptimisticFieldContext {
   taskId: string;
   projectId?: string | undefined;
   field: OptimisticTaskField;
+  subKey?: string | undefined;
   token: number;
   originOrg: string | null;
+  originEpoch: number;
+  committedPatch?: Partial<ProjectTaskCard> | undefined;
+  committedLabel?: { action: 'add' | 'remove'; label: TaskLabelItem | null } | undefined;
+  committedCustomField?: ProjectTaskCustomFieldValue | null | undefined;
 }
 
 /**
- * Applies a 0ms optimistic single-field patch to all cached ProjectBoard queries for the task
- * while recording a pre-wave field baseline and concurrency token for safe rollback.
+ * Applies a 0ms optimistic single-field patch to all cached ProjectBoard queries (and ProjectTimeline
+ * queries for `dates`) while recording a pre-wave field baseline and concurrency token for safe rollback.
  */
 export function applyOptimisticTaskFieldPatch(
   client: QueryClient,
@@ -238,15 +469,20 @@ export function applyOptimisticTaskFieldPatch(
     taskId: string;
     projectId?: string | undefined;
     field: OptimisticTaskField;
+    subKey?: string | undefined;
     patch: Partial<ProjectTaskCard>;
+    beginWave?: boolean | undefined;
+    cancelQueries?: boolean | undefined;
     originOrg?: string | null | undefined;
+    originEpoch?: number | undefined;
   },
 ): OptimisticFieldContext {
   const originOrg = opts.originOrg !== undefined ? opts.originOrg : captureCurrentOrg();
+  const originEpoch = opts.originEpoch !== undefined ? opts.originEpoch : getCacheEpoch(client);
   const state = trackerFor(client);
   state.tokenSeq += 1;
   const token = state.tokenSeq;
-  const key = fieldKey(opts.taskId, opts.field);
+  const key = fieldScopeKey(opts.taskId, opts.field, originOrg, opts.subKey);
   let baseline = state.fields.get(key);
   if (!baseline) {
     baseline = {
@@ -259,18 +495,29 @@ export function applyOptimisticTaskFieldPatch(
   baseline.pendingCount += 1;
   baseline.latestToken = token;
 
-  beginProjectBoardWave(client, originOrg);
-  if (!isSameOrgContext(originOrg)) {
+  if (opts.beginWave !== false) {
+    beginProjectBoardWave(client, originOrg);
+  }
+  if (!isSameOrgContext(originOrg) || getCacheEpoch(client) !== originEpoch) {
     return {
       taskId: opts.taskId,
       projectId: opts.projectId,
       field: opts.field,
+      subKey: opts.subKey,
       token,
       originOrg,
+      originEpoch,
+      committedPatch: opts.patch,
     };
   }
 
-  cancelProjectBoardQueries(client);
+  if (opts.cancelQueries !== false) {
+    cancelProjectBoardQueries(client);
+    if (opts.field === 'dates') {
+      cancelProjectTimelineQueries(client);
+    }
+  }
+
   const entries = matchingBoardEntries(client, {
     projectId: opts.projectId,
     taskId: opts.taskId,
@@ -297,29 +544,389 @@ export function applyOptimisticTaskFieldPatch(
     });
   }
 
+  if (opts.field === 'dates') {
+    if (!baseline.timelineSnapshots) {
+      baseline.timelineSnapshots = new Map();
+    }
+    const timelineEntries = matchingTimelineEntries(client, {
+      projectId: opts.projectId,
+      taskId: opts.taskId,
+    });
+    const hasStartOn = Object.prototype.hasOwnProperty.call(opts.patch, 'startOn');
+    const hasDue = Object.prototype.hasOwnProperty.call(opts.patch, 'due');
+    for (const [queryKey, timeline] of timelineEntries) {
+      if (client.getQueryData(queryKey) === undefined) continue;
+      const kHash = hashKey(queryKey);
+      const existingTask = timeline.tasks.find((item) => item.id === opts.taskId);
+      if (!existingTask) continue;
+      if (!baseline.timelineSnapshots.has(kHash)) {
+        baseline.timelineSnapshots.set(kHash, {
+          startOn: existingTask.startOn,
+          due: existingTask.due,
+        });
+      }
+      client.setQueryData<ProjectTimeline>(queryKey, (current) => {
+        if (!current || (opts.projectId !== undefined && current.project?.id !== opts.projectId)) {
+          return current;
+        }
+        return {
+          ...current,
+          tasks: current.tasks.map((item) =>
+            item.id === opts.taskId
+              ? {
+                  ...item,
+                  ...(hasStartOn ? { startOn: opts.patch.startOn ?? null } : {}),
+                  ...(hasDue ? { due: opts.patch.due ?? null } : {}),
+                }
+              : item,
+          ),
+        };
+      });
+    }
+  }
+
   return {
     taskId: opts.taskId,
     projectId: opts.projectId,
     field: opts.field,
+    subKey: opts.subKey,
     token,
     originOrg,
+    originEpoch,
+    committedPatch: opts.patch,
   };
 }
 
-/** Rolls back only the specified field if no newer mutation for `(taskId, field)` superseded it and the org matches. */
+/**
+ * Applies a 0ms optimistic per-label add/remove patch to all cached ProjectBoard queries
+ * while keying concurrency tokens per `(taskId, labelId)` so sibling label toggles never collide.
+ */
+export function applyOptimisticTaskLabelPatch(
+  client: QueryClient,
+  opts: {
+    taskId: string;
+    projectId?: string | undefined;
+    labelId: string;
+    label?: Pick<ProjectLabel, 'id' | 'name' | 'colorToken'> | undefined;
+    action: 'add' | 'remove';
+    beginWave?: boolean | undefined;
+    cancelQueries?: boolean | undefined;
+    originOrg?: string | null | undefined;
+    originEpoch?: number | undefined;
+  },
+): OptimisticFieldContext {
+  const originOrg = opts.originOrg !== undefined ? opts.originOrg : captureCurrentOrg();
+  const originEpoch = opts.originEpoch !== undefined ? opts.originEpoch : getCacheEpoch(client);
+  const state = trackerFor(client);
+  state.tokenSeq += 1;
+  const token = state.tokenSeq;
+  const key = fieldScopeKey(opts.taskId, 'labels', originOrg, opts.labelId);
+  let baseline = state.fields.get(key);
+  if (!baseline) {
+    baseline = {
+      pendingCount: 0,
+      latestToken: token,
+      snapshots: new Map(),
+      labelSnapshots: new Map(),
+    };
+    state.fields.set(key, baseline);
+  }
+  if (!baseline.labelSnapshots) {
+    baseline.labelSnapshots = new Map();
+  }
+  baseline.pendingCount += 1;
+  baseline.latestToken = token;
+
+  if (opts.beginWave !== false) {
+    beginProjectBoardWave(client, originOrg);
+  }
+
+  let resolvedLabel: TaskLabelItem | null = opts.label
+    ? { id: opts.label.id, name: opts.label.name, colorToken: opts.label.colorToken }
+    : null;
+
+  if (!isSameOrgContext(originOrg) || getCacheEpoch(client) !== originEpoch) {
+    return {
+      taskId: opts.taskId,
+      projectId: opts.projectId,
+      field: 'labels',
+      subKey: opts.labelId,
+      token,
+      originOrg,
+      originEpoch,
+      committedLabel: { action: opts.action, label: resolvedLabel },
+    };
+  }
+
+  if (opts.cancelQueries !== false) {
+    cancelProjectBoardQueries(client);
+  }
+
+  const entries = matchingBoardEntries(client, {
+    projectId: opts.projectId,
+    taskId: opts.taskId,
+  });
+
+  for (const [queryKey, board] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
+    const kHash = hashKey(queryKey);
+    const existingTask = board.tasks.find((item) => item.id === opts.taskId);
+    if (!existingTask) continue;
+    const existingLabel = (existingTask.labels ?? []).find((item) => item.id === opts.labelId) ?? null;
+    if (!baseline.labelSnapshots.has(kHash)) {
+      baseline.labelSnapshots.set(kHash, {
+        existed: existingLabel !== null,
+        label: existingLabel ? { ...existingLabel } : null,
+      });
+    }
+    const boardLabel = (board.labels ?? []).find((item) => item.id === opts.labelId);
+    const targetLabel: TaskLabelItem | null =
+      resolvedLabel ??
+      (boardLabel ? { id: boardLabel.id, name: boardLabel.name, colorToken: boardLabel.colorToken } : null);
+    if (!resolvedLabel && targetLabel) {
+      resolvedLabel = targetLabel;
+    }
+
+    client.setQueryData<ProjectBoard>(queryKey, (current) => {
+      if (!current || (opts.projectId !== undefined && current.project?.id !== opts.projectId)) {
+        return current;
+      }
+      return {
+        ...current,
+        tasks: current.tasks.map((item) => {
+          if (item.id !== opts.taskId) return item;
+          const labels = item.labels ?? [];
+          if (opts.action === 'remove') {
+            return { ...item, labels: labels.filter((lbl) => lbl.id !== opts.labelId) };
+          }
+          if (!targetLabel || labels.some((lbl) => lbl.id === opts.labelId)) return item;
+          return { ...item, labels: [...labels, { ...targetLabel }] };
+        }),
+      };
+    });
+  }
+
+  return {
+    taskId: opts.taskId,
+    projectId: opts.projectId,
+    field: 'labels',
+    subKey: opts.labelId,
+    token,
+    originOrg,
+    originEpoch,
+    committedLabel: { action: opts.action, label: resolvedLabel },
+  };
+}
+
+/**
+ * Applies a 0ms optimistic per-custom-field patch to all cached ProjectBoard queries
+ * while keying concurrency tokens per `(taskId, fieldId)` so sibling custom-field edits never collide.
+ */
+export function applyOptimisticTaskCustomFieldPatch(
+  client: QueryClient,
+  opts: {
+    taskId: string;
+    projectId?: string | undefined;
+    fieldId: string;
+    field?:
+      | Pick<ProjectCustomField, 'id' | 'key' | 'name' | 'fieldType' | 'showOnCard' | 'showInPortal'>
+      | undefined;
+    value: ProjectCustomFieldWriteValue | null;
+    beginWave?: boolean | undefined;
+    cancelQueries?: boolean | undefined;
+    originOrg?: string | null | undefined;
+    originEpoch?: number | undefined;
+  },
+): OptimisticFieldContext {
+  const originOrg = opts.originOrg !== undefined ? opts.originOrg : captureCurrentOrg();
+  const originEpoch = opts.originEpoch !== undefined ? opts.originEpoch : getCacheEpoch(client);
+  const state = trackerFor(client);
+  state.tokenSeq += 1;
+  const token = state.tokenSeq;
+  const key = fieldScopeKey(opts.taskId, 'customFields', originOrg, opts.fieldId);
+  let baseline = state.fields.get(key);
+  if (!baseline) {
+    baseline = {
+      pendingCount: 0,
+      latestToken: token,
+      snapshots: new Map(),
+      customFieldSnapshots: new Map(),
+    };
+    state.fields.set(key, baseline);
+  }
+  if (!baseline.customFieldSnapshots) {
+    baseline.customFieldSnapshots = new Map();
+  }
+  baseline.pendingCount += 1;
+  baseline.latestToken = token;
+
+  if (opts.beginWave !== false) {
+    beginProjectBoardWave(client, originOrg);
+  }
+
+  let resolvedValue: ProjectTaskCustomFieldValue | null = opts.field
+    ? buildOptimisticCustomFieldValue(opts.field, opts.value)
+    : null;
+
+  if (!isSameOrgContext(originOrg) || getCacheEpoch(client) !== originEpoch) {
+    return {
+      taskId: opts.taskId,
+      projectId: opts.projectId,
+      field: 'customFields',
+      subKey: opts.fieldId,
+      token,
+      originOrg,
+      originEpoch,
+      committedCustomField: resolvedValue,
+    };
+  }
+
+  if (opts.cancelQueries !== false) {
+    cancelProjectBoardQueries(client);
+  }
+
+  const entries = matchingBoardEntries(client, {
+    projectId: opts.projectId,
+    taskId: opts.taskId,
+  });
+
+  for (const [queryKey, board] of entries) {
+    if (client.getQueryData(queryKey) === undefined) continue;
+    const kHash = hashKey(queryKey);
+    const existingTask = board.tasks.find((item) => item.id === opts.taskId);
+    if (!existingTask) continue;
+    const existingEntry = (existingTask.customFields ?? []).find((entry) => entry.fieldId === opts.fieldId) ?? null;
+    if (!baseline.customFieldSnapshots.has(kHash)) {
+      baseline.customFieldSnapshots.set(kHash, cloneCustomFieldValue(existingEntry));
+    }
+    const fieldMeta = opts.field ?? (board.customFields ?? []).find((cf) => cf.id === opts.fieldId);
+    const nextEntry =
+      opts.value === null
+        ? null
+        : fieldMeta
+          ? buildOptimisticCustomFieldValue(fieldMeta, opts.value)
+          : null;
+    if (resolvedValue === null && nextEntry !== null) {
+      resolvedValue = nextEntry;
+    }
+
+    client.setQueryData<ProjectBoard>(queryKey, (current) => {
+      if (!current || (opts.projectId !== undefined && current.project?.id !== opts.projectId)) {
+        return current;
+      }
+      return {
+        ...current,
+        tasks: current.tasks.map((item) => {
+          if (item.id !== opts.taskId) return item;
+          const base = (item.customFields ?? []).filter((entry) => entry.fieldId !== opts.fieldId);
+          if (opts.value === null) {
+            return { ...item, customFields: base };
+          }
+          const cloned = cloneCustomFieldValue(nextEntry);
+          return cloned ? { ...item, customFields: [...base, cloned] } : item;
+        }),
+      };
+    });
+  }
+
+  return {
+    taskId: opts.taskId,
+    projectId: opts.projectId,
+    field: 'customFields',
+    subKey: opts.fieldId,
+    token,
+    originOrg,
+    originEpoch,
+    committedCustomField: resolvedValue,
+  };
+}
+
+/** Rolls back only the specified field if no newer mutation for `(taskId, field)` superseded it and org/epoch match. */
 export function rollbackOptimisticTaskFieldPatch(
   client: QueryClient,
   ctx: OptimisticFieldContext | undefined,
 ): void {
-  if (!ctx || !isSameOrgContext(ctx.originOrg)) return;
+  if (!ctx || !isSameProjectOrgEpoch(client, ctx)) return;
   const state = trackerFor(client);
-  const baseline = state.fields.get(fieldKey(ctx.taskId, ctx.field));
+  const baseline = state.fields.get(fieldScopeKey(ctx.taskId, ctx.field, ctx.originOrg, ctx.subKey));
   if (!baseline || baseline.latestToken !== ctx.token) return;
 
   const entries = matchingBoardEntries(client, {
     projectId: ctx.projectId,
     taskId: ctx.taskId,
   });
+
+  if (ctx.field === 'labels' && ctx.subKey && baseline.labelSnapshots) {
+    const labelId = ctx.subKey;
+    for (const [queryKey] of entries) {
+      if (client.getQueryData(queryKey) === undefined) continue;
+      const saved = baseline.labelSnapshots.get(hashKey(queryKey));
+      if (!saved) continue;
+      client.setQueryData<ProjectBoard>(queryKey, (current) => {
+        if (!current || (ctx.projectId !== undefined && current.project?.id !== ctx.projectId)) {
+          return current;
+        }
+        return {
+          ...current,
+          tasks: current.tasks.map((item) =>
+            item.id === ctx.taskId ? applyLabelSnapshotRestore(item, labelId, saved) : item,
+          ),
+        };
+      });
+    }
+    const activeRemoveSet = state.activeRemoves.get(taskScopeKey(ctx.taskId, ctx.originOrg));
+    if (activeRemoveSet) {
+      for (const remCtx of activeRemoveSet) {
+        if (ctx.projectId !== undefined && remCtx.projectId !== ctx.projectId) continue;
+        for (const snap of remCtx.snapshots) {
+          const saved = baseline.labelSnapshots.get(hashKey(snap.queryKey));
+          if (saved) {
+            snap.task = applyLabelSnapshotRestore(snap.task, labelId, saved);
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  if (ctx.field === 'customFields' && ctx.subKey && baseline.customFieldSnapshots) {
+    const fieldId = ctx.subKey;
+    for (const [queryKey] of entries) {
+      if (client.getQueryData(queryKey) === undefined) continue;
+      const kHash = hashKey(queryKey);
+      if (!baseline.customFieldSnapshots.has(kHash)) continue;
+      const saved = baseline.customFieldSnapshots.get(kHash) ?? null;
+      client.setQueryData<ProjectBoard>(queryKey, (current) => {
+        if (!current || (ctx.projectId !== undefined && current.project?.id !== ctx.projectId)) {
+          return current;
+        }
+        return {
+          ...current,
+          tasks: current.tasks.map((item) =>
+            item.id === ctx.taskId ? applyCustomFieldSnapshotRestore(item, fieldId, saved) : item,
+          ),
+        };
+      });
+    }
+    const activeRemoveSet = state.activeRemoves.get(taskScopeKey(ctx.taskId, ctx.originOrg));
+    if (activeRemoveSet) {
+      for (const remCtx of activeRemoveSet) {
+        if (ctx.projectId !== undefined && remCtx.projectId !== ctx.projectId) continue;
+        for (const snap of remCtx.snapshots) {
+          const kHash = hashKey(snap.queryKey);
+          if (baseline.customFieldSnapshots.has(kHash)) {
+            snap.task = applyCustomFieldSnapshotRestore(
+              snap.task,
+              fieldId,
+              baseline.customFieldSnapshots.get(kHash) ?? null,
+            );
+          }
+        }
+      }
+    }
+    return;
+  }
+
   for (const [queryKey] of entries) {
     if (client.getQueryData(queryKey) === undefined) continue;
     const kHash = hashKey(queryKey);
@@ -336,6 +943,29 @@ export function rollbackOptimisticTaskFieldPatch(
         ),
       };
     });
+  }
+
+  if (ctx.field === 'dates' && baseline.timelineSnapshots) {
+    const timelineEntries = matchingTimelineEntries(client, {
+      projectId: ctx.projectId,
+      taskId: ctx.taskId,
+    });
+    for (const [queryKey] of timelineEntries) {
+      if (client.getQueryData(queryKey) === undefined) continue;
+      const saved = baseline.timelineSnapshots.get(hashKey(queryKey));
+      if (!saved) continue;
+      client.setQueryData<ProjectTimeline>(queryKey, (current) => {
+        if (!current || (ctx.projectId !== undefined && current.project?.id !== ctx.projectId)) {
+          return current;
+        }
+        return {
+          ...current,
+          tasks: current.tasks.map((item) =>
+            item.id === ctx.taskId ? { ...item, startOn: saved.startOn, due: saved.due } : item,
+          ),
+        };
+      });
+    }
   }
 
   // Also revert any suspended task snapshot if a concurrent removeTask hid the card from board cache.
@@ -357,14 +987,59 @@ export function rollbackOptimisticTaskFieldPatch(
 export function commitOptimisticTaskFieldBaseline(
   client: QueryClient,
   ctx: OptimisticFieldContext | undefined,
-  committedPatch: Partial<ProjectTaskCard>,
+  committedPatch?: Partial<ProjectTaskCard>,
 ): void {
-  if (!ctx || !isSameOrgContext(ctx.originOrg)) return;
+  if (!ctx || !isSameProjectOrgEpoch(client, ctx)) return;
   const state = trackerFor(client);
-  const baseline = state.fields.get(fieldKey(ctx.taskId, ctx.field));
+  const baseline = state.fields.get(fieldScopeKey(ctx.taskId, ctx.field, ctx.originOrg, ctx.subKey));
   if (!baseline || baseline.pendingCount <= 1) return;
+
+  if (ctx.field === 'labels' && ctx.subKey && baseline.labelSnapshots && ctx.committedLabel) {
+    const { action, label } = ctx.committedLabel;
+    for (const kHash of baseline.labelSnapshots.keys()) {
+      baseline.labelSnapshots.set(kHash, {
+        existed: action === 'add',
+        label: action === 'add' && label ? { ...label } : null,
+      });
+    }
+    return;
+  }
+
+  if (ctx.field === 'customFields' && ctx.subKey && baseline.customFieldSnapshots) {
+    for (const kHash of baseline.customFieldSnapshots.keys()) {
+      baseline.customFieldSnapshots.set(kHash, cloneCustomFieldValue(ctx.committedCustomField));
+    }
+    return;
+  }
+
+  const patchToCommit = committedPatch ?? ctx.committedPatch;
+  if (!patchToCommit) return;
+
   for (const [kHash, saved] of baseline.snapshots) {
-    baseline.snapshots.set(kHash, { ...saved, ...committedPatch });
+    baseline.snapshots.set(kHash, { ...saved, ...patchToCommit });
+  }
+
+  if (ctx.field === 'dates' && baseline.timelineSnapshots) {
+    const hasStartOn = Object.prototype.hasOwnProperty.call(patchToCommit, 'startOn');
+    const hasDue = Object.prototype.hasOwnProperty.call(patchToCommit, 'due');
+    for (const [kHash, saved] of baseline.timelineSnapshots) {
+      baseline.timelineSnapshots.set(kHash, {
+        startOn: hasStartOn ? (patchToCommit.startOn ?? null) : saved.startOn,
+        due: hasDue ? (patchToCommit.due ?? null) : saved.due,
+      });
+    }
+  }
+}
+
+function decrementFieldPendingCount(client: QueryClient, ctx: OptimisticFieldContext): void {
+  const state = trackerFor(client);
+  const key = fieldScopeKey(ctx.taskId, ctx.field, ctx.originOrg, ctx.subKey);
+  const baseline = state.fields.get(key);
+  if (baseline) {
+    baseline.pendingCount = Math.max(0, baseline.pendingCount - 1);
+    if (baseline.pendingCount === 0) {
+      state.fields.delete(key);
+    }
   }
 }
 
@@ -374,19 +1049,239 @@ export function finishOptimisticTaskFieldPatch(
   onDrain: () => void,
 ): void {
   if (!ctx) return;
-  const state = trackerFor(client);
-  const key = fieldKey(ctx.taskId, ctx.field);
-  const baseline = state.fields.get(key);
-  if (baseline) {
-    baseline.pendingCount = Math.max(0, baseline.pendingCount - 1);
-    if (baseline.pendingCount === 0) {
-      state.fields.delete(key);
+  decrementFieldPendingCount(client, ctx);
+  endProjectBoardWave(
+    client,
+    () => {
+      if (isSameProjectOrgEpoch(client, ctx)) {
+        onDrain();
+      }
+    },
+    ctx.originOrg,
+  );
+}
+
+export interface OptimisticBulkTaskUpdateInput {
+  projectId: string;
+  taskIds: readonly string[];
+  columnId?: string | undefined;
+  columnStatus?: TaskStatus | undefined;
+  columnsCatalog?: readonly ProjectColumn[] | undefined;
+  priority?: ProjectTaskPriority | undefined;
+  issueType?: ProjectTaskIssueType | undefined;
+  assigneePositionId?: string | null | undefined;
+  milestoneId?: string | null | undefined;
+  milestoneName?: string | null | undefined;
+  milestonesCatalog?: readonly ProjectMilestone[] | undefined;
+  cycleId?: string | null | undefined;
+  addLabelIds?: readonly string[] | undefined;
+  removeLabelIds?: readonly string[] | undefined;
+  labelsCatalog?: readonly ProjectLabel[] | undefined;
+  customFieldUpdates?: readonly ProjectBulkCustomFieldUpdateItem[] | undefined;
+  customFieldsCatalog?: readonly ProjectCustomField[] | undefined;
+  originOrg?: string | null | undefined;
+  originEpoch?: number | undefined;
+}
+
+export interface OptimisticBulkPatchContext {
+  projectId: string;
+  originOrg: string | null;
+  originEpoch: number;
+  fieldContexts: OptimisticFieldContext[];
+}
+
+/**
+ * Applies a 0ms optimistic multi-task / multi-field patch across all cached ProjectBoard queries
+ * (used by swimlane/group drags and the bulk action bar) while delegating concurrency tokens and
+ * per-field rollback to the shared field-baseline tracker.
+ */
+export function applyOptimisticBulkTaskUpdate(
+  client: QueryClient,
+  input: OptimisticBulkTaskUpdateInput,
+): OptimisticBulkPatchContext {
+  const originOrg = input.originOrg !== undefined ? input.originOrg : captureCurrentOrg();
+  const originEpoch = input.originEpoch !== undefined ? input.originEpoch : getCacheEpoch(client);
+  beginProjectBoardWave(client, originOrg);
+
+  if (!isSameOrgContext(originOrg) || getCacheEpoch(client) !== originEpoch) {
+    return { projectId: input.projectId, originOrg, originEpoch, fieldContexts: [] };
+  }
+
+  cancelProjectBoardQueries(client);
+
+  const sampleBoard = matchingBoardEntries(client, { projectId: input.projectId })[0]?.[1];
+  const resolvedColumnStatus: TaskStatus | undefined =
+    input.columnId !== undefined
+      ? (input.columnStatus ??
+        input.columnsCatalog?.find((c) => c.id === input.columnId)?.taskStatus ??
+        sampleBoard?.columns?.find((c) => c.id === input.columnId)?.taskStatus)
+      : undefined;
+  const resolvedMilestoneName: string | null | undefined =
+    input.milestoneId !== undefined
+      ? input.milestoneId === null
+        ? null
+        : (input.milestoneName ??
+          input.milestonesCatalog?.find((m) => m.id === input.milestoneId)?.name ??
+          sampleBoard?.milestones?.find((m) => m.id === input.milestoneId)?.name ??
+          null)
+      : undefined;
+  const labelById = new Map<string, Pick<ProjectLabel, 'id' | 'name' | 'colorToken'>>();
+  for (const lbl of sampleBoard?.labels ?? []) labelById.set(lbl.id, lbl);
+  for (const lbl of input.labelsCatalog ?? []) labelById.set(lbl.id, lbl);
+  const customFieldById = new Map<
+    string,
+    Pick<ProjectCustomField, 'id' | 'key' | 'name' | 'fieldType' | 'showOnCard' | 'showInPortal'>
+  >();
+  for (const cf of sampleBoard?.customFields ?? []) customFieldById.set(cf.id, cf);
+  for (const cf of input.customFieldsCatalog ?? []) customFieldById.set(cf.id, cf);
+
+  const fieldContexts: OptimisticFieldContext[] = [];
+  const sharedOpts = {
+    projectId: input.projectId,
+    beginWave: false as const,
+    cancelQueries: false as const,
+    originOrg,
+    originEpoch,
+  };
+
+  for (const taskId of input.taskIds) {
+    if (input.columnId !== undefined) {
+      fieldContexts.push(
+        applyOptimisticTaskFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          field: 'column',
+          patch: {
+            columnId: input.columnId,
+            ...(resolvedColumnStatus !== undefined ? { status: resolvedColumnStatus } : {}),
+          },
+        }),
+      );
     }
+    if (input.priority !== undefined) {
+      fieldContexts.push(
+        applyOptimisticTaskFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          field: 'priority',
+          patch: { priority: input.priority },
+        }),
+      );
+    }
+    if (input.issueType !== undefined) {
+      fieldContexts.push(
+        applyOptimisticTaskFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          field: 'issueType',
+          patch: { issueType: input.issueType },
+        }),
+      );
+    }
+    if (input.assigneePositionId !== undefined) {
+      fieldContexts.push(
+        applyOptimisticTaskFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          field: 'assigneePositionId',
+          patch: { assigneePositionId: input.assigneePositionId },
+        }),
+      );
+    }
+    if (input.milestoneId !== undefined) {
+      fieldContexts.push(
+        applyOptimisticTaskFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          field: 'milestone',
+          patch: {
+            milestoneId: input.milestoneId,
+            milestoneName: resolvedMilestoneName ?? null,
+          },
+        }),
+      );
+    }
+    if (input.cycleId !== undefined) {
+      fieldContexts.push(
+        applyOptimisticTaskFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          field: 'cycleId',
+          patch: { cycleId: input.cycleId },
+        }),
+      );
+    }
+    for (const labelId of input.addLabelIds ?? []) {
+      fieldContexts.push(
+        applyOptimisticTaskLabelPatch(client, {
+          ...sharedOpts,
+          taskId,
+          labelId,
+          label: labelById.get(labelId),
+          action: 'add',
+        }),
+      );
+    }
+    for (const labelId of input.removeLabelIds ?? []) {
+      fieldContexts.push(
+        applyOptimisticTaskLabelPatch(client, {
+          ...sharedOpts,
+          taskId,
+          labelId,
+          label: labelById.get(labelId),
+          action: 'remove',
+        }),
+      );
+    }
+    for (const cfUpdate of input.customFieldUpdates ?? []) {
+      fieldContexts.push(
+        applyOptimisticTaskCustomFieldPatch(client, {
+          ...sharedOpts,
+          taskId,
+          fieldId: cfUpdate.fieldId,
+          field: customFieldById.get(cfUpdate.fieldId),
+          value: cfUpdate.value,
+        }),
+      );
+    }
+  }
+
+  return { projectId: input.projectId, originOrg, originEpoch, fieldContexts };
+}
+
+export function commitOptimisticBulkPatchBaseline(
+  client: QueryClient,
+  ctx: OptimisticBulkPatchContext | undefined,
+): void {
+  if (!ctx || !isSameProjectOrgEpoch(client, ctx)) return;
+  for (const fieldCtx of ctx.fieldContexts) {
+    commitOptimisticTaskFieldBaseline(client, fieldCtx);
+  }
+}
+
+export function rollbackOptimisticBulkPatch(
+  client: QueryClient,
+  ctx: OptimisticBulkPatchContext | undefined,
+): void {
+  if (!ctx || !isSameProjectOrgEpoch(client, ctx)) return;
+  for (const fieldCtx of ctx.fieldContexts) {
+    rollbackOptimisticTaskFieldPatch(client, fieldCtx);
+  }
+}
+
+export function finishOptimisticBulkPatch(
+  client: QueryClient,
+  ctx: OptimisticBulkPatchContext | undefined,
+  onDrain: () => void,
+): void {
+  if (!ctx) return;
+  for (const fieldCtx of ctx.fieldContexts) {
+    decrementFieldPendingCount(client, fieldCtx);
   }
   endProjectBoardWave(
     client,
     () => {
-      if (isSameOrgContext(ctx.originOrg)) {
+      if (isSameProjectOrgEpoch(client, ctx)) {
         onDrain();
       }
     },
