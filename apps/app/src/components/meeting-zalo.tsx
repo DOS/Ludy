@@ -6,7 +6,7 @@
 // template and no paid message. The thread and its window come from the queries Hộp thư and the CRM already have; no Zalo client, webhook or connection is added.
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { MEETING_ZALO_DRAFT_MAX, buildMeetingZaloDraft, type ActionItemView, type ConversationDetail } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -17,7 +17,7 @@ import { ErrorText } from './ui.tsx';
 import { orpc } from '../lib/api.ts';
 import { copyInsightsText } from '../lib/meeting-insights-workbench.ts';
 import { computeZaloBudget, formatZaloCopyFallback, selectAllZaloKeys } from '../lib/meeting-share-governance-workbench.ts';
-import { putReplyHandoff } from '../lib/reply-handoff.ts';
+import { putReplyHandoff, takeReplyHandoff } from '../lib/reply-handoff.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
@@ -30,44 +30,83 @@ const FRESH = { staleTime: 30_000, refetchOnWindowFocus: true } as const;
 // A page left open is looked at again every minute only while the Zalo section is visible or focused, and the window is also compared with the clock below.
 export const WINDOW_POLL_MS = 60_000;
 
+const REPLY_BLOCKED_REASONS = {
+  channel_inactive: 'replyBlocked.channel_inactive',
+  not_supported: 'replyBlocked.not_supported',
+  window_closed: 'replyBlocked.window_closed',
+  business_stopped: 'replyBlocked.business_stopped',
+  business_read_only: 'replyBlocked.business_read_only',
+  window_closed_whatsapp: 'replyBlocked.window_closed_whatsapp',
+} as const;
+
+export type ZaloReplyBlockedReason = keyof typeof REPLY_BLOCKED_REASONS;
+
+export function normalizeZaloReplyReason(reason: unknown): ZaloReplyBlockedReason {
+  return typeof reason === 'string' && Object.hasOwn(REPLY_BLOCKED_REASONS, reason)
+    ? (reason as ZaloReplyBlockedReason)
+    : 'not_supported';
+}
+
+// Fail-closed reply-window expiry check: absent deadlines defer to reply.allowed, while any unparseable or elapsed timestamp treats the window as closed.
+export function isZaloWindowExpired(windowEnd: string | null | undefined, nowMs: number = Date.now()): boolean {
+  if (windowEnd == null) return false;
+  if (!Number.isFinite(nowMs)) return true;
+  const ts = typeof windowEnd === 'string' && windowEnd.trim() !== '' ? Date.parse(windowEnd) : Number.NaN;
+  return !Number.isFinite(ts) || ts <= nowMs;
+}
+
+function parseTimestampMs(value: string | null | undefined): number | null {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 export function zaloWindowPollInterval(active: boolean): number | false {
   return active ? WINDOW_POLL_MS : false;
 }
 
-function useZaloSectionActive(sectionRef: RefObject<HTMLElement | null>): boolean {
+export function useZaloSectionActive(sectionEl: HTMLElement | null): boolean {
   const [inView, setInView] = useState(false);
   const [focused, setFocused] = useState(false);
   const [pageVisible, setPageVisible] = useState(() => (typeof document === 'undefined' ? false : document.visibilityState !== 'hidden'));
 
   useEffect(() => {
+    if (typeof document === 'undefined') return;
     const onVisibility = () => setPageVisible(document.visibilityState !== 'hidden');
+    onVisibility();
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
   useEffect(() => {
-    const el = sectionRef.current;
-    if (!el) return;
+    if (!sectionEl) {
+      setInView(false);
+      setFocused(false);
+      return;
+    }
+    setInView(false);
+    setFocused(typeof document !== 'undefined' && document.activeElement instanceof Node ? sectionEl.contains(document.activeElement) : false);
     const onFocusIn = () => setFocused(true);
     const onFocusOut = (e: FocusEvent) => {
       const next = e.relatedTarget;
-      if (!(next instanceof Node) || !el.contains(next)) setFocused(false);
+      if (!(next instanceof Node) || !sectionEl.contains(next)) setFocused(false);
     };
-    el.addEventListener('focusin', onFocusIn);
-    el.addEventListener('focusout', onFocusOut);
+    sectionEl.addEventListener('focusin', onFocusIn);
+    sectionEl.addEventListener('focusout', onFocusOut);
     let observer: IntersectionObserver | undefined;
     if (typeof IntersectionObserver !== 'undefined') {
       observer = new IntersectionObserver((entries) => {
-        setInView(entries.some((entry) => entry.isIntersecting));
+        const latest = entries[entries.length - 1];
+        if (latest) setInView(latest.isIntersecting);
       });
-      observer.observe(el);
+      observer.observe(sectionEl);
     }
     return () => {
-      el.removeEventListener('focusin', onFocusIn);
-      el.removeEventListener('focusout', onFocusOut);
+      sectionEl.removeEventListener('focusin', onFocusIn);
+      sectionEl.removeEventListener('focusout', onFocusOut);
       observer?.disconnect();
     };
-  }, [sectionRef]);
+  }, [sectionEl]);
 
   return pageVisible && (inView || focused);
 }
@@ -85,13 +124,31 @@ export interface ZaloThread {
 // The customer's Zalo direct threads, newest first, from the contacts the meeting is linked to (the CRM's own query: it follows merged duplicates and the company, and the database's
 // restrictive policy shows a member only the direct messages they may read).
 export function zaloThreadsOf(lists: ReadonlyArray<ReadonlyArray<{ id: string; kind: string; channel: { provider: string }; lastMessageAt: string | null }> | undefined>): ZaloThread[] {
-  const found = new Map<string, ZaloThread>();
+  const found = new Map<string, { thread: ZaloThread; ms: number | null }>();
   for (const list of lists) {
     for (const c of list ?? []) {
-      if (c.kind === 'direct' && c.channel.provider === ZALO) found.set(c.id, { id: c.id, lastMessageAt: c.lastMessageAt });
+      if (c.kind !== 'direct' || c.channel.provider !== ZALO) continue;
+      const nextMs = parseTimestampMs(c.lastMessageAt);
+      const normalized: ZaloThread = { id: c.id, lastMessageAt: nextMs !== null ? c.lastMessageAt : null };
+      const prev = found.get(c.id);
+      if (!prev) {
+        found.set(c.id, { thread: normalized, ms: nextMs });
+      } else if (nextMs !== null && (prev.ms === null || nextMs > prev.ms)) {
+        found.set(c.id, { thread: normalized, ms: nextMs });
+      }
     }
   }
-  return [...found.values()].sort((a, b) => (b.lastMessageAt ?? '').localeCompare(a.lastMessageAt ?? '') || b.id.localeCompare(a.id)).slice(0, THREADS_MAX);
+  return [...found.values()]
+    .sort((a, b) => {
+      if (a.ms !== b.ms) {
+        if (b.ms === null) return -1;
+        if (a.ms === null) return 1;
+        return b.ms - a.ms;
+      }
+      return (b.thread.lastMessageAt ?? '').localeCompare(a.thread.lastMessageAt ?? '') || b.thread.id.localeCompare(a.thread.id);
+    })
+    .map((entry) => entry.thread)
+    .slice(0, THREADS_MAX);
 }
 
 export function MeetingZalo({
@@ -110,16 +167,31 @@ export function MeetingZalo({
   idPrefix?: string | undefined;
 }) {
   useModulesVersion(); // the apps of the org can change while this screen is open
+  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
+  const rawSlug = typeof params?.slug === 'string' ? params.slug.trim() : '';
+  const slug = rawSlug.length > 0 ? rawSlug : null;
   const on = installed();
   const links = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), enabled: on });
-  const partyIds = (links.data ?? []).filter((l) => l.kind === 'party').map((l) => l.targetId);
-  const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, retry: false })) });
+  const partyIds = on ? [...new Set((links.data ?? []).filter((l) => l.kind === 'party' && l.targetId.length > 0).map((l) => l.targetId))] : [];
+  const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, enabled: on, retry: false })) });
   const threads = zaloThreadsOf(lists.map((q) => q.data));
   if (!on || threads.length === 0) return null;
-  return <ZaloPanel key={meetingId} title={title} summary={summary} decisions={decisions} items={items} threads={threads} idPrefix={idPrefix} />;
+  return (
+    <ZaloPanel
+      key={`${slug ?? ''}:${meetingId}`}
+      slug={slug}
+      title={title}
+      summary={summary}
+      decisions={decisions}
+      items={items}
+      threads={threads}
+      idPrefix={idPrefix}
+    />
+  );
 }
 
 function ZaloPanel({
+  slug,
   title,
   summary,
   decisions,
@@ -127,6 +199,7 @@ function ZaloPanel({
   threads,
   idPrefix = '',
 }: {
+  slug: string | null;
   title: string;
   summary: string | null;
   decisions: readonly string[];
@@ -136,10 +209,9 @@ function ZaloPanel({
 }) {
   const t = useTranslations('meetings.zalo');
   const tc = useTranslations('conversations');
-  const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const sectionRef = useRef<HTMLElement | null>(null);
-  const sectionActive = useZaloSectionActive(sectionRef);
+  const [sectionEl, setSectionEl] = useState<HTMLElement | null>(null);
+  const sectionActive = useZaloSectionActive(sectionEl);
   const pollInterval = zaloWindowPollInterval(sectionActive);
   const details = useQueries({ queries: threads.map((th) => ({ ...orpc.conversations.get.queryOptions({ input: { conversationId: th.id } }), ...FRESH, refetchInterval: pollInterval, retry: false })) });
   const [picked, setPicked] = useState<string | null>(null);
@@ -149,7 +221,18 @@ function ZaloPanel({
   const [tickedItems, setTickedItems] = useState<readonly string[]>([]);
   const [storageFailed, setStorageFailed] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [, setWindowTick] = useState(0);
+  const mountedRef = useRef(true);
+  const openingRef = useRef(false);
   const copyFallback = useCopyFeedback(copyInsightsText);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      openingRef.current = false;
+    };
+  }, []);
 
   const index = Math.max(0, threads.findIndex((th) => th.id === picked));
   const thread = threads[index];
@@ -176,11 +259,20 @@ function ZaloPanel({
   const toggle = (list: readonly string[], key: string, on: boolean): string[] => (on ? [...new Set([...list, key])] : list.filter((x) => x !== key));
   // Open only while the last read says so, the read did not fail, and the window's own end has not passed on the clock (a page left open); the send command checks again.
   const windowEnd = detail?.conversation.replyWindowUntil ?? null;
-  const expired = windowEnd !== null && new Date(windowEnd).getTime() <= Date.now();
-  const allowed = detail?.reply.allowed === true && !failed && !expired;
+  const expired = isZaloWindowExpired(windowEnd, Date.now());
+  const replyAllowed = detail?.reply.allowed === true;
+  const allowed = replyAllowed && !failed && !expired;
   // A thread that cannot be read now (access taken away, a network error) is not offered: the button stays off and says the channel cannot be answered from here.
-  const reason = failed ? 'not_supported' : detail ? (!detail.reply.allowed ? (detail.reply.reason ?? 'not_supported') : expired ? 'window_closed' : null) : null;
-  const canOpen = allowed && draft.hasLines && draft.fits && !opening;
+  const reason: ZaloReplyBlockedReason | null = failed
+    ? 'not_supported'
+    : detail
+      ? !replyAllowed
+        ? normalizeZaloReplyReason(detail.reply.reason)
+        : expired
+          ? 'window_closed'
+          : null
+      : null;
+  const canOpen = Boolean(slug) && allowed && draft.hasLines && draft.fits && !opening;
   const budget = computeZaloBudget(draft.length, MEETING_ZALO_DRAFT_MAX);
   const allDecisionsSelected = decisions.length > 0 && decisions.every((d) => tickedDecisions.includes(d));
   const anyDecisionsSelected = decisions.some((d) => tickedDecisions.includes(d));
@@ -192,21 +284,36 @@ function ZaloPanel({
     return t('threadOption', { name: d?.conversation.contact.partyName ?? d?.conversation.contact.displayName ?? t('noName'), channel: d?.conversation.channel.displayName ?? 'Zalo' });
   };
 
-  const open = () => {
-    if (!canOpen) return;
+  const open = async () => {
+    if (openingRef.current || !canOpen || !slug) return;
+    if (isZaloWindowExpired(windowEnd, Date.now())) {
+      setStorageFailed(false);
+      setWindowTick((n) => n + 1);
+      return;
+    }
+    openingRef.current = true;
     setOpening(true);
+    const threadId = thread.id;
     // The text waits for the reply box of that thread (it only exists once the Inbox shows the thread); the address carries the thread, never the text.
-    if (!putReplyHandoff(thread.id, draft.text)) {
+    if (!putReplyHandoff(threadId, draft.text)) {
+      openingRef.current = false;
       setStorageFailed(true);
       setOpening(false);
       return;
     }
     setStorageFailed(false);
-    void navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: thread.id } });
+    try {
+      await navigate({ to: '/$slug/social/inbox', params: { slug }, search: { c: threadId } });
+    } catch {
+      if (mountedRef.current) takeReplyHandoff(threadId);
+    } finally {
+      openingRef.current = false;
+      if (mountedRef.current) setOpening(false);
+    }
   };
 
   return (
-    <section ref={sectionRef} className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-zalo">
+    <section ref={setSectionEl} className="space-y-3 rounded-lg border border-border p-3" data-testid="meeting-zalo">
       <div className="space-y-1">
         <h3 className="text-sm font-medium text-foreground">{t('title')}</h3>
         <p className="text-xs text-muted-foreground">{t('desc')}</p>
@@ -216,7 +323,15 @@ function ZaloPanel({
           <label htmlFor={`${idPrefix}zalo-thread`} className="text-xs font-medium text-muted-foreground">
             {t('thread')}
           </label>
-          <NativeSelect id={`${idPrefix}zalo-thread`} className={PHONE_TARGET} value={thread.id} onChange={(e) => setPicked(e.target.value)}>
+          <NativeSelect
+            id={`${idPrefix}zalo-thread`}
+            className={PHONE_TARGET}
+            value={thread.id}
+            onChange={(e) => {
+              setPicked(e.target.value);
+              setStorageFailed(false);
+            }}
+          >
             {threads.map((th, i) => (
               <NativeSelectOption key={th.id} value={th.id}>
                 {name(i)}
@@ -235,7 +350,10 @@ function ZaloPanel({
               variant="ghost"
               className={PHONE_TARGET}
               disabled={allDecisionsSelected}
-              onClick={() => setTickedDecisions(selectAllZaloKeys(decisions))}
+              onClick={() => {
+                setTickedDecisions(selectAllZaloKeys(decisions));
+                setStorageFailed(false);
+              }}
               data-testid="meeting-zalo-decisions-select-all"
             >
               {t('selectAll')}
@@ -246,7 +364,10 @@ function ZaloPanel({
               variant="ghost"
               className={PHONE_TARGET}
               disabled={!anyDecisionsSelected}
-              onClick={() => setTickedDecisions([])}
+              onClick={() => {
+                setTickedDecisions([]);
+                setStorageFailed(false);
+              }}
               data-testid="meeting-zalo-decisions-clear-all"
             >
               {t('clearAll')}
@@ -254,7 +375,13 @@ function ZaloPanel({
           </div>
           {decisions.map((d, i) => (
             <label key={`d${i}`} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
-              <Checkbox checked={tickedDecisions.includes(d)} onCheckedChange={(on) => setTickedDecisions(toggle(tickedDecisions, d, on === true))} />
+              <Checkbox
+                checked={tickedDecisions.includes(d)}
+                onCheckedChange={(on) => {
+                  setTickedDecisions((prev) => toggle(prev, d, on === true));
+                  setStorageFailed(false);
+                }}
+              />
               <span className="min-w-0 whitespace-pre-wrap break-words">{d}</span>
             </label>
           ))}
@@ -270,7 +397,10 @@ function ZaloPanel({
               variant="ghost"
               className={PHONE_TARGET}
               disabled={allItemsSelected}
-              onClick={() => setTickedItems(selectAllZaloKeys(itemIds))}
+              onClick={() => {
+                setTickedItems(selectAllZaloKeys(itemIds));
+                setStorageFailed(false);
+              }}
               data-testid="meeting-zalo-items-select-all"
             >
               {t('selectAll')}
@@ -281,7 +411,10 @@ function ZaloPanel({
               variant="ghost"
               className={PHONE_TARGET}
               disabled={!anyItemsSelected}
-              onClick={() => setTickedItems([])}
+              onClick={() => {
+                setTickedItems([]);
+                setStorageFailed(false);
+              }}
               data-testid="meeting-zalo-items-clear-all"
             >
               {t('clearAll')}
@@ -289,7 +422,13 @@ function ZaloPanel({
           </div>
           {items.map((it) => (
             <label key={it.id} className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
-              <Checkbox checked={tickedItems.includes(it.id)} onCheckedChange={(on) => setTickedItems(toggle(tickedItems, it.id, on === true))} />
+              <Checkbox
+                checked={tickedItems.includes(it.id)}
+                onCheckedChange={(on) => {
+                  setTickedItems((prev) => toggle(prev, it.id, on === true));
+                  setStorageFailed(false);
+                }}
+              />
               <span className="min-w-0 break-words">
                 {it.title}
                 {it.whenDate && <span className="text-muted-foreground">{` (${t('itemDue', { date: it.whenDate.split('-').reverse().join('/') })})`}</span>}
@@ -301,7 +440,13 @@ function ZaloPanel({
       {summary !== null && summary.trim() !== '' && (
         <div className="space-y-1">
           <label className={`flex items-start gap-2 text-sm ${PHONE_TARGET}`}>
-            <Checkbox checked={includeSummary} onCheckedChange={(on) => setIncludeSummary(on === true)} />
+            <Checkbox
+              checked={includeSummary}
+              onCheckedChange={(on) => {
+                setIncludeSummary(on === true);
+                setStorageFailed(false);
+              }}
+            />
             <span>{t('summary')}</span>
           </label>
           <p className="text-xs text-muted-foreground">{t('summaryHint')}</p>
@@ -341,11 +486,15 @@ function ZaloPanel({
         {!draft.fits && <ErrorText>{t('tooLong')}</ErrorText>}
         {!draft.hasLines && <p className="text-xs text-muted-foreground">{t('nothing')}</p>}
       </div>
-      {!detail && !failed && <p className="text-xs text-muted-foreground">{t('loading')}</p>}
+      {!detail && !failed && (
+        <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="meeting-zalo-loading">
+          {t('loading')}
+        </p>
+      )}
       {reason !== null && (
         <div className="space-y-1">
           <p className="text-xs text-foreground" role="status" data-testid="meeting-zalo-closed">
-            {t('closed', { reason: tc(`replyBlocked.${reason}` as never) })}
+            {t('closed', { reason: tc(REPLY_BLOCKED_REASONS[reason]) })}
           </p>
           <p className="text-xs text-muted-foreground" data-testid="meeting-zalo-copy-fallback-hint">
             {t('copyFallbackHint')}
@@ -355,7 +504,7 @@ function ZaloPanel({
       {storageFailed && <ErrorText>{t('storageFailed')}</ErrorText>}
       <p className="text-xs text-muted-foreground">{t('sendNote')}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" className={PHONE_TARGET} disabled={!canOpen} loading={opening} onClick={open} data-testid="meeting-zalo-open">
+        <Button type="button" size="sm" className={PHONE_TARGET} disabled={!canOpen} loading={opening} onClick={() => void open()} data-testid="meeting-zalo-open">
           {t('open')}
         </Button>
         <Button
