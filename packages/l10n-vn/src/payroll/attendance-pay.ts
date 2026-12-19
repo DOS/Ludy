@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { money, toMoney, type Money } from '../money.ts';
-import { resolveRecurringAllowanceCap, type AllowanceExemptionCode } from './calculator.ts';
+import { PayrollRefusedError, resolveRecurringAllowanceCap, type AllowanceExemptionCode } from './calculator.ts';
 import { PAYROLL_RULES } from './rules/index.ts';
 import type { PayrollRule } from './rule-types.ts';
 

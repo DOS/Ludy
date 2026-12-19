@@ -348,6 +348,14 @@ export const recurringAllowanceCreate = defineCommand({
     requireActive(emp);
     await resolveScopedEntity(ctx, emp.legal_entity_id);
 
+    if (input.calcBasis === 'flat_monthly' && input.prorateCapDays !== undefined && input.prorateCapDays !== null) {
+      throw new DomainError(
+        'HR_ALLOWANCE_PRORATE_CAP_INVALID',
+        422,
+        'Trần số ngày công chỉ áp dụng cho phụ cấp tính theo ngày công thực tế',
+      );
+    }
+
     const refMonth = input.effectiveFrom ? input.effectiveFrom.slice(0, 7) : vietnamDay(ctx.now).slice(0, 7);
     const split = resolveValidatedAllowanceSplit(input.code, input.amount, input.taxExemptAmount, refMonth);
 
@@ -503,22 +511,14 @@ export const recurringAllowanceUpdate = defineCommand({
       );
     }
 
-    const refMonth = nextEffectiveFrom ? nextEffectiveFrom.slice(0, 7) : vietnamDay(ctx.now).slice(0, 7);
-    const targetAmount = input.amount ?? existing.amount;
-    const targetExempt =
-      input.taxExemptAmount !== undefined
-        ? input.taxExemptAmount
-        : input.amount !== undefined && money(existing.tax_exempt_amount).greaterThan(input.amount)
-          ? undefined
-          : existing.tax_exempt_amount;
-    const split = resolveValidatedAllowanceSplit(existing.code, targetAmount, targetExempt, refMonth);
     const nextCalcBasis = input.calcBasis ?? existing.calc_basis;
-    const nextProrateCapDays =
-      nextCalcBasis === 'flat_monthly'
-        ? null
-        : input.prorateCapDays !== undefined
-          ? input.prorateCapDays
-          : existing.prorate_cap_days;
+    if (input.calcBasis !== undefined && input.calcBasis !== existing.calc_basis && input.amount === undefined) {
+      throw new DomainError(
+        'HR_ALLOWANCE_PRORATE_CAP_INVALID',
+        422,
+        'Khi đổi cách tính phụ cấp giữa cố định tháng và theo ngày công, cần nhập lại mức phụ cấp mới',
+      );
+    }
     if (nextCalcBasis === 'flat_monthly' && input.prorateCapDays !== undefined && input.prorateCapDays !== null) {
       throw new DomainError(
         'HR_ALLOWANCE_PRORATE_CAP_INVALID',
@@ -526,6 +526,24 @@ export const recurringAllowanceUpdate = defineCommand({
         'Trần số ngày công chỉ áp dụng cho phụ cấp tính theo ngày công thực tế',
       );
     }
+
+    const refMonth = nextEffectiveFrom ? nextEffectiveFrom.slice(0, 7) : vietnamDay(ctx.now).slice(0, 7);
+    const targetAmount = input.amount ?? existing.amount;
+    const targetExempt =
+      input.taxExemptAmount !== undefined
+        ? input.taxExemptAmount
+        : input.amount !== undefined &&
+            (input.calcBasis !== undefined && input.calcBasis !== existing.calc_basis ||
+              money(existing.tax_exempt_amount).greaterThan(input.amount))
+          ? undefined
+          : existing.tax_exempt_amount;
+    const split = resolveValidatedAllowanceSplit(existing.code, targetAmount, targetExempt, refMonth);
+    const nextProrateCapDays =
+      nextCalcBasis === 'flat_monthly'
+        ? null
+        : input.prorateCapDays !== undefined
+          ? input.prorateCapDays
+          : existing.prorate_cap_days;
 
     const nextActive = input.active ?? existing.active;
     if (nextActive && !existing.active && existing.code !== 'other') {

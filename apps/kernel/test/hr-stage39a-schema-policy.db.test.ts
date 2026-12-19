@@ -285,11 +285,20 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
       namedInContract: true,
     });
 
+    // Switching calcBasis without a new amount is refused so a monthly sum cannot be read as a daily rate (22-26x overpayment)
+    await expect(
+      o.exec(o.owner, 'hr.payroll.allowance.update', {
+        allowanceId: flatPhone.allowanceId,
+        calcBasis: 'per_worked_day',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_PRORATE_CAP_INVALID', status: 422 });
+
     // Updating calcBasis back to flat_monthly with a non-null prorateCapDays fails validation
     await expect(
       o.exec(o.owner, 'hr.payroll.allowance.update', {
         allowanceId: dailyLunch.allowanceId,
         calcBasis: 'flat_monthly',
+        amount: '1200000',
         prorateCapDays: '22',
       }),
     ).rejects.toThrow();

@@ -266,8 +266,14 @@ export const attendanceBonusPolicyCreate = defineCommand({
         .returning(['id', 'active'])
         .executeTakeFirstOrThrow();
     } catch (error) {
-      const pg = error as { code?: string };
+      const pg = error as { code?: string; message?: string };
       if (pg.code === '23505') throw policyConflict();
+      if (pg.code === '23514' && pg.message?.includes('HR_ATTENDANCE_BONUS_POLICY_LOCATION_INVALID')) {
+        throw policyLocationInvalid();
+      }
+      if (pg.code === '23514' && pg.message?.includes('HR_ATTENDANCE_BONUS_POLICY_DEPARTMENT_INVALID')) {
+        throw policyDepartmentInvalid();
+      }
       throw error;
     }
 
@@ -400,8 +406,14 @@ export const attendanceBonusPolicyUpdate = defineCommand({
         .where('id', '=', existing.id)
         .execute();
     } catch (error) {
-      const pg = error as { code?: string };
+      const pg = error as { code?: string; message?: string };
       if (pg.code === '23505') throw policyConflict();
+      if (pg.code === '23514' && pg.message?.includes('HR_ATTENDANCE_BONUS_POLICY_LOCATION_INVALID')) {
+        throw policyLocationInvalid();
+      }
+      if (pg.code === '23514' && pg.message?.includes('HR_ATTENDANCE_BONUS_POLICY_DEPARTMENT_INVALID')) {
+        throw policyDepartmentInvalid();
+      }
       throw error;
     }
 
