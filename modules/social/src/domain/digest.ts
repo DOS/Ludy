@@ -3,6 +3,8 @@
 // Nothing here reads the clock; callers pass the instants.
 import { localTime, slotsBetween, type QueueSpec } from './queue.ts';
 import { engagementOf } from './insights.ts';
+import { hasListeningDigestActivity } from './listening-digest.ts';
+import type { SocialListeningItemKind, SocialListeningSentiment } from '@ludy/kernel-contract';
 
 // The most lines of each list one mail carries, so its merge data stays small.
 export const DIGEST_TOP = 3;
@@ -29,6 +31,41 @@ export function emptyQueueDays(queue: QueueSpec, taken: Iterable<number>, fromMs
   }
 }
 
+export interface DigestListeningUrgentItem {
+  id: string;
+  platform: string;
+  itemKind: SocialListeningItemKind;
+  authorName: string | null;
+  snippet: string;
+  rating: number | null;
+  sentiment: SocialListeningSentiment;
+  publishedAt: string;
+}
+
+export interface DigestListeningSummary {
+  total: number;
+  prevTotal: number;
+  totalDelta: number;
+  sentiment: {
+    positive: number;
+    neutral: number;
+    negative: number;
+    urgent_complaint: number;
+    unclassified: number;
+  };
+  negativeAndUrgent: number;
+  prevNegativeAndUrgent: number;
+  negativeDelta: number;
+  reviewCount: number;
+  avgRating: number | null;
+  prevAvgRating: number | null;
+  ratingDelta: number | null;
+  unresolvedUrgentCount: number;
+  topUrgentItems: DigestListeningUrgentItem[];
+  topKeywords: { keyword: string; count: number }[];
+  topPlatforms: { platform: string; count: number; negativeCount: number }[];
+}
+
 // What the command read of the org's week, for every recipient at once.
 export interface DigestWeekData {
   // Every channel of the org, by id.
@@ -43,6 +80,8 @@ export interface DigestWeekData {
   days: readonly string[];
   // Each queue's empty posting days left this week.
   emptyDays: readonly { connectionId: string; days: readonly string[] }[];
+  // Optional weekly Social Listening & Reviews summary (#10226); null/omitted when empty.
+  listening?: DigestListeningSummary | null;
 }
 
 export interface DigestReviewItem {
@@ -70,6 +109,8 @@ export interface DigestContent {
   };
   // Only for those who may approve (owners and admins); null for the others.
   review: { total: number; items: DigestReviewItem[] } | null;
+  // Included only when the org has weekly listening mentions or open urgent/negative items (#10226).
+  listening: DigestListeningSummary | null;
 }
 
 // A member's view of the week: only the channels they may use (null: every channel), and the posts waiting for their
@@ -112,7 +153,8 @@ export function digestFor(data: DigestWeekData, scope: ReadonlySet<string> | nul
     .slice(0, DIGEST_CHANNELS_MAX);
   const reviews = review === null ? null : { total: review.length, items: review.slice(0, DIGEST_LIST_MAX).map((r) => ({ ...r })) };
   const planned = days.reduce((n, d) => n + d.planned, 0);
-  if (published.length === 0 && failures.length === 0 && planned === 0 && emptyQueueDays.length === 0 && (reviews?.total ?? 0) === 0) return null;
+  const listening = hasListeningDigestActivity(data.listening) ? (data.listening ?? null) : null;
+  if (published.length === 0 && failures.length === 0 && planned === 0 && emptyQueueDays.length === 0 && (reviews?.total ?? 0) === 0 && listening === null) return null;
   return {
     last: {
       published: published.length,
@@ -122,5 +164,6 @@ export function digestFor(data: DigestWeekData, scope: ReadonlySet<string> | nul
     },
     next: { days, emptyQueueDays },
     review: reviews,
+    listening,
   };
 }

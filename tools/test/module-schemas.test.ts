@@ -208,6 +208,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['hr'],
     why: 'the orgless 1-time candidate interview slot picker view and confirm routes (ludy_hr.public_interview_booking_* definers, #6012), mounted only when hr is installed (http.ts)',
   },
+  'apps/kernel/src/hr-kiosk-http.ts': {
+    modules: ['hr'],
+    why: 'the Stage 38B S38B-2 paired shared-device kiosk HTTP edge routes (ludy_hr.public_kiosk_* definers, #10095), mounted only when hr is installed (http.ts)',
+  },
   'apps/kernel/src/hr-notification-sweep.ts': {
     modules: ['hr'],
     why: 'the Stage 37 S37-1 native HR attendance reminder sweep (#9727): paginates worker-only ludy_hr.notification_reminders_due_orgs and runs hr.notification.reminders_sweep only when hr is installed (worker.ts)',

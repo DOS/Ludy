@@ -232,6 +232,16 @@ export function recurringRunStatusBadgeVariant(
 
 const DECIMAL_WIRE_RE = /^\d{1,12}(\.\d{1,6})?$/;
 
+export function isRecurringLineQuantityInvalid(quantity: string, locale: Locale): boolean {
+  const qty = decimalToSend(quantity, locale);
+  return !DECIMAL_WIRE_RE.test(qty) || new Decimal(qty).lte(0);
+}
+
+export function isRecurringLineUnitPriceInvalid(unitPrice: string, locale: Locale): boolean {
+  const price = decimalToSend(unitPrice, locale);
+  return !DECIMAL_WIRE_RE.test(price);
+}
+
 export function validateRecurringScheduleForm(
   form: RecurringScheduleFormState,
   locale: Locale,
@@ -255,13 +265,10 @@ export function validateRecurringScheduleForm(
     errors.lines = 'invalid';
   } else {
     for (const line of form.lines) {
-      const qty = decimalToSend(line.quantity, locale);
-      const price = decimalToSend(line.unitPrice, locale);
       if (
         line.description.trim() === '' ||
-        !DECIMAL_WIRE_RE.test(qty) ||
-        !DECIMAL_WIRE_RE.test(price) ||
-        new Decimal(qty).lte(0)
+        isRecurringLineQuantityInvalid(line.quantity, locale) ||
+        isRecurringLineUnitPriceInvalid(line.unitPrice, locale)
       ) {
         errors.lines = 'invalid';
         break;

@@ -264,6 +264,50 @@ describe('accounting-advances pure domain helpers (#10103)', () => {
     expect(res.hasMissingInvoice).toBe(false);
   });
 
+  it('includes bank lines in same-day same-vendor 5M sum while only flagging non-bank lines, folds VN diacritics, and aligns missingVatInvoice (Audit R9-2, #10239)', () => {
+    const lines: DraftExpenseClaimLine[] = [
+      {
+        localId: 'l1',
+        expenseDate: '2026-12-15',
+        description: 'Chuyển khoản đợt 1',
+        expenseAccount: '6422',
+        amountNet: '3000000',
+        vatAmount: '300000',
+        vatDeductible: true,
+        paymentMethod: 'bank',
+        vendorName: 'Công ty Điện Lực Hà Nội',
+        vendorTaxCode: '',
+        invoiceSeries: '1C26T',
+        invoiceNumber: '0000201',
+        invoiceDate: '2026-12-15',
+      },
+      {
+        localId: 'l2',
+        expenseDate: '2026-12-15',
+        description: 'Tiền mặt đợt 2',
+        expenseAccount: '6422',
+        amountNet: '2000000',
+        vatAmount: '200000',
+        vatDeductible: false,
+        paymentMethod: 'cash',
+        vendorName: 'cong ty dien luc ha noi',
+        vendorTaxCode: '',
+        invoiceSeries: '',
+        invoiceNumber: '',
+        invoiceDate: '2026-12-15',
+      },
+    ];
+    const res = evaluateDraftClaimLines(lines);
+    // Cumulative same-day same-vendor total = 3.3M (bank) + 2.2M (cash) = 5.5M >= 5M.
+    // Only the cash line (line 2) is flagged; bank line (line 1) is NOT flagged.
+    expect(res.totalAmount).toBe('5500000');
+    expect(res.hasVatNonCashRisk).toBe(true);
+    expect(res.nonCashVatRiskLineNos).toEqual([2]);
+    // Backend missingVatInvoice flags VAT > 0 without invoiceNumber even when vatDeductible is false.
+    expect(res.hasMissingInvoice).toBe(true);
+    expect(res.missingVatInvoiceLineNos).toEqual([2]);
+  });
+
   it('computes decimal-safe claim delta previews and KPIs', () => {
     expect(computeClaimDeltaPreview('advance_settlement', '5500000', '7500000')).toEqual({
       deltaAmount: '-2000000',
@@ -472,5 +516,25 @@ describe('navigation, i18n, and Audit R8 / #1210 guardrails (#10103)', () => {
     expect(workspaceSource).toContain('ConfirmDialog');
     expect(workspaceSource).toContain('finalFocus');
     expect(workspaceSource).toContain('role="alert"');
+    // Audit R9-2: line account error, checkbox aria-invalid, sheet-gated pick/accounts, finalFocus ref, focusFirstInvalid, LoadError
+    expect(workspaceSource).toContain('aria-invalid={Boolean(fieldErrors.acknowledge)}');
+    expect(workspaceSource).toContain('fieldErrors[`line-${idx}-account`]');
+    expect(workspaceSource).toContain('enabled: entity.ready && canEdit && anySheetOpen');
+    expect(workspaceSource).toContain('lastCancelKindRef.current');
+    expect(workspaceSource).toContain('focusFirstInvalid(');
+    expect(cardsSource).toContain('detailQuery.isError');
+    expect(cardsSource).toContain('<LoadError');
+
+    // Audit R9-2: no internal "R3" jargon in user-facing accountingAdvances copy
+    const collect = (obj: Record<string, unknown>): string[] =>
+      Object.values(obj).flatMap((v) =>
+        typeof v === 'string' ? [v] : v && typeof v === 'object' ? collect(v as Record<string, unknown>) : [],
+      );
+    for (const msg of [
+      ...collect(viMessages.accountingAdvances as Record<string, unknown>),
+      ...collect(en.accountingAdvances as Record<string, unknown>),
+    ]) {
+      expect(msg).not.toMatch(/\bR3\b/);
+    }
   });
 });

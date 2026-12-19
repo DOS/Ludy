@@ -27,13 +27,22 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import { SocialListeningDigestCard } from '../components/social-listening-digest-card.tsx';
 import { SocialListeningSourcesPanel } from '../components/social-listening-sources-panel.tsx';
 import { SocialListeningTrends } from '../components/social-listening-trends.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getConfig } from '../lib/auth.ts';
-import { parseSocialListeningSearch, safeExternalUrl, type SocialListeningSearch, type SocialListeningTab } from '../lib/social-listening.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
+import {
+  isUrgentOrNegativeListeningItem,
+  parseSocialListeningSearch,
+  safeExternalUrl,
+  type SocialListeningSearch,
+  type SocialListeningTab,
+} from '../lib/social-listening.ts';
 
 function StarIcon({ className }: { className?: string }) {
   return (
@@ -127,8 +136,10 @@ function ListeningDetailSheet({
   onUpdated: (next: SocialListeningItem) => void;
 }) {
   const t = useTranslations('social.listening');
+  const tSurface = useTranslations('proposalSurface');
   const tCommon = useTranslations('common');
   const f = useFormat();
+  const marketingName = useCoworkerNames().marketing;
 
   const [sentiment, setSentiment] = useState<SocialListeningSentiment>(item?.sentiment ?? 'unclassified');
   const [triageNote, setTriageNote] = useState(item?.triageNote ?? '');
@@ -284,8 +295,19 @@ function ListeningDetailSheet({
                 </div>
               )}
 
-              {/* External link & owned Inbox conversation link */}
+              {/* 1-click response draft, external link & owned Inbox conversation link */}
               <div className="flex flex-wrap gap-2">
+                {canWrite && (
+                  <Link
+                    to="/$slug/social/new"
+                    params={{ slug }}
+                    search={{ listening: item.id }}
+                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                    data-testid="listening-detail-draft-response"
+                  >
+                    {t('actions.draftResponse')}
+                  </Link>
+                )}
                 {safeUrl && (
                   <a
                     href={safeUrl}
@@ -312,7 +334,7 @@ function ListeningDetailSheet({
               </div>
 
               {/* Manual AI triage & draft reply (works strictly on-demand; core UI works 100% with AI off) */}
-              {(aiEnabled || item.aiReason || item.aiReplyDraft) && (
+              {(aiEnabled || item.aiReason || item.aiReplyDraft || item.aiSuggestCrmFollowup) && (
                 <Card className="block space-y-3 p-4" data-testid="listening-ai-card">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-0.5">
@@ -332,7 +354,9 @@ function ListeningDetailSheet({
                         onClick={() => triageAiMutation.mutate()}
                       >
                         <NavIcon name="appAi" className="mr-1.5 size-3.5" />
-                        {triageAiMutation.isPending ? t('ai.running') : t('ai.runButton')}
+                        {triageAiMutation.isPending
+                          ? t('ai.running')
+                          : t('ai.runButton')}
                       </Button>
                     )}
                   </div>
@@ -341,44 +365,71 @@ function ListeningDetailSheet({
                     <Notice>{t(`ai.states.${aiStateNotice}`)}</Notice>
                   )}
 
-                  {item.aiReason && (
-                    <div className="space-y-1">
-                      <p className="text-xs font-medium text-muted-foreground">{t('ai.reasonLabel')}</p>
-                      <p className="text-sm text-foreground" data-testid="listening-ai-reason">
-                        {item.aiReason}
-                      </p>
-                    </div>
-                  )}
+                  <div role="status" aria-live="polite" aria-atomic="false">
+                    {(item.aiReason || item.aiReplyDraft || item.aiSuggestCrmFollowup) && (
+                      <ProposalSurface proposed className="space-y-3 p-3.5" data-testid="listening-detail-ai-proposal">
+                        <CoworkerAttribution
+                          coworker="marketing"
+                          badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+                          badgeVariant="proposal"
+                          source={t('ai.advisoryHint')}
+                          tag="ai"
+                        />
 
-                  {item.aiSuggestCrmFollowup && (
-                    <Badge variant="proposal" data-testid="listening-ai-crm-badge">
-                      {t('ai.suggestCrmFollowup')}
-                    </Badge>
-                  )}
+                        {item.aiReason && (
+                          <div className="space-y-1">
+                            <p className="text-xs font-medium text-muted-foreground">{t('ai.reasonLabel')}</p>
+                            <p className="text-sm text-foreground" data-testid="listening-ai-reason">
+                              {item.aiReason}
+                            </p>
+                          </div>
+                        )}
 
-                  {item.aiReplyDraft && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted-foreground">{t('ai.replyDraftLabel')}</p>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="max-md:min-h-11"
-                          onClick={() => void handleCopyReply(item.aiReplyDraft ?? '')}
-                        >
-                          {copiedReply ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
-                          {copiedReply ? t('copied') : t('copy')}
-                        </Button>
-                      </div>
-                      <p
-                        className="rounded-lg border border-border bg-background p-3 text-sm whitespace-pre-wrap text-foreground"
-                        data-testid="listening-ai-reply-draft"
-                      >
-                        {item.aiReplyDraft}
-                      </p>
-                    </div>
-                  )}
+                        {item.aiSuggestCrmFollowup && (
+                          <Badge variant="proposal" data-testid="listening-ai-crm-badge">
+                            {t('ai.suggestCrmFollowup')}
+                          </Badge>
+                        )}
+
+                        {item.aiReplyDraft && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-medium text-muted-foreground">{t('ai.replyDraftLabel')}</p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  className="max-md:min-h-11"
+                                  onClick={() => void handleCopyReply(item.aiReplyDraft ?? '')}
+                                >
+                                  {copiedReply ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
+                                  {copiedReply ? t('copied') : t('copy')}
+                                </Button>
+                                {canWrite && (
+                                  <Link
+                                    to="/$slug/social/new"
+                                    params={{ slug }}
+                                    search={{ listening: item.id }}
+                                    className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                                    data-testid="listening-detail-use-ai-draft"
+                                  >
+                                    {t('ai.useInPostDraft')}
+                                  </Link>
+                                )}
+                              </div>
+                            </div>
+                            <p
+                              className="rounded-lg border border-border bg-background p-3 text-sm whitespace-pre-wrap break-words text-foreground"
+                              data-testid="listening-ai-reply-draft"
+                            >
+                              {item.aiReplyDraft}
+                            </p>
+                          </div>
+                        )}
+                      </ProposalSurface>
+                    )}
+                  </div>
                 </Card>
               )}
 
@@ -570,6 +621,7 @@ export function SocialListeningPage() {
   const [queryText, setQueryText] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<SocialListeningItem | null>(null);
+  const [inspectError, setInspectError] = useState<unknown>(null);
 
   useEffect(() => {
     const trimmed = queryText.trim();
@@ -604,6 +656,12 @@ export function SocialListeningPage() {
 
   const summaryQuery = useQuery(orpc.social.listening.items.summary.queryOptions({ input: {} }));
   const sourcesQuery = useQuery(orpc.social.listening.sources.list.queryOptions({ input: {} }));
+  const digestQuery = useQuery({
+    ...orpc.social.listening.digest.weekly.queryOptions({
+      input: search.sourceId ? { sourceId: search.sourceId } : {},
+    }),
+    enabled: activeTab === 'items',
+  });
   const trendsQuery = useQuery({
     ...orpc.social.listening.items.trends.queryOptions({
       input: {
@@ -629,6 +687,31 @@ export function SocialListeningPage() {
   const sources = sourcesQuery.data?.sources ?? [];
   const activeSourceCount = sources.filter((s) => s.enabled && !s.paused).length;
   const items = itemsQuery.data?.items ?? [];
+
+  const inspectSeqRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      inspectSeqRef.current += 1;
+    };
+  }, []);
+
+  const handleInspectUrgentItem = async (itemId: string) => {
+    const seq = ++inspectSeqRef.current;
+    setInspectError(null);
+    const loaded = items.find((entry) => entry.id === itemId);
+    if (loaded) {
+      setSelectedItem(loaded);
+      return;
+    }
+    try {
+      const res = await client.social.listening.items.get({ id: itemId });
+      if (inspectSeqRef.current !== seq) return;
+      setSelectedItem(res.item);
+    } catch (err) {
+      if (inspectSeqRef.current !== seq) return;
+      setInspectError(err);
+    }
+  };
 
   return (
     <PageCanvas>
@@ -709,6 +792,24 @@ export function SocialListeningPage() {
         )
       ) : (
         <div className="space-y-4">
+          {/* Weekly sentiment & review digest card (100% deterministic, 1-click copy, Monday email settings link) */}
+          <SocialListeningDigestCard
+            slug={slug}
+            digest={digestQuery.data}
+            isLoading={digestQuery.isLoading}
+            error={digestQuery.error}
+            isFetching={digestQuery.isFetching}
+            onRetry={() => {
+              void digestQuery.refetch();
+            }}
+            onInspectItem={(itemId) => {
+              void handleInspectUrgentItem(itemId);
+            }}
+            onSelectKeyword={handleSelectKeyword}
+            activeKeyword={debouncedQuery}
+          />
+          {inspectError ? <ErrorText>{errorMessage(inspectError)}</ErrorText> : null}
+
           {/* Sentiment trends, average star rating, clickable top keywords & platform breakdown */}
           <SocialListeningTrends
             range={trendRange}
@@ -853,6 +954,17 @@ export function SocialListeningPage() {
                     )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {canWrite && isUrgentOrNegativeListeningItem(item) && (
+                        <Link
+                          to="/$slug/social/new"
+                          params={{ slug }}
+                          search={{ listening: item.id }}
+                          className={cn(buttonVariants({ variant: 'default', size: 'sm' }), 'max-md:min-h-11')}
+                          data-testid={`listening-draft-response-${item.id}`}
+                        >
+                          {t('actions.draftResponse')}
+                        </Link>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -900,7 +1012,10 @@ export function SocialListeningPage() {
         item={selectedItem}
         canWrite={canWrite}
         aiEnabled={aiEnabled}
-        onClose={() => setSelectedItem(null)}
+        onClose={() => {
+          inspectSeqRef.current += 1;
+          setSelectedItem(null);
+        }}
         onUpdated={(next) => setSelectedItem(next)}
       />
     </PageCanvas>

@@ -14,9 +14,11 @@ import {
   type SocialListeningItemsSummary,
   type SocialListeningItemsTrends,
   type SocialListeningSource,
+  type SocialListeningWeeklyDigest,
 } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
+import { createRpcHandler, type RpcContext } from '../src/rpc.ts';
 import { listeningHookKeyHash } from '../src/social-listening-webhook.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -560,5 +562,439 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
     );
     expect(byKeyword.items).toHaveLength(3);
     expect(byKeyword.items.every((item) => item.matchedKeywords.includes('giao cham'))).toBe(true);
+  });
+
+  it('computes social.listening.digest.weekly WoW deltas, unresolved urgent items, top-5 caps, source filter, and org isolation (#10226)', async () => {
+    const ownerA = await person('digest-owner-a');
+    const viewerA = await person('digest-viewer-a');
+    const ownerB = await person('digest-owner-b');
+    const { orgId: orgA } = await createOrg(api, asUser(ownerA), `Digest Org A ${randomUUID().slice(0, 6)}`);
+    const { orgId: orgB } = await createOrg(api, asUser(ownerB), `Digest Org B ${randomUUID().slice(0, 6)}`);
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`, [orgA, viewerA]);
+    });
+
+    // 1. Empty org returns all-zero digest with null ratings.
+    const emptyDigest = await api.query<SocialListeningWeeklyDigest>(
+      'social.listening.digest.weekly',
+      {},
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(emptyDigest.total).toBe(0);
+    expect(emptyDigest.prevTotal).toBe(0);
+    expect(emptyDigest.totalDelta).toBe(0);
+    expect(emptyDigest.negativeAndUrgent).toBe(0);
+    expect(emptyDigest.negativeDelta).toBe(0);
+    expect(emptyDigest.reviewCount).toBe(0);
+    expect(emptyDigest.avgRating).toBeNull();
+    expect(emptyDigest.prevAvgRating).toBeNull();
+    expect(emptyDigest.ratingDelta).toBeNull();
+    expect(emptyDigest.unresolvedUrgentCount).toBe(0);
+    expect(emptyDigest.topUrgentItems).toEqual([]);
+    expect(emptyDigest.topKeywords).toEqual([]);
+    expect(emptyDigest.topPlatforms).toEqual([]);
+
+    // 2. Create two sources in Org A.
+    const srcA = (
+      await api.execute<{ source: SocialListeningSource }>(
+        'social.listening.source.create',
+        { kind: 'mcp', name: 'Digest Source A' },
+        { actor: asUser(ownerA), orgId: orgA },
+      )
+    ).source;
+    const srcB = (
+      await api.execute<{ source: SocialListeningSource }>(
+        'social.listening.source.create',
+        { kind: 'mcp', name: 'Digest Source B' },
+        { actor: asUser(ownerA), orgId: orgA },
+      )
+    ).source;
+
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const hoursAgo = (h: number) => new Date(now - h * 3_600_000);
+    const daysAgo = (d: number) => new Date(now - d * DAY_MS);
+
+    const urgentNewestId = randomUUID();
+    const urgentOlderId = randomUUID();
+    const negativeOpenId = randomUUID();
+    const negativeExtraId = randomUUID();
+
+    const rows: Array<{
+      id: string;
+      orgId: string;
+      sourceId: string | null;
+      platform: string;
+      authorName: string | null;
+      title: string | null;
+      body: string;
+      sentiment: string;
+      status: string;
+      rating: number | null;
+      keywords: string[];
+      publishedAt: Date;
+    }> = [
+      // Current 7d (6 items in Org A: 1 positive, 1 neutral, 2 negative [1 resolved], 2 urgent_complaint [open/acknowledged])
+      // Ratings in current 7d: [5, 1, 2, 2, 4] -> sum 14 / 5 = 2.8
+      {
+        id: randomUUID(),
+        orgId: orgA,
+        sourceId: srcA.id,
+        platform: 'google_reviews',
+        authorName: 'Lan',
+        title: null,
+        body: 'Cà phê ngon',
+        sentiment: 'positive',
+        status: 'open',
+        rating: 5,
+        keywords: ['giao nhanh', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6'],
+        publishedAt: hoursAgo(6),
+      },
+      {
+        id: urgentNewestId,
+        orgId: orgA,
+        sourceId: srcA.id,
+        platform: 'facebook',
+        authorName: 'Minh\nKhôi',
+        title: 'Hàng hỏng',
+        body: 'Hộp bị móp nặng và rò nước',
+        sentiment: 'urgent_complaint',
+        status: 'open',
+        rating: 1,
+        keywords: ['giao cham', 'hong'],
+        publishedAt: hoursAgo(12),
+      },
+      {
+        id: urgentOlderId,
+        orgId: orgA,
+        sourceId: srcB.id,
+        platform: 'tiktok',
+        authorName: 'Hùng',
+        title: null,
+        body: 'Chưa nhận được hoàn tiền',
+        sentiment: 'urgent_complaint',
+        status: 'acknowledged',
+        rating: 2,
+        keywords: ['giao cham', 'hoan tien'],
+        publishedAt: daysAgo(2),
+      },
+      {
+        id: negativeOpenId,
+        orgId: orgA,
+        sourceId: srcA.id,
+        platform: 'shopee',
+        authorName: 'Mai',
+        title: null,
+        body: 'Giao hơi trễ hơn dự kiến',
+        sentiment: 'negative',
+        status: 'open',
+        rating: 2,
+        keywords: ['giao cham'],
+        publishedAt: daysAgo(3),
+      },
+      {
+        id: randomUUID(),
+        orgId: orgA,
+        sourceId: srcA.id,
+        platform: 'zalo',
+        authorName: 'Nam',
+        title: null,
+        body: 'Đã xử lý khiếu nại cũ',
+        sentiment: 'negative',
+        status: 'resolved',
+        rating: null,
+        keywords: ['hoan tien'],
+        publishedAt: daysAgo(4),
+      },
+      {
+        id: randomUUID(),
+        orgId: orgA,
+        sourceId: srcB.id,
+        platform: 'threads',
+        authorName: null,
+        title: null,
+        body: 'Đề cập trung lập',
+        sentiment: 'neutral',
+        status: 'open',
+        rating: 4,
+        keywords: ['k1'],
+        publishedAt: daysAgo(5),
+      },
+      // Prior 7d (days 8..13): 2 items (1 positive rating 5, 1 negative open rating 3 -> avg 4.0)
+      {
+        id: negativeExtraId,
+        orgId: orgA,
+        sourceId: srcA.id,
+        platform: 'google_reviews',
+        authorName: 'Tuần trước',
+        title: null,
+        body: 'Phản hồi tiêu cực tuần trước chưa đóng',
+        sentiment: 'negative',
+        status: 'open',
+        rating: 3,
+        keywords: ['prior-kw'],
+        publishedAt: daysAgo(9),
+      },
+      {
+        id: randomUUID(),
+        orgId: orgA,
+        sourceId: srcB.id,
+        platform: 'google_reviews',
+        authorName: 'Khách cũ',
+        title: null,
+        body: 'Rất hài lòng tuần trước',
+        sentiment: 'positive',
+        status: 'open',
+        rating: 5,
+        keywords: ['prior-kw'],
+        publishedAt: daysAgo(11),
+      },
+      // Older than 14d, resolved -> excluded from both windows and unresolved count
+      {
+        id: randomUUID(),
+        orgId: orgA,
+        sourceId: srcA.id,
+        platform: 'old_plat',
+        authorName: 'Old',
+        title: null,
+        body: 'Rất cũ',
+        sentiment: 'urgent_complaint',
+        status: 'resolved',
+        rating: 1,
+        keywords: ['very-old'],
+        publishedAt: daysAgo(25),
+      },
+      // Org B item -> must never leak into Org A digest
+      {
+        id: randomUUID(),
+        orgId: orgB,
+        sourceId: null,
+        platform: 'orgb_secret_platform',
+        authorName: 'Org B Secret',
+        title: null,
+        body: 'Org B urgent complaint',
+        sentiment: 'urgent_complaint',
+        status: 'open',
+        rating: 1,
+        keywords: ['orgb-secret'],
+        publishedAt: hoursAgo(2),
+      },
+    ];
+
+    await admin(async (c) => {
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i]!;
+        await c.query(
+          `INSERT INTO ludy_social.listening_item
+             (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
+              author_name, title, body, rating, published_at, sentiment, matched_keywords, status, decided_at, tainted, actor_origin)
+           VALUES
+             ($1, $2, $3, 'manual', 'Digest Seed', $4, $5, 'review',
+              $6, $7, $8, $9, $10, $11, $12, $13, $14, true, 'user')`,
+          [
+            r.orgId,
+            r.id,
+            r.sourceId,
+            `digest-ext-${i}`,
+            r.platform,
+            r.authorName,
+            r.title,
+            r.body,
+            r.rating,
+            r.publishedAt,
+            r.sentiment,
+            r.keywords,
+            r.status,
+            r.status === 'open' ? null : r.publishedAt,
+          ],
+        );
+      }
+    });
+
+    // 3. Full Org A digest readable by viewer.
+    const digest = await api.query<SocialListeningWeeklyDigest>(
+      'social.listening.digest.weekly',
+      {},
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(digest.total).toBe(6);
+    expect(digest.prevTotal).toBe(2);
+    expect(digest.totalDelta).toBe(4);
+    expect(digest.sentiment).toEqual({
+      positive: 1,
+      neutral: 1,
+      negative: 2,
+      urgent_complaint: 2,
+      unclassified: 0,
+    });
+    expect(digest.negativeAndUrgent).toBe(4);
+    expect(digest.prevNegativeAndUrgent).toBe(1);
+    expect(digest.negativeDelta).toBe(3);
+    expect(digest.reviewCount).toBe(5);
+    expect(digest.avgRating).toBe(2.8);
+    expect(digest.prevAvgRating).toBe(4);
+    expect(digest.ratingDelta).toBe(-1.2);
+    // 3 unresolved urgent/negative within the current 7d window (urgentNewestId, urgentOlderId, negativeOpenId),
+    // excluding resolved items and prior-window items (negativeExtraId from 9 days ago).
+    expect(digest.unresolvedUrgentCount).toBe(3);
+    // Top 3 prioritizes urgent_complaint (newest first), then negative (newest first).
+    expect(digest.topUrgentItems.map((item) => item.id)).toEqual([urgentNewestId, urgentOlderId, negativeOpenId]);
+    expect(digest.topUrgentItems[0]?.authorName).toBe('Minh Khôi');
+    expect(digest.topUrgentItems[0]?.snippet).toBe('Hàng hỏng: Hộp bị móp nặng và rò nước');
+    // Top keywords & top platforms capped at 5, zero Org B leakage.
+    expect(digest.topKeywords).toHaveLength(5);
+    expect(digest.topKeywords[0]).toEqual({ keyword: 'giao cham', count: 3 });
+    expect(digest.topKeywords.some((k) => k.keyword === 'orgb-secret' || k.keyword === 'prior-kw')).toBe(false);
+    expect(digest.topPlatforms).toHaveLength(5);
+    expect(digest.topPlatforms.some((p) => p.platform === 'orgb_secret_platform')).toBe(false);
+
+    // 4. Source A filter scopes metrics and unresolved items to srcA only.
+    const srcADigest = await api.query<SocialListeningWeeklyDigest>(
+      'social.listening.digest.weekly',
+      { sourceId: srcA.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(srcADigest.total).toBe(4);
+    expect(srcADigest.prevTotal).toBe(1);
+    expect(srcADigest.totalDelta).toBe(3);
+    expect(srcADigest.unresolvedUrgentCount).toBe(2);
+    expect(srcADigest.topUrgentItems.map((item) => item.id)).toEqual([urgentNewestId, negativeOpenId]);
+
+    // 5. social.listening.item.get returns Org A's item and hides Org B's item (404).
+    const fetched = await api.query<{ item: SocialListeningItem }>(
+      'social.listening.item.get',
+      { id: urgentNewestId },
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(fetched.item.id).toBe(urgentNewestId);
+    await expect(
+      api.query('social.listening.item.get', { id: urgentNewestId }, { actor: asUser(ownerB), orgId: orgB }),
+    ).rejects.toMatchObject({ code: 'LISTENING_ITEM_NOT_FOUND', status: 404 });
+  });
+
+  it('exposes social.listening.items.get over RPC with org tenancy, RLS isolation, invalid UUID rejection, AI gate flags, and module gate (#10225)', async () => {
+    const ownerA = await person('get-owner-a');
+    const memberA = await person('get-member-a');
+    const viewerA = await person('get-viewer-a');
+    const ownerB = await person('get-owner-b');
+    const orgA = await createOrg(api, asUser(ownerA), `Listen Get A ${randomUUID().slice(0, 6)}`);
+    const orgB = await createOrg(api, asUser(ownerB), `Listen Get B ${randomUUID().slice(0, 6)}`);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'viewer')`,
+        [orgA.orgId, memberA, viewerA],
+      );
+    });
+
+    const itemId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_social.listening_item
+           (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
+            author_name, title, body, rating, published_at, sentiment, ai_reply_draft, status, tainted, actor_origin)
+         VALUES
+           ($1, $2, NULL, 'manual', 'Google Reviews', $3, 'google_reviews', 'review',
+            'Minh Khoi', 'Don hang tre', 'Giao hang cham qua 2 ngay.', 1, now(), 'urgent_complaint',
+            'Chao anh Minh Khoi, shop xin loi ve su bat tien nay.', 'open', true, 'user')`,
+        [orgA.orgId, itemId, `get-ext-${itemId}`],
+      ),
+    );
+
+    const handler = createRpcHandler(api);
+    const callGet = async (userId: string, orgSlug: string, input: unknown) => {
+      const ctx: RpcContext = {
+        orgSlug,
+        user: {
+          userId,
+          email: `${userId}@social-listening.test`,
+          name: 'Test User',
+          aal: 'aal1',
+          sessionId: randomUUID(),
+          mfaAt: null,
+        },
+      };
+      const req = new Request('http://localhost/api/rpc/social/listening/items/get', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ json: input }),
+      });
+      const matched = await handler.handle(req, { prefix: '/api/rpc', context: ctx });
+      expect(matched.matched).toBe(true);
+      return matched.response!;
+    };
+
+    // 1. Owner, member, and viewer in Org A can fetch the item via RPC.
+    for (const uid of [ownerA, memberA, viewerA]) {
+      const res = await callGet(uid, orgA.slug, { id: itemId });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        json: { item: SocialListeningItem; aiStopped: boolean; aiBudgetSpent: boolean };
+      };
+      expect(body.json.item.id).toBe(itemId);
+      expect(body.json.item.tainted).toBe(true);
+      expect(body.json.item.sentiment).toBe('urgent_complaint');
+      expect(body.json.item.aiReplyDraft).toContain('Minh Khoi');
+      expect(body.json.aiStopped).toBe(false);
+      expect(body.json.aiBudgetSpent).toBe(false);
+    }
+
+    // 2. Cross-org isolation: Org B owner cannot fetch Org A's item via Org B slug (404) or Org A slug (403).
+    const crossOrgRes = await callGet(ownerB, orgB.slug, { id: itemId });
+    expect(crossOrgRes.status).toBe(404);
+
+    const nonMemberRes = await callGet(ownerB, orgA.slug, { id: itemId });
+    expect(nonMemberRes.status).toBe(403);
+
+    // 3. Unknown UUID returns 404; invalid UUID is rejected with 400 before hitting the DB.
+    const missingRes = await callGet(ownerA, orgA.slug, { id: randomUUID() });
+    expect(missingRes.status).toBe(404);
+
+    const invalidRes = await callGet(ownerA, orgA.slug, { id: 'not-a-valid-uuid' });
+    expect(invalidRes.status).toBe(400);
+
+    // 4. Org-level social kill-switch flips aiStopped to true cleanly.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, id, scope, target, reason, engaged_by)
+         VALUES ($1, $2, 'module', 'social', 'test pause', $3)`,
+        [orgA.orgId, randomUUID(), ownerA],
+      ),
+    );
+    const pausedRes = await callGet(ownerA, orgA.slug, { id: itemId });
+    expect(pausedRes.status).toBe(200);
+    const pausedBody = (await pausedRes.json()) as {
+      json: { item: SocialListeningItem; aiStopped: boolean; aiBudgetSpent: boolean };
+    };
+    expect(pausedBody.json.aiStopped).toBe(true);
+
+    // 5. Module gate: when social module is not installed, RPC answers 404.
+    const noSocialRuntime = new Runtime(appDb, {
+      manifests: TEST_MANIFESTS,
+    }).register({
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+    const noSocialHandler = createRpcHandler(noSocialRuntime);
+    const gateReq = new Request('http://localhost/api/rpc/social/listening/items/get', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { id: itemId } }),
+    });
+    const gateMatched = await noSocialHandler.handle(gateReq, {
+      prefix: '/api/rpc',
+      context: {
+        orgSlug: orgA.slug,
+        user: {
+          userId: ownerA,
+          email: `${ownerA}@social-listening.test`,
+          name: 'Test Owner',
+          aal: 'aal1',
+          sessionId: randomUUID(),
+          mfaAt: null,
+        },
+      },
+    });
+    expect(gateMatched.matched).toBe(true);
+    expect(gateMatched.response!.status).toBe(404);
   });
 });

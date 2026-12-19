@@ -757,6 +757,27 @@ async function recordFailedScheduledRun(
   });
 }
 
+function computeNextScheduleState(
+  schedule: Pick<ScheduleRow, 'status' | 'next_run_on' | 'cadence' | 'day_of_month' | 'end_date'>,
+  billingPeriod: string,
+): { nextRunOn: string | null; nextStatus: RecurringSalesInvoiceStatus; advanced: boolean } {
+  let nextRunOn = schedule.next_run_on;
+  let nextStatus: RecurringSalesInvoiceStatus = schedule.status;
+  // Advance next_run_on ONLY when the schedule is active and this run billed the exact period that next_run_on points to.
+  if (
+    schedule.status === 'active' &&
+    nextRunOn !== null &&
+    billingPeriodForDate(nextRunOn, schedule.cadence) === billingPeriod
+  ) {
+    nextRunOn = advanceRunDate(nextRunOn, schedule.day_of_month, schedule.cadence, schedule.end_date);
+    if (nextRunOn === null) {
+      nextStatus = 'ended';
+    }
+    return { nextRunOn, nextStatus, advanced: true };
+  }
+  return { nextRunOn, nextStatus, advanced: false };
+}
+
 export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
   name: 'finance.recurring_sales_invoice.run_period',
   input: zRecurringSalesInvoiceRunPeriodInput,
@@ -834,13 +855,8 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
       .executeTakeFirst()) as unknown as RunRow | undefined;
 
     if (existing && existing.status === 'generated' && existing.einvoice_draft_id !== null) {
-      let nextRunOn = schedule.next_run_on;
-      let nextStatus: RecurringSalesInvoiceStatus = schedule.status;
-      if (nextRunOn !== null && billingPeriodForDate(nextRunOn, schedule.cadence) === billingPeriod) {
-        nextRunOn = advanceRunDate(nextRunOn, schedule.day_of_month, schedule.cadence, schedule.end_date);
-        if (nextRunOn === null && nextStatus === 'active') {
-          nextStatus = 'ended';
-        }
+      const { nextRunOn, nextStatus, advanced } = computeNextScheduleState(schedule, billingPeriod);
+      if (advanced) {
         await ctx.trx
           .updateTable('ludy_finance.recurring_sales_invoice')
           .set({ next_run_on: nextRunOn, status: nextStatus, updated_at: ctx.now })
@@ -940,25 +956,27 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
         .execute();
 
       // Insert lines with source_kind = NULL so accountants can freely edit the draft before issuing.
-      for (const [index, line] of computed.lines.entries()) {
+      if (computed.lines.length > 0) {
         await ctx.trx
           .insertInto('ludy_finance.einvoice_draft_line')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: schedule.legal_entity_id,
-            draft_id: draftId,
-            line_no: index + 1,
-            description: line.description,
-            unit: line.unit,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            amount: line.amount,
-            vat_rate: line.vatRate,
-            vat_amount: line.vatAmount,
-            source_kind: null,
-            source_id: null,
-            source_line_no: null,
-          })
+          .values(
+            computed.lines.map((line, index) => ({
+              org_id: ctx.orgId,
+              legal_entity_id: schedule.legal_entity_id,
+              draft_id: draftId,
+              line_no: index + 1,
+              description: line.description,
+              unit: line.unit,
+              quantity: line.quantity,
+              unit_price: line.unitPrice,
+              amount: line.amount,
+              vat_rate: line.vatRate,
+              vat_amount: line.vatAmount,
+              source_kind: null,
+              source_id: null,
+              source_line_no: null,
+            })),
+          )
           .execute();
       }
     };
@@ -1000,19 +1018,7 @@ export const financeRecurringSalesInvoiceRunPeriodCommand = defineCommand({
 
     const nextLastRunOn =
       schedule.last_run_on === null || runDate > schedule.last_run_on ? runDate : schedule.last_run_on;
-    let nextRunOn = schedule.next_run_on;
-    let nextStatus: RecurringSalesInvoiceStatus = schedule.status;
-    // Advance next_run_on ONLY when this run billed the exact period that next_run_on points to (never skip unbilled periods).
-    if (
-      schedule.status === 'active' &&
-      nextRunOn !== null &&
-      billingPeriodForDate(nextRunOn, schedule.cadence) === billingPeriod
-    ) {
-      nextRunOn = advanceRunDate(nextRunOn, schedule.day_of_month, schedule.cadence, schedule.end_date);
-      if (nextRunOn === null) {
-        nextStatus = 'ended';
-      }
-    }
+    const { nextRunOn, nextStatus } = computeNextScheduleState(schedule, billingPeriod);
 
     await ctx.trx
       .updateTable('ludy_finance.recurring_sales_invoice')
