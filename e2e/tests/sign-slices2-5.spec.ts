@@ -268,7 +268,7 @@ test.describe('eSign Slices 2-5 E2E', () => {
     expect(session?.access_token).toBeTruthy();
 
     // 1. eSign Settings: Playbook rules, scoped API key, and HMAC webhook validation.
-    await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await page.getByTestId('rail-settings-link').click();
     await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Kết nối', exact: true }).click();
     await page.getByRole('link', { name: 'Chữ ký số & con dấu', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/sign/settings`));

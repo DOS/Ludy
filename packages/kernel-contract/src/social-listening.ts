@@ -30,6 +30,12 @@ export type SocialListeningActorOrigin = (typeof SOCIAL_LISTENING_ACTOR_ORIGINS)
 export const SOCIAL_LISTENING_AI_STATES = ['ok', 'off', 'paused', 'budget', 'busy', 'refused', 'failed'] as const;
 export type SocialListeningAiState = (typeof SOCIAL_LISTENING_AI_STATES)[number];
 
+export const SOCIAL_LISTENING_TREND_RANGES = ['7d', '30d', '90d'] as const;
+export type SocialListeningTrendRange = (typeof SOCIAL_LISTENING_TREND_RANGES)[number];
+
+export const SOCIAL_LISTENING_TREND_GRANULARITIES = ['day', 'week'] as const;
+export type SocialListeningTrendGranularity = (typeof SOCIAL_LISTENING_TREND_GRANULARITIES)[number];
+
 export const SOCIAL_LISTENING_MAX_SOURCES_PER_ORG = 20;
 export const SOCIAL_LISTENING_MAX_KEYWORDS = 20;
 export const SOCIAL_LISTENING_WEBHOOK_MAX_BATCH = 20;
@@ -153,6 +159,58 @@ export const zSocialListeningItemsSummary = z.strictObject({
 });
 export type SocialListeningItemsSummary = z.infer<typeof zSocialListeningItemsSummary>;
 
+export const zSocialListeningItemsTrendsInput = z.strictObject({
+  range: z.enum(SOCIAL_LISTENING_TREND_RANGES).default('30d'),
+  sourceId: zId.optional(),
+});
+export type SocialListeningItemsTrendsInput = z.infer<typeof zSocialListeningItemsTrendsInput>;
+
+export const zSocialListeningTrendCounts = z.strictObject({
+  total: z.number().int().min(0),
+  positive: z.number().int().min(0),
+  neutral: z.number().int().min(0),
+  negative: z.number().int().min(0),
+  urgentComplaint: z.number().int().min(0),
+  unclassified: z.number().int().min(0),
+});
+export type SocialListeningTrendCounts = z.infer<typeof zSocialListeningTrendCounts>;
+
+export const zSocialListeningTrendBucket = z.strictObject({
+  bucketStart: z.string(),
+  total: z.number().int().min(0),
+  positive: z.number().int().min(0),
+  neutral: z.number().int().min(0),
+  negative: z.number().int().min(0),
+  urgentComplaint: z.number().int().min(0),
+  unclassified: z.number().int().min(0),
+});
+export type SocialListeningTrendBucket = z.infer<typeof zSocialListeningTrendBucket>;
+
+export const zSocialListeningItemsTrends = z.strictObject({
+  range: z.enum(SOCIAL_LISTENING_TREND_RANGES),
+  granularity: z.enum(SOCIAL_LISTENING_TREND_GRANULARITIES),
+  buckets: z.array(zSocialListeningTrendBucket),
+  totals: zSocialListeningTrendCounts,
+  ratings: z.strictObject({
+    average: z.number().min(1).max(5).nullable(),
+    count: z.number().int().min(0),
+  }),
+  topKeywords: z.array(
+    z.strictObject({
+      keyword: z.string(),
+      count: z.number().int().min(1),
+    }),
+  ),
+  topPlatforms: z.array(
+    z.strictObject({
+      platform: z.string(),
+      count: z.number().int().min(1),
+      negativeCount: z.number().int().min(0),
+    }),
+  ),
+});
+export type SocialListeningItemsTrends = z.infer<typeof zSocialListeningItemsTrends>;
+
 export const zSocialListeningItemTriageInput = z.strictObject({
   id: zId,
   status: z.enum(SOCIAL_LISTENING_ITEM_STATUSES).optional(),
@@ -244,6 +302,12 @@ export const socialListeningContract = {
         spiked: z.boolean(),
       }),
     ),
+    scanNow: oc.input(z.strictObject({ id: zId })).output(
+      z.strictObject({
+        queued: z.literal(true),
+        paused: z.boolean(),
+      }),
+    ),
   },
   items: {
     list: oc.input(zSocialListeningItemsListInput).output(
@@ -253,6 +317,7 @@ export const socialListeningContract = {
       }),
     ),
     summary: oc.input(z.strictObject({})).output(zSocialListeningItemsSummary),
+    trends: oc.input(zSocialListeningItemsTrendsInput).output(zSocialListeningItemsTrends),
     triage: oc.input(zSocialListeningItemTriageInput).output(z.strictObject({ item: zSocialListeningItem })),
     triageAi: oc.input(z.strictObject({ id: zId })).output(zSocialListeningItemTriageAiOutput),
     linkParty: oc

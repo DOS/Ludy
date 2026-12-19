@@ -72,6 +72,7 @@ interface SeriesFollowThroughCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  epoch?: number;
 };
 
 type InlineFeedback = {
@@ -135,59 +136,93 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
-  const pickerSeqRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const pickerRequestRef = useRef(0);
+  const pickerOpenRef = useRef(false);
+  const accessRevokedRef = useRef(accessRevoked);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  function setPickerOpenState(next: boolean) {
+    pickerOpenRef.current = next;
+    setPickerOpen(next);
+  }
 
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  function resetPrivateState() {
+    actionSeqRef.current += 1;
+    pickerRequestRef.current += 1;
     actingRef.current = false;
-    pickerSeqRef.current += 1;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
+    pickerOpenRef.current = false;
+    if (!mountedRef.current) return;
     setPickerOpen(false);
     setPickerSearch('');
     setPickerLoading(false);
     setPickerLoadError(null);
     setPickerSaveError(null);
-    setPickerCandidates([]);
+    setPickerCandidates((prev) => (prev.length === 0 ? prev : []));
     setPickerTruncated(false);
     setSelectedPreviousId(null);
     setSavingSeries(false);
     setSeriesFeedback(null);
     setAppendingKey(null);
-    setAddedKeys({});
-    setItemFeedback({});
+    setAddedKeys((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionSeqRef.current += 1;
+      pickerRequestRef.current += 1;
+      actingRef.current = false;
+      pickerOpenRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    accessRevokedRef.current = accessRevoked;
+  }, [accessRevoked]);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+  }, [onScopeRevoked]);
+
+  useEffect(() => {
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onMeetingNotFound]);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    resetPrivateState();
   }, [currentScope]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const stillValid =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
         (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        actingRef.current = false;
-        pickerSeqRef.current += 1;
-        setPickerOpen(false);
-        setPickerLoading(false);
-        setSavingSeries(false);
+      if (!stillValid) {
+        resetPrivateState();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   const canView = canViewMeetingSeries({ role });
   const canManage = canManageMeetingSeries({
@@ -196,19 +231,22 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     isReadOnly,
     accessRevoked,
   });
-  const canAppend = canAppendContextHistoryToNotes({ isRecorder, role, isReadOnly });
+  const canAppend =
+    !accessRevoked &&
+    canAppendContextHistoryToNotes({ isRecorder, role, isReadOnly, accessRevoked });
 
   useEffect(() => {
     if (!canManage) {
-      setPickerOpen(false);
+      pickerRequestRef.current += 1;
+      setPickerOpenState(false);
+      setPickerLoading(false);
     }
   }, [canManage]);
 
-  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+  function isCurrentTenantSessionActive(): boolean {
     const cur = session.state();
     const bound = session.boundUserId();
     return (
-      meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
@@ -217,9 +255,14 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     );
   }
 
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
+    return meetingsCache.epoch() === startEpoch && isCurrentTenantSessionActive();
+  }
+
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
     return (
       mountedRef.current &&
+      !accessRevokedRef.current &&
       scopeRef.current === activeScope &&
       isSameTenantSessionEpoch(startEpoch)
     );
@@ -257,6 +300,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
         });
       }
 
@@ -275,20 +319,33 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       notFoundErrRef.current = null;
       return;
     }
+    if (err.message === 'stale-session') {
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      accessRevoked ||
+      scopeRef.current !== currentScope ||
+      !isSameTenantSessionEpoch(errEpoch)
+    ) {
+      return;
+    }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
-        onScopeRevoked();
+        onScopeRevokedRef.current();
       }
       return;
     }
     if (err.reason === 'not-found') {
       if (notFoundErrRef.current !== err) {
         notFoundErrRef.current = err;
-        onMeetingNotFound();
+        onMeetingNotFoundRef.current();
       }
     }
-  }, [seriesQuery.error, onScopeRevoked, onMeetingNotFound]);
+  }, [seriesQuery.error, isReadOnly, accessRevoked, currentScope, serverUrl, orgSlug, userId]);
 
   const filteredCandidates = useMemo(
     () =>
@@ -307,66 +364,90 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     if (!canManage || !mountedRef.current) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
-    const seq = ++pickerSeqRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++pickerRequestRef.current;
     setPickerLoading(true);
     setPickerLoadError(null);
     setPickerSaveError(null);
 
-    const outcome = await loadEligibleSeriesPreviousMeetings(
-      {
-        client,
-        isOffline: isReadOnly,
-        onKernelError: (err) => void session.reportKernelError(err),
-      },
-      {
-        currentMeetingId: meetingId,
-        currentStartedAt: startedAt,
-        currentCreatedAt: createdAt,
-        recorderUserId,
-        role,
-        isRecorder,
-      },
-    );
+    try {
+      const outcome = await loadEligibleSeriesPreviousMeetings(
+        {
+          client,
+          isOffline: isReadOnly,
+          onKernelError: (err) => void session.reportKernelError(err),
+        },
+        {
+          currentMeetingId: meetingId,
+          currentStartedAt: startedAt,
+          currentCreatedAt: createdAt,
+          recorderUserId,
+          role,
+          isRecorder,
+        },
+      );
 
-    if (!isSameTenantEpoch(activeScope, startEpoch) || pickerSeqRef.current !== seq) {
-      return;
-    }
-    setPickerLoading(false);
-
-    if (!outcome.ok) {
-      if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-        setPickerOpen(false);
-        onScopeRevoked();
+      if (!isSameTenantEpoch(activeScope, startEpoch) || pickerRequestRef.current !== seq) {
         return;
       }
-      if (outcome.reason === 'not-found') {
-        setPickerOpen(false);
-        onMeetingNotFound();
+
+      if (!outcome.ok) {
+        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          setPickerOpenState(false);
+          onScopeRevokedRef.current();
+          return;
+        }
+        if (outcome.reason === 'not-found') {
+          setPickerOpenState(false);
+          onMeetingNotFoundRef.current();
+          return;
+        }
+        setPickerLoadError(formatSeriesOutcomeError(outcome));
         return;
       }
-      setPickerLoadError(formatSeriesOutcomeError(outcome));
-      return;
-    }
 
-    setPickerCandidates(outcome.value.items);
-    setPickerTruncated(outcome.value.truncated);
+      setPickerCandidates(outcome.value.items);
+      setPickerTruncated(outcome.value.truncated);
+    } catch {
+      if (isSameTenantEpoch(activeScope, startEpoch) && pickerRequestRef.current === seq) {
+        setPickerLoadError(t('meetings.detail.series.loadError'));
+      }
+    } finally {
+      if (
+        pickerRequestRef.current === seq &&
+        scopeRef.current === activeScope &&
+        mountedRef.current
+      ) {
+        setPickerLoading(false);
+      }
+    }
   }
 
   function handleOpenPicker() {
-    if (!canManage || savingSeries) return;
+    if (
+      !canManage ||
+      actingRef.current ||
+      savingSeries ||
+      appendingKey !== null ||
+      !mountedRef.current ||
+      !isSameTenantEpoch(currentScope, meetingsCache.epoch())
+    ) {
+      return;
+    }
     setSeriesFeedback(null);
     setPickerSearch('');
     setSelectedPreviousId(seriesQuery.data?.previous?.meetingId ?? null);
     setPickerLoadError(null);
     setPickerSaveError(null);
-    setPickerOpen(true);
+    setPickerOpenState(true);
     void loadPickerOptions();
   }
 
   function handleClosePicker() {
     if (savingSeries) return;
-    pickerSeqRef.current += 1;
-    setPickerOpen(false);
+    pickerRequestRef.current += 1;
+    setPickerOpenState(false);
+    setPickerLoading(false);
     setPickerLoadError(null);
     setPickerSaveError(null);
   }
@@ -376,6 +457,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     const currentData = seriesQuery.data;
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++actionSeqRef.current;
     actingRef.current = true;
     setSavingSeries(true);
     setPickerSaveError(null);
@@ -410,21 +493,21 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
             orgSlug,
             userId,
             meetingId,
-          });
+          }).catch(() => undefined);
         }
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (actionSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          setPickerOpen(false);
-          onScopeRevoked();
+          setPickerOpenState(false);
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          setPickerOpen(false);
-          onMeetingNotFound();
+          setPickerOpenState(false);
+          onMeetingNotFoundRef.current();
           return;
         }
         const message = formatSeriesOutcomeError(outcome);
-        if (pickerOpen) {
+        if (pickerOpenRef.current) {
           setPickerSaveError(message);
         } else {
           setSeriesFeedback({ tone: 'danger', text: message });
@@ -438,11 +521,11 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
           orgSlug,
           userId,
           meetingId,
-        });
+        }).catch(() => undefined);
       }
 
-      if (isSameTenantEpoch(activeScope, startEpoch)) {
-        setPickerOpen(false);
+      if (actionSeqRef.current === seq && isSameTenantEpoch(activeScope, startEpoch)) {
+        setPickerOpenState(false);
         setPickerLoadError(null);
         setPickerSaveError(null);
         setSeriesFeedback({
@@ -453,8 +536,17 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
               : t('meetings.detail.series.linkedSuccess'),
         });
       }
+    } catch {
+      if (actionSeqRef.current === seq && isSameTenantEpoch(activeScope, startEpoch)) {
+        const message = formatSeriesOutcomeError({ reason: 'refused' });
+        if (pickerOpenRef.current) {
+          setPickerSaveError(message);
+        } else {
+          setSeriesFeedback({ tone: 'danger', text: message });
+        }
+      }
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setSavingSeries(false);
@@ -467,6 +559,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
     if (!canAppend || actingRef.current || !mountedRef.current) return;
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++actionSeqRef.current;
     actingRef.current = true;
     setAppendingKey(itemKey);
     setItemFeedback((prev) => {
@@ -491,13 +585,13 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
       );
 
       if (!outcome.ok) {
-        if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+        if (actionSeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         setItemFeedback((prev) => ({
@@ -513,10 +607,10 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
           body: outcome.value.body,
           updatedAt: outcome.value.updatedAt,
         });
-        void qc.invalidateQueries({ queryKey: notesQueryKey, exact: true });
+        void qc.invalidateQueries({ queryKey: notesQueryKey, exact: true }).catch(() => undefined);
       }
 
-      if (isSameTenantEpoch(activeScope, startEpoch)) {
+      if (actionSeqRef.current === seq && isSameTenantEpoch(activeScope, startEpoch)) {
         setAddedKeys((prev) => ({ ...prev, [itemKey]: true }));
         setItemFeedback((prev) => ({
           ...prev,
@@ -528,8 +622,15 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
           },
         }));
       }
+    } catch {
+      if (actionSeqRef.current === seq && isSameTenantEpoch(activeScope, startEpoch)) {
+        setItemFeedback((prev) => ({
+          ...prev,
+          [itemKey]: { tone: 'danger', text: formatSeriesOutcomeError({ reason: 'refused' }) },
+        }));
+      }
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === seq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setAppendingKey(null);
@@ -544,6 +645,8 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
 
   const data = seriesQuery.data ?? null;
   const errorReason = seriesQuery.error?.reason ?? null;
+  const isStaleSessionError =
+    seriesQuery.isError && seriesQuery.error?.message === 'stale-session';
 
   // For non-recorders, hide completely when standalone or when no readable previous meeting exists (no leak).
   if (!isRecorder) {
@@ -582,7 +685,7 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
           <ActivityIndicator accessibilityLabel={t('meetings.detail.series.loading')} />
           <Body tone="muted">{t('meetings.detail.series.loading')}</Body>
         </View>
-      ) : seriesQuery.isError ? (
+      ) : seriesQuery.isError && !isStaleSessionError ? (
         <View style={{ gap: 8 }}>
           <Banner tone="danger">
             <Body tone="danger">
@@ -598,7 +701,12 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.detail.series.retry')}
-              onPress={() => void seriesQuery.refetch()}
+              busy={Boolean(seriesQuery.isFetching)}
+              disabled={Boolean(seriesQuery.isFetching)}
+              onPress={() => {
+                if (seriesQuery.isFetching) return;
+                void seriesQuery.refetch();
+              }}
             />
           </View>
         </View>
@@ -846,7 +954,10 @@ export function SeriesFollowThroughCard(props: SeriesFollowThroughCardProps) {
             { backgroundColor: palette.background, paddingTop: 20 },
           ]}
         >
-          <ScrollView contentContainerStyle={styles.scrollContent}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
             <View style={styles.row}>
               <Title>{t('meetings.detail.series.pickerTitle')}</Title>
               <LinkButton

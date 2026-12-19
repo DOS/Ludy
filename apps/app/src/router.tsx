@@ -37,6 +37,7 @@ import { parseConversationInboxSearch } from './lib/conversation-inbox.ts';
 import { OCCASION_IDS } from './lib/social-occasions.ts';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
+import { parseSocialListeningSearch } from './lib/social-listening.ts';
 import { parseJournalSearch, parseTextSearch } from './lib/search.ts';
 import { OPEN_TASK_STATUSES, parseTasksSearch } from './lib/agents.ts';
 import { chooseEntity, keptEntity, type VisibleEntity } from './lib/legal-entity-choice.ts';
@@ -126,6 +127,7 @@ const SocialLabelsPage = lazyRouteComponent(() => import('./routes/social-labels
 const SocialIdeasPage = lazyRouteComponent(() => import('./routes/social-ideas.tsx'), 'SocialIdeasPage');
 const SocialBioPage = lazyRouteComponent(() => import('./routes/social-bio.tsx'), 'SocialBioPage');
 const SocialFeedsPage = lazyRouteComponent(() => import('./routes/social-feeds.tsx'), 'SocialFeedsPage');
+const SocialListeningPage = lazyRouteComponent(() => import('./routes/social-listening.tsx'), 'SocialListeningPage');
 const SocialReviewPage = lazyRouteComponent(() => import('./routes/social-review.tsx'), 'SocialReviewPage');
 const QuoteDocumentPage = lazyRouteComponent(() => import('./routes/quote-document.tsx'), 'QuoteDocumentPage');
 const MinutesPublicPage = lazyRouteComponent(() => import('./routes/minutes-page.tsx'), 'MinutesPublicPage');
@@ -160,6 +162,7 @@ const PaymentRemindersPage = lazyRouteComponent(() => import('./routes/payment-r
 const AccountingOverviewPage = lazyRouteComponent(() => import('./routes/accounting-overview.tsx'), 'AccountingOverviewPage');
 const MonthEndHubPage = lazyRouteComponent(() => import('./routes/month-end-hub.tsx'), 'MonthEndHubPage');
 const TaxCalendarPage = lazyRouteComponent(() => import('./routes/tax-calendar.tsx'), 'TaxCalendarPage');
+const AccountingAdvancesPage = lazyRouteComponent(() => import('./routes/accounting-advances.tsx'), 'AccountingAdvancesPage');
 const FinanceReportsPage = lazyRouteComponent(() => import('./routes/finance-reports.tsx'), 'FinanceReportsPage');
 const RiskControlPage = lazyRouteComponent(() => import('./routes/risk-control.tsx'), 'RiskControlPage');
 const Form01TndnPage = lazyRouteComponent(() => import('./routes/form-01-tndn.tsx'), 'Form01TndnPage');
@@ -167,6 +170,7 @@ const FctPage = lazyRouteComponent(() => import('./routes/fct.tsx'), 'FctPage');
 const VoucherRecoveryPage = lazyRouteComponent(() => import('./routes/voucher-recovery.tsx'), 'VoucherRecoveryPage');
 const FinanceCostingPage = lazyRouteComponent(() => import('./routes/finance-costing.tsx'), 'FinanceCostingPage');
 const SalesInvoicesPage = lazyRouteComponent(() => import('./routes/sales-invoices.tsx'), 'SalesInvoicesPage');
+const RecurringSalesInvoicesPage = lazyRouteComponent(() => import('./routes/recurring-sales-invoices.tsx'), 'RecurringSalesInvoicesPage');
 const HrBankTemplatesPage = lazyRouteComponent(() => import('./routes/hr-bank-templates.tsx'), 'HrBankTemplatesPage');
 const HrEmployeesPage = lazyRouteComponent(() => import('./routes/hr-employees.tsx'), 'HrEmployeesPage');
 const HrSelfServicePage = lazyRouteComponent(() => import('./routes/hr-my.tsx'), 'HrSelfServicePage');
@@ -957,6 +961,12 @@ const taxCalendarRoute = createRoute({
   path: 'accounting/tax-calendar',
   component: TaxCalendarPage,
 });
+// Standalone TK 141 Employee Advances & Expense Claims Workspace (Wave 5C-B2, Refs #10103).
+const accountingAdvancesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'accounting/advances',
+  component: AccountingAdvancesPage,
+});
 // Reversed & Voided Voucher Recovery Hub (Wave 70c, Refs #8127).
 const voucherRecoveryRoute = createRoute({
   getParentRoute: () => orgRoute,
@@ -980,6 +990,12 @@ const salesInvoicesRoute = createRoute({
     const search = salesInvoicesRoute.useSearch();
     return <SalesInvoicesPage prefill={search} />;
   },
+});
+// Recurring sales invoice schedules & read-only Ly billing brief (Wave 5C-A2, #10101).
+const recurringSalesInvoicesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'sales-invoices/recurring',
+  component: RecurringSalesInvoicesPage,
 });
 const stockRoute = createRoute({ getParentRoute: () => orgRoute, path: 'stock', component: StockPage });
 // The Household screen opens on the household a notice is about (?legalEntityId=).
@@ -1178,6 +1194,7 @@ const socialLabelsRoute = createRoute({ getParentRoute: () => socialRoute, path:
 const socialIdeasRoute = createRoute({ getParentRoute: () => socialRoute, path: 'ideas', component: SocialIdeasPage });
 const socialBioRoute = createRoute({ getParentRoute: () => socialRoute, path: 'bio', component: SocialBioPage });
 const socialFeedsRoute = createRoute({ getParentRoute: () => socialRoute, path: 'feeds', component: SocialFeedsPage });
+const socialListeningRoute = createRoute({ getParentRoute: () => socialRoute, path: 'listening', validateSearch: parseSocialListeningSearch, component: SocialListeningPage });
 const socialPostRoute = createRoute({ getParentRoute: () => socialRoute, path: '$id', component: SocialPostPage });
 // The content plan to print (#978), outside the org's frame so only the plan reaches the paper.
 const socialPlanPrintRoute = createRoute({
@@ -1568,7 +1585,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, contactsRoute, companiesRoute, contactImportRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

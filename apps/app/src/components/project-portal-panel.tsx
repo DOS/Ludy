@@ -48,6 +48,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
+import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
 import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -2346,6 +2347,15 @@ export function ProjectPortalPanel({
       tasks={tasks}
       onRefresh={() => void query.refetch()}
       onOpenTask={onOpenTask}
+      renderFeedbackReplyAssist={({ feedback, onInsertDraft }) => (
+        <PortalFeedbackVyReplyBar
+          projectId={projectId}
+          feedbackId={feedback.id}
+          slug={slug}
+          disabled={projectStatus === 'archived'}
+          onPrefillReply={onInsertDraft}
+        />
+      )}
     />
   );
 }

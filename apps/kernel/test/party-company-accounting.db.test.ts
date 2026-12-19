@@ -267,6 +267,8 @@ suite('the company of a person and the accounting (#2438)', () => {
       // Cross-channel 3-stage payment reminder delivery log (#7985, Wave 63b) records party_id without reading party.kind.
       'ludy_finance.payment_reminder_log.party_id',
       'ludy_finance.einvoice_draft.buyer_party_id',
+      // Recurring sales invoice schedules (#10100) keep their own buyer_kind column and only link party_id without reading party.kind.
+      'ludy_finance.recurring_sales_invoice.buyer_party_id',
       // A meeting's link to a contact (L1, #2587) only names the party: a person or a company both link.
       'ludy_meetings.meeting_link.party_id',
       // A supplier's bank account and its change history (#3113 S1) only name the supplier: no command reads the party's kind, and the sealed number and holder are shredded by the supplier's subject key, not by its kind.
@@ -314,6 +316,9 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_finance.balance_confirmation_request.party_id',
       // BYO social listening & review items (#9894 Slice 1) attach an optional CRM contact or company party link for triage/PDPL without reading party.kind.
       'ludy_social.listening_item.party_id',
+      // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1) attach to a canonical party without reading party.kind in SQL.
+      'ludy_finance.employee_advance.party_id',
+      'ludy_finance.expense_claim.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

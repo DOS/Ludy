@@ -673,6 +673,29 @@ import {
   zHrWorkplaceGeofenceView,
 } from './hr-attendance.ts';
 import {
+  zHrKioskDeviceList,
+  zHrKioskDeviceListResult,
+  zHrKioskDevicePair,
+  zHrKioskDevicePairResult,
+  zHrKioskDeviceRevoke,
+  zHrKioskDeviceRotateToken,
+  zHrKioskDeviceView,
+  zHrKioskPinClear,
+  zHrKioskPinClearResult,
+  zHrKioskPinList,
+  zHrKioskPinListResult,
+  zHrKioskPinSet,
+  zHrKioskPinSetResult,
+  zHrKioskPinUnlock,
+  zHrKioskPinUnlockResult,
+  zHrRotatingQrGet,
+  zHrRotatingQrRotate,
+  zHrRotatingQrTokenView,
+  zHrSelfKioskPinSet,
+  zHrSelfKioskPinStatus,
+  zHrSelfKioskPinStatusResult,
+} from './hr-kiosk.ts';
+import {
   zHrOnboardingApproveResult,
   zHrOnboardingCancelResult,
   zHrOnboardingDecide,
@@ -1545,6 +1568,12 @@ export const hrContract = {
         cancel: oc.input(zHrAttendanceCorrectionRef).output(zHrAttendanceCorrectionActionResult),
       },
     },
+    kiosk: {
+      pin: {
+        status: oc.input(zHrSelfKioskPinStatus).output(zHrSelfKioskPinStatusResult),
+        set: oc.input(zHrSelfKioskPinSet).output(zHrKioskPinSetResult),
+      },
+    },
     compOff: {
       balance: oc.input(zHrSelfCompOffBalanceAsk).output(zHrSelfCompOffBalanceResult),
     },
@@ -1746,6 +1775,10 @@ export const hrContract = {
     },
     qr: {
       rotate: oc.input(zHrAttendanceQrRotate).output(zHrAttendanceQrRotateResult),
+      rotating: {
+        get: oc.input(zHrRotatingQrGet).output(zHrRotatingQrTokenView),
+        rotate: oc.input(zHrRotatingQrRotate).output(zHrRotatingQrTokenView),
+      },
     },
     geofence: {
       list: oc.input(zHrWorkplaceGeofenceList).output(zHrWorkplaceGeofenceListResult),
@@ -1765,6 +1798,20 @@ export const hrContract = {
       commit: oc.input(zHrAttendanceImportCommitInput).output(zHrAttendanceImportCommitResult),
       batches: oc.input(zHrAttendanceImportBatchesAsk).output(zHrAttendanceImportBatchesResult),
       anomaliesBrief: oc.input(zHrAttendanceImportAnomaliesBriefAsk).output(zHrAttendanceImportAnomaliesBriefResult),
+    },
+  },
+  kiosk: {
+    device: {
+      list: oc.input(zHrKioskDeviceList).output(zHrKioskDeviceListResult),
+      pair: oc.input(zHrKioskDevicePair).output(zHrKioskDevicePairResult),
+      rotateToken: oc.input(zHrKioskDeviceRotateToken).output(zHrKioskDevicePairResult),
+      revoke: oc.input(zHrKioskDeviceRevoke).output(zHrKioskDeviceView),
+    },
+    pin: {
+      list: oc.input(zHrKioskPinList).output(zHrKioskPinListResult),
+      set: oc.input(zHrKioskPinSet).output(zHrKioskPinSetResult),
+      clear: oc.input(zHrKioskPinClear).output(zHrKioskPinClearResult),
+      unlock: oc.input(zHrKioskPinUnlock).output(zHrKioskPinUnlockResult),
     },
   },
   onboarding: {

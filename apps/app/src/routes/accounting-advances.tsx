@@ -1,0 +1,1859 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Standalone TK 141 Employee Advances & Multi-line Expense Claims workspace (/$slug/accounting/advances; #10103, Wave 5C-B2; Refs #10099).
+// - Zero ludy_hr dependency: employee/founder parties come from ludy_kernel.party.
+// - Works 100% with AI off; deterministic Ly risk flags (5M VND non-cash VAT gate, missing VAT invoice, overdue 141 advances)
+//   render strictly via <CoworkerAttribution coworker="finance"> / <ProposalSurface> with zero coworker chat UI (#1210).
+// - All ledger postings flow through R3 proposals (inbox.request -> human approval in Finance Inbox).
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link, useParams } from '@tanstack/react-router';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  EMPLOYEE_ADVANCE_LINE_MAX,
+  vietnamToday,
+  type EmployeeAdvanceStatusContract,
+  type EmployeeAdvanceView,
+  type ExpenseClaimDeltaModeContract,
+  type ExpenseClaimKindContract,
+  type ExpenseClaimLinePaymentMethodContract,
+  type ExpenseClaimStatusContract,
+  type ExpenseClaimView,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import {
+  Sheet,
+  SheetBody,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@ludy/ui/components/sheet';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
+import {
+  DataTable,
+  Empty,
+  ErrorText,
+  LoadError,
+  Notice,
+  PageCanvas,
+  PageHeader,
+  TableSkeleton,
+} from '../components/ui.tsx';
+import { useFormat } from '../i18n/provider.tsx';
+import {
+  ADVANCE_STATUS_ORDER,
+  ADVANCE_STATUS_VARIANT,
+  CLAIM_STATUS_ORDER,
+  CLAIM_STATUS_VARIANT,
+  collectWorkspaceLyFlags,
+  computeAdvancesKpis,
+  computeClaimDeltaPreview,
+  evaluateDraftClaimLines,
+  isCashOrBankPayoutAccount,
+  isNonNegativeWholeVnd,
+  isPositiveWholeVnd,
+  normalizeMoneyInput,
+  type DraftExpenseClaimLine,
+} from '../lib/accounting-advances.ts';
+import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { canEnterVoucher } from '../lib/vouchers.ts';
+
+type WorkspaceTab = 'advances' | 'claims';
+
+interface AccountOption {
+  code: string;
+  name: string;
+}
+
+interface PartyOption {
+  id: string;
+  name: string;
+}
+
+function createEmptyClaimLine(defaultDate: string, defaultExpenseAccount: string): DraftExpenseClaimLine {
+  return {
+    localId: crypto.randomUUID(),
+    expenseDate: defaultDate,
+    description: '',
+    expenseAccount: defaultExpenseAccount,
+    amountNet: '',
+    vatAmount: '0',
+    vatDeductible: true,
+    paymentMethod: 'bank',
+    vendorName: '',
+    vendorTaxCode: '',
+    invoiceSeries: '',
+    invoiceNumber: '',
+    invoiceDate: '',
+  };
+}
+
+export function AdvancesLyFlagsPanel({
+  advances,
+  claims,
+}: {
+  advances: readonly EmployeeAdvanceView[];
+  claims: readonly ExpenseClaimView[];
+}) {
+  const t = useTranslations('accountingAdvances');
+  const summary = useMemo(() => collectWorkspaceLyFlags(advances, claims), [advances, claims]);
+  if (summary.totalFlaggedCount === 0) return null;
+
+  return (
+    <ProposalSurface
+      as="section"
+      proposed={false}
+      className="mb-6 space-y-2.5"
+      aria-label={t('flags.panelAria')}
+      data-testid="advances-ly-flags-panel"
+    >
+      <CoworkerAttribution
+        coworker="finance"
+        badgeLabel={t('flags.badge')}
+        badgeVariant="secondary"
+        source={t('flags.deterministicSource')}
+      />
+      <ul className="list-disc space-y-1 pl-5 text-sm text-foreground">
+        {summary.overdueAdvancesCount > 0 && (
+          <li data-testid="ly-flag-overdue-141">
+            {t('flags.overdueSummary', {
+              count: String(summary.overdueAdvancesCount),
+              days: String(summary.maxDaysOverdue),
+            })}
+          </li>
+        )}
+        {summary.nonCashVatRiskClaimsCount > 0 && (
+          <li data-testid="ly-flag-non-cash-5m">
+            {t('flags.nonCashVatRiskSummary', { count: String(summary.nonCashVatRiskClaimsCount) })}
+          </li>
+        )}
+        {summary.missingInvoiceClaimsCount > 0 && (
+          <li data-testid="ly-flag-missing-invoice">
+            {t('flags.missingVatInvoiceSummary', { count: String(summary.missingInvoiceClaimsCount) })}
+          </li>
+        )}
+      </ul>
+    </ProposalSurface>
+  );
+}
+
+function NewAdvanceSheet({
+  open,
+  onOpenChange,
+  parties,
+  cashBankAccounts,
+  legalEntityId,
+  defaultDate,
+  onCompleted,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  parties: readonly PartyOption[];
+  cashBankAccounts: readonly AccountOption[];
+  legalEntityId?: string | undefined;
+  defaultDate: string;
+  onCompleted: (message: string) => void;
+}) {
+  const t = useTranslations('accountingAdvances');
+  const common = useTranslations('common');
+  const fieldPrefix = useId();
+
+  const defaultPayout = cashBankAccounts[0]?.code ?? '1111';
+  const [partyId, setPartyId] = useState('');
+  const [advanceDate, setAdvanceDate] = useState(defaultDate);
+  const [dueDate, setDueDate] = useState('');
+  const [amount, setAmount] = useState('');
+  const [payoutAccount, setPayoutAccount] = useState(defaultPayout);
+  const [purpose, setPurpose] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    setPartyId('');
+    setAdvanceDate(defaultDate);
+    setDueDate('');
+    setAmount('');
+    setPayoutAccount(cashBankAccounts[0]?.code ?? '1111');
+    setPurpose('');
+    setFieldErrors({});
+    setSubmitError(null);
+    setSubmittingMode(null);
+  }, [open, defaultDate, cashBankAccounts]);
+
+  const validate = (): boolean => {
+    const errors: Record<string, string> = {};
+    if (!partyId) errors.partyId = t('validation.employeeRequired');
+    if (!advanceDate) errors.advanceDate = t('validation.dateRequired');
+    if (dueDate && advanceDate && dueDate < advanceDate) errors.dueDate = t('validation.dueBeforeAdvance');
+    if (!isPositiveWholeVnd(amount)) errors.amount = t('validation.amountPositiveVnd');
+    if (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount)) errors.payoutAccount = t('validation.payoutAccountRequired');
+    if (!purpose.trim()) errors.purpose = t('validation.purposeRequired');
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const handleSave = async (submitForApproval: boolean) => {
+    setSubmitError(null);
+    if (!validate()) return;
+    setSubmittingMode(submitForApproval ? 'approve' : 'draft');
+    let createdId: string | null = null;
+    try {
+      const created = await client.advanceRequests.create({
+        partyId,
+        advanceDate,
+        dueDate: dueDate || null,
+        amount: normalizeMoneyInput(amount),
+        payoutAccount,
+        purpose: purpose.trim(),
+        ...(legalEntityId ? { legalEntityId } : {}),
+      });
+      createdId = created.id;
+      if (submitForApproval) {
+        await client.inbox.request({
+          command: 'finance.advance_request.approve',
+          input: { advanceId: created.id },
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+      ]);
+      onOpenChange(false);
+      onCompleted(submitForApproval ? t('feedback.advanceSubmitted') : t('feedback.advanceDraftCreated'));
+    } catch (err) {
+      if (createdId) {
+        // Draft was already persisted; close sheet and refresh so the user submits the saved draft without duplicates or stale edits.
+        await queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() });
+        onOpenChange(false);
+        onCompleted(`${t('feedback.advanceDraftCreated')} (${errorMessage(err)})`);
+      } else {
+        setSubmitError(errorMessage(err));
+      }
+    } finally {
+      setSubmittingMode(null);
+    }
+  };
+
+  const partyFieldId = `${fieldPrefix}-party`;
+  const partyErrId = `${fieldPrefix}-party-err`;
+  const dateFieldId = `${fieldPrefix}-date`;
+  const dateErrId = `${fieldPrefix}-date-err`;
+  const dueFieldId = `${fieldPrefix}-due`;
+  const dueErrId = `${fieldPrefix}-due-err`;
+  const amountFieldId = `${fieldPrefix}-amount`;
+  const amountErrId = `${fieldPrefix}-amount-err`;
+  const payoutFieldId = `${fieldPrefix}-payout`;
+  const payoutErrId = `${fieldPrefix}-payout-err`;
+  const purposeFieldId = `${fieldPrefix}-purpose`;
+  const purposeErrId = `${fieldPrefix}-purpose-err`;
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent closeLabel={common('close')} className="sm:max-w-lg" data-testid="new-advance-sheet">
+        <SheetHeader>
+          <SheetTitle>{t('newAdvance.title')}</SheetTitle>
+          <SheetDescription>{t('newAdvance.description')}</SheetDescription>
+        </SheetHeader>
+        <SheetBody className="space-y-4">
+          {submitError && <ErrorText>{submitError}</ErrorText>}
+          <div className="space-y-1.5">
+            <Label htmlFor={partyFieldId}>{t('fields.employee')}</Label>
+            <NativeSelect
+              id={partyFieldId}
+              className="w-full min-h-11"
+              value={partyId}
+              onChange={(e) => setPartyId(e.target.value)}
+              aria-invalid={Boolean(fieldErrors.partyId)}
+              aria-describedby={fieldErrors.partyId ? partyErrId : undefined}
+              data-testid="advance-party-select"
+            >
+              <NativeSelectOption value="">{t('placeholders.selectEmployee')}</NativeSelectOption>
+              {parties.map((p) => (
+                <NativeSelectOption key={p.id} value={p.id}>
+                  {p.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {fieldErrors.partyId && (
+              <p id={partyErrId} className="text-xs text-destructive" role="alert">
+                {fieldErrors.partyId}
+              </p>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={dateFieldId}>{t('fields.advanceDate')}</Label>
+              <Input
+                id={dateFieldId}
+                type="date"
+                className="min-h-11"
+                value={advanceDate}
+                onChange={(e) => setAdvanceDate(e.target.value)}
+                aria-invalid={Boolean(fieldErrors.advanceDate)}
+                aria-describedby={fieldErrors.advanceDate ? dateErrId : undefined}
+              />
+              {fieldErrors.advanceDate && (
+                <p id={dateErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.advanceDate}
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={dueFieldId}>{t('fields.dueDateOptional')}</Label>
+              <Input
+                id={dueFieldId}
+                type="date"
+                className="min-h-11"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                aria-invalid={Boolean(fieldErrors.dueDate)}
+                aria-describedby={fieldErrors.dueDate ? dueErrId : undefined}
+              />
+              {fieldErrors.dueDate && (
+                <p id={dueErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.dueDate}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={amountFieldId}>{t('fields.amountVnd')}</Label>
+              <Input
+                id={amountFieldId}
+                inputMode="numeric"
+                className="min-h-11 tabular-nums"
+                placeholder="5000000"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                aria-invalid={Boolean(fieldErrors.amount)}
+                aria-describedby={fieldErrors.amount ? amountErrId : undefined}
+                data-testid="advance-amount-input"
+              />
+              {fieldErrors.amount && (
+                <p id={amountErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.amount}
+                </p>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={payoutFieldId}>{t('fields.payoutAccount')}</Label>
+              <NativeSelect
+                id={payoutFieldId}
+                className="w-full min-h-11"
+                value={payoutAccount}
+                onChange={(e) => setPayoutAccount(e.target.value)}
+                aria-invalid={Boolean(fieldErrors.payoutAccount)}
+                aria-describedby={fieldErrors.payoutAccount ? payoutErrId : undefined}
+              >
+                {cashBankAccounts.map((acc) => (
+                  <NativeSelectOption key={acc.code} value={acc.code}>
+                    {acc.code} · {acc.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {fieldErrors.payoutAccount && (
+                <p id={payoutErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.payoutAccount}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={purposeFieldId}>{t('fields.purpose')}</Label>
+            <Textarea
+              id={purposeFieldId}
+              rows={3}
+              maxLength={500}
+              placeholder={t('placeholders.purpose')}
+              value={purpose}
+              onChange={(e) => setPurpose(e.target.value)}
+              aria-invalid={Boolean(fieldErrors.purpose)}
+              aria-describedby={fieldErrors.purpose ? purposeErrId : undefined}
+              data-testid="advance-purpose-input"
+            />
+            {fieldErrors.purpose && (
+              <p id={purposeErrId} className="text-xs text-destructive" role="alert">
+                {fieldErrors.purpose}
+              </p>
+            )}
+          </div>
+        </SheetBody>
+        <SheetFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            disabled={submittingMode !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {common('cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="min-h-11"
+            loading={submittingMode === 'draft'}
+            disabled={submittingMode !== null}
+            onClick={() => void handleSave(false)}
+            data-testid="advance-save-draft"
+          >
+            {t('actions.saveDraft')}
+          </Button>
+          <Button
+            type="button"
+            className="min-h-11"
+            loading={submittingMode === 'approve'}
+            disabled={submittingMode !== null}
+            onClick={() => void handleSave(true)}
+            data-testid="advance-submit-approval"
+          >
+            {t('actions.createAndSubmit')}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function NewExpenseClaimSheet({
+  open,
+  onOpenChange,
+  initialKind,
+  initialAdvance,
+  openAdvances,
+  parties,
+  cashBankAccounts,
+  expenseAccounts,
+  legalEntityId,
+  defaultDate,
+  onCompleted,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  initialKind: ExpenseClaimKindContract;
+  initialAdvance: EmployeeAdvanceView | null;
+  openAdvances: readonly EmployeeAdvanceView[];
+  parties: readonly PartyOption[];
+  cashBankAccounts: readonly AccountOption[];
+  expenseAccounts: readonly AccountOption[];
+  legalEntityId?: string | undefined;
+  defaultDate: string;
+  onCompleted: (message: string) => void;
+}) {
+  const t = useTranslations('accountingAdvances');
+  const common = useTranslations('common');
+  const f = useFormat();
+  const fieldPrefix = useId();
+
+  const defaultExpenseAccount = expenseAccounts[0]?.code ?? '6422';
+  const defaultPayout = cashBankAccounts[0]?.code ?? '1111';
+
+  const [kind, setKind] = useState<ExpenseClaimKindContract>(initialKind);
+  const [advanceId, setAdvanceId] = useState<string>(initialAdvance?.id ?? '');
+  const [partyId, setPartyId] = useState<string>(initialAdvance?.partyId ?? '');
+  const [claimDate, setClaimDate] = useState(defaultDate);
+  const [title, setTitle] = useState('');
+  const [deltaMode, setDeltaMode] = useState<ExpenseClaimDeltaModeContract>('keep_open');
+  const [payoutAccount, setPayoutAccount] = useState(defaultPayout);
+  const [lines, setLines] = useState<DraftExpenseClaimLine[]>(() => [
+    createEmptyClaimLine(defaultDate, defaultExpenseAccount),
+  ]);
+  const [acknowledgeNonCashVatRisk, setAcknowledgeNonCashVatRisk] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+    setKind(initialKind);
+    setAdvanceId(initialAdvance?.id ?? '');
+    setPartyId(initialAdvance?.partyId ?? '');
+    setClaimDate(defaultDate);
+    setTitle(initialAdvance ? t('newClaim.defaultSettleTitle', { name: initialAdvance.partyName }) : '');
+    setPayoutAccount(cashBankAccounts[0]?.code ?? '1111');
+    setLines([createEmptyClaimLine(defaultDate, expenseAccounts[0]?.code ?? '6422')]);
+    setAcknowledgeNonCashVatRisk(false);
+    setFieldErrors({});
+    setSubmitError(null);
+    setSubmittingMode(null);
+  }, [open, initialKind, initialAdvance, defaultDate, cashBankAccounts, expenseAccounts, t]);
+
+  const selectedAdvance = useMemo(
+    () => openAdvances.find((adv) => adv.id === advanceId) ?? null,
+    [openAdvances, advanceId],
+  );
+
+  const evaluation = useMemo(() => evaluateDraftClaimLines(lines), [lines]);
+  const deltaPreview = useMemo(
+    () => computeClaimDeltaPreview(kind, evaluation.totalAmount, selectedAdvance?.remainingAmount ?? null),
+    [kind, evaluation.totalAmount, selectedAdvance?.remainingAmount],
+  );
+
+  useEffect(() => {
+    setDeltaMode((current) => {
+      if (kind === 'direct_reimbursement') return 'payout_now';
+      if (deltaPreview.direction === 'exact') return 'none';
+      if (deltaPreview.direction === 'refund') {
+        return current === 'refund_now' || current === 'keep_open' ? current : deltaPreview.suggestedDeltaMode;
+      }
+      return 'payout_now';
+    });
+  }, [kind, deltaPreview.direction, deltaPreview.suggestedDeltaMode]);
+
+  const needsPayoutAccount =
+    kind === 'direct_reimbursement' || deltaMode === 'refund_now' || deltaMode === 'payout_now';
+
+  const updateLine = (localId: string, patch: Partial<DraftExpenseClaimLine>) => {
+    setLines((prev) => prev.map((line) => (line.localId === localId ? { ...line, ...patch } : line)));
+  };
+
+  const addLine = () => {
+    if (lines.length >= EMPLOYEE_ADVANCE_LINE_MAX) return;
+    setLines((prev) => [...prev, createEmptyClaimLine(claimDate || defaultDate, defaultExpenseAccount)]);
+  };
+
+  const removeLine = (localId: string) => {
+    if (lines.length <= 1) return;
+    setLines((prev) => prev.filter((line) => line.localId !== localId));
+  };
+
+  const validate = (submitForApproval: boolean): boolean => {
+    const errors: Record<string, string> = {};
+    if (kind === 'advance_settlement' && !advanceId) {
+      errors.advanceId = t('validation.advanceRequired');
+    }
+    const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? '') : partyId;
+    if (!effectivePartyId) {
+      errors.partyId = t('validation.employeeRequired');
+    }
+    if (!claimDate) errors.claimDate = t('validation.dateRequired');
+    if (!title.trim()) errors.title = t('validation.titleRequired');
+    if (needsPayoutAccount && (!payoutAccount || !isCashOrBankPayoutAccount(payoutAccount))) {
+      errors.payoutAccount = t('validation.payoutAccountRequired');
+    }
+    lines.forEach((line, idx) => {
+      if (!line.description.trim()) errors[`line-${idx}-desc`] = t('validation.lineDescriptionRequired');
+      if (!line.expenseAccount) errors[`line-${idx}-account`] = t('validation.expenseAccountRequired');
+      if (!isNonNegativeWholeVnd(line.amountNet)) errors[`line-${idx}-net`] = t('validation.amountNonNegativeVnd');
+      if (!isNonNegativeWholeVnd(line.vatAmount)) errors[`line-${idx}-vat`] = t('validation.amountNonNegativeVnd');
+    });
+    if (!isPositiveWholeVnd(evaluation.totalAmount)) {
+      errors.total = t('validation.claimTotalPositive');
+    }
+    if (submitForApproval && evaluation.hasVatNonCashRisk && !acknowledgeNonCashVatRisk) {
+      errors.acknowledge = t('validation.acknowledgeVatRiskRequired');
+    }
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const handleSave = async (submitForApproval: boolean) => {
+    setSubmitError(null);
+    if (!validate(submitForApproval)) return;
+    const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? partyId) : partyId;
+    setSubmittingMode(submitForApproval ? 'approve' : 'draft');
+    let createdId: string | null = null;
+    try {
+      const created = await client.expenseClaims.create({
+        partyId: effectivePartyId,
+        kind,
+        advanceId: kind === 'advance_settlement' ? advanceId : null,
+        claimDate,
+        title: title.trim(),
+        deltaMode,
+        payoutAccount: needsPayoutAccount ? payoutAccount : null,
+        lines: lines.map((line) => ({
+          expenseDate: line.expenseDate || claimDate,
+          description: line.description.trim(),
+          expenseAccount: line.expenseAccount,
+          amountNet: normalizeMoneyInput(line.amountNet || '0'),
+          vatAmount: normalizeMoneyInput(line.vatAmount || '0'),
+          vatDeductible: line.vatDeductible,
+          paymentMethod: line.paymentMethod,
+          vendorName: line.vendorName.trim() || null,
+          vendorTaxCode: line.vendorTaxCode.trim() || null,
+          invoiceSeries: line.invoiceSeries.trim() || null,
+          invoiceNumber: line.invoiceNumber.trim() || null,
+          invoiceDate: line.invoiceDate.trim() || null,
+        })),
+        ...(legalEntityId ? { legalEntityId } : {}),
+      });
+      createdId = created.id;
+      if (submitForApproval) {
+        await client.inbox.request({
+          command: 'finance.expense_claim.approve',
+          input: {
+            claimId: created.id,
+            acknowledgeNonCashVatRisk: evaluation.hasVatNonCashRisk ? acknowledgeNonCashVatRisk : false,
+          },
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+      ]);
+      onOpenChange(false);
+      onCompleted(submitForApproval ? t('feedback.claimSubmitted') : t('feedback.claimDraftCreated'));
+    } catch (err) {
+      if (createdId) {
+        // Draft was already persisted; close sheet and refresh so the user submits the saved draft without duplicates or stale edits.
+        await queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() });
+        onOpenChange(false);
+        onCompleted(`${t('feedback.claimDraftCreated')} (${errorMessage(err)})`);
+      } else {
+        setSubmitError(errorMessage(err));
+      }
+    } finally {
+      setSubmittingMode(null);
+    }
+  };
+
+  const kindId = `${fieldPrefix}-kind`;
+  const advanceSelectId = `${fieldPrefix}-advance`;
+  const advanceErrId = `${fieldPrefix}-advance-err`;
+  const partySelectId = `${fieldPrefix}-party`;
+  const partyErrId = `${fieldPrefix}-party-err`;
+  const dateId = `${fieldPrefix}-date`;
+  const dateErrId = `${fieldPrefix}-date-err`;
+  const titleId = `${fieldPrefix}-title`;
+  const titleErrId = `${fieldPrefix}-title-err`;
+  const deltaModeId = `${fieldPrefix}-delta-mode`;
+  const payoutId = `${fieldPrefix}-payout`;
+  const payoutErrId = `${fieldPrefix}-payout-err`;
+  const ackId = `${fieldPrefix}-ack-vat`;
+  const ackErrId = `${fieldPrefix}-ack-vat-err`;
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="new-claim-sheet">
+        <SheetHeader>
+          <SheetTitle>{t('newClaim.title')}</SheetTitle>
+          <SheetDescription>{t('newClaim.description')}</SheetDescription>
+        </SheetHeader>
+        <SheetBody className="space-y-4">
+          {submitError && <ErrorText>{submitError}</ErrorText>}
+          {fieldErrors.total && (
+            <p className="text-xs text-destructive" role="alert">
+              {fieldErrors.total}
+            </p>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor={kindId}>{t('fields.claimKind')}</Label>
+              <NativeSelect
+                id={kindId}
+                className="w-full min-h-11"
+                value={kind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as ExpenseClaimKindContract;
+                  setKind(nextKind);
+                  if (nextKind === 'direct_reimbursement') {
+                    setAdvanceId('');
+                  }
+                }}
+                data-testid="claim-kind-select"
+              >
+                <NativeSelectOption value="advance_settlement">{t('claimKinds.advance_settlement')}</NativeSelectOption>
+                <NativeSelectOption value="direct_reimbursement">{t('claimKinds.direct_reimbursement')}</NativeSelectOption>
+              </NativeSelect>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor={dateId}>{t('fields.claimDate')}</Label>
+              <Input
+                id={dateId}
+                type="date"
+                className="min-h-11"
+                value={claimDate}
+                onChange={(e) => setClaimDate(e.target.value)}
+                aria-invalid={Boolean(fieldErrors.claimDate)}
+                aria-describedby={fieldErrors.claimDate ? dateErrId : undefined}
+              />
+              {fieldErrors.claimDate && (
+                <p id={dateErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.claimDate}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {kind === 'advance_settlement' ? (
+            <div className="space-y-1.5">
+              <Label htmlFor={advanceSelectId}>{t('fields.linkedAdvance')}</Label>
+              <NativeSelect
+                id={advanceSelectId}
+                className="w-full min-h-11"
+                value={advanceId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setAdvanceId(nextId);
+                  const found = openAdvances.find((a) => a.id === nextId);
+                  if (found) setPartyId(found.partyId);
+                }}
+                aria-invalid={Boolean(fieldErrors.advanceId)}
+                aria-describedby={fieldErrors.advanceId ? advanceErrId : undefined}
+                data-testid="claim-advance-select"
+              >
+                <NativeSelectOption value="">{t('placeholders.selectOpenAdvance')}</NativeSelectOption>
+                {openAdvances.map((adv) => (
+                  <NativeSelectOption key={adv.id} value={adv.id}>
+                    {adv.partyName} · {f.date(adv.advanceDate)} · {t('fields.remainingShort')}: {f.money(adv.remainingAmount)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {fieldErrors.advanceId && (
+                <p id={advanceErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.advanceId}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor={partySelectId}>{t('fields.employee')}</Label>
+              <NativeSelect
+                id={partySelectId}
+                className="w-full min-h-11"
+                value={partyId}
+                onChange={(e) => setPartyId(e.target.value)}
+                aria-invalid={Boolean(fieldErrors.partyId)}
+                aria-describedby={fieldErrors.partyId ? partyErrId : undefined}
+                data-testid="claim-party-select"
+              >
+                <NativeSelectOption value="">{t('placeholders.selectEmployee')}</NativeSelectOption>
+                {parties.map((p) => (
+                  <NativeSelectOption key={p.id} value={p.id}>
+                    {p.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              {fieldErrors.partyId && (
+                <p id={partyErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.partyId}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <Label htmlFor={titleId}>{t('fields.title')}</Label>
+            <Input
+              id={titleId}
+              className="min-h-11"
+              maxLength={300}
+              placeholder={t('placeholders.claimTitle')}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              aria-invalid={Boolean(fieldErrors.title)}
+              aria-describedby={fieldErrors.title ? titleErrId : undefined}
+              data-testid="claim-title-input"
+            />
+            {fieldErrors.title && (
+              <p id={titleErrId} className="text-xs text-destructive" role="alert">
+                {fieldErrors.title}
+              </p>
+            )}
+          </div>
+
+          {/* Live 5M VND non-cash VAT deductibility warning banner (Decree 181/2025/ND-CP Art. 26) */}
+          {evaluation.hasVatNonCashRisk && (
+            <div
+              role="alert"
+              className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm"
+              data-testid="claim-live-5m-vat-alert"
+            >
+              <CoworkerAttribution
+                coworker="finance"
+                badgeLabel={t('flags.nonCashVatRiskShort')}
+                badgeVariant="secondary"
+                source={t('flags.deterministicSource')}
+              />
+              <p className="text-xs text-foreground">
+                {t('flags.nonCashVatRiskLines', { lines: evaluation.nonCashVatRiskLineNos.join(', ') })}
+              </p>
+              <div className="flex items-start gap-2 pt-1">
+                <Checkbox
+                  id={ackId}
+                  checked={acknowledgeNonCashVatRisk}
+                  onCheckedChange={(checked) => setAcknowledgeNonCashVatRisk(checked === true)}
+                  aria-describedby={fieldErrors.acknowledge ? ackErrId : undefined}
+                />
+                <Label htmlFor={ackId} className="text-xs font-normal leading-snug">
+                  {t('newClaim.acknowledgeVatRiskLabel')}
+                </Label>
+              </div>
+              {fieldErrors.acknowledge && (
+                <p id={ackErrId} className="text-xs text-destructive" role="alert">
+                  {fieldErrors.acknowledge}
+                </p>
+              )}
+            </div>
+          )}
+
+          {evaluation.hasMissingInvoice && (
+            <div
+              role="status"
+              className="rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs text-foreground"
+              data-testid="claim-live-missing-invoice-notice"
+            >
+              {t('flags.missingVatInvoiceLines', { lines: evaluation.missingVatInvoiceLineNos.join(', ') })}
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">{t('newClaim.linesHeading')}</h3>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 md:min-h-0"
+                disabled={lines.length >= EMPLOYEE_ADVANCE_LINE_MAX}
+                onClick={addLine}
+                data-testid="claim-add-line"
+              >
+                {t('actions.addLine')}
+              </Button>
+            </div>
+
+            {lines.map((line, idx) => {
+              const descId = `${fieldPrefix}-l${idx}-desc`;
+              const descErrId = `${fieldPrefix}-l${idx}-desc-err`;
+              const acctId = `${fieldPrefix}-l${idx}-acct`;
+              const methodId = `${fieldPrefix}-l${idx}-method`;
+              const netId = `${fieldPrefix}-l${idx}-net`;
+              const netErrId = `${fieldPrefix}-l${idx}-net-err`;
+              const vatId = `${fieldPrefix}-l${idx}-vat`;
+              const vatErrId = `${fieldPrefix}-l${idx}-vat-err`;
+              const dedId = `${fieldPrefix}-l${idx}-ded`;
+              const invNoId = `${fieldPrefix}-l${idx}-inv-no`;
+              const vendorId = `${fieldPrefix}-l${idx}-vendor`;
+              const lineNumber = idx + 1;
+              const isNonCashFlagged = evaluation.nonCashVatRiskLineNos.includes(lineNumber);
+              const isMissingInvFlagged = evaluation.missingVatInvoiceLineNos.includes(lineNumber);
+
+              return (
+                <div
+                  key={line.localId}
+                  className="space-y-3 rounded-xl border bg-muted/20 p-3"
+                  data-testid={`claim-line-${lineNumber}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-muted-foreground">
+                        {t('newClaim.lineLabel', { index: String(lineNumber) })}
+                      </span>
+                      {isNonCashFlagged && <Badge variant="warning">{t('flags.nonCashVatRiskShort')}</Badge>}
+                      {isMissingInvFlagged && <Badge variant="warning">{t('flags.missingVatInvoiceShort')}</Badge>}
+                    </div>
+                    {lines.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11 text-destructive md:min-h-0"
+                        onClick={() => removeLine(line.localId)}
+                      >
+                        {t('actions.removeLine')}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor={descId}>{t('fields.description')}</Label>
+                      <Input
+                        id={descId}
+                        className="min-h-11"
+                        placeholder={t('placeholders.lineDescription')}
+                        value={line.description}
+                        onChange={(e) => updateLine(line.localId, { description: e.target.value })}
+                        aria-invalid={Boolean(fieldErrors[`line-${idx}-desc`])}
+                        aria-describedby={fieldErrors[`line-${idx}-desc`] ? descErrId : undefined}
+                      />
+                      {fieldErrors[`line-${idx}-desc`] && (
+                        <p id={descErrId} className="text-xs text-destructive" role="alert">
+                          {fieldErrors[`line-${idx}-desc`]}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={acctId}>{t('fields.expenseAccount')}</Label>
+                      <NativeSelect
+                        id={acctId}
+                        className="w-full min-h-11"
+                        value={line.expenseAccount}
+                        onChange={(e) => updateLine(line.localId, { expenseAccount: e.target.value })}
+                      >
+                        {expenseAccounts.map((acc) => (
+                          <NativeSelectOption key={acc.code} value={acc.code}>
+                            {acc.code} · {acc.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <Label htmlFor={netId}>{t('fields.amountNet')}</Label>
+                      <Input
+                        id={netId}
+                        inputMode="numeric"
+                        className="min-h-11 tabular-nums"
+                        placeholder="0"
+                        value={line.amountNet}
+                        onChange={(e) => updateLine(line.localId, { amountNet: e.target.value })}
+                        aria-invalid={Boolean(fieldErrors[`line-${idx}-net`])}
+                        aria-describedby={fieldErrors[`line-${idx}-net`] ? netErrId : undefined}
+                      />
+                      {fieldErrors[`line-${idx}-net`] && (
+                        <p id={netErrId} className="text-xs text-destructive" role="alert">
+                          {fieldErrors[`line-${idx}-net`]}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={vatId}>{t('fields.vatAmount')}</Label>
+                      <Input
+                        id={vatId}
+                        inputMode="numeric"
+                        className="min-h-11 tabular-nums"
+                        placeholder="0"
+                        value={line.vatAmount}
+                        onChange={(e) => updateLine(line.localId, { vatAmount: e.target.value })}
+                        aria-invalid={Boolean(fieldErrors[`line-${idx}-vat`])}
+                        aria-describedby={fieldErrors[`line-${idx}-vat`] ? vatErrId : undefined}
+                      />
+                      {fieldErrors[`line-${idx}-vat`] && (
+                        <p id={vatErrId} className="text-xs text-destructive" role="alert">
+                          {fieldErrors[`line-${idx}-vat`]}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={methodId}>{t('fields.paymentMethod')}</Label>
+                      <NativeSelect
+                        id={methodId}
+                        className="w-full min-h-11"
+                        value={line.paymentMethod}
+                        onChange={(e) =>
+                          updateLine(line.localId, {
+                            paymentMethod: e.target.value as ExpenseClaimLinePaymentMethodContract,
+                          })
+                        }
+                      >
+                        <NativeSelectOption value="bank">{t('paymentMethods.bank')}</NativeSelectOption>
+                        <NativeSelectOption value="cash">{t('paymentMethods.cash')}</NativeSelectOption>
+                      </NativeSelect>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor={invNoId}>{t('fields.invoiceNumberOptional')}</Label>
+                      <Input
+                        id={invNoId}
+                        className="min-h-11"
+                        placeholder="0001234"
+                        value={line.invoiceNumber}
+                        onChange={(e) => updateLine(line.localId, { invoiceNumber: e.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor={vendorId}>{t('fields.vendorNameOptional')}</Label>
+                      <Input
+                        id={vendorId}
+                        className="min-h-11"
+                        placeholder={t('placeholders.vendorName')}
+                        value={line.vendorName}
+                        onChange={(e) => updateLine(line.localId, { vendorName: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id={dedId}
+                      checked={line.vatDeductible}
+                      onCheckedChange={(checked) => updateLine(line.localId, { vatDeductible: checked === true })}
+                    />
+                    <Label htmlFor={dedId} className="text-xs font-normal">
+                      {t('fields.vatDeductible')}
+                    </Label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3 rounded-xl border bg-muted/30 p-3">
+            <div className="grid gap-2 text-sm sm:grid-cols-3">
+              <div>
+                <p className="text-xs text-subtle-foreground">{t('fields.totalNet')}</p>
+                <p className="font-medium tabular-nums">{f.money(evaluation.totalNet)}</p>
+              </div>
+              <div>
+                <p className="text-xs text-subtle-foreground">{t('fields.totalVat')}</p>
+                <p className="font-medium tabular-nums">{f.money(evaluation.totalVat)}</p>
+              </div>
+              <div>
+                <p className="text-xs text-subtle-foreground">{t('fields.totalAmount')}</p>
+                <p className="font-semibold tabular-nums">{f.money(evaluation.totalAmount)}</p>
+              </div>
+            </div>
+
+            <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor={deltaModeId}>{t('fields.deltaMode')}</Label>
+                <NativeSelect
+                  id={deltaModeId}
+                  className="w-full min-h-11"
+                  value={deltaMode}
+                  onChange={(e) => setDeltaMode(e.target.value as ExpenseClaimDeltaModeContract)}
+                >
+                  {kind === 'direct_reimbursement' ? (
+                    <NativeSelectOption value="payout_now">{t('deltaModes.payout_now')}</NativeSelectOption>
+                  ) : deltaPreview.direction === 'exact' ? (
+                    <NativeSelectOption value="none">{t('deltaModes.none')}</NativeSelectOption>
+                  ) : deltaPreview.direction === 'refund' ? (
+                    <>
+                      <NativeSelectOption value="keep_open">{t('deltaModes.keep_open')}</NativeSelectOption>
+                      <NativeSelectOption value="refund_now">{t('deltaModes.refund_now')}</NativeSelectOption>
+                    </>
+                  ) : (
+                    <NativeSelectOption value="payout_now">{t('deltaModes.payout_now')}</NativeSelectOption>
+                  )}
+                </NativeSelect>
+                <p className="text-xs text-subtle-foreground tabular-nums">
+                  {t('newClaim.deltaPreviewHint', { amount: f.money(deltaPreview.absDeltaAmount) })}
+                </p>
+              </div>
+
+              {needsPayoutAccount && (
+                <div className="space-y-1">
+                  <Label htmlFor={payoutId}>{t('fields.payoutAccount')}</Label>
+                  <NativeSelect
+                    id={payoutId}
+                    className="w-full min-h-11"
+                    value={payoutAccount}
+                    onChange={(e) => setPayoutAccount(e.target.value)}
+                    aria-invalid={Boolean(fieldErrors.payoutAccount)}
+                    aria-describedby={fieldErrors.payoutAccount ? payoutErrId : undefined}
+                  >
+                    {cashBankAccounts.map((acc) => (
+                      <NativeSelectOption key={acc.code} value={acc.code}>
+                        {acc.code} · {acc.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  {fieldErrors.payoutAccount && (
+                    <p id={payoutErrId} className="text-xs text-destructive" role="alert">
+                      {fieldErrors.payoutAccount}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </SheetBody>
+        <SheetFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            disabled={submittingMode !== null}
+            onClick={() => onOpenChange(false)}
+          >
+            {common('cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className="min-h-11"
+            loading={submittingMode === 'draft'}
+            disabled={submittingMode !== null}
+            onClick={() => void handleSave(false)}
+            data-testid="claim-save-draft"
+          >
+            {t('actions.saveDraft')}
+          </Button>
+          <Button
+            type="button"
+            className="min-h-11"
+            loading={submittingMode === 'approve'}
+            disabled={submittingMode !== null}
+            onClick={() => void handleSave(true)}
+            data-testid="claim-submit-approval"
+          >
+            {t('actions.createAndSubmit')}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+export function AccountingAdvancesPage() {
+  const t = useTranslations('accountingAdvances');
+  const f = useFormat();
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const entity = useChosenEntity();
+  const today = useMemo(() => vietnamToday(), []);
+
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('advances');
+  const [advanceStatusFilter, setAdvanceStatusFilter] = useState<EmployeeAdvanceStatusContract | 'all'>('all');
+  const [claimStatusFilter, setClaimStatusFilter] = useState<ExpenseClaimStatusContract | 'all'>('all');
+
+  const [newAdvanceOpen, setNewAdvanceOpen] = useState(false);
+  const [claimSheetState, setClaimSheetState] = useState<{
+    open: boolean;
+    kind: ExpenseClaimKindContract;
+    advance: EmployeeAdvanceView | null;
+  }>({ open: false, kind: 'advance_settlement', advance: null });
+
+  const [cancelTarget, setCancelTarget] = useState<
+    | { kind: 'advance'; id: string; label: string }
+    | { kind: 'claim'; id: string; label: string }
+    | null
+  >(null);
+  const [riskSubmitClaim, setRiskSubmitClaim] = useState<ExpenseClaimView | null>(null);
+
+  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  const noticeRef = useRef<HTMLDivElement | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  const newAdvanceBtnRef = useRef<HTMLButtonElement | null>(null);
+  const newClaimBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const advanceFilterId = useId();
+  const claimFilterId = useId();
+
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    staleTime: 60_000,
+  });
+  const canEdit = canEnterVoucher(orgQuery.data?.role);
+
+  const advancesInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      limit: 200,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const claimsInput = useMemo(
+    () => ({
+      ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      limit: 200,
+    }),
+    [entity.legalEntityId],
+  );
+
+  const advancesQuery = useQuery({
+    ...orpc.advanceRequests.list.queryOptions({ input: advancesInput }),
+    enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
+  const claimsQuery = useQuery({
+    ...orpc.expenseClaims.list.queryOptions({ input: claimsInput }),
+    enabled: entity.ready,
+    staleTime: 60_000,
+  });
+
+  const partiesQuery = useQuery({
+    ...orpc.parties.pick.queryOptions({ input: { all: true } }),
+    enabled: entity.ready && canEdit,
+    staleTime: 60_000,
+  });
+
+  const accountsQuery = useQuery({
+    ...orpc.accounts.list.queryOptions(),
+    enabled: entity.ready && canEdit,
+    staleTime: 60_000,
+  });
+
+  const submitKeysRef = useRef<Map<string, string>>(new Map());
+  const getSubmitKey = (scope: string): string => {
+    const existing = submitKeysRef.current.get(scope);
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    submitKeysRef.current.set(scope, created);
+    return created;
+  };
+
+  const submitAdvanceMutation = useMutation({
+    mutationFn: async (advanceId: string) =>
+      client.inbox.request({
+        command: 'finance.advance_request.approve',
+        input: { advanceId },
+        idempotencyKey: getSubmitKey(`advance:${advanceId}`),
+      }),
+    onSuccess: async (_data, advanceId) => {
+      submitKeysRef.current.delete(`advance:${advanceId}`);
+      setFeedbackError(null);
+      setFeedbackNotice(t('feedback.advanceSubmitted'));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+      ]);
+    },
+    onError: (err) => {
+      setFeedbackNotice(null);
+      setFeedbackError(errorMessage(err));
+    },
+  });
+
+  const cancelAdvanceMutation = useMutation({
+    mutationFn: async (advanceId: string) => client.advanceRequests.cancel({ advanceId }),
+    onSuccess: async () => {
+      setFeedbackError(null);
+      setFeedbackNotice(t('feedback.advanceCancelled'));
+      await queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() });
+    },
+    onError: (err) => {
+      setFeedbackNotice(null);
+      setFeedbackError(errorMessage(err));
+    },
+  });
+
+  const submitClaimMutation = useMutation({
+    mutationFn: async (vars: { claimId: string; acknowledgeNonCashVatRisk: boolean }) =>
+      client.inbox.request({
+        command: 'finance.expense_claim.approve',
+        input: vars,
+        idempotencyKey: getSubmitKey(`claim:${vars.claimId}:${vars.acknowledgeNonCashVatRisk ? 'ack' : 'noack'}`),
+      }),
+    onSuccess: async (_data, vars) => {
+      submitKeysRef.current.delete(`claim:${vars.claimId}:${vars.acknowledgeNonCashVatRisk ? 'ack' : 'noack'}`);
+      setFeedbackError(null);
+      setFeedbackNotice(t('feedback.claimSubmitted'));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() }),
+        queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() }),
+      ]);
+    },
+    onError: (err) => {
+      setFeedbackNotice(null);
+      setFeedbackError(errorMessage(err));
+    },
+  });
+
+  const cancelClaimMutation = useMutation({
+    mutationFn: async (claimId: string) => client.expenseClaims.cancel({ claimId }),
+    onSuccess: async () => {
+      setFeedbackError(null);
+      setFeedbackNotice(t('feedback.claimCancelled'));
+      await queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() });
+    },
+    onError: (err) => {
+      setFeedbackNotice(null);
+      setFeedbackError(errorMessage(err));
+    },
+  });
+
+  const resetMutationsRef = useRef(() => {
+    submitAdvanceMutation.reset();
+    cancelAdvanceMutation.reset();
+    submitClaimMutation.reset();
+    cancelClaimMutation.reset();
+  });
+  resetMutationsRef.current = () => {
+    submitAdvanceMutation.reset();
+    cancelAdvanceMutation.reset();
+    submitClaimMutation.reset();
+    cancelClaimMutation.reset();
+  };
+
+  // Clean state reset when switching legal entity (#10103).
+  useEffect(() => {
+    setAdvanceStatusFilter('all');
+    setClaimStatusFilter('all');
+    setNewAdvanceOpen(false);
+    setClaimSheetState({ open: false, kind: 'advance_settlement', advance: null });
+    setCancelTarget(null);
+    setRiskSubmitClaim(null);
+    setFeedbackNotice(null);
+    setFeedbackError(null);
+    resetMutationsRef.current();
+  }, [entity.legalEntityId]);
+
+  useEffect(() => {
+    if (feedbackNotice && noticeRef.current) {
+      noticeRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      noticeRef.current.focus?.({ preventScroll: true });
+    }
+  }, [feedbackNotice]);
+
+  useEffect(() => {
+    if (feedbackError && errorRef.current) {
+      errorRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      errorRef.current.focus?.({ preventScroll: true });
+    }
+  }, [feedbackError]);
+
+  const advances = useMemo(() => advancesQuery.data?.items ?? [], [advancesQuery.data?.items]);
+  const claims = useMemo(() => claimsQuery.data?.items ?? [], [claimsQuery.data?.items]);
+
+  const openAdvances = useMemo(
+    () => advances.filter((adv) => adv.status === 'disbursed' || adv.status === 'partially_settled'),
+    [advances],
+  );
+
+  const filteredAdvances = useMemo(
+    () =>
+      advanceStatusFilter === 'all'
+        ? advances
+        : advances.filter((adv) => adv.status === advanceStatusFilter),
+    [advances, advanceStatusFilter],
+  );
+
+  const filteredClaims = useMemo(
+    () =>
+      claimStatusFilter === 'all' ? claims : claims.filter((claim) => claim.status === claimStatusFilter),
+    [claims, claimStatusFilter],
+  );
+
+  const kpis = useMemo(() => computeAdvancesKpis(advances, claims), [advances, claims]);
+
+  const cashBankAccounts = useMemo<AccountOption[]>(() => {
+    const list = (accountsQuery.data ?? [])
+      .filter((a) => isCashOrBankPayoutAccount(a.code))
+      .map((a) => ({ code: a.code, name: a.name }));
+    return list.length > 0
+      ? list
+      : [
+          { code: '1111', name: t('defaults.cashAccount') },
+          { code: '1121', name: t('defaults.bankAccount') },
+        ];
+  }, [accountsQuery.data, t]);
+
+  const expenseAccounts = useMemo<AccountOption[]>(() => {
+    const list = (accountsQuery.data ?? [])
+      .filter((a) => a.code.startsWith('6') || a.code.startsWith('15') || a.code.startsWith('242'))
+      .map((a) => ({ code: a.code, name: a.name }));
+    return list.length > 0
+      ? list
+      : [
+          { code: '6422', name: t('defaults.adminExpenseAccount') },
+          { code: '6421', name: t('defaults.salesExpenseAccount') },
+        ];
+  }, [accountsQuery.data, t]);
+
+  const parties = useMemo<PartyOption[]>(
+    () => (partiesQuery.data?.items ?? []).map((p) => ({ id: p.id, name: p.name })),
+    [partiesQuery.data?.items],
+  );
+
+  const advancesHead = [
+    t('fields.employee'),
+    t('fields.advanceDate'),
+    t('fields.purpose'),
+    t('fields.amountAndRemaining'),
+    t('fields.status'),
+    t('fields.actions'),
+  ];
+
+  const claimsHead = [
+    t('fields.employeeAndTitle'),
+    t('fields.claimKind'),
+    t('fields.totalAndDelta'),
+    t('fields.riskFlags'),
+    t('fields.status'),
+    t('fields.actions'),
+  ];
+
+  return (
+    <PageCanvas>
+      <PageHeader
+        title={t('title')}
+        subtitle={t('subtitle')}
+        actions={
+          canEdit ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                ref={newAdvanceBtnRef}
+                type="button"
+                className="min-h-11"
+                onClick={() => setNewAdvanceOpen(true)}
+                data-testid="open-new-advance-btn"
+              >
+                {t('actions.newAdvance')}
+              </Button>
+              <Button
+                ref={newClaimBtnRef}
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() =>
+                  setClaimSheetState({ open: true, kind: 'direct_reimbursement', advance: null })
+                }
+                data-testid="open-new-claim-btn"
+              >
+                {t('actions.newClaim')}
+              </Button>
+            </div>
+          ) : undefined
+        }
+      />
+
+      {feedbackNotice && (
+        <div ref={noticeRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-notice">
+          <Notice>{feedbackNotice}</Notice>
+        </div>
+      )}
+      {feedbackError && (
+        <div ref={errorRef} tabIndex={-1} className="mb-4 outline-none" data-testid="advances-feedback-error">
+          <ErrorText>{feedbackError}</ErrorText>
+        </div>
+      )}
+
+      <StatStrip columns={4} className="mb-6" data-testid="advances-kpi-strip">
+        <StatCard
+          className="min-w-0"
+          label={t('kpis.openAdvances')}
+          value={
+            <span className="block break-words text-base sm:text-xl lg:text-2xl">
+              {f.money(kpis.openAdvanceTotal)}
+            </span>
+          }
+          hint={t('kpis.openAdvancesHint', { count: String(kpis.openAdvanceCount) })}
+          data-testid="kpi-open-141"
+        />
+        <StatCard
+          className="min-w-0"
+          label={t('kpis.overdue')}
+          value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.overdueCount}</span>}
+          hint={t('kpis.overdueHint')}
+          data-testid="kpi-overdue-141"
+        />
+        <StatCard
+          className="min-w-0"
+          label={t('kpis.pendingClaims')}
+          value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.pendingClaimsCount}</span>}
+          hint={t('kpis.pendingClaimsHint')}
+          data-testid="kpi-pending-claims"
+        />
+        <StatCard
+          className="min-w-0"
+          label={t('kpis.vatRisk')}
+          value={<span className="block text-base sm:text-xl lg:text-2xl">{kpis.vatRiskCount}</span>}
+          hint={t('kpis.vatRiskHint')}
+          data-testid="kpi-vat-risk-5m"
+        />
+      </StatStrip>
+
+      <AdvancesLyFlagsPanel advances={advances} claims={claims} />
+
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as WorkspaceTab)}
+        className="space-y-4"
+      >
+        <TabsList>
+          <TabsTrigger value="advances" className="min-h-11 md:min-h-0" data-testid="tab-advances">
+            {t('tabs.advances', { count: String(advances.length) })}
+          </TabsTrigger>
+          <TabsTrigger value="claims" className="min-h-11 md:min-h-0" data-testid="tab-claims">
+            {t('tabs.claims', { count: String(claims.length) })}
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="advances" className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="w-full max-w-xs space-y-1">
+              <Label htmlFor={advanceFilterId}>{t('filters.statusLabel')}</Label>
+              <NativeSelect
+                id={advanceFilterId}
+                className="w-full min-h-11"
+                value={advanceStatusFilter}
+                onChange={(e) =>
+                  setAdvanceStatusFilter(e.target.value as EmployeeAdvanceStatusContract | 'all')
+                }
+              >
+                <NativeSelectOption value="all">{t('filters.allStatuses')}</NativeSelectOption>
+                {ADVANCE_STATUS_ORDER.map((status) => (
+                  <NativeSelectOption key={status} value={status}>
+                    {t(`advanceStatus.${status}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          {advancesQuery.isError ? (
+            <LoadError
+              error={advancesQuery.error}
+              refetch={advancesQuery.refetch}
+              isFetching={advancesQuery.isFetching}
+            />
+          ) : advancesQuery.isPending ? (
+            <TableSkeleton rows={4} />
+          ) : filteredAdvances.length === 0 ? (
+            <Empty
+              title={t('empty.advancesTitle')}
+              hint={t('empty.advancesDescription')}
+              action={
+                canEdit ? (
+                  <Button type="button" className="min-h-11" onClick={() => setNewAdvanceOpen(true)}>
+                    {t('actions.newAdvance')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <DataTable head={advancesHead} stacked>
+              {filteredAdvances.map((adv) => {
+                const overdueFlag = adv.lyFlags.find((flag) => flag.code === 'overdue_advance_141');
+                const canSettle = adv.status === 'disbursed' || adv.status === 'partially_settled';
+                return (
+                  <TableRow key={adv.id} data-testid="advance-row">
+                    <TableCell className="font-medium" data-label={t('fields.employee')}>
+                      {adv.partyName}
+                    </TableCell>
+                    <TableCell className="tabular-nums" data-label={t('fields.advanceDate')}>
+                      <div>{f.date(adv.advanceDate)}</div>
+                      {adv.dueDate && (
+                        <div className="text-xs text-subtle-foreground">
+                          {t('fields.dueShort', { date: f.date(adv.dueDate) })}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell data-label={t('fields.purpose')}>
+                      <div className="max-w-xs break-words">{adv.purpose}</div>
+                      <div className="text-xs text-subtle-foreground font-mono">{adv.payoutAccount}</div>
+                    </TableCell>
+                    <TableCell className="tabular-nums" data-label={t('fields.amountAndRemaining')}>
+                      <div className="font-medium">{f.money(adv.amount)}</div>
+                      <div className="text-xs text-subtle-foreground">
+                        {t('fields.remainingShort')}: {f.money(adv.remainingAmount)}
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('fields.status')}>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant={ADVANCE_STATUS_VARIANT[adv.status]}>
+                          {t(`advanceStatus.${adv.status}`)}
+                        </Badge>
+                        {overdueFlag && (
+                          <Badge variant="warning">
+                            {t('flags.overdueBadge', { days: String(overdueFlag.daysOverdue ?? 0) })}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell data-label={t('fields.actions')}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canEdit && adv.status === 'draft' && (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="min-h-11 md:min-h-0"
+                              loading={submitAdvanceMutation.isPending && submitAdvanceMutation.variables === adv.id}
+                              onClick={() => submitAdvanceMutation.mutate(adv.id)}
+                              data-testid="advance-submit-btn"
+                            >
+                              {t('actions.submitApproval')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="min-h-11 md:min-h-0"
+                              onClick={() =>
+                                setCancelTarget({ kind: 'advance', id: adv.id, label: adv.partyName })
+                              }
+                            >
+                              {t('actions.cancelItem')}
+                            </Button>
+                          </>
+                        )}
+                        {adv.status === 'pending_approval' && adv.proposalId && (
+                          <Link
+                            to="/$slug/inbox/$id"
+                            params={{ slug, id: adv.proposalId }}
+                            className={buttonVariants({
+                              variant: 'outline',
+                              size: 'sm',
+                              className: 'min-h-11 md:min-h-0',
+                            })}
+                          >
+                            {t('actions.openProposal')}
+                          </Link>
+                        )}
+                        {canEdit && canSettle && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 md:min-h-0"
+                            onClick={() =>
+                              setClaimSheetState({ open: true, kind: 'advance_settlement', advance: adv })
+                            }
+                            data-testid="advance-settle-btn"
+                          >
+                            {t('actions.settleAdvance')}
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </DataTable>
+          )}
+        </TabsContent>
+
+        <TabsContent value="claims" className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="w-full max-w-xs space-y-1">
+              <Label htmlFor={claimFilterId}>{t('filters.statusLabel')}</Label>
+              <NativeSelect
+                id={claimFilterId}
+                className="w-full min-h-11"
+                value={claimStatusFilter}
+                onChange={(e) =>
+                  setClaimStatusFilter(e.target.value as ExpenseClaimStatusContract | 'all')
+                }
+              >
+                <NativeSelectOption value="all">{t('filters.allStatuses')}</NativeSelectOption>
+                {CLAIM_STATUS_ORDER.map((status) => (
+                  <NativeSelectOption key={status} value={status}>
+                    {t(`claimStatus.${status}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+
+          {claimsQuery.isError ? (
+            <LoadError
+              error={claimsQuery.error}
+              refetch={claimsQuery.refetch}
+              isFetching={claimsQuery.isFetching}
+            />
+          ) : claimsQuery.isPending ? (
+            <TableSkeleton rows={4} />
+          ) : filteredClaims.length === 0 ? (
+            <Empty
+              title={t('empty.claimsTitle')}
+              hint={t('empty.claimsDescription')}
+              action={
+                canEdit ? (
+                  <Button
+                    type="button"
+                    className="min-h-11"
+                    onClick={() =>
+                      setClaimSheetState({ open: true, kind: 'direct_reimbursement', advance: null })
+                    }
+                  >
+                    {t('actions.newClaim')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <DataTable head={claimsHead} stacked>
+              {filteredClaims.map((claim) => (
+                <TableRow key={claim.id} data-testid="claim-row">
+                  <TableCell data-label={t('fields.employeeAndTitle')}>
+                    <div className="font-medium">{claim.title}</div>
+                    <div className="text-xs text-subtle-foreground">
+                      {claim.partyName} · <span className="tabular-nums">{f.date(claim.claimDate)}</span>
+                    </div>
+                  </TableCell>
+                  <TableCell data-label={t('fields.claimKind')}>
+                    <Badge variant="secondary">{t(`claimKinds.${claim.kind}`)}</Badge>
+                  </TableCell>
+                  <TableCell className="tabular-nums" data-label={t('fields.totalAndDelta')}>
+                    <div className="font-medium">{f.money(claim.totalAmount)}</div>
+                    <div className="text-xs text-subtle-foreground">
+                      {t(`deltaModes.${claim.deltaMode}`)} · {f.money(claim.deltaAmount)}
+                    </div>
+                  </TableCell>
+                  <TableCell data-label={t('fields.riskFlags')}>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {claim.hasVatNonCashRisk && (
+                        <Badge variant="warning">{t('flags.nonCashVatRiskShort')}</Badge>
+                      )}
+                      {claim.hasMissingInvoice && (
+                        <Badge variant="warning">{t('flags.missingVatInvoiceShort')}</Badge>
+                      )}
+                      {!claim.hasVatNonCashRisk && !claim.hasMissingInvoice && (
+                        <span className="text-xs text-subtle-foreground">{t('common.none')}</span>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell data-label={t('fields.status')}>
+                    <Badge variant={CLAIM_STATUS_VARIANT[claim.status]}>
+                      {t(`claimStatus.${claim.status}`)}
+                    </Badge>
+                  </TableCell>
+                  <TableCell data-label={t('fields.actions')}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEdit && claim.status === 'draft' && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="min-h-11 md:min-h-0"
+                            loading={
+                              submitClaimMutation.isPending &&
+                              submitClaimMutation.variables?.claimId === claim.id
+                            }
+                            onClick={() => {
+                              if (claim.hasVatNonCashRisk) {
+                                setRiskSubmitClaim(claim);
+                              } else {
+                                submitClaimMutation.mutate({
+                                  claimId: claim.id,
+                                  acknowledgeNonCashVatRisk: false,
+                                });
+                              }
+                            }}
+                            data-testid="claim-submit-btn"
+                          >
+                            {t('actions.submitApproval')}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="min-h-11 md:min-h-0"
+                            onClick={() =>
+                              setCancelTarget({ kind: 'claim', id: claim.id, label: claim.title })
+                            }
+                          >
+                            {t('actions.cancelItem')}
+                          </Button>
+                        </>
+                      )}
+                      {claim.status === 'pending_approval' && claim.proposalId && (
+                        <Link
+                          to="/$slug/inbox/$id"
+                          params={{ slug, id: claim.proposalId }}
+                          className={buttonVariants({
+                            variant: 'outline',
+                            size: 'sm',
+                            className: 'min-h-11 md:min-h-0',
+                          })}
+                        >
+                          {t('actions.openProposal')}
+                        </Link>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </DataTable>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      <NewAdvanceSheet
+        open={newAdvanceOpen}
+        onOpenChange={setNewAdvanceOpen}
+        parties={parties}
+        cashBankAccounts={cashBankAccounts}
+        legalEntityId={entity.legalEntityId}
+        defaultDate={today}
+        onCompleted={(msg) => {
+          setFeedbackError(null);
+          setFeedbackNotice(msg);
+        }}
+      />
+
+      <NewExpenseClaimSheet
+        open={claimSheetState.open}
+        onOpenChange={(open) => setClaimSheetState((prev) => ({ ...prev, open }))}
+        initialKind={claimSheetState.kind}
+        initialAdvance={claimSheetState.advance}
+        openAdvances={openAdvances}
+        parties={parties}
+        cashBankAccounts={cashBankAccounts}
+        expenseAccounts={expenseAccounts}
+        legalEntityId={entity.legalEntityId}
+        defaultDate={today}
+        onCompleted={(msg) => {
+          setFeedbackError(null);
+          setFeedbackNotice(msg);
+        }}
+      />
+
+      <ConfirmDialog
+        open={cancelTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setCancelTarget(null);
+        }}
+        finalFocus={() =>
+          cancelTarget?.kind === 'claim' ? newClaimBtnRef.current : newAdvanceBtnRef.current
+        }
+        destructive
+        title={
+          cancelTarget?.kind === 'claim'
+            ? t('dialogs.cancelClaimTitle')
+            : t('dialogs.cancelAdvanceTitle')
+        }
+        description={t('dialogs.cancelDescription', { name: cancelTarget?.label ?? '' })}
+        confirm={t('actions.cancelItem')}
+        onConfirm={() => {
+          if (!cancelTarget) return;
+          if (cancelTarget.kind === 'advance') {
+            cancelAdvanceMutation.mutate(cancelTarget.id);
+          } else {
+            cancelClaimMutation.mutate(cancelTarget.id);
+          }
+          setCancelTarget(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={riskSubmitClaim !== null}
+        onOpenChange={(open) => {
+          if (!open) setRiskSubmitClaim(null);
+        }}
+        finalFocus={() => newClaimBtnRef.current}
+        title={t('dialogs.vatRiskSubmitTitle')}
+        description={t('dialogs.vatRiskSubmitDescription', { title: riskSubmitClaim?.title ?? '' })}
+        confirm={t('actions.acknowledgeAndSubmit')}
+        onConfirm={() => {
+          if (!riskSubmitClaim) return;
+          submitClaimMutation.mutate({
+            claimId: riskSubmitClaim.id,
+            acknowledgeNonCashVatRisk: true,
+          });
+          setRiskSubmitClaim(null);
+        }}
+      />
+    </PageCanvas>
+  );
+}

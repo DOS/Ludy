@@ -1161,6 +1161,56 @@ export const zInboxSupplierPaymentPreview = z.object({
 });
 export type InboxSupplierPaymentPreview = z.infer<typeof zInboxSupplierPaymentPreview>;
 
+// Safe preview for a standalone TK 141 employee advance request proposal (kind finance.advance_request, #10103, Wave 5C-B2).
+export const zInboxAdvanceRequestPreview = z.object({
+  advanceId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  date: zLocalDate,
+  dueDate: zLocalDate.nullable(),
+  amount: zMoney,
+  total: zMoney,
+  currency: z.literal('VND'),
+  payoutAccount: zAccountCode,
+  purpose: z.string().min(1).max(500),
+});
+export type InboxAdvanceRequestPreview = z.infer<typeof zInboxAdvanceRequestPreview>;
+
+export const zInboxExpenseClaimLyFlag = z.object({
+  code: z.enum(['non_cash_vat_risk_5m', 'missing_vat_invoice', 'overdue_advance_141']),
+  severity: z.enum(['warning', 'blocker']),
+  lineNos: z.array(z.number().int().min(1).max(50)).max(50).optional(),
+  count: z.number().int().min(0).optional(),
+  threshold: zMoney.optional(),
+  daysOverdue: z.number().int().min(0).optional(),
+});
+
+// Safe preview for a standalone expense claim / advance settlement proposal (kind finance.expense_claim, #10103, Wave 5C-B2).
+export const zInboxExpenseClaimPreview = z.object({
+  claimId: zId,
+  legalEntityId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300),
+  kind: z.enum(['advance_settlement', 'direct_reimbursement']),
+  advanceId: zId.nullable(),
+  date: zLocalDate,
+  title: z.string().min(1).max(300),
+  totalNet: zMoney,
+  totalVat: zMoney,
+  totalAmount: zMoney,
+  total: zMoney,
+  deltaAmount: zMoney,
+  deltaMode: z.enum(['none', 'keep_open', 'refund_now', 'payout_now']),
+  payoutAccount: zAccountCode.nullable(),
+  hasVatNonCashRisk: z.boolean(),
+  hasMissingInvoice: z.boolean(),
+  acknowledgeNonCashVatRisk: z.boolean(),
+  lyFlags: z.array(zInboxExpenseClaimLyFlag),
+  lineCount: z.number().int().min(1).max(50),
+});
+export type InboxExpenseClaimPreview = z.infer<typeof zInboxExpenseClaimPreview>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -1172,6 +1222,10 @@ export const zInboxDetail = zInboxItem.extend({
   journalVoucher: zInboxJournalVoucherProposal.nullable(),
   // A supplier payment approval (kind finance.supplier_payment, #3113 S2, #5121); null for any other kind.
   supplierPayment: zInboxSupplierPaymentPreview.nullable().optional(),
+  // Standalone TK 141 employee advance request (kind finance.advance_request, #10103, Wave 5C-B2); null for any other kind.
+  advanceRequest: zInboxAdvanceRequestPreview.nullable().optional(),
+  // Standalone expense claim / advance settlement (kind finance.expense_claim, #10103, Wave 5C-B2); null for any other kind.
+  expenseClaim: zInboxExpenseClaimPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),

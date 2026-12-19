@@ -10,8 +10,11 @@ import { zHrMonth } from './hr-payroll.ts';
 import { HR_TIMESHEET_PERIOD_STATUSES } from './hr-stage19.ts';
 import { zId, zLocalDate } from './schemas.ts';
 
-export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
+export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual', 'kiosk_pin'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
+
+export const HR_ATTENDANCE_QR_MODES = ['static', 'rotating'] as const;
+export type HrAttendanceQrMode = (typeof HR_ATTENDANCE_QR_MODES)[number];
 
 export const HR_ATTENDANCE_SELF_CHECKIN_METHODS = ['web', 'qr'] as const;
 export type HrAttendanceSelfCheckinMethod = (typeof HR_ATTENDANCE_SELF_CHECKIN_METHODS)[number];
@@ -69,6 +72,7 @@ export type HrSelfAttendanceCheckIn = z.input<typeof zHrSelfAttendanceCheckIn>;
 export const zHrSelfAttendanceCheckOut = z
   .strictObject({
     workDate: zLocalDate.optional(),
+    qrToken: z.string().trim().min(1).max(HR_ATTENDANCE_QR_TOKEN_MAX).optional(),
     note: z.string().trim().min(1).max(HR_ATTENDANCE_NOTE_MAX).optional(),
     latitude: z.number().finite().min(-90).max(90).optional(),
     longitude: z.number().finite().min(-180).max(180).optional(),
@@ -113,6 +117,10 @@ export const zHrAttendanceLogView = z.object({
   checkoutWifiVerified: z.boolean().nullable().optional(),
   exceptionStatus: z.enum(HR_ATTENDANCE_EXCEPTION_STATUSES).nullable().optional(),
   exceptionDecidedAt: z.string().nullable().optional(),
+  workLocationId: zId.nullable().optional(),
+  kioskDeviceId: zId.nullable().optional(),
+  offlineQueued: z.boolean().optional(),
+  qrMode: z.enum(HR_ATTENDANCE_QR_MODES).nullable().optional(),
   updatedAt: z.string(),
 });
 export type HrAttendanceLogView = z.infer<typeof zHrAttendanceLogView>;

@@ -15,11 +15,16 @@ import {
   zId,
   zSocialListeningItemTriageInput,
   zSocialListeningItemsListInput,
+  zSocialListeningItemsTrendsInput,
   zSocialListeningSourceUpdateInput,
   zSocialMcpListeningIngestInput,
   type SocialListeningItem,
   type SocialListeningItemsSummary,
+  type SocialListeningItemsTrends,
   type SocialListeningSource,
+  type SocialListeningTrendBucket,
+  type SocialListeningTrendCounts,
+  type SocialListeningTrendRange,
   type SocialMcpListeningIngestOutput,
 } from '@ludy/kernel-contract';
 import type {
@@ -639,6 +644,7 @@ export const listeningItemsList = defineQuery({
           eb('author_name', 'ilike', pattern),
           eb('author_handle', 'ilike', pattern),
           eb('source_label', 'ilike', pattern),
+          sql<boolean>`EXISTS (SELECT 1 FROM pg_catalog.unnest(matched_keywords) AS kw WHERE kw ILIKE ${pattern})`,
         ]),
       );
     }
@@ -699,6 +705,178 @@ export const listeningItemsSummary = defineQuery({
         negative: r?.negative_count ?? 0,
         urgent_complaint: r?.urgent_complaint_count ?? 0,
       },
+    };
+  },
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+
+function buildTrendWindow(now: Date, range: SocialListeningTrendRange) {
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  if (range === '90d') {
+    const todayDow = new Date(todayUtc).getUTCDay();
+    const currentWeekStartUtc = todayUtc - ((todayDow + 6) % 7) * DAY_MS;
+    const windowStartDay = todayUtc - 89 * DAY_MS;
+    const windowStartDow = new Date(windowStartDay).getUTCDay();
+    const startUtc = windowStartDay - ((windowStartDow + 6) % 7) * DAY_MS;
+    const upperBoundUtc = currentWeekStartUtc + WEEK_MS;
+    const weekCount = Math.round((upperBoundUtc - startUtc) / WEEK_MS);
+    const bucketStarts = Array.from({ length: weekCount }, (_, i) => new Date(startUtc + i * WEEK_MS).toISOString());
+    return {
+      granularity: 'week' as const,
+      cutoff: new Date(startUtc),
+      upperBound: new Date(upperBoundUtc),
+      bucketStarts,
+    };
+  }
+  const dayCount = range === '7d' ? 7 : 30;
+  const startUtc = todayUtc - (dayCount - 1) * DAY_MS;
+  const upperBoundUtc = todayUtc + DAY_MS;
+  const bucketStarts = Array.from({ length: dayCount }, (_, i) => new Date(startUtc + i * DAY_MS).toISOString());
+  return {
+    granularity: 'day' as const,
+    cutoff: new Date(startUtc),
+    upperBound: new Date(upperBoundUtc),
+    bucketStarts,
+  };
+}
+
+export const listeningItemsTrends = defineQuery({
+  name: 'social.listening.item.trends',
+  input: zSocialListeningItemsTrendsInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<SocialListeningItemsTrends> => {
+    requireUser(ctx);
+    const { granularity, cutoff, upperBound, bucketStarts } = buildTrendWindow(new Date(), input.range);
+    const truncUnit = granularity === 'week' ? sql.raw("'week'") : sql.raw("'day'");
+    const sourceFilter = input.sourceId ? sql`AND source_id = ${input.sourceId}::uuid` : sql.raw('');
+
+    const { rows: bucketRows } = await sql<{
+      bucket_start: Date | string;
+      total: number;
+      positive: number;
+      neutral: number;
+      negative: number;
+      urgent_complaint: number;
+      unclassified: number;
+      rated_count: number;
+      rating_sum: number;
+    }>`
+      SELECT
+        pg_catalog.date_trunc(${truncUnit}, published_at, 'UTC') AS bucket_start,
+        count(*)::int AS total,
+        count(*) FILTER (WHERE sentiment = 'positive')::int AS positive,
+        count(*) FILTER (WHERE sentiment = 'neutral')::int AS neutral,
+        count(*) FILTER (WHERE sentiment = 'negative')::int AS negative,
+        count(*) FILTER (WHERE sentiment = 'urgent_complaint')::int AS urgent_complaint,
+        count(*) FILTER (WHERE sentiment = 'unclassified')::int AS unclassified,
+        count(rating)::int AS rated_count,
+        coalesce(sum(rating), 0)::int AS rating_sum
+      FROM ludy_social.listening_item
+      WHERE org_id = ${ctx.orgId}
+        AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
+        AND published_at >= ${cutoff}::timestamptz
+        AND published_at < ${upperBound}::timestamptz
+        ${sourceFilter}
+      GROUP BY 1
+      ORDER BY 1 ASC`.execute(ctx.trx);
+
+    const byStart = new Map<string, SocialListeningTrendBucket>();
+    let ratingCount = 0;
+    let ratingSum = 0;
+    for (const row of bucketRows) {
+      const iso = row.bucket_start instanceof Date ? row.bucket_start.toISOString() : new Date(row.bucket_start).toISOString();
+      byStart.set(iso, {
+        bucketStart: iso,
+        total: row.total,
+        positive: row.positive,
+        neutral: row.neutral,
+        negative: row.negative,
+        urgentComplaint: row.urgent_complaint,
+        unclassified: row.unclassified,
+      });
+      ratingCount += row.rated_count;
+      ratingSum += row.rating_sum;
+    }
+
+    const totals: SocialListeningTrendCounts = {
+      total: 0,
+      positive: 0,
+      neutral: 0,
+      negative: 0,
+      urgentComplaint: 0,
+      unclassified: 0,
+    };
+
+    const buckets: SocialListeningTrendBucket[] = bucketStarts.map((bucketStart) => {
+      const hit = byStart.get(bucketStart);
+      const bucket: SocialListeningTrendBucket = hit ?? {
+        bucketStart,
+        total: 0,
+        positive: 0,
+        neutral: 0,
+        negative: 0,
+        urgentComplaint: 0,
+        unclassified: 0,
+      };
+      totals.total += bucket.total;
+      totals.positive += bucket.positive;
+      totals.neutral += bucket.neutral;
+      totals.negative += bucket.negative;
+      totals.urgentComplaint += bucket.urgentComplaint;
+      totals.unclassified += bucket.unclassified;
+      return bucket;
+    });
+
+    const ratingAverage = ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 10) / 10 : null;
+
+    const { rows: keywordRows } = await sql<{ keyword: string; count: number }>`
+      SELECT
+        kw AS keyword,
+        count(*)::int AS count
+      FROM ludy_social.listening_item
+      CROSS JOIN LATERAL pg_catalog.unnest(matched_keywords) AS kw
+      WHERE org_id = ${ctx.orgId}
+        AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
+        AND published_at >= ${cutoff}::timestamptz
+        AND published_at < ${upperBound}::timestamptz
+        ${sourceFilter}
+        AND pg_catalog.btrim(kw) <> ''
+      GROUP BY kw
+      ORDER BY count DESC, kw ASC
+      LIMIT 10`.execute(ctx.trx);
+
+    const { rows: platformRows } = await sql<{ platform: string; count: number; negative_count: number }>`
+      SELECT
+        platform,
+        count(*)::int AS count,
+        count(*) FILTER (WHERE sentiment IN ('negative', 'urgent_complaint'))::int AS negative_count
+      FROM ludy_social.listening_item
+      WHERE org_id = ${ctx.orgId}
+        AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
+        AND published_at >= ${cutoff}::timestamptz
+        AND published_at < ${upperBound}::timestamptz
+        ${sourceFilter}
+      GROUP BY platform
+      ORDER BY count DESC, platform ASC
+      LIMIT 10`.execute(ctx.trx);
+
+    return {
+      range: input.range,
+      granularity,
+      buckets,
+      totals,
+      ratings: {
+        average: ratingAverage,
+        count: ratingCount,
+      },
+      topKeywords: keywordRows.map((r) => ({ keyword: r.keyword, count: r.count })),
+      topPlatforms: platformRows.map((r) => ({
+        platform: r.platform,
+        count: r.count,
+        negativeCount: r.negative_count,
+      })),
     };
   },
 });
@@ -1011,7 +1189,7 @@ export const listeningCommands = [
   mcpListeningIngest,
 ];
 
-export const listeningQueries = [listeningSourceList, listeningItemsList, listeningItemsSummary, listeningItemGet];
+export const listeningQueries = [listeningSourceList, listeningItemsList, listeningItemsSummary, listeningItemsTrends, listeningItemGet];
 
 export {
   SOCIAL_LISTENING_INGEST_CHANNELS,

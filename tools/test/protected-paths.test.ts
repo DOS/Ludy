@@ -114,6 +114,7 @@ describe('protected-path detection (G6)', () => {
       'apps/kernel/src/hr-preboarding-http.ts',
       'apps/kernel/src/hr-interview-booking-http.ts',
       'apps/kernel/src/hr-careers-http.ts',
+      'apps/kernel/src/hr-kiosk-http.ts',
       'apps/kernel/src/email-open.ts',
       'apps/kernel/src/sign-api-v1.ts',
       'apps/kernel/src/zalo-webhook.ts',

@@ -32,9 +32,15 @@ export async function appScreens(page: Page): Promise<string[]> {
   expect(appCount).toBeGreaterThan(1);
   for (let i = 0; i < appCount; i++) {
     const link = appRail.getByRole('link').nth(i);
+    const isSettingsLink = (await link.getAttribute('data-testid')) === 'rail-settings-link';
     await link.click();
-    await expect(link).toHaveAttribute('aria-current', 'page');
+    await expect(link).toHaveAttribute('aria-current', isSettingsLink ? 'true' : 'page');
     await page.waitForLoadState('networkidle');
+    const urlPath = new URL(page.url()).pathname;
+    if (urlPath.endsWith('/overview') || urlPath.endsWith('/messenger')) {
+      links.add(urlPath);
+      continue;
+    }
     await unfoldMore(sidebar);
     for (const container of [topBar, sidebar]) {
       const paths = await container

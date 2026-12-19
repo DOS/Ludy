@@ -326,7 +326,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
   await signInNewUser(page, newEmail('hr-dept-iso-owner'));
   const slug = await createOrg(page, 'Công ty Cách Ly Phòng Ban');
 
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+  await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'security');
   await enrollTotp(page);
   await expect(page.getByText('Đang bật')).toBeVisible();
@@ -406,7 +406,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
     expect(journalCheck.status).toBe(200);
 
     await memberPage.goto(`/${slug}/overview`);
-    const nav = memberPage.getByRole('navigation', { name: 'Menu chính' });
+    const nav = memberPage.getByRole('navigation', { name: 'Ứng dụng' });
     const hrNavLink = nav.getByRole('link', { name: 'Nhân sự', exact: true });
     await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
@@ -475,7 +475,7 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
       }
 
       await memberPage.goto(`/${slug}/overview`);
-      await expect(memberPage.getByRole('navigation', { name: 'Menu chính' })).toBeVisible();
+      await expect(memberPage.getByRole('navigation', { name: 'Ứng dụng' })).toBeVisible();
       await memberPage.keyboard.press('Control+k');
       const palette = memberPage.getByRole('dialog', { name: 'Bảng lệnh' });
       await expect(palette).toBeVisible();

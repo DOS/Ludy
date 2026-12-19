@@ -11,7 +11,8 @@ import {
   type OAUTH_CHANNEL_PROVIDERS,
   type OAuthMultiAccountProvider,
 } from '@ludy/kernel-contract';
-import { Button } from '@ludy/ui/components/button';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
 import { SocialOAuthPicker, type OAuthPickerCandidate } from '../components/social-oauth-picker.tsx';
@@ -22,15 +23,22 @@ import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts'
 import { getConfig, type PublicConfig } from '../lib/auth.ts';
 import { kernelErrorMessage } from '../lib/kernel-errors.ts';
 import { effectiveModules } from '../lib/modules.ts';
-import { takeGithubOAuthAttempt, takeOAuthAttempt, type GithubOAuthAttempt } from '../lib/oauth.ts';
+import {
+  takeGithubOAuthAttempt,
+  takeOAuthAttemptDetails,
+  type GithubOAuthAttempt,
+  type OAuthAttemptOrigin,
+} from '../lib/oauth.ts';
 import { providerName } from '../lib/social.ts';
 
 type OAuthProvider = (typeof OAUTH_CHANNEL_PROVIDERS)[number] | (typeof OAUTH_AD_PROVIDERS)[number];
 type GithubPendingCallback = GithubOAuthAttempt & { installationId?: string };
 type Callback =
-  | { kind: 'finish'; slug: string; state: string; code: string; github?: GithubPendingCallback }
-  | { kind: 'cancelled'; slug: string | null; projectId?: string }
+  | { kind: 'finish'; slug: string; state: string; code: string; origin?: OAuthAttemptOrigin; github?: GithubPendingCallback }
+  | { kind: 'cancelled'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string }
   | { kind: 'lost' };
+
+const GUIDED_META_ADS_OPTIONS = { origin: 'facebook_page' } as const;
 
 type FinishResult =
   | { kind: 'channels'; connections: { displayName: string }[]; failed?: { displayName: string; code: string }[]; skipped?: number }
@@ -72,10 +80,12 @@ export function readCallback(provider: string): Callback {
     };
   }
 
-  const slug = state ? takeOAuthAttempt(state) : null;
-  if (params.get('error')) return { kind: 'cancelled', slug };
+  const attempt = state ? takeOAuthAttemptDetails(state) : null;
+  const slug = attempt?.slug ?? null;
+  const originProp = attempt?.origin ? { origin: attempt.origin } : {};
+  if (params.get('error')) return { kind: 'cancelled', slug, ...originProp };
   if (!slug || !code) return { kind: 'lost' };
-  return { kind: 'finish', slug, state, code };
+  return { kind: 'finish', slug, state, code, ...originProp };
 }
 
 export function OAuthCallbackPage() {
@@ -150,6 +160,8 @@ export function OAuthCallbackPage() {
   }, [callback, finish]);
 
   const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
+  const attemptOrigin = !callback || callback.kind === 'lost' ? undefined : callback.origin;
+  const isGuidedMetaAdsCallback = provider === 'meta_ads' && attemptOrigin === 'facebook_page';
   const projectId =
     finish.data?.kind === 'github'
       ? finish.data.projectId
@@ -187,8 +199,12 @@ export function OAuthCallbackPage() {
     </Link>
   );
 
-  const githubTakenError =
-    isGithub && finish.error && (finish.error as { code?: unknown } | null)?.code === 'CHANNEL_ACCOUNT_TAKEN';
+  const rawFinishErrorCode = finish.error ? (finish.error as { code?: unknown }).code : null;
+  const finishErrorCode = typeof rawFinishErrorCode === 'string' ? rawFinishErrorCode : null;
+  const githubTakenError = isGithub && finishErrorCode === 'CHANNEL_ACCOUNT_TAKEN';
+  const isGuidedMetaAdsNoAccounts = isGuidedMetaAdsCallback && finishErrorCode === 'CHANNEL_NO_ACCOUNTS';
+  const isGuidedMetaAdsCancelled = isGuidedMetaAdsCallback && callback?.kind === 'cancelled';
+  const showGuidedMetaAdsSoftState = isGuidedMetaAdsNoAccounts || isGuidedMetaAdsCancelled;
 
   const pendingSelection = !selectAccounts.data && finish.data?.kind === 'select' ? finish.data : null;
   const channelsResult = selectAccounts.data
@@ -231,17 +247,30 @@ export function OAuthCallbackPage() {
     },
   });
 
-  const metaAdsOAuthStart = useAdOAuthStart(slug ?? '', 'meta_ads');
+  const metaAdsOAuthStart = useAdOAuthStart(slug ?? '', 'meta_ads', GUIDED_META_ADS_OPTIONS);
+  const checkingGuidedMetaAds = canOfferGuidedMetaAds && guidedMetaAdsEligibility.isLoading;
   const showGuidedMetaAds = canOfferGuidedMetaAds && guidedMetaAdsEligibility.data?.eligible === true;
 
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4 py-6">
-      <Card className={cn('block w-full space-y-4 p-6', pendingSelection || showGuidedMetaAds ? 'max-w-lg' : 'max-w-md')}>
+      <Card
+        className={cn(
+          'block w-full space-y-4 p-6',
+          pendingSelection || showGuidedMetaAds || showGuidedMetaAdsSoftState ? 'max-w-lg' : 'max-w-md',
+        )}
+      >
         <ScreenTitle name={`${title}: ${name}`} />
+        {isGuidedMetaAdsCallback && !pendingSelection && (
+          <Badge variant="secondary" data-testid="guided-meta-ads-step-badge">
+            {t('guidedMetaAdsStepTwo')}
+          </Badge>
+        )}
         <h1 className="text-lg font-semibold text-foreground">
           {title}: {name}
         </h1>
-        {callback?.kind === 'cancelled' && <p className="text-sm text-muted-foreground">{isGithub ? tg('oauthCancelled') : t('oauthCancelled')}</p>}
+        {callback?.kind === 'cancelled' && !isGuidedMetaAdsCancelled && (
+          <p className="text-sm text-muted-foreground">{isGithub ? tg('oauthCancelled') : t('oauthCancelled')}</p>
+        )}
         {callback?.kind === 'lost' && <ErrorText>{isGithub ? tg('oauthLost') : ads ? ta('oauth.lost') : t('oauthLost')}</ErrorText>}
         {busy && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -263,6 +292,9 @@ export function OAuthCallbackPage() {
               provider={provider}
               pending={selectAccounts.isPending}
               error={selectAccounts.error ? errorMessage(selectAccounts.error) : null}
+              stepLabel={isGuidedMetaAdsCallback ? t('guidedMetaAdsStepTwo') : undefined}
+              skipLabel={isGuidedMetaAdsCallback ? t('guidedMetaAdsSkip') : undefined}
+              cancelTo={isGuidedMetaAdsCallback ? '/$slug/social/channels' : undefined}
               onSubmit={(externalAccountIds) => selectAccounts.mutate({ selectionId: pendingSelection.selectionId, externalAccountIds })}
             />
           </>
@@ -283,9 +315,14 @@ export function OAuthCallbackPage() {
             aria-labelledby="guided-meta-ads-heading"
             data-testid="guided-meta-ads-step"
           >
-            <h2 id="guided-meta-ads-heading" className="text-sm font-semibold text-foreground">
-              {t('guidedMetaAdsTitle')}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary" data-testid="guided-meta-ads-step-badge">
+                {t('guidedMetaAdsStepOne')}
+              </Badge>
+              <h2 id="guided-meta-ads-heading" className="text-sm font-semibold text-foreground">
+                {t('guidedMetaAdsTitle')}
+              </h2>
+            </div>
             <p className="text-xs text-muted-foreground">{t('guidedMetaAdsHint')}</p>
             {metaAdsOAuthStart.error && <ErrorText>{errorMessage(metaAdsOAuthStart.error)}</ErrorText>}
             <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -310,8 +347,55 @@ export function OAuthCallbackPage() {
             </div>
           </section>
         )}
-        {finish.error && <ErrorText>{githubTakenError ? tg('installationTakenError') : errorMessage(finish.error)}</ErrorText>}
-        {!busy && !pendingSelection && !showGuidedMetaAds && back}
+        {showGuidedMetaAdsSoftState && (
+          <section
+            className="space-y-3 rounded-lg border border-border bg-muted/30 p-4"
+            role="status"
+            aria-labelledby="guided-meta-ads-notice-heading"
+            data-testid="guided-meta-ads-soft-state"
+          >
+            <h2 id="guided-meta-ads-notice-heading" className="text-sm font-semibold text-foreground">
+              {isGuidedMetaAdsNoAccounts ? t('guidedMetaAdsNoAccountsTitle') : t('guidedMetaAdsCancelledTitle')}
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {isGuidedMetaAdsNoAccounts ? t('guidedMetaAdsNoAccountsBody') : t('guidedMetaAdsCancelledBody')}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {slug ? (
+                <>
+                  <Link
+                    to="/$slug/social/channels"
+                    params={{ slug }}
+                    className={cn(buttonVariants({ variant: 'default' }), 'min-h-11 px-4')}
+                    data-testid="guided-meta-ads-back-channels"
+                  >
+                    {t('backToChannels')}
+                  </Link>
+                  <Link
+                    to="/$slug/ads"
+                    params={{ slug }}
+                    className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    data-testid="guided-meta-ads-go-ads"
+                  >
+                    {ta('oauth.backToAds')}
+                  </Link>
+                </>
+              ) : (
+                <Link
+                  to="/"
+                  className={cn(buttonVariants({ variant: 'default' }), 'min-h-11 px-4')}
+                  data-testid="guided-meta-ads-back-channels"
+                >
+                  {t('backToChannels')}
+                </Link>
+              )}
+            </div>
+          </section>
+        )}
+        {finish.error && !isGuidedMetaAdsNoAccounts && (
+          <ErrorText>{githubTakenError ? tg('installationTakenError') : errorMessage(finish.error)}</ErrorText>
+        )}
+        {!busy && !pendingSelection && !showGuidedMetaAds && !checkingGuidedMetaAds && !showGuidedMetaAdsSoftState && back}
       </Card>
     </main>
   );

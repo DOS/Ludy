@@ -612,6 +612,42 @@ export type CashForecastItemTable = Refine<
   }
 >;
 
+// Standalone TK 141 Employee Advances & Multi-line Expense Claims (#10102, Wave 5C-B1; Refs #10099).
+export const EMPLOYEE_ADVANCE_CURRENCIES = ['VND'] as const;
+export type EmployeeAdvanceCurrency = (typeof EMPLOYEE_ADVANCE_CURRENCIES)[number];
+export const EMPLOYEE_ADVANCE_STATUSES = ['draft', 'pending_approval', 'disbursed', 'partially_settled', 'settled', 'cancelled'] as const;
+export type EmployeeAdvanceStatus = (typeof EMPLOYEE_ADVANCE_STATUSES)[number];
+export const EXPENSE_CLAIM_KINDS = ['advance_settlement', 'direct_reimbursement'] as const;
+export type ExpenseClaimKind = (typeof EXPENSE_CLAIM_KINDS)[number];
+export const EXPENSE_CLAIM_DELTA_MODES = ['none', 'keep_open', 'refund_now', 'payout_now'] as const;
+export type ExpenseClaimDeltaMode = (typeof EXPENSE_CLAIM_DELTA_MODES)[number];
+export const EXPENSE_CLAIM_STATUSES = ['draft', 'pending_approval', 'approved', 'rejected', 'cancelled'] as const;
+export type ExpenseClaimStatus = (typeof EXPENSE_CLAIM_STATUSES)[number];
+export const EXPENSE_CLAIM_LINE_PAYMENT_METHODS = ['cash', 'bank'] as const;
+export type ExpenseClaimLinePaymentMethod = (typeof EXPENSE_CLAIM_LINE_PAYMENT_METHODS)[number];
+
+export type EmployeeAdvanceTable = Refine<
+  G.FinanceEmployeeAdvanceTable,
+  {
+    currency: ColumnType<EmployeeAdvanceCurrency, EmployeeAdvanceCurrency | undefined, EmployeeAdvanceCurrency>;
+    status: ColumnType<EmployeeAdvanceStatus, EmployeeAdvanceStatus | undefined, EmployeeAdvanceStatus>;
+  }
+>;
+export type ExpenseClaimTable = Refine<
+  G.FinanceExpenseClaimTable,
+  {
+    kind: ColumnType<ExpenseClaimKind, ExpenseClaimKind, ExpenseClaimKind>;
+    delta_mode: ColumnType<ExpenseClaimDeltaMode, ExpenseClaimDeltaMode | undefined, ExpenseClaimDeltaMode>;
+    status: ColumnType<ExpenseClaimStatus, ExpenseClaimStatus | undefined, ExpenseClaimStatus>;
+  }
+>;
+export type ExpenseClaimLineTable = Refine<
+  G.FinanceExpenseClaimLineTable,
+  {
+    payment_method: ColumnType<ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod, ExpenseClaimLinePaymentMethod>;
+  }
+>;
+
 // Monthly operating expense budgets and recurring fixed-expense voucher templates (#7929, Wave 65a; Refs #7892).
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
 export type ExpenseBudgetCategory = (typeof EXPENSE_BUDGET_CATEGORIES)[number];
@@ -631,6 +667,31 @@ export type RecurringExpenseTemplateTable = Refine<
   }
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
+
+// Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
+export const RECURRING_SALES_INVOICE_STATUSES = ['active', 'paused', 'ended'] as const;
+export type RecurringSalesInvoiceStatus = (typeof RECURRING_SALES_INVOICE_STATUSES)[number];
+export const RECURRING_SALES_INVOICE_CADENCES = ['monthly', 'quarterly', 'yearly'] as const;
+export type RecurringSalesInvoiceCadence = (typeof RECURRING_SALES_INVOICE_CADENCES)[number];
+export const RECURRING_SALES_INVOICE_RUN_TRIGGERS = ['scheduled', 'manual'] as const;
+export type RecurringSalesInvoiceRunTrigger = (typeof RECURRING_SALES_INVOICE_RUN_TRIGGERS)[number];
+export const RECURRING_SALES_INVOICE_RUN_STATUSES = ['generated', 'failed'] as const;
+export type RecurringSalesInvoiceRunStatus = (typeof RECURRING_SALES_INVOICE_RUN_STATUSES)[number];
+export type RecurringSalesInvoiceTable = Refine<
+  G.FinanceRecurringSalesInvoiceTable,
+  {
+    status: ColumnType<RecurringSalesInvoiceStatus, RecurringSalesInvoiceStatus | undefined, RecurringSalesInvoiceStatus>;
+    cadence: ColumnType<RecurringSalesInvoiceCadence, RecurringSalesInvoiceCadence, RecurringSalesInvoiceCadence>;
+    buyer_kind: ColumnType<(typeof EINVOICE_BUYER_KINDS)[number], (typeof EINVOICE_BUYER_KINDS)[number], (typeof EINVOICE_BUYER_KINDS)[number]>;
+  }
+>;
+export type RecurringSalesInvoiceRunTable = Refine<
+  G.FinanceRecurringSalesInvoiceRunTable,
+  {
+    trigger_kind: ColumnType<RecurringSalesInvoiceRunTrigger, RecurringSalesInvoiceRunTrigger, never>;
+    status: ColumnType<RecurringSalesInvoiceRunStatus, RecurringSalesInvoiceRunStatus, RecurringSalesInvoiceRunStatus>;
+  }
+>;
 
 // A person's mark that one hit of the monthly review of unusual entries was looked at (#5182): one row per (entry, rule); insert-only for the tenant role.
 export const ENTRY_REVIEW_RULES = ['duplicate_invoice', 'control_manual', 'amount_outlier', 'new_account', 'off_day'] as const;
@@ -2423,8 +2484,16 @@ export type HrLeaveRequestTable = Refine<
   },
   'legal_entity_id'
 >;
-export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual'] as const;
+export const HR_ATTENDANCE_METHODS = ['web', 'qr', 'manual', 'kiosk_pin'] as const;
 export type HrAttendanceMethod = (typeof HR_ATTENDANCE_METHODS)[number];
+export const HR_ATTENDANCE_QR_MODES = ['static', 'rotating'] as const;
+export type HrAttendanceQrMode = (typeof HR_ATTENDANCE_QR_MODES)[number];
+export const HR_KIOSK_DEVICE_STATUSES = ['active', 'revoked'] as const;
+export type HrKioskDeviceStatus = (typeof HR_KIOSK_DEVICE_STATUSES)[number];
+export const HR_KIOSK_PUNCH_KINDS = ['check_in', 'check_out'] as const;
+export type HrKioskPunchKind = (typeof HR_KIOSK_PUNCH_KINDS)[number];
+export const HR_KIOSK_OFFLINE_REVIEW_STATUSES = ['pending', 'approved', 'rejected'] as const;
+export type HrKioskOfflineReviewStatus = (typeof HR_KIOSK_OFFLINE_REVIEW_STATUSES)[number];
 export const HR_ATTENDANCE_STATUSES = ['present', 'half_day', 'missing_checkout', 'adjusted'] as const;
 export type HrAttendanceStatus = (typeof HR_ATTENDANCE_STATUSES)[number];
 export const HR_GEOFENCE_ENFORCEMENT_MODES = ['advisory', 'strict'] as const;
@@ -2493,6 +2562,24 @@ export type HrAttendanceLogTable = Refine<
     geofence_status: Generated<HrAttendanceGeofenceStatus>;
     checkout_geofence_status: HrAttendanceGeofenceStatus | null;
     exception_status: HrAttendanceExceptionStatus | null;
+    qr_mode: ColumnType<HrAttendanceQrMode | null, HrAttendanceQrMode | null, G.NotGranted>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrKioskDeviceTable = Refine<
+  G.HrKioskDeviceTable,
+  {
+    status: Generated<HrKioskDeviceStatus>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrKioskOfflinePunchTable = Refine<
+  G.HrKioskOfflinePunchTable,
+  {
+    punch_kind: ColumnType<HrKioskPunchKind, G.NotGranted, G.NotGranted>;
+    review_status: ColumnType<HrKioskOfflineReviewStatus, G.NotGranted, HrKioskOfflineReviewStatus>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3246,6 +3333,10 @@ export const PROJECT_COST_ALERT_TIERS = ['none', 'warning_80', 'over_100'] as co
 export type ProjectCostAlertTier = (typeof PROJECT_COST_ALERT_TIERS)[number];
 export const PROJECT_EXPENSE_CATEGORIES = ['contractor', 'software', 'travel', 'ads', 'equipment', 'other'] as const;
 export type ProjectExpenseCategory = (typeof PROJECT_EXPENSE_CATEGORIES)[number];
+export const PROJECT_HANDOVER_PACK_KINDS = ['completion', 'retainer_end'] as const;
+export type ProjectHandoverPackKind = (typeof PROJECT_HANDOVER_PACK_KINDS)[number];
+export const PROJECT_HANDOVER_PACK_STATUSES = ['draft', 'approved', 'published_to_portal'] as const;
+export type ProjectHandoverPackStatus = (typeof PROJECT_HANDOVER_PACK_STATUSES)[number];
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
 export const PROJECT_COLUMN_STATUSES = ['todo', 'in_progress', 'waiting', 'in_review', 'done'] as const;
@@ -3406,6 +3497,14 @@ export type ProjectsPortalUpdateTable = Refine<
   }
 >;
 
+export type ProjectsProjectHandoverPackTable = Refine<
+  G.ProjectsProjectHandoverPackTable,
+  {
+    kind: ProjectHandoverPackKind;
+    status: Generated<ProjectHandoverPackStatus>;
+  }
+>;
+
 export const ROADMAP_ANNOUNCEMENT_STATUSES = ['draft', 'published'] as const;
 export type RoadmapAnnouncementStatus = (typeof ROADMAP_ANNOUNCEMENT_STATUSES)[number];
 
@@ -3515,6 +3614,26 @@ export type ProjectMetaFieldType = (typeof PROJECT_META_FIELD_TYPES)[number];
 
 export const PROJECT_COMMS_THREAD_STATUSES = ['open', 'resolved'] as const;
 export type ProjectCommsThreadStatus = (typeof PROJECT_COMMS_THREAD_STATUSES)[number];
+
+export const SOP_PLAYBOOK_CADENCES = ['manual', 'weekly', 'monthly', 'quarterly', 'onboarding', 'month_end'] as const;
+export type SopPlaybookCadence = (typeof SOP_PLAYBOOK_CADENCES)[number];
+
+export const SOP_PLAYBOOK_RUN_STATUSES = ['running', 'completed', 'cancelled'] as const;
+export type SopPlaybookRunStatus = (typeof SOP_PLAYBOOK_RUN_STATUSES)[number];
+
+export type ProjectsSopPlaybookTable = Refine<
+  G.ProjectsSopPlaybookTable,
+  {
+    cadence: Generated<SopPlaybookCadence>;
+  }
+>;
+
+export type ProjectsSopPlaybookRunTable = Refine<
+  G.ProjectsSopPlaybookRunTable,
+  {
+    status: Generated<SopPlaybookRunStatus>;
+  }
+>;
 
 export type ProjectsProjectCommsThreadTable = Refine<
   G.ProjectsProjectCommsThreadTable,
@@ -4186,6 +4305,8 @@ type Refined = Tables<{
   'ludy_hr.interview_scorecard': HrInterviewScorecardTable;
   'ludy_hr.job_offer': HrJobOfferTable;
   'ludy_hr.job_opening': HrJobOpeningTable;
+  'ludy_hr.kiosk_device': HrKioskDeviceTable;
+  'ludy_hr.kiosk_offline_punch': HrKioskOfflinePunchTable;
   'ludy_hr.kpi_commission_entry': HrKpiCommissionEntryTable;
   'ludy_hr.leave_carryover_entry': HrLeaveCarryoverEntryTable;
   'ludy_hr.leave_request': HrLeaveRequestTable;
@@ -4273,6 +4394,7 @@ type Refined = Tables<{
   'ludy_projects.project_cycle_task_history': ProjectsProjectCycleTaskHistoryTable;
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
+  'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
   'ludy_projects.project_meta_field': ProjectsProjectMetaFieldTable;
@@ -4285,6 +4407,8 @@ type Refined = Tables<{
   'ludy_projects.roadmap_announcement': ProjectsRoadmapAnnouncementTable;
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
+  'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
+  'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
   'ludy_sign.brand_settings': G.SignBrandSettingsTable;
@@ -4414,9 +4538,14 @@ type Refined = Tables<{
   'ludy_finance.channel_settlement_line': ChannelSettlementLineTable;
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
+  'ludy_finance.employee_advance': EmployeeAdvanceTable;
   'ludy_finance.expense_budget': ExpenseBudgetTable;
+  'ludy_finance.expense_claim': ExpenseClaimTable;
+  'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
   'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
+  'ludy_finance.recurring_sales_invoice': RecurringSalesInvoiceTable;
+  'ludy_finance.recurring_sales_invoice_run': RecurringSalesInvoiceRunTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
   'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
   'ludy_finance.opening_invoice': OpeningInvoiceTable;

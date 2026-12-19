@@ -61,8 +61,20 @@ export const PILL_NOTE_SAVE_LABEL = 'Lưu';
 export const PILL_NOTE_SAVING_LABEL = 'Đang lưu...';
 export const PILL_NOTE_FAILED_TEXT = 'Chưa lưu được ghi chú, thử lại sau.';
 
+const PILL_CONTROL_AND_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+
+function sanitizeElapsedMs(elapsedMs: number): number {
+  return typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+}
+
+/** Strips ASCII/C1 control characters and Unicode bidi override/isolate controls, then trims surrounding whitespace. */
+export function sanitizePillText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(PILL_CONTROL_AND_BIDI_RE, '').trim();
+}
+
 export function formatPillClock(elapsedMs: number): string {
-  const total = Math.floor(Math.max(0, elapsedMs) / 1000);
+  const total = Math.floor(sanitizeElapsedMs(elapsedMs) / 1000);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
@@ -175,8 +187,8 @@ export function bootPillUi(): void {
       pillQuickNote?: (text: string, elapsedSeconds?: number) => Promise<PillNoteResponse>;
       pillSetExpanded?: (expanded: boolean) => Promise<{ ok: boolean; expanded: boolean }>;
       openMacAudioSettings?: () => Promise<void>;
-      onPillUpdate(cb: (state: PillViewPayload) => void): () => void;
-      onPillFocusNote?: (cb: () => void) => () => void;
+      onPillUpdate(cb: (state: PillViewPayload) => void): (() => void) | void;
+      onPillFocusNote?: (cb: () => void) => (() => void) | void;
     };
   }).ludyDesktopBridge;
   if (!bridge) return;
@@ -209,6 +221,8 @@ export function bootPillUi(): void {
     el: document.getElementById(tag.elementId) as HTMLButtonElement | null,
   }));
 
+  let disposed = false;
+  const unsubscribers: Array<() => void> = [];
   let currentMeetingId: string | null = null;
   let meetingGen = 0;
   let hasReceivedUpdate = false;
@@ -216,6 +230,7 @@ export function bootPillUi(): void {
   let isPaused = false;
   let togglingPause = false;
   let detaching = false;
+  let openingMacSettings = false;
   let bookmarking = false;
   let savingNote = false;
   let notesExpanded = false;
@@ -231,7 +246,10 @@ export function bootPillUi(): void {
   let lastAudioHealth: PillAudioHealth | null = null;
   let lastAudioHealthKey: string | null = null;
 
-  const currentElapsedSeconds = (): number => Math.floor(Math.max(0, lastElapsedMs) / 1000);
+  const currentElapsedSeconds = (): number => {
+    const safeMs = Number.isFinite(lastElapsedMs) && lastElapsedMs > 0 ? lastElapsedMs : 0;
+    return Math.floor(safeMs / 1000);
+  };
 
   const syncControls = () => {
     stopBtn.disabled = stopping;
@@ -245,6 +263,7 @@ export function bootPillUi(): void {
     if (noteToggleBtn) noteToggleBtn.disabled = stopping;
     detachBtn.disabled = detaching || stopping;
     detachBtn.textContent = detaching ? PILL_DETACHING_LABEL : PILL_DETACH_LABEL;
+    if (macSettingsBtn) macSettingsBtn.disabled = openingMacSettings || stopping;
   };
 
   const syncNoteComposerUi = () => {
@@ -333,8 +352,9 @@ export function bootPillUi(): void {
 
   const renderNoteCount = (count: number) => {
     if (!notesCountEl) return;
-    if (count > 0) {
-      notesCountEl.textContent = String(count);
+    const safeCount = typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    if (safeCount > 0) {
+      notesCountEl.textContent = String(safeCount);
       notesCountEl.classList.remove('hidden');
     } else {
       notesCountEl.textContent = '';
@@ -374,7 +394,7 @@ export function bootPillUi(): void {
       syncNoteComposerUi();
       if (focusTarget === 'input' && !stopping) noteInputEl?.focus?.();
     } else {
-      const hasDraft = Boolean(noteInputEl && noteInputEl.value.trim().length > 0);
+      const hasDraft = Boolean(noteInputEl && sanitizePillText(noteInputEl.value).length > 0);
       if (!hasDraft) {
         capturedNoteSeconds = null;
       }
@@ -384,43 +404,53 @@ export function bootPillUi(): void {
   };
 
   const render = (state: PillViewPayload | null) => {
-    if (!state) return;
-    const meetingChanged = currentMeetingId !== null && state.meetingId !== currentMeetingId;
-    currentMeetingId = state.meetingId;
+    if (disposed || typeof state !== 'object' || state === null) return;
+    const nextMeetingId = typeof state.meetingId === 'string' ? state.meetingId : currentMeetingId;
+    const meetingChanged = currentMeetingId !== null && nextMeetingId !== null && nextMeetingId !== currentMeetingId;
+    if (nextMeetingId !== null) currentMeetingId = nextMeetingId;
     if (meetingChanged) {
       meetingGen += 1;
       expandSeq += 1;
       stopping = false;
+      isPaused = false;
       togglingPause = false;
       detaching = false;
+      openingMacSettings = false;
       bookmarking = false;
       savingNote = false;
       pendingExpandTarget = null;
+      lastConfirmedExpanded = false;
+      lastConfirmedExpandSeq = 0;
       capturedNoteSeconds = null;
       localNoteStatus = null;
+      serverNoteStatusGen += 1;
       lastServerNoteStatus = null;
+      lastAudioHealth = null;
+      lastAudioHealthKey = null;
       if (noteInputEl) noteInputEl.value = '';
       detachStatus.textContent = '';
     }
-    lastElapsedMs = state.elapsedMs;
+    lastElapsedMs = sanitizeElapsedMs(state.elapsedMs);
     if (!togglingPause) {
       isPaused = state.paused === true;
     }
     lastAudioHealth = state.audioHealth ?? null;
     syncControls();
     syncPauseUi();
-    const titleText = state.title || 'Đang ghi cuộc họp';
+    const titleText = sanitizePillText(state.title) || 'Đang ghi cuộc họp';
     titleEl.textContent = titleText;
     titleEl.setAttribute?.('title', titleText);
-    clockEl.textContent = formatPillClock(state.elapsedMs);
-    if (state.warning) {
-      warningEl.textContent = state.warning;
+    clockEl.textContent = formatPillClock(lastElapsedMs);
+    const warningText = sanitizePillText(state.warning);
+    if (warningText) {
+      warningEl.textContent = warningText;
       warningEl.classList.remove('hidden');
     } else {
+      warningEl.textContent = '';
       warningEl.classList.add('hidden');
     }
     if (macSettingsBtn) {
-      if (state.warning && state.macAudioSettingsAvailable) {
+      if (warningText && state.macAudioSettingsAvailable) {
         macSettingsBtn.classList.remove('hidden');
       } else {
         macSettingsBtn.classList.add('hidden');
@@ -436,12 +466,13 @@ export function bootPillUi(): void {
       }
     }
     syncNoteComposerUi();
-    if (state.noteStatus) {
+    const noteStatusText = sanitizePillText(state.noteStatus);
+    if (noteStatusText) {
       const serverIsError = state.noteStatusError === true;
       serverNoteStatusGen += 1;
-      lastServerNoteStatus = { text: state.noteStatus, isError: serverIsError };
+      lastServerNoteStatus = { text: noteStatusText, isError: serverIsError };
       localNoteStatus = null;
-      renderNoteStatus(state.noteStatus, serverIsError);
+      renderNoteStatus(noteStatusText, serverIsError);
     } else {
       lastServerNoteStatus = null;
       if (localNoteStatus) {
@@ -450,9 +481,10 @@ export function bootPillUi(): void {
         renderNoteStatus(null, false);
       }
     }
-    if (state.eventTitle) {
+    const eventTitleText = sanitizePillText(state.eventTitle);
+    if (eventTitleText) {
       eventRow.classList.remove('hidden');
-      eventTitleEl.textContent = state.eventTitle;
+      eventTitleEl.textContent = eventTitleText;
       if (state.eventDetached) {
         // The old title is not shown beside "removed": it is no longer the call of this recording.
         eventTitleEl.textContent = '';
@@ -472,13 +504,15 @@ export function bootPillUi(): void {
     } else {
       eventRow.classList.add('hidden');
       eventRow.classList.remove('detached');
+      eventTitleEl.textContent = '';
+      detachStatus.textContent = '';
     }
   };
 
   const submitQuickNote = () => {
     const quickNote = bridge.pillQuickNote;
-    if (!noteInputEl || !quickNote || savingNote || stopping) return;
-    const text = noteInputEl.value.trim();
+    if (disposed || !noteInputEl || !quickNote || savingNote || stopping) return;
+    const text = sanitizePillText(noteInputEl.value);
     if (!text) return;
     clearLocalNoteStatus();
     const elapsedSeconds = capturedNoteSeconds ?? currentElapsedSeconds();
@@ -490,13 +524,14 @@ export function bootPillUi(): void {
     void invokeBridge(() => quickNote.call(bridge, text, elapsedSeconds))
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
       .then((res) => {
-        if (reqGen !== meetingGen) return;
+        if (disposed || reqGen !== meetingGen) return;
         savingNote = false;
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
+        const sanitizedStatus = sanitizePillText(safeRes.statusText);
         const statusText =
-          safeRes.statusText || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
+          sanitizedStatus || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
           const isError = !safeRes.ok && !safeRes.queued;
           const pushedByServer =
@@ -521,7 +556,7 @@ export function bootPillUi(): void {
 
   bookmarkBtn?.addEventListener('click', () => {
     const bookmark = bridge.pillBookmark;
-    if (!bookmark || bookmarking || stopping) return;
+    if (disposed || !bookmark || bookmarking || stopping) return;
     clearLocalNoteStatus();
     const reqGen = meetingGen;
     const reqStatusGen = serverNoteStatusGen;
@@ -530,13 +565,14 @@ export function bootPillUi(): void {
     void invokeBridge(() => bookmark.call(bridge))
       .catch((): PillNoteResponse => ({ ok: false, statusText: PILL_NOTE_FAILED_TEXT }))
       .then((res) => {
-        if (reqGen !== meetingGen) return;
+        if (disposed || reqGen !== meetingGen) return;
         bookmarking = false;
         const safeRes: PillNoteResponse =
           res && typeof res === 'object' ? res : { ok: false, statusText: PILL_NOTE_FAILED_TEXT };
         if (typeof safeRes.notesCount === 'number') renderNoteCount(safeRes.notesCount);
+        const sanitizedStatus = sanitizePillText(safeRes.statusText);
         const statusText =
-          safeRes.statusText || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
+          sanitizedStatus || (!safeRes.ok && !safeRes.queued && !stopping ? PILL_NOTE_FAILED_TEXT : undefined);
         if (statusText) {
           const isError = !safeRes.ok && !safeRes.queued;
           const pushedByServer =
@@ -554,7 +590,7 @@ export function bootPillUi(): void {
   });
 
   const requestExpand = (next: boolean, focusTarget: 'input' | 'toggle') => {
-    if (stopping) return;
+    if (disposed || stopping) return;
     setExpandedUi(next, focusTarget);
     const setExpanded = bridge.pillSetExpanded;
     if (!setExpanded) {
@@ -568,7 +604,7 @@ export function bootPillUi(): void {
     try {
       call = Promise.resolve(setExpanded.call(bridge, next));
     } catch {
-      if (reqGen === meetingGen && seq === expandSeq) {
+      if (!disposed && reqGen === meetingGen && seq === expandSeq) {
         pendingExpandTarget = null;
         if (lastConfirmedExpanded !== notesExpanded) {
           const revertFocus = !lastConfirmedExpanded && focusTarget === 'input' ? 'toggle' : 'none';
@@ -579,7 +615,7 @@ export function bootPillUi(): void {
     }
     void call.then(
       (res) => {
-        if (reqGen !== meetingGen) return;
+        if (disposed || reqGen !== meetingGen) return;
         const hasExpanded = Boolean(res && typeof res.expanded === 'boolean');
         if (seq >= lastConfirmedExpandSeq) {
           if (hasExpanded) {
@@ -599,7 +635,7 @@ export function bootPillUi(): void {
         }
       },
       () => {
-        if (reqGen !== meetingGen || seq !== expandSeq) return;
+        if (disposed || reqGen !== meetingGen || seq !== expandSeq) return;
         pendingExpandTarget = null;
         if (lastConfirmedExpanded !== notesExpanded) {
           const revertFocus =
@@ -611,17 +647,18 @@ export function bootPillUi(): void {
   };
 
   noteToggleBtn?.addEventListener('click', () => {
-    if (stopping) return;
+    if (disposed || stopping) return;
     const next = !notesExpanded;
     requestExpand(next, next ? 'input' : 'toggle');
   });
 
   noteInputEl?.addEventListener('input', () => {
-    if (stopping) return;
+    if (disposed || stopping) return;
     clearLocalNoteStatus();
-    if (noteInputEl.value.trim().length > 0 && capturedNoteSeconds === null) {
+    const hasDraft = sanitizePillText(noteInputEl.value).length > 0;
+    if (hasDraft && capturedNoteSeconds === null) {
       capturedNoteSeconds = currentElapsedSeconds();
-    } else if (noteInputEl.value.trim().length === 0) {
+    } else if (!hasDraft) {
       capturedNoteSeconds = null;
     }
     syncNoteComposerUi();
@@ -629,7 +666,7 @@ export function bootPillUi(): void {
 
   for (const { tag, el } of tagButtons) {
     el?.addEventListener('click', () => {
-      if (!noteInputEl || savingNote || stopping) return;
+      if (disposed || !noteInputEl || savingNote || stopping) return;
       clearLocalNoteStatus();
       if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
       noteInputEl.value = applyPillQuickTagPrefix(noteInputEl.value, tag.prefix);
@@ -639,7 +676,7 @@ export function bootPillUi(): void {
       noteInputEl.setSelectionRange?.(end, end);
     });
     el?.addEventListener('keydown', (ev: KeyboardEvent) => {
-      if (isImeComposing(ev)) return;
+      if (disposed || isImeComposing(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         requestExpand(false, 'toggle');
@@ -648,9 +685,10 @@ export function bootPillUi(): void {
   }
 
   noteInputEl?.addEventListener('keydown', (ev: KeyboardEvent) => {
-    if (isImeComposing(ev)) return;
+    if (disposed || isImeComposing(ev)) return;
     if (ev.key === 'Enter') {
       ev.preventDefault();
+      if (ev.repeat) return;
       submitQuickNote();
     } else if (ev.key === 'Escape') {
       ev.preventDefault();
@@ -663,7 +701,7 @@ export function bootPillUi(): void {
   });
 
   pauseBtn?.addEventListener('click', () => {
-    if (togglingPause || stopping) return;
+    if (disposed || togglingPause || stopping) return;
     const resuming = isPaused;
     const pauseAction = resuming ? bridge.pillResume : bridge.pillPause;
     if (!pauseAction) return;
@@ -674,8 +712,12 @@ export function bootPillUi(): void {
     void invokeBridge(() => pauseAction.call(bridge))
       .catch(() => ({ ok: false }))
       .then((res) => {
-        if (reqGen !== meetingGen) return;
+        if (disposed || reqGen !== meetingGen) return;
         togglingPause = false;
+        if (stopping) {
+          syncPauseUi();
+          return;
+        }
         if (res && res.ok) {
           isPaused = !resuming;
         }
@@ -684,14 +726,14 @@ export function bootPillUi(): void {
   });
 
   stopBtn.addEventListener('click', () => {
-    if (stopping) return;
+    if (disposed || stopping) return;
     const reqGen = meetingGen;
     stopping = true;
     syncControls();
     syncPauseUi();
     syncNoteComposerUi();
     void invokeBridge(() => bridge.pillStop()).catch(() => {
-      if (reqGen !== meetingGen) return;
+      if (disposed || reqGen !== meetingGen) return;
       stopping = false;
       syncControls();
       syncPauseUi();
@@ -700,7 +742,7 @@ export function bootPillUi(): void {
   });
 
   detachBtn.addEventListener('click', () => {
-    if (detaching || stopping) return;
+    if (disposed || detaching || stopping) return;
     const reqGen = meetingGen;
     detaching = true;
     syncControls();
@@ -708,8 +750,12 @@ export function bootPillUi(): void {
     void invokeBridge(() => bridge.pillDetachEvent())
       .catch(() => ({ ok: false }))
       .then((res) => {
-        if (reqGen !== meetingGen) return;
+        if (disposed || reqGen !== meetingGen) return;
         detaching = false;
+        if (stopping) {
+          syncControls();
+          return;
+        }
         if (res && res.ok) {
           eventTitleEl.textContent = '';
           eventRow.classList.add('detached');
@@ -723,24 +769,86 @@ export function bootPillUi(): void {
   });
 
   macSettingsBtn?.addEventListener('click', () => {
+    if (disposed || openingMacSettings || stopping) return;
     const openMacAudioSettings = bridge.openMacAudioSettings;
     if (!openMacAudioSettings) return;
-    void invokeBridge(() => openMacAudioSettings.call(bridge)).catch(() => undefined);
+    const reqGen = meetingGen;
+    openingMacSettings = true;
+    syncControls();
+    let call: Promise<void>;
+    try {
+      call = Promise.resolve(openMacAudioSettings.call(bridge));
+    } catch {
+      if (!disposed && reqGen === meetingGen) {
+        openingMacSettings = false;
+        syncControls();
+      }
+      return;
+    }
+    void call
+      .catch(() => undefined)
+      .finally(() => {
+        if (disposed || reqGen !== meetingGen) return;
+        openingMacSettings = false;
+        syncControls();
+      });
   });
 
-  bridge.onPillUpdate((state) => {
-    if (!state) return;
-    hasReceivedUpdate = true;
-    render(state);
-  });
-  bridge.onPillFocusNote?.(() => {
-    if (stopping) return;
-    requestExpand(true, 'input');
-  });
+  const registerUnsubscriber = (maybeUnsub: unknown) => {
+    if (typeof maybeUnsub !== 'function') return;
+    const unsub = maybeUnsub as () => void;
+    if (disposed) {
+      try {
+        unsub();
+      } catch {
+        // Best-effort teardown if disposed mid-boot.
+      }
+      return;
+    }
+    unsubscribers.push(unsub);
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    window.removeEventListener?.('pagehide', dispose);
+    window.removeEventListener?.('beforeunload', dispose);
+    const pending = unsubscribers.splice(0);
+    for (const unsub of pending) {
+      try {
+        unsub();
+      } catch {
+        // Best-effort teardown so remaining unsubscribers still run.
+      }
+    }
+  };
+
+  window.addEventListener?.('pagehide', dispose);
+  window.addEventListener?.('beforeunload', dispose);
+
+  try {
+    const maybeUnsubUpdate: unknown = bridge.onPillUpdate?.((state) => {
+      if (disposed || typeof state !== 'object' || state === null) return;
+      hasReceivedUpdate = true;
+      render(state);
+    });
+    registerUnsubscriber(maybeUnsubUpdate);
+  } catch {
+    // Keep pillInit() running even if listener registration throws.
+  }
+  try {
+    const maybeUnsubFocus: unknown = bridge.onPillFocusNote?.(() => {
+      if (disposed || stopping) return;
+      requestExpand(true, 'input');
+    });
+    registerUnsubscriber(maybeUnsubFocus);
+  } catch {
+    // Keep pillInit() running even if focus listener registration throws.
+  }
   void invokeBridge(() => bridge.pillInit())
     .catch(() => null)
     .then((state) => {
-      if (hasReceivedUpdate) return;
+      if (disposed || hasReceivedUpdate) return;
       render(state);
     });
 }

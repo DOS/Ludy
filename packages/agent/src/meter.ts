@@ -92,6 +92,8 @@ export const AI_FEATURES = {
   'finance.cash_forecast_explain': 'finance',
   // The accounting coworker's hedge-worded monthly expense budget alert (Wave 65b; Refs #7892): written from aggregate-only category facts (zero PII), in words only; refused on digits, dates, links, advice, promises, or unhedged text.
   'finance.budget_alert': 'finance',
+  // Ly's PII-free upcoming recurring sales billing & overdue draft brief (#10100, Wave 5C-A1; Refs #10099): aggregate counts/VND totals only, deterministic AI-off fallback.
+  'finance.recurring_sales_brief': 'finance',
   // The accounting coworker's words on an original (XML) that arrived after its invoice was posted and differs from it or is not verified (#2376): code compared them and the card shows every figure; the model is told closed codes only (which totals differ and which way, whether the lines line up, the signature state), never an amount or a word of the original, and its text is refused as a whole when it holds a digit, a link, a promise, a claim that something was done, advice or a verdict.
   'finance.original_difference_note': 'finance',
   // The accounting coworker's reading of a question about the books on the Kế toán screen (#5181): it chooses one entry of a closed catalogue of existing reads and a period kind (never a date or a figure), and may add one short sentence that holds no
@@ -261,6 +263,14 @@ export const AI_FEATURES = {
   'projects.cash_gap_brief': 'projects',
   // Vy's on-demand Retainer Health & Renewal Advisor (#9793, Wave 29D Slice 3): read-only, <<< >>> fenced project names, decimal.js burn/renewal facts, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
   'projects.retainer_advisor': 'projects',
+  // Vy's on-demand Mobile Daily Teamwork Brief (#10137, Wave 31A Slice 3): read-only, caller-scoped My Work + manager-gated Today risk counts, <<< >>> fenced titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
+  'projects.mobile_daily_brief': 'projects',
+  // Vy's client-safe handover narrative drafter (#10195, Wave 31C Slice 3): strictly client-safe snapshot only (structurally excludes internal margin, expenses, retro, private notes, from_meeting titles), <<< >>> fenced text, leak refusal + deterministic AI-off fallback; draft-only, zero DB writes.
+  'projects.handover_client_summary': 'projects',
+  // Vy's internal project retrospective drafter (#10195, Wave 31C Slice 3): delivery metrics + manager-gated internal margin only (strictly excludes other users' private notes per ADR-0037), <<< >>> fenced text, deterministic AI-off fallback; draft-only, zero DB writes.
+  'projects.handover_retro_draft': 'projects',
+  // Vy's on-demand SOP Playbook Bottleneck & Improvement Advisor (#10201, Wave 31B Slice 3): proposal-only, caller-RLS Wiki SOP gating (ADR-0037), <<< >>> fenced SOP markdown and step titles, link/injection guards, 100% deterministic AI-off fallback.
+  'projects.sop_advisor': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.

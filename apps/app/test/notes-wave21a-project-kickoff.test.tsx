@@ -1218,6 +1218,10 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     // Clicking the menu item opens NoteProjectKickoffDialog; Cancel closes it cleanly.
     await act(async () => {
       clickNode(menuTrigger);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
     });
     expect(container.querySelector('[data-testid="note-project-kickoff-dialog"]')).not.toBeNull();
     await act(async () => {
@@ -1233,6 +1237,10 @@ describe('Wave 21A Slice 4 (#9091): 1-Click Project Kickoff from Notes', () => {
     expect(inspectorBtn).not.toBeNull();
     await act(async () => {
       clickNode(inspectorBtn);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
     });
     expect(container.querySelector('[data-testid="note-project-kickoff-dialog"]')).not.toBeNull();
 

@@ -113,7 +113,8 @@ export function searchEarlierMeetings<M extends { title: string; startedAt: stri
   const words = foldSearchText(query).split(' ').filter((w) => w !== '');
   if (words.length === 0) return [...meetings];
   return meetings.filter((m) => {
-    const hay = `${foldSearchText(m.title)} ${(m.startedAt ?? '').slice(0, 10)}`;
+    const day = m.startedAt !== null && Number.isFinite(Date.parse(m.startedAt)) ? vnDateOf(m.startedAt) : (m.startedAt ?? '').slice(0, 10);
+    const hay = `${foldSearchText(m.title)} ${day}`;
     return words.every((w) => hay.includes(w));
   });
 }

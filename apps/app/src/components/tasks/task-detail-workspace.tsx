@@ -12,8 +12,9 @@ import {
   type ProjectGoalAlignmentBadge,
   type ProjectGoalView,
   type ProjectTaskGoalAlignmentResult,
+  type TaskChecklistStep,
 } from '@ludy/kernel-contract';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -93,7 +94,119 @@ const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
   cancelled: 'bg-muted-foreground/30',
 };
 
+type TaskCommentItem = TaskDetailData['comments'][number];
+type OrgMemberItem = NonNullable<OrgData>['members'][number];
+
+const EMPTY_CHECKLIST: readonly TaskChecklistStep[] = [];
+const EMPTY_MEMBERS: readonly OrgMemberItem[] = [];
+
 const refresh = () => void queryClient.invalidateQueries();
+
+const TaskCommentsList = memo(function TaskCommentsList({
+  comments,
+  members,
+}: {
+  comments: readonly TaskCommentItem[];
+  members: readonly OrgMemberItem[];
+}) {
+  const t = useTranslations('tasks');
+  const ta = useTranslations('agents');
+  const f = useFormat();
+
+  const memberDisplayNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of members) {
+      map.set(member.userId, member.displayName ?? member.email);
+    }
+    return map;
+  }, [members]);
+
+  if (comments.length === 0) {
+    return <p className="text-sm text-muted-foreground">{t('noComments')}</p>;
+  }
+
+  return (
+    <ul className="space-y-2.5">
+      {comments.map((c) => {
+        const authorLabel =
+          c.authorType === 'agent'
+            ? t('author.agent')
+            : c.authorType === 'user'
+              ? (c.authorId ? memberDisplayNameById.get(c.authorId) : undefined) ?? t('author.user')
+              : t('author.system');
+        return (
+          <li key={c.id}>
+            <Card className="gap-1.5 p-3" data-testid="comment">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
+                <span className="font-medium text-foreground">{authorLabel}</span>
+                {c.authorType === 'agent' && <Badge variant="secondary">{ta('aiBadge')}</Badge>}
+                {c.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
+                <span className="tabular-nums">{f.dateTime(c.createdAt)}</span>
+              </div>
+              <p className="whitespace-pre-wrap break-words text-sm text-foreground">{c.body}</p>
+            </Card>
+          </li>
+        );
+      })}
+    </ul>
+  );
+});
+
+const TaskCommentComposer = memo(function TaskCommentComposer({
+  taskId,
+}: {
+  taskId: string;
+}) {
+  const t = useTranslations('tasks');
+  const [body, setBody] = useState('');
+  const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
+
+  const comment = useMutation(
+    orpc.tasks.comment.mutationOptions({
+      onSuccess: refresh,
+    }),
+  );
+
+  return (
+    <>
+      <form
+        className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!body.trim()) return;
+          comment.mutate(
+            { id: taskId, body: body.trim(), idempotencyKey: commentKey },
+            {
+              onSuccess: () => {
+                setBody('');
+                setCommentKey(crypto.randomUUID());
+              },
+            },
+          );
+        }}
+      >
+        <Input
+          maxLength={10000}
+          placeholder={t('commentPlaceholder')}
+          aria-label={t('commentPlaceholder')}
+          data-testid="task-detail-comment-input"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          className="min-w-0 flex-1 max-md:min-h-11"
+        />
+        <Button
+          type="submit"
+          disabled={comment.isPending || !body.trim()}
+          data-testid="task-detail-comment-submit"
+          className="shrink-0 max-md:min-h-11"
+        >
+          {t('send')}
+        </Button>
+      </form>
+      {comment.error && <ErrorText>{errorMessage(comment.error)}</ErrorText>}
+    </>
+  );
+});
 
 function assignable(chart: Chart | undefined, current: string | null) {
   return (chart?.positions ?? []).filter((p) => p.status !== 'archived' || p.id === current);
@@ -137,7 +250,6 @@ export function TaskDetailWorkspace({
   projectRecurrence,
 }: TaskDetailWorkspaceProps) {
   const t = useTranslations('tasks');
-  const ta = useTranslations('agents');
   const tn = useTranslations('notes');
   const tp = useTranslations('projects');
   const rootAssignee = useRootAssigneeLabel();
@@ -172,8 +284,6 @@ export function TaskDetailWorkspace({
   const [pendingBlockedStatus, setPendingBlockedStatus] = useState<TaskStatus | null>(null);
   const [savedVisible, setSavedVisible] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [body, setBody] = useState('');
-  const [commentKey, setCommentKey] = useState(() => crypto.randomUUID());
 
   if (task.revision !== prevPropRevision) {
     setPrevPropRevision(task.revision);
@@ -705,11 +815,6 @@ export function TaskDetailWorkspace({
       },
     }),
   );
-  const comment = useMutation(
-    orpc.tasks.comment.mutationOptions({
-      onSuccess: refresh,
-    }),
-  );
 
   const runInlineUpdate = (
     patch: {
@@ -870,15 +975,8 @@ export function TaskDetailWorkspace({
     proposal || fromTodo(task.sourceRef) || postId || meetingItemId || directMeetingId || conversationId,
   );
 
-  const members = org?.members ?? [];
-  const authorName = (c: (typeof comments)[number]) =>
-    c.authorType === 'agent'
-      ? t('author.agent')
-      : c.authorType === 'user'
-        ? (members.find((m) => m.userId === c.authorId)?.displayName ??
-          members.find((m) => m.userId === c.authorId)?.email ??
-          t('author.user'))
-        : t('author.system');
+  const members = org?.members ?? EMPTY_MEMBERS;
+  const taskChecklist = task.checklist ?? EMPTY_CHECKLIST;
 
   const assignablePositions = assignable(chart, task.assigneePositionId);
   const hasUnknownAssignee =
@@ -1273,7 +1371,7 @@ export function TaskDetailWorkspace({
               <TaskChecklistSection
                 key={task.id}
                 taskId={task.id}
-                checklist={task.checklist ?? []}
+                checklist={taskChecklist}
                 revision={localRevision}
                 checkedOut={task.checkedOut}
                 readOnly={!canEdit}
@@ -1377,63 +1475,9 @@ export function TaskDetailWorkspace({
               </h2>
             </div>
 
-            {comments.length === 0 ? (
-              <p className="text-sm text-muted-foreground">{t('noComments')}</p>
-            ) : (
-              <ul className="space-y-2.5">
-                {comments.map((c) => (
-                  <li key={c.id}>
-                    <Card className="gap-1.5 p-3" data-testid="comment">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-subtle-foreground">
-                        <span className="font-medium text-foreground">{authorName(c)}</span>
-                        {c.authorType === 'agent' && <Badge variant="secondary">{ta('aiBadge')}</Badge>}
-                        {c.tainted && <Badge variant="warning">{t('tainted')}</Badge>}
-                        <span className="tabular-nums">{f.dateTime(c.createdAt)}</span>
-                      </div>
-                      <p className="whitespace-pre-wrap break-words text-sm text-foreground">{c.body}</p>
-                    </Card>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <TaskCommentsList comments={comments} members={members} />
 
-            {perms.tasks && (
-              <form
-                className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (!body.trim()) return;
-                  comment.mutate(
-                    { id: task.id, body: body.trim(), idempotencyKey: commentKey },
-                    {
-                      onSuccess: () => {
-                        setBody('');
-                        setCommentKey(crypto.randomUUID());
-                      },
-                    },
-                  );
-                }}
-              >
-                <Input
-                  maxLength={10000}
-                  placeholder={t('commentPlaceholder')}
-                  aria-label={t('commentPlaceholder')}
-                  data-testid="task-detail-comment-input"
-                  value={body}
-                  onChange={(e) => setBody(e.target.value)}
-                  className="min-w-0 flex-1 max-md:min-h-11"
-                />
-                <Button
-                  type="submit"
-                  disabled={comment.isPending || !body.trim()}
-                  data-testid="task-detail-comment-submit"
-                  className="shrink-0 max-md:min-h-11"
-                >
-                  {t('send')}
-                </Button>
-              </form>
-            )}
-            {comment.error && <ErrorText>{errorMessage(comment.error)}</ErrorText>}
+            {perms.tasks && <TaskCommentComposer key={task.id} taskId={task.id} />}
           </section>
         </div>
 

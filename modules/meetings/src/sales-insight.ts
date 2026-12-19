@@ -4,18 +4,35 @@
 //   meetings.sales_insight.facts    route-only audited read of transcript segments (with IDs), deal context and mapped internal/customer names for talk-share calculation.
 //   meetings.sales_insight.start    recorder only; locks meeting/media (#3187), starts ephemeral member_vy run under meetings.sales_insight (randomUUID subject) and marks audio used.
 import { randomUUID } from 'node:crypto';
-import { zSalesInsightStatus, zMeetingRef, type SalesInsightStatus } from '@ludy/kernel-contract';
+import { sql } from 'kysely';
+import { TRANSCRIPT_SEGMENTS_MAX, zSalesInsightStatus, zMeetingRef, type SalesInsightStatus } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { memberNames } from './results.ts';
+import { dayText, vnDay } from './retention.ts';
 import { attendeeNames } from './speaker.ts';
 import { isSummaryEnabled } from './summary-run.ts';
 import { openMeeting, ROLES, userOf } from './transcript.ts';
 
 export const SALES_INSIGHT_FEATURE = 'meetings.sales_insight';
 
+const MEETING_LINKS_SCAN_MAX = 50;
+const LINKED_PARTIES_MAX = 200;
+const TRIM_WHITESPACE_CHARS = ' \t\n\r\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const WHITESPACE_RUN_RE = /[\s\u0085]+/gu;
+// Strips ASCII/C1 control chars (\p{Cc}) and Unicode bidi override/isolate/mark chars before names reach Vy prompts.
+const SPEAKER_CONTROL_OR_BIDI_RE = /[\p{Cc}\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/gu;
+
 type Trx = QueryContext['trx'];
+
+function cleanSpeakerName(raw: string): string {
+  return raw
+    .replace(WHITESPACE_RUN_RE, ' ')
+    .replace(SPEAKER_CONTROL_OR_BIDI_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export interface SalesInsightSegmentFact {
   id: string;
@@ -41,26 +58,56 @@ type LinkedDealResult =
   | { ok: false; reason: 'no_crm' | 'no_deal' | 'deal_closed' };
 
 async function linkedOpenDeal(ctx: { trx: Trx; orgId: string; query: QueryContext['query'] }, meetingId: string): Promise<LinkedDealResult> {
-  const link = await ctx.trx
+  const links = await ctx.trx
     .selectFrom('ludy_meetings.meeting_link')
     .select('deal_id')
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
     .where('deal_id', 'is not', null)
-    .executeTakeFirst();
-  if (!link?.deal_id) return { ok: false, reason: 'no_deal' };
-  let deal;
-  try {
-    deal = await ctx.query<{ id: string; title: string; stageId: string; stageKind: string; closedAt: string | null; partyId: string }>('crm.deal.get', { dealId: link.deal_id });
-  } catch (error: unknown) {
-    if (error instanceof DomainError && error.code === 'DEAL_NOT_FOUND') return { ok: false, reason: 'no_deal' };
-    throw error;
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(MEETING_LINKS_SCAN_MAX)
+    .execute();
+  const dealIds = [...new Set(links.flatMap((l) => (l.deal_id ? [l.deal_id] : [])))];
+  if (dealIds.length === 0) return { ok: false, reason: 'no_deal' };
+
+  let sawClosed = false;
+  let openDeal: { id: string; title: string; stageId: string; partyId: string } | null = null;
+  for (const dealId of dealIds) {
+    let deal;
+    try {
+      deal = await ctx.query<{ id: string; title: string; stageId: string; stageKind: string; closedAt: string | null; partyId: string }>('crm.deal.get', { dealId });
+    } catch (error: unknown) {
+      if (error instanceof DomainError) {
+        if (error.code === 'DEAL_NOT_FOUND' || error.code === 'NOT_FOUND') continue;
+        if (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN') return { ok: false, reason: 'no_crm' };
+      }
+      throw error;
+    }
+    if (deal.status !== 'ok') return { ok: false, reason: 'no_crm' };
+    if (deal.value.closedAt !== null || deal.value.stageKind !== 'open') {
+      sawClosed = true;
+      continue;
+    }
+    openDeal = { id: deal.value.id, title: deal.value.title, stageId: deal.value.stageId, partyId: deal.value.partyId };
+    break;
   }
-  if (deal.status !== 'ok') return { ok: false, reason: 'no_crm' };
-  if (deal.value.closedAt !== null || deal.value.stageKind !== 'open') return { ok: false, reason: 'deal_closed' };
-  const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
-  const stage = stages.status === 'ok' ? (stages.value.find((s) => s.id === deal.value.stageId)?.name ?? '') : '';
-  return { ok: true, deal: { id: deal.value.id, title: deal.value.title, stage, partyId: deal.value.partyId } };
+
+  if (!openDeal) return { ok: false, reason: sawClosed ? 'deal_closed' : 'no_deal' };
+  const selected = openDeal;
+
+  let stage = '';
+  try {
+    const stages = await ctx.query<Array<{ id: string; name: string }>>('crm.stage.list', {});
+    if (stages.status === 'ok') {
+      stage = stages.value.find((s) => s.id === selected.stageId)?.name ?? '';
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof DomainError && (error.code === 'MODULE_OFF' || error.code === 'FORBIDDEN'))) {
+      throw error;
+    }
+  }
+  return { ok: true, deal: { id: selected.id, title: selected.title, stage, partyId: selected.partyId } };
 }
 
 function noOpenDeal(reason: 'no_crm' | 'no_deal' | 'deal_closed'): DomainError {
@@ -76,19 +123,43 @@ async function recorderOf(ctx: { trx: Trx; orgId: string }, meetingId: string, u
   return { language: row.language === 'en' ? 'en' : 'vi', recorderUserId: meeting.recorder_user_id };
 }
 
-async function transcriptLinesOf(trx: Trx, orgId: string, meetingId: string): Promise<SalesInsightSegmentFact[]> {
-  const rows = await trx
+async function hasTranscriptLines(trx: Trx, orgId: string, meetingId: string): Promise<boolean> {
+  const row = await trx
     .selectFrom('ludy_meetings.transcript_segment')
-    .select(['id', 'stage', 'start_seconds', 'end_seconds', 'speaker_label', 'text'])
+    .select(sql<number>`1`.as('present'))
     .where('org_id', '=', orgId)
     .where('meeting_id', '=', meetingId)
+    .where('stage', 'in', ['draft', 'published'])
+    .where(sql<boolean>`pg_catalog.btrim(text, ${TRIM_WHITESPACE_CHARS}) <> ''`)
+    .limit(1)
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+async function transcriptLinesOf(trx: Trx, orgId: string, meetingId: string): Promise<SalesInsightSegmentFact[]> {
+  const draftPresent = await trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select(sql<number>`1`.as('present'))
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', 'draft')
+    .where(sql<boolean>`pg_catalog.btrim(text, ${TRIM_WHITESPACE_CHARS}) <> ''`)
+    .limit(1)
+    .executeTakeFirst();
+  const stage = draftPresent ? 'draft' : 'published';
+  const rows = await trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select(['id', 'start_seconds', 'end_seconds', 'speaker_label', 'text'])
+    .where('org_id', '=', orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', stage)
+    .where(sql<boolean>`pg_catalog.btrim(text, ${TRIM_WHITESPACE_CHARS}) <> ''`)
     .orderBy('start_seconds')
     .orderBy('id')
+    .limit(TRANSCRIPT_SEGMENTS_MAX)
     .execute();
-  const hasDraft = rows.some((r) => r.stage === 'draft');
-  const stage = hasDraft ? 'draft' : 'published';
   return rows
-    .filter((r) => r.stage === stage && r.text.trim() !== '')
+    .filter((r) => r.text.trim() !== '')
     .map((r) => ({
       id: r.id,
       startSeconds: Number(r.start_seconds),
@@ -107,21 +178,53 @@ async function speakerMappingOf(ctx: QueryContext, meetingId: string, recorderUs
   const [attendees, members, partyLinks] = await Promise.all([
     attendeeNames(ctx, meetingId, recorderUserId),
     memberNames(ctx),
-    ctx.trx.selectFrom('ludy_meetings.meeting_link').select('party_id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('party_id', 'is not', null).execute(),
+    ctx.trx
+      .selectFrom('ludy_meetings.meeting_link')
+      .select('party_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('meeting_id', '=', meetingId)
+      .where('party_id', 'is not', null)
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(MEETING_LINKS_SCAN_MAX)
+      .execute(),
   ]);
-  const internalNames = [...new Set([...attendees.map((p) => p.name), ...members.map((p) => p.name)].map((n) => n.trim()).filter(Boolean))];
+  const internalNames = [...new Set([...attendees.map((p) => p.name), ...members.map((p) => p.name)].map(cleanSpeakerName).filter(Boolean))];
   const linkedPartyIds = partyLinks.flatMap((l) => (l.party_id ? [l.party_id] : []));
-  const rootPartyIds = [...new Set([dealPartyId, ...linkedPartyIds])];
-  const parties =
-    rootPartyIds.length > 0
+  const candidateRootIds = [...new Set([dealPartyId, ...linkedPartyIds].filter(Boolean))];
+  if (candidateRootIds.length === 0) return { internalNames, customerNames: [] };
+
+  const activeRoots = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(['id', 'name'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', 'in', candidateRootIds)
+    .where('erased_at', 'is', null)
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(LINKED_PARTIES_MAX)
+    .execute();
+  const activeRootIds = activeRoots.map((p) => p.id);
+  if (activeRootIds.length === 0) return { internalNames, customerNames: [] };
+
+  const remainingLimit = Math.max(0, LINKED_PARTIES_MAX - activeRoots.length);
+  const expandedParties =
+    remainingLimit > 0
       ? await ctx.trx
           .selectFrom('ludy_kernel.party')
           .select('name')
           .where('org_id', '=', ctx.orgId)
-          .where((eb) => eb.or([eb('id', 'in', rootPartyIds), eb('company_id', 'in', rootPartyIds), eb('duplicate_of', 'in', rootPartyIds)]))
+          .where('erased_at', 'is', null)
+          .where('id', 'not in', activeRootIds)
+          .where((eb) => eb.or([eb('company_id', 'in', activeRootIds), eb('duplicate_of', 'in', activeRootIds)]))
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .limit(remainingLimit)
           .execute()
       : [];
-  const customerNames = [...new Set(parties.map((p) => p.name.trim()).filter(Boolean))];
+  const customerNames = [
+    ...new Set([...activeRoots.map((p) => p.name), ...expandedParties.map((p) => p.name)].map(cleanSpeakerName).filter(Boolean)),
+  ];
   return { internalNames, customerNames };
 }
 
@@ -140,8 +243,7 @@ export const salesInsightStatus = defineQuery({
     if (!linked.ok) return unavailable(linked.reason, null);
     const dealSummary = { id: linked.deal.id, title: linked.deal.title, stage: linked.deal.stage };
     if (await isTranscribing(ctx, input.meetingId)) return unavailable('transcribe_running', dealSummary);
-    const lines = await transcriptLinesOf(ctx.trx, ctx.orgId, input.meetingId);
-    if (lines.length === 0) return unavailable('no_transcript', dealSummary);
+    if (!(await hasTranscriptLines(ctx.trx, ctx.orgId, input.meetingId))) return unavailable('no_transcript', dealSummary);
     const reason = !isSummaryEnabled() ? ('off' as const) : await vyReason(ctx);
     return zSalesInsightStatus.parse({
       meetingId: input.meetingId,
@@ -196,12 +298,22 @@ export const salesInsightStart = defineCommand({
     const linked = await linkedOpenDeal(ctx, input.meetingId);
     if (!linked.ok) throw noOpenDeal(linked.reason);
     await lockMeetingMedia(ctx, input.meetingId);
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forShare().execute();
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forShare()
+      .executeTakeFirst();
+    if (!locked || (locked.text_day !== null && dayText(locked.text_day) <= vnDay(ctx.now))) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
     if (await isTranscribing(ctx, input.meetingId)) {
       throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
     }
-    const segments = await transcriptLinesOf(ctx.trx, ctx.orgId, input.meetingId);
-    if (segments.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to read yet');
+    if (!(await hasTranscriptLines(ctx.trx, ctx.orgId, input.meetingId))) {
+      throw new DomainError('TRANSCRIPT_EMPTY', 422, 'There is no transcript to read yet');
+    }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: SALES_INSIGHT_FEATURE,
       subjectType: SALES_INSIGHT_FEATURE,

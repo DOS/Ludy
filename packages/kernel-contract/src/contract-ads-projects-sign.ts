@@ -216,8 +216,27 @@ import {
   zProjectExpenseUpdateFields,
   validProjectExpenseUpdateInput,
   PROJECT_EXPENSE_UPDATE_ISSUE,
+  PROJECT_HANDOVER_PACK_UPDATE_ISSUE,
+  validProjectHandoverPackUpdateInput,
+  zProjectHandoverPackApproveInput,
+  zProjectHandoverPackGenerateDraftInput,
+  zProjectHandoverPackGetInput,
+  zProjectHandoverPackListInput,
+  zProjectHandoverPackListResult,
+  zProjectHandoverPackMutateResult,
+  zProjectHandoverPackPublishToPortalInput,
+  zProjectHandoverPackPublishToPortalResult,
+  zProjectHandoverPackSaveRetroToWikiInput,
+  zProjectHandoverPackSaveRetroToWikiResult,
+  zProjectHandoverPackVyDraftClientSummaryInput,
+  zProjectHandoverPackVyDraftClientSummaryResult,
+  zProjectHandoverPackVyDraftRetrospectiveInput,
+  zProjectHandoverPackVyDraftRetrospectiveResult,
+  zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zTeamworkMobileDailyBriefInput,
+  zTeamworkMobileDailyBriefResult,
   zProjectRetainerRolloverCycleInput,
   zProjectRetainerRolloverCycleResult,
   zProjectRetainerRolloverInput,
@@ -427,6 +446,28 @@ import {
   zProjectCalendarFeedUpsertResult,
   zProjectCalendarFeedView,
 } from './projects-calendar-feed.ts';
+import {
+  SOP_PLAYBOOK_CREATE_STEPS_OR_NOTE_ISSUE,
+  SOP_PLAYBOOK_UPDATE_EMPTY_ISSUE,
+  validSopPlaybookCreateInput,
+  validSopPlaybookUpdateInput,
+  zSopPlaybookArchiveInput,
+  zSopPlaybookBottlenecksInput,
+  zSopPlaybookBottlenecksResult,
+  zSopPlaybookCreateFields,
+  zSopPlaybookListInput,
+  zSopPlaybookListResult,
+  zSopPlaybookMutateResult,
+  zSopPlaybookPreviewFromNoteInput,
+  zSopPlaybookPreviewFromNoteResult,
+  zSopPlaybookRunNowInput,
+  zSopPlaybookRunNowResult,
+  zSopPlaybookRunsInput,
+  zSopPlaybookRunsResult,
+  zSopPlaybookUpdateFields,
+  zSopPlaybookVyAdviseInput,
+  zSopPlaybookVyAdviseResult,
+} from './projects-sop-playbooks.ts';
 import {
   zProjectScheduleAssistInput,
   zProjectScheduleAssistResult,
@@ -1376,6 +1417,42 @@ export const projectsContract = {
       .output(zProjectRetainerRolloverCycleResult),
     advisor: oc.input(zProjectRetainerAdvisorInput).output(zProjectRetainerAdvisorResult),
   },
+  sopPlaybooks: {
+    previewFromNote: oc
+      .input(zSopPlaybookPreviewFromNoteInput)
+      .output(zSopPlaybookPreviewFromNoteResult),
+    list: oc.input(zSopPlaybookListInput).output(zSopPlaybookListResult),
+    runs: oc.input(zSopPlaybookRunsInput).output(zSopPlaybookRunsResult),
+    create: oc
+      .input(
+        zSopPlaybookCreateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validSopPlaybookCreateInput, SOP_PLAYBOOK_CREATE_STEPS_OR_NOTE_ISSUE),
+      )
+      .output(zSopPlaybookMutateResult),
+    update: oc
+      .input(
+        zSopPlaybookUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validSopPlaybookUpdateInput, SOP_PLAYBOOK_UPDATE_EMPTY_ISSUE),
+      )
+      .output(zSopPlaybookMutateResult),
+    archive: oc
+      .input(zSopPlaybookArchiveInput.extend({ idempotencyKey: zId }))
+      .output(zSopPlaybookMutateResult),
+    runNow: oc
+      .input(zSopPlaybookRunNowInput.extend({ idempotencyKey: zId }))
+      .output(zSopPlaybookRunNowResult),
+    bottlenecks: oc
+      .input(zSopPlaybookBottlenecksInput)
+      .output(zSopPlaybookBottlenecksResult),
+    vyAdviseImprovements: oc
+      .input(zSopPlaybookVyAdviseInput)
+      .output(zSopPlaybookVyAdviseResult),
+  },
+  mobile: {
+    daily_brief: oc.input(zTeamworkMobileDailyBriefInput).output(zTeamworkMobileDailyBriefResult),
+  },
   budgetHealthBrief: oc.input(zProjectBudgetHealthBriefInput).output(zProjectBudgetHealthBriefResult),
   expenses: {
     list: oc.input(zProjectExpenseListInput).output(zProjectExpenseListResult),
@@ -1392,6 +1469,35 @@ export const projectsContract = {
     delete: oc
       .input(zProjectExpenseDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectExpenseDeleteResult),
+  },
+  handoverPack: {
+    generateDraft: oc
+      .input(zProjectHandoverPackGenerateDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackMutateResult),
+    list: oc.input(zProjectHandoverPackListInput).output(zProjectHandoverPackListResult),
+    get: oc.input(zProjectHandoverPackGetInput).output(zProjectHandoverPackMutateResult),
+    update: oc
+      .input(
+        zProjectHandoverPackUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectHandoverPackUpdateInput, PROJECT_HANDOVER_PACK_UPDATE_ISSUE),
+      )
+      .output(zProjectHandoverPackMutateResult),
+    approve: oc
+      .input(zProjectHandoverPackApproveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackMutateResult),
+    publishToPortal: oc
+      .input(zProjectHandoverPackPublishToPortalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackPublishToPortalResult),
+    saveRetroToWiki: oc
+      .input(zProjectHandoverPackSaveRetroToWikiInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackSaveRetroToWikiResult),
+    vyDraftClientSummary: oc
+      .input(zProjectHandoverPackVyDraftClientSummaryInput)
+      .output(zProjectHandoverPackVyDraftClientSummaryResult),
+    vyDraftRetrospective: oc
+      .input(zProjectHandoverPackVyDraftRetrospectiveInput)
+      .output(zProjectHandoverPackVyDraftRetrospectiveResult),
   },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),

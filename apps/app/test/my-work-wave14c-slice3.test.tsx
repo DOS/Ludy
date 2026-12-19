@@ -99,9 +99,20 @@ vi.mock('@tanstack/react-router', () => ({
 const { TodoDetailEditor } = await import('../src/components/todo-detail-modal.tsx');
 const { MyWorkSplitCalendarRail } = await import('../src/components/my-work-split-calendar-rail.tsx');
 const { MyWorkPage, TodoRecurrenceField, TodoSourceDetail } = await import('../src/routes/my-work.tsx');
+const { renderLazyToStaticMarkup } = await import('./render-lazy.ts');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
+    <QueryClientProvider client={state.client}>
+      <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function renderLazyWithIntl(locale: 'vi' | 'en', node: ReactNode): Promise<string> {
+  return renderLazyToStaticMarkup(
     <QueryClientProvider client={state.client}>
       <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
         {node}
@@ -377,7 +388,7 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
     expect(railEn).toContain('Plan today with Vy');
   });
 
-  it('wires the upgraded Split-View Calendar rail inside MyWorkPage when enabled', () => {
+  it('wires the upgraded Split-View Calendar rail inside MyWorkPage when enabled', async () => {
     installMockStorageWindow();
     setMyWorkSplitCalendar(true);
     state.client.clear();
@@ -406,7 +417,7 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
       orgs: [{ orgId: 'org-1', slug: 'demo', name: 'Demo', role: 'owner' }],
     });
 
-    const htmlVi = renderWithIntl('vi', <MyWorkPage />);
+    const htmlVi = await renderLazyWithIntl('vi', <MyWorkPage />);
     expect(htmlVi).toContain('data-testid="my-work-split-calendar-rail"');
     expect(htmlVi).toContain('data-testid="split-rail-nav"');
     expect(htmlVi).toContain('data-testid="split-rail-vy-plan"');

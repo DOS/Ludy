@@ -99,7 +99,7 @@ vi.mock('../src/lib/api.ts', async () => {
             };
           };
         }
-        if (prop === 'key') {
+        if (prop === 'key' || prop === 'queryKey') {
           return (opts?: { input?: unknown }) => (opts?.input !== undefined ? [...path, opts.input] : path);
         }
         if (prop === 'call') {
@@ -442,8 +442,8 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     expect(presetButtons[0]?.className).toContain('max-md:min-h-11');
 
     // Duplicate label is blocked client-side without calling RPC.
-    const input = container.querySelector(`#meeting-label-${M1}`);
     const form = container.querySelector('form');
+    const input = form?.querySelector('input');
     await act(async () => {
       setInputValue(input, '  họp   TUẦN ');
     });
@@ -481,14 +481,14 @@ describe('Meeting Organization Workbench mounted StrictMode DOM flows (#9874)', 
     await render(<MeetingLabels meetingId={M2} isRecorder />);
     expect(container.querySelector('[data-testid="meeting-labels-capacity"]')?.textContent).toBe('0/5');
     expect(container.querySelector('[data-testid="meeting-labels-status"]')?.textContent).toBe('');
-    expect(container.querySelector(`#meeting-label-${M2}`)?.value).toBe('');
+    expect(container.querySelector('form')?.querySelector('input')?.value).toBe('');
 
     await act(async () => {
       pendingAdd.resolve({ meetingId: M1, labelId: LABEL_2, label: 'Khách hàng', created: true });
       await flushMicrotasks();
     });
     expect(container.querySelector('[data-testid="meeting-labels-status"]')?.textContent).toBe('');
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['meetings', 'label'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['meetings', 'label', 'list', { meetingId: M1 }] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['meetings', 'list'] });
     invalidateSpy.mockRestore();
   });

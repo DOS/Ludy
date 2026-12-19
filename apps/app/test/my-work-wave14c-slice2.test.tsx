@@ -106,9 +106,20 @@ vi.mock('@tanstack/react-router', () => ({
 
 const { ShellNav } = await import('../src/components/app-nav.tsx');
 const { MyWorkPage } = await import('../src/routes/my-work.tsx');
+const { renderLazyToStaticMarkup } = await import('./render-lazy.ts');
 
 function renderWithIntl(locale: 'vi' | 'en', node: ReactNode): string {
   return renderToStaticMarkup(
+    <QueryClientProvider client={state.client}>
+      <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function renderLazyWithIntl(locale: 'vi' | 'en', node: ReactNode): Promise<string> {
+  return renderLazyToStaticMarkup(
     <QueryClientProvider client={state.client}>
       <IntlProvider locale={locale} timeZone={DEFAULT_TIME_ZONE} messages={catalog(locale)}>
         {node}
@@ -274,7 +285,7 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
     expect(html).toContain('Thuế quý 4');
   });
 
-  it('renders Todoist Table view by default with deadlineDate, 7-day strip, P1-P4 checkbox, Overdue Reschedule, and switches to List view', () => {
+  it('renders Todoist Table view by default with deadlineDate, 7-day strip, P1-P4 checkbox, Overdue Reschedule, and switches to List view', async () => {
     installMockStorageWindow();
     state.client.clear();
 
@@ -356,7 +367,7 @@ describe('Wave 14C Slice 2 (#6950): full-bleed, prefs, nested sidebar, and Todoi
 
     // 3. Split-View Calendar toggle renders split rail
     setMyWorkSplitCalendar(true);
-    const splitHtmlEn = renderWithIntl('en', <MyWorkPage />);
+    const splitHtmlEn = await renderLazyWithIntl('en', <MyWorkPage />);
     expect(splitHtmlEn).toContain('data-testid="my-work-split-calendar-rail"');
     expect(splitHtmlEn).toContain('Day schedule');
     expect(splitHtmlEn).toContain('Reschedule');

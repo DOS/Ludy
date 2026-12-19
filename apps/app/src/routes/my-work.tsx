@@ -7,7 +7,7 @@
 import { isImeComposing } from '../lib/ime.ts';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   TODO_DURATION_PRESETS,
@@ -51,31 +51,74 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/too
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
-import { MyWorkCalendarSyncBar } from '../components/my-work-calendar-sync-bar.tsx';
 import { MyWorkDayStrip } from '../components/my-work-day-strip.tsx';
-import { MyWorkSplitCalendarRail } from '../components/my-work-split-calendar-rail.tsx';
-import { MyWorkVyPlannerPanel } from '../components/my-work-vy-planner.tsx';
-import { MyWorkFocusBar } from '../components/my-work/my-work-focus-bar.tsx';
-import {
-  MyWorkSmartFilterDialog,
-  type ActiveSmartFilter,
-  type SmartFilterFormValue,
-} from '../components/my-work/my-work-smart-filters.tsx';
+import type { ActiveSmartFilter, SmartFilterFormValue } from '../components/my-work/my-work-smart-filters.tsx';
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
-import { MyWorkShortcutsDialog } from '../components/my-work/my-work-shortcuts-dialog.tsx';
-import { MyWorkShutdownModal } from '../components/my-work/my-work-shutdown-modal.tsx';
-import { MyWorkTimeboxCalendar } from '../components/my-work/my-work-timebox-calendar.tsx';
 import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
-import { NoteImportDialog } from '../components/note-import-dialog.tsx';
 import { refreshNotes } from '../components/notes-panel.tsx';
 import { TimeInput } from '../components/time-input.tsx';
-import { TodoDetailModal } from '../components/todo-detail-modal.tsx';
-import { TodoFeedDialog } from '../components/todo-feed-dialog.tsx';
 import { TodoPriorityCheckbox } from '../components/todo-priority-checkbox.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
 import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { TodoQuickAddBar } from '../components/todo-quick-add.tsx';
+import { TeamworkMobileQuickBar } from '../components/projects/teamwork-mobile-quick-bar.tsx';
+
+const LazyMyWorkCalendarSyncBar = lazy(() =>
+  import('../components/my-work-calendar-sync-bar.tsx').then((m) => ({
+    default: m.MyWorkCalendarSyncBar,
+  })),
+);
+const LazyMyWorkSplitCalendarRail = lazy(() =>
+  import('../components/my-work-split-calendar-rail.tsx').then((m) => ({
+    default: m.MyWorkSplitCalendarRail,
+  })),
+);
+const LazyMyWorkVyPlannerPanel = lazy(() =>
+  import('../components/my-work-vy-planner.tsx').then((m) => ({
+    default: m.MyWorkVyPlannerPanel,
+  })),
+);
+const LazyMyWorkFocusBar = lazy(() =>
+  import('../components/my-work/my-work-focus-bar.tsx').then((m) => ({
+    default: m.MyWorkFocusBar,
+  })),
+);
+const LazyMyWorkSmartFilterDialog = lazy(() =>
+  import('../components/my-work/my-work-smart-filters.tsx').then((m) => ({
+    default: m.MyWorkSmartFilterDialog,
+  })),
+);
+const LazyMyWorkShortcutsDialog = lazy(() =>
+  import('../components/my-work/my-work-shortcuts-dialog.tsx').then((m) => ({
+    default: m.MyWorkShortcutsDialog,
+  })),
+);
+const LazyMyWorkShutdownModal = lazy(() =>
+  import('../components/my-work/my-work-shutdown-modal.tsx').then((m) => ({
+    default: m.MyWorkShutdownModal,
+  })),
+);
+const LazyMyWorkTimeboxCalendar = lazy(() =>
+  import('../components/my-work/my-work-timebox-calendar.tsx').then((m) => ({
+    default: m.MyWorkTimeboxCalendar,
+  })),
+);
+const LazyNoteImportDialog = lazy(() =>
+  import('../components/note-import-dialog.tsx').then((m) => ({
+    default: m.NoteImportDialog,
+  })),
+);
+const LazyTodoDetailModal = lazy(() =>
+  import('../components/todo-detail-modal.tsx').then((m) => ({
+    default: m.TodoDetailModal,
+  })),
+);
+const LazyTodoFeedDialog = lazy(() =>
+  import('../components/todo-feed-dialog.tsx').then((m) => ({
+    default: m.TodoFeedDialog,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import { client, clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
@@ -3860,7 +3903,13 @@ export function MyWorkPage() {
           : filtered.todos.length;
 
   return (
-    <div className="space-y-3 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
+    <div
+      className={cn(
+        'space-y-3 px-4 pb-6 md:px-6',
+        writer && 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-6',
+      )}
+      data-testid="my-work-workspace"
+    >
       <MyWorkToolbar
         slug={slug}
         today={today}
@@ -3951,22 +4000,28 @@ export function MyWorkPage() {
         onOpenEditSmartFilter={openEditSmartFilterDialog}
         onTogglePinSmartFilter={togglePinSmartFilter}
       />
-      <MyWorkVyPlannerPanel
-        slug={slug}
-        open={vyOpen}
-        viewerTz={viewerTz}
-        triggerRef={vyTriggerRef}
-        onClose={() => setVyOpen(false)}
-      />
-      {writer && (
-        <MyWorkShutdownModal
-          slug={slug}
-          open={shutdownOpen}
-          onOpenChange={setShutdownOpen}
-          viewerTz={viewerTz}
-          weeklyStreak={weeklyStreak}
-          today={today}
-        />
+      {vyOpen && (
+        <Suspense fallback={null}>
+          <LazyMyWorkVyPlannerPanel
+            slug={slug}
+            open={vyOpen}
+            viewerTz={viewerTz}
+            triggerRef={vyTriggerRef}
+            onClose={() => setVyOpen(false)}
+          />
+        </Suspense>
+      )}
+      {writer && shutdownOpen && (
+        <Suspense fallback={null}>
+          <LazyMyWorkShutdownModal
+            slug={slug}
+            open={shutdownOpen}
+            onOpenChange={setShutdownOpen}
+            viewerTz={viewerTz}
+            weeklyStreak={weeklyStreak}
+            today={today}
+          />
+        </Suspense>
       )}
       <div className={cn('min-w-0', showSplitCalendar ? 'grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start' : '')}>
         <div className="min-w-0 space-y-3">
@@ -4044,15 +4099,18 @@ export function MyWorkPage() {
             <ErrorText>{errorMessage(list.error ?? calendarQuery.error)}</ErrorText>
           ) : view === 'calendar' ? (
             <div className={cn('space-y-4 transition-opacity motion-reduce:transition-none', isListTransitioning && 'opacity-70')} data-testid="my-work-calendar-view">
-              <MyWorkCalendarSyncBar
-                slug={slug}
-                connections={externalConnections}
-                feed={personalTodoFeed}
-                loading={syncStatusLoading}
-                writer={writer}
-                onOpenFeedDialog={() => setFeedDialogOpen(true)}
-              />
-              <MyWorkTimeboxCalendar
+              <Suspense fallback={null}>
+                <LazyMyWorkCalendarSyncBar
+                  slug={slug}
+                  connections={externalConnections}
+                  feed={personalTodoFeed}
+                  loading={syncStatusLoading}
+                  writer={writer}
+                  onOpenFeedDialog={() => setFeedDialogOpen(true)}
+                />
+              </Suspense>
+              <Suspense fallback={<ListSkeleton rows={4} />}>
+                <LazyMyWorkTimeboxCalendar
                 slug={slug}
                 locale={locale}
                 timeZone={viewerTz}
@@ -4106,6 +4164,7 @@ export function MyWorkPage() {
                 onOpenVyPlanner={() => setVyOpen(true)}
                 onNoFreeSlot={() => toast(t('calendar.noFreeSlotToast'), 'error')}
               />
+              </Suspense>
             </div>
           ) : view === 'upcoming' && upcoming ? (
             !upcomingHasAnyItems ? (
@@ -4721,7 +4780,8 @@ export function MyWorkPage() {
           <p className="text-xs text-subtle-foreground">{t('shortcuts')}</p>
         </div>
         {showSplitCalendar && (
-          <MyWorkSplitCalendarRail
+          <Suspense fallback={<ListSkeleton rows={3} />}>
+            <LazyMyWorkSplitCalendarRail
             day={splitRailDay}
             today={today}
             dayHeading={dayBucketHeading(splitRailDay)}
@@ -4797,52 +4857,64 @@ export function MyWorkPage() {
             creatingMeetingPrepId={creatingMeetingPrepId}
             onOpenVyPlanner={() => setVyOpen(true)}
           />
+          </Suspense>
         )}
       </div>
-      <MyWorkShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-      {focusSession && (
-        <MyWorkFocusBar
-          session={focusSession}
-          remainingSeconds={focusRemainingSeconds}
-          overlayOpen={focusOverlayOpen}
-          onOverlayOpenChange={setFocusOverlayOpen}
-          onToggleRunning={handleFocusToggleRunning}
-          onReset={handleFocusReset}
-          onSkipPhase={handleFocusSkipPhase}
-          onSelectFocusMinutes={handleFocusSelectMinutes}
-          onSelectBreakMode={handleFocusSelectBreak}
-          canCompleteTarget={canCompleteFocusTarget}
-          completePending={act.isPending}
-          onCompleteTarget={handleFocusCompleteTarget}
-          canSyncProjectTime={writer && projectsActive}
-          syncPending={focusSyncPending}
-          onToggleSyncProjectTime={handleFocusToggleSyncProjectTime}
-          onClose={handleFocusClose}
-        />
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <LazyMyWorkShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        </Suspense>
       )}
-      <TodoDetailModal
-        todoId={editing}
-        lists={personalLists}
-        writer={writer}
-        onClose={() => {
-          setPendingOpenOptimisticId(null);
-          setEditing(null);
-        }}
-        onOpenTimeblock={(todo) => {
-          timeblockMutation.reset();
-          untimeblockMutation.reset();
-          setTimeblockPrompt({
-            todo,
-            dueOn: todo.dueOn ?? today,
-            dueTime: todo.dueTime ?? '09:00',
-            durationMinutes: todo.durationMinutes ?? 30,
-          });
-        }}
-        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
-        renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
-      />
+      {focusSession && (
+        <Suspense fallback={null}>
+          <LazyMyWorkFocusBar
+            session={focusSession}
+            remainingSeconds={focusRemainingSeconds}
+            overlayOpen={focusOverlayOpen}
+            onOverlayOpenChange={setFocusOverlayOpen}
+            onToggleRunning={handleFocusToggleRunning}
+            onReset={handleFocusReset}
+            onSkipPhase={handleFocusSkipPhase}
+            onSelectFocusMinutes={handleFocusSelectMinutes}
+            onSelectBreakMode={handleFocusSelectBreak}
+            canCompleteTarget={canCompleteFocusTarget}
+            completePending={act.isPending}
+            onCompleteTarget={handleFocusCompleteTarget}
+            canSyncProjectTime={writer && projectsActive}
+            syncPending={focusSyncPending}
+            onToggleSyncProjectTime={handleFocusToggleSyncProjectTime}
+            onClose={handleFocusClose}
+          />
+        </Suspense>
+      )}
+      {editing !== null && (
+        <Suspense fallback={null}>
+          <LazyTodoDetailModal
+            todoId={editing}
+            lists={personalLists}
+            writer={writer}
+            onClose={() => {
+              setPendingOpenOptimisticId(null);
+              setEditing(null);
+            }}
+            onOpenTimeblock={(todo) => {
+              timeblockMutation.reset();
+              untimeblockMutation.reset();
+              setTimeblockPrompt({
+                todo,
+                dueOn: todo.dueOn ?? today,
+                dueTime: todo.dueTime ?? '09:00',
+                durationMinutes: todo.durationMinutes ?? 30,
+              });
+            }}
+            renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+            renderSourceDetail={({ sourceNote, slug: s }) => <TodoSourceDetail sourceNote={sourceNote} slug={s} />}
+          />
+        </Suspense>
+      )}
       {smartFilterDialog && (
-        <MyWorkSmartFilterDialog
+        <Suspense fallback={null}>
+          <LazyMyWorkSmartFilterDialog
           key={smartFilterDialog.mode === 'edit' ? `${smartFilterDialog.filter.id}:${smartFilterDialog.filter.revision}` : 'create'}
           open
           mode={smartFilterDialog.mode}
@@ -4883,6 +4955,7 @@ export function MyWorkPage() {
               : undefined
           }
         />
+        </Suspense>
       )}
       {writer && listDialog && (
         <ListEditDialog
@@ -4939,14 +5012,17 @@ export function MyWorkPage() {
         onCreateFocusBlock={(v) => !isListTransitioning && focusBlockMutation.mutate(v)}
         onClear={(v) => !isListTransitioning && untimeblockMutation.mutate(v)}
       />
-      {writer && (
-        <TodoFeedDialog
-          open={feedDialogOpen}
-          onOpenChange={setFeedDialogOpen}
-        />
+      {writer && feedDialogOpen && (
+        <Suspense fallback={null}>
+          <LazyTodoFeedDialog
+            open={feedDialogOpen}
+            onOpenChange={setFeedDialogOpen}
+          />
+        </Suspense>
       )}
-      {writer && (
-        <NoteImportDialog
+      {writer && importOpen && (
+        <Suspense fallback={null}>
+          <LazyNoteImportDialog
           mode="todoist"
           open={importOpen}
           onOpenChange={setImportOpen}
@@ -4964,6 +5040,18 @@ export function MyWorkPage() {
               setListFilter('all');
             }
             if (result.todoIds[0]) setSelected(result.todoIds[0]);
+          }}
+        />
+        </Suspense>
+      )}
+      {writer && (
+        <TeamworkMobileQuickBar
+          orgSlug={slug}
+          lists={personalLists}
+          listId={activeList ? activeList.id : null}
+          timeZoneOverride={viewerTz}
+          onCreated={() => {
+            refresh();
           }}
         />
       )}

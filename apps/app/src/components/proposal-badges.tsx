@@ -2,7 +2,7 @@
 // The badges on a proposal's row in the Inbox lists (DESIGN.md §4.4): its kind, what its checks found, who asked for it,
 // and, once a reversal voided its posting, that it is no longer in the books (#2054).
 import { useTranslations } from 'use-intl';
-import { JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
+import { ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND, type ConfidenceReasonCode, type ConfidenceTier } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { REVERSAL_KIND } from '../lib/reversal.ts';
 import { isAdsProposalKind, isEngageKind, showMatched } from '../lib/review.ts';
@@ -97,6 +97,8 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
       {item.kind === REVERSAL_KIND && <Badge variant="secondary">{t('reversalKind')}</Badge>}
       {item.kind === VOUCHER_KIND && <Badge variant="secondary">{t('voucherKind')}</Badge>}
       {item.kind === JOURNAL_VOUCHER_KIND && <Badge variant="secondary">{t('journalVoucherKind')}</Badge>}
+      {item.kind === ADVANCE_REQUEST_KIND && <Badge variant="secondary">{t('advanceRequestKind')}</Badge>}
+      {item.kind === EXPENSE_CLAIM_KIND && <Badge variant="secondary">{t('expenseClaimKind')}</Badge>}
       {/* A request to open the way to spend on an ad platform (#2294) posts nothing and ran no check: its kind, no "matched". */}
       {isAdsProposalKind(item.kind) && <Badge variant="secondary">{t('adsKind')}</Badge>}
       {isEngageKind(item.kind) && <Badge variant="secondary">{t('engageKind')}</Badge>}
@@ -112,7 +114,7 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
           ? <McpCoworkerProposedBadge coworker={item.requestedByMcp.coworker} />
           : <Badge variant="proposal">{t('mcpProposed', { client: item.requestedByMcp.client, host: item.requestedByMcp.host })}</Badge>
       )}
-      {showMatched(item, REVERSAL_KIND, VOUCHER_KIND, JOURNAL_VOUCHER_KIND) && <Badge variant="success">{t('matched')}</Badge>}
+      {showMatched(item, REVERSAL_KIND, VOUCHER_KIND, JOURNAL_VOUCHER_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND) && <Badge variant="success">{t('matched')}</Badge>}
     </div>
   );
 }
