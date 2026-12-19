@@ -604,20 +604,26 @@ suite('sales call insights for a meeting linked to an open deal (#4920)', () => 
       });
     }
 
-    // 4. Unexpected DB/internal errors on crm.deal.get and crm.stage.list still surface.
+    // 4. Unexpected DB/internal errors on crm.deal.get and crm.stage.list still surface (masked to 500 INTERNAL by Runtime).
     const dealCrashRt = runtimeWithCrmOverride({
       'crm.deal.get': async () => {
         throw new Error('unexpected deal db failure');
       },
     });
-    await expect(dealCrashRt.query('meetings.sales_insight.status', { meetingId }, { actor: asUser('recorder'), orgId })).rejects.toThrow('unexpected deal db failure');
+    expect(await refuses(dealCrashRt.query('meetings.sales_insight.status', { meetingId }, { actor: asUser('recorder'), orgId }))).toMatchObject({
+      code: 'INTERNAL',
+      status: 500,
+    });
 
     const stageCrashRt = runtimeWithCrmOverride({
       'crm.stage.list': async () => {
         throw new Error('unexpected stage db failure');
       },
     });
-    await expect(stageCrashRt.query('meetings.sales_insight.status', { meetingId }, { actor: asUser('recorder'), orgId })).rejects.toThrow('unexpected stage db failure');
+    expect(await refuses(stageCrashRt.query('meetings.sales_insight.status', { meetingId }, { actor: asUser('recorder'), orgId }))).toMatchObject({
+      code: 'INTERNAL',
+      status: 500,
+    });
   });
 
   it('excludes erased parties and contacts under erased orgs from speakerMapping and strips control and bidi chars (#10186)', async () => {
