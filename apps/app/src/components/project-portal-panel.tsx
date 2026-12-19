@@ -49,6 +49,7 @@ import { ConfirmDialog } from './confirm-dialog.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
+import { ProjectPortalDocumentRequestsPanel } from './projects/project-portal-document-requests-panel.tsx';
 import { ProjectPortalFeedbackDigestCard } from './projects/project-portal-feedback-digest-card.tsx';
 import { Empty, ErrorText, ListSkeleton, fieldControl, fieldErrorId, fieldHintId } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -1470,6 +1471,17 @@ export function ProjectPortalPanelView({
                   )}
                 </CardContent>
               </Card>
+
+              <ProjectPortalDocumentRequestsPanel
+                key={`${projectId}:${activeLink.id}`}
+                projectId={projectId}
+                portalLinkId={activeLink.id}
+                linkState={activeLink.state}
+                portalTasks={activeLink.tasks}
+                slug={slug}
+                canManageLink={canWrite && Boolean(activeLink.canManage)}
+                isArchived={projectStatus === 'archived'}
+              />
 
               <Card data-testid="portal-updates-card">
                 <CardHeader className="pb-3">

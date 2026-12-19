@@ -4,6 +4,7 @@
 import type { CSSProperties } from 'react';
 import {
   PORTAL_SESSION_HEADER,
+  PORTAL_TOKEN_HEADER,
   PROJECT_INTAKE_CUSTOM_ANSWER_VALUE_MAX,
   PROJECT_INTAKE_CUSTOM_QUESTION_KEY_PATTERN,
   PROJECT_INTAKE_CUSTOM_QUESTION_LABEL_MAX,
@@ -16,6 +17,9 @@ import {
   PROJECT_INTAKE_TOKEN_PATTERN,
   PROJECT_PORTAL_BRAND_ACCENT_PATTERN,
   PROJECT_PORTAL_BRAND_LOGO_MAX_BYTES,
+  PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES,
+  PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
+  PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
   PROJECT_PORTAL_EMAILS_MAX,
   PROJECT_PORTAL_OTP_CODE_PATTERN,
   PROJECT_PORTAL_TOKEN_PATTERN,
@@ -29,6 +33,7 @@ import {
   zProjectIntakePublicView,
   zProjectPortalAllowedEmails,
   zProjectPortalBrandLogo,
+  zProjectPortalDocumentRequestUploadResult,
   zProjectPortalEmail,
   zProjectPortalFeedbackSubmitInput,
   zProjectPortalFeedbackSubmitResult,
@@ -42,6 +47,7 @@ import {
   type ProjectIntakePublicView,
   type ProjectPortalFeedbackSubmitInput,
   type ProjectPortalFeedbackVerdict,
+  type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
   type ProjectPortalPublicTask,
   type ProjectPortalPublicUpdate,
@@ -1023,4 +1029,272 @@ const PORTAL_HANDOVER_BODY_RE =
 /** Identifies published Client Handover Pack updates so the public Client Portal can highlight them cleanly. */
 export function isPortalHandoverUpdate(update: Pick<ProjectPortalPublicUpdate, 'title' | 'bodyMd'>): boolean {
   return PORTAL_HANDOVER_TITLE_RE.test(update.title) || PORTAL_HANDOVER_BODY_RE.test(update.bodyMd);
+}
+
+// --- Wave 32B Slice 2 (#10330): Client Portal Document Request Upload & Pre-Validation ---
+
+export const PORTAL_DOC_REQUEST_ALLOWED_EXTENSIONS = [
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.docx',
+  '.xlsx',
+  '.csv',
+  '.txt',
+  '.zip',
+] as const;
+
+export const PORTAL_DOC_REQUEST_BLOCKED_EXTENSIONS = [
+  '.svg',
+  '.svgz',
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.xml',
+] as const;
+
+export const PORTAL_DOC_REQUEST_ACCEPT_ATTR = PORTAL_DOC_REQUEST_ALLOWED_EXTENSIONS.join(',');
+export const PORTAL_DOC_REQUEST_MAX_BYTES = PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES;
+
+const PORTAL_DOC_REQUEST_ALLOWED_EXT_SET = new Set<string>(PORTAL_DOC_REQUEST_ALLOWED_EXTENSIONS);
+const PORTAL_DOC_REQUEST_BLOCKED_EXT_SET = new Set<string>(PORTAL_DOC_REQUEST_BLOCKED_EXTENSIONS);
+const PORTAL_DOC_REQUEST_ALLOWED_MIME_SET = new Set<string>(PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES);
+const PORTAL_DOC_REQUEST_BLOCKED_MIME_SET = new Set<string>([
+  'image/svg+xml',
+  'text/html',
+  'application/xhtml+xml',
+  'application/xml',
+  'text/xml',
+]);
+const PORTAL_DOC_REQUEST_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeFileMime(rawType: string | null | undefined): string {
+  return (rawType ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+}
+
+function extractLowerDotExtension(rawName: string | null | undefined): string {
+  const trimmed = (rawName ?? '').trim();
+  const dot = trimmed.lastIndexOf('.');
+  if (dot <= 0 || dot === trimmed.length - 1) return '';
+  return trimmed.slice(dot).toLowerCase();
+}
+
+function isBrowserAliasMimeForExtension(mime: string, ext: string): boolean {
+  if (ext === '.zip' && (mime === 'application/x-zip-compressed' || mime === 'multipart/x-zip')) {
+    return true;
+  }
+  if (ext === '.csv' && (mime === 'application/vnd.ms-excel' || mime === 'application/csv')) {
+    return true;
+  }
+  if ((ext === '.jpg' || ext === '.jpeg') && mime === 'image/jpg') {
+    return true;
+  }
+  return false;
+}
+
+export type PortalDocRequestFileValidationReason =
+  | 'empty'
+  | 'tooLarge'
+  | 'blockedExtension'
+  | 'unsupportedType';
+
+export type PortalDocRequestFileValidationResult =
+  | { ok: true }
+  | { ok: false; reason: PortalDocRequestFileValidationReason };
+
+/**
+ * Client-side pre-validation matching Wave 32B S1 server enforcement:
+ * <= 10 MiB, allowlist (.pdf, .png, .jpg, .jpeg, .webp, .docx, .xlsx, .csv, .txt, .zip),
+ * and explicit security rejection of .svg, .svgz, .html, .htm, .xhtml, and .xml.
+ */
+export function validatePortalDocRequestFile(file: {
+  name?: string | null;
+  type?: string | null;
+  size?: number | null;
+}): PortalDocRequestFileValidationResult {
+  if (typeof file.size === 'number' && file.size <= 0) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (typeof file.size === 'number' && file.size > PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES) {
+    return { ok: false, reason: 'tooLarge' };
+  }
+
+  const ext = extractLowerDotExtension(file.name);
+  const mime = normalizeFileMime(file.type);
+
+  if (PORTAL_DOC_REQUEST_BLOCKED_EXT_SET.has(ext) || PORTAL_DOC_REQUEST_BLOCKED_MIME_SET.has(mime)) {
+    return { ok: false, reason: 'blockedExtension' };
+  }
+
+  if (ext) {
+    if (!PORTAL_DOC_REQUEST_ALLOWED_EXT_SET.has(ext)) {
+      return { ok: false, reason: 'unsupportedType' };
+    }
+    if (
+      mime &&
+      mime !== 'application/octet-stream' &&
+      !PORTAL_DOC_REQUEST_ALLOWED_MIME_SET.has(mime) &&
+      !isBrowserAliasMimeForExtension(mime, ext)
+    ) {
+      return { ok: false, reason: 'unsupportedType' };
+    }
+    return { ok: true };
+  }
+
+  if (mime && PORTAL_DOC_REQUEST_ALLOWED_MIME_SET.has(mime)) {
+    return { ok: true };
+  }
+
+  return { ok: false, reason: 'unsupportedType' };
+}
+
+export interface PortalDocRequestsSummary {
+  total: number;
+  requested: number;
+  uploaded: number;
+  accepted: number;
+  reuploadRequested: number;
+  pendingClient: number;
+}
+
+export function summarizePortalDocRequests(
+  requests: ReadonlyArray<Pick<ProjectPortalPublicDocumentRequest, 'status'>>,
+): PortalDocRequestsSummary {
+  let requested = 0;
+  let uploaded = 0;
+  let accepted = 0;
+  let reuploadRequested = 0;
+  for (const item of requests) {
+    if (item.status === 'requested') requested += 1;
+    else if (item.status === 'uploaded') uploaded += 1;
+    else if (item.status === 'accepted') accepted += 1;
+    else if (item.status === 'reupload_requested') reuploadRequested += 1;
+  }
+  return {
+    total: requests.length,
+    requested,
+    uploaded,
+    accepted,
+    reuploadRequested,
+    pendingClient: requested + reuploadRequested,
+  };
+}
+
+export type ProjectPortalDocRequestUploadActionResult =
+  | { kind: 'ok'; documentRequest: ProjectPortalPublicDocumentRequest }
+  | { kind: 'invalidLink' }
+  | { kind: 'otpRequired' }
+  | { kind: 'rateLimited' }
+  | { kind: 'tooLarge' }
+  | { kind: 'unsupportedType' }
+  | { kind: 'conflict'; code?: string; message: string }
+  | { kind: 'validationError'; code?: string; message: string };
+
+/**
+ * Uploads a client document for a specific portal document request.
+ * Security contract (Wave 32B S1):
+ * - POST /api/projects/portal/document-request/upload
+ * - Portal token travels ONLY in x-portal-token header (never in URL query or FormData).
+ * - Optional OTP session travels in x-ludy-portal-session header.
+ * - FormData contains requestId, file, and optional uploaderName; no manual Content-Type header.
+ * - Referrer-Policy: no-referrer.
+ */
+export async function uploadPortalDocumentRequest(
+  input: {
+    token: string;
+    requestId: string;
+    file: File;
+    uploaderName?: string | null | undefined;
+    sessionToken?: string | null | undefined;
+  },
+  doFetch: typeof fetch = fetch,
+): Promise<ProjectPortalDocRequestUploadActionResult> {
+  const token = input.token.trim();
+  const requestId = input.requestId.trim();
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token) || !PORTAL_DOC_REQUEST_UUID_RE.test(requestId)) {
+    return { kind: 'invalidLink' };
+  }
+
+  const checked = validatePortalDocRequestFile(input.file);
+  if (!checked.ok) {
+    if (checked.reason === 'tooLarge') return { kind: 'tooLarge' };
+    if (checked.reason === 'blockedExtension' || checked.reason === 'unsupportedType') {
+      return { kind: 'unsupportedType' };
+    }
+    return { kind: 'validationError', code: 'NO_FILE', message: 'Empty file' };
+  }
+
+  const trimmedUploaderName = (input.uploaderName ?? '').trim();
+  if (trimmedUploaderName.length > PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX) {
+    return {
+      kind: 'validationError',
+      code: 'VALIDATION',
+      message: 'Uploader name is too long',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    [PORTAL_TOKEN_HEADER]: token,
+  };
+  const resolvedSessionToken = (input.sessionToken ?? '').trim() || loadPortalSessionToken(token);
+  if (resolvedSessionToken) {
+    headers[PORTAL_SESSION_HEADER] = resolvedSessionToken;
+  }
+
+  const form = new FormData();
+  form.append('requestId', requestId);
+  form.append('file', input.file, input.file.name || 'document');
+  if (trimmedUploaderName) {
+    form.append('uploaderName', trimmedUploaderName);
+  }
+
+  const res = await doFetch(apiUrl('/api/projects/portal/document-request/upload'), {
+    method: 'POST',
+    headers,
+    body: form,
+    referrerPolicy: 'no-referrer',
+  });
+
+  if (res.status === 401) {
+    forgetPortalSessionToken(token);
+    return { kind: 'otpRequired' };
+  }
+  if (res.status === 404) {
+    return { kind: 'invalidLink' };
+  }
+  if (res.status === 409) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'conflict',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Document request can no longer accept uploads',
+    };
+  }
+  if (res.status === 413) {
+    return { kind: 'tooLarge' };
+  }
+  if (res.status === 415) {
+    return { kind: 'unsupportedType' };
+  }
+  if (res.status === 429) {
+    return { kind: 'rateLimited' };
+  }
+  if (res.status === 400 || res.status === 422) {
+    const err = await readErrorField(res);
+    return {
+      kind: 'validationError',
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message ?? 'Invalid document upload',
+    };
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+
+  const json: unknown = await res.json().catch(() => null);
+  const parsed = zProjectPortalDocumentRequestUploadResult.safeParse(json);
+  if (!parsed.success) {
+    return { kind: 'validationError', message: 'Invalid upload response' };
+  }
+  return { kind: 'ok', documentRequest: parsed.data.documentRequest };
 }
