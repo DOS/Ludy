@@ -50,6 +50,10 @@ import { HrShiftsView } from './HrShiftsView.tsx';
 import { HrTeamConsoleView } from './HrTeamConsoleView.tsx';
 import { HrTripsAdvanceView } from './HrTripsAdvanceView.tsx';
 import {
+  hrKioskOfflinePunchScopeKey,
+  hrSelfKioskPinStatusScopeKey,
+} from './kiosk-model.ts';
+import {
   canOpenHrOpsSubTab,
   hrOpsActionFeedScopeKey,
   hrOpsExecutiveScopeKey,
@@ -136,6 +140,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     useState<HrAttendanceSection | null>(null);
   const [pendingTimesheetPeriodId, setPendingTimesheetPeriodId] = useState<string | null>(null);
   const [pendingEmployeeId, setPendingEmployeeId] = useState<string | null>(null);
+  const [pendingFocusKioskOffline, setPendingFocusKioskOffline] = useState(false);
+  const [pendingFocusKioskHighSkew, setPendingFocusKioskHighSkew] = useState(false);
+  const [pendingFocusKioskPin, setPendingFocusKioskPin] = useState(false);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [childRevokedReason, setChildRevokedReason] = useState<
@@ -145,6 +152,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
   const handleAttendanceSectionConsumed = useCallback(() => {
     setPendingAttendanceSection(null);
     setPendingTimesheetPeriodId(null);
+    setPendingFocusKioskPin(false);
   }, []);
 
   const handleEmployeeConsumed = useCallback(() => {
@@ -170,6 +178,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     setPendingAttendanceSection(null);
     setPendingTimesheetPeriodId(null);
     setPendingEmployeeId(null);
+    setPendingFocusKioskOffline(false);
+    setPendingFocusKioskHighSkew(false);
+    setPendingFocusKioskPin(false);
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setChildRevokedReason(null);
@@ -184,6 +195,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
 
   function clearChildHrQueries(includeTeam = true) {
     qc.removeQueries({ queryKey: ['hr', 'attendance', serverUrl, orgSlug] });
+    qc.removeQueries({ queryKey: hrSelfKioskPinStatusScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrAttendanceCorrectionsScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: hrTimesheetScopeKey(serverUrl, orgSlug) });
     qc.removeQueries({ queryKey: ['hr', 'shifts', serverUrl, orgSlug] });
@@ -216,6 +228,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrTeamBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrTeamBranchGapsScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+      qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsExecutiveScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
@@ -448,6 +461,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
       purgeOpsBranchCostQueries(qc);
     }
+    if (!canOpenHrOps && !canOpenTeam) {
+      qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
+    }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
         setSubTab('attendance');
@@ -524,6 +540,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       setSubTab(target.tab);
       setPendingAttendanceSection(target.attendanceSection);
       setPendingTimesheetPeriodId(target.timesheetPeriodId);
+      setPendingFocusKioskOffline(Boolean(target.focusKioskOffline));
+      setPendingFocusKioskHighSkew(Boolean(target.focusKioskHighSkew));
+      setPendingFocusKioskPin(Boolean(target.focusKioskPin));
       setPendingEmployeeId(null);
     }
     onInitialHrRouteConsumed?.();
@@ -677,6 +696,13 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
                 if (tabItem.id !== 'people-docs') {
                   setPendingEmployeeId(null);
                 }
+                if (tabItem.id !== 'team') {
+                  setPendingFocusKioskOffline(false);
+                  setPendingFocusKioskHighSkew(false);
+                }
+                if (tabItem.id !== 'attendance') {
+                  setPendingFocusKioskPin(false);
+                }
                 setSubTab(tabItem.id);
               }}
             />
@@ -766,6 +792,8 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           role={role}
           locale={locale}
           isUnlinkedManager={unlinkedManager}
+          initialFocusKioskOffline={pendingFocusKioskOffline}
+          initialFocusKioskHighSkew={pendingFocusKioskHighSkew}
           isActiveTab={isActiveTab && subTab === 'team'}
           isReadOnly={isReadOnly}
           headerContent={workspaceHeader}
@@ -787,6 +815,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           headerContent={workspaceHeader}
           initialSection={pendingAttendanceSection}
           initialTimesheetPeriodId={pendingTimesheetPeriodId}
+          initialFocusKioskPin={pendingFocusKioskPin}
           onInitialSectionConsumed={handleAttendanceSectionConsumed}
           onScopeRevoked={handleChildScopeRevoked}
         />
