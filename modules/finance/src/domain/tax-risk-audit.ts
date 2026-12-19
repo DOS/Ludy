@@ -304,7 +304,7 @@ export interface ProvisionalCit80PctInput {
   today: string;
   estimateYtd: Money;
   provisionalPaid3334: Money;
-  calendarYear?: boolean;
+  calendarYear?: boolean | undefined;
 }
 
 export interface ProvisionalCit80PctResult {
@@ -471,7 +471,7 @@ export interface TaxRiskPair7Facts {
   ytd334SalaryCredit: Money;
   citEstimateYtd: Money | null;
   provisionalPaid3334: Money;
-  calendarYear?: boolean;
+  calendarYear?: boolean | undefined;
 }
 
 export interface TaxRiskAuditFacts {
@@ -1014,7 +1014,7 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
         today: p7Facts.today,
         estimateYtd: p7Facts.citEstimateYtd,
         provisionalPaid3334: p7Facts.provisionalPaid3334,
-        calendarYear: p7Facts.calendarYear,
+        calendarYear: p7Facts.calendarYear ?? true,
       });
       if (prov.applicable && money(prov.shortfall).greaterThan(0)) {
         p7.push({
