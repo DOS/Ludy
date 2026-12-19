@@ -135,6 +135,10 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocker_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.task_dependency.blocked_task_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.time_entry.rejection_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.time_entry.approval_status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.finance_draft_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.time_entry.hr_contractor_payout_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.hourly_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.cost_rate).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.time_entry.billable).toBe('internal');
@@ -406,12 +410,17 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.tasks_from_source.start',
       'projects.template.archive',
       'projects.template.create',
+      'projects.time.batch_approve',
+      'projects.time.batch_submit',
+      'projects.time.create_finance_invoice_draft',
       'projects.time.delete',
+      'projects.time.handoff_hr_contractor_payout',
       'projects.time.log',
       'projects.time.mark_billed',
       'projects.time.start',
       'projects.time.stop',
       'projects.time.unmark_billed',
+      'projects.time.unmark_finance_draft',
       'projects.time.update',
       'projects.triage.accept',
       'projects.triage.create',
@@ -548,6 +557,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.time.export_csv',
       'projects.time.invoice_handoff',
       'projects.time.summary',
+      'projects.time.weekly_grid',
       'projects.timeline',
       'projects.today',
       'projects.triage.list',
@@ -619,7 +629,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name.startsWith('projects.weekly_status.') ||
         command.name === 'projects.handover_pack.save_retro_to_wiki' ||
         command.name === 'projects.expense.propose_finance_voucher' ||
-        command.name === 'projects.expense.create_passthrough_invoice_draft'
+        command.name === 'projects.expense.create_passthrough_invoice_draft' ||
+        command.name === 'projects.time.create_finance_invoice_draft'
       ) {
         expect(command.writes).toBeUndefined();
       } else {
