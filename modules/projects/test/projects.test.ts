@@ -181,6 +181,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.portal_document_request', table: 'portal_document_request', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_link', table: 'portal_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_task', table: 'portal_task', legalEntityScoped: false, audit: 'command' },

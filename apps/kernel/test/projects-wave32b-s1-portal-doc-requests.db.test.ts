@@ -496,8 +496,8 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     const archivedReqId = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, created_by)
-         VALUES ($1, $2, $3, 'Cong Luu Tru', $4, $5)`,
+        `INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, expires_at, created_by)
+         VALUES ($1, $2, $3, 'Cong Luu Tru', $4, now() + interval '7 days', $5)`,
         [orgId, archivedLinkId, archivedProjectId, tokenSha256(archivedToken), owner.id],
       );
       await c.query(
@@ -678,7 +678,7 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
 
       const res = await uploadDoc(app, {
         token,
-        omitHeader: tc.omitHeader,
+        ...(tc.omitHeader !== undefined ? { omitHeader: tc.omitHeader } : {}),
         requestId: created.id,
         uploaderName: 'Nguyen Van Khach',
         bytes: tc.bytes,
@@ -836,8 +836,8 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     const extTok = newExtensionToken();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, device_name, token_hash, scopes, expires_at)
-         VALUES ($1, $2, $3, 'Test Ext', $4, ARRAY['meetings'], now() + interval '1 day')`,
+        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, created_by, device_name, token_hash, scopes, expires_at)
+         VALUES ($1, $2, $3, $3, 'Test Ext', $4, ARRAY['meetings'], now() + interval '1 day')`,
         [orgId, randomUUID(), owner.id, extTok.hash],
       );
     });
@@ -1064,7 +1064,7 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       requestId: pdplReq.id,
       uploaderName: `Nguoi gui ${pdplEmail}`,
       bytes: PDF_BYTES,
-      filename: `${pdplEmail}.pdf`,
+      filename: `ho so ${pdplEmail} scan.pdf`,
     });
     await rt.execute(
       'projects.portal.doc_request.review',
