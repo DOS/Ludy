@@ -804,16 +804,24 @@ suite('HR Stage 38B S38B-1 rotating QR, kiosk pairing, PINs & RLS foundation (#1
     );
     expect(noteAfterErase.rows[0]!.review_note).toBeNull();
 
-    // 6. Direct SQL MACHINERY zero-grant & tenant RLS hardening checks
+    // 6. Direct SQL MACHINERY zero-grant & tenant RLS hardening checks (each in its own tx so PG errors do not abort the next check)
     await withTenantUser(o.orgId, o.owner, 'owner', async (client) => {
       await expect(client.query(`SELECT * FROM ludy_hr.branch_qr_secret`)).rejects.toMatchObject({ code: '42501' });
+    });
+    await withTenantUser(o.orgId, o.owner, 'owner', async (client) => {
       await expect(client.query(`SELECT * FROM ludy_hr.employee_kiosk_pin`)).rejects.toMatchObject({ code: '42501' });
+    });
+    await withTenantUser(o.orgId, o.owner, 'owner', async (client) => {
       await expect(
         client.query(`DELETE FROM ludy_hr.kiosk_device WHERE id = $1`, [pairedQ7.device.id]),
       ).rejects.toMatchObject({ code: '42501' });
+    });
+    await withTenantUser(o.orgId, o.owner, 'owner', async (client) => {
       await expect(
         client.query(`UPDATE ludy_hr.kiosk_device SET status = 'active' WHERE id = $1`, [pairedQ1.device.id]),
       ).rejects.toThrow(/HR_KIOSK_DEVICE_REVOKED/);
+    });
+    await withTenantUser(o.orgId, o.owner, 'owner', async (client) => {
       await expect(
         client.query(
           `INSERT INTO ludy_hr.kiosk_offline_punch (org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id, punch_kind, device_recorded_at)
