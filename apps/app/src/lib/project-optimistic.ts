@@ -55,13 +55,6 @@ export interface ProjectOrgEpochGuard {
   originEpoch: number;
 }
 
-export function captureProjectOrgEpoch(client: QueryClient): ProjectOrgEpochGuard {
-  return {
-    originOrg: captureCurrentOrg(),
-    originEpoch: getCacheEpoch(client),
-  };
-}
-
 export function isSameProjectOrgEpoch(
   client: QueryClient,
   guard: ProjectOrgEpochGuard | undefined,

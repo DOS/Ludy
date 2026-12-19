@@ -2241,7 +2241,7 @@ export function ProjectDetailView({
             idempotencyKey: crypto.randomUUID(),
           });
         } else if (hasAssigneePatch) {
-          const fallbackRev = boardTasksRef.current.find((item) => item.id === taskId)?.revision;
+          const fallbackRev = boardTasksRef.current?.find((item) => item.id === taskId)?.revision;
           const latestRev = readLatestTaskRevision(
             activeQueryClient,
             taskId,
@@ -2312,7 +2312,7 @@ export function ProjectDetailView({
           return undefined;
         }
         if (typeof baseSetTaskDates.mutationFn === 'function') {
-          return (baseSetTaskDates.mutationFn as (v: SetTaskDatesVars) => Promise<unknown>)(vars);
+          return (baseSetTaskDates.mutationFn as unknown as (v: SetTaskDatesVars) => Promise<unknown>)(vars);
         }
         return orpc.projects.setTaskDates.call(vars);
       });
@@ -2394,7 +2394,7 @@ export function ProjectDetailView({
           return undefined;
         }
         if (typeof baseSetTaskPoints.mutationFn === 'function') {
-          return (baseSetTaskPoints.mutationFn as (v: SetTaskPointsVars) => Promise<unknown>)(vars);
+          return (baseSetTaskPoints.mutationFn as unknown as (v: SetTaskPointsVars) => Promise<unknown>)(vars);
         }
         return orpc.projects.setTaskPoints.call(vars);
       });
@@ -2473,7 +2473,7 @@ export function ProjectDetailView({
           return undefined;
         }
         if (typeof baseSetTaskCycle.mutationFn === 'function') {
-          return (baseSetTaskCycle.mutationFn as (v: SetTaskCycleVars) => Promise<unknown>)(vars);
+          return (baseSetTaskCycle.mutationFn as unknown as (v: SetTaskCycleVars) => Promise<unknown>)(vars);
         }
         return orpc.projects.setTaskCycle.call(vars);
       });
@@ -2663,7 +2663,7 @@ export function ProjectDetailView({
 
   const handleOpenProjectTaskById = (taskId: string, opts?: { fallbackNavigate?: boolean }) => {
     const found =
-      boardTasksRef.current.find((item) => item.id === taskId) ??
+      boardTasksRef.current?.find((item) => item.id === taskId) ??
       boardQuery.data?.tasks.find((item) => item.id === taskId) ??
       timeTasksQuery.data?.tasks.find((item) => item.id === taskId);
     if (found) {
@@ -4835,8 +4835,8 @@ export function ProjectDetailView({
           {moveError !== null && <ErrorText>{errorMessage(moveError)}</ErrorText>}
           {createTask.error && <ErrorText>{errorMessage(createTask.error)}</ErrorText>}
           {removeTask.error && <ErrorText>{errorMessage(removeTask.error)}</ErrorText>}
-          {setTaskPoints.error && <ErrorText>{errorMessage(setTaskPoints.error)}</ErrorText>}
-          {setTaskCycle.error && <ErrorText>{errorMessage(setTaskCycle.error)}</ErrorText>}
+          {Boolean(setTaskPoints.error) && <ErrorText>{errorMessage(setTaskPoints.error)}</ErrorText>}
+          {Boolean(setTaskCycle.error) && <ErrorText>{errorMessage(setTaskCycle.error)}</ErrorText>}
 
           {view === 'table' ? (
             <Suspense fallback={<ListSkeleton rows={4} />}>

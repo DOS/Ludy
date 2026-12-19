@@ -765,7 +765,6 @@ const {
   rollbackOptimisticTaskFieldPatch,
 } = await import('../src/lib/project-optimistic.ts');
 const { DEFAULT_PROJECT_DISPLAY_PREFS } = await import('../src/lib/project-display-prefs.ts');
-const { notifyProjectViewSelect } = await import('../src/lib/project-nav-prefs.ts');
 const {
   resetSpreadsheetColumnVisibility,
   setSpreadsheetColumnVisibility,
@@ -1895,7 +1894,10 @@ describe('Wave 32D Slice 1: ProjectDetailView remaining mutations & #8722 Req #6
       setSelectValue(container.querySelector('[data-testid="project-milestone-filter"]')!, MILESTONE_V1.id);
     });
     await act(async () => {
-      notifyProjectViewSelect(PROJECT_ID, 'portal');
+      clickNode(container.querySelector('[data-testid="project-tabs-more-trigger"]')!);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="view-toggle-portal"]')!);
       await flushAsync();
     });
     expect(rpcControls.lastPortalOpenTask).not.toBeNull();

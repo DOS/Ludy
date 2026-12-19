@@ -241,7 +241,9 @@ function InlineSpreadsheetTitleCell({
           idempotencyKey: vars.idempotencyKey,
         };
         if (typeof baseUpdateTask.mutationFn === 'function') {
-          return (baseUpdateTask.mutationFn as (v: TitleUpdatePayload) => Promise<TaskUpdateResult>)(payload);
+          return (baseUpdateTask.mutationFn as unknown as (v: TitleUpdatePayload) => Promise<TaskUpdateResult>)(
+            payload,
+          );
         }
         return orpc.tasks.update.call(payload);
       }),
@@ -603,7 +605,7 @@ function InlineSpreadsheetIssueTypeCell({
       serializeTaskMutation(activeQueryClient, vars.payload.taskId, async () => {
         if (!isSameProjectOrgEpoch(activeQueryClient, vars)) return undefined;
         if (typeof baseSetMetadata.mutationFn === 'function') {
-          return (baseSetMetadata.mutationFn as (v: IssueTypePayload) => Promise<unknown>)(vars.payload);
+          return (baseSetMetadata.mutationFn as unknown as (v: IssueTypePayload) => Promise<unknown>)(vars.payload);
         }
         return orpc.projects.task.setMetadata.call(vars.payload);
       }),
@@ -1413,7 +1415,7 @@ function InlineSpreadsheetCustomFieldCell({
                 setErrorKind(null);
               }}
             />
-            {setCustomField.error && <ErrorText>{errorMessage(setCustomField.error)}</ErrorText>}
+            {Boolean(setCustomField.error) && <ErrorText>{errorMessage(setCustomField.error)}</ErrorText>}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <Button
                 type="button"
