@@ -157,6 +157,7 @@ export function NotesMinutesBody({
     if (lastScopeRef.current !== copyScopeKey) {
       lastScopeRef.current = copyScopeKey;
       copySeqRef.current += 1;
+      copyInFlightRef.current = false;
       setCopyFeedback('idle');
     }
   }, [copyScopeKey]);
@@ -167,7 +168,7 @@ export function NotesMinutesBody({
     const seq = (copySeqRef.current += 1);
     const activeScope = copyScopeKey;
     const settle = (next: CopyFeedbackState) => {
-      copyInFlightRef.current = false;
+      if (copySeqRef.current === seq) copyInFlightRef.current = false;
       if (!mountedRef.current || copySeqRef.current !== seq || latestScopeRef.current !== activeScope) return;
       setCopyFeedback(next);
     };
@@ -179,6 +180,7 @@ export function NotesMinutesBody({
 
   const handleClear = () => {
     copySeqRef.current += 1;
+    copyInFlightRef.current = false;
     setCopyFeedback('idle');
     onClear?.();
     // Focus only a run button that is still there and enabled: a disabled or detached one would drop focus to the page (#10467).
@@ -437,7 +439,9 @@ function MeetingNotesMinutesPanel({ meetingId }: { meetingId: string }) {
     if (mountedRef.current && !writeInFlightRef.current && !applyInFlightRef.current) setLocked(false);
   };
 
-  const isUnavailable = status.data !== undefined && !status.data.available;
+  // Losing availability drops the panel's work, except when the reason is the budget the last run just spent: that run's draft stays and can still be applied (#10467 review).
+  const unavailableReason = status.data !== undefined && !status.data.available ? (status.data.reason ?? 'unavailable') : null;
+  const isUnavailable = unavailableReason !== null && unavailableReason !== 'budget';
   useEffect(() => {
     if (isUnavailable) {
       writeSeqRef.current += 1;
@@ -453,6 +457,7 @@ function MeetingNotesMinutesPanel({ meetingId }: { meetingId: string }) {
     return null;
   }
 
+  // The seq refs are read here because every bump comes with a state change (reset, setLocked, mutate) that re-renders.
   // Only the latest run is shown: a run the recorder cleared, or one superseded by a later run, never repopulates the panel.
   const writeMatches = write.variables?.meetingId === meetingId && write.variables.seq === writeSeqRef.current;
   const activeAnswer = writeMatches ? write.data : undefined;

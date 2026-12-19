@@ -209,7 +209,7 @@ describe('MeetingNotesMinutes hardening, mounted (#10467)', () => {
     expect(container.textContent).not.toContain('Stale answer');
   });
 
-  it('clearing drops the draft, and a refused apply does not invalidate results or redaction reads', async () => {
+  it('a refused apply locks once, skips results and redaction invalidation, links the warning, and Clear drops the draft does not invalidate results or redaction reads', async () => {
     state.handlers.set('meetings.notesMinutes.write', async () => drafted(RUN_1));
     const applyPending = deferred<unknown>();
     state.handlers.set('meetings.notesMinutes.apply', () => applyPending.promise);
@@ -271,6 +271,27 @@ describe('MeetingNotesMinutes hardening, mounted (#10467)', () => {
     expect(keys).toContain(JSON.stringify(['meetings', 'transcript', 'redactCandidates', { meetingId: MEETING_1 }]));
     expect(keys).toContain(JSON.stringify(['meetings', 'notesMinutes', 'status', { meetingId: MEETING_1 }]));
     expect(keys).not.toContain(JSON.stringify(['meetings', 'results']));
+  });
+
+  it('keeps the delivered draft when the run spent the last of the budget, and drops it when the panel is otherwise unavailable', async () => {
+    state.handlers.set('meetings.notesMinutes.write', async () => drafted(RUN_1));
+    const { container, render } = mount();
+    await render(<MeetingNotesMinutes meetingId={MEETING_1} />);
+    await act(async () => {
+      clickNode(q(container, 'notes-minutes-run'));
+      await flush();
+    });
+    const key = ['meetings', 'notesMinutes', 'status', { meetingId: MEETING_1 }];
+    await act(async () => {
+      state.client.setQueryData(key, { meetingId: MEETING_1, available: false, reason: 'budget', estimate: null } satisfies NotesMinutesStatus);
+      await flush();
+    });
+    expect(q(container, 'notes-minutes-preview')).not.toBeNull();
+    await act(async () => {
+      state.client.setQueryData(key, { meetingId: MEETING_1, available: false, reason: 'redacted', estimate: null } satisfies NotesMinutesStatus);
+      await flush();
+    });
+    expect(q(container, 'notes-minutes-preview')).toBeNull();
   });
 
   it('serializes clipboard writes and labels the card and run button', async () => {
