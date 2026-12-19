@@ -45,6 +45,9 @@ export function SocialOAuthPicker({
   provider,
   pending,
   error,
+  stepLabel,
+  skipLabel,
+  cancelTo,
   onSubmit,
 }: {
   candidates: readonly OAuthPickerCandidate[];
@@ -53,6 +56,9 @@ export function SocialOAuthPicker({
   provider?: string;
   pending: boolean;
   error: string | null;
+  stepLabel?: string | undefined;
+  skipLabel?: string | undefined;
+  cancelTo?: '/$slug/social/channels' | '/$slug/ads' | undefined;
   onSubmit: (externalAccountIds: string[]) => void;
 }) {
   const t = useTranslations('social');
@@ -124,10 +130,16 @@ export function SocialOAuthPicker({
   const searchPlaceholder = isAds ? ta('oauth.pickerSearchPlaceholder') : t('oauthPickerSearchPlaceholder');
   const emptyText = isAds ? ta('oauth.pickerNoMatch') : t('oauthPickerNoMatch');
   const submitText = isAds ? ta('oauth.pickerSubmit', { count: selected.size }) : t('oauthPickerSubmit', { count: selected.size });
-  const cancelText = isAds ? ta('oauth.pickerCancel') : t('oauthPickerCancel');
+  const cancelText = skipLabel ?? (isAds ? ta('oauth.pickerCancel') : t('oauthPickerCancel'));
+  const resolvedCancelTo = cancelTo ?? (isAds ? '/$slug/ads' : '/$slug/social/channels');
 
   return (
     <div className="space-y-4" data-testid="oauth-account-picker">
+      {stepLabel && (
+        <Badge variant="secondary" data-testid="oauth-picker-step-badge">
+          {stepLabel}
+        </Badge>
+      )}
       <p className="text-sm text-muted-foreground">{hintText}</p>
       {skipped > 0 && (
         <p className="text-xs text-muted-foreground">
@@ -288,7 +300,7 @@ export function SocialOAuthPicker({
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         {slug ? (
-          isAds ? (
+          resolvedCancelTo === '/$slug/ads' ? (
             <Link
               to="/$slug/ads"
               params={{ slug }}

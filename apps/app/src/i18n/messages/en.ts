@@ -36311,6 +36311,12 @@ export const en = {
     guidedMetaAdsHint: 'Optional read-only sign-in to sync ad spend and performance, kept separate from Facebook Page posting.',
     guidedMetaAdsAction: 'Connect Meta Ad Accounts now',
     guidedMetaAdsSkip: 'Skip for now',
+    guidedMetaAdsStepOne: 'Step 1/2',
+    guidedMetaAdsStepTwo: 'Step 2/2',
+    guidedMetaAdsNoAccountsTitle: 'No Meta Ad Accounts found',
+    guidedMetaAdsNoAccountsBody: 'Your Facebook Page is already connected. Whenever you have an ad account ready, you can connect it later from the Ads page.',
+    guidedMetaAdsCancelledTitle: 'Ad account connection skipped',
+    guidedMetaAdsCancelledBody: 'Your Facebook Page is still connected and nothing changed. You can connect an ad account later from the Ads page.',
     bulkDisconnect: {
       searchLabel: 'Search connected channels',
       searchPlaceholder: 'Search channels by name or platform...',

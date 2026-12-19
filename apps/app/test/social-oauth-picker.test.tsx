@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { rememberOAuthAttempt } from '../src/lib/oauth.ts';
+import { rememberOAuthAttempt, takeOAuthAttemptDetails, type OAuthAttemptOrigin } from '../src/lib/oauth.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const testState = vi.hoisted(() => ({
@@ -22,8 +22,10 @@ const testState = vi.hoisted(() => ({
   selectCalls: [] as Array<Record<string, unknown>>,
   startCalls: [] as Array<Record<string, unknown>>,
   finishResponse: null as unknown,
+  finishError: null as unknown,
   selectResponse: null as unknown,
   selectError: null as unknown,
+  eligibilityGate: null as Promise<void> | null,
   startResponse: { state: 'M'.repeat(43), authorizeUrl: 'https://www.facebook.com/v24.0/dialog/oauth?scope=ads_read&state=' + 'M'.repeat(43) } as unknown,
   currentOrgs: [] as Array<string | null>,
   appConfig: null as { modules: string[]; channels: { sandbox: boolean; oauth: string[] } } | null,
@@ -50,6 +52,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
         oauthFinish: async (input: Record<string, unknown>) => {
           testState.finishCalls.push(input);
+          if (testState.finishError) throw testState.finishError;
           return testState.finishResponse;
         },
         oauthSelect: async (input: Record<string, unknown>) => {
@@ -59,7 +62,10 @@ vi.mock('../src/lib/api.ts', async () => {
         },
       },
       me: {
-        get: async () => ({ orgs: [{ slug: 'hoa-mai', role: testState.meRole }] }),
+        get: async () => {
+          if (testState.eligibilityGate) await testState.eligibilityGate;
+          return { orgs: [{ slug: 'hoa-mai', role: testState.meRole }] };
+        },
       },
       org: {
         apps: async () => ({
@@ -178,8 +184,10 @@ describe('OAuth Page/account picker (#9012)', () => {
     testState.selectCalls = [];
     testState.startCalls = [];
     testState.finishResponse = null;
+    testState.finishError = null;
     testState.selectResponse = null;
     testState.selectError = null;
+    testState.eligibilityGate = null;
     testState.currentOrgs = [];
     testState.appConfig = null;
     testState.meRole = 'owner';
@@ -190,10 +198,15 @@ describe('OAuth Page/account picker (#9012)', () => {
     await domHarness.teardownScopedDom();
   });
 
-  async function mountCallback(href: string, stateValue: string, locale: 'vi' | 'en' = 'vi') {
+  async function mountCallback(
+    href: string,
+    stateValue: string,
+    locale: 'vi' | 'en' = 'vi',
+    options?: { origin?: OAuthAttemptOrigin | undefined },
+  ) {
     const body = domHarness.installScopedDom();
     const browser = installBrowserStub(href);
-    rememberOAuthAttempt(stateValue, 'hoa-mai');
+    rememberOAuthAttempt(stateValue, 'hoa-mai', options);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -393,6 +406,7 @@ describe('OAuth Page/account picker (#9012)', () => {
 
     const step = container.querySelector('[data-testid="guided-meta-ads-step"]');
     expect(step).not.toBeNull();
+    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepOne);
     expect(step!.textContent).toContain(viMessages.social.guidedMetaAdsTitle);
     const connectBtn = container.querySelector('[data-testid="guided-meta-ads-connect"]')!;
     const skipLink = container.querySelector('[data-testid="guided-meta-ads-skip"]')!;
@@ -410,6 +424,8 @@ describe('OAuth Page/account picker (#9012)', () => {
     });
     expect(testState.startCalls).toEqual([{ provider: 'meta_ads' }]);
     expect(browser.assignedUrls).toEqual([`https://www.facebook.com/v24.0/dialog/oauth?scope=ads_read&state=${'M'.repeat(43)}`]);
+    // Step 1 -> Step 2 start tags the meta_ads state with origin: 'facebook_page' (#10142).
+    expect(takeOAuthAttemptDetails('M'.repeat(43))).toEqual({ slug: 'hoa-mai', origin: 'facebook_page' });
   });
 
   it('hides guided Meta Ad Account step when user is not owner/admin or Ads module is off (#9890)', async () => {
@@ -517,7 +533,8 @@ describe('OAuth Page/account picker (#9012)', () => {
     });
     expect(container.querySelector('[data-testid="oauth-picker-row-act_444555666"]')?.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('false');
 
-    // Cancel link points back to Ads for meta_ads.
+    // Standalone Ads picker has no guided step pill and cancel link points back to Ads.
+    expect(container.querySelector('[data-testid="oauth-picker-step-badge"]')).toBeNull();
     expect(container.querySelector('[data-testid="oauth-picker-cancel"]')?.getAttribute('href')).toBe('/hoa-mai/ads');
 
     // Submit connects only act_111222333.
@@ -549,5 +566,215 @@ describe('OAuth Page/account picker (#9012)', () => {
     expect(html).toContain(enMessages.ads.oauth.writeDisabledMissingPayment);
     expect(html).toContain('https://adsmanager.facebook.com/ads/manager/account_settings/account_billing/?act=777888999');
     expect(html).not.toContain('oauth-picker-allow-missing-payment');
+  });
+
+  it('suppresses fallback Back to channels link while guided Meta Ads eligibility is loading (#10142)', async () => {
+    testState.appConfig = { modules: ['social', 'ads'], channels: { sandbox: false, oauth: ['facebook_page', 'meta_ads'] } };
+    testState.meRole = 'owner';
+    testState.adsAppEnabled = true;
+    testState.finishResponse = {
+      status: 'connected',
+      connections: [{ connectionId: '77777777-7777-4777-8777-777777777771', displayName: 'Trang Hoa Mai', reconnected: false }],
+      failed: [],
+      skipped: 0,
+    };
+
+    let releaseEligible!: () => void;
+    testState.eligibilityGate = new Promise<void>((resolve) => {
+      releaseEligible = resolve;
+    });
+
+    const stEligible = 'H'.repeat(43);
+    const { container } = await mountCallback(
+      `https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-pend&state=${stEligible}`,
+      stEligible,
+      'vi',
+    );
+    // While eligibility is pending, neither the guided card nor the fallback Back to channels link flashes.
+    expect(container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
+    expect(container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels')).toHaveLength(0);
+
+    await act(async () => {
+      releaseEligible();
+      await flushAsync();
+      await flushAsync();
+    });
+    expect(container.querySelector('[data-testid="guided-meta-ads-step"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepOne);
+    await domHarness.teardownScopedDom();
+
+    // When eligibility resolves to false, fallback Back to channels link renders cleanly after loading.
+    testState.qc.clear();
+    testState.meRole = 'member';
+    let releaseIneligible!: () => void;
+    testState.eligibilityGate = new Promise<void>((resolve) => {
+      releaseIneligible = resolve;
+    });
+    const stMember = 'I'.repeat(43);
+    const memberMount = await mountCallback(
+      `https://app.ludy.test/channels/oauth/facebook_page/callback?code=fb-pend-m&state=${stMember}`,
+      stMember,
+      'vi',
+    );
+    expect(memberMount.container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels')).toHaveLength(0);
+
+    await act(async () => {
+      releaseIneligible();
+      await flushAsync();
+      await flushAsync();
+    });
+    expect(memberMount.container.querySelector('[data-testid="guided-meta-ads-step"]')).toBeNull();
+    expect(memberMount.container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/social/channels')).toHaveLength(1);
+  });
+
+  it('shows Step 2/2 pill and Skip for now routing to Channels in guided Meta Ads picker (#10142)', async () => {
+    const selectionId = '88888888-8888-4888-8888-888888888881';
+    testState.provider = 'meta_ads';
+    testState.finishResponse = {
+      status: 'select',
+      selectionId,
+      expiresAt: '2026-12-19T10:10:00.000Z',
+      candidates: [
+        { externalAccountId: 'act_101', displayName: 'TK Quảng cáo 1', alreadyConnected: false, hasPaymentMethod: true },
+        { externalAccountId: 'act_102', displayName: 'TK Quảng cáo 2', alreadyConnected: false, hasPaymentMethod: true },
+      ],
+      connections: [],
+      failed: [],
+      skipped: 0,
+    };
+
+    const st = 'J'.repeat(43);
+    const { container } = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?code=ads-step2&state=${st}`,
+      st,
+      'vi',
+      { origin: 'facebook_page' },
+    );
+
+    const pickerStepBadge = container.querySelector('[data-testid="oauth-picker-step-badge"]');
+    expect(pickerStepBadge?.textContent).toBe(viMessages.social.guidedMetaAdsStepTwo);
+    // Card header does not render a duplicate Step 2/2 badge while the picker is open.
+    expect(container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
+
+    const skipLink = container.querySelector('[data-testid="oauth-picker-cancel"]')!;
+    expect(skipLink.textContent).toBe(viMessages.social.guidedMetaAdsSkip);
+    expect(skipLink.getAttribute('href')).toBe('/hoa-mai/social/channels');
+    expect(skipLink.className).toContain('min-h-11');
+
+    // English SSR check for guided picker props.
+    const enHtml = renderToStaticMarkup(
+      <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+        <SocialOAuthPicker
+          provider="meta_ads"
+          candidates={[{ externalAccountId: 'act_101', displayName: 'Main Ad Account', alreadyConnected: false, hasPaymentMethod: true }]}
+          slug="hoa-mai"
+          pending={false}
+          error={null}
+          stepLabel={enMessages.social.guidedMetaAdsStepTwo}
+          skipLabel={enMessages.social.guidedMetaAdsSkip}
+          cancelTo="/$slug/social/channels"
+          onSubmit={() => undefined}
+        />
+      </IntlProvider>,
+    );
+    expect(enHtml).toContain(enMessages.social.guidedMetaAdsStepTwo);
+    expect(enHtml).toContain(enMessages.social.guidedMetaAdsSkip);
+    expect(enHtml).toContain('href="/hoa-mai/social/channels"');
+  });
+
+  it('renders soft non-error informational state for CHANNEL_NO_ACCOUNTS and access_denied in guided Step 2 while keeping standalone Ads OAuth unchanged (#10142)', async () => {
+    testState.provider = 'meta_ads';
+    testState.finishError = Object.assign(new Error('No ad accounts'), { code: 'CHANNEL_NO_ACCOUNTS' });
+
+    // Guided Step 2 + CHANNEL_NO_ACCOUNTS (VI)
+    const stNoAccVi = 'K'.repeat(43);
+    const noAccVi = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?code=ads-empty&state=${stNoAccVi}`,
+      stNoAccVi,
+      'vi',
+      { origin: 'facebook_page' },
+    );
+    expect(noAccVi.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepTwo);
+    const softNoAcc = noAccVi.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')!;
+    expect(softNoAcc).not.toBeNull();
+    expect(softNoAcc.getAttribute('role')).toBe('status');
+    expect(softNoAcc.textContent).toContain(viMessages.social.guidedMetaAdsNoAccountsTitle);
+    expect(softNoAcc.textContent).toContain(viMessages.social.guidedMetaAdsNoAccountsBody);
+    expect(noAccVi.container.querySelector('[role="alert"]')).toBeNull();
+    const backChannelsBtn = noAccVi.container.querySelector('[data-testid="guided-meta-ads-back-channels"]')!;
+    const goAdsLink = noAccVi.container.querySelector('[data-testid="guided-meta-ads-go-ads"]')!;
+    expect(backChannelsBtn.getAttribute('href')).toBe('/hoa-mai/social/channels');
+    expect(backChannelsBtn.className).toContain('min-h-11');
+    expect(goAdsLink.getAttribute('href')).toBe('/hoa-mai/ads');
+    expect(goAdsLink.className).toContain('min-h-11');
+    expect(noAccVi.container.querySelectorAll('a').filter((a) => a.getAttribute('href') === '/hoa-mai/ads')).toHaveLength(1);
+    await domHarness.teardownScopedDom();
+
+    // Guided Step 2 + CHANNEL_NO_ACCOUNTS (EN)
+    testState.qc.clear();
+    const stNoAccEn = 'L'.repeat(43);
+    const noAccEn = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?code=ads-empty-en&state=${stNoAccEn}`,
+      stNoAccEn,
+      'en',
+      { origin: 'facebook_page' },
+    );
+    expect(noAccEn.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(enMessages.social.guidedMetaAdsStepTwo);
+    expect(noAccEn.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')?.textContent).toContain(enMessages.social.guidedMetaAdsNoAccountsBody);
+    expect(noAccEn.container.querySelector('[role="alert"]')).toBeNull();
+    await domHarness.teardownScopedDom();
+
+    // Guided Step 2 + access_denied (user cancelled on Meta dialog)
+    testState.qc.clear();
+    testState.finishError = null;
+    testState.finishCalls = [];
+    const stCancelGuided = 'N'.repeat(43);
+    const cancelGuided = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?error=access_denied&state=${stCancelGuided}`,
+      stCancelGuided,
+      'vi',
+      { origin: 'facebook_page' },
+    );
+    expect(testState.finishCalls).toEqual([]);
+    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')?.textContent).toBe(viMessages.social.guidedMetaAdsStepTwo);
+    const softCancel = cancelGuided.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')!;
+    expect(softCancel).not.toBeNull();
+    expect(softCancel.getAttribute('role')).toBe('status');
+    expect(softCancel.textContent).toContain(viMessages.social.guidedMetaAdsCancelledTitle);
+    expect(softCancel.textContent).toContain(viMessages.social.guidedMetaAdsCancelledBody);
+    expect(cancelGuided.container.textContent).not.toContain(viMessages.social.oauthCancelled);
+    expect(cancelGuided.container.querySelector('[role="alert"]')).toBeNull();
+    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-back-channels"]')?.getAttribute('href')).toBe('/hoa-mai/social/channels');
+    expect(cancelGuided.container.querySelector('[data-testid="guided-meta-ads-go-ads"]')?.getAttribute('href')).toBe('/hoa-mai/ads');
+    await domHarness.teardownScopedDom();
+
+    // Standalone Ads OAuth + CHANNEL_NO_ACCOUNTS remains an ErrorText alert pointing to /hoa-mai/ads
+    testState.qc.clear();
+    testState.finishError = Object.assign(new Error('No ad accounts'), { code: 'CHANNEL_NO_ACCOUNTS' });
+    const stStandaloneErr = 'O'.repeat(43);
+    const standaloneErr = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?code=ads-solo-err&state=${stStandaloneErr}`,
+      stStandaloneErr,
+      'vi',
+    );
+    expect(standaloneErr.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')).toBeNull();
+    expect(standaloneErr.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
+    expect(standaloneErr.container.querySelector('[role="alert"]')?.textContent).toContain('No ad accounts');
+    expect(standaloneErr.container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/hoa-mai/ads']);
+    await domHarness.teardownScopedDom();
+
+    // Standalone Ads OAuth + access_denied remains standard oauthCancelled notice pointing to /hoa-mai/ads
+    testState.qc.clear();
+    testState.finishError = null;
+    const stStandaloneCancel = 'P'.repeat(43);
+    const standaloneCancel = await mountCallback(
+      `https://app.ludy.test/channels/oauth/meta_ads/callback?error=access_denied&state=${stStandaloneCancel}`,
+      stStandaloneCancel,
+      'vi',
+    );
+    expect(standaloneCancel.container.querySelector('[data-testid="guided-meta-ads-soft-state"]')).toBeNull();
+    expect(standaloneCancel.container.querySelector('[data-testid="guided-meta-ads-step-badge"]')).toBeNull();
+    expect(standaloneCancel.container.textContent).toContain(viMessages.social.oauthCancelled);
+    expect(standaloneCancel.container.querySelectorAll('a').map((a) => a.getAttribute('href'))).toEqual(['/hoa-mai/ads']);
   });
 });
