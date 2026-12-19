@@ -264,7 +264,7 @@ export async function snapshotPeriodCarryForward(
   if (completedIncompletePatterns.length > 0) {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     for (const pattern of completedIncompletePatterns) {
-      await ctx.trx
+      let dismissQuery = ctx.trx
         .updateTable('ludy_finance.period_carry_forward')
         .set({
           status: 'dismissed',
@@ -275,9 +275,14 @@ export async function snapshotPeriodCarryForward(
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', legalEntityId)
         .where('from_month', '=', fromMonth)
-        .where('status', '=', 'open')
-        .where('source_ref', 'like', pattern)
-        .execute();
+        .where('status', '=', 'open');
+      if (pattern.endsWith('%')) {
+        const escaped = pattern.slice(0, -1).replaceAll('\\', '\\\\').replaceAll('_', '\\_').replaceAll('%', '\\%') + '%';
+        dismissQuery = dismissQuery.where(sql<boolean>`source_ref LIKE ${escaped} ESCAPE '\\'`);
+      } else {
+        dismissQuery = dismissQuery.where('source_ref', '=', pattern);
+      }
+      await dismissQuery.execute();
     }
   }
 
@@ -324,7 +329,7 @@ export async function snapshotPeriodCarryForward(
           resolved_by: null,
         })
         .where(
-          sql<boolean>`ludy_finance.period_carry_forward.status = 'open' OR (ludy_finance.period_carry_forward.status = 'dismissed' AND COALESCE((ludy_finance.period_carry_forward.metadata ->> 'supersededByUnlock')::boolean, false) = true)`,
+          sql<boolean>`ludy_finance.period_carry_forward.status = 'open' OR (ludy_finance.period_carry_forward.status = 'dismissed' AND (COALESCE((ludy_finance.period_carry_forward.metadata ->> 'supersededByUnlock')::boolean, false) = true OR COALESCE((ludy_finance.period_carry_forward.metadata ->> 'resolvedByRetry')::boolean, false) = true))`,
         ),
     )
     .execute();
@@ -642,6 +647,7 @@ export const carryForwardRetry = defineCommand({
       .select('locked_through')
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
+      .forShare()
       .executeTakeFirst();
 
     const bounds = monthBounds(input.fromMonth);
