@@ -962,7 +962,7 @@ describe('CatchUpCard (#10218)', () => {
     queryHarness.statusState.refetch = vi.fn(() => refetchDeferred.promise);
     queryHarness.statusState.isError = true;
     queryHarness.statusState.isFetching = false;
-    queryHarness.statusState.error = makeQueryError('network', { epoch: runtimeHarness.epoch });
+    queryHarness.statusState.error = makeQueryError('refused', { epoch: runtimeHarness.epoch });
     driver.render(props);
 
     const retryBtn = findSecondaryButtonByLabel(driver.tree(), t('meetings.prep.retry'));
