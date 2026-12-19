@@ -181,13 +181,11 @@ function NewAdvanceSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
-  const createdAdvanceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
-    createdAdvanceIdRef.current = null;
     setPartyId('');
     setAdvanceDate(defaultDate);
     setDueDate('');
@@ -215,25 +213,22 @@ function NewAdvanceSheet({
     setSubmitError(null);
     if (!validate()) return;
     setSubmittingMode(submitForApproval ? 'approve' : 'draft');
+    let createdId: string | null = null;
     try {
-      let advanceId = createdAdvanceIdRef.current;
-      if (!advanceId) {
-        const created = await client.advanceRequests.create({
-          partyId,
-          advanceDate,
-          dueDate: dueDate || null,
-          amount: normalizeMoneyInput(amount),
-          payoutAccount,
-          purpose: purpose.trim(),
-          ...(legalEntityId ? { legalEntityId } : {}),
-        });
-        advanceId = created.id;
-        createdAdvanceIdRef.current = advanceId;
-      }
+      const created = await client.advanceRequests.create({
+        partyId,
+        advanceDate,
+        dueDate: dueDate || null,
+        amount: normalizeMoneyInput(amount),
+        payoutAccount,
+        purpose: purpose.trim(),
+        ...(legalEntityId ? { legalEntityId } : {}),
+      });
+      createdId = created.id;
       if (submitForApproval) {
         await client.inbox.request({
           command: 'finance.advance_request.approve',
-          input: { advanceId },
+          input: { advanceId: created.id },
           idempotencyKey: crypto.randomUUID(),
         });
       }
@@ -244,7 +239,14 @@ function NewAdvanceSheet({
       onOpenChange(false);
       onCompleted(submitForApproval ? t('feedback.advanceSubmitted') : t('feedback.advanceDraftCreated'));
     } catch (err) {
-      setSubmitError(errorMessage(err));
+      if (createdId) {
+        // Draft was already persisted; close sheet and refresh so the user submits the saved draft without duplicates or stale edits.
+        await queryClient.invalidateQueries({ queryKey: orpc.advanceRequests.list.key() });
+        onOpenChange(false);
+        onCompleted(`${t('feedback.advanceDraftCreated')} (${errorMessage(err)})`);
+      } else {
+        setSubmitError(errorMessage(err));
+      }
     } finally {
       setSubmittingMode(null);
     }
@@ -483,13 +485,11 @@ function NewExpenseClaimSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittingMode, setSubmittingMode] = useState<'draft' | 'approve' | null>(null);
   const wasOpenRef = useRef(false);
-  const createdClaimIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
-    createdClaimIdRef.current = null;
     setKind(initialKind);
     setAdvanceId(initialAdvance?.id ?? '');
     setPartyId(initialAdvance?.partyId ?? '');
@@ -515,8 +515,15 @@ function NewExpenseClaimSheet({
   );
 
   useEffect(() => {
-    setDeltaMode(deltaPreview.suggestedDeltaMode);
-  }, [deltaPreview.suggestedDeltaMode]);
+    setDeltaMode((current) => {
+      if (kind === 'direct_reimbursement') return 'payout_now';
+      if (deltaPreview.direction === 'exact') return 'none';
+      if (deltaPreview.direction === 'refund') {
+        return current === 'refund_now' || current === 'keep_open' ? current : deltaPreview.suggestedDeltaMode;
+      }
+      return 'payout_now';
+    });
+  }, [kind, deltaPreview.direction, deltaPreview.suggestedDeltaMode]);
 
   const needsPayoutAccount =
     kind === 'direct_reimbursement' || deltaMode === 'refund_now' || deltaMode === 'payout_now';
@@ -570,41 +577,38 @@ function NewExpenseClaimSheet({
     if (!validate(submitForApproval)) return;
     const effectivePartyId = kind === 'advance_settlement' ? (selectedAdvance?.partyId ?? partyId) : partyId;
     setSubmittingMode(submitForApproval ? 'approve' : 'draft');
+    let createdId: string | null = null;
     try {
-      let claimId = createdClaimIdRef.current;
-      if (!claimId) {
-        const created = await client.expenseClaims.create({
-          partyId: effectivePartyId,
-          kind,
-          advanceId: kind === 'advance_settlement' ? advanceId : null,
-          claimDate,
-          title: title.trim(),
-          deltaMode,
-          payoutAccount: needsPayoutAccount ? payoutAccount : null,
-          lines: lines.map((line) => ({
-            expenseDate: line.expenseDate || claimDate,
-            description: line.description.trim(),
-            expenseAccount: line.expenseAccount,
-            amountNet: normalizeMoneyInput(line.amountNet || '0'),
-            vatAmount: normalizeMoneyInput(line.vatAmount || '0'),
-            vatDeductible: line.vatDeductible,
-            paymentMethod: line.paymentMethod,
-            vendorName: line.vendorName.trim() || null,
-            vendorTaxCode: line.vendorTaxCode.trim() || null,
-            invoiceSeries: line.invoiceSeries.trim() || null,
-            invoiceNumber: line.invoiceNumber.trim() || null,
-            invoiceDate: line.invoiceDate.trim() || null,
-          })),
-          ...(legalEntityId ? { legalEntityId } : {}),
-        });
-        claimId = created.id;
-        createdClaimIdRef.current = claimId;
-      }
+      const created = await client.expenseClaims.create({
+        partyId: effectivePartyId,
+        kind,
+        advanceId: kind === 'advance_settlement' ? advanceId : null,
+        claimDate,
+        title: title.trim(),
+        deltaMode,
+        payoutAccount: needsPayoutAccount ? payoutAccount : null,
+        lines: lines.map((line) => ({
+          expenseDate: line.expenseDate || claimDate,
+          description: line.description.trim(),
+          expenseAccount: line.expenseAccount,
+          amountNet: normalizeMoneyInput(line.amountNet || '0'),
+          vatAmount: normalizeMoneyInput(line.vatAmount || '0'),
+          vatDeductible: line.vatDeductible,
+          paymentMethod: line.paymentMethod,
+          vendorName: line.vendorName.trim() || null,
+          vendorTaxCode: line.vendorTaxCode.trim() || null,
+          invoiceSeries: line.invoiceSeries.trim() || null,
+          invoiceNumber: line.invoiceNumber.trim() || null,
+          invoiceDate: line.invoiceDate.trim() || null,
+        })),
+        ...(legalEntityId ? { legalEntityId } : {}),
+      });
+      createdId = created.id;
       if (submitForApproval) {
         await client.inbox.request({
           command: 'finance.expense_claim.approve',
           input: {
-            claimId,
+            claimId: created.id,
             acknowledgeNonCashVatRisk: evaluation.hasVatNonCashRisk ? acknowledgeNonCashVatRisk : false,
           },
           idempotencyKey: crypto.randomUUID(),
@@ -618,7 +622,14 @@ function NewExpenseClaimSheet({
       onOpenChange(false);
       onCompleted(submitForApproval ? t('feedback.claimSubmitted') : t('feedback.claimDraftCreated'));
     } catch (err) {
-      setSubmitError(errorMessage(err));
+      if (createdId) {
+        // Draft was already persisted; close sheet and refresh so the user submits the saved draft without duplicates or stale edits.
+        await queryClient.invalidateQueries({ queryKey: orpc.expenseClaims.list.key() });
+        onOpenChange(false);
+        onCompleted(`${t('feedback.claimDraftCreated')} (${errorMessage(err)})`);
+      } else {
+        setSubmitError(errorMessage(err));
+      }
     } finally {
       setSubmittingMode(null);
     }
@@ -1191,14 +1202,24 @@ export function AccountingAdvancesPage() {
     staleTime: 60_000,
   });
 
+  const submitKeysRef = useRef<Map<string, string>>(new Map());
+  const getSubmitKey = (scope: string): string => {
+    const existing = submitKeysRef.current.get(scope);
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    submitKeysRef.current.set(scope, created);
+    return created;
+  };
+
   const submitAdvanceMutation = useMutation({
     mutationFn: async (advanceId: string) =>
       client.inbox.request({
         command: 'finance.advance_request.approve',
         input: { advanceId },
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: getSubmitKey(`advance:${advanceId}`),
       }),
-    onSuccess: async () => {
+    onSuccess: async (_data, advanceId) => {
+      submitKeysRef.current.delete(`advance:${advanceId}`);
       setFeedbackError(null);
       setFeedbackNotice(t('feedback.advanceSubmitted'));
       await Promise.all([
@@ -1230,9 +1251,10 @@ export function AccountingAdvancesPage() {
       client.inbox.request({
         command: 'finance.expense_claim.approve',
         input: vars,
-        idempotencyKey: crypto.randomUUID(),
+        idempotencyKey: getSubmitKey(`claim:${vars.claimId}:${vars.acknowledgeNonCashVatRisk ? 'ack' : 'noack'}`),
       }),
-    onSuccess: async () => {
+    onSuccess: async (_data, vars) => {
+      submitKeysRef.current.delete(`claim:${vars.claimId}:${vars.acknowledgeNonCashVatRisk ? 'ack' : 'noack'}`);
       setFeedbackError(null);
       setFeedbackNotice(t('feedback.claimSubmitted'));
       await Promise.all([
