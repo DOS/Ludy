@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Stage 38B Slice 3 (#10096): /kiosk shared terminal, rotating branch QR,
 // paired device admin, PIN-free offline queue, manager offline review queue, self PIN card, and Vy watches.
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +22,7 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { isReservedNonOrgSlug, parseOrgPathname } from '../src/lib/org-path.ts';
 import { hrWatchHref, hrWatchStatus, hrWatchesToTasks } from '../src/lib/vy-hr-watches.ts';
+import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -57,6 +58,13 @@ vi.mock('../src/lib/api.ts', async () => {
     isStepUpRequired: () => false,
   };
 });
+
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
 
 const {
   HrKioskPage,
@@ -273,6 +281,134 @@ describe('HR Stage 38B Slice 3: Kiosk Web UI & Rotating QR (#10096)', () => {
     );
     expect(offlineBootHtml).toContain('data-testid="hr-kiosk-screen"');
     expect(offlineBootHtml).toContain('data-testid="hr-kiosk-pin-card"');
+  });
+
+  it('clears statusLoading after a 404 revoked token so re-pairing works cleanly without getting stuck', async () => {
+    const domHarness = createScopedDomHarness();
+    const savedLocation = (globalThis as Record<string, unknown>).location;
+    const hadLocation = 'location' in globalThis;
+    const savedHistory = (globalThis as Record<string, unknown>).history;
+    const hadHistory = 'history' in globalThis;
+    const savedLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    const hadLocalStorage = 'localStorage' in globalThis;
+    const savedFetch = globalThis.fetch;
+
+    const REVOKED_TOKEN = 'ludy_kiosk_revoked_token_12345678';
+    const FRESH_TOKEN = 'ludy_kiosk_fresh_token_1234567890';
+    const store = new Map<string, string>();
+    const memoryStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const token = headers['x-ludy-kiosk-token'] ?? '';
+      if (url.endsWith('/api/hr/kiosk/status') && token === REVOKED_TOKEN) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ code: 'NOT_FOUND', message: 'Device token revoked' }),
+        } as unknown as Response;
+      }
+      if (url.endsWith('/api/hr/kiosk/status') && token === FRESH_TOKEN) {
+        const nextStatus: HrKioskEdgeStatusResult = {
+          orgName: 'Cong ty ABC',
+          branchName: 'Chi nhanh Quan 7',
+          branchCode: 'Q7',
+          deviceName: 'Tablet Q7',
+          serverNow: '2026-12-19T01:00:15.000Z',
+          pinEnabled: true,
+          qrEnabled: false,
+        };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => nextStatus,
+        } as unknown as Response;
+      }
+      return {
+        ok: false,
+        status: 500,
+        json: async () => ({ code: 'INTERNAL', message: 'Unexpected call' }),
+      } as unknown as Response;
+    });
+
+    try {
+      const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+      (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+      (globalThis as Record<string, unknown>).location = { hash: '', search: '', pathname: '/kiosk' };
+      (globalThis as Record<string, unknown>).history = { replaceState: vi.fn() };
+      (globalThis as Record<string, unknown>).localStorage = memoryStorage;
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      setActiveLocale('vi');
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const flush = async () => {
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      };
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={cache.current}>
+            <I18nProvider>
+              <HrKioskPage initialDeviceToken={REVOKED_TOKEN} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+        await flush();
+      });
+
+      // After 404 on revoked token, unpaired screen is rendered and submit button is enabled (never wedged loading).
+      expect(container.querySelector('[data-testid="hr-kiosk-unpaired"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="hr-kiosk-revoked-alert"]')).not.toBeNull();
+      const submitBtn = container.querySelector('[data-testid="hr-kiosk-pair-submit"]');
+      expect(submitBtn).not.toBeNull();
+      expect(submitBtn?.disabled).toBe(false);
+      expect(submitBtn?.getAttribute('aria-busy')).toBeNull();
+      expect(submitBtn?.getAttribute('data-loading')).toBeNull();
+
+      // Re-pair with a fresh token and verify the status request fires and transitions to the paired screen.
+      const pairInput = container.querySelector('[data-testid="hr-kiosk-pair-input"]');
+      const pairForm = container.querySelector('[data-testid="hr-kiosk-pair-form"]');
+      expect(pairInput).not.toBeNull();
+      expect(pairForm).not.toBeNull();
+      const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+
+      await act(async () => {
+        valueSetter?.call(pairInput, FRESH_TOKEN);
+        pairInput!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        await flush();
+      });
+      await act(async () => {
+        pairForm!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+        await flush();
+      });
+
+      expect(container.querySelector('[data-testid="hr-kiosk-screen"]')).not.toBeNull();
+      expect(container.textContent).toContain('Chi nhanh Quan 7');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.fetch = savedFetch;
+      if (hadLocalStorage) (globalThis as Record<string, unknown>).localStorage = savedLocalStorage;
+      else delete (globalThis as Record<string, unknown>).localStorage;
+      if (hadHistory) (globalThis as Record<string, unknown>).history = savedHistory;
+      else delete (globalThis as Record<string, unknown>).history;
+      if (hadLocation) (globalThis as Record<string, unknown>).location = savedLocation;
+      else delete (globalThis as Record<string, unknown>).location;
+      await domHarness.teardownScopedDom();
+    }
   });
 
   it('scopes non-admin branch managers strictly to their managed work locations', () => {

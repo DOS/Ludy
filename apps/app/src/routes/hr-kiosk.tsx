@@ -373,9 +373,13 @@ export function HrKioskPage({
         setOfflineQueue([]);
       }
       sessionEpochRef.current += 1;
+      statusFetchingEpochRef.current = null;
       lastQrRefreshKeyRef.current = null;
       setDeviceToken(hashToken);
       setStatus(null);
+      setStatusLoading(false);
+      setSyncing(false);
+      setPunching(false);
       setQrState(null);
       writeStoredDeviceToken(safeLocalStorage(), hashToken);
       setQrDisabled(false);
@@ -400,7 +404,7 @@ export function HrKioskPage({
     meta.content = 'noindex, nofollow';
     document.head.appendChild(meta);
     return () => {
-      meta.remove();
+      meta.parentNode?.removeChild(meta);
     };
   }, []);
 
@@ -474,6 +478,7 @@ export function HrKioskPage({
 
   const clearDeviceSessionState = useCallback((markRevoked: boolean) => {
     sessionEpochRef.current += 1;
+    statusFetchingEpochRef.current = null;
     lastQrRefreshKeyRef.current = null;
     const storage = safeLocalStorage();
     writeStoredDeviceToken(storage, null);
@@ -484,6 +489,9 @@ export function HrKioskPage({
     setSyncNotice(null);
     setDeviceToken(null);
     setStatus(null);
+    setStatusLoading(false);
+    setSyncing(false);
+    setPunching(false);
     setQrState(null);
     setQrDisabled(false);
     setQrOfflinePaused(false);
@@ -850,8 +858,12 @@ export function HrKioskPage({
       setOfflineQueue([]);
     }
     sessionEpochRef.current += 1;
+    statusFetchingEpochRef.current = null;
     lastQrRefreshKeyRef.current = null;
     setStatus(null);
+    setStatusLoading(false);
+    setSyncing(false);
+    setPunching(false);
     setQrState(null);
     setPairingInput('');
     setPairingError(null);
