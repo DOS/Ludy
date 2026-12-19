@@ -22,10 +22,12 @@ import {
   type SpreadsheetColumnDef,
 } from '../lib/project-spreadsheet.ts';
 import {
+  PROJECT_DISPLAY_DENSITIES,
   PROJECT_DISPLAY_PROPERTIES,
   PROJECT_GROUP_BY_VALUES,
   PROJECT_SWIMLANE_BY_VALUES,
   hasNonDefaultDisplayPrefs,
+  type ProjectDisplayDensity,
   type ProjectDisplayPrefs,
   type ProjectDisplayPrefsActions,
   type ProjectDisplayProperty,
@@ -36,6 +38,7 @@ import {
 type DisplayPropertyLabelKey = `display.props.${ProjectDisplayProperty}`;
 type GroupByLabelKey = `display.groupByOptions.${ProjectGroupBy}`;
 type SwimlaneByLabelKey = `display.swimlaneByOptions.${ProjectSwimlaneBy}`;
+type DensityLabelKey = `display.densityOptions.${ProjectDisplayDensity}`;
 
 const PROPERTY_LABEL_KEYS: Record<ProjectDisplayProperty, DisplayPropertyLabelKey> = {
   id: 'display.props.id',
@@ -66,6 +69,11 @@ const SWIMLANE_BY_LABEL_KEYS: Record<ProjectSwimlaneBy, SwimlaneByLabelKey> = {
   priority: 'display.swimlaneByOptions.priority',
   assignee: 'display.swimlaneByOptions.assignee',
   milestone: 'display.swimlaneByOptions.milestone',
+};
+
+const DENSITY_LABEL_KEYS: Record<ProjectDisplayDensity, DensityLabelKey> = {
+  comfortable: 'display.densityOptions.comfortable',
+  compact: 'display.densityOptions.compact',
 };
 
 const BOARD_GROUP_BY_OPTIONS: readonly ProjectGroupBy[] = [
@@ -284,6 +292,37 @@ export function ProjectDisplayPanel({
               </NativeSelect>
             </div>
           )}
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0 text-xs text-muted-foreground">{t('display.density')}</span>
+            <div
+              role="group"
+              aria-label={t('display.density')}
+              data-testid="display-density-group"
+              className="inline-flex w-40 rounded-md border border-border bg-muted/40 p-0.5"
+            >
+              {PROJECT_DISPLAY_DENSITIES.map((option) => {
+                const active = prefs.density === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`display-density-${option}`}
+                    onClick={() => actions.setDensity?.(option)}
+                    className={cn(
+                      'inline-flex min-h-11 flex-1 items-center justify-center rounded-sm px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                      active
+                        ? 'bg-background text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t(DENSITY_LABEL_KEYS[option])}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {sortOptions && sortOptions.length > 0 && onSortChange && (
             <div className="flex items-center justify-between gap-2">

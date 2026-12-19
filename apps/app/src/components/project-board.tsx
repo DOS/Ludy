@@ -72,6 +72,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { TASK_STATUSES, taskDueFromDay, type TaskStatus } from '../lib/agents.ts';
 import { browserTimeZone } from '../lib/my-work.ts';
 import { isOptimisticTaskPending } from '../lib/project-optimistic.ts';
+import { isImeComposingEvent } from '../lib/project-board-shortcuts.ts';
 import { useRootAssigneeLabel } from '../lib/root-assignee.ts';
 import {
   COLUMN_COLOR_DOT_CLASS,
@@ -270,6 +271,7 @@ function QuickAddTask({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (isImeComposingEvent(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       reset();
@@ -587,6 +589,7 @@ function StoryPointsChip({
       onSubmit={commit}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e: KeyboardEvent<HTMLFormElement>) => {
+        if (isImeComposingEvent(e)) return;
         if (e.key === 'Escape') {
           e.stopPropagation();
           restoreFocusRef.current = true;
@@ -1417,6 +1420,7 @@ function TaskBoardCard({
   const [menuOpen, setMenuOpen] = useState(false);
   const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
   const draggable = canEdit && !task.checkedOut && !pendingCreate;
+  const isCompact = displayPrefs.density === 'compact';
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
   const cardBranchName =
     githubEnabled && displayPrefs.properties.github && task.taskKey
@@ -1441,6 +1445,7 @@ function TaskBoardCard({
       data-vt-task-id={task.id}
       data-task-status={task.status}
       data-column-id={resolvedColumnId ?? undefined}
+      data-density={displayPrefs.density}
       data-pending-create={pendingCreate ? 'true' : undefined}
       aria-busy={pendingCreate ? 'true' : undefined}
       data-dragging={dragging ? 'true' : undefined}
@@ -1456,7 +1461,9 @@ function TaskBoardCard({
       onDragEnd={onDragEnd}
       onDragOver={onDragOverCard}
       onDrop={onDropOnCard}
-      className={`vt-card group rounded-lg border border-border bg-card p-3 transition-[transform,opacity,border-color,box-shadow] duration-150 hover:border-foreground/25 ${
+      className={`vt-card group rounded-lg border border-border bg-card ${
+        isCompact ? 'p-3 md:p-2' : 'p-3'
+      } transition-[transform,opacity,border-color,box-shadow] duration-150 hover:border-foreground/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
       } ${dragging ? 'opacity-60 shadow-sm border-primary/60 motion-safe:rotate-1 motion-safe:scale-[1.01]' : pendingCreate ? 'opacity-85' : ''} ${
         selected ? 'border-primary/60 bg-primary/5 ring-1 ring-primary' : ''
@@ -1646,7 +1653,7 @@ function TaskBoardCard({
         )}
       </div>
 
-      <div className="mt-2.5">
+      <div className={isCompact ? 'mt-2.5 md:mt-1.5' : 'mt-2.5'}>
         <TaskMetaBadges
           task={task}
           projectId={projectId}
@@ -1874,6 +1881,7 @@ export function ProjectBoardView({
   const tt = useTranslations('tasks');
   const rootAssignee = useRootAssigneeLabel();
   const f = useFormat();
+  const isCompact = displayPrefs.density === 'compact';
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [overBucketKey, setOverBucketKey] = useState<string | null>(null);
@@ -2411,10 +2419,10 @@ export function ProjectBoardView({
           isCollapsed
             ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
             : opts?.compactWidth
-              ? 'p-2.5 md:w-72 md:shrink-0'
+              ? `${isCompact ? 'p-2.5 md:p-2' : 'p-2.5'} md:w-72 md:shrink-0`
               : hasCollapsedColumns
-                ? 'p-2.5 md:min-w-64 md:flex-1'
-                : 'p-2.5 md:w-72 md:shrink-0'
+                ? `${isCompact ? 'p-2.5 md:p-2' : 'p-2.5'} md:min-w-64 md:flex-1`
+                : `${isCompact ? 'p-2.5 md:p-2' : 'p-2.5'} md:w-72 md:shrink-0`
         } ${isOver ? 'border-primary bg-primary/8 ring-2 ring-primary/40 shadow-xs' : 'border-border'}`}
       >
         {isCollapsed ? (
@@ -2450,7 +2458,7 @@ export function ProjectBoardView({
           </div>
         ) : (
           <>
-            <header className="mb-2.5 flex items-center justify-between gap-1.5 px-1">
+            <header className={`${isCompact ? 'mb-2.5 md:mb-1.5' : 'mb-2.5'} flex items-center justify-between gap-1.5 px-1`}>
               <div className="flex min-w-0 items-center gap-2">
                 <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
                 <h2 className="truncate text-xs font-semibold text-foreground">{bucket.label}</h2>
@@ -2483,7 +2491,7 @@ export function ProjectBoardView({
               </div>
             </header>
 
-            <ul className="space-y-2" aria-label={bucket.label}>
+            <ul className={isCompact ? 'space-y-2 md:space-y-1.5' : 'space-y-2'} aria-label={bucket.label}>
               {items.length === 0 ? (
                 <li className="rounded-lg border border-dashed border-border/70 px-3 py-5 text-center text-xs text-muted-foreground">
                   {t('board.emptyColumn')}
@@ -2586,12 +2594,15 @@ export function ProjectBoardView({
         data-testid={indentedChild ? 'list-sub-issue-row' : 'project-list-row'}
         data-task-id={task.id}
         data-vt-task-id={task.id}
+        data-density={displayPrefs.density}
         data-pending-create={pendingCreate ? 'true' : undefined}
         aria-busy={pendingCreate ? 'true' : undefined}
         data-task-status={task.status}
         data-kbd-active={rowKbdActive ? 'true' : undefined}
         tabIndex={rowKbdActive ? 0 : -1}
-        className={`vt-card group flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-1.5 transition-colors hover:bg-muted/30 sm:flex-nowrap ${
+        className={`project-list-row vt-card group flex min-h-11 flex-wrap items-center justify-between gap-2 ${
+          isCompact ? 'px-3 py-1.5 md:min-h-9 md:px-2.5 md:py-1' : 'px-3 py-1.5'
+        } transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:flex-nowrap ${
           pendingCreate ? 'opacity-85' : ''
         } ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''
@@ -3037,7 +3048,7 @@ export function ProjectBoardView({
               )}
             </div>
           ) : (
-            <div data-testid="project-board" className="min-w-0 space-y-4">
+            <div data-testid="project-board" data-density={displayPrefs.density} className="min-w-0 space-y-4">
               {boardSwimlanes.map((lane) => {
                 const isLaneCollapsed = collapsedSwimlaneKeys.includes(lane.key);
                 const laneDotClass = lane.dotClass ?? 'bg-muted-foreground/50';
@@ -3137,11 +3148,13 @@ export function ProjectBoardView({
                                   onDrop={(e) =>
                                     handleDropOnSwimlaneStatusBucket(e, bucket, lane.key, lane.seedPatch, lane.readOnly)
                                   }
-                                  className={`project-board-column flex min-w-0 flex-col rounded-xl border bg-muted/35 p-2.5 transition-colors max-md:w-[82vw] max-md:max-w-[310px] max-md:shrink-0 max-md:snap-start md:w-72 md:shrink-0 ${
+                                  className={`project-board-column flex min-w-0 flex-col rounded-xl border bg-muted/35 ${
+                                    isCompact ? 'p-2.5 md:p-2' : 'p-2.5'
+                                  } transition-colors max-md:w-[82vw] max-md:max-w-[310px] max-md:shrink-0 max-md:snap-start md:w-72 md:shrink-0 ${
                                     isOver ? 'border-primary bg-primary/8 ring-2 ring-primary/40 shadow-xs' : 'border-border'
                                   }`}
                                 >
-                                  <header className="mb-2 flex items-center justify-between gap-1.5 px-1">
+                                  <header className={`${isCompact ? 'mb-2 md:mb-1.5' : 'mb-2'} flex items-center justify-between gap-1.5 px-1`}>
                                     <div className="flex min-w-0 items-center gap-2">
                                       <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
                                       <h3 className="truncate text-xs font-semibold text-foreground">{title}</h3>
@@ -3150,7 +3163,7 @@ export function ProjectBoardView({
                                       {items.length}
                                     </Badge>
                                   </header>
-                                  <ul className="space-y-2" aria-label={title}>
+                                  <ul className={isCompact ? 'space-y-2 md:space-y-1.5' : 'space-y-2'} aria-label={title}>
                                     {items.length === 0 ? (
                                       <li className="rounded-lg border border-dashed border-border/70 px-3 py-4 text-center text-xs text-muted-foreground">
                                         {t('board.emptyColumn')}
@@ -3299,6 +3312,7 @@ export function ProjectBoardView({
                 ref={boardScrollRef}
                 onScroll={handleBoardScroll}
                 data-testid="project-board"
+                data-density={displayPrefs.density}
                 className="max-md:flex max-md:flex-nowrap max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:gap-3 max-md:pb-2 md:flex md:flex-row md:gap-3 md:overflow-x-auto md:pb-2"
               >
                 {dynamicBoardBuckets.map((colBucket) => renderDynamicBoardColumn(colBucket))}
@@ -3365,6 +3379,7 @@ export function ProjectBoardView({
             ref={boardScrollRef}
             onScroll={handleBoardScroll}
             data-testid="project-board"
+            data-density={displayPrefs.density}
             className={
               hasCustomColumns || hasCollapsedColumns
                 ? 'max-md:flex max-md:flex-nowrap max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:gap-3 max-md:pb-2 md:flex md:flex-row md:gap-3 md:overflow-x-auto md:pb-2'
@@ -3415,10 +3430,12 @@ export function ProjectBoardView({
                   isCollapsed
                     ? 'p-1.5 md:w-12 md:shrink-0 md:items-center md:py-2.5'
                     : hasCustomColumns
-                      ? 'p-2.5 md:w-80 md:shrink-0'
+                      ? `${isCompact ? 'p-2.5 md:p-2' : 'p-2.5'} md:w-80 md:shrink-0`
                       : hasCollapsedColumns
-                        ? 'p-2.5 md:min-w-64 md:flex-1'
-                        : 'p-2.5'
+                        ? `${isCompact ? 'p-2.5 md:p-2' : 'p-2.5'} md:min-w-64 md:flex-1`
+                        : isCompact
+                          ? 'p-2.5 md:p-2'
+                          : 'p-2.5'
                 } ${
                   isOver
                     ? 'border-primary bg-primary/8 ring-2 ring-primary/40 shadow-xs'
@@ -3478,7 +3495,7 @@ export function ProjectBoardView({
                   </div>
                 ) : (
                 <>
-                <header className="mb-2.5 flex items-center justify-between gap-1.5 px-1">
+                <header className={`${isCompact ? 'mb-2.5 md:mb-1.5' : 'mb-2.5'} flex items-center justify-between gap-1.5 px-1`}>
                   <div className="flex min-w-0 items-center gap-2">
                     <span className={`size-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
                     <Tooltip>
@@ -3531,7 +3548,7 @@ export function ProjectBoardView({
                   </div>
                 </header>
 
-                <ul className="space-y-2" aria-label={title}>
+                <ul className={isCompact ? 'space-y-2 md:space-y-1.5' : 'space-y-2'} aria-label={title}>
                   {items.length === 0 ? (
                     <li className="rounded-lg border border-dashed border-border/70 px-3 py-5 text-center text-xs text-muted-foreground">
                       {t('board.emptyColumn')}
@@ -3646,7 +3663,7 @@ export function ProjectBoardView({
         </div>
         )
       ) : (
-        <div className="space-y-3" data-testid="project-list">
+        <div className="space-y-3" data-testid="project-list" data-density={displayPrefs.density}>
           {hasAnyHierarchy && (
             <div className="flex flex-wrap items-center justify-end gap-2">
               <InlinePopoverSelect<SubIssueListMode>

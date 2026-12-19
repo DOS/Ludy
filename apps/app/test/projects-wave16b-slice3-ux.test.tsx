@@ -10,6 +10,7 @@ import type { ProjectMilestone, ProjectSeat, ProjectTaskCard } from '@ludy/kerne
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   isEditableShortcutTarget,
+  isImeComposingEvent,
   resolveProjectBoardShortcutAction,
   stepActiveTaskIndex,
   type ShortcutTargetLike,
@@ -176,6 +177,23 @@ describe('Wave 16B Slice 3: keyboard shortcuts helpers (#7977)', () => {
     // Enter on a native button/link should not be hijacked.
     expect(resolveProjectBoardShortcutAction({ key: 'Enter', target: mockTarget({ tagName: 'BUTTON' }) })).toBeNull();
     expect(resolveProjectBoardShortcutAction({ key: 'Enter', target: mockTarget({ tagName: 'A' }) })).toBeNull();
+
+    // Active Vietnamese Telex/VNI IME composition events must never fire shortcuts (#10253).
+    expect(isImeComposingEvent({ key: 'c', isComposing: true })).toBe(true);
+    expect(isImeComposingEvent({ key: 'c', keyCode: 229 })).toBe(true);
+    expect(isImeComposingEvent({ key: 'Process' })).toBe(true);
+    expect(isImeComposingEvent({ key: 'Dead' })).toBe(true);
+    expect(isImeComposingEvent({ key: 'c', nativeEvent: { isComposing: true } })).toBe(true);
+    expect(isImeComposingEvent({ key: 'c', nativeEvent: { keyCode: 229 } })).toBe(true);
+    expect(isImeComposingEvent({ key: 'c', isComposing: false, keyCode: 67 })).toBe(false);
+
+    expect(resolveProjectBoardShortcutAction({ key: 'c', isComposing: true, target: bodyTarget })).toBeNull();
+    expect(resolveProjectBoardShortcutAction({ key: 'j', keyCode: 229, target: bodyTarget })).toBeNull();
+    expect(resolveProjectBoardShortcutAction({ key: 'Process', target: bodyTarget })).toBeNull();
+    expect(resolveProjectBoardShortcutAction({ key: 'Dead', target: bodyTarget })).toBeNull();
+    expect(
+      resolveProjectBoardShortcutAction({ key: '?', shiftKey: true, isComposing: true, target: bodyTarget }),
+    ).toBeNull();
   });
 
   it('steps active task index cleanly within bounds', () => {

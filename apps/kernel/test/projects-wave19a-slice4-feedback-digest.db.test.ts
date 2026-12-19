@@ -335,7 +335,7 @@ suite('projects wave 19A slice 4 @Vy client portal feedback digest (#8704)', () 
     expect(aiDigest.items[0]?.sourceFeedbackId).toBe(changesFbId);
     expect(aiDigest.items[0]?.authorName).toBe('Anh Tuấn');
 
-    // Poisoned/ungrounded output triggers leak_refused and refunds DraftBudget ticket
+    // Poisoned/ungrounded output triggers leak_refused and RETAINS DraftBudget per-minute charge (#8722 Req #7)
     const poisonedReader = new InboxReader(
       { baseURL: 'http://localhost', apiKey: 'test-key', model: 'test-model' },
       {
@@ -367,9 +367,41 @@ suite('projects wave 19A slice 4 @Vy client portal feedback digest (#8704)', () 
     expect(refused.fallbackReason).toBe('leak_refused');
     expect(refused.tainted).toBe(true);
 
-    // Ticket was refunded so subsequent happy AI call succeeds
-    const recovered = await preparePortalFeedbackDigest(
+    // Per-minute ticket was retained after the completed model call: immediate retry is rate-limited without calling AI
+    const callsBeforeRateLimited = modelCalled;
+    const rateLimited = await preparePortalFeedbackDigest(
       projectPortalAi(happyReader, tightBudget),
+      orgA.orgId,
+      memberA.userId,
+      memberSource,
+      'vi',
+    );
+    expect(rateLimited.source).toBe('deterministic');
+    expect(rateLimited.fallbackReason).toBe('unavailable');
+    expect(modelCalled).toBe(callsBeforeRateLimited);
+
+    // Transient provider failure (non-leak_refused) STILL refunds the DraftBudget ticket
+    const transientBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
+    const failingReader = new InboxReader(
+      { baseURL: 'http://localhost', apiKey: 'test-key', model: 'test-model' },
+      {
+        projectPortalFeedbackDigest: async () => {
+          throw new Error('upstream timeout');
+        },
+      },
+    );
+    const transientFallback = await preparePortalFeedbackDigest(
+      projectPortalAi(failingReader, transientBudget),
+      orgA.orgId,
+      memberA.userId,
+      memberSource,
+      'vi',
+    );
+    expect(transientFallback.source).toBe('deterministic');
+    expect(transientFallback.fallbackReason).toBe('unavailable');
+
+    const recovered = await preparePortalFeedbackDigest(
+      projectPortalAi(happyReader, transientBudget),
       orgA.orgId,
       memberA.userId,
       memberSource,
@@ -377,7 +409,7 @@ suite('projects wave 19A slice 4 @Vy client portal feedback digest (#8704)', () 
     );
     expect(recovered.source).toBe('ai');
 
-    // Still zero replies saved and zero extra tasks created
+    // Still zero replies saved and zero extra tasks created before explicit human confirmation
     const fbAfter = await query<{ feedback: Array<{ replyBody: string | null }> }>(
       ownerA.userId,
       orgA.orgId,
@@ -387,6 +419,58 @@ suite('projects wave 19A slice 4 @Vy client portal feedback digest (#8704)', () 
     expect(fbAfter.feedback.every((f) => f.replyBody === null)).toBe(true);
     const boardAfter = await query<{ tasks: unknown[] }>(ownerA.userId, orgA.orgId, 'projects.board', { projectId });
     expect(boardAfter.tasks).toHaveLength(1);
+
+    // 5b. #8722 Req #1: Confirmed revision task from digest uses projects.portal.feedback.convert_to_task,
+    // enforces tainted = true server-side, links portal_feedback.linked_task_id, and rejects spoofed tainted: false
+    await expect(
+      exec(memberA.userId, orgA.orgId, 'projects.portal.feedback.convert_to_task', {
+        projectId,
+        feedbackId: changesFbId,
+        title: 'Spoofed untainted task',
+        fromDigest: true,
+        tainted: false,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
+    const converted = await exec<{ taskId: string; projectTaskId: string; taskKey: string | null }>(
+      memberA.userId,
+      orgA.orgId,
+      'projects.portal.feedback.convert_to_task',
+      {
+        projectId,
+        feedbackId: changesFbId,
+        title: 'Phóng to nút đăng ký đầu trang chủ trên di động',
+        fromDigest: true,
+        digestSummary: 'Khách cần phóng to nút đăng ký ở phần đầu trang chủ.',
+      },
+    );
+    expect(converted.taskId).toBeTruthy();
+
+    const boardWithRevision = await query<{ tasks: Array<{ id: string; title: string; description: string | null; tainted: boolean }> }>(
+      ownerA.userId,
+      orgA.orgId,
+      'projects.board',
+      { projectId },
+    );
+    const createdRevisionTask = boardWithRevision.tasks.find((t) => t.id === converted.taskId);
+    expect(createdRevisionTask).toBeDefined();
+    expect(createdRevisionTask?.tainted).toBe(true);
+    expect(createdRevisionTask?.title).toBe('Phóng to nút đăng ký đầu trang chủ trên di động');
+    expect(createdRevisionTask?.description).toContain('Khách cần phóng to nút đăng ký ở phần đầu trang chủ.');
+
+    // Repeat conversion on same feedback returns the linked task without duplicating
+    const convertedAgain = await exec<{ taskId: string; projectTaskId: string }>(
+      memberA.userId,
+      orgA.orgId,
+      'projects.portal.feedback.convert_to_task',
+      {
+        projectId,
+        feedbackId: changesFbId,
+        title: 'Phóng to nút đăng ký đầu trang chủ trên di động',
+        fromDigest: true,
+      },
+    );
+    expect(convertedAgain.taskId).toBe(converted.taskId);
 
     // 6. Archived project rejected 409 BEFORE metering
     await exec(ownerA.userId, orgA.orgId, 'projects.project.archive', { projectId });

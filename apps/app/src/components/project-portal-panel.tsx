@@ -194,6 +194,10 @@ export function ProjectPortalPanelView({
 
   const [feedbackFilter, setFeedbackFilter] = useState<AdminPortalFeedbackFilter>(initialFeedbackFilter);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [pendingReplyOverwrite, setPendingReplyOverwrite] = useState<{
+    feedbackId: string;
+    draftReply: string;
+  } | null>(null);
   const [resolvingFeedbackId, setResolvingFeedbackId] = useState<string | null>(initialResolvingFeedbackId);
   const [resolutionNoteDrafts, setResolutionNoteDrafts] = useState<Record<string, string>>({});
   const [resolvingIds, setResolvingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -222,6 +226,7 @@ export function ProjectPortalPanelView({
   useEffect(() => {
     setAllowedEmailsDraft(allowedEmailsKey);
     setAllowedEmailsError(null);
+    setPendingReplyOverwrite(null);
   }, [activeLink?.id, allowedEmailsKey]);
 
   useEffect(() => {
@@ -1664,6 +1669,7 @@ export function ProjectPortalPanelView({
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <ProjectPortalFeedbackDigestCard
+                    key={`${projectId}:${activeLink.id}`}
                     projectId={projectId}
                     portalLinkId={activeLink.id}
                     slug={slug}
@@ -1673,9 +1679,16 @@ export function ProjectPortalPanelView({
                     hasFeedback={activeLink.feedback.length > 0}
                     tasks={tasks}
                     onUseDraftReply={(feedbackId, draftReply) => {
+                      const fb = activeLink.feedback.find((item) => item.id === feedbackId);
+                      const existingReply = (replyDrafts[feedbackId] ?? fb?.replyBody ?? '').trim();
+                      if (existingReply.length > 0 && existingReply !== draftReply.trim()) {
+                        setPendingReplyOverwrite({ feedbackId, draftReply });
+                        return false;
+                      }
                       setReplyDrafts((prev) => ({ ...prev, [feedbackId]: draftReply }));
                       const inputEl = document.getElementById(`portal-feedback-reply-${feedbackId}`);
                       if (inputEl instanceof HTMLInputElement || inputEl instanceof HTMLTextAreaElement) inputEl.focus();
+                      return true;
                     }}
                     onOpenTask={onOpenTask}
                   />
@@ -2317,6 +2330,47 @@ export function ProjectPortalPanelView({
           });
         }}
       />
+      )}
+
+      {pendingReplyOverwrite !== null && (
+      <Dialog
+        open={pendingReplyOverwrite !== null}
+        onOpenChange={(open) => !open && setPendingReplyOverwrite(null)}
+      >
+        <DialogContent closeLabel={tc('close')} data-testid="portal-feedback-reply-overwrite-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('feedbackDigestReplaceReplyTitle')}</DialogTitle>
+            <DialogDescription>{t('feedbackDigestReplaceReplyBody')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-11"
+              data-testid="portal-feedback-reply-overwrite-cancel"
+              onClick={() => setPendingReplyOverwrite(null)}
+            >
+              {tc('cancel')}
+            </Button>
+            <Button
+              type="button"
+              className="min-h-11"
+              data-testid="portal-feedback-reply-overwrite-confirm"
+              onClick={() => {
+                const target = pendingReplyOverwrite;
+                setPendingReplyOverwrite(null);
+                if (!target) return;
+                setReplyDrafts((prev) => ({ ...prev, [target.feedbackId]: target.draftReply }));
+                const inputEl = document.getElementById(`portal-feedback-reply-${target.feedbackId}`);
+                if (inputEl instanceof HTMLInputElement || inputEl instanceof HTMLTextAreaElement) inputEl.focus();
+                toast(t('feedbackDigestReplyPrefilledToast'), 'success');
+              }}
+            >
+              {t('feedbackDigestReplaceReplyConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       )}
     </div>
   );

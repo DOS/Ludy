@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Wave 22 Slice 3 (#9216): Kanban column layout containment and .vt-card View Transition class. */
+/* Wave 22 Slice 3 (#9216) & Wave 32D Slice 2 (#10253): Kanban column and list row layout containment + .vt-card View Transition class. */
 
 .vt-card {
   view-transition-class: vt-card;
@@ -10,16 +10,32 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 280px auto 520px;
   }
+
+  .project-list-row {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 44px;
+  }
+
+  @media (min-width: 768px) {
+    .project-list-row[data-density='compact'] {
+      contain-intrinsic-block-size: auto 36px;
+    }
+  }
 }
 
 @supports not (content-visibility: auto) {
   .project-board-column:not([data-collapsed='true']) {
     contain: layout style paint;
   }
+
+  .project-list-row {
+    contain: layout style paint;
+  }
 }
 
 @media print {
-  .project-board-column:not([data-collapsed='true']) {
+  .project-board-column:not([data-collapsed='true']),
+  .project-list-row {
     content-visibility: visible;
     contain: none;
   }

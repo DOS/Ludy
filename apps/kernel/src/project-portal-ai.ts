@@ -143,7 +143,9 @@ export async function preparePortalFeedbackDigest(
 
   try {
     const out = await ai.reader.projectPortalFeedbackDigest(input);
-    if (out.source === 'deterministic') {
+    // Retain the per-minute rate-limit charge when the model actually ran and output was refused (leak_refused),
+    // matching preparePortalReplyDraft so repeated bad-output retries cannot spin metered model calls unboundedly.
+    if (out.source === 'deterministic' && out.fallbackReason !== 'leak_refused') {
       ticket.refund?.();
     }
     return {
