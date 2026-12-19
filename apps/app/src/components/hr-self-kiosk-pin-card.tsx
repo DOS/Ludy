@@ -2,7 +2,7 @@
 // HR Stage 38B Slice 3 (#10096): Employee Self-Service Kiosk PIN Card for /$slug/hr/my.
 // Renders null when kiosk is disabled for the organization (zero clutter for orgs not using kiosk).
 // Plaintext PIN is held strictly in transient React state and cleared immediately on submit or unmount.
-import { HR_KIOSK_CODE_REGEX, HR_KIOSK_PIN_REGEX } from '@ludy/kernel-contract';
+import { HR_KIOSK_PIN_REGEX } from '@ludy/kernel-contract';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -25,7 +25,6 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
   const f = useFormat();
 
   const [formOpen, setFormOpen] = useState(false);
-  const [kioskCode, setKioskCode] = useState('');
   const [pin, setPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -68,13 +67,11 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
   if (!enabled || !statusQ.data?.kioskEnabled) return null;
 
   const status = statusQ.data;
-  const needsKioskCode = !status.kioskCode;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const submittedPin = pin.trim();
     const submittedConfirm = confirmPin.trim();
-    const submittedCode = kioskCode.trim().toUpperCase();
 
     // Immediately wipe transient PIN values from state.
     setPin('');
@@ -89,15 +86,8 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
       setValidationError(t('errorPinMismatch'));
       return;
     }
-    if (needsKioskCode && submittedCode && !HR_KIOSK_CODE_REGEX.test(submittedCode)) {
-      setValidationError(t('errorCodeFormat'));
-      return;
-    }
 
-    setPinMut.mutate({
-      pin: submittedPin,
-      ...(needsKioskCode && submittedCode ? { kioskCode: submittedCode } : {}),
-    });
+    setPinMut.mutate({ pin: submittedPin });
   };
 
   return (
@@ -132,7 +122,6 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
             setPin('');
             setConfirmPin('');
             setValidationError(null);
-            if (!formOpen) setKioskCode(status.kioskCode ?? '');
           }}
           data-testid="hr-my-kiosk-pin-toggle"
         >
@@ -142,13 +131,13 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
 
       <dl className="grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-2">
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('kioskCodeLabel')}</dt>
+          <dt className="text-xs text-muted-foreground">{t('kioskCodeLabel')}</dt>
           <dd className="font-mono font-medium text-foreground" data-testid="hr-my-kiosk-code-value">
             {status.kioskCode ?? t('kioskCodePending')}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-subtle-foreground">{t('updatedAtLabel')}</dt>
+          <dt className="text-xs text-muted-foreground">{t('updatedAtLabel')}</dt>
           <dd className="text-muted-foreground tabular-nums">
             {status.updatedAt ? f.dateTime(status.updatedAt) : t('neverUpdated')}
           </dd>
@@ -165,26 +154,10 @@ export function HrSelfKioskPinCard({ enabled }: { enabled: boolean }) {
 
       {formOpen && (
         <form onSubmit={handleSubmit} className="space-y-3 rounded-lg bg-muted/30 p-4" data-testid="hr-my-kiosk-pin-form">
-          <div className="grid gap-3 sm:grid-cols-3">
-            {needsKioskCode && (
-              <div>
-                <Label htmlFor="hr-my-kiosk-code-input" className="text-xs text-muted-foreground">
-                  {t('kioskCodeInputLabel')}
-                </Label>
-                <Input
-                  id="hr-my-kiosk-code-input"
-                  value={kioskCode}
-                  maxLength={24}
-                  autoComplete="off"
-                  onChange={(e) =>
-                    setKioskCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24))
-                  }
-                  placeholder={t('kioskCodePlaceholder')}
-                  className={`mt-1 font-mono uppercase ${PHONE_INPUT_TARGET}`}
-                  data-testid="hr-my-kiosk-code-input"
-                />
-              </div>
-            )}
+          {!status.kioskCode && (
+            <p className="text-xs text-muted-foreground">{t('autoAssignCodeHint')}</p>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <Label htmlFor="hr-my-kiosk-pin-input" className="text-xs text-muted-foreground">
                 {t('newPinLabel')}

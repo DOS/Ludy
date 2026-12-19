@@ -5,6 +5,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  HrActionFeedItem,
   HrKioskAnomalyItem,
   HrKioskDeviceListResult,
   HrKioskEdgeQrResult,
@@ -18,7 +19,7 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { isReservedNonOrgSlug, parseOrgPathname } from '../src/lib/org-path.ts';
-import { bucketHrWatches, hrWatchHref } from '../src/lib/vy-hr-watches.ts';
+import { hrWatchHref, hrWatchStatus, hrWatchesToTasks } from '../src/lib/vy-hr-watches.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
 
@@ -139,6 +140,9 @@ describe('HR Stage 38B Slice 3: Kiosk Web UI & Rotating QR (#10096)', () => {
     expect(hasForbiddenQueryToken('?token=abc')).toBe(true);
     expect(hasForbiddenQueryToken('?kioskToken=abc')).toBe(true);
     expect(hasForbiddenQueryToken('?kiosk_token=abc')).toBe(true);
+    expect(hasForbiddenQueryToken('?access_token=abc')).toBe(true);
+    expect(hasForbiddenQueryToken('?device_token=abc')).toBe(true);
+    expect(hasForbiddenQueryToken('?t=abc')).toBe(true);
     expect(hasForbiddenQueryToken('?tab=kiosk')).toBe(false);
 
     const url = buildKioskPairingUrl(sampleToken, 'https://app.ludy.vn');
@@ -446,31 +450,48 @@ describe('HR Stage 38B Slice 3: Kiosk Web UI & Rotating QR (#10096)', () => {
     expect(html).toContain('data-testid="hr-my-kiosk-pin-locked"');
   });
 
-  it('routes Vy kiosk watches to /hr/attendance?tab=kiosk in the expected buckets', () => {
-    const items = [
+  it('routes Vy kiosk watches to /hr/attendance?tab=kiosk with expected task statuses', () => {
+    const items: readonly HrActionFeedItem[] = [
       {
-        id: 'kiosk-offline-pending' as const,
-        kind: 'kiosk_offline_pending' as const,
+        id: 'kiosk-offline-pending',
+        category: 'kiosk_offline_pending',
+        bucket: 'attention',
         count: 3,
-        severity: 'action' as const,
+        dueDate: null,
+        daysRemaining: null,
+        severity: 'warn',
         href: '/hr/attendance',
-        tabHint: 'kiosk_offline' as const,
-        legalEntityId: LE_ID,
+        tabHint: 'kiosk_offline',
       },
       {
-        id: 'kiosk-anomaly-review' as const,
-        kind: 'kiosk_anomaly_review' as const,
+        id: 'kiosk-anomaly-review',
+        category: 'kiosk_anomaly_review',
+        bucket: 'attention',
         count: 2,
-        severity: 'warning' as const,
+        dueDate: null,
+        daysRemaining: null,
+        severity: 'warn',
         href: '/hr/attendance',
-        tabHint: 'kiosk_anomalies' as const,
-        legalEntityId: LE_ID,
+        tabHint: 'kiosk_anomalies',
       },
     ];
-    const buckets = bucketHrWatches(items);
-    expect(buckets.needsInput.map((i) => i.id)).toEqual(['kiosk-offline-pending']);
-    expect(buckets.readyForReview.map((i) => i.id)).toEqual(['kiosk-anomaly-review']);
+    expect(hrWatchStatus(items[0]!)).toBe('needsInput');
+    expect(hrWatchStatus(items[1]!)).toBe('readyForReview');
     expect(hrWatchHref(items[0]!)).toBe('/hr/attendance?tab=kiosk');
     expect(hrWatchHref(items[1]!)).toBe('/hr/attendance?tab=kiosk');
+
+    const tasks = hrWatchesToTasks(items, {
+      ownerName: 'Ly',
+      title: (id) => id,
+      count: (count) => `${count}`,
+      due: (dueDate) => dueDate,
+      noDue: 'No due date',
+      sourceType: 'HR',
+      openStep: 'Open HR',
+    });
+    expect(tasks.map((task) => ({ id: task.id, status: task.status, href: task.href }))).toEqual([
+      { id: 'hr-watch:kiosk-offline-pending', status: 'needsInput', href: '/hr/attendance?tab=kiosk' },
+      { id: 'hr-watch:kiosk-anomaly-review', status: 'readyForReview', href: '/hr/attendance?tab=kiosk' },
+    ]);
   });
 });

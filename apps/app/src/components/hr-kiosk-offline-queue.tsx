@@ -105,8 +105,13 @@ export function HrKioskOfflineQueue({
     () => items.filter((item) => item.reviewStatus === 'pending').map((item) => item.id),
     [items],
   );
-
-  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectablePendingSet = useMemo(() => new Set(selectablePendingIds), [selectablePendingIds]);
+  // Prune any previously selected IDs that are no longer pending in the latest poll result.
+  const activeSelectedIds = useMemo(
+    () => selectedIds.filter((id) => selectablePendingSet.has(id)),
+    [selectedIds, selectablePendingSet],
+  );
+  const selectedSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
   const allPendingSelected =
     selectablePendingIds.length > 0 && selectablePendingIds.every((id) => selectedSet.has(id));
 
@@ -253,11 +258,11 @@ export function HrKioskOfflineQueue({
                 size="sm"
                 className={PHONE_TARGET}
                 loading={decideMut.isPending && decideMut.variables?.decision === 'approve'}
-                disabled={selectedIds.length === 0 || decideMut.isPending}
-                onClick={() => submitDecision(selectedIds, 'approve')}
+                disabled={activeSelectedIds.length === 0 || decideMut.isPending}
+                onClick={() => submitDecision(activeSelectedIds, 'approve')}
                 data-testid="hr-kiosk-batch-approve-btn"
               >
-                {t('batchApproveBtn', { count: String(selectedIds.length) })}
+                {t('batchApproveBtn', { count: String(activeSelectedIds.length) })}
               </Button>
               <Button
                 type="button"
@@ -265,11 +270,11 @@ export function HrKioskOfflineQueue({
                 variant="outline"
                 className={PHONE_TARGET}
                 loading={decideMut.isPending && decideMut.variables?.decision === 'reject'}
-                disabled={selectedIds.length === 0 || decideMut.isPending}
-                onClick={() => submitDecision(selectedIds, 'reject')}
+                disabled={activeSelectedIds.length === 0 || decideMut.isPending}
+                onClick={() => submitDecision(activeSelectedIds, 'reject')}
                 data-testid="hr-kiosk-batch-reject-btn"
               >
-                {t('batchRejectBtn', { count: String(selectedIds.length) })}
+                {t('batchRejectBtn', { count: String(activeSelectedIds.length) })}
               </Button>
             </div>
           </div>
@@ -408,6 +413,11 @@ export function HrKioskOfflineQueue({
               </TableBody>
             </Table>
           </div>
+        )}
+        {queueQ.data?.hasMore && (
+          <p className="text-xs text-muted-foreground" data-testid="hr-kiosk-offline-queue-has-more">
+            {t('hasMoreHint', { shown: String(items.length) })}
+          </p>
         )}
       </Card>
     </div>

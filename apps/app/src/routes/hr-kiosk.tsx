@@ -32,8 +32,9 @@ export const KIOSK_DEVICE_TOKEN_KEY = 'ludy.hr.kiosk.deviceToken';
 export const KIOSK_OFFLINE_QUEUE_KEY = 'ludy.hr.kiosk.offlineQueue';
 const KIOSK_CONFIRM_MS = 4_000;
 const KIOSK_IDLE_CLEAR_MS = 30_000;
-const KIOSK_TOKEN_PATTERN = /^[A-Za-z0-9._~-]{16,256}$/;
-const FORBIDDEN_QUERY_KEYS = ['token', 'kioskToken', 'kiosk_token'];
+const KIOSK_QR_RETRY_MS = 10_000;
+const KIOSK_TOKEN_PATTERN = /^[A-Za-z0-9_.-]{16,200}$/;
+const FORBIDDEN_QUERY_KEYS = ['token', 'kioskToken', 'kiosk_token', 'device_token', 'access_token', 't'];
 
 export interface KioskOfflineQueueEntry {
   readonly clientPunchId: string;
@@ -346,6 +347,8 @@ export function HrKioskPage({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const qrFetchingRef = useRef(false);
+  const syncingRef = useRef(false);
+  const autoSyncBlockedRef = useRef(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -359,10 +362,17 @@ export function HrKioskPage({
     if (typeof window === 'undefined') return;
     const hashToken = parseKioskPairingHash(window.location.hash);
     if (hashToken) {
+      const prevStored = readStoredDeviceToken(safeLocalStorage());
+      if (prevStored && prevStored !== hashToken) {
+        // Switching to a different paired device clears any leftover offline queue so punches never cross branches/orgs.
+        writeOfflineQueue(safeLocalStorage(), []);
+        setOfflineQueue([]);
+      }
       setDeviceToken(hashToken);
       writeStoredDeviceToken(safeLocalStorage(), hashToken);
       setRevokedNotice(false);
       setPairingError(null);
+      autoSyncBlockedRef.current = false;
     }
     const hadForbiddenQuery = hasForbiddenQueryToken(window.location.search);
     if (hadForbiddenQuery) {
@@ -395,6 +405,7 @@ export function HrKioskPage({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onOnline = () => {
+      autoSyncBlockedRef.current = false;
       setIsOnline(true);
       setQrOfflinePaused(false);
     };
@@ -440,15 +451,27 @@ export function HrKioskPage({
     }, KIOSK_CONFIRM_MS);
   }, []);
 
-  const handleRevokedOrInvalidToken = useCallback(() => {
-    writeStoredDeviceToken(safeLocalStorage(), null);
+  const clearDeviceSessionState = useCallback((markRevoked: boolean) => {
+    const storage = safeLocalStorage();
+    writeStoredDeviceToken(storage, null);
+    // Clear offline queue on unpair/revoke so pending punches from one branch/org can never sync to another on re-pair.
+    writeOfflineQueue(storage, []);
+    autoSyncBlockedRef.current = false;
+    setOfflineQueue([]);
+    setSyncNotice(null);
     setDeviceToken(null);
     setStatus(null);
     setQrState(null);
     setPin('');
     setKioskCode('');
-    setRevokedNotice(true);
+    setConfirmation(null);
+    setPunchError(null);
+    setRevokedNotice(markRevoked);
   }, []);
+
+  const handleRevokedOrInvalidToken = useCallback(() => {
+    clearDeviceSessionState(true);
+  }, [clearDeviceSessionState]);
 
   // Load device status when paired.
   const refreshStatus = useCallback(async (token: string) => {
@@ -524,13 +547,22 @@ export function HrKioskPage({
     [qrState, nowMs, clockOffsetMs],
   );
 
-  // Proactively refresh rotating QR right before window rollover.
+  // Proactively refresh rotating QR right before window rollover, with bounded retry if stuck at 0s after transient errors.
   useEffect(() => {
     if (!deviceToken || !status?.qrEnabled || !isOnline) return;
     if (!activeQr || activeQr.needsRefresh) {
       void fetchQr(deviceToken);
     }
   }, [activeQr?.needsRefresh, activeQr?.usingNext, deviceToken, status?.qrEnabled, isOnline, fetchQr]);
+
+  useEffect(() => {
+    if (!deviceToken || !status?.qrEnabled || !isOnline) return;
+    if (!activeQr || activeQr.secondsLeft > 0) return;
+    const retryId = setInterval(() => {
+      void fetchQr(deviceToken);
+    }, KIOSK_QR_RETRY_MS);
+    return () => clearInterval(retryId);
+  }, [activeQr?.secondsLeft, deviceToken, status?.qrEnabled, isOnline, fetchQr]);
 
   const qrSvg = useMemo(() => {
     if (!activeQr?.token) return null;
@@ -545,15 +577,21 @@ export function HrKioskPage({
     }
   }, [activeQr?.token]);
 
-  // Sync PIN-free offline queue back to server.
-  const syncOfflineQueue = useCallback(async () => {
-    if (!deviceToken || syncing || offlineQueue.length === 0 || !isOnline) return;
+  // Sync PIN-free offline queue back to server without tight retry loops or losing concurrent punches.
+  const syncOfflineQueue = useCallback(async (manual = false) => {
+    if (!deviceToken || syncingRef.current || !isOnline) return;
+    if (!manual && autoSyncBlockedRef.current) return;
+    const initialSnapshot = readOfflineQueue(safeLocalStorage());
+    if (initialSnapshot.length === 0) return;
+
+    if (manual) autoSyncBlockedRef.current = false;
+    syncingRef.current = true;
     setSyncing(true);
     setSyncNotice(null);
     let totalAccepted = 0;
     let totalDuplicates = 0;
     let totalRejected = 0;
-    let remaining = [...offlineQueue];
+    let remaining = [...initialSnapshot];
 
     try {
       while (remaining.length > 0) {
@@ -570,9 +608,22 @@ export function HrKioskPage({
         totalDuplicates += result.duplicateCount;
         totalRejected += result.rejectedCount;
         const processedIds = new Set(result.results.map((r) => r.clientPunchId));
-        remaining = remaining.filter((item) => !processedIds.has(item.clientPunchId));
-        writeOfflineQueue(safeLocalStorage(), remaining);
-        setOfflineQueue(remaining);
+        if (processedIds.size === 0) {
+          autoSyncBlockedRef.current = true;
+          break;
+        }
+        const nextRemaining = remaining.filter((item) => !processedIds.has(item.clientPunchId));
+        if (nextRemaining.length >= remaining.length) {
+          autoSyncBlockedRef.current = true;
+          break;
+        }
+        remaining = nextRemaining;
+        // Functional update preserves any new punches enqueued while this batch request was in flight.
+        setOfflineQueue((latest) => {
+          const merged = latest.filter((item) => !processedIds.has(item.clientPunchId));
+          writeOfflineQueue(safeLocalStorage(), merged);
+          return merged;
+        });
       }
       setSyncNotice(
         t('offline.syncSummary', {
@@ -582,6 +633,7 @@ export function HrKioskPage({
         }),
       );
     } catch (err) {
+      autoSyncBlockedRef.current = true;
       if (err instanceof KioskEdgeHttpError && err.status === 404) {
         handleRevokedOrInvalidToken();
       } else if (isNetworkFailure(err)) {
@@ -592,16 +644,17 @@ export function HrKioskPage({
         setSyncNotice(t('offline.syncFailed'));
       }
     } finally {
+      syncingRef.current = false;
       setSyncing(false);
     }
-  }, [deviceToken, handleRevokedOrInvalidToken, isOnline, offlineQueue, syncing, t]);
+  }, [deviceToken, handleRevokedOrInvalidToken, isOnline, t]);
 
-  // Auto-sync when connectivity returns.
+  // Auto-sync once when connectivity returns or new items are queued (blocked on HTTP errors until manual click or reconnect).
   useEffect(() => {
-    if (isOnline && deviceToken && offlineQueue.length > 0 && !syncing) {
-      void syncOfflineQueue();
+    if (isOnline && deviceToken && offlineQueue.length > 0 && !syncingRef.current && !autoSyncBlockedRef.current) {
+      void syncOfflineQueue(false);
     }
-  }, [isOnline, deviceToken, offlineQueue.length, syncing, syncOfflineQueue]);
+  }, [isOnline, deviceToken, offlineQueue.length, syncOfflineQueue]);
 
   const mapEdgeError = (err: KioskEdgeHttpError): string => {
     switch (err.code) {
@@ -625,9 +678,12 @@ export function HrKioskPage({
   const enqueuePinFreeOfflinePunch = (normalizedCode: string, action: HrKioskPunchKind) => {
     const now = new Date();
     const entry = buildOfflineQueueItem({ kioskCode: normalizedCode, action, now });
-    const nextQueue = [...offlineQueue, entry];
-    writeOfflineQueue(safeLocalStorage(), nextQueue);
-    setOfflineQueue(nextQueue);
+    autoSyncBlockedRef.current = false;
+    setOfflineQueue((latest) => {
+      const nextQueue = [...latest, entry];
+      writeOfflineQueue(safeLocalStorage(), nextQueue);
+      return nextQueue;
+    });
     showConfirmation({
       action,
       maskedCode: maskKioskCodeLocal(normalizedCode),
@@ -701,28 +757,27 @@ export function HrKioskPage({
     }
   };
 
-  const handleManualPair = async (e: FormEvent) => {
+  const handleManualPair = (e: FormEvent) => {
     e.preventDefault();
     const candidate = pairingInput.trim();
     if (!KIOSK_TOKEN_PATTERN.test(candidate)) {
       setPairingError(t('errors.invalidDeviceToken'));
       return;
     }
+    const prevStored = readStoredDeviceToken(safeLocalStorage());
+    if (prevStored && prevStored !== candidate) {
+      writeOfflineQueue(safeLocalStorage(), []);
+      setOfflineQueue([]);
+    }
     setPairingInput('');
+    setPairingError(null);
+    autoSyncBlockedRef.current = false;
+    // Setting deviceToken triggers the single status-check effect cleanly without duplicate requests.
     setDeviceToken(candidate);
-    await refreshStatus(candidate);
   };
 
   const handleUnpair = () => {
-    writeStoredDeviceToken(safeLocalStorage(), null);
-    setDeviceToken(null);
-    setStatus(null);
-    setQrState(null);
-    setPin('');
-    setKioskCode('');
-    setConfirmation(null);
-    setPunchError(null);
-    setRevokedNotice(false);
+    clearDeviceSessionState(false);
   };
 
   const appendPinDigit = (digit: string) => {
@@ -830,7 +885,7 @@ export function HrKioskPage({
             type="button"
             variant="outline"
             size="sm"
-            className="min-h-11"
+            className="min-h-12"
             onClick={handleUnpair}
             data-testid="hr-kiosk-unpair-btn"
           >
@@ -894,7 +949,7 @@ export function HrKioskPage({
               className="min-h-12"
               loading={syncing}
               disabled={!isOnline || syncing}
-              onClick={() => void syncOfflineQueue()}
+              onClick={() => void syncOfflineQueue(true)}
               data-testid="hr-kiosk-offline-sync-btn"
             >
               {t('offline.syncNowBtn')}
