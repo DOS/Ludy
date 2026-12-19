@@ -838,7 +838,7 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
 
     const sysRun = await workerRt.execute<SopPlaybookRunNowResult>(
       'projects.sop_playbook.run_now',
-      { playbookId: orgWide.playbook.id, runKey: 'sys-pii.test@example.vn', baseDateOn: '2026-05-04' },
+      { playbookId: orgWide.playbook.id, runKey: 'sys:pii.test@example.vn', baseDateOn: '2026-05-04' },
       {
         actor: { type: 'system', component: 'worker:projects-sop-playbook' },
         orgId: orgA.orgId,
