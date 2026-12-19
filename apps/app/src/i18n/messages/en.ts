@@ -44761,6 +44761,16 @@ export const en = {
       cash_gap: {
         brief_inputs: 'Aggregate caller-managed billable milestone and cash-gap inputs for risk advisory',
       },
+      change_order: {
+        apply: 'Apply an approved scope change order to project budget, schedule, and milestone',
+        cancel: 'Cancel a project scope change order',
+        create: 'Create a draft scope change order for a project',
+        get: 'Read a project scope change order',
+        list: 'List scope change orders of a project',
+        record_internal_decision: 'Record an internal or eSign decision on a scope change order',
+        send_to_portal: 'Publish a scope change order to the client portal for review',
+        update: 'Update a draft project scope change order',
+      },
       embeds: {
         resolve: 'Read live project and task metadata for note embeds',
       },

@@ -44785,6 +44785,16 @@ export const vi = {
       cash_gap: {
         brief_inputs: 'Tổng hợp dữ liệu cột mốc thanh toán và khoảng hở dòng tiền trong phạm vi dự án người gọi quản lý',
       },
+      change_order: {
+        apply: 'Áp dụng phiếu phát sinh đã duyệt vào ngân sách, tiến độ và cột mốc dự án',
+        cancel: 'Hủy phiếu phát sinh phạm vi dự án',
+        create: 'Tạo bản nháp phiếu phát sinh phạm vi dự án',
+        get: 'Xem chi tiết phiếu phát sinh phạm vi dự án',
+        list: 'Xem danh sách phiếu phát sinh phạm vi dự án',
+        record_internal_decision: 'Ghi nhận quyết định nội bộ hoặc ký số cho phiếu phát sinh',
+        send_to_portal: 'Gửi phiếu phát sinh lên cổng khách hàng để xem xét',
+        update: 'Cập nhật bản nháp phiếu phát sinh phạm vi dự án',
+      },
       embeds: {
         resolve: 'Đọc thông tin dự án và công việc cho thẻ nhúng ghi chú',
       },

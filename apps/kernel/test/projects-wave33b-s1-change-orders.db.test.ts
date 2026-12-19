@@ -32,6 +32,7 @@ import {
 } from '@ludy/kernel-contract';
 import { contentGeneration, DomainError, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import { createAuthenticator } from '../src/auth.ts';
@@ -271,8 +272,8 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
 
     const noSignManifests = TEST_MANIFESTS.filter((m) => !('ludy_sign' in m));
     const fullRegistry = {
-      commands: [...kernelCommands, ...projectsCommands, ...signCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries, ...signQueries],
+      commands: [...kernelCommands, ...financeCommands, ...projectsCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...projectsQueries, ...signQueries],
     };
 
     rt = new Runtime(db, {

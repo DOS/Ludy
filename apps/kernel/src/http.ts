@@ -5207,7 +5207,7 @@ export function createHttpApp(deps: HttpDeps) {
     // Public Client Portal scope change order decision (#10401, Wave 33B Slice 1):
     // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
     // per-token-hash rate limits BEFORE bodyLimit(8192), optional OTP session, writes tainted = true
-    // only via ludy_projects.portal_change_order_decide, never mutates project budget/schedule.
+    // only via portalChangeOrderDecide, never mutates project budget/schedule.
     const portalChangeOrderPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
       const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
       if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
