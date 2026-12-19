@@ -729,7 +729,7 @@ function resetHarnesses(): void {
   modelMock.invalidateMeetingQueriesAfterRedaction.mockResolvedValue(undefined);
 }
 
-async function flushMicrotasks(ticks = 20): Promise<void> {
+async function flushMicrotasks(ticks = 30): Promise<void> {
   for (let i = 0; i < ticks; i += 1) {
     await Promise.resolve();
   }
@@ -817,7 +817,16 @@ describe('MeetingRedactionModal hardening (#10468)', () => {
 
     const expectedKey = ['meetings', 'redact-candidates', SERVER, ORG_A, USER_1, MEETING_1];
 
-    // 1. Read-only flip wipes selection + removes cached candidates + closes
+    // Uncheck the first candidate before teardown so we also verify the tokens map is wiped
+    (firstCheckbox(tree).props['onPress'] as () => void)();
+    tree = driver.flush();
+    expect(
+      collectText(tree).some((line) =>
+        line.includes(t('meetings.detail.redaction.selectedCount', { selected: '1', total: '2' })),
+      ),
+    ).toBe(true);
+
+    // 1. Read-only flip wipes selection (selected + tokens) + removes cached candidates + closes
     runtimeHarness.sessionState = {
       status: 'active',
       serverUrl: SERVER,
@@ -838,7 +847,7 @@ describe('MeetingRedactionModal hardening (#10468)', () => {
       ),
     ).toBe(true);
 
-    // Restore session and re-open to verify epoch change teardown as well
+    // Restore session and re-open: both candidates default back to selected because tokens map was wiped
     runtimeHarness.sessionState = { status: 'active', serverUrl: SERVER, orgSlug: ORG_A };
     tree = driver.rerender({ visible: false });
     queryHarness.removeQueries.mockClear();
@@ -1098,7 +1107,7 @@ describe('MeetingRedactionModal hardening (#10468)', () => {
 
     (confirmButton(tree).props['onPress'] as () => void)();
     alertHarness.calls[0]?.buttons?.find((b) => b.style === 'destructive')?.onPress?.();
-    await flushMicrotasks(10);
+    await flushMicrotasks();
     tree = driver.flush();
 
     expect(actionsMock.redactMeetingDraft).toHaveBeenCalledTimes(1);
@@ -1129,12 +1138,28 @@ describe('MeetingRedactionModal hardening (#10468)', () => {
     tree = driver.render(syncThrowProps);
     (confirmButton(tree).props['onPress'] as () => void)();
     alertHarness.calls[1]?.buttons?.find((b) => b.style === 'destructive')?.onPress?.();
-    await flushMicrotasks(10);
+    await flushMicrotasks();
     tree = driver.flush();
 
     expect(syncThrowProps.onRedacted).toHaveBeenCalledTimes(1);
     expect(syncThrowProps.onClose).toHaveBeenCalledTimes(1);
     expect(confirmButton(tree).props['busy']).toBe(false);
+
+    // 3. Unmounting while post-redaction eviction is in flight still evicts/invalidates but fences onRedacted
+    modelMock.invalidateMeetingQueriesAfterRedaction.mockClear();
+    const evictDeferred = createDeferred<void>();
+    runtimeHarness.evictMeeting.mockReturnValueOnce(evictDeferred.promise);
+    const unmountProps = makeProps();
+    tree = driver.rerender({ visible: false });
+    tree = driver.render(unmountProps);
+    (confirmButton(tree).props['onPress'] as () => void)();
+    alertHarness.calls[2]?.buttons?.find((b) => b.style === 'destructive')?.onPress?.();
+    await flushMicrotasks(4);
+    driver.unmount();
+    evictDeferred.resolve(undefined);
+    await flushMicrotasks();
+    expect(modelMock.invalidateMeetingQueriesAfterRedaction).toHaveBeenCalledTimes(1);
+    expect(unmountProps.onRedacted).not.toHaveBeenCalled();
   });
 
   it('preserves offline flip eviction and Slice 3p source/hygiene markers', async () => {
@@ -1159,7 +1184,7 @@ describe('MeetingRedactionModal hardening (#10468)', () => {
     };
     runtimeHarness.emitSessionChange();
     deferredRedact.resolve({ ok: true, value: makeRedactedResult() });
-    await flushMicrotasks(10);
+    await flushMicrotasks();
 
     expect(runtimeHarness.evictMeeting).toHaveBeenCalledWith(
       expect.objectContaining({

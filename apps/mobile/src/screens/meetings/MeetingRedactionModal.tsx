@@ -661,8 +661,6 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
 
       // CRITICAL: purge pre-redaction offline snapshot and cached PII even if unmounted or flipped offline mid-mutation.
       if (isSameReadableTenantSessionEpoch(startEpoch)) {
-        const curSession = session.state();
-        const flippedOffline = curSession.status === 'active' && curSession.readOnly;
         await Promise.resolve()
           .then(() =>
             meetingsCache.evictMeeting({
@@ -674,26 +672,36 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
             }),
           )
           .catch(() => undefined);
-        await Promise.resolve()
-          .then(() =>
-            invalidateMeetingQueriesAfterRedaction(qc, {
-              serverUrl,
-              orgSlug,
-              userId,
-              meetingId,
-              removeCachedMeetingData: flippedOffline,
-            }),
-          )
-          .catch(() => {
-            try {
-              qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
-            } catch {
-              // Best-effort purge of raw PII candidates even if full invalidation failed.
-            }
-          });
-        await Promise.resolve()
-          .then(() => onRedactedRef.current(outcome.value))
-          .catch(() => undefined);
+        if (isSameReadableTenantSessionEpoch(startEpoch)) {
+          const curSession = session.state();
+          const flippedOffline = curSession.status === 'active' && curSession.readOnly === true;
+          await Promise.resolve()
+            .then(() =>
+              invalidateMeetingQueriesAfterRedaction(qc, {
+                serverUrl,
+                orgSlug,
+                userId,
+                meetingId,
+                removeCachedMeetingData: flippedOffline,
+              }),
+            )
+            .catch(() => {
+              try {
+                qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
+              } catch {
+                // Best-effort purge of raw PII candidates even if full invalidation failed.
+              }
+            });
+        }
+        if (
+          mountedRef.current &&
+          scopeRef.current === activeScope &&
+          isSameReadableTenantSessionEpoch(startEpoch)
+        ) {
+          await Promise.resolve()
+            .then(() => onRedactedRef.current(outcome.value))
+            .catch(() => undefined);
+        }
       }
 
       if (
