@@ -458,6 +458,118 @@ export const en = {
       actionApprove: 'Review',
       actionView: 'View',
     },
+    vyDock: {
+      regionLabel: '{name} quick prompt bar',
+      inputLabel: 'Ask or delegate to {name}',
+      placeholder: 'Ask or delegate to {name}...',
+      sendLabel: 'Send to {name}',
+      minimizeLabel: 'Minimize quick prompt bar',
+      expandLabel: 'Expand {name} quick prompt bar',
+      runningDefault: '{name} is working...',
+      suggestionsLabel: 'Quick suggestions for {name}',
+      suggestions: {
+        overviewToday: {
+          label: 'Summarize today',
+          prompt: 'Summarize the most important tasks and proposals needing my attention today.',
+        },
+        overviewPriorities: {
+          label: 'Prioritize my day',
+          prompt: 'Suggest a priority order for today based on urgency and deadlines.',
+        },
+        overviewDelegate: {
+          label: 'Delegate work',
+          prompt: 'Help me list tasks that can be delegated to coworkers first.',
+        },
+        crmPipeline: {
+          label: 'Closing deals',
+          prompt: 'Summarize deals close to their target date and any slip risks.',
+        },
+        crmFollowUps: {
+          label: 'Follow-ups due',
+          prompt: 'List contacts and leads that need a follow-up this week.',
+        },
+        crmQuotes: {
+          label: 'Open quotes',
+          prompt: 'Review quotes awaiting customer response and suggest next steps.',
+        },
+        financeApAr: {
+          label: 'Overdue AP/AR',
+          prompt: 'Summarize currently overdue 131 receivables and 331 payables.',
+        },
+        financeCashflow: {
+          label: '30-day cashflow',
+          prompt: 'Forecast cashflow for the next 30 days and highlight items needing attention.',
+        },
+        financeClose: {
+          label: 'Close & vouchers',
+          prompt: 'Check pending voucher approvals and the month-end close checklist.',
+        },
+        financeMargin: {
+          label: 'Margin & risk',
+          prompt: 'Analyze gross margin and any tax risk alerts to watch.',
+        },
+        teamworkPriorities: {
+          label: 'Urgent tasks',
+          prompt: 'Summarize overdue tasks and items due today that need action first.',
+        },
+        teamworkBlockers: {
+          label: 'Project blockers',
+          prompt: 'Review blocked or delayed tasks across active projects.',
+        },
+        teamworkNotes: {
+          label: 'Summarize notes',
+          prompt: 'Turn recent notes and meeting minutes into a clear action list.',
+        },
+        marketingPosts: {
+          label: 'Post schedule',
+          prompt: 'Review upcoming scheduled posts and suggest drafts to finish.',
+        },
+        marketingCampaigns: {
+          label: 'Campaign results',
+          prompt: 'Summarize this week ad performance and marketing spend.',
+        },
+        marketingEmail: {
+          label: 'Email campaigns',
+          prompt: 'Summarize recent email campaign results and quick improvements.',
+        },
+        hrManagerApprovals: {
+          label: 'Pending approvals',
+          prompt: 'Summarize leave and overtime requests waiting for manager approval.',
+        },
+        hrManagerPayroll: {
+          label: 'Payroll check',
+          prompt: 'Review attendance logs and missing items before running payroll.',
+        },
+        hrManagerRecruiting: {
+          label: 'Hiring pipeline',
+          prompt: 'Summarize open roles and candidates waiting for a response.',
+        },
+        hrMemberLeave: {
+          label: 'My leave balance',
+          prompt: 'Check my remaining annual leave balance and help me submit a leave request.',
+        },
+        hrMemberPayslip: {
+          label: 'Explain my payslip',
+          prompt: 'Explain the earnings and deductions on my latest payslip.',
+        },
+        hrMemberAttendance: {
+          label: 'My attendance log',
+          prompt: 'Summarize my attendance log this month and flag any missing check-ins.',
+        },
+        signWaiting: {
+          label: 'Waiting to sign',
+          prompt: 'List envelopes and contracts waiting for signature that need a reminder.',
+        },
+        signExpiring: {
+          label: 'Expiring soon',
+          prompt: 'Check eSign documents approaching their expiration date.',
+        },
+        signPrepare: {
+          label: 'Prepare envelope',
+          prompt: 'Guide me through preparing signers and a template to send for signature.',
+        },
+      },
+    },
     aiPill: {
       label: 'Monthly AI budget: {percent}%',
       short: 'AI {percent}%',

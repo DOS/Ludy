@@ -55,6 +55,7 @@ import {
 import { PROJECT_LABEL_SWATCH } from '../lib/projects.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { toast } from '../lib/toast.ts';
+import { useSuppressVyDock } from '../lib/vy-floating-dock.ts';
 
 const KEEP = '__keep__';
 const UNASSIGN = '__unassign__';
@@ -194,6 +195,8 @@ export function ProjectBulkActionBar({
   const [pickedAction, setPickedAction] = useState<'set' | 'clear'>('set');
   const [pickedDraft, setPickedDraft] = useState<CustomFieldInputDraft>(emptyCustomFieldInputDraft());
   const pickedField = activeCustomFields.find((f) => f.id === pickedFieldId) ?? activeCustomFields[0];
+
+  useSuppressVyDock(selectedTaskIds.length > 0);
 
   useEffect(() => {
     setDraft(INITIAL_BULK_DRAFT);

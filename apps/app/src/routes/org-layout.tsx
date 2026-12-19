@@ -22,6 +22,7 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
 import { isDesktopLgViewport, VyDrawer } from '../components/vy-drawer.tsx';
+import { VyFloatingDock } from '../components/vy-floating-dock.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
@@ -66,6 +67,12 @@ import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from 
 import { totalMessengerUnread } from '../lib/messenger.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
 import { canUseVy as hasVyPermission } from '../lib/vy.ts';
+import {
+  getVyDockSuggestions,
+  isVyDockHiddenPath,
+  useIsVyDockSuppressed,
+  type VyBackgroundRunStatus,
+} from '../lib/vy-floating-dock.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
@@ -169,6 +176,8 @@ export function OrgLayout() {
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [vyDrawerOpen, setVyDrawerOpen] = useState(false);
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
+  const [vyBgStatus, setVyBgStatus] = useState<VyBackgroundRunStatus>({ running: false, label: null });
+  const vyDockSuppressed = useIsVyDockSuppressed();
   const [userCollapsed, setUserCollapsed] = useSidebarCollapsed();
   const desktopSidebarRef = useRef<HTMLElement>(null);
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
@@ -179,6 +188,7 @@ export function OrgLayout() {
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
+    setVyBgStatus({ running: false, label: null });
   }, [slug]);
   useEffect(() => {
     const onOpenVy = (event: Event) => {
@@ -354,6 +364,30 @@ export function OrgLayout() {
   const canUseVy = hasVyPermission(orgDetail.data?.permissions);
   const canViewAiBudgets = agentPermissions(roleHere).budgets;
   const gmName = vyToday.data?.coworkers.gm ?? COWORKER_ROSTER.gm;
+  const vyDockHiddenByChrome =
+    vyDrawerOpen ||
+    paletteOpen ||
+    quickCaptureOpen ||
+    menuOpen ||
+    vyDockSuppressed ||
+    isVyDockHiddenPath(pathname);
+  const vyDockAiAvailable =
+    orgDetail.isSuccess &&
+    canUseVy &&
+    aiMeter.data !== undefined &&
+    aiMeter.data.aiOn &&
+    aiMeter.data.state !== 'stop';
+  const showVyDock = !vyDockHiddenByChrome && (vyBgStatus.running || vyDockAiAvailable);
+  const vyDockSuggestions = useMemo(
+    () =>
+      getVyDockSuggestions({
+        pathname,
+        appId: screenApp ?? null,
+        modules: installedModules(),
+        role: roleHere,
+      }),
+    [pathname, screenApp, modulesVersion, roleHere], // oxlint-disable-line react-hooks/exhaustive-deps
+  );
   const quickCreateItems = useMemo(
     () => buildQuickCreateItems({ modules: installedModules(), role: roleHere, canCreateTeamTask, canQuickCapture }),
     [modulesVersion, roleHere, canCreateTeamTask, canQuickCapture], // oxlint-disable-line react-hooks/exhaustive-deps
@@ -906,7 +940,7 @@ export function OrgLayout() {
             </div>
           </aside>
         )}
-        <div className="min-w-0 flex-1 overflow-x-clip">
+        <div className="flex min-w-0 flex-1 flex-col overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
             <div className="flex min-h-0 flex-1">
               <AppRail
@@ -935,13 +969,29 @@ export function OrgLayout() {
             tabIndex={-1}
             data-full-bleed={fullBleed ? 'true' : undefined}
             className={cn(
-              'mx-auto w-full outline-none print:max-w-none print:p-0',
+              'mx-auto w-full flex-1 outline-none print:max-w-none print:p-0',
               fullBleed ? 'max-w-none px-0 py-0' : 'max-w-6xl px-4 py-6 md:px-8 md:py-8',
+              showVyDock && !fullBleed && 'md:pb-20',
             )}
           >
             <OrgLeftNotice />
             {me.isSuccess && !org ? <p className="text-sm text-destructive">{t('notMember')}</p> : <Outlet key={slug} />}
           </main>
+          <VyFloatingDock
+            hidden={!showVyDock}
+            gmName={gmName}
+            suggestions={vyDockSuggestions}
+            running={vyBgStatus.running}
+            runningLabel={vyBgStatus.label}
+            onSubmitPrompt={(text) => {
+              setVyPrompt(text);
+              setVyDrawerOpen(true);
+            }}
+            onOpenVy={() => {
+              setVyPrompt(null);
+              setVyDrawerOpen(true);
+            }}
+          />
           <CommandPalette
             entries={paletteEntries}
             found={foundEntries}
@@ -972,6 +1022,7 @@ export function OrgLayout() {
           canApproveFinance={
             roleHere !== 'viewer' && canApproveProposals(roleHere, orgDetail.data?.permissions)
           }
+          onBackgroundStatusChange={setVyBgStatus}
         />
       </div>
     </div>
