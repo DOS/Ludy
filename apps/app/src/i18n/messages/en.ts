@@ -32300,8 +32300,8 @@ export const en = {
       reviewHint: 'Draft only. Review, apply to your draft, and approve manually before publishing.',
       applyBtn: 'Apply to draft',
       dismissBtn: 'Cancel',
-      appliedClientToast: 'Applied {gm} handover summary to the draft editor. Review and save when ready.',
-      appliedRetroToast: 'Applied {gm} retrospective draft to the form. Review and save when ready.',
+      appliedClientToast: 'Applied the handover summary draft to the editor. Review and save when ready.',
+      appliedRetroToast: 'Applied the retrospective draft to the form. Review and save when ready.',
     },
 
   },

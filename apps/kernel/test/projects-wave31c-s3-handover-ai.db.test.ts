@@ -182,7 +182,7 @@ suite('Projects Wave 31C Slice 3: Metered @Vy Client Handover & Retrospective Dr
       name: 'Website SME Handover',
       description: 'Client website delivery',
       visibility: 'org',
-      billingMode: 'fixed',
+      billingMode: 'fixed_fee',
       budgetCurrency: 'VND',
       budgetAmount: '50000000',
       budgetHours: '40',

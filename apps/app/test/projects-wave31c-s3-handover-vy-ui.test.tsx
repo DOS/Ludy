@@ -122,6 +122,10 @@ function findByTestId(root: FakeDomNode, testId: string): FakeDomNode | null {
   return root.querySelector(`[data-testid="${testId}"]`);
 }
 
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+}
+
 function wrap(el: ReactElement, locale: 'vi' | 'en' = 'vi') {
   const messages = catalog(locale);
   return (
@@ -134,15 +138,22 @@ function wrap(el: ReactElement, locale: 'vi' | 'en' = 'vi') {
 }
 
 describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () => {
-  const domHarness = createScopedDomHarness();
+  let domHarness: ReturnType<typeof createScopedDomHarness>;
+  let container: FakeDomNode;
+  let root: ReturnType<typeof createRoot>;
 
   beforeEach(() => {
-    domHarness.installScopedDom();
     state.currentOrg = 'org-a';
     state.calls = [];
     state.handlers.clear();
     state.toasts = [];
     state.client.clear();
+    domHarness = createScopedDomHarness();
+    const body = domHarness.installScopedDom();
+    container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
   });
 
   afterEach(async () => {
@@ -220,9 +231,6 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     };
     state.handlers.set('projects.handoverPack.vyDraftClientSummary', async () => mockRes);
 
-    const container = document.createElement('div') as unknown as FakeDomNode;
-    const root = createRoot(container as unknown as Element);
-
     await act(async () => {
       root.render(
         wrap(
@@ -241,7 +249,7 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     expect(trigger).not.toBeNull();
 
     await act(async () => {
-      trigger!.click();
+      clickNode(trigger!);
     });
 
     expect(state.calls).toHaveLength(1);
@@ -256,7 +264,7 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     const applyBtn = findByTestId(container, 'project-handover-vy-apply-client');
     expect(applyBtn).not.toBeNull();
     await act(async () => {
-      applyBtn!.click();
+      clickNode(applyBtn!);
     });
 
     expect(applied).toEqual([
@@ -266,10 +274,6 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
       },
     ]);
     expect(state.toasts).toHaveLength(1);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('shows AI-off fallback provenance in retro mode and maps dueDate -> dueOn on apply', async () => {
@@ -292,9 +296,6 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     };
     state.handlers.set('projects.handoverPack.vyDraftRetrospective', async () => mockRes);
 
-    const container = document.createElement('div') as unknown as FakeDomNode;
-    const root = createRoot(container as unknown as Element);
-
     await act(async () => {
       root.render(
         wrap(
@@ -310,14 +311,14 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     });
 
     await act(async () => {
-      findByTestId(container, 'project-handover-vy-trigger-retro')!.click();
+      clickNode(findByTestId(container, 'project-handover-vy-trigger-retro')!);
     });
 
     expect(findByTestId(container, 'project-handover-vy-fallback-retro')).not.toBeNull();
     expect(findByTestId(container, 'project-handover-vy-badge-retro')?.textContent).toContain('AI tắt');
 
     await act(async () => {
-      findByTestId(container, 'project-handover-vy-apply-retro')!.click();
+      clickNode(findByTestId(container, 'project-handover-vy-apply-retro')!);
     });
 
     expect(applied).toEqual([
@@ -329,18 +330,11 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
         ],
       },
     ]);
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 
   it('discards stale in-flight draft responses after org switch or cache epoch bump', async () => {
     const deferred = createDeferred<ProjectHandoverPackVyDraftClientSummaryResult>();
     state.handlers.set('projects.handoverPack.vyDraftClientSummary', () => deferred.promise);
-
-    const container = document.createElement('div') as unknown as FakeDomNode;
-    const root = createRoot(container as unknown as Element);
 
     await act(async () => {
       root.render(
@@ -357,7 +351,7 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     });
 
     await act(async () => {
-      findByTestId(container, 'project-handover-vy-trigger-client')!.click();
+      clickNode(findByTestId(container, 'project-handover-vy-trigger-client')!);
     });
 
     // Simulate org switch + cache epoch bump before response arrives.
@@ -379,9 +373,5 @@ describe('Wave 31C Slice 3: ProjectHandoverVyBar UI & i18n parity (#10195)', () 
     });
 
     expect(findByTestId(container, 'project-handover-vy-proposal-client')).toBeNull();
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 });
