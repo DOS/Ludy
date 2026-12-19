@@ -504,7 +504,7 @@ export function ProjectWeeklyTimesheetCard({
   };
 
   const commitInlineEdit = () => {
-    if (!editingCell || cellBusy || !canWrite) return;
+    if (!editingCell || cellBusy || !canWrite || gridQuery.isPlaceholderData) return;
     const parsed = parseTimesheetDurationToMinutes(editingCell.draft);
     if (!parsed.ok) {
       if (parsed.reason === 'empty') {
@@ -582,7 +582,7 @@ export function ProjectWeeklyTimesheetCard({
   };
 
   const handleBatchSubmit = () => {
-    if (!canWrite || !isViewingSelf || batchSubmitMutation.isPending) return;
+    if (!canWrite || !isViewingSelf || batchSubmitMutation.isPending || gridQuery.isPlaceholderData) return;
     if ((gridData?.totals.draftCount ?? 0) === 0 || (gridData?.totals.runningCount ?? 0) > 0) return;
     batchSubmitMutation.mutate({
       weekStartOn,
@@ -593,7 +593,15 @@ export function ProjectWeeklyTimesheetCard({
   };
 
   const handleBatchApprove = () => {
-    if (!canManageProject || !canWrite || approvableEntryIds.length === 0 || batchApproveMutation.isPending) return;
+    if (
+      !canManageProject ||
+      !canWrite ||
+      approvableEntryIds.length === 0 ||
+      batchApproveMutation.isPending ||
+      gridQuery.isPlaceholderData
+    ) {
+      return;
+    }
     batchApproveMutation.mutate({
       entryIds: approvableEntryIds,
       decision: 'approve',
@@ -603,7 +611,15 @@ export function ProjectWeeklyTimesheetCard({
 
   const handleBatchRejectSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canManageProject || !canWrite || rejectableEntryIds.length === 0 || batchApproveMutation.isPending) return;
+    if (
+      !canManageProject ||
+      !canWrite ||
+      rejectableEntryIds.length === 0 ||
+      batchApproveMutation.isPending ||
+      gridQuery.isPlaceholderData
+    ) {
+      return;
+    }
     const trimmed = rejectionNote.trim();
     if (trimmed.length === 0 || trimmed.length > PROJECT_TIME_REJECTION_NOTE_MAX) {
       setRejectionNoteError(true);
@@ -1001,7 +1017,12 @@ export function ProjectWeeklyTimesheetCard({
             <Button
               type="button"
               className="min-h-11"
-              disabled={draftCount === 0 || runningCount > 0 || batchSubmitMutation.isPending}
+              disabled={
+                draftCount === 0 ||
+                runningCount > 0 ||
+                batchSubmitMutation.isPending ||
+                gridQuery.isPlaceholderData
+              }
               loading={batchSubmitMutation.isPending}
               onClick={handleBatchSubmit}
               data-testid="timesheet-batch-submit-btn"
@@ -1020,7 +1041,7 @@ export function ProjectWeeklyTimesheetCard({
               type="button"
               variant="outline"
               className="min-h-11"
-              disabled={batchApproveMutation.isPending}
+              disabled={batchApproveMutation.isPending || gridQuery.isPlaceholderData}
               loading={batchApproveMutation.isPending && !rejectOpen}
               onClick={handleBatchApprove}
               data-testid="timesheet-batch-approve-btn"
@@ -1034,7 +1055,7 @@ export function ProjectWeeklyTimesheetCard({
               type="button"
               variant="outline"
               className="min-h-11 text-destructive"
-              disabled={batchApproveMutation.isPending}
+              disabled={batchApproveMutation.isPending || gridQuery.isPlaceholderData}
               onClick={() => {
                 setRejectOpen((prev) => !prev);
                 setRejectionNoteError(false);

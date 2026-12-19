@@ -186,6 +186,7 @@ function ProjectTimeFinanceInvoiceDialogContent({
   const [legacyRefError, setLegacyRefError] = useState(false);
   const [receipt, setReceipt] = useState<ProjectTimeCreateFinanceInvoiceDraftResult | null>(null);
   const [recoveredCount, setRecoveredCount] = useState<number | null>(null);
+  const [unmarkedIds, setUnmarkedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [legacyDoneCount, setLegacyDoneCount] = useState<number | null>(null);
 
   const createDraftIdemRef = useRef(createTimeEntryIdempotencyTracker());
@@ -278,6 +279,11 @@ function ProjectTimeFinanceInvoiceDialogContent({
         if (!isGuardValid(ctx)) return;
         unmarkDraftIdemRef.current.rotate();
         setRecoveredCount(res.unmarkedCount);
+        setUnmarkedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of res.entryIds) next.add(id);
+          return next;
+        });
         invalidateBillingQueries();
         onCompleted?.();
       },
@@ -343,7 +349,12 @@ function ProjectTimeFinanceInvoiceDialogContent({
   };
 
   const recoverableIds = recoverableDraftEntries
-    .filter((e) => e.financeDraftId !== undefined && e.financeDraftId !== null)
+    .filter(
+      (e) =>
+        e.financeDraftId !== undefined &&
+        e.financeDraftId !== null &&
+        !unmarkedIds.has(e.id),
+    )
     .slice(0, PROJECT_TIMESHEET_BATCH_MAX)
     .map((e) => e.id);
 

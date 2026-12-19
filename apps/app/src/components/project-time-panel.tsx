@@ -1399,15 +1399,14 @@ export function ProjectTimeTab({
       }),
       onSuccess: (_res, _vars, ctx) => {
         if (!mountedRef.current) return;
+        setUnmarkingId(null);
         if (!ctx || !isSameOrgContext(ctx.orgSnapshot) || getCacheEpoch(queryClient) !== ctx.cacheEpoch) return;
         if (projectRef.current !== ctx.projectSnapshot) return;
-        setUnmarkingId(null);
         pagination.reset();
         refreshTimeQueries();
       },
-      onError: (_err, _vars, ctx) => {
+      onError: () => {
         if (!mountedRef.current) return;
-        if (ctx && (!isSameOrgContext(ctx.orgSnapshot) || getCacheEpoch(queryClient) !== ctx.cacheEpoch)) return;
         setUnmarkingId(null);
       },
     }),
@@ -1425,17 +1424,21 @@ export function ProjectTimeTab({
     [summary, pagination.extraEntries],
   );
   const mergedFinanceEntries = useMemo(
-    () => mergeEntriesById(financeSeedEntries, combinedEntries),
-    [financeSeedEntries, combinedEntries],
+    () => mergeEntriesById(combinedEntries, financeSeedEntries ?? []),
+    [combinedEntries, financeSeedEntries],
   );
   const mergedHrEntries = useMemo(
-    () => mergeEntriesById(hrSeedEntries, combinedEntries),
-    [hrSeedEntries, combinedEntries],
+    () => mergeEntriesById(combinedEntries, hrSeedEntries ?? []),
+    [combinedEntries, hrSeedEntries],
   );
-  const recoverableFinanceDraftEntries = useMemo(
-    () => (financeSeedEntries ?? []).filter((entry) => isFinanceDraftMissingOrDeleted(entry, true)),
-    [financeSeedEntries],
-  );
+  const recoverableFinanceDraftEntries = useMemo(() => {
+    const liveById = new Map(combinedEntries.map((entry) => [entry.id, entry]));
+    return (financeSeedEntries ?? []).filter((entry) => {
+      if (!isFinanceDraftMissingOrDeleted(entry, true)) return false;
+      const live = liveById.get(entry.id);
+      return live ? (live.financeDraftId ?? null) !== null : true;
+    });
+  }, [combinedEntries, financeSeedEntries]);
   const hasMore = summary ? combinedEntries.length < summary.totalEntries : false;
 
   const openFinanceDialogWithEntries = (gridEntries?: readonly ProjectTimeWeeklyGridEntry[]) => {
