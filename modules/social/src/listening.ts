@@ -748,7 +748,7 @@ export const listeningItemsTrends = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<SocialListeningItemsTrends> => {
     requireUser(ctx);
-    const { granularity, cutoff, upperBound, bucketStarts } = buildTrendWindow(ctx.now, input.range);
+    const { granularity, cutoff, upperBound, bucketStarts } = buildTrendWindow(new Date(), input.range);
     const truncUnit = granularity === 'week' ? sql.raw("'week'") : sql.raw("'day'");
     const sourceFilter = input.sourceId ? sql`AND source_id = ${input.sourceId}::uuid` : sql.raw('');
 

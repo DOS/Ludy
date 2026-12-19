@@ -185,6 +185,7 @@ export function WebhookSetupPresets({
         id={panelId}
         role="tabpanel"
         aria-labelledby={tabId}
+        data-testid={`${testIdPrefix}-panel`}
         className="space-y-1.5"
       >
         <p className="text-xs text-muted-foreground">{t(`hints.${activePreset}`)}</p>

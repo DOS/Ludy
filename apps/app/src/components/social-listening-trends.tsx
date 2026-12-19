@@ -51,6 +51,7 @@ function formatBucketLabel(
   bucket: SocialListeningTrendBucket,
   granularity: SocialListeningItemsTrends['granularity'],
   formatDate: (value: string) => string,
+  formatNumber: (value: number) => string,
   t: ReturnType<typeof useTranslations<'social.listening'>>,
 ): string {
   const dateText = granularity === 'week'
@@ -58,12 +59,12 @@ function formatBucketLabel(
     : formatDate(bucket.bucketStart);
   return t('trends.bucketAria', {
     date: dateText,
-    total: bucket.total,
-    positive: bucket.positive,
-    neutral: bucket.neutral,
-    negative: bucket.negative,
-    urgent: bucket.urgentComplaint,
-    unclassified: bucket.unclassified,
+    total: formatNumber(bucket.total),
+    positive: formatNumber(bucket.positive),
+    neutral: formatNumber(bucket.neutral),
+    negative: formatNumber(bucket.negative),
+    urgent: formatNumber(bucket.urgentComplaint),
+    unclassified: formatNumber(bucket.unclassified),
   });
 }
 
@@ -233,7 +234,7 @@ export function SocialListeningTrends({
                 </div>
                 <span className="text-xs text-muted-foreground" aria-live="polite" data-testid="listening-trends-caption">
                   {activeBucket && trends
-                    ? formatBucketLabel(activeBucket, trends.granularity, f.date, t)
+                    ? formatBucketLabel(activeBucket, trends.granularity, f.date, f.number, t)
                     : t('trends.hoverHint')}
                 </span>
               </div>
@@ -286,7 +287,7 @@ export function SocialListeningTrends({
                   .filter((b) => b.total > 0)
                   .map((b) => (
                     <li key={b.bucketStart}>
-                      {trends ? formatBucketLabel(b, trends.granularity, f.date, t) : ''}
+                      {trends ? formatBucketLabel(b, trends.granularity, f.date, f.number, t) : ''}
                     </li>
                   ))}
               </ul>
