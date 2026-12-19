@@ -34,7 +34,7 @@ const REFERENCE = new RegExp(`\\b(?:crove|ludy)_kernel"?\\s*\\.\\s*"?(${NAMES})\
 // Comments may name the tables; code may not. Block comments and whole-line // comments are blanked, keeping line
 // breaks so offenders report their line (a trailing // comment stays, so a URL in a string never hides code).
 function code(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/^\s*\/\/.*$/gm, '');
+  return text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/^[ \t]*\/\/.*$/gm, '');
 }
 
 function references(text: string): string[] {

@@ -4,7 +4,7 @@
 // - Full R3 proposal lifecycle (create -> kernel.proposal.request -> kernel.proposal.approve) under lockBooks.
 // - Advance disbursement (Nợ 141 / Có 111*/112*), settlement with refund_now / payout_now / keep_open,
 //   direct out-of-pocket reimbursement, 5M VND non-cash VAT gate, deterministic PII-free ly_flags, and tenant isolation.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,8 +16,9 @@ import type {
   EmployeeAdvanceView,
   ExpenseClaimDetailView,
   ExpenseClaimListResult,
+  SupplierPayableList,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -118,7 +119,10 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
     app.password = 'test-app-pw';
     pool = createPool({ connectionString: app.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+    const rootKey = parseVaultKey(randomBytes(32).toString('base64'));
+    const subjectVault = new SubjectVault(new CredentialVault([rootKey]).deriveKeys(SUBJECT_WRAP_INFO));
+    const hashRoot = { id: 'k-adv-test-1', key: randomBytes(32) };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS, subjectVault, keyedHashRoots: [hashRoot] }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
@@ -558,5 +562,443 @@ suite('standalone TK 141 employee advances & expense claims (#10102, Wave 5C-B1)
         { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toThrow(/Chứng từ mua vào liên kết/);
+  });
+
+  it('keeps TK 331 reservation parity for expense claims so paying unpaid Bill B succeeds after Bill A claim is approved (#10238)', async () => {
+    const o = await makeOrg();
+    const supplierPartyId = randomUUID();
+    const billA = randomUUID();
+    const billB = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'NCC Parity 331')", [
+        o.orgId,
+        supplierPartyId,
+      ]);
+      for (const [docId, invNo, date, net, vat, total] of [
+        [billA, '0008001', '2026-10-01', 1000000, 100000, 1100000],
+        [billB, '0008002', '2026-10-02', 2000000, 200000, 2200000],
+      ] as const) {
+        const entryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document
+             (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', $5, $6, 'VND', $7, $8, $9)`,
+          [o.orgId, docId, o.entity, supplierPartyId, invNo, date, net, vat, total],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, 'Hóa đơn mua vào', 'finance.purchase_document', $4, $5)`,
+          [o.orgId, entryId, date, docId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES
+             ($1, $2, 1, '6422', $3, 0, NULL, $6),
+             ($1, $2, 2, '1331', $4, 0, NULL, $6),
+             ($1, $2, 3, '331', 0, $5, $7, $6)`,
+          [o.orgId, entryId, net, vat, total, o.entity, supplierPartyId],
+        );
+      }
+      await c.query('COMMIT');
+    });
+
+    await rt.execute(
+      'finance.supplier_bank_account.add',
+      { partyId: supplierPartyId, bankName: 'Vietcombank', accountHolder: 'NCC Parity', accountNumber: '012345678901' },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const adv = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: o.employeePartyId,
+        advanceDate: '2026-10-03',
+        amount: '2000000',
+        payoutAccount: '1111',
+        purpose: 'Tạm ứng thanh toán Bill A',
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: adv.id });
+
+    // Draft claim on Bill A reserves Bill A on payable list while keeping Bill B askable.
+    const claimA = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'advance_settlement',
+        advanceId: adv.id,
+        claimDate: '2026-10-04',
+        title: 'Quyết toán Bill A',
+        deltaMode: 'keep_open',
+        lines: [
+          {
+            expenseDate: '2026-10-04',
+            description: 'Thanh toán Bill A',
+            expenseAccount: '6422',
+            amountNet: '1100000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+            purchaseDocumentId: billA,
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const payableDuringDraft = await rt.query<SupplierPayableList>(
+      'finance.supplier_payment.payable',
+      {},
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    expect(payableDuringDraft.items.map((i) => i.purchaseDocumentId)).toEqual([billB]);
+
+    // Approve claim on Bill A (debits TK 331 by 1,100,000; remaining 331 = 2,200,000 for Bill B).
+    await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: claimA.id });
+
+    const payableAfterApprove = await rt.query<SupplierPayableList>(
+      'finance.supplier_payment.payable',
+      {},
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    expect(payableAfterApprove.items.map((i) => i.purchaseDocumentId)).toEqual([billB]);
+
+    // Preparing supplier payment on unpaid Bill B MUST succeed (never 409 SUPPLIER_PAYMENT_LEDGER_SETTLED).
+    const preparedB = await rt.execute<{ kind: string; payload: { purchaseDocumentId: string; amount: string } }>(
+      'finance.supplier_payment.prepare',
+      { purchaseDocumentId: billB },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(preparedB.payload.purchaseDocumentId).toBe(billB);
+    expect(preparedB.payload.amount).toBe('2200000');
+  });
+
+  it('refuses journal reversal of advance payout, approved claim settlement/delta, and claim-linked purchase docs (#10238)', async () => {
+    const o = await makeOrg();
+    const supplierPartyId = randomUUID();
+    const billId = randomUUID();
+    const billEntryId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'NCC Reversal Guard')", [
+        o.orgId,
+        supplierPartyId,
+      ]);
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document
+           (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', '0009001', '2026-10-01', 'VND', 1000000, 100000, 1100000)`,
+        [o.orgId, billId, o.entity, supplierPartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-01', 'Hóa đơn mua vào guard', 'finance.purchase_document', $3, $4)`,
+        [o.orgId, billEntryId, billId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1, $2, 1, '6422', 1000000, 0, NULL, $4),
+           ($1, $2, 2, '1331', 100000, 0, NULL, $4),
+           ($1, $2, 3, '331', 0, 1100000, $3, $4)`,
+        [o.orgId, billEntryId, supplierPartyId, o.entity],
+      );
+      await c.query('COMMIT');
+    });
+
+    // 1. Disburse an advance and settle it with refund_now so both settlement JE and delta voucher JE exist.
+    const adv = await rt.execute<EmployeeAdvanceView>(
+      'finance.advance_request.create',
+      {
+        partyId: o.employeePartyId,
+        advanceDate: '2026-10-02',
+        amount: '3000000',
+        payoutAccount: '1111',
+        purpose: 'Tạm ứng kiểm thử đảo bút toán',
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.advance_request.approve', { advanceId: adv.id });
+    const disbursedAdv = await rt.query<EmployeeAdvanceView | null>(
+      'finance.advance_request.get',
+      { advanceId: adv.id },
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    const payoutJeId = disbursedAdv?.payoutJournalEntryId as string;
+    expect(payoutJeId).toBeTruthy();
+
+    // prepareReversal refuses advance payout JE.
+    await expect(
+      rt.execute(
+        'finance.journal.prepare_reversal',
+        { entryId: payoutJeId, entryDate: '2026-10-05', reason: 'Thử đảo tạm ứng' },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EMPLOYEE_ADVANCE_DISBURSED' });
+
+    const claim = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'advance_settlement',
+        advanceId: adv.id,
+        claimDate: '2026-10-05',
+        title: 'Quyết toán có hoàn ứng',
+        deltaMode: 'refund_now',
+        payoutAccount: '1111',
+        lines: [
+          {
+            expenseDate: '2026-10-05',
+            description: 'Chi phí công tác',
+            expenseAccount: '6422',
+            amountNet: '2000000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.expense_claim.approve', { claimId: claim.id });
+    const approvedClaim = await rt.query<ExpenseClaimDetailView | null>(
+      'finance.expense_claim.get',
+      { claimId: claim.id },
+      { actor: asMfa(o.owner), orgId: o.orgId },
+    );
+    const settlementJeId = approvedClaim?.settlementJournalEntryId as string;
+    const deltaVoucherId = approvedClaim?.deltaVoucherId as string;
+    expect(settlementJeId).toBeTruthy();
+    expect(deltaVoucherId).toBeTruthy();
+
+    const deltaJeId = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        "SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_type = 'finance.cash_voucher' AND source_id = $2",
+        [o.orgId, deltaVoucherId],
+      );
+      return rows[0]?.id as string;
+    });
+    expect(deltaJeId).toBeTruthy();
+
+    // prepareReversal refuses both settlement JE and delta voucher JE.
+    await expect(
+      rt.execute(
+        'finance.journal.prepare_reversal',
+        { entryId: settlementJeId, entryDate: '2026-10-06', reason: 'Thử đảo quyết toán' },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EXPENSE_CLAIM_APPROVED' });
+
+    await expect(
+      rt.execute(
+        'finance.journal.prepare_reversal',
+        { entryId: deltaJeId, entryDate: '2026-10-06', reason: 'Thử đảo phiếu hoàn ứng' },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EXPENSE_CLAIM_APPROVED' });
+
+    // reverseEntry (proposal approval) also refuses payout, settlement, and delta JEs even if a pending proposal exists.
+    for (const [entryId, expectedCode] of [
+      [payoutJeId, 'EMPLOYEE_ADVANCE_DISBURSED'],
+      [settlementJeId, 'EXPENSE_CLAIM_APPROVED'],
+      [deltaJeId, 'EXPENSE_CLAIM_APPROVED'],
+    ] as const) {
+      const propId = randomUUID();
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, title, payload, eligible_approvers, authors, status)
+           VALUES ($1, $2, $3, 'finance.journal_reversal', 'finance.journal.reverse', 'Đảo bút toán', $4::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb, 'pending')`,
+          [o.orgId, propId, o.entity, JSON.stringify({ entryId, entryDate: '2026-10-06', reason: 'Thử duyệt đảo' }), o.owner],
+        );
+      });
+      await expect(
+        rt.execute(
+          'kernel.proposal.approve',
+          { id: propId, revision: 1 },
+          { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: expectedCode });
+    }
+
+    // 2. Purchase document linked to a draft expense claim:
+    // Request reversal BEFORE claim creation, then create draft claim -> both prepareReversal (on another attempt) & approve (reverseEntry) refuse!
+    const { proposalId: billRevPropId } = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.journal.reverse',
+        input: { entryId: billEntryId, entryDate: '2026-10-06', reason: 'Đảo hóa đơn mua vào' },
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const draftClaim = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'direct_reimbursement',
+        claimDate: '2026-10-06',
+        title: 'Hoàn chi gắn hóa đơn NCC',
+        payoutAccount: '1111',
+        lines: [
+          {
+            expenseDate: '2026-10-06',
+            description: 'Thanh toán hóa đơn NCC',
+            expenseAccount: '6422',
+            amountNet: '1100000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+            purchaseDocumentId: billId,
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // reverseEntry refuses while draft claim is linked.
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: billRevPropId, revision: 1 },
+        { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EXPENSE_CLAIM_DOCUMENT_LINKED' });
+
+    // Cancel the draft claim -> reversal now succeeds.
+    await rt.execute(
+      'finance.expense_claim.cancel',
+      { claimId: draftClaim.id },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const reversed = await rt.execute<{ journalEntryId: string }>(
+      'kernel.proposal.approve',
+      { id: billRevPropId, revision: 1 },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(reversed.journalEntryId).toBeTruthy();
+  });
+
+  it('subtracts approved supplier_payment amounts from open TK 331 payable when validating expense claim lines (#10238)', async () => {
+    const o = await makeOrg();
+    const supplierPartyId = randomUUID();
+    const billX = randomUUID();
+    const billY = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'NCC Approved SP')", [
+        o.orgId,
+        supplierPartyId,
+      ]);
+      for (const [docId, invNo, date, total] of [
+        [billX, '0009101', '2026-10-01', 1000000],
+        [billY, '0009102', '2026-10-02', 2000000],
+      ] as const) {
+        const entryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document
+             (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+           VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', $5, $6, 'VND', $7, 0, $7)`,
+          [o.orgId, docId, o.entity, supplierPartyId, invNo, date, total],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3, 'Hóa đơn mua vào', 'finance.purchase_document', $4, $5)`,
+          [o.orgId, entryId, date, docId, o.entity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES
+             ($1, $2, 1, '6422', $3, 0, NULL, $4),
+             ($1, $2, 2, '331', 0, $3, $5, $4)`,
+          [o.orgId, entryId, total, o.entity, supplierPartyId],
+        );
+      }
+      await c.query('COMMIT');
+    });
+
+    // Add supplier bank account and approve a supplier_payment (status = 'approved') for Bill Y (2,000,000).
+    await rt.execute(
+      'finance.supplier_bank_account.add',
+      { partyId: supplierPartyId, bankName: 'Vietcombank', accountHolder: 'NCC Approved SP', accountNumber: '098765432109' },
+      { actor: asMfa(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await requestAndApprove(o, 'finance.supplier_payment.record', { purchaseDocumentId: billY }, o.owner, o.adminUser);
+
+    // Post a plain debit to TK 331 of 500,000 so total 331 balance = 2,500,000, minus 2,000,000 approved SP = 500,000 open.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const jeId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-03', 'Chi trả trước NCC', 'finance.journal_voucher', $3, $4)`,
+        [o.orgId, jeId, randomUUID(), o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES
+           ($1, $2, 1, '331', 500000, 0, $3, $4),
+           ($1, $2, 2, '1111', 0, 500000, NULL, $4)`,
+        [o.orgId, jeId, supplierPartyId, o.entity],
+      );
+      await c.query('COMMIT');
+    });
+
+    // Claiming 1,000,000 against Bill X exceeds the 500,000 open payable (after subtracting approved SP on Bill Y).
+    await expect(
+      rt.execute(
+        'finance.expense_claim.create',
+        {
+          partyId: o.employeePartyId,
+          kind: 'direct_reimbursement',
+          claimDate: '2026-10-04',
+          title: 'Hoàn chi vượt công nợ mở sau khi trừ khoản chi NCC đã duyệt',
+          payoutAccount: '1111',
+          lines: [
+            {
+              expenseDate: '2026-10-04',
+              description: 'Thanh toán Bill X',
+              expenseAccount: '6422',
+              amountNet: '1000000',
+              vatAmount: '0',
+              vatDeductible: false,
+              paymentMethod: 'bank',
+              purchaseDocumentId: billX,
+            },
+          ],
+        },
+        { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EXPENSE_CLAIM_INVALID_DOCUMENT' });
+
+    // Claiming 500,000 against Bill X fits within the remaining 500,000 open payable and succeeds.
+    const okClaim = await rt.execute<ExpenseClaimDetailView>(
+      'finance.expense_claim.create',
+      {
+        partyId: o.employeePartyId,
+        kind: 'direct_reimbursement',
+        claimDate: '2026-10-04',
+        title: 'Hoàn chi trong hạn mức công nợ mở',
+        payoutAccount: '1111',
+        lines: [
+          {
+            expenseDate: '2026-10-04',
+            description: 'Thanh toán một phần Bill X',
+            expenseAccount: '6422',
+            amountNet: '500000',
+            vatAmount: '0',
+            vatDeductible: false,
+            paymentMethod: 'bank',
+            purchaseDocumentId: billX,
+          },
+        ],
+      },
+      { actor: asMfa(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(okClaim.totalAmount).toBe('500000');
   });
 });

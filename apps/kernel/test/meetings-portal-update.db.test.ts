@@ -20,7 +20,7 @@ import type {
   ProjectPortalUpdateMutateResult,
   TranscriptRedactCandidates,
 } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -38,11 +38,26 @@ const SYSTEM = { type: 'system' as const, component: 'test.meetings-portal-updat
 
 const tokenSha256 = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 suite('Client Portal status update draft from linked published meetings (#6674)', () => {
   const dbName = `ludy_test_meet_portal_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
+  let appDb: ReturnType<typeof createDb>;
   let runtime: Runtime;
   let worker: Runtime;
   let noProjectsRuntime: Runtime;
@@ -125,6 +140,7 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
     const workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
     pools.push(appPool, workerPool);
     const db = createDb(appPool);
+    appDb = db;
 
     const registry = {
       commands: [...kernelCommands, ...meetingsCommands, ...projectsCommands],
@@ -915,6 +931,401 @@ suite('Client Portal status update draft from linked published meetings (#6674)'
       await sqlAdmin('DELETE FROM ludy_projects.portal_link WHERE org_id = $1', [org2Id]);
       await sqlAdmin('DELETE FROM ludy_projects.project WHERE org_id = $1', [org2Id]);
       await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1', [org2Id]);
+    }
+  });
+
+  it('fails closed on revoked vy.use with ai.reason = paused and 0 model calls while keeping deterministic AI-off draft (#10258)', async () => {
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án Gate Vy Portal',
+      visibility: 'org',
+    });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng Gate Vy');
+    const meetingId = await seedMeeting({ title: 'Họp kiểm tra vy.use', recorder: 'member' });
+    const unpublishedMeetingId = await seedMeeting({ title: 'Họp chưa xuất bản vy.use', recorder: 'member' });
+    await exec('member', 'meetings.link.add', { meetingId, kind: 'project', targetId: proj.projectId });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Tóm tắt công việc đã xong.', '["Chốt kế hoạch triển khai"]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId],
+    );
+
+    const allowedBefore = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+    expect(allowedBefore.ai).toEqual({ enabled: true, reason: null, estimate: null });
+
+    await exec('owner', 'kernel.member.permission.set', {
+      userId: users.member,
+      permission: 'vy.use',
+      allowed: false,
+    });
+    try {
+      const revokedSource = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', {
+        meetingId,
+      });
+      expect(revokedSource.hasPublishedMinutes).toBe(true);
+      expect(revokedSource.ai).toEqual({ enabled: false, reason: 'paused', estimate: null });
+      expect(revokedSource.defaultDraft).not.toBeNull();
+      expect(revokedSource.defaultDraft?.bodyMd).toContain('Chốt kế hoạch triển khai');
+
+      const unpublishedSource = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', {
+        meetingId: unpublishedMeetingId,
+      });
+      expect(unpublishedSource.hasPublishedMinutes).toBe(false);
+      expect(unpublishedSource.ai).toEqual({ enabled: false, reason: 'paused', estimate: null });
+
+      let modelCalls = 0;
+      const cfg = { baseURL: 'http://127.0.0.1:0/v1', apiKey: 'test', model: 'test-model' };
+      const spyReader = new InboxReader(cfg, {
+        meetingPortalUpdateDraft: async () => {
+          modelCalls += 1;
+          return {
+            output: { title: 'Should not run', bodyMd: 'Should not run' },
+            usage: { inputTokens: 10, outputTokens: 10 },
+          };
+        },
+      });
+      const ai = meetingPortalUpdateAi(spyReader, new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 10 }), {
+        inputPerMTok: '1.00',
+        outputPerMTok: '2.00',
+      });
+      const enriched = enrichMeetingPortalUpdateSource(ai, revokedSource);
+      expect(enriched.ai).toEqual({ enabled: false, reason: 'paused', estimate: null });
+      expect(
+        await draftMeetingPortalUpdateWithVy(ai, orgId, users.member!, enriched, { portalLinkId: link.link.id }),
+      ).toEqual({ ai: 'paused', title: null, bodyMd: null, tainted: true });
+      expect(modelCalls).toBe(0);
+    } finally {
+      await exec('owner', 'kernel.member.permission.set', {
+        userId: users.member,
+        permission: 'vy.use',
+        allowed: null,
+      });
+    }
+  });
+
+  it('clamps oversized decisions and surrogate-pair strings safely without ZodError and filters trailing contacts past UTF-16 index 300 (#10258)', async () => {
+    const proj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án Emoji',
+      visibility: 'org',
+    });
+    const link = await createPortalLink('member', proj.projectId, 'Cổng Emoji');
+    // Valid Postgres rows (code-point lengths within SQL CHECK bounds) whose UTF-16 code unit lengths exceed Zod maxes.
+    const emojiProjectName = `p${'🚀'.repeat(120)}`;
+    const emojiLinkLabel = `l${'🔗'.repeat(70)}`;
+    await sqlAdmin(
+      `UPDATE ludy_projects.project SET name = $3 WHERE org_id = $1 AND id = $2`,
+      [orgId, proj.projectId, emojiProjectName],
+    );
+    await sqlAdmin(
+      `UPDATE ludy_projects.portal_link SET label = $3 WHERE org_id = $1 AND id = $2`,
+      [orgId, link.link.id, emojiLinkLabel],
+    );
+
+    const emojiMeetingTitle = `m${'😀'.repeat(160)}`;
+    const meetingId = await seedMeeting({ title: emojiMeetingTitle, recorder: 'member' });
+    await exec('member', 'meetings.link.add', { meetingId, kind: 'project', targetId: proj.projectId });
+
+    const longSummary = `s${'😀'.repeat(4100)}`;
+    const longAsciiDecision = 'd'.repeat(650);
+    const longEmojiDecision = `y${'🚀'.repeat(260)}`;
+    // 10 decisions (1 ASCII + 9 emoji) also push raw deterministic bodyMd past 4000 UTF-16 code units while staying under 4000 code points.
+    const rawDecisions = [longAsciiDecision, ...Array.from({ length: 9 }, () => longEmojiDecision)];
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, $4, $5::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId, longSummary, JSON.stringify(rawDecisions)],
+    );
+
+    const cleanEmojiItem = `a${'🎯'.repeat(160)}`;
+    const trailingPhoneItem = `${'🎯'.repeat(155)} gọi 0912345678`;
+    const trailingEmailItem = `${'🎯'.repeat(155)} gửi ceo@acme.example`;
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, when_parsed, transcript_seconds, stage, status, flags, tainted) VALUES
+         ($1, $2, $3, $4, 'An', '20/10', '2026-10-20', 10, 'published', 'accepted', '[]'::jsonb, false),
+         ($1, $5, $3, $6, 'An', '21/10', '2026-10-21', 20, 'published', 'accepted', '[]'::jsonb, false),
+         ($1, $7, $3, $8, 'An', '22/10', '2026-10-22', 30, 'published', 'accepted', '[]'::jsonb, false)`,
+      [orgId, randomUUID(), meetingId, cleanEmojiItem, randomUUID(), trailingPhoneItem, randomUUID(), trailingEmailItem],
+    );
+
+    const source = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+    expect(source.hasPublishedMinutes).toBe(true);
+    expect(source.minutes).not.toBeNull();
+    expect(source.defaultDraft).not.toBeNull();
+
+    // Leading ASCII char places a high surrogate right at the UTF-16 cut boundary, verifying surrogate-safe clamping.
+    expect(source.minutes!.title.length).toBe(299);
+    expect(hasLoneSurrogate(source.minutes!.title)).toBe(false);
+    expect(source.minutes!.summary.length).toBe(7999);
+    expect(hasLoneSurrogate(source.minutes!.summary)).toBe(false);
+    expect(source.minutes!.decisions).toHaveLength(10);
+    expect(source.minutes!.decisions[0]!.length).toBe(500);
+    expect(source.minutes!.decisions[1]!.length).toBe(499);
+    expect(hasLoneSurrogate(source.minutes!.decisions[1]!)).toBe(false);
+
+    // Only the clean item survives; both items with trailing contact details past UTF-16 index 300 are excluded before truncation.
+    expect(source.minutes!.items).toHaveLength(1);
+    expect(source.minutes!.items[0]!.title.length).toBe(299);
+    expect(hasLoneSurrogate(source.minutes!.items[0]!.title)).toBe(false);
+
+    expect(source.projects).toHaveLength(1);
+    expect(source.projects[0]!.projectName.length).toBe(199);
+    expect(hasLoneSurrogate(source.projects[0]!.projectName)).toBe(false);
+    expect(source.projects[0]!.links).toHaveLength(1);
+    expect(source.projects[0]!.links[0]!.label.length).toBe(119);
+    expect(hasLoneSurrogate(source.projects[0]!.links[0]!.label)).toBe(false);
+
+    expect(source.defaultDraft!.title.length).toBeLessThanOrEqual(200);
+    expect(hasLoneSurrogate(source.defaultDraft!.title)).toBe(false);
+    expect(source.defaultDraft!.bodyMd.length).toBeGreaterThanOrEqual(3998);
+    expect(source.defaultDraft!.bodyMd.length).toBeLessThanOrEqual(4000);
+    expect(hasLoneSurrogate(source.defaultDraft!.bodyMd)).toBe(false);
+
+    const serialized = JSON.stringify(source);
+    expect(serialized).not.toContain('0912345678');
+    expect(serialized).not.toContain('ceo@acme.example');
+  });
+
+  it('does not starve clean accepted action items behind 16+ contact-bearing or blank rows (#10258)', async () => {
+    const meetingId = await seedMeeting({ title: 'Họp kiểm tra giới hạn đầu việc', recorder: 'member' });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Tóm tắt họp đầu việc', '[]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId],
+    );
+
+    for (let i = 1; i <= 16; i += 1) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, transcript_seconds, stage, status, flags, tainted)
+         VALUES ($1, $2, $3, $4, 'An', '', $5, 'published', 'accepted', '[]'::jsonb, false)`,
+        [orgId, randomUUID(), meetingId, `Gọi 0912345678 chốt mục nội bộ ${i}`, i],
+      );
+    }
+    for (let i = 17; i <= 18; i += 1) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, transcript_seconds, stage, status, flags, tainted)
+         VALUES ($1, $2, $3, '   ', 'An', '', $4, 'published', 'accepted', '[]'::jsonb, false)`,
+        [orgId, randomUUID(), meetingId, i],
+      );
+    }
+    for (let i = 1; i <= 17; i += 1) {
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, when_drafted, transcript_seconds, stage, status, flags, tainted)
+         VALUES ($1, $2, $3, $4, 'An', '', $5, 'published', 'accepted', '[]'::jsonb, false)`,
+        [orgId, randomUUID(), meetingId, `Hạng mục sạch số ${i}`, 100 + i],
+      );
+    }
+
+    const source = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+    expect(source.minutes?.items).toHaveLength(15);
+    expect(source.minutes?.items[0]?.title).toBe('Hạng mục sạch số 1');
+    expect(source.minutes?.items[14]?.title).toBe('Hạng mục sạch số 15');
+    expect(JSON.stringify(source)).not.toContain('0912345678');
+  });
+
+  it('does not starve eligible portal projects behind 10+ archived, no-link, or private linked projects (#10258)', async () => {
+    const meetingId = await seedMeeting({ title: 'Họp nhiều dự án liên kết', recorder: 'member' });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Tóm tắt họp nhiều dự án', '["Chốt tiến độ"]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId],
+    );
+
+    let seq = 0;
+    const linkProject = async (projectId: string, createdBy: string) => {
+      seq += 1;
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, project_id, created_by, created_at)
+         VALUES ($1, $2, $3, $4, now() - interval '1 hour' + ($5::int * interval '1 second'))`,
+        [orgId, meetingId, projectId, createdBy, seq],
+      );
+    };
+
+    // Temporarily lift the 1-project-per-meeting unique index in this isolated test DB to exercise multi-project loop pagination.
+    await sqlAdmin('DROP INDEX IF EXISTS ludy_meetings.meeting_link_project_uq');
+    try {
+      // 4 projects with no portal links.
+      for (let i = 1; i <= 4; i += 1) {
+        const p = await exec<{ projectId: string }>('member', 'projects.project.create', {
+          name: `Dự án không cổng ${i}`,
+          visibility: 'org',
+        });
+        await linkProject(p.projectId, users.member!);
+      }
+      // 4 archived projects with portal links (!canWrite).
+      for (let i = 1; i <= 4; i += 1) {
+        const p = await exec<{ projectId: string }>('member', 'projects.project.create', {
+          name: `Dự án lưu trữ ${i}`,
+          visibility: 'org',
+        });
+        await createPortalLink('member', p.projectId, `Cổng lưu trữ ${i}`);
+        await exec('member', 'projects.project.archive', { projectId: p.projectId });
+        await linkProject(p.projectId, users.member!);
+      }
+      // 4 private projects owned by owner (unreadable by member).
+      for (let i = 1; i <= 4; i += 1) {
+        const p = await exec<{ projectId: string }>('owner', 'projects.project.create', {
+          name: `Dự án riêng tư ${i}`,
+          visibility: 'private',
+        });
+        await createPortalLink('owner', p.projectId, `Cổng riêng tư ${i}`);
+        await linkProject(p.projectId, users.owner!);
+      }
+
+      // 11 eligible active projects with live manageable portal links; cap must return the first 10.
+      const eligibleIds: string[] = [];
+      for (let i = 1; i <= 11; i += 1) {
+        const p = await exec<{ projectId: string }>('member', 'projects.project.create', {
+          name: `Dự án đủ điều kiện ${i}`,
+          visibility: 'org',
+        });
+        await createPortalLink('member', p.projectId, `Cổng hợp lệ ${i}`);
+        await linkProject(p.projectId, users.member!);
+        eligibleIds.push(p.projectId);
+      }
+
+      const source = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', { meetingId });
+      expect(source.projects).toHaveLength(10);
+      expect(source.projects.map((p) => p.projectId)).toEqual(eligibleIds.slice(0, 10));
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+      await sqlAdmin(
+        'CREATE UNIQUE INDEX IF NOT EXISTS meeting_link_project_uq ON ludy_meetings.meeting_link (org_id, meeting_id) WHERE project_id IS NOT NULL',
+      );
+    }
+  });
+
+  it('skips projects.project.get for ineligible projects and breaks immediately on MODULE_OFF or uninstalled projects (#10258)', async () => {
+    const noLinkProj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án bỏ qua không cổng',
+      visibility: 'org',
+    });
+    const archivedProj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án bỏ qua lưu trữ',
+      visibility: 'org',
+    });
+    await createPortalLink('member', archivedProj.projectId, 'Cổng lưu trữ bỏ qua');
+    await exec('member', 'projects.project.archive', { projectId: archivedProj.projectId });
+
+    const eligibleProj = await exec<{ projectId: string }>('member', 'projects.project.create', {
+      name: 'Dự án hợp lệ duy nhất',
+      visibility: 'org',
+    });
+    await createPortalLink('member', eligibleProj.projectId, 'Cổng hợp lệ duy nhất');
+
+    const meetingId = await seedMeeting({ title: 'Họp kiểm tra short-circuit', recorder: 'member' });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+       VALUES ($1, $2, $3, 'Tóm tắt short-circuit', '["Chốt short-circuit"]'::jsonb, 'manual', 'published', false)`,
+      [orgId, randomUUID(), meetingId],
+    );
+    const orderedIds = [noLinkProj.projectId, archivedProj.projectId, eligibleProj.projectId];
+    const wrapProjectQuery = (
+      q: (typeof projectsQueries)[number],
+      handler: (typeof projectsQueries)[number]['handler'],
+    ): (typeof projectsQueries)[number] => ({ ...q, handler });
+
+    await sqlAdmin('DROP INDEX IF EXISTS ludy_meetings.meeting_link_project_uq');
+    try {
+      for (let i = 0; i < orderedIds.length; i += 1) {
+        await sqlAdmin(
+          `INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, project_id, created_by, created_at)
+           VALUES ($1, $2, $3, $4, now() - interval '1 hour' + ($5::int * interval '1 second'))`,
+          [orgId, meetingId, orderedIds[i], users.member, i + 1],
+        );
+      }
+
+      // 1. Verify projects.project.get is skipped for no-link and !canWrite (archived) projects.
+      const linkListCalls: string[] = [];
+      const projectGetCalls: string[] = [];
+      const spyRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...meetingsCommands, ...projectsCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...meetingsQueries,
+          ...projectsQueries.map((q) => {
+            if (q.name === 'projects.portal.link.list') {
+              return wrapProjectQuery(q, (ctx, input, sink) => {
+                linkListCalls.push((input as { projectId: string }).projectId);
+                return q.handler(ctx, input, sink);
+              });
+            }
+            if (q.name === 'projects.project.get') {
+              return wrapProjectQuery(q, (ctx, input, sink) => {
+                projectGetCalls.push((input as { id: string }).id);
+                return q.handler(ctx, input, sink);
+              });
+            }
+            return q;
+          }),
+        ],
+      });
+      const spySource = await spyRuntime.query<MeetingPortalUpdateSource>(
+        'meetings.portal_update.source',
+        { meetingId },
+        { actor: asUser('member'), orgId },
+      );
+      expect(spySource.projects.map((p) => p.projectId)).toEqual([eligibleProj.projectId]);
+      expect(linkListCalls).toEqual(orderedIds);
+      expect(projectGetCalls).toEqual([eligibleProj.projectId]);
+
+      // 2. Verify MODULE_OFF breaks out of the loop on the very first linked project with 0 project.get calls.
+      let moduleOffListCalls = 0;
+      let moduleOffGetCalls = 0;
+      const moduleOffSpyRuntime = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...meetingsCommands, ...projectsCommands],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...meetingsQueries,
+          ...projectsQueries.map((q) => {
+            if (q.name === 'projects.portal.link.list') {
+              return wrapProjectQuery(q, async () => {
+                moduleOffListCalls += 1;
+                throw new DomainError('MODULE_OFF', 404, 'projects disabled');
+              });
+            }
+            if (q.name === 'projects.project.get') {
+              return wrapProjectQuery(q, async () => {
+                moduleOffGetCalls += 1;
+                throw new DomainError('MODULE_OFF', 404, 'projects disabled');
+              });
+            }
+            return q;
+          }),
+        ],
+      });
+      const moduleOffSpySource = await moduleOffSpyRuntime.query<MeetingPortalUpdateSource>(
+        'meetings.portal_update.source',
+        { meetingId },
+        { actor: asUser('member'), orgId },
+      );
+      expect(moduleOffSpySource.projects).toEqual([]);
+      expect(moduleOffListCalls).toBe(1);
+      expect(moduleOffGetCalls).toBe(0);
+
+      // 3. End-to-end org app-gate MODULE_OFF (projects disabled for org) and not_installed (noProjectsRuntime).
+      await exec('owner', 'kernel.org.set_app', { module: 'projects', enabled: false });
+      try {
+        const disabledSource = await ask<MeetingPortalUpdateSource>('member', 'meetings.portal_update.source', {
+          meetingId,
+        });
+        expect(disabledSource.hasPublishedMinutes).toBe(true);
+        expect(disabledSource.projects).toEqual([]);
+        expect(disabledSource.defaultDraft?.bodyMd).toContain('Chốt short-circuit');
+      } finally {
+        await exec('owner', 'kernel.org.set_app', { module: 'projects', enabled: true });
+      }
+
+      const notInstalledSource = await noProjectsRuntime.query<MeetingPortalUpdateSource>(
+        'meetings.portal_update.source',
+        { meetingId },
+        { actor: asUser('member'), orgId },
+      );
+      expect(notInstalledSource.hasPublishedMinutes).toBe(true);
+      expect(notInstalledSource.projects).toEqual([]);
+    } finally {
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting_link WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
+      await sqlAdmin(
+        'CREATE UNIQUE INDEX IF NOT EXISTS meeting_link_project_uq ON ludy_meetings.meeting_link (org_id, meeting_id) WHERE project_id IS NOT NULL',
+      );
     }
   });
 });

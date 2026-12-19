@@ -506,6 +506,7 @@ export function buildCheckInInput(params: CheckInRequestParams): BuiltCheckInInp
 
 export interface CheckOutRequestParams {
   workDate?: string | null;
+  qrToken?: string | null;
   note?: string | null;
   coords?: OneShotCoords | null;
   wifiSsid?: string | null;
@@ -517,11 +518,13 @@ export function buildCheckOutInput(
 ): Parameters<LudyClient['hr']['self']['attendance']['checkOut']>[0] {
   const cleanDate = params.workDate?.trim();
   const validDate = cleanDate && DATE_RE.test(cleanDate) ? cleanDate : undefined;
+  const cleanQr = cleanOptionalText(params.qrToken, HR_ATTENDANCE_QR_TOKEN_MAX);
   const cleanNote = cleanOptionalText(params.note, HR_ATTENDANCE_NOTE_MAX);
   const geoFields = buildLocationFields(params);
 
   return {
     ...(validDate ? { workDate: validDate } : {}),
+    ...(cleanQr ? { qrToken: cleanQr } : {}),
     ...(cleanNote ? { note: cleanNote } : {}),
     ...geoFields,
   };

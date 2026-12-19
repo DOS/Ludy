@@ -6,7 +6,14 @@
 // 4. PCM worklet 0..3 byte tail carry-over across unaligned splits, sample-based queue cap (MAX_QUEUED_SAMPLES), and clear reset.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_QUEUED_SAMPLES, PCM_WORKLET_NAME, registerPcmWorklet } from '../src/capture/ui/pcm-worklet.ts';
-import { bootCaptureWorker, RECORDER_DRAIN_TIMEOUT_MS, RECORDER_STOP_TIMEOUT_MS } from '../src/capture/ui/worker.ts';
+import {
+  bootCaptureWorker,
+  desktopAudioMimeCandidates,
+  pickDesktopAudioMime,
+  RECORDER_DRAIN_TIMEOUT_MS,
+  RECORDER_STOP_TIMEOUT_MS,
+  rmsFloat,
+} from '../src/capture/ui/worker.ts';
 
 interface FakeChunkEvent {
   data: {
@@ -276,6 +283,8 @@ function createWorkletProcessor() {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  ResilienceFakeMediaRecorder.instances = [];
+  ResilienceFakeAudioContext.instances = [];
 });
 
 describe('worker.ts chunk emit ordering and stop flush (#9976)', () => {
@@ -703,5 +712,694 @@ describe('pcm-worklet.ts tail carry-over, sample-based backlog cap, and clear re
     } finally {
       restore();
     }
+  });
+});
+
+interface TrackWithListeners {
+  enabled: boolean;
+  stop: ReturnType<typeof vi.fn>;
+  addEventListener(type: string, cb: () => void): void;
+  removeEventListener(type: string, cb: () => void): void;
+  fireEnded(): void;
+  endedListenerCount(): number;
+}
+
+function createFakeTrack(): TrackWithListeners {
+  const endedListeners = new Set<() => void>();
+  return {
+    enabled: true,
+    stop: vi.fn(),
+    addEventListener(type: string, cb: () => void) {
+      if (type === 'ended') endedListeners.add(cb);
+    },
+    removeEventListener(type: string, cb: () => void) {
+      if (type === 'ended') endedListeners.delete(cb);
+    },
+    fireEnded() {
+      for (const cb of Array.from(endedListeners)) cb();
+    },
+    endedListenerCount() {
+      return endedListeners.size;
+    },
+  };
+}
+
+describe('worker.ts MIME fallback, listener teardown, PCM/RMS guards, and config validation (#10290)', () => {
+  it('builds ordered desktopAudioMimeCandidates ending in undefined and tolerates throwing isSupported probes', () => {
+    expect(desktopAudioMimeCandidates(() => true)).toEqual([
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+      'audio/ogg',
+      undefined,
+    ]);
+    expect(desktopAudioMimeCandidates((t) => t === 'audio/webm' || t === 'audio/ogg')).toEqual([
+      'audio/webm',
+      'audio/ogg',
+      undefined,
+    ]);
+    expect(desktopAudioMimeCandidates(() => false)).toEqual([undefined]);
+    expect(
+      desktopAudioMimeCandidates((t) => {
+        if (t === 'audio/webm;codecs=opus') throw new Error('PROBE_FAILED');
+        return t === 'audio/ogg';
+      }),
+    ).toEqual(['audio/ogg', undefined]);
+    expect(pickDesktopAudioMime(() => false)).toBeUndefined();
+    expect(pickDesktopAudioMime((t) => t === 'audio/ogg')).toBe('audio/ogg');
+  });
+
+  it('falls back across MIME candidates and browser default on constructor/start errors for mainRecorder and liveRecorder independently', async () => {
+    const attempts: Array<{ mimeType: string | undefined; audioBitsPerSecond: number | undefined; phase: string }> = [];
+    const createdRecorders: Array<{ mimeType: string; isLive: boolean; emitChunk(byteVal: number): void }> = [];
+
+    class FallbackFakeMediaRecorder {
+      state: 'inactive' | 'recording' | 'paused' = 'inactive';
+      mimeType: string;
+      ondataavailable: ((ev: FakeChunkEvent) => void) | null = null;
+      private readonly isLive: boolean;
+      private readonly requestedMime: string | undefined;
+      private readonly stopListeners = new Set<() => void>();
+      private readonly errorListeners = new Set<() => void>();
+
+      static isTypeSupported(t: string): boolean {
+        return t === 'audio/webm;codecs=opus' || t === 'audio/webm';
+      }
+
+      constructor(_stream: unknown, opts?: { mimeType?: string; audioBitsPerSecond?: number }) {
+        this.isLive = opts?.audioBitsPerSecond !== undefined;
+        this.requestedMime = opts?.mimeType;
+        attempts.push({ mimeType: opts?.mimeType, audioBitsPerSecond: opts?.audioBitsPerSecond, phase: 'ctor' });
+        // Main recorder throws in constructor for opus, throws in start() for audio/webm, succeeds on default (undefined).
+        if (!this.isLive && opts?.mimeType === 'audio/webm;codecs=opus') {
+          throw new Error('OPUS_CTOR_UNSUPPORTED');
+        }
+        // Live recorder throws in constructor for audio/webm;codecs=opus and succeeds on audio/webm independently.
+        if (this.isLive && opts?.mimeType === 'audio/webm;codecs=opus') {
+          throw new Error('LIVE_OPUS_UNSUPPORTED');
+        }
+        this.mimeType = opts?.mimeType ?? 'audio/ogg';
+      }
+
+      addEventListener(type: string, cb: () => void): void {
+        if (type === 'stop') this.stopListeners.add(cb);
+        if (type === 'error') this.errorListeners.add(cb);
+      }
+
+      removeEventListener(type: string, cb: () => void): void {
+        if (type === 'stop') this.stopListeners.delete(cb);
+        if (type === 'error') this.errorListeners.delete(cb);
+      }
+
+      start(): void {
+        attempts.push({
+          mimeType: this.requestedMime,
+          audioBitsPerSecond: this.isLive ? 64_000 : undefined,
+          phase: 'start',
+        });
+        if (!this.isLive && this.requestedMime === 'audio/webm') {
+          throw new Error('WEBM_START_FAILED');
+        }
+        this.state = 'recording';
+        createdRecorders.push({
+          mimeType: this.mimeType,
+          isLive: this.isLive,
+          emitChunk: (byteVal: number) => {
+            this.ondataavailable?.({
+              data: {
+                size: 2,
+                arrayBuffer: async () => new Uint8Array([byteVal, byteVal]).buffer,
+              },
+            });
+          },
+        });
+      }
+
+      stop(): void {
+        this.state = 'inactive';
+        for (const cb of Array.from(this.stopListeners)) cb();
+        this.stopListeners.clear();
+      }
+    }
+
+    const micTrack = createFakeTrack();
+    vi.stubGlobal('AudioContext', ResilienceFakeAudioContext);
+    vi.stubGlobal('MediaRecorder', FallbackFakeMediaRecorder);
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getAudioTracks: () => [micTrack],
+          getTracks: () => [micTrack],
+        }),
+      },
+    });
+
+    let onStart!: (cfg: unknown) => Promise<void>;
+    let onStop!: () => Promise<void>;
+    const readyResults: Array<{ ok: boolean; error?: string; mimeType?: string }> = [];
+    const emittedChunks: Array<{ kind: 'main' | 'live'; mimeType: string }> = [];
+    vi.stubGlobal('window', {
+      ludyDesktopBridge: {
+        onWorkerStart: (cb: typeof onStart) => {
+          onStart = cb;
+          return () => undefined;
+        },
+        onWorkerStop: (cb: typeof onStop) => {
+          onStop = cb;
+          return () => undefined;
+        },
+        onWorkerPcm: () => () => undefined,
+        workerReady: (res: { ok: boolean; error?: string; mimeType?: string }) => readyResults.push(res),
+        workerStopped: () => undefined,
+        workerChunk: (chunk: { kind: 'main' | 'live'; mimeType: string }) => emittedChunks.push({ kind: chunk.kind, mimeType: chunk.mimeType }),
+        workerLevels: () => undefined,
+        workerUnexpectedEnd: () => undefined,
+      },
+    });
+
+    const dispose = bootCaptureWorker();
+    await onStart({ source: 'microphone', mode: 'mic-only', liveNotes: true });
+
+    expect(readyResults).toEqual([{ ok: true, micMissing: false, mimeType: 'audio/ogg' }]);
+    expect(attempts).toEqual([
+      { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: undefined, phase: 'ctor' },
+      { mimeType: 'audio/webm', audioBitsPerSecond: undefined, phase: 'ctor' },
+      { mimeType: 'audio/webm', audioBitsPerSecond: undefined, phase: 'start' },
+      { mimeType: undefined, audioBitsPerSecond: undefined, phase: 'ctor' },
+      { mimeType: undefined, audioBitsPerSecond: undefined, phase: 'start' },
+      { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 64_000, phase: 'ctor' },
+      { mimeType: 'audio/webm', audioBitsPerSecond: 64_000, phase: 'ctor' },
+      { mimeType: 'audio/webm', audioBitsPerSecond: 64_000, phase: 'start' },
+    ]);
+
+    createdRecorders[0]!.emitChunk(1);
+    createdRecorders[1]!.emitChunk(2);
+    await onStop();
+
+    expect(emittedChunks).toEqual([
+      { kind: 'main', mimeType: 'audio/ogg' },
+      { kind: 'live', mimeType: 'audio/webm' },
+    ]);
+    dispose();
+  });
+
+  it('fails capture cleanly with cleanup when all MIME candidates fail for mainRecorder, while keeping capture alive when all fail for liveRecorder', async () => {
+    let failAllMain = false;
+
+    class FailingCandidatesRecorder {
+      state: 'inactive' | 'recording' | 'paused' = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable: ((ev: FakeChunkEvent) => void) | null = null;
+      private readonly stopListeners = new Set<() => void>();
+      static isTypeSupported(t: string): boolean {
+        return t === 'audio/webm;codecs=opus' || t === 'audio/webm';
+      }
+      constructor(_stream: unknown, opts?: { mimeType?: string; audioBitsPerSecond?: number }) {
+        if (opts?.audioBitsPerSecond !== undefined) {
+          throw new Error('LIVE_ALL_FAILED');
+        }
+        if (failAllMain) {
+          throw new Error('MAIN_ALL_FAILED');
+        }
+      }
+      addEventListener(type: string, cb: () => void): void {
+        if (type === 'stop') this.stopListeners.add(cb);
+      }
+      removeEventListener(type: string, cb: () => void): void {
+        if (type === 'stop') this.stopListeners.delete(cb);
+      }
+      start(): void {
+        this.state = 'recording';
+      }
+      stop(): void {
+        this.state = 'inactive';
+        for (const cb of Array.from(this.stopListeners)) cb();
+      }
+    }
+
+    const micTrack = createFakeTrack();
+    vi.stubGlobal('AudioContext', ResilienceFakeAudioContext);
+    vi.stubGlobal('MediaRecorder', FailingCandidatesRecorder);
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getAudioTracks: () => [micTrack],
+          getTracks: () => [micTrack],
+        }),
+      },
+    });
+
+    let onStart!: (cfg: unknown) => Promise<void>;
+    let onStop!: () => Promise<void>;
+    const readyResults: Array<{ ok: boolean; error?: string; mimeType?: string }> = [];
+    vi.stubGlobal('window', {
+      ludyDesktopBridge: {
+        onWorkerStart: (cb: typeof onStart) => {
+          onStart = cb;
+          return () => undefined;
+        },
+        onWorkerStop: (cb: typeof onStop) => {
+          onStop = cb;
+          return () => undefined;
+        },
+        onWorkerPcm: () => () => undefined,
+        workerReady: (res: { ok: boolean; error?: string; mimeType?: string }) => readyResults.push(res),
+        workerStopped: () => undefined,
+        workerChunk: () => undefined,
+        workerLevels: () => undefined,
+        workerUnexpectedEnd: () => undefined,
+      },
+    });
+
+    const dispose = bootCaptureWorker();
+    await onStart({ source: 'microphone', mode: 'mic-only', liveNotes: true });
+    expect(readyResults[0]).toEqual({ ok: true, micMissing: false, mimeType: 'audio/webm' });
+    await onStop();
+
+    failAllMain = true;
+    await onStart({ source: 'microphone', mode: 'mic-only', liveNotes: false });
+    expect(readyResults[1]).toEqual({ ok: false, error: 'MAIN_ALL_FAILED' });
+    expect(ResilienceFakeAudioContext.instances.at(-1)?.closeCalls).toBe(1);
+    expect(micTrack.endedListenerCount()).toBe(0);
+    dispose();
+  });
+
+  it('latches workerUnexpectedEnd to one-shot per run and explicitly detaches all track and recorder listeners on cleanup', async () => {
+    class ListenerTrackingMediaRecorder {
+      state: 'inactive' | 'recording' | 'paused' = 'inactive';
+      mimeType = 'audio/webm';
+      ondataavailable: ((ev: FakeChunkEvent) => void) | null = null;
+      readonly stopListeners = new Set<() => void>();
+      readonly errorListeners = new Set<() => void>();
+      static instances: ListenerTrackingMediaRecorder[] = [];
+      static isTypeSupported(t: string): boolean {
+        return t === 'audio/webm';
+      }
+      constructor() {
+        ListenerTrackingMediaRecorder.instances.push(this);
+      }
+      addEventListener(type: string, cb: () => void): void {
+        if (type === 'stop') this.stopListeners.add(cb);
+        if (type === 'error') this.errorListeners.add(cb);
+      }
+      removeEventListener(type: string, cb: () => void): void {
+        if (type === 'stop') this.stopListeners.delete(cb);
+        if (type === 'error') this.errorListeners.delete(cb);
+      }
+      start(): void {
+        this.state = 'recording';
+      }
+      fireError(): void {
+        for (const cb of Array.from(this.errorListeners)) cb();
+      }
+      stop(): void {
+        this.state = 'inactive';
+        // Intentionally keep stopListeners intact on stop() so only explicit removeEventListener clears them.
+        for (const cb of Array.from(this.stopListeners)) cb();
+      }
+    }
+
+    const displayAudioTrack = createFakeTrack();
+    const displayVideoTrack = createFakeTrack();
+    const micTrack = createFakeTrack();
+
+    vi.stubGlobal('AudioContext', ResilienceFakeAudioContext);
+    vi.stubGlobal('MediaRecorder', ListenerTrackingMediaRecorder);
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getDisplayMedia: async () => ({
+          getVideoTracks: () => [displayVideoTrack],
+          getAudioTracks: () => [displayAudioTrack],
+          getTracks: () => [displayAudioTrack],
+          removeTrack: vi.fn(),
+        }),
+        getUserMedia: async () => ({
+          getAudioTracks: () => [micTrack],
+          getTracks: () => [micTrack],
+        }),
+      },
+    });
+
+    let onStart!: (cfg: unknown) => Promise<void>;
+    let onStop!: () => Promise<void>;
+    const unexpectedEnds: string[] = [];
+    vi.stubGlobal('window', {
+      ludyDesktopBridge: {
+        onWorkerStart: (cb: typeof onStart) => {
+          onStart = cb;
+          return () => undefined;
+        },
+        onWorkerStop: (cb: typeof onStop) => {
+          onStop = cb;
+          return () => undefined;
+        },
+        onWorkerPcm: () => () => undefined,
+        workerReady: () => undefined,
+        workerStopped: () => undefined,
+        workerChunk: () => undefined,
+        workerLevels: () => undefined,
+        workerUnexpectedEnd: (reason: string) => unexpectedEnds.push(reason),
+      },
+    });
+
+    const dispose = bootCaptureWorker();
+    await onStart({ source: 'system-audio-and-microphone', mode: 'system-fallback', liveNotes: true });
+
+    const mainRec = ListenerTrackingMediaRecorder.instances[0]!;
+    const liveRec = ListenerTrackingMediaRecorder.instances[1]!;
+
+    expect(displayAudioTrack.endedListenerCount()).toBe(1);
+    expect(micTrack.endedListenerCount()).toBe(1);
+    expect(mainRec.stopListeners.size).toBe(1);
+    expect(mainRec.errorListeners.size).toBe(1);
+    expect(liveRec.stopListeners.size).toBe(1);
+    expect(liveRec.errorListeners.size).toBe(1);
+
+    // Simultaneous mic track 'ended', display track 'ended', and mainRecorder 'error' emit at most once.
+    micTrack.fireEnded();
+    displayAudioTrack.fireEnded();
+    mainRec.fireError();
+    expect(unexpectedEnds).toEqual(['device_lost']);
+
+    // Cleanup removes every track and recorder listener cleanly.
+    await onStop();
+    expect(displayAudioTrack.endedListenerCount()).toBe(0);
+    expect(micTrack.endedListenerCount()).toBe(0);
+    expect(mainRec.stopListeners.size).toBe(0);
+    expect(mainRec.errorListeners.size).toBe(0);
+    expect(liveRec.stopListeners.size).toBe(0);
+    expect(liveRec.errorListeners.size).toBe(0);
+
+    // A fresh run resets the one-shot unexpectedEndSent latch.
+    await onStart({ source: 'system-audio-and-microphone', mode: 'system-fallback', liveNotes: false });
+    const run2MainRec = ListenerTrackingMediaRecorder.instances[2]!;
+    run2MainRec.fireError();
+    displayAudioTrack.fireEnded();
+    expect(unexpectedEnds).toEqual(['device_lost', 'unknown']);
+
+    dispose();
+  });
+
+  it('guards onWorkerPcm against invalid/detached/throwing payloads and clears + closes worklet.port on teardown', async () => {
+    const portMessages: unknown[] = [];
+    const portClose = vi.fn();
+    let throwOnNextPost = false;
+    const capturedPortRef: {
+      current: {
+        postMessage: (msg: unknown, transfer?: unknown[]) => void;
+        onmessage: unknown;
+        close: ReturnType<typeof vi.fn>;
+      } | null;
+    } = { current: null };
+    const workletDisconnect = vi.fn();
+
+    vi.stubGlobal('AudioContext', ResilienceFakeAudioContext);
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class {
+        port = {
+          onmessage: (() => undefined) as unknown,
+          postMessage: (msg: unknown) => {
+            if (throwOnNextPost) {
+              throwOnNextPost = false;
+              throw new Error('PORT_DETACHED');
+            }
+            portMessages.push(msg);
+          },
+          close: portClose,
+        };
+        connect = vi.fn();
+        disconnect = workletDisconnect;
+        constructor() {
+          capturedPortRef.current = this.port;
+        }
+      },
+    );
+    vi.stubGlobal('MediaRecorder', ResilienceFakeMediaRecorder);
+
+    let onStart!: (cfg: unknown) => Promise<void>;
+    let onStop!: () => Promise<void>;
+    let onPcm!: (buf: unknown) => void;
+    const offPcm = vi.fn();
+    vi.stubGlobal('window', {
+      ludyDesktopBridge: {
+        onWorkerStart: (cb: typeof onStart) => {
+          onStart = cb;
+          return () => undefined;
+        },
+        onWorkerStop: (cb: typeof onStop) => {
+          onStop = cb;
+          return () => undefined;
+        },
+        onWorkerPcm: (cb: typeof onPcm) => {
+          onPcm = cb;
+          return offPcm;
+        },
+        workerReady: () => undefined,
+        workerStopped: () => undefined,
+        workerChunk: () => undefined,
+        workerLevels: () => undefined,
+        workerUnexpectedEnd: () => undefined,
+      },
+    });
+
+    const dispose = bootCaptureWorker();
+    await onStart({ source: 'system-audio', mode: 'wasapi', liveNotes: false });
+
+    // Valid non-empty ArrayBuffer forwards.
+    const goodBuf = new Uint8Array([1, 2, 3, 4]).buffer;
+    onPcm(goodBuf);
+    expect(portMessages).toEqual([goodBuf]);
+
+    // Invalid, empty, non-ArrayBuffer, detached, and throwing payloads never throw uncaught or forward.
+    const emptyBuf = new ArrayBuffer(0);
+    const throwingGetter = Object.create(ArrayBuffer.prototype) as ArrayBuffer;
+    Object.defineProperty(throwingGetter, 'byteLength', {
+      get() {
+        throw new TypeError('DETACHED');
+      },
+    });
+    expect(() => onPcm(null)).not.toThrow();
+    expect(() => onPcm(undefined)).not.toThrow();
+    expect(() => onPcm('not-a-buffer')).not.toThrow();
+    expect(() => onPcm(new Uint8Array([1, 2, 3, 4]))).not.toThrow();
+    expect(() => onPcm(emptyBuf)).not.toThrow();
+    expect(() => onPcm(throwingGetter)).not.toThrow();
+    throwOnNextPost = true;
+    expect(() => onPcm(new Uint8Array([5, 6, 7, 8]).buffer)).not.toThrow();
+    expect(portMessages).toHaveLength(1);
+
+    // Cleanup detaches PCM listener, sends { type: 'clear' }, clears onmessage, closes port, and disconnects worklet.
+    await onStop();
+    expect(offPcm).toHaveBeenCalledTimes(1);
+    expect(portMessages.at(-1)).toEqual({ type: 'clear' });
+    expect(capturedPortRef.current).not.toBeNull();
+    expect(capturedPortRef.current?.onmessage).toBeNull();
+    expect(portClose).toHaveBeenCalledTimes(1);
+    expect(workletDisconnect).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it('sanitizes non-finite samples in rmsFloat and guards levelTimer against closed ctx and throwing analysers/bridge', async () => {
+    expect(rmsFloat(new Float32Array(0))).toBe(0);
+    expect(rmsFloat(new Float32Array([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]))).toBe(0);
+    expect(rmsFloat(new Float32Array([0.5, -0.5]))).toBeCloseTo(0.5, 5);
+    const mixed = rmsFloat(new Float32Array([0.5, Number.NaN, -0.5, Number.POSITIVE_INFINITY]));
+    expect(Number.isFinite(mixed)).toBe(true);
+    expect(mixed).toBeGreaterThanOrEqual(0);
+
+    vi.useFakeTimers();
+    let mode: 'nan' | 'throw-loopback' | 'normal' = 'nan';
+    let throwOnLevels = false;
+    let analyserIndex = 0;
+    let analyserCalls = 0;
+
+    class MeteringAudioContext extends ResilienceFakeAudioContext {
+      override createAnalyser(): { fftSize: number; getFloatTimeDomainData(buf: Float32Array): void } {
+        const isLoopback = analyserIndex++ === 0;
+        return {
+          fftSize: 1024,
+          getFloatTimeDomainData: (buf: Float32Array) => {
+            analyserCalls += 1;
+            if (mode === 'nan') {
+              buf.fill(Number.NaN);
+              buf[0] = Number.POSITIVE_INFINITY;
+              buf[1] = Number.NEGATIVE_INFINITY;
+              return;
+            }
+            if (mode === 'throw-loopback' && isLoopback) {
+              throw new Error('ANALYSER_READ_ERROR');
+            }
+            buf.fill(isLoopback ? 0.25 : 0.5);
+          },
+        };
+      }
+    }
+
+    const micTrack = createFakeTrack();
+    vi.stubGlobal('AudioContext', MeteringAudioContext);
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class {
+        port = { postMessage: vi.fn(), onmessage: null, close: vi.fn() };
+        connect = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+    vi.stubGlobal('MediaRecorder', ResilienceFakeMediaRecorder);
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getAudioTracks: () => [micTrack],
+          getTracks: () => [micTrack],
+        }),
+      },
+    });
+
+    let onStart!: (cfg: unknown) => Promise<void>;
+    let onStop!: () => Promise<void>;
+    const levels: Array<{ loopbackRms: number; micRms: number }> = [];
+    vi.stubGlobal('window', {
+      ludyDesktopBridge: {
+        onWorkerStart: (cb: typeof onStart) => {
+          onStart = cb;
+          return () => undefined;
+        },
+        onWorkerStop: (cb: typeof onStop) => {
+          onStop = cb;
+          return () => undefined;
+        },
+        onWorkerPcm: () => () => undefined,
+        workerReady: () => undefined,
+        workerStopped: () => undefined,
+        workerChunk: () => undefined,
+        workerLevels: (lvl: { loopbackRms: number; micRms: number }) => {
+          if (throwOnLevels) throw new Error('IPC_LEVELS_FAILED');
+          levels.push(lvl);
+        },
+        workerUnexpectedEnd: () => undefined,
+      },
+    });
+
+    const dispose = bootCaptureWorker();
+    await onStart({ source: 'system-audio-and-microphone', mode: 'wasapi', liveNotes: false });
+    const ctx = ResilienceFakeAudioContext.instances[0]!;
+
+    // Tick 1: NaN/Infinity samples produce finite 0 RMS.
+    vi.advanceTimersByTime(500);
+    expect(levels).toEqual([{ loopbackRms: 0, micRms: 0 }]);
+
+    // Tick 2: throwing loopback analyser falls back to 0 while micRms still succeeds.
+    mode = 'throw-loopback';
+    vi.advanceTimersByTime(500);
+    expect(levels[1]!.loopbackRms).toBe(0);
+    expect(levels[1]!.micRms).toBeCloseTo(0.5, 5);
+
+    // Tick 3: throwing bridge.workerLevels is caught without crashing timer.
+    mode = 'normal';
+    throwOnLevels = true;
+    expect(() => vi.advanceTimersByTime(500)).not.toThrow();
+    throwOnLevels = false;
+
+    // Tick 4: closed AudioContext skips reading analysers and skips workerLevels.
+    ctx.state = 'closed';
+    const callsBeforeClosed = analyserCalls;
+    const levelsBeforeClosed = levels.length;
+    vi.advanceTimersByTime(500);
+    expect(analyserCalls).toBe(callsBeforeClosed);
+    expect(levels.length).toBe(levelsBeforeClosed);
+
+    await onStop();
+    dispose();
+  });
+
+  it('rejects malformed onWorkerStart configs with INVALID_CONFIG and detaches listeners via bootCaptureWorker disposer', async () => {
+    const micTrack = createFakeTrack();
+    vi.stubGlobal('AudioContext', ResilienceFakeAudioContext);
+    vi.stubGlobal('MediaRecorder', ResilienceFakeMediaRecorder);
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getAudioTracks: () => [micTrack],
+          getTracks: () => [micTrack],
+        }),
+      },
+    });
+
+    // Missing bridge returns safe no-op disposer.
+    vi.stubGlobal('window', {});
+    const noopDispose = bootCaptureWorker();
+    expect(() => noopDispose()).not.toThrow();
+
+    let onStart!: (cfg: unknown) => Promise<void>;
+    let onStop!: () => Promise<void>;
+    const offStart = vi.fn();
+    const offStop = vi.fn();
+    const readyResults: Array<{ ok: boolean; error?: string }> = [];
+    let stoppedCount = 0;
+
+    vi.stubGlobal('window', {
+      ludyDesktopBridge: {
+        onWorkerStart: (cb: typeof onStart) => {
+          onStart = cb;
+          return offStart;
+        },
+        onWorkerStop: (cb: typeof onStop) => {
+          onStop = cb;
+          return offStop;
+        },
+        onWorkerPcm: () => () => undefined,
+        workerReady: (res: { ok: boolean; error?: string }) => readyResults.push(res),
+        workerStopped: () => {
+          stoppedCount += 1;
+        },
+        workerChunk: () => undefined,
+        workerLevels: () => undefined,
+        workerUnexpectedEnd: () => undefined,
+      },
+    });
+
+    const dispose = bootCaptureWorker();
+
+    for (const badCfg of [
+      null,
+      undefined,
+      'invalid',
+      {},
+      { source: 'unknown-source', mode: 'mic-only', liveNotes: false },
+      { source: 'microphone', mode: 'invalid-mode', liveNotes: false },
+      { source: 'microphone', mode: 'mic-only', liveNotes: 'yes' },
+    ]) {
+      await onStart(badCfg);
+    }
+
+    expect(readyResults).toHaveLength(7);
+    expect(readyResults.every((r) => r.ok === false && r.error === 'INVALID_CONFIG')).toBe(true);
+    expect(ResilienceFakeAudioContext.instances).toHaveLength(0);
+
+    // Start a valid run, confirm invalid config does not disrupt it, then dispose() tears everything down.
+    await onStart({ source: 'microphone', mode: 'mic-only', liveNotes: false });
+    expect(ResilienceFakeAudioContext.instances).toHaveLength(1);
+    const activeCtx = ResilienceFakeAudioContext.instances[0]!;
+    await onStart({ source: 'bad', mode: 'mic-only', liveNotes: false });
+    expect(activeCtx.closeCalls).toBe(0);
+    expect(readyResults.at(-1)).toEqual({ ok: false, error: 'INVALID_CONFIG' });
+
+    dispose();
+    expect(offStart).toHaveBeenCalledTimes(1);
+    expect(offStop).toHaveBeenCalledTimes(1);
+    expect(activeCtx.closeCalls).toBe(1);
+    expect(micTrack.stop).toHaveBeenCalledTimes(1);
+    expect(micTrack.endedListenerCount()).toBe(0);
+    expect(stoppedCount).toBe(0);
+
+    // Idempotent second dispose and ignored late IPC invocations.
+    dispose();
+    expect(offStart).toHaveBeenCalledTimes(1);
+    expect(offStop).toHaveBeenCalledTimes(1);
+    await onStart({ source: 'microphone', mode: 'mic-only', liveNotes: false });
+    await onStop();
+    expect(ResilienceFakeAudioContext.instances).toHaveLength(1);
+    expect(stoppedCount).toBe(0);
   });
 });

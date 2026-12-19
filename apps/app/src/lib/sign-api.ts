@@ -41,6 +41,8 @@ import {
   type SignAuditReadinessAiInput,
   type SignAuditReadinessAiResult,
   type SignCounterpartyLineageResult,
+  type SignDriveImportCompletedResult,
+  type SignDriveImportResult,
   type SignEnvelopeApprovalConfigureInput,
   type SignEnvelopeCancelScheduledSendInput,
   type SignEnvelopeCancelScheduledSendResult,
@@ -1108,6 +1110,41 @@ export async function convertSignDocx(file: File, orgSlug?: string | null): Prom
     throw lastTransientError;
   }
   throw new ClientError('sign.docxTimedOut', (t) => t('sign.docxTimedOut'));
+}
+
+export type { SignDriveImportCompletedResult };
+
+const DRIVE_IMPORT_POLL_INTERVAL_MS = 1_000;
+const DRIVE_IMPORT_TIMEOUT_MS = 90_000;
+
+export async function importSignFromGoogleDrive(fileId: string): Promise<SignDriveImportCompletedResult> {
+  const started: SignDriveImportResult = await client.sign.driveImport.start({ fileId });
+  if (started.status === 'completed') return started;
+
+  const jobId = started.jobId;
+  const deadline = Date.now() + DRIVE_IMPORT_TIMEOUT_MS;
+  let lastTransientError: unknown = null;
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(DRIVE_IMPORT_POLL_INTERVAL_MS, Math.max(1, remaining))));
+    try {
+      const payload = await client.sign.driveImport.status({ jobId });
+      lastTransientError = null;
+      if (payload.status === 'completed') return payload;
+    } catch (error) {
+      const status =
+        error && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+          ? (error as { status: number }).status
+          : null;
+      if (status !== null && status >= 400 && status < 500 && status !== 429) {
+        throw error;
+      }
+      lastTransientError = error;
+    }
+  }
+
+  if (lastTransientError !== null) throw lastTransientError;
+  throw new ClientError('sign.driveImportTimedOut', (t) => t('sign.driveImportTimedOut'));
 }
 
 export async function downloadSignFile(fileId: string): Promise<Blob> {

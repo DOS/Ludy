@@ -1604,6 +1604,8 @@ const BRIEF_KEY_BY_ITEM_ID: Record<HrActionFeedItem['id'], HrActionFeedBriefKey>
   'pli-01-window': 'pli01Window',
   'shift-understaffed': 'shiftUnderstaffed',
   'overtime-cap-risk': 'overtimeCapRisk',
+  'kiosk-offline-pending': 'kioskOfflinePending',
+  'kiosk-anomaly-review': 'kioskAnomalyReview',
 };
 
 function buildActionFeedBrief(
@@ -2286,7 +2288,8 @@ async function hrActionFeedForManager(
     });
   }
 
-  // Stage 38A S38A-2 (#9862): Deterministic branch understaffing (next 7d) and Art. 107 OT cap risk watches.
+  // Stage 38A S38A-2 (#9862) + Stage 38B S38B-2 (#10095): Deterministic branch understaffing (next 7d),
+  // Art. 107 OT cap risk, and kiosk offline queue / anomaly watches (llmCost: 0).
   await Promise.all([
     appendBranchUnderstaffingWatch(ctx, items, todayVn, {
       isAdmin: true,
@@ -2294,6 +2297,11 @@ async function hrActionFeedForManager(
       legalEntityId,
     }),
     appendOvertimeCapRiskWatch(ctx, items, todayVn, legalEntityId),
+    appendKioskOperationalWatches(ctx, items, todayVn, {
+      isAdmin: true,
+      managedLocationIds: new Set<string>(),
+      legalEntityId,
+    }),
   ]);
 
   return { items, pliPeriod };
@@ -2514,6 +2522,138 @@ async function appendOvertimeCapRiskWatch(
   });
 }
 
+async function appendKioskOperationalWatches(
+  ctx: QueryContext,
+  items: HrActionFeedItem[],
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<void> {
+  if (!opts.isAdmin && opts.managedLocationIds.size === 0) return;
+
+  let entityQ = ctx.trx
+    .selectFrom('ludy_hr.kiosk_device')
+    .select('legal_entity_id')
+    .distinct()
+    .where('org_id', '=', ctx.orgId)
+    .where(leFilterSql('legal_entity_id', opts.legalEntityId));
+  if (!opts.isAdmin) {
+    entityQ = entityQ.where('work_location_id', 'in', [...opts.managedLocationIds]);
+  }
+  const entityRows = await entityQ.limit(20).execute();
+  if (entityRows.length === 0) return;
+
+  let pendingQ = ctx.trx
+    .selectFrom('ludy_hr.kiosk_offline_punch as op')
+    .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+      join
+        .onRef('d.org_id', '=', 'op.org_id')
+        .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+        .onRef('d.id', '=', 'op.kiosk_device_id'),
+    )
+    .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+    .where('op.org_id', '=', ctx.orgId)
+    .where('op.review_status', '=', 'pending')
+    .where(leFilterSql('op.legal_entity_id', opts.legalEntityId));
+  if (!opts.isAdmin) {
+    pendingQ = pendingQ.where('d.work_location_id', 'in', [...opts.managedLocationIds]);
+  }
+
+  const fromDate = addDaysLocalDate(todayVn, -30);
+  let lockedTotal = 0;
+  let anomalyTotal = 0;
+  let pendingTotal = 0;
+
+  if (opts.isAdmin) {
+    const [pendingRow, statsList] = await Promise.all([
+      pendingQ.executeTakeFirst(),
+      Promise.all(
+        entityRows.map((row) =>
+          sql<{
+            locked_count: number;
+            elevated_failure_count: number;
+            offline_high_skew_count: number;
+          }>`
+            SELECT locked_count, elevated_failure_count, offline_high_skew_count
+              FROM ludy_hr.kiosk_pin_anomaly_stats(
+                ${ctx.orgId}::uuid,
+                ${row.legal_entity_id}::uuid,
+                ${fromDate}::date,
+                ${todayVn}::date
+              )
+          `.execute(ctx.trx),
+        ),
+      ),
+    ]);
+    pendingTotal = Number(pendingRow?.total ?? 0);
+    for (const res of statsList) {
+      const row = res.rows[0];
+      if (!row) continue;
+      const locked = Number(row.locked_count ?? 0);
+      const elevated = Number(row.elevated_failure_count ?? 0);
+      const skew = Number(row.offline_high_skew_count ?? 0);
+      lockedTotal += locked;
+      anomalyTotal += Math.max(locked, elevated) + skew;
+    }
+  } else {
+    // Non-admin branch managers see anomaly counts strictly scoped to their managed branches.
+    const branchSkewQ = ctx.trx
+      .selectFrom('ludy_hr.kiosk_offline_punch as op')
+      .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'op.org_id')
+          .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+          .onRef('d.id', '=', 'op.kiosk_device_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('op.org_id', '=', ctx.orgId)
+      .where('op.review_status', '<>', 'rejected')
+      .where(leFilterSql('op.legal_entity_id', opts.legalEntityId))
+      .where('d.work_location_id', 'in', [...opts.managedLocationIds])
+      .where(sql<boolean>`pg_catalog.abs(op.clock_skew_seconds) > 300`)
+      .where(sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${fromDate}::date`)
+      .where(sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${todayVn}::date`);
+
+    const [pendingRow, branchSkewRow] = await Promise.all([
+      pendingQ.executeTakeFirst(),
+      branchSkewQ.executeTakeFirst(),
+    ]);
+    pendingTotal = Number(pendingRow?.total ?? 0);
+    anomalyTotal = Number(branchSkewRow?.total ?? 0);
+  }
+
+  if (pendingTotal > 0) {
+    items.push({
+      id: 'kiosk-offline-pending',
+      category: 'kiosk_offline_pending',
+      bucket: 'attention',
+      count: pendingTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: opts.isAdmin ? '/hr/attendance' : '/hr/my',
+      tabHint: 'kiosk_offline',
+      severity: 'warn',
+    });
+  }
+
+  if (anomalyTotal > 0) {
+    items.push({
+      id: 'kiosk-anomaly-review',
+      category: 'kiosk_anomaly_review',
+      bucket: 'attention',
+      count: anomalyTotal,
+      dueDate: null,
+      daysRemaining: null,
+      href: opts.isAdmin ? '/hr/attendance' : '/hr/my',
+      tabHint: 'kiosk_anomalies',
+      severity: lockedTotal > 0 ? 'critical' : 'warn',
+    });
+  }
+}
+
 async function hrActionFeedForL1Manager(
   ctx: QueryContext,
   userId: string,
@@ -2629,13 +2769,21 @@ async function hrActionFeedForL1Manager(
     }
   }
 
-  // Stage 38A S38A-2 (#9862): Branch managers see understaffing alerts strictly for their active managed branches.
+  // Stage 38A S38A-2 (#9862) + Stage 38B S38B-2 (#10095): Branch managers see understaffing
+  // and kiosk operational watches strictly for their active managed branches.
   if (managedLocationIds.size > 0) {
-    await appendBranchUnderstaffingWatch(ctx, items, todayVn, {
-      isAdmin: false,
-      managedLocationIds,
-      legalEntityId,
-    });
+    await Promise.all([
+      appendBranchUnderstaffingWatch(ctx, items, todayVn, {
+        isAdmin: false,
+        managedLocationIds,
+        legalEntityId,
+      }),
+      appendKioskOperationalWatches(ctx, items, todayVn, {
+        isAdmin: false,
+        managedLocationIds,
+        legalEntityId,
+      }),
+    ]);
   }
 
   return { isL1Manager: true, items };

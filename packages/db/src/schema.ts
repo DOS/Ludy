@@ -3368,11 +3368,15 @@ export type ProjectsProjectTable = Refine<
   }
 >;
 
+export const PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES = ['none', 'proposed', 'posted'] as const;
+export type ProjectExpenseVoucherHandoffStatus = (typeof PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES)[number];
+
 export type ProjectsProjectExpenseTable = Refine<
   G.ProjectsProjectExpenseTable,
   {
     category: ProjectExpenseCategory;
     currency: Generated<ProjectBudgetCurrency>;
+    voucher_handoff_status: Generated<ProjectExpenseVoucherHandoffStatus>;
   }
 >;
 
@@ -3484,6 +3488,16 @@ export type ProjectsPortalFeedbackTable = Refine<
   {
     verdict: PortalFeedbackVerdict;
     resolution_status: Generated<PortalFeedbackResolutionStatus>;
+  }
+>;
+
+export const PORTAL_DOCUMENT_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
+export type PortalDocumentRequestStatus = (typeof PORTAL_DOCUMENT_REQUEST_STATUSES)[number];
+
+export type ProjectsPortalDocumentRequestTable = Refine<
+  G.ProjectsPortalDocumentRequestTable,
+  {
+    status: Generated<PortalDocumentRequestStatus>;
   }
 >;
 
@@ -4374,6 +4388,7 @@ type Refined = Tables<{
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;
   'ludy_projects.project': ProjectsProjectTable;

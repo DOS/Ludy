@@ -24,7 +24,7 @@ import {
 import { zHrWorkloadHoliday } from './hr.ts';
 import { zHrOkrQuarter } from './hr-okr.ts';
 import { zProjectGoalAlignmentBadge, zProjectGoalHrAlignment, zProjectGoalStatus } from './projects-goals.ts';
-import { zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
+import { zAccountCode, zExchangeRate, zId, zLocalDate, zPositionStatus, zRole, zTaskChecklist, zTaskChecklistStepView, zTaskStatus } from './schemas.ts';
 
 export const PROJECT_NAME_MAX = 200;
 export const PROJECT_DESCRIPTION_MAX = 2000;
@@ -359,6 +359,20 @@ export const PROJECT_EXPENSE_VENDOR_MAX = 120;
 export const PROJECT_EXPENSE_INVOICE_REF_MAX = 120;
 export const PROJECT_EXPENSE_NOTE_MAX = 1000;
 export const PROJECT_EXPENSE_LIST_LIMIT = 200;
+export const PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX = 100;
+export const PROJECT_EXPENSE_LIVE_STATUS_MAX = 50;
+
+export const PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES = ['none', 'proposed', 'posted'] as const;
+export type ProjectExpenseVoucherHandoffStatus = (typeof PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES)[number];
+export const zProjectExpenseVoucherHandoffStatus = z.enum(PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES);
+
+export const PROJECT_EXPENSE_VOUCHER_MODES = ['cash_voucher', 'journal_voucher'] as const;
+export type ProjectExpenseVoucherMode = (typeof PROJECT_EXPENSE_VOUCHER_MODES)[number];
+export const zProjectExpenseVoucherMode = z.enum(PROJECT_EXPENSE_VOUCHER_MODES);
+
+export const PROJECT_EXPENSE_CASH_VOUCHER_TYPES = ['cash_payment', 'bank_debit'] as const;
+export type ProjectExpenseCashVoucherType = (typeof PROJECT_EXPENSE_CASH_VOUCHER_TYPES)[number];
+export const zProjectExpenseCashVoucherType = z.enum(PROJECT_EXPENSE_CASH_VOUCHER_TYPES);
 
 export const PROJECT_HEALTH_STATUSES = ['on_track', 'at_risk', 'off_track'] as const;
 export type ProjectHealthStatus = (typeof PROJECT_HEALTH_STATUSES)[number];
@@ -729,6 +743,9 @@ export const zProjectSummary = z.object({
   defaultHourlyCostRate: z.string().nullable().optional(),
   costAlertTier: zProjectCostAlertTier.optional(),
   clientPartyId: zId.nullable().optional(),
+  crmQuoteId: zId.nullable().optional(),
+  crmDealId: zId.nullable().optional(),
+  crmSalesOrderId: zId.nullable().optional(),
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
@@ -767,6 +784,9 @@ export const zProjectDetail = z.object({
   costAlertTier: zProjectCostAlertTier.optional(),
   marginNegativeAlerted: z.boolean().optional(),
   clientPartyId: zId.nullable().optional(),
+  crmQuoteId: zId.nullable().optional(),
+  crmDealId: zId.nullable().optional(),
+  crmSalesOrderId: zId.nullable().optional(),
   startOn: zLocalDate.nullable().optional(),
   targetOn: zLocalDate.nullable().optional(),
   healthStatus: zProjectHealthStatus.nullable().optional(),
@@ -4183,6 +4203,9 @@ export const zProjectExpense = z.object({
   billable: z.boolean(),
   billedAt: z.string().nullable(),
   invoiceRef: z.string().nullable(),
+  voucherHandoffStatus: zProjectExpenseVoucherHandoffStatus,
+  financeVoucherProposalId: zId.nullable(),
+  financeInvoiceDraftId: zId.nullable(),
   note: z.string().nullable(),
   createdBy: zId.nullable(),
   createdByDisplayName: z.string().nullable(),
@@ -4296,6 +4319,181 @@ export const zProjectExpenseDeleteResult = z.object({
   marginSummary: zProjectMarginSummary,
 });
 export type ProjectExpenseDeleteResult = z.infer<typeof zProjectExpenseDeleteResult>;
+
+// Wave 32C Slice 1 (#10251): Project Expense & Pass-through Cost to Finance Handoff Engine.
+export const zProjectExpenseProposeFinanceVoucherInput = z.strictObject({
+  projectId: zId,
+  expenseId: zId,
+  mode: zProjectExpenseVoucherMode.default('cash_voucher'),
+  voucherType: zProjectExpenseCashVoucherType.optional(),
+  cashAccount: zAccountCode.optional(),
+  expenseAccount: zAccountCode.optional(),
+  creditAccount: zAccountCode.optional(),
+  partyId: zId.nullable().optional(),
+  supplierPartyId: zId.nullable().optional(),
+  personName: z.string().trim().max(200).nullable().optional(),
+  voucherDate: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  description: z.string().trim().min(1).max(300).optional(),
+  exchangeRate: zExchangeRate.nullable().optional(),
+  legalEntityId: zId.nullable().optional(),
+});
+export type ProjectExpenseProposeFinanceVoucherInput = z.input<typeof zProjectExpenseProposeFinanceVoucherInput>;
+
+export const zProjectExpenseProposeFinanceVoucherResult = z.object({
+  expense: zProjectExpense,
+  proposalId: zId,
+  mode: zProjectExpenseVoucherMode,
+  voucherCommand: z.enum(['finance.voucher.record', 'finance.journal_voucher.record']),
+  originalAmount: z.string(),
+  originalCurrency: zProjectBudgetCurrency,
+  vndAmount: z.string(),
+  exchangeRate: z.string().nullable(),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseProposeFinanceVoucherResult = z.infer<typeof zProjectExpenseProposeFinanceVoucherResult>;
+
+export const zProjectExpenseResetRejectedProposalInput = z.strictObject({
+  projectId: zId,
+  expenseId: zId,
+});
+export type ProjectExpenseResetRejectedProposalInput = z.infer<typeof zProjectExpenseResetRejectedProposalInput>;
+
+export const zProjectExpenseResetRejectedProposalResult = z.object({
+  expense: zProjectExpense,
+  previousProposalId: zId,
+  previousProposalStatus: z.string(),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseResetRejectedProposalResult = z.infer<typeof zProjectExpenseResetRejectedProposalResult>;
+
+export const zProjectExpensePassthroughHandoffInput = z.strictObject({
+  projectId: zId,
+  expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX).optional(),
+});
+export type ProjectExpensePassthroughHandoffInput = z.infer<typeof zProjectExpensePassthroughHandoffInput>;
+
+export const zProjectExpensePassthroughLine = z.object({
+  expenseId: zId,
+  category: zProjectExpenseCategory,
+  title: z.string(),
+  vendorName: z.string().nullable(),
+  incurredOn: zLocalDate,
+  amount: z.string(),
+  currency: zProjectBudgetCurrency,
+  suggestedDescription: z.string(),
+});
+export type ProjectExpensePassthroughLine = z.infer<typeof zProjectExpensePassthroughLine>;
+
+export const zProjectExpensePassthroughHandoffResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  clientPartyId: zId.nullable(),
+  projectCurrency: zProjectBudgetCurrency,
+  financeEnabled: z.boolean(),
+  requiresExchangeRate: z.boolean(),
+  expenseCount: z.number().int().nonnegative(),
+  expenseIds: z.array(zId),
+  totalAmount: z.string(),
+  lines: z.array(zProjectExpensePassthroughLine),
+  suggestedRef: z.string(),
+  truncated: z.boolean(),
+});
+export type ProjectExpensePassthroughHandoffResult = z.infer<typeof zProjectExpensePassthroughHandoffResult>;
+
+export const zProjectExpenseCreatePassthroughInvoiceDraftInput = z.strictObject({
+  projectId: zId,
+  expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX),
+  vatRate: zProjectMilestoneVatRate.default('8%'),
+  clientPartyId: zId.nullable().optional(),
+  invoiceRef: z.string().trim().max(PROJECT_EXPENSE_INVOICE_REF_MAX).nullable().optional(),
+  exchangeRate: zExchangeRate.nullable().optional(),
+  invoiceDate: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').optional(),
+  legalEntityId: zId.nullable().optional(),
+});
+export type ProjectExpenseCreatePassthroughInvoiceDraftInput = z.input<
+  typeof zProjectExpenseCreatePassthroughInvoiceDraftInput
+>;
+
+export const zProjectExpenseCreatePassthroughInvoiceDraftResult = z.object({
+  projectId: zId,
+  mode: z.enum(['finance_draft', 'manual_ref']),
+  financeEnabled: z.boolean(),
+  financeInvoiceDraftId: zId.nullable(),
+  financeDraftState: z.string().nullable(),
+  financeDraftTotal: z.string().nullable(),
+  invoiceRef: z.string(),
+  billedAt: z.string(),
+  expenseCount: z.number().int().positive(),
+  expenseIds: z.array(zId),
+  currency: zProjectBudgetCurrency,
+  totalAmount: z.string(),
+  appliedExchangeRate: z.string().nullable(),
+  expenses: z.array(zProjectExpense),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseCreatePassthroughInvoiceDraftResult = z.infer<
+  typeof zProjectExpenseCreatePassthroughInvoiceDraftResult
+>;
+
+export const zProjectExpenseUnmarkBilledInput = z.strictObject({
+  projectId: zId,
+  expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_PASSTHROUGH_BATCH_MAX),
+});
+export type ProjectExpenseUnmarkBilledInput = z.infer<typeof zProjectExpenseUnmarkBilledInput>;
+
+export const zProjectExpenseUnmarkBilledResult = z.object({
+  projectId: zId,
+  unmarkedCount: z.number().int().nonnegative(),
+  expenseIds: z.array(zId),
+  expenses: z.array(zProjectExpense),
+  marginSummary: zProjectMarginSummary,
+});
+export type ProjectExpenseUnmarkBilledResult = z.infer<typeof zProjectExpenseUnmarkBilledResult>;
+
+export const zProjectExpenseLiveFinanceStatusInput = z.strictObject({
+  projectId: zId,
+  expenseIds: z.array(zId).min(1).max(PROJECT_EXPENSE_LIVE_STATUS_MAX).optional(),
+});
+export type ProjectExpenseLiveFinanceStatusInput = z.infer<typeof zProjectExpenseLiveFinanceStatusInput>;
+
+export const zProjectExpenseLiveFinanceStatusItem = z.object({
+  expenseId: zId,
+  voucherHandoffStatus: zProjectExpenseVoucherHandoffStatus,
+  effectiveVoucherStatus: z.enum([
+    'none',
+    'pending',
+    'approved',
+    'posted',
+    'rejected',
+    'expired',
+    'failed',
+    'unknown',
+  ]),
+  financeVoucherProposalId: zId.nullable(),
+  proposalStatus: z.string().nullable(),
+  proposalCommand: z.string().nullable(),
+  proposalDecidedAt: z.string().nullable(),
+  proposalDecisionNote: z.string().nullable(),
+  voucherId: zId.nullable(),
+  voucherCode: z.string().nullable(),
+  journalEntryId: zId.nullable(),
+  voucherVoided: z.boolean(),
+  canResetProposal: z.boolean(),
+  financeInvoiceDraftId: zId.nullable(),
+  invoiceRef: z.string().nullable(),
+  billedAt: z.string().nullable(),
+  financeDraftState: z.string().nullable(),
+  financeDraftTotal: z.string().nullable(),
+  financeDraftInvoiceNumber: z.string().nullable(),
+});
+export type ProjectExpenseLiveFinanceStatusItem = z.infer<typeof zProjectExpenseLiveFinanceStatusItem>;
+
+export const zProjectExpenseLiveFinanceStatusResult = z.object({
+  projectId: zId,
+  financeEnabled: z.boolean(),
+  items: z.array(zProjectExpenseLiveFinanceStatusItem),
+});
+export type ProjectExpenseLiveFinanceStatusResult = z.infer<typeof zProjectExpenseLiveFinanceStatusResult>;
 
 // Wave 29D Slice 1 (#9791, Refs #9790): Retainer configuration, cycle burn & history contracts.
 export const PROJECT_RETAINER_TEMPLATE_IDS_MAX = 20;
@@ -4949,3 +5147,354 @@ export const zProjectHandoverPackVyDraftRetrospectiveResult = z.object({
   humanApprovalRequired: z.literal(true),
 });
 export type ProjectHandoverPackVyDraftRetrospectiveResult = z.infer<typeof zProjectHandoverPackVyDraftRetrospectiveResult>;
+
+// Wave 32A Slice 1 (#10249, docs/plan/cross-app-deep-linking.md section 6 Wave 2A):
+// CRM Quote/Deal -> Project Kickoff Engine contracts.
+export const PROJECT_CRM_SOURCE_LOOKUP_MAX = 50;
+export const PROJECT_CRM_QUOTE_SELECTED_LINES_MAX = 100;
+
+export const zProjectCreateFromCrmQuoteFields = z.strictObject({
+  quoteId: zId,
+  salesOrderId: zId.optional(),
+  name: zProjectName.optional(),
+  description: zProjectDescription.nullable().optional(),
+  ownerUserId: zId.optional(),
+  memberUserIds: z.array(zId).max(200).optional(),
+  visibility: zProjectVisibility.optional(),
+  billingMode: zProjectBillingMode.optional(),
+  templateId: zId.optional(),
+  builtinKey: zBuiltinProjectTemplateKey.optional(),
+  playbookId: zId.optional(),
+  createMilestonesFromLines: z.boolean().optional(),
+  selectedLineNos: z.array(z.number().int().min(1)).max(PROJECT_CRM_QUOTE_SELECTED_LINES_MAX).optional(),
+  enableClientPortal: z.boolean().optional(),
+  portalLabel: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine((s) => !s.includes('\u0000'), 'NUL is not allowed')
+    .optional(),
+  portalTokenHash: z.string().regex(/^[0-9a-f]{64}$/, 'SHA-256 hex token hash').optional(),
+  startOn: zLocalDate.optional(),
+  targetOn: zLocalDate.optional(),
+  timeZone: zTimeZone.default(DEFAULT_TIME_ZONE),
+  language: z.enum(['vi', 'en']).default('vi'),
+  allowSentQuote: z.boolean().optional(),
+});
+
+export const zProjectCreateFromCrmQuoteInput = zProjectCreateFromCrmQuoteFields.superRefine((v, ctx) => {
+  if (v.templateId !== undefined && v.builtinKey !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Provide at most one of templateId or builtinKey',
+      path: ['templateId'],
+    });
+  }
+  if (v.startOn !== undefined && v.targetOn !== undefined && v.startOn > v.targetOn) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'startOn must be on or before targetOn',
+      path: ['targetOn'],
+    });
+  }
+  if (v.portalTokenHash !== undefined && v.enableClientPortal !== true) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'portalTokenHash requires enableClientPortal = true',
+      path: ['portalTokenHash'],
+    });
+  }
+  if (v.enableClientPortal === true && v.portalTokenHash === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'enableClientPortal requires portalTokenHash generated at the RPC edge',
+      path: ['portalTokenHash'],
+    });
+  }
+});
+export type ProjectCreateFromCrmQuoteInput = z.input<typeof zProjectCreateFromCrmQuoteInput>;
+
+export const zProjectCreateFromCrmQuoteResult = z.object({
+  projectId: zId,
+  name: z.string(),
+  crmQuoteId: zId,
+  crmDealId: zId,
+  crmSalesOrderId: zId.nullable(),
+  clientPartyId: zId,
+  budgetAmount: z.string().nullable(),
+  budgetCurrency: zProjectBudgetCurrency,
+  taskIds: z.array(zId),
+  createdMilestonesCount: z.number().int().nonnegative(),
+  playbookRunId: zId.nullable(),
+  playbookTasksCreatedCount: z.number().int().nonnegative(),
+  portalLinkId: zId.nullable(),
+});
+export type ProjectCreateFromCrmQuoteResult = z.infer<typeof zProjectCreateFromCrmQuoteResult>;
+
+export const zProjectByCrmSourceInput = z
+  .strictObject({
+    quoteIds: z.array(zId).max(PROJECT_CRM_SOURCE_LOOKUP_MAX).optional(),
+    dealIds: z.array(zId).max(PROJECT_CRM_SOURCE_LOOKUP_MAX).optional(),
+  })
+  .superRefine((v, ctx) => {
+    const total = (v.quoteIds?.length ?? 0) + (v.dealIds?.length ?? 0);
+    if (total === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide at least one quoteId or dealId',
+        path: ['quoteIds'],
+      });
+    } else if (total > PROJECT_CRM_SOURCE_LOOKUP_MAX) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Provide at most ${PROJECT_CRM_SOURCE_LOOKUP_MAX} quoteIds and dealIds combined`,
+        path: ['quoteIds'],
+      });
+    }
+  });
+export type ProjectByCrmSourceInput = z.input<typeof zProjectByCrmSourceInput>;
+
+export const zProjectByCrmSourceItem = z.object({
+  id: zId,
+  name: z.string(),
+  status: zProjectStatus,
+  crmQuoteId: zId.nullable(),
+  crmDealId: zId.nullable(),
+  crmSalesOrderId: zId.nullable(),
+  createdAt: z.string(),
+});
+export type ProjectByCrmSourceItem = z.infer<typeof zProjectByCrmSourceItem>;
+
+export const zProjectByCrmSourceResult = z.object({
+  projects: z.array(zProjectByCrmSourceItem),
+});
+export type ProjectByCrmSourceResult = z.infer<typeof zProjectByCrmSourceResult>;
+
+// Wave 32D Slice 3 (#10296): Metered @Vy Bulk Triage Helper on Multi-Select Bar contracts.
+export const PROJECT_BULK_TRIAGE_SUGGESTED_LABELS_MAX = 5;
+export const PROJECT_BULK_TRIAGE_REASON_MAX = 400;
+export const PROJECT_BULK_TRIAGE_MIXED_WARNING_MAX = 240;
+
+export const PROJECT_BULK_TRIAGE_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'failed',
+  'refused',
+] as const;
+export const zProjectBulkTriageAiState = z.enum(PROJECT_BULK_TRIAGE_AI_STATES);
+export type ProjectBulkTriageAiState = z.infer<typeof zProjectBulkTriageAiState>;
+
+export const PROJECT_BULK_TRIAGE_FALLBACK_REASONS = [
+  'ai_off',
+  'paused',
+  'budget_exceeded',
+  'busy',
+  'refused',
+  'unavailable',
+] as const;
+export const zProjectBulkTriageFallbackReason = z.enum(PROJECT_BULK_TRIAGE_FALLBACK_REASONS);
+export type ProjectBulkTriageFallbackReason = z.infer<typeof zProjectBulkTriageFallbackReason>;
+
+export const zProjectBulkTriageSuggestFields = z.strictObject({
+  projectId: zId,
+  taskIds: z.array(zId).min(1).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+
+export const zProjectBulkTriageSuggestInput = zProjectBulkTriageSuggestFields.refine(
+  uniqueBulkTaskIds,
+  PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE,
+);
+export type ProjectBulkTriageSuggestInput = z.input<typeof zProjectBulkTriageSuggestInput>;
+
+export const zProjectBulkTriageProposal = z.strictObject({
+  columnId: zId.nullable(),
+  priority: zProjectTaskPriority.nullable(),
+  issueType: zProjectTaskIssueType.nullable(),
+  assigneePositionId: zId.nullable(),
+  milestoneId: zId.nullable(),
+  cycleId: zId.nullable(),
+  addLabelIds: z.array(zId).max(PROJECT_BULK_TRIAGE_SUGGESTED_LABELS_MAX),
+  reason: z.string().min(1).max(PROJECT_BULK_TRIAGE_REASON_MAX),
+  mixedTaskWarning: z.string().max(PROJECT_BULK_TRIAGE_MIXED_WARNING_MAX).nullable(),
+});
+export type ProjectBulkTriageProposal = z.infer<typeof zProjectBulkTriageProposal>;
+
+export const zProjectBulkTriageSuggestResult = z.strictObject({
+  projectId: zId,
+  taskCount: z.number().int().min(1).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  checkedOutCount: z.number().int().min(0).max(PROJECT_BULK_UPDATE_MAX_TASKS),
+  locale: z.enum(['vi', 'en']),
+  proposal: zProjectBulkTriageProposal,
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectBulkTriageAiState,
+  fallbackReason: zProjectBulkTriageFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectBulkTriageSuggestResult = z.infer<typeof zProjectBulkTriageSuggestResult>;
+
+// Wave 32C Slice 3 (#10308): Metered @Vy Project Expense Cost & Receipt Auditor contracts.
+export const EXPENSE_AUDIT_OVERDUE_DAYS = 7;
+export const PROJECT_EXPENSE_COST_AUDIT_MAX_ROWS = 500;
+export const PROJECT_EXPENSE_COST_AUDIT_FLAGGED_MAX = 25;
+
+export const zProjectExpenseCostAuditFlagCode = z.enum([
+  'OVERDUE_UNBOOKED_VOUCHER',
+  'OVERDUE_UNBILLED_PASSTHROUGH',
+  'REJECTED_OR_FAILED_VOUCHER',
+  'UNBOOKED_EXPENSES_PENDING',
+  'UNBILLED_PASSTHROUGH_PENDING',
+  'BUDGET_OVER_100',
+  'BUDGET_WARNING_80',
+  'NEGATIVE_MARGIN',
+  'MISSING_VENDOR_OR_NOTE',
+  'UNCONFIGURED_COST_RATE',
+]);
+export type ProjectExpenseCostAuditFlagCode = z.infer<typeof zProjectExpenseCostAuditFlagCode>;
+
+export const zProjectExpenseCostAuditSeverity = z.enum(['critical', 'warn', 'info']);
+export type ProjectExpenseCostAuditSeverity = z.infer<typeof zProjectExpenseCostAuditSeverity>;
+
+export const zProjectExpenseCostAuditRiskLevel = z.enum(['critical', 'warn', 'healthy']);
+export type ProjectExpenseCostAuditRiskLevel = z.infer<typeof zProjectExpenseCostAuditRiskLevel>;
+
+export const zProjectExpenseCostAuditActionKind = z.enum([
+  'propose_finance_voucher',
+  'reset_rejected_proposal',
+  'create_passthrough_invoice',
+  'review_budget_margin',
+  'complete_expense_details',
+  'configure_cost_rate',
+  'keep_monitoring',
+]);
+export type ProjectExpenseCostAuditActionKind = z.infer<typeof zProjectExpenseCostAuditActionKind>;
+
+export const zProjectExpenseCostAuditAiState = z.enum([
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'unavailable',
+]);
+export type ProjectExpenseCostAuditAiState = z.infer<typeof zProjectExpenseCostAuditAiState>;
+
+export const zProjectExpenseCostAuditFallbackReason = z.enum([
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'unavailable',
+]);
+export type ProjectExpenseCostAuditFallbackReason = z.infer<typeof zProjectExpenseCostAuditFallbackReason>;
+
+export const zProjectExpenseCostAuditInput = z.strictObject({
+  projectId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectExpenseCostAuditInput = z.input<typeof zProjectExpenseCostAuditInput>;
+
+export const zProjectExpenseCostAuditMetrics = z.object({
+  currency: zProjectBudgetCurrency,
+  totalExpenseCount: z.number().int().nonnegative(),
+  scannedExpenseCount: z.number().int().nonnegative(),
+  totalExpenseAmount: z.string(),
+  unbookedCount: z.number().int().nonnegative(),
+  unbookedAmount: z.string(),
+  overdueUnbookedCount: z.number().int().nonnegative(),
+  overdueUnbookedAmount: z.string(),
+  pendingApprovalCount: z.number().int().nonnegative(),
+  pendingApprovalAmount: z.string(),
+  postedCount: z.number().int().nonnegative(),
+  postedAmount: z.string(),
+  rejectedOrFailedCount: z.number().int().nonnegative(),
+  rejectedOrFailedAmount: z.string(),
+  billableCount: z.number().int().nonnegative(),
+  billableAmount: z.string(),
+  unbilledPassthroughCount: z.number().int().nonnegative(),
+  unbilledPassthroughAmount: z.string(),
+  overdueUnbilledPassthroughCount: z.number().int().nonnegative(),
+  overdueUnbilledPassthroughAmount: z.string(),
+  billedPassthroughCount: z.number().int().nonnegative(),
+  billedPassthroughAmount: z.string(),
+  missingVendorOrNoteCount: z.number().int().nonnegative(),
+  billingMode: zProjectBillingMode.nullable(),
+  budgetAmount: z.string().nullable(),
+  budgetHours: z.string().nullable(),
+  budgetUsedPct: z.string().nullable(),
+  laborCostAmount: z.string(),
+  totalActualCostAmount: z.string(),
+  netMarginAmount: z.string().nullable(),
+  marginPct: z.string().nullable(),
+  loggedHoursWithoutCostRate: z.string(),
+  hasUnconfiguredCostRate: z.boolean(),
+});
+export type ProjectExpenseCostAuditMetrics = z.infer<typeof zProjectExpenseCostAuditMetrics>;
+
+export const zProjectExpenseCostAuditFlag = z.object({
+  code: zProjectExpenseCostAuditFlagCode,
+  severity: zProjectExpenseCostAuditSeverity,
+  count: z.number().int().nonnegative(),
+  amount: z.string().nullable(),
+});
+export type ProjectExpenseCostAuditFlag = z.infer<typeof zProjectExpenseCostAuditFlag>;
+
+export const zProjectExpenseCostAuditFlaggedItem = z.object({
+  expenseId: zId,
+  title: z.string(),
+  category: zProjectExpenseCategory,
+  amount: z.string(),
+  currency: zProjectBudgetCurrency,
+  incurredOn: zLocalDate,
+  daysSinceIncurred: z.number().int().nonnegative(),
+  vendorName: z.string().nullable(),
+  hasNote: z.boolean(),
+  billableToClient: z.boolean(),
+  billedAt: z.string().nullable(),
+  effectiveVoucherStatus: zProjectExpenseLiveFinanceStatusItem.shape.effectiveVoucherStatus,
+  voucherVoided: z.boolean(),
+  flagCodes: z.array(zProjectExpenseCostAuditFlagCode),
+});
+export type ProjectExpenseCostAuditFlaggedItem = z.infer<typeof zProjectExpenseCostAuditFlaggedItem>;
+
+export const zProjectExpenseCostAuditRecommendedAction = z.object({
+  kind: zProjectExpenseCostAuditActionKind,
+  priority: z.enum(['high', 'medium', 'low']),
+  flagCode: zProjectExpenseCostAuditFlagCode.nullable(),
+  citedExpenseIds: z.array(zId),
+  label: z.string(),
+  rationale: z.string(),
+});
+export type ProjectExpenseCostAuditRecommendedAction = z.infer<typeof zProjectExpenseCostAuditRecommendedAction>;
+
+export const zProjectExpenseCostAuditResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  asOfDate: zLocalDate,
+  locale: z.enum(['vi', 'en']),
+  financeEnabled: z.boolean(),
+  truncated: z.boolean(),
+  overallRisk: zProjectExpenseCostAuditRiskLevel,
+  metrics: zProjectExpenseCostAuditMetrics,
+  flags: z.array(zProjectExpenseCostAuditFlag),
+  flaggedItems: z.array(zProjectExpenseCostAuditFlaggedItem),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  recommendedActions: z.array(zProjectExpenseCostAuditRecommendedAction),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectExpenseCostAuditAiState,
+  fallbackReason: zProjectExpenseCostAuditFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectExpenseCostAuditResult = z.infer<typeof zProjectExpenseCostAuditResult>;

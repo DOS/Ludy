@@ -20,6 +20,12 @@ export type HrKioskOfflineReviewStatus = (typeof HR_KIOSK_OFFLINE_REVIEW_STATUSE
 export const HR_KIOSK_DEVICE_NAME_MAX = 120;
 export const HR_KIOSK_PIN_REGEX = /^\d{4,6}$/;
 export const HR_KIOSK_CODE_REGEX = /^[A-Za-z0-9_-]{2,24}$/;
+export const HR_KIOSK_TOKEN_HEADER = 'x-ludy-kiosk-token';
+export const HR_KIOSK_CLIENT_PUNCH_ID_REGEX = /^[A-Za-z0-9_.:-]{4,120}$/;
+export const HR_KIOSK_OFFLINE_SYNC_MAX_ITEMS = 50;
+export const HR_KIOSK_OFFLINE_DECIDE_MAX_ITEMS = 100;
+export const HR_KIOSK_LIST_LIMIT_MAX = 200;
+export const HR_KIOSK_REVIEW_NOTE_MAX = 500;
 
 const zHrRotatingQrSeconds = z.union([z.literal(30), z.literal(45), z.literal(60)]);
 
@@ -80,6 +86,7 @@ export const zHrKioskDeviceList = z.strictObject({
   legalEntityId: zId.optional(),
   workLocationId: zId.optional(),
   includeRevoked: z.boolean().default(false),
+  limit: z.number().int().min(1).max(HR_KIOSK_LIST_LIMIT_MAX).optional(),
 });
 export type HrKioskDeviceList = z.input<typeof zHrKioskDeviceList>;
 
@@ -141,6 +148,7 @@ export type HrKioskPinMetaView = z.infer<typeof zHrKioskPinMetaView>;
 export const zHrKioskPinList = z.strictObject({
   legalEntityId: zId.optional(),
   workLocationId: zId.optional(),
+  limit: z.number().int().min(1).max(HR_KIOSK_LIST_LIMIT_MAX).optional(),
 });
 export type HrKioskPinList = z.input<typeof zHrKioskPinList>;
 
@@ -225,3 +233,169 @@ export const zHrSelfKioskPinSet = z.strictObject({
     .optional(),
 });
 export type HrSelfKioskPinSet = z.input<typeof zHrSelfKioskPinSet>;
+
+// ---------------------------------------------------------------------------
+// Stage 38B S38B-2 (#10095): Paired Kiosk HTTP Edge (Zero-PII Payloads)
+// ---------------------------------------------------------------------------
+
+export const zHrKioskEdgeStatusResult = z.object({
+  orgName: z.string(),
+  branchName: z.string().nullable(),
+  branchCode: z.string().nullable(),
+  deviceName: z.string(),
+  serverNow: z.string(),
+  pinEnabled: z.boolean(),
+  qrEnabled: z.boolean(),
+});
+export type HrKioskEdgeStatusResult = z.infer<typeof zHrKioskEdgeStatusResult>;
+
+export const zHrKioskEdgeQrResult = z.object({
+  token: z.string(),
+  expiresAt: z.string(),
+  nextToken: z.string(),
+  nextExpiresAt: z.string(),
+  rotationSeconds: zHrRotatingQrSeconds,
+  serverNow: z.string(),
+});
+export type HrKioskEdgeQrResult = z.infer<typeof zHrKioskEdgeQrResult>;
+
+export const zHrKioskEdgePunchInput = z.strictObject({
+  kioskToken: z.string().trim().min(16).max(200).optional(),
+  kioskCode: z
+    .string()
+    .trim()
+    .regex(HR_KIOSK_CODE_REGEX, 'kioskCode must be 2-24 ASCII letters, digits, underscores, or hyphens')
+    .transform((v) => v.toUpperCase()),
+  pin: z.string().trim().regex(HR_KIOSK_PIN_REGEX, 'PIN must be 4 to 6 digits'),
+  action: z.enum(HR_KIOSK_PUNCH_KINDS),
+  clientPunchId: z
+    .string()
+    .trim()
+    .regex(HR_KIOSK_CLIENT_PUNCH_ID_REGEX, 'clientPunchId must be 4-120 ASCII token characters'),
+  recordedAt: z.iso.datetime({ offset: true }).optional(),
+});
+export type HrKioskEdgePunchInput = z.input<typeof zHrKioskEdgePunchInput>;
+
+export const zHrKioskEdgePunchResult = z.object({
+  punchKind: z.enum(HR_KIOSK_PUNCH_KINDS),
+  recordedTimeVn: z.string(),
+  workDate: z.string(),
+  maskedCode: z.string(),
+  queuedForReview: z.literal(false),
+  alreadyRecorded: z.boolean(),
+});
+export type HrKioskEdgePunchResult = z.infer<typeof zHrKioskEdgePunchResult>;
+
+export const zHrKioskEdgeOfflineSyncItem = z.strictObject({
+  clientPunchId: z
+    .string()
+    .trim()
+    .regex(HR_KIOSK_CLIENT_PUNCH_ID_REGEX, 'clientPunchId must be 4-120 ASCII token characters'),
+  kioskCode: z
+    .string()
+    .trim()
+    .regex(HR_KIOSK_CODE_REGEX, 'kioskCode must be 2-24 ASCII letters, digits, underscores, or hyphens')
+    .transform((v) => v.toUpperCase()),
+  pin: z.string().trim().regex(HR_KIOSK_PIN_REGEX, 'PIN must be 4 to 6 digits').optional(),
+  action: z.enum(HR_KIOSK_PUNCH_KINDS),
+  deviceRecordedAt: z.iso.datetime({ offset: true }),
+});
+export type HrKioskEdgeOfflineSyncItem = z.input<typeof zHrKioskEdgeOfflineSyncItem>;
+
+export const zHrKioskEdgeOfflineSyncInput = z.strictObject({
+  kioskToken: z.string().trim().min(16).max(200).optional(),
+  items: z.array(zHrKioskEdgeOfflineSyncItem).min(1).max(HR_KIOSK_OFFLINE_SYNC_MAX_ITEMS),
+});
+export type HrKioskEdgeOfflineSyncInput = z.input<typeof zHrKioskEdgeOfflineSyncInput>;
+
+export const zHrKioskEdgeOfflineSyncItemResult = z.object({
+  clientPunchId: z.string(),
+  maskedCode: z.string(),
+  status: z.enum(['queued', 'duplicate', 'rejected']),
+  queuedForReview: z.boolean(),
+  pinVerified: z.boolean(),
+  clockSkewSeconds: z.number().int().nullable(),
+  errorCode: z.string().optional(),
+});
+export type HrKioskEdgeOfflineSyncItemResult = z.infer<typeof zHrKioskEdgeOfflineSyncItemResult>;
+
+export const zHrKioskEdgeOfflineSyncResult = z.object({
+  acceptedCount: z.number().int().nonnegative(),
+  duplicateCount: z.number().int().nonnegative(),
+  rejectedCount: z.number().int().nonnegative(),
+  serverNow: z.string(),
+  results: z.array(zHrKioskEdgeOfflineSyncItemResult),
+});
+export type HrKioskEdgeOfflineSyncResult = z.infer<typeof zHrKioskEdgeOfflineSyncResult>;
+
+// ---------------------------------------------------------------------------
+// Stage 38B S38B-2 (#10095): Manager Offline Punch Review Queue (Salary-Free)
+// ---------------------------------------------------------------------------
+
+export const zHrKioskOfflinePunchView = z.object({
+  id: zId,
+  legalEntityId: zId,
+  kioskDeviceId: zId,
+  deviceName: z.string(),
+  workLocationId: zId.nullable(),
+  workLocationCode: z.string().nullable(),
+  workLocationName: z.string().nullable(),
+  employeeId: zId,
+  employeeName: z.string(),
+  kioskCode: z.string().nullable(),
+  clientPunchId: z.string(),
+  punchKind: z.enum(HR_KIOSK_PUNCH_KINDS),
+  workDate: z.string(),
+  deviceRecordedAt: z.string(),
+  serverReceivedAt: z.string(),
+  clockSkewSeconds: z.number().int(),
+  highClockSkew: z.boolean(),
+  pinVerified: z.boolean(),
+  reviewStatus: z.enum(HR_KIOSK_OFFLINE_REVIEW_STATUSES),
+  reviewedBy: zId.nullable(),
+  reviewedAt: z.string().nullable(),
+  reviewNote: z.string().nullable(),
+  attendanceLogId: zId.nullable(),
+});
+export type HrKioskOfflinePunchView = z.infer<typeof zHrKioskOfflinePunchView>;
+
+export const zHrKioskOfflinePunchList = z.strictObject({
+  legalEntityId: zId.optional(),
+  workLocationId: zId.optional(),
+  kioskDeviceId: zId.optional(),
+  reviewStatus: z.enum(HR_KIOSK_OFFLINE_REVIEW_STATUSES).optional(),
+  limit: z.number().int().min(1).max(HR_KIOSK_LIST_LIMIT_MAX).default(50),
+  offset: z.number().int().min(0).max(10_000).default(0),
+});
+export type HrKioskOfflinePunchList = z.input<typeof zHrKioskOfflinePunchList>;
+
+export const zHrKioskOfflinePunchListResult = z.object({
+  legalEntityId: zId,
+  items: z.array(zHrKioskOfflinePunchView),
+  pendingCount: z.number().int().nonnegative(),
+  hasMore: z.boolean(),
+});
+export type HrKioskOfflinePunchListResult = z.infer<typeof zHrKioskOfflinePunchListResult>;
+
+export const zHrKioskOfflinePunchDecide = z.strictObject({
+  ids: z.array(zId).min(1).max(HR_KIOSK_OFFLINE_DECIDE_MAX_ITEMS),
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().trim().max(HR_KIOSK_REVIEW_NOTE_MAX).optional(),
+});
+export type HrKioskOfflinePunchDecide = z.input<typeof zHrKioskOfflinePunchDecide>;
+
+export const zHrKioskOfflinePunchDecideItemResult = z.object({
+  id: zId,
+  reviewStatus: z.enum(HR_KIOSK_OFFLINE_REVIEW_STATUSES),
+  attendanceLogId: zId.nullable(),
+  alreadyDecided: z.boolean(),
+});
+export type HrKioskOfflinePunchDecideItemResult = z.infer<typeof zHrKioskOfflinePunchDecideItemResult>;
+
+export const zHrKioskOfflinePunchDecideResult = z.object({
+  decision: z.enum(['approve', 'reject']),
+  processedCount: z.number().int().nonnegative(),
+  skippedAlreadyDecidedCount: z.number().int().nonnegative(),
+  items: z.array(zHrKioskOfflinePunchDecideItemResult),
+});
+export type HrKioskOfflinePunchDecideResult = z.infer<typeof zHrKioskOfflinePunchDecideResult>;

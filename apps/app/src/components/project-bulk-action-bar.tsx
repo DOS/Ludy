@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Floating atomic bulk-action bar for multi-selected project tasks (#6486, ADR-0065).
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -9,6 +9,7 @@ import {
   PROJECT_TASK_PRIORITIES,
   validProjectTaskBulkUpdateInput,
   type ProjectBulkCustomFieldUpdateItem,
+  type ProjectBulkTriageProposal,
   type ProjectColumn,
   type ProjectCustomField,
   type ProjectCycle,
@@ -26,6 +27,11 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import {
+  ProjectBulkTriageVyProposalCard,
+  ProjectBulkTriageVyTrigger,
+  useProjectBulkTriageVy,
+} from './projects/project-bulk-triage-vy-panel.tsx';
+import {
   ProjectCustomFieldTypedControl,
   draftToCustomFieldWriteValue,
   emptyCustomFieldInputDraft,
@@ -35,6 +41,17 @@ import {
 import { refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 import { clientForOrg, errorMessage } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  applyOptimisticBulkTaskUpdate,
+  captureCurrentOrg,
+  commitOptimisticBulkPatchBaseline,
+  finishOptimisticBulkPatch,
+  invalidateClientProjectQueries,
+  isSameProjectOrgEpoch,
+  rollbackOptimisticBulkPatch,
+  type OptimisticBulkPatchContext,
+} from '../lib/project-optimistic.ts';
 import { PROJECT_LABEL_SWATCH } from '../lib/projects.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { toast } from '../lib/toast.ts';
@@ -150,6 +167,7 @@ export function ProjectBulkActionBar({
   labels,
   customFields = [],
   cyclesEnabled,
+  projectArchived = false,
   onClearSelection,
 }: {
   slug: string;
@@ -162,9 +180,13 @@ export function ProjectBulkActionBar({
   labels: readonly ProjectLabel[];
   customFields?: readonly ProjectCustomField[] | undefined;
   cyclesEnabled: boolean;
+  projectArchived?: boolean | undefined;
   onClearSelection: () => void;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
+  const activeContextRef = useRef({ slug, projectId });
+  activeContextRef.current = { slug, projectId };
   const [draft, setDraft] = useState<BulkDraftState>(INITIAL_BULK_DRAFT);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
@@ -185,22 +207,101 @@ export function ProjectBulkActionBar({
     }
   }, [pickedFieldId, activeCustomFields]);
 
-  const bulkUpdate = useMutation({
-    mutationFn: (payload: ProjectTaskBulkUpdateInput) =>
-      clientForOrg(slug).projects.task.bulkUpdate({
-        ...payload,
+  type BulkMutateVars = {
+    payload: ProjectTaskBulkUpdateInput;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+    originProjectId: string;
+  };
+  type BulkMutateContext = {
+    bulkCtx: OptimisticBulkPatchContext;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+    originProjectId: string;
+  };
+
+  const bulkUpdate = useMutation<{ updatedCount: number }, unknown, BulkMutateVars, BulkMutateContext>({
+    mutationFn: (vars) =>
+      clientForOrg(vars.originSlug).projects.task.bulkUpdate({
+        ...vars.payload,
         idempotencyKey: crypto.randomUUID(),
       }),
-    onSuccess: (result) => {
+    onMutate: (vars) => {
       setSubmitError(null);
-      setDraft(INITIAL_BULK_DRAFT);
-      onClearSelection();
-      toast(t('softwareMeta.bulk.updatedToast', { count: String(result.updatedCount) }), 'success');
-      void refreshProjectQueries();
+      const bulkCtx = applyOptimisticBulkTaskUpdate(activeQueryClient, {
+        projectId: vars.payload.projectId,
+        taskIds: vars.payload.taskIds,
+        columnId: vars.payload.columnId,
+        columnsCatalog: columns,
+        priority: vars.payload.priority,
+        issueType: vars.payload.issueType,
+        assigneePositionId: vars.payload.assigneePositionId,
+        milestoneId: vars.payload.milestoneId,
+        milestonesCatalog: milestones,
+        cycleId: vars.payload.cycleId,
+        addLabelIds: vars.payload.addLabelIds,
+        removeLabelIds: vars.payload.removeLabelIds,
+        labelsCatalog: labels,
+        customFieldUpdates: vars.payload.customFieldUpdates,
+        customFieldsCatalog: customFields,
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+      });
+      return {
+        bulkCtx,
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+        originSlug: vars.originSlug,
+        originProjectId: vars.originProjectId,
+      };
     },
-    onError: (err) => {
-      setSubmitError(err);
+    onSuccess: (result, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticBulkPatchBaseline(activeQueryClient, ctx.bulkCtx);
+      if (activeContextRef.current.projectId === ctx.originProjectId) {
+        setSubmitError(null);
+        setDraft(INITIAL_BULK_DRAFT);
+        onClearSelection();
+      }
+      toast(t('softwareMeta.bulk.updatedToast', { count: String(result.updatedCount) }), 'success');
+    },
+    onError: (err, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticBulkPatch(activeQueryClient, ctx.bulkCtx);
+      if (activeContextRef.current.projectId === ctx.originProjectId) {
+        setSubmitError(err);
+      }
       toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, _vars, ctx) => {
+      finishOptimisticBulkPatch(activeQueryClient, ctx?.bulkCtx, () => {
+        if (
+          ctx &&
+          isSameProjectOrgEpoch(activeQueryClient, ctx) &&
+          activeContextRef.current.slug === ctx.originSlug
+        ) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            ctx.originOrg,
+            ctx.originEpoch,
+          );
+        }
+      });
     },
   });
 
@@ -208,6 +309,7 @@ export function ProjectBulkActionBar({
 
   return (
     <ProjectBulkActionBarSticky
+      slug={slug}
       projectId={projectId}
       selectedTaskIds={selectedTaskIds}
       columns={columns}
@@ -223,18 +325,28 @@ export function ProjectBulkActionBar({
       setPickedAction={setPickedAction}
       setPickedDraft={setPickedDraft}
       cyclesEnabled={cyclesEnabled}
+      projectArchived={projectArchived}
       draft={draft}
       setDraft={setDraft}
       submitError={submitError}
       setSubmitError={setSubmitError}
       isPending={bulkUpdate.isPending}
-      onApply={(payload) => bulkUpdate.mutate(payload)}
+      onApply={(payload) =>
+        bulkUpdate.mutate({
+          payload,
+          originOrg: captureCurrentOrg(),
+          originEpoch: getCacheEpoch(activeQueryClient),
+          originSlug: activeContextRef.current.slug,
+          originProjectId: activeContextRef.current.projectId,
+        })
+      }
       onClearSelection={onClearSelection}
     />
   );
 }
 
 function ProjectBulkActionBarSticky({
+  slug,
   projectId,
   selectedTaskIds,
   columns,
@@ -250,6 +362,7 @@ function ProjectBulkActionBarSticky({
   setPickedAction,
   setPickedDraft,
   cyclesEnabled,
+  projectArchived,
   draft,
   setDraft,
   submitError,
@@ -258,6 +371,7 @@ function ProjectBulkActionBarSticky({
   onApply,
   onClearSelection,
 }: {
+  slug: string;
   projectId: string;
   selectedTaskIds: readonly string[];
   columns: readonly ProjectColumn[];
@@ -273,6 +387,7 @@ function ProjectBulkActionBarSticky({
   setPickedAction: (action: 'set' | 'clear') => void;
   setPickedDraft: (draft: CustomFieldInputDraft) => void;
   cyclesEnabled: boolean;
+  projectArchived: boolean;
   draft: BulkDraftState;
   setDraft: Dispatch<SetStateAction<BulkDraftState>>;
   submitError: unknown;
@@ -289,6 +404,39 @@ function ProjectBulkActionBarSticky({
   const payload = buildBulkUpdatePayload(projectId, selectedTaskIds, draft);
   const openCycles = cycles.filter((c) => c.status !== 'completed');
   const labelChangesCount = draft.addLabelIds.length + draft.removeLabelIds.length;
+
+  const vyTriggerDisabled = overCap || isPending || projectArchived;
+  const vyTriage = useProjectBulkTriageVy({
+    slug,
+    projectId,
+    selectedTaskIds,
+    disabled: vyTriggerDisabled,
+  });
+
+  const stageProposalIntoDraft = (proposal: ProjectBulkTriageProposal) => {
+    setDraft((prev) => {
+      const nextAddLabelIds =
+        proposal.addLabelIds.length > 0
+          ? Array.from(new Set([...prev.addLabelIds, ...proposal.addLabelIds]))
+          : prev.addLabelIds;
+      const nextAddSet = new Set(nextAddLabelIds);
+      return {
+        ...prev,
+        ...(proposal.columnId !== null ? { columnId: proposal.columnId } : {}),
+        ...(proposal.priority !== null ? { priority: proposal.priority } : {}),
+        ...(proposal.issueType !== null ? { issueType: proposal.issueType } : {}),
+        ...(proposal.assigneePositionId !== null
+          ? { assigneeValue: proposal.assigneePositionId }
+          : {}),
+        ...(proposal.milestoneId !== null ? { milestoneValue: proposal.milestoneId } : {}),
+        ...(cyclesEnabled && proposal.cycleId !== null
+          ? { cycleValue: proposal.cycleId }
+          : {}),
+        addLabelIds: nextAddLabelIds,
+        removeLabelIds: prev.removeLabelIds.filter((id) => !nextAddSet.has(id)),
+      };
+    });
+  };
 
   const toggleAddLabel = (labelId: string) => {
     setDraft((prev) => {
@@ -315,14 +463,34 @@ function ProjectBulkActionBarSticky({
   };
 
   return (
-    <StickyActionBar
+    <div
       ref={barRef}
-      placement="sticky"
       role="region"
       aria-label={t('softwareMeta.bulk.regionLabel')}
       data-testid="project-bulk-action-bar"
-      className="rounded-xl border"
-      status={
+      className="sticky bottom-0 z-20 space-y-2"
+    >
+      <ProjectBulkTriageVyProposalCard
+        projectId={projectId}
+        selectedTaskIds={selectedTaskIds}
+        result={vyTriage.result}
+        actionError={vyTriage.actionError}
+        columns={columns}
+        seats={seats}
+        milestones={milestones}
+        cycles={cycles}
+        labels={labels}
+        cyclesEnabled={cyclesEnabled}
+        projectArchived={projectArchived}
+        isApplying={isPending}
+        onStageProposal={stageProposalIntoDraft}
+        onApplyProposal={onApply}
+        onDismiss={vyTriage.dismiss}
+      />
+      <StickyActionBar
+        placement="sticky"
+        className="static rounded-xl border"
+        status={
         <div className="flex flex-col gap-1">
           <div className="flex items-center gap-2">
             <Badge variant="brand" className="tabular-nums" data-testid="project-bulk-selected-count">
@@ -616,6 +784,12 @@ function ProjectBulkActionBarSticky({
           </Popover>
         )}
 
+        <ProjectBulkTriageVyTrigger
+          isPending={vyTriage.isPending}
+          disabled={vyTriggerDisabled}
+          onTrigger={vyTriage.trigger}
+        />
+
         <Button
           type="button"
           size="sm"
@@ -638,6 +812,7 @@ function ProjectBulkActionBarSticky({
           data-testid="bulk-clear-button"
           className="min-h-11 md:min-h-8"
           onClick={() => {
+            vyTriage.dismiss();
             setDraft(INITIAL_BULK_DRAFT);
             setSubmitError(null);
             onClearSelection();
@@ -647,6 +822,7 @@ function ProjectBulkActionBarSticky({
         </Button>
         </>
       }
-    />
+      />
+    </div>
   );
 }

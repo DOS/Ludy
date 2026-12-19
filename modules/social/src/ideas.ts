@@ -178,17 +178,19 @@ export const ideaMove = defineCommand({
 
 // Called by social.post.create when the post is made from an idea: the idea must still be waiting for its draft.
 // Returns where the idea came from, so a draft of an AI idea is tainted (#1181).
-export async function linkIdeaToPost(ctx: CommandContext, ideaId: string, postId: string): Promise<SocialIdeaOrigin> {
+export async function linkIdeaToPost(ctx: CommandContext, ideaId: string, postId: string, options?: { copyLabels?: boolean }): Promise<SocialIdeaOrigin> {
   const idea = await lockIdea(ctx, ideaId);
   if (idea.post_id) throw new DomainError('IDEA_DRAFTED', 409, 'Ý tưởng này đã có bài nháp', { postId: idea.post_id });
   if (idea.stage === 'archived') throw new DomainError('IDEA_ARCHIVED', 409, 'Ý tưởng này đã được lưu trữ');
   await ctx.trx.updateTable('ludy_social.idea').set({ stage: 'drafted', post_id: postId, updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('id', '=', idea.id).execute();
-  // The idea's labels go onto its draft.
-  await sql`
-    INSERT INTO ludy_social.post_label (org_id, post_id, label_id, created_at)
-    SELECT org_id, ${postId}::uuid, label_id, ${ctx.now}::timestamptz FROM ludy_social.idea_label
-    WHERE org_id = ${ctx.orgId} AND idea_id = ${idea.id}
-    ON CONFLICT (org_id, post_id, label_id) DO NOTHING`.execute(ctx.trx);
+  // The idea's labels go onto its draft unless the caller explicitly supplied labelIds on creation.
+  if (options?.copyLabels !== false) {
+    await sql`
+      INSERT INTO ludy_social.post_label (org_id, post_id, label_id, created_at)
+      SELECT org_id, ${postId}::uuid, label_id, ${ctx.now}::timestamptz FROM ludy_social.idea_label
+      WHERE org_id = ${ctx.orgId} AND idea_id = ${idea.id}
+      ON CONFLICT (org_id, post_id, label_id) DO NOTHING`.execute(ctx.trx);
+  }
   return idea.origin;
 }
 

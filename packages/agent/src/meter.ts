@@ -28,6 +28,8 @@ export const AI_FEATURES = {
   'social.summary': 'social',
   // Uy operational coworker triage for BYO social listening & review items (#9894): strict closed-enum sentiment, plain-text reason, optional reply draft, CRM follow-up suggestion; zero DB writes.
   'social.listening_triage': 'social',
+  // Uy operational coworker label suggestions in Composer, QuickTagPopover, and LabelPicker (#10318): strict candidate ID intersection, max 3, zero DB writes.
+  'social.label_suggest': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
@@ -271,6 +273,8 @@ export const AI_FEATURES = {
   'projects.handover_retro_draft': 'projects',
   // Vy's on-demand SOP Playbook Bottleneck & Improvement Advisor (#10201, Wave 31B Slice 3): proposal-only, caller-RLS Wiki SOP gating (ADR-0037), <<< >>> fenced SOP markdown and step titles, link/injection guards, 100% deterministic AI-off fallback.
   'projects.sop_advisor': 'projects',
+  // Vy's on-demand Project Expense Cost & Receipt Auditor (#10308, Wave 32C Slice 3): read-only, manager-gated, <<< >>> fenced expense titles/vendors/notes, deterministic decimal.js metrics & flags, fail-closed verifier + 100% deterministic AI-off fallback.
+  'projects.expense_cost_audit': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.
@@ -291,6 +295,8 @@ export const AI_FEATURES = {
   'projects.triage_assist': 'projects',
   // Vy's issue triage & duplicate suggestion proposal on one project issue (#6341, ADR-0064): proposes issueType, priority, allowlisted labels/duplicates, and reason; zero tools, human applies explicitly.
   'projects.issue_triage_suggest': 'projects',
+  // Vy's metered bulk triage proposal on the Projects multi-select bar (#10296, Wave 32D Slice 3): proposes common triage fields + rationale across 1..50 tasks; zero tools, <<< >>> fenced untrusted text, fail-closed verifier, deterministic AI-off fallback, zero DB writes.
+  'projects.bulk_triage_suggest': 'projects',
   // Vy's transient GitHub PR/issue status summary on one project task (#5159, ADR-0060 D6): zero tools, <<< >>> fenced external data, checked by summaryNumbersOutside/draftLinksOutside/injection guards; never stored.
   'projects.github_pr_summary': 'projects',
   // Vy's read-only GitHub issue match ranking on one project task (#5159, ADR-0060 D6): zero tools, allowlisted candidateId checks (UNKNOWN_ID fails closed); human clicks Confirm Link via taskLinkAdd.

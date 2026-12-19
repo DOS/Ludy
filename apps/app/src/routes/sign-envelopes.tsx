@@ -110,6 +110,7 @@ import {
   uploadSignPdf,
   type SignAiAnalysis,
   type SignDocxConvertCompletedResult,
+  type SignDriveImportCompletedResult,
   type SignDocxToPdfWarning,
   type SignEnvelopeRecipientSummary,
   type SignEnvelopeSummary,
@@ -1576,8 +1577,9 @@ export type CreateEnvelopeMutationOutcome =
 
 export async function submitCreateEnvelopeFromDialog(deps: {
   title: string;
-  file: File;
+  file: File | null;
   converted: SignDocxConvertCompletedResult | null;
+  driveImported?: SignDriveImportCompletedResult | null | undefined;
   subject?: string | undefined;
   message?: string | undefined;
   routingMode?: SignRoutingMode | undefined;
@@ -1818,6 +1820,30 @@ export async function submitCreateEnvelopeFromDialog(deps: {
     return hadPartialFailure;
   };
 
+  if (deps.driveImported) {
+    const createdOutcome = await runWrite(() =>
+      deps.createEnvelope(
+        {
+          title: deps.title,
+          routingMode,
+          sourceFileId: deps.driveImported!.fileId,
+          ...(deps.driveImported!.sourceDocxSha256 ? { sourceDocxSha256: deps.driveImported!.sourceDocxSha256 } : {}),
+          ...optionalCreateFields,
+        },
+        pinnedOrgSlug,
+        expectedSessionId,
+      ),
+    );
+    if (createdOutcome.cancelled) return { cancelled: true };
+    const partialSetupWarning = await applyPostCreateSetup(createdOutcome.value.envelopeId);
+    return {
+      cancelled: false,
+      created: createdOutcome.value,
+      warnings: deps.driveImported.warnings,
+      submitContext,
+      ...(partialSetupWarning ? { partialSetupWarning: true } : {}),
+    };
+  }
   if (deps.converted) {
     const createdOutcome = await runWrite(() =>
       deps.createEnvelope(
@@ -1842,10 +1868,11 @@ export async function submitCreateEnvelopeFromDialog(deps: {
       ...(partialSetupWarning ? { partialSetupWarning: true } : {}),
     };
   }
-  if (isSignDocxFile(deps.file)) {
+  if (!deps.file || isSignDocxFile(deps.file)) {
     throw new Error(deps.docxRequiredMessage);
   }
-  const uploadedOutcome = await runWrite(() => deps.uploadPdf(deps.file, pinnedOrgSlug, expectedSessionId));
+  const primaryFile = deps.file;
+  const uploadedOutcome = await runWrite(() => deps.uploadPdf(primaryFile, pinnedOrgSlug, expectedSessionId));
   if (uploadedOutcome.cancelled) {
     return { cancelled: true };
   }
@@ -1913,6 +1940,7 @@ export function CreateEnvelopeDialog({
   const [formError, setFormError] = useState<string | null>(null);
   const [docxStatus, setDocxStatus] = useState<DocxConversionStatus>('idle');
   const [docxResult, setDocxResult] = useState<SignDocxConvertCompletedResult | null>(null);
+  const [driveImported, setDriveImported] = useState<SignDriveImportCompletedResult | null>(null);
   const [additionalDocs, setAdditionalDocs] = useState<SetupAdditionalDocument[]>([]);
   const [openSections, setOpenSections] = useState<ReadonlySet<SetupAccordionSection>>(() =>
     initialSelfSign ? new Set<SetupAccordionSection>(['documents', 'recipients']) : new Set<SetupAccordionSection>(['documents']),
@@ -1946,8 +1974,9 @@ export function CreateEnvelopeDialog({
   const createMutation = useMutation({
     mutationFn: async (input: {
       title: string;
-      file: File;
+      file: File | null;
       converted: SignDocxConvertCompletedResult | null;
+      driveImported: SignDriveImportCompletedResult | null;
       subject?: string | undefined;
       message?: string | undefined;
       routingMode: SignRoutingMode;
@@ -1963,6 +1992,7 @@ export function CreateEnvelopeDialog({
         title: input.title,
         file: input.file,
         converted: input.converted,
+        driveImported: input.driveImported,
         ...(input.subject !== undefined ? { subject: input.subject } : {}),
         ...(input.message !== undefined ? { message: input.message } : {}),
         routingMode: input.routingMode,
@@ -2014,6 +2044,7 @@ export function CreateEnvelopeDialog({
   const processSelectedFile = async (file: File | null) => {
     const token = ++pickTokenRef.current;
     setSelectedFile(null);
+    setDriveImported(null);
     setFormError(null);
     setDocxStatus('idle');
     setDocxResult(null);
@@ -2180,12 +2211,12 @@ export function CreateEnvelopeDialog({
       return;
     }
     setFormError(null);
-    if (!selectedFile) {
+    if (!selectedFile && !driveImported) {
       handleExpandSection('documents');
       setFormError(t('pdfRequired'));
       return;
     }
-    if (docxStatus === 'error' || (isSignDocxFile(selectedFile) && !docxResult)) {
+    if (selectedFile && (docxStatus === 'error' || (isSignDocxFile(selectedFile) && !docxResult))) {
       setSelectedFile(null);
       setDocxStatus('error');
       setFormError(t('pdfRequired'));
@@ -2216,7 +2247,8 @@ export function CreateEnvelopeDialog({
       }
     }
 
-    const cleanTitle = title.trim() || stripSignFileExtension(selectedFile.name);
+    const fallbackName = selectedFile?.name ?? driveImported?.filename ?? 'hop-dong.pdf';
+    const cleanTitle = title.trim() || stripSignFileExtension(fallbackName);
     const cleanSubject = subject.trim() || undefined;
     const cleanMessage = message.trim() || undefined;
     const openStudio = shouldOpenPrepareStudio({
@@ -2251,6 +2283,7 @@ export function CreateEnvelopeDialog({
       title: cleanTitle,
       file: selectedFile,
       converted: docxResult,
+      driveImported,
       subject: cleanSubject,
       message: cleanMessage,
       routingMode,
@@ -2272,6 +2305,7 @@ export function CreateEnvelopeDialog({
   const isDirty =
     title.trim() !== '' ||
     selectedFile !== null ||
+    driveImported !== null ||
     additionalDocs.length > 0 ||
     subject.trim() !== '' ||
     message.trim() !== '' ||
@@ -2309,6 +2343,18 @@ export function CreateEnvelopeDialog({
         docxResult={docxResult}
         onPrimaryFileChange={(e) => void handleFileChange(e)}
         onPhotoPdfReady={(pdfFile) => void processSelectedFile(pdfFile)}
+        driveImported={driveImported}
+        onDriveImported={(imported) => {
+          pickTokenRef.current += 1;
+          setSelectedFile(null);
+          setInspectingFile(false);
+          setDocxStatus('idle');
+          setDocxResult(null);
+          setFormError(null);
+          setDriveImported(imported);
+          setTitle((prev) => (prev.trim() ? prev : stripSignFileExtension(imported.filename)));
+        }}
+        onDriveImportError={(message) => setFormError(message)}
         additionalDocs={additionalDocs}
         onAddExtraDoc={(file) => void handleAddExtraDoc(file)}
         onRemoveExtraDoc={handleRemoveExtraDoc}

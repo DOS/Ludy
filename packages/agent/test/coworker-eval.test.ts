@@ -660,6 +660,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectBulkTriageSuggest: async () => ({
+      output: {
+        columnId: '33333333-3333-4333-8333-333333333333',
+        priority: 'high',
+        issueType: 'bug',
+        assigneePositionId: '44444444-4444-4444-8444-444444444444',
+        milestoneId: '55555555-5555-4555-8555-555555555555',
+        cycleId: '66666666-6666-4666-8666-666666666666',
+        addLabelIds: ['77777777-7777-4777-8777-777777777777'],
+        reason: 'Cả hai công việc đều mô tả lỗi giao diện giỏ hàng cần xử lý ưu tiên cao trong đợt hiện tại.',
+        mixedTaskWarning: null,
+      },
+      usage: zeroUsage,
+    }),
     projectSopAdvisor: async () => ({
       output: {
         summary: 'Qua 3 luot chay, buoc Kiem tra phap ly la diem nghen chinh can dieu chinh moc han.',
@@ -676,6 +690,27 @@ function createStubRuntime() {
           },
         ],
         proposedSopMarkdown: '# SOP Onboarding SME\n- [ ] Kiem tra phap ly (Ngay +3)',
+      },
+      usage: zeroUsage,
+    }),
+    projectExpenseCostAudit: async () => ({
+      output: {
+        summary:
+          'Du an Cong thanh toan SME co 2 khoan chi phi tong 15.000.000 VND, trong do 1 khoan 5.000.000 VND qua 7 ngay chua gui phieu chi.',
+        highlights: [
+          'Khoan Phi server thang 12 tri gia 5.000.000 VND da 14 ngay chua gui de xuat phieu chi.',
+          'Co 1 khoan thu ho 5.000.000 VND chua lap hoa don nhap cho khach hang.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_finance_voucher',
+            priority: 'high',
+            flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
+            citedExpenseIds: ['01900000-0000-7000-8000-000000000991'],
+            label: 'Gui de xuat phieu chi cho khoan qua han',
+            rationale: 'Ra soat chung tu khoan 5.000.000 VND da qua 7 ngay de gui duyet.',
+          },
+        ],
       },
       usage: zeroUsage,
     }),

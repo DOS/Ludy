@@ -17,6 +17,7 @@ import { previewAdvanceJournalLines } from '../lib/accounting-advances.ts';
 import { orpc } from '../lib/api.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
+import { LoadError } from './ui.tsx';
 
 export function AdvanceRequestProposalCard({
   advance,
@@ -230,6 +231,14 @@ export function ExpenseClaimProposalCard({
             )}
           </ul>
         </div>
+      )}
+
+      {linesOverride === undefined && detailQuery.isError && (
+        <LoadError
+          error={detailQuery.error}
+          refetch={() => void detailQuery.refetch()}
+          isFetching={detailQuery.isFetching}
+        />
       )}
 
       {lines.length > 0 && (

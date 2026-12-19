@@ -71,6 +71,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
+const { DecimalInput } = await import('../src/components/decimal-input.tsx');
 const { RecurringSalesInvoicesPage } = await import('../src/routes/recurring-sales-invoices.tsx');
 
 const ENTITY_ID = '0195a1b2-c3d4-7000-8000-000000000010';
@@ -235,6 +236,48 @@ describe('recurringSalesInvoices i18n & #1210 no-Ly-chat guard', () => {
     expect(src).toContain('<ProposalSurface');
     expect(src).toContain('coworker="finance"');
     expect(src).not.toMatch(/hỏi ly|ask ly|ly chat|chat drawer/i);
+    // Audit R9-2: fieldErrorId ARIA linkage, focusFirstInvalid, in-sheet saveMutation.error, seriesQuery gating, 360px KPI wrap
+    expect(src).toContain('fieldErrorId(nameErrId)');
+    expect(src).toContain('fieldErrorId(dayOfMonthErrId)');
+    expect(src).toContain('fieldErrorId(startDateErrId)');
+    expect(src).toContain('fieldErrorId(endDateErrId)');
+    expect(src).toContain('fieldErrorId(buyerNameErrId)');
+    expect(src).toContain('fieldErrorId(buyerEmailErrId)');
+    expect(src).toContain('fieldErrorId(linesErrId)');
+    expect(src).toContain('focusFirstInvalid(formRef.current)');
+    expect(src).toContain('data-testid="recurring-sales-form-error"');
+    expect(src).toContain('whitespace-normal break-words sm:whitespace-nowrap');
+    expect(src).toContain("t('form.vatExempt')");
+    expect(src).toContain("t('form.vatUndeclared')");
+    expect(src).toContain('history.draftStates.');
+  });
+});
+
+describe('DecimalInput aria-describedby merging (Audit R9-2, #10239)', () => {
+  it('preserves caller aria-describedby when no note is shown and merges with noteId when a note is rendered', () => {
+    setActiveLocale('vi');
+    try {
+      const noNoteHtml = renderToStaticMarkup(
+        <I18nProvider>
+          <DecimalInput id="qty-1" value="10" onChange={() => undefined} aria-describedby="lines-error" aria-invalid={true} />
+        </I18nProvider>,
+      );
+      expect(noNoteHtml).toContain('aria-describedby="lines-error"');
+      expect(noNoteHtml).toContain('aria-invalid="true"');
+      expect(noNoteHtml).not.toContain('data-testid="decimal-input-note"');
+
+      const withNoteHtml = renderToStaticMarkup(
+        <I18nProvider>
+          <DecimalInput id="qty-2" value="1.5" onChange={() => undefined} aria-describedby="lines-error" aria-invalid={true} />
+        </I18nProvider>,
+      );
+      expect(withNoteHtml).toContain('data-testid="decimal-input-note"');
+      const noteIdMatch = /<p id="([^"]+)" data-testid="decimal-input-note"/.exec(withNoteHtml);
+      expect(noteIdMatch?.[1]).toBeTruthy();
+      expect(withNoteHtml).toContain(`aria-describedby="lines-error ${noteIdMatch![1]}"`);
+    } finally {
+      setActiveLocale('vi');
+    }
   });
 });
 
@@ -318,5 +361,47 @@ describe('RecurringSalesInvoicesPage SSR rendering', () => {
     expect(html).toContain('data-ai-mode="fallback"');
     expect(html).toContain('Deterministic fallback billing summary.');
     expect(html).toContain(en.recurringSalesInvoices.empty.title);
+  });
+
+  it('gates Delete button on owner/admin (canDelete RBAC) so member never sees a 403 delete action', () => {
+    const schedule = makeSchedule();
+    const listData: RecurringSalesInvoiceList = { legalEntityId: ENTITY_ID, limit: 200, items: [schedule] };
+    const summaryData: RecurringSalesInvoiceSummary = {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2026-12-01',
+      horizonDays: 7,
+      activeScheduleCount: 1,
+      pausedScheduleCount: 0,
+      endedScheduleCount: 0,
+      dueTodayCount: 0,
+      dueWithinHorizonCount: 1,
+      dueWithinHorizonTotal: '5500000',
+      unissuedDraftCount: 0,
+      unissuedDraftTotal: '0',
+      overdueUnissuedDraftCount: 0,
+      failedRunCount: 0,
+    };
+    qcHolder.current.setQueryData(['einvoice', 'recurringSales', 'list'], listData);
+    qcHolder.current.setQueryData(['einvoice', 'recurringSales', 'summary'], summaryData);
+
+    // Owner sees Edit and Delete with row-scoped aria-label
+    qcHolder.current.setQueryData(['org', 'get'], { role: 'owner' });
+    const ownerHtml = renderPage('vi');
+    expect(ownerHtml).toContain(`data-testid="recurring-sales-edit-${schedule.id}"`);
+    expect(ownerHtml).toContain(`data-testid="recurring-sales-delete-${schedule.id}"`);
+    expect(ownerHtml).toContain(`aria-label="Xóa: ${schedule.name}"`);
+    expect(ownerHtml).toContain('whitespace-normal break-words sm:whitespace-nowrap');
+
+    // Admin sees Delete
+    qcHolder.current.setQueryData(['org', 'get'], { role: 'admin' });
+    const adminHtml = renderPage('vi');
+    expect(adminHtml).toContain(`data-testid="recurring-sales-delete-${schedule.id}"`);
+
+    // Member sees Edit/Run/Toggle but NOT Delete
+    qcHolder.current.setQueryData(['org', 'get'], { role: 'member' });
+    const memberHtml = renderPage('vi');
+    expect(memberHtml).toContain(`data-testid="recurring-sales-edit-${schedule.id}"`);
+    expect(memberHtml).toContain(`data-testid="recurring-sales-run-${schedule.id}"`);
+    expect(memberHtml).not.toContain(`data-testid="recurring-sales-delete-${schedule.id}"`);
   });
 });

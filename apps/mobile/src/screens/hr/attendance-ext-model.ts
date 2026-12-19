@@ -651,6 +651,9 @@ export interface ResolvedHrDeepLinkTarget {
   tab: HrDeepLinkTab;
   attendanceSection: HrAttendanceSection | null;
   timesheetPeriodId: string | null;
+  focusKioskOffline?: boolean;
+  focusKioskHighSkew?: boolean;
+  focusKioskPin?: boolean;
 }
 
 /**
@@ -672,7 +675,13 @@ export function resolveHrDeepLinkTarget(params: {
   }
   if (params.route.tab === 'team') {
     if (params.canOpenTeam) {
-      return { tab: 'team', attendanceSection: null, timesheetPeriodId: null };
+      return {
+        tab: 'team',
+        attendanceSection: null,
+        timesheetPeriodId: null,
+        ...(params.route.focusKioskOffline ? { focusKioskOffline: true } : {}),
+        ...(params.route.focusKioskHighSkew ? { focusKioskHighSkew: true } : {}),
+      };
     }
     return { tab: 'attendance', attendanceSection: 'checkin', timesheetPeriodId: null };
   }
@@ -695,6 +704,7 @@ export function resolveHrDeepLinkTarget(params: {
       attendanceSection,
       timesheetPeriodId:
         attendanceSection === 'timesheet' ? (params.route.timesheetPeriodId ?? null) : null,
+      ...(params.route.focusKioskPin ? { focusKioskPin: true } : {}),
     };
   }
   return { tab: 'team', attendanceSection: null, timesheetPeriodId: null };

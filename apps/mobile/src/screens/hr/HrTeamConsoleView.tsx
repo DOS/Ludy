@@ -48,6 +48,7 @@ import {
   type HrShiftCoverageBranchGapsResult,
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
+import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
 import { formatShiftBranchBadge } from './shifts-model.ts';
 import {
   loadHrTeamAiStatus,
@@ -95,6 +96,8 @@ interface HrTeamConsoleViewProps {
   role: OrgRole;
   locale: Locale;
   isUnlinkedManager?: boolean;
+  initialFocusKioskOffline?: boolean;
+  initialFocusKioskHighSkew?: boolean;
   isActiveTab: boolean;
   isReadOnly: boolean;
   headerContent?: ReactNode;
@@ -317,6 +320,8 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     role,
     locale,
     isUnlinkedManager = false,
+    initialFocusKioskOffline = false,
+    initialFocusKioskHighSkew = false,
     isActiveTab,
     isReadOnly,
     headerContent,
@@ -328,6 +333,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
 
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('');
   const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
+  const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -772,6 +778,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setActionError(null);
     setMfaFeedback(null);
     setBranchWindow(currentBranchCoverageWindow());
+    setKioskOfflineRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -785,6 +792,10 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     managesTeam,
     aiStatusQuery,
   ]);
+
+  const handleKioskOfflineDecided = useCallback(() => {
+    void consoleQuery.refetch();
+  }, [consoleQuery.refetch]);
 
   const handleVerifyMfa = useCallback(async () => {
     if (isReadOnly || verifyingMfa) return;
@@ -1456,6 +1467,22 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
             );
           })()}
         </View>
+      ) : null}
+
+      {!isReadOnly && !consoleErrorReason ? (
+        <HrKioskOfflineQueueSection
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          locale={locale}
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          forceVisible={initialFocusKioskOffline}
+          initialHighSkewOnly={initialFocusKioskHighSkew}
+          refreshSignal={kioskOfflineRefreshSignal}
+          onScopeRevoked={onScopeRevoked}
+          onDecided={handleKioskOfflineDecided}
+        />
       ) : null}
 
       {data && data.managesTeam && switcher ? (

@@ -52,6 +52,7 @@ import type {
   SignTemplateSuggestedField,
 } from '@ludy/kernel-contract';
 import { PdfCanvasViewer } from '../components/sign/pdf-canvas-viewer.tsx';
+import { GoogleDriveImportButton } from '../components/sign/google-drive-import-button.tsx';
 import { SignPacketTabs } from '../components/sign/sign-packet-tabs.tsx';
 import { SignStandeeKitDialog } from '../components/sign/sign-standee-kit-dialog.tsx';
 import {
@@ -82,6 +83,7 @@ import {
   useSetTemplateApproversMutation,
   type SignApprovalMode,
   type SignDocxConvertCompletedResult,
+  type SignDriveImportCompletedResult,
   type SignDocxToPdfWarning,
   type SignProposedField,
   type SignSharedSummary,
@@ -1041,12 +1043,15 @@ export function CreateTemplateForm({
   inspecting,
   docxStatus,
   docxResult,
+  driveImported,
   onChangeTitle,
   onChangeDescription,
   onChangeRoutingMode,
   onChangeSubject,
   onChangeMessage,
   onChangeFile,
+  onDriveImported,
+  onDriveImportError,
   onSubmit,
 }: {
   title: string;
@@ -1060,15 +1065,19 @@ export function CreateTemplateForm({
   inspecting?: boolean | undefined;
   docxStatus?: DocxConversionStatus | undefined;
   docxResult?: SignDocxConvertCompletedResult | null | undefined;
+  driveImported?: SignDriveImportCompletedResult | null | undefined;
   onChangeTitle: (value: string) => void;
   onChangeDescription: (value: string) => void;
   onChangeRoutingMode: (value: SignRoutingMode) => void;
   onChangeSubject: (value: string) => void;
   onChangeMessage: (value: string) => void;
   onChangeFile: (file: File | null) => void;
+  onDriveImported?: ((result: SignDriveImportCompletedResult) => void) | undefined;
+  onDriveImportError?: ((message: string) => void) | undefined;
   onSubmit: (e: FormEvent) => void;
 }) {
   const t = useTranslations('sign.templates');
+  const tSign = useTranslations('sign');
 
   return (
     <form onSubmit={onSubmit} className="space-y-3">
@@ -1124,15 +1133,30 @@ export function CreateTemplateForm({
       </div>
       <div className="space-y-1">
         <Label htmlFor="sign-tpl-create-file">{t('pdfFileLabel')}</Label>
-        <input
-          id="sign-tpl-create-file"
-          type="file"
-          accept={SIGN_UPLOAD_ACCEPT}
-          required
-          className="block min-h-11 w-full text-sm text-muted-foreground file:mr-3 file:min-h-9 file:rounded-md file:border file:border-border file:bg-card file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground"
-          onChange={(e) => onChangeFile(e.target.files?.[0] ?? null)}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            id="sign-tpl-create-file"
+            type="file"
+            accept={SIGN_UPLOAD_ACCEPT}
+            required={!driveImported}
+            className="block min-h-11 min-w-0 flex-1 text-sm text-muted-foreground file:mr-3 file:min-h-9 file:rounded-md file:border file:border-border file:bg-card file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground"
+            onChange={(e) => onChangeFile(e.target.files?.[0] ?? null)}
+          />
+          {onDriveImported && onDriveImportError ? (
+            <GoogleDriveImportButton
+              disabled={pending}
+              onImported={onDriveImported}
+              onError={onDriveImportError}
+              testId="sign-template-google-drive-import-btn"
+            />
+          ) : null}
+        </div>
         {file ? <p className="text-xs text-muted-foreground">{t('selectedFile', { name: file.name })}</p> : null}
+        {!file && driveImported ? (
+          <p className="text-xs text-muted-foreground" data-testid="sign-tpl-drive-file-name">
+            {t('selectedFile', { name: driveImported.filename })} ({tSign('driveImportReadySummary', { pages: String(driveImported.pageCount) })})
+          </p>
+        ) : null}
         <DocxConversionNotice status={docxStatus ?? 'idle'} result={docxResult ?? null} />
       </div>
       {error ? <ErrorText>{error}</ErrorText> : null}
@@ -1140,7 +1164,7 @@ export function CreateTemplateForm({
         <Button
           type="submit"
           loading={pending}
-          disabled={!title.trim() || !file || Boolean(inspecting) || docxStatus === 'converting' || docxStatus === 'error'}
+          disabled={!title.trim() || (!file && !driveImported) || Boolean(inspecting) || docxStatus === 'converting' || docxStatus === 'error'}
           data-testid="sign-tpl-create-submit-btn"
         >
           {t('submitCreate')}
@@ -1609,6 +1633,7 @@ export function SignTemplatesPage() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [createDocxStatus, setCreateDocxStatus] = useState<DocxConversionStatus>('idle');
   const [createDocxResult, setCreateDocxResult] = useState<SignDocxConvertCompletedResult | null>(null);
+  const [createDriveImported, setCreateDriveImported] = useState<SignDriveImportCompletedResult | null>(null);
   const [createdDocxNotice, setCreatedDocxNotice] = useState<{
     templateId: string;
     warnings: readonly SignDocxToPdfWarning[];
@@ -2080,6 +2105,7 @@ export function SignTemplatesPage() {
   const handleCreateFileChange = async (file: File | null) => {
     const token = ++createPickTokenRef.current;
     setCreateFile(null);
+    setCreateDriveImported(null);
     setCreateError(null);
     setCreateDocxStatus('idle');
     setCreateDocxResult(null);
@@ -2119,7 +2145,23 @@ export function SignTemplatesPage() {
       capturedSlug: string | undefined;
       file: File | null;
       converted: SignDocxConvertCompletedResult | null;
+      driveImported: SignDriveImportCompletedResult | null;
     }) => {
+      if (vars.driveImported) {
+        return {
+          created: await signApi.createTemplate({
+            title: createTitle.trim(),
+            description: createDesc.trim() || null,
+            routingMode: createRouting,
+            subject: createSubject.trim() || null,
+            message: createMessage.trim() || null,
+            sourceFileId: vars.driveImported.fileId,
+            ...(vars.driveImported.sourceDocxFileId ? { sourceDocxFileId: vars.driveImported.sourceDocxFileId } : {}),
+            ...(vars.driveImported.sourceDocxSha256 ? { sourceDocxSha256: vars.driveImported.sourceDocxSha256 } : {}),
+          }),
+          warnings: vars.driveImported.warnings,
+        };
+      }
       if (vars.converted) {
         return {
           created: await signApi.createTemplate({
@@ -2159,6 +2201,7 @@ export function SignTemplatesPage() {
       setCreateSubject('');
       setCreateMessage('');
       setCreateFile(null);
+      setCreateDriveImported(null);
       setCreateError(null);
       setCreateDocxStatus('idle');
       setCreateDocxResult(null);
@@ -3175,14 +3218,19 @@ export function SignTemplatesPage() {
     if (createMutation.isPending || createInspecting || createDocxStatus === 'converting' || createDocxStatus === 'error') {
       return;
     }
-    if (!createFile || (isSignDocxFile(createFile) && !createDocxResult)) {
+    if (!createDriveImported && (!createFile || (isSignDocxFile(createFile) && !createDocxResult))) {
       setCreateFile(null);
       setCreateDocxStatus('error');
       setCreateError(tSign('pdfRequired'));
       return;
     }
     setCreateError(null);
-    createMutation.mutate({ capturedSlug: slug, file: createFile, converted: createDocxResult });
+    createMutation.mutate({
+      capturedSlug: slug,
+      file: createFile,
+      converted: createDocxResult,
+      driveImported: createDriveImported,
+    });
   };
 
   const onSubmitInstantiate = (e: FormEvent) => {
@@ -4554,6 +4602,7 @@ export function SignTemplatesPage() {
             createPickTokenRef.current += 1;
             setCreateInspecting(false);
             setCreateFile(null);
+            setCreateDriveImported(null);
             setCreateError(null);
             setCreateDocxStatus('idle');
             setCreateDocxResult(null);
@@ -4577,12 +4626,24 @@ export function SignTemplatesPage() {
             inspecting={createInspecting}
             docxStatus={createDocxStatus}
             docxResult={createDocxResult}
+            driveImported={createDriveImported}
             onChangeTitle={setCreateTitle}
             onChangeDescription={setCreateDesc}
             onChangeRoutingMode={setCreateRouting}
             onChangeSubject={setCreateSubject}
             onChangeMessage={setCreateMessage}
             onChangeFile={(file) => void handleCreateFileChange(file)}
+            onDriveImported={(imported) => {
+              createPickTokenRef.current += 1;
+              setCreateInspecting(false);
+              setCreateFile(null);
+              setCreateDocxStatus('idle');
+              setCreateDocxResult(null);
+              setCreateError(null);
+              setCreateDriveImported(imported);
+              setCreateTitle((prev) => (prev.trim() ? prev : imported.filename.replace(/\.(pdf|docx)$/i, '')));
+            }}
+            onDriveImportError={(message) => setCreateError(message)}
             onSubmit={onSubmitCreate}
           />
         </DialogContent>

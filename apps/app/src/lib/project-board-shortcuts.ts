@@ -32,7 +32,33 @@ export interface ShortcutEventLike {
   ctrlKey?: boolean | undefined;
   altKey?: boolean | undefined;
   shiftKey?: boolean | undefined;
+  isComposing?: boolean | undefined;
+  keyCode?: number | undefined;
+  nativeEvent?:
+    | {
+        isComposing?: boolean | undefined;
+        keyCode?: number | undefined;
+      }
+    | undefined;
   target: EventTarget | ShortcutTargetLike | null;
+}
+
+/**
+ * Returns true when a keyboard event is part of an active IME composition
+ * session (e.g. Vietnamese Telex/VNI, Japanese, Chinese), including Safari/WebKit
+ * keyCode 229 and Process/Dead keys.
+ */
+export function isImeComposingEvent(
+  event: Pick<ShortcutEventLike, 'key' | 'isComposing' | 'keyCode' | 'nativeEvent'>,
+): boolean {
+  return (
+    event.isComposing === true ||
+    event.nativeEvent?.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229 ||
+    event.key === 'Process' ||
+    event.key === 'Dead'
+  );
 }
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
@@ -85,6 +111,7 @@ export function resolveProjectBoardShortcutAction(
     hasOpenOverlay?: boolean | undefined;
   },
 ): ProjectBoardShortcutAction | null {
+  if (isImeComposingEvent(event)) return null;
   if (event.metaKey || event.ctrlKey || event.altKey) return null;
 
   const target = asTargetLike(event.target);
@@ -170,7 +197,7 @@ export function useProjectBoardShortcuts({
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
       const hasOpenOverlay =
         typeof document !== 'undefined' &&
         document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"]') !== null;

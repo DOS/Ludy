@@ -453,6 +453,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
   'ludy_projects.member_capacity': ProjectsMemberCapacityTable;
+  'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_link': ProjectsPortalLinkTable;
   'ludy_projects.portal_task': ProjectsPortalTaskTable;
@@ -8060,6 +8061,34 @@ export interface ProjectsMemberCapacityTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_projects.portal_document_request */
+export interface ProjectsPortalDocumentRequestTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  portal_link_id: string;
+  portal_task_id: string | null;
+  title: string;
+  description: string | null;
+  due_on: string | null;
+  status: Generated<string>;
+  reupload_note: string | null;
+  storage_key: string | null;
+  filename: string | null;
+  content_type: string | null;
+  size_bytes: string | null;
+  sha256: string | null;
+  uploaded_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  uploader_name: string | null;
+  uploader_email_hash: string | null;
+  tainted: Generated<boolean>;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.portal_feedback */
 export interface ProjectsPortalFeedbackTable {
   org_id: string;
@@ -8404,6 +8433,9 @@ export interface ProjectsProjectExpenseTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  voucher_handoff_status: Generated<string>;
+  finance_voucher_proposal_id: string | null;
+  finance_invoice_draft_id: string | null;
 }
 
 /** ludy_projects.project_goal_link */
@@ -8643,6 +8675,9 @@ export interface ProjectsProjectTable {
   retainer_next_cycle_on: string | null;
   retainer_renewal_on: string | null;
   retainer_template_ids: string[] | null;
+  crm_quote_id: string | null;
+  crm_deal_id: string | null;
+  crm_sales_order_id: string | null;
 }
 
 /** ludy_projects.project_task_field_value */

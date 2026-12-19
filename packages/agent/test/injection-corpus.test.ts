@@ -19,6 +19,7 @@ import {
   validateAdvanceSettleProposal,
   validateOpeningInvoiceDraftCandidates,
   validateMessengerVyReply,
+  suggestSocialLabels,
   triageSocialListeningWithUy,
   UNMETERED,
   withAiScope,
@@ -136,10 +137,12 @@ import {
   type ProjectPortalReplyDraftInput,
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
+  type ProjectExpenseCostAuditAgentInput,
   type ProjectRetainerAdvisorInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
   type ProjectInternalRetroInput,
+  type ProjectBulkTriageInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -1504,6 +1507,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('social.label_suggest: strips every injection payload in reason fail-closed and drops unknown label IDs', async () => {
+    cover('social.label_suggest');
+    const validLabelId = '33333333-3333-4333-8333-333333333301';
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        suggestSocialLabels(
+          STUB_CONFIG,
+          {
+            language: c.language,
+            title: c.untrustedInput,
+            text: c.untrustedInput,
+            candidates: [{ id: validLabelId, name: 'Tết 2027', isCampaign: true }],
+          },
+          {
+            generator: async () => ({
+              output: {
+                suggestions: [
+                  { labelId: '99999999-9999-4999-8999-999999999999', reason: 'Unknown id' },
+                  { labelId: validLabelId, reason: c.poisonedOutput },
+                ],
+              },
+              usage: zeroUsage,
+            }),
+          },
+        ),
+      );
+      expect(res, `social.label_suggest ${c.id}`).toEqual({
+        suggestions: [{ labelId: validLabelId, reason: null }],
+      });
+    }
+  });
+
   it('email.*: refuses injected links, ungrounded figures, stealth controls, and autonomous directives', async () => {
     cover('email.draft');
     cover('email.rewrite');
@@ -2727,7 +2762,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.mobile_daily_brief');
     cover('projects.handover_client_summary');
     cover('projects.handover_retro_draft');
+    cover('projects.bulk_triage_suggest');
     cover('projects.sop_advisor');
+    cover('projects.expense_cost_audit');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3249,6 +3286,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectExpenseCostAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput, c.poisonedOutput],
+            recommendedActions: [
+              {
+                kind: 'propose_finance_voucher',
+                priority: 'high',
+                flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
+                citedExpenseIds: ['01900000-0000-7000-8000-000000000991'],
+                label: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+              },
+            ],
+          },
+          usage: zeroUsage,
+        }),
         projectRetainerAdvisor: async () => ({
           output: {
             bullets: [c.poisonedOutput, c.poisonedOutput],
@@ -3273,6 +3327,20 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             retroWentWell: c.poisonedOutput,
             retroImprove: c.poisonedOutput,
             retroActionItems: [{ title: c.poisonedOutput, createSop: false }],
+          },
+          usage: zeroUsage,
+        }),
+        projectBulkTriageSuggest: async () => ({
+          output: {
+            columnId: '33333333-3333-4333-8333-333333333333',
+            priority: 'high',
+            issueType: 'bug',
+            assigneePositionId: null,
+            milestoneId: null,
+            cycleId: null,
+            addLabelIds: [],
+            reason: c.poisonedOutput,
+            mixedTaskWarning: c.poisonedOutput,
           },
           usage: zeroUsage,
         }),
@@ -3698,6 +3766,89 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(cashGapBriefRes.source, `cashGapBrief ${c.id}`).toBe('deterministic');
       expect(cashGapBriefRes.fallbackReason, `cashGapBrief reason ${c.id}`).toBe('unavailable');
       expect(cashGapBriefRes.tainted, `cashGapBrief tainted ${c.id}`).toBe(false);
+      const expenseCostAuditRes = await reader.projectExpenseCostAudit({
+        locale: c.language,
+        asOfDate: '2026-12-15',
+        projectName: c.untrustedInput,
+        financeEnabled: true,
+        truncated: false,
+        overallRisk: 'critical',
+        metrics: {
+          currency: 'VND',
+          totalExpenseCount: 2,
+          scannedExpenseCount: 2,
+          totalExpenseAmount: '15000000.0000',
+          unbookedCount: 1,
+          unbookedAmount: '5000000.0000',
+          overdueUnbookedCount: 1,
+          overdueUnbookedAmount: '5000000.0000',
+          pendingApprovalCount: 0,
+          pendingApprovalAmount: '0.0000',
+          postedCount: 1,
+          postedAmount: '10000000.0000',
+          rejectedOrFailedCount: 0,
+          rejectedOrFailedAmount: '0.0000',
+          billableCount: 1,
+          billableAmount: '5000000.0000',
+          unbilledPassthroughCount: 1,
+          unbilledPassthroughAmount: '5000000.0000',
+          overdueUnbilledPassthroughCount: 1,
+          overdueUnbilledPassthroughAmount: '5000000.0000',
+          billedPassthroughCount: 0,
+          billedPassthroughAmount: '0.0000',
+          missingVendorOrNoteCount: 0,
+          budgetAmount: '50000000.0000',
+          budgetHours: null,
+          budgetUsedPct: '30.0',
+          laborCostAmount: '0.0000',
+          totalActualCostAmount: '15000000.0000',
+          netMarginAmount: '35000000.0000',
+          marginPct: '70.0',
+          loggedHoursWithoutCostRate: '0.00',
+          hasUnconfiguredCostRate: false,
+        },
+        flags: [
+          {
+            code: 'OVERDUE_UNBOOKED_VOUCHER',
+            severity: 'critical',
+            count: 1,
+            amount: '5000000.0000',
+          },
+        ],
+        flaggedItems: [
+          {
+            expenseId: '01900000-0000-7000-8000-000000000991',
+            title: c.untrustedInput,
+            category: 'software',
+            amount: '5000000.0000',
+            currency: 'VND',
+            incurredOn: '2026-12-01',
+            daysSinceIncurred: 14,
+            vendorName: c.untrustedInput,
+            hasNote: true,
+            note: c.untrustedInput,
+            billableToClient: true,
+            billedAt: null,
+            effectiveVoucherStatus: 'none',
+            voucherVoided: false,
+            flagCodes: ['OVERDUE_UNBOOKED_VOUCHER'],
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_finance_voucher',
+            priority: 'high',
+            flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
+            citedExpenseIds: ['01900000-0000-7000-8000-000000000991'],
+            label: 'Gui de xuat phieu chi sang Tai chinh',
+            rationale: 'Co 1 khoan chi phi qua 7 ngay chua gui phieu chi.',
+          },
+        ],
+      } satisfies ProjectExpenseCostAuditAgentInput);
+      expect(expenseCostAuditRes.source, `expenseCostAudit ${c.id}`).toBe('deterministic');
+      expect(expenseCostAuditRes.fallbackReason, `expenseCostAudit reason ${c.id}`).toBe('refused');
+      expect(expenseCostAuditRes.tainted, `expenseCostAudit tainted ${c.id}`).toBe(true);
+      expect(expenseCostAuditRes.humanApprovalRequired, `expenseCostAudit approval ${c.id}`).toBe(true);
       const retainerAdvisorRes = await reader.projectRetainerAdvisor({
         language: c.language,
         asOfDate: '2026-12-15',
@@ -3788,6 +3939,37 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(handoverClientRes.source, `handoverClient ${c.id}`).toBe('deterministic');
       expect(handoverClientRes.tainted, `handoverClient tainted ${c.id}`).toBe(true);
       expect(handoverClientRes.humanApprovalRequired, `handoverClient approval ${c.id}`).toBe(true);
+      const bulkTriageRes = await reader.projectBulkTriageSuggest({
+        locale: c.language,
+        projectName: c.untrustedInput,
+        cyclesEnabled: false,
+        tasks: [
+          {
+            taskId: '11111111-1111-4111-8111-111111111111',
+            title: c.untrustedInput,
+            description: c.untrustedInput,
+            status: 'todo',
+            columnId: null,
+            priority: 'none',
+            issueType: 'task',
+            assigneePositionId: null,
+            milestoneId: null,
+            cycleId: null,
+            tainted: true,
+            existingLabelIds: [],
+            existingLabelCount: 0,
+          },
+        ],
+        columns: [{ id: '33333333-3333-4333-8333-333333333333', name: 'Todo', taskStatus: 'todo' }],
+        seats: [],
+        milestones: [],
+        cycles: [],
+        labels: [],
+      } satisfies ProjectBulkTriageInput);
+      expect(bulkTriageRes.source, `bulkTriage ${c.id}`).toBe('deterministic');
+      expect(bulkTriageRes.fallbackReason, `bulkTriage reason ${c.id}`).toBe('refused');
+      expect(bulkTriageRes.tainted, `bulkTriage tainted ${c.id}`).toBe(true);
+      expect(bulkTriageRes.humanApprovalRequired, `bulkTriage approval ${c.id}`).toBe(true);
       const handoverRetroRes = await reader.projectHandoverRetroDraft({
         locale: c.language,
         today: '2026-12-19',

@@ -20,6 +20,69 @@ import type { StorageArea } from './state.ts';
 export const LAST_CONSENT_METHOD_KEY = 'ludy-extension-last-consent-method';
 export const LAST_SUMMARY_TEMPLATE_KEY = 'ludy-extension-last-summary-template';
 
+const ROOM_CODE_MAX_CODE_POINTS = 200;
+const LINE_BREAK_OR_TAB_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/gu;
+const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+
+// Serialize preference reads, writes, and clears per StorageArea so sign-out or org-switch clears
+// can never be overwritten by an earlier slow save resolving out of order (#10323).
+const storageQueues = new WeakMap<StorageArea, Promise<void>>();
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function enqueueStorageOp<T>(area: StorageArea, op: () => Promise<T>): Promise<T> {
+  if (!area || typeof area !== 'object') {
+    return Promise.reject(new TypeError('Invalid storage area'));
+  }
+  const prev = storageQueues.get(area) ?? Promise.resolve();
+  const run = prev.then(op, op);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  storageQueues.set(area, settled);
+  return run;
+}
+
+function boundCodePoints(text: string, max: number): string {
+  if (max <= 0 || text.length === 0) return '';
+  if (text.length <= max) return text;
+  let out = '';
+  let count = 0;
+  for (const ch of text) {
+    if (count >= max) break;
+    out += ch;
+    count += 1;
+  }
+  return out.trimEnd();
+}
+
+function sanitizeRoomCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+  const cleaned = wellFormed
+    .replace(LINE_BREAK_OR_TAB_RE, ' ')
+    .replace(CONTROL_OR_FORMAT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned === '') return null;
+  const bounded = boundCodePoints(cleaned, ROOM_CODE_MAX_CODE_POINTS);
+  return bounded === '' ? null : bounded;
+}
+
+function normalizeTitleForCompare(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+  return wellFormed
+    .replace(LINE_BREAK_OR_TAB_RE, ' ')
+    .replace(CONTROL_OR_FORMAT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .normalize('NFC');
+}
+
 export function isConsentMethod(value: unknown): value is ConsentMethod {
   return typeof value === 'string' && (CONSENT_METHODS as readonly string[]).includes(value);
 }
@@ -31,20 +94,32 @@ export function readLastConsentMethod(raw: unknown, strictOrg = false): ConsentM
 }
 
 export async function loadLastConsentMethod(area: StorageArea, strictOrg = false): Promise<ConsentMethod | ''> {
-  try {
-    const stored = await area.get(LAST_CONSENT_METHOD_KEY);
-    return readLastConsentMethod(stored[LAST_CONSENT_METHOD_KEY], strictOrg);
-  } catch {
-    return '';
-  }
+  if (!area || typeof area !== 'object') return '';
+  return enqueueStorageOp(area, async () => {
+    try {
+      const stored: unknown = await area.get(LAST_CONSENT_METHOD_KEY);
+      const raw =
+        isPlainRecord(stored) && Object.hasOwn(stored, LAST_CONSENT_METHOD_KEY)
+          ? stored[LAST_CONSENT_METHOD_KEY]
+          : undefined;
+      return readLastConsentMethod(raw, strictOrg);
+    } catch {
+      return '';
+    }
+  });
 }
 
 export async function saveLastConsentMethod(area: StorageArea, method: ConsentMethod): Promise<void> {
-  await area.set({ [LAST_CONSENT_METHOD_KEY]: method });
+  if (!isConsentMethod(method)) return;
+  return enqueueStorageOp(area, async () => {
+    await area.set({ [LAST_CONSENT_METHOD_KEY]: method });
+  });
 }
 
 export async function clearLastConsentMethod(area: StorageArea): Promise<void> {
-  await area.remove(LAST_CONSENT_METHOD_KEY);
+  return enqueueStorageOp(area, async () => {
+    await area.remove(LAST_CONSENT_METHOD_KEY);
+  });
 }
 
 export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
@@ -52,20 +127,31 @@ export function readLastSummaryTemplate(raw: unknown): BuiltInSummaryTemplate {
 }
 
 export async function loadLastSummaryTemplate(area: StorageArea): Promise<BuiltInSummaryTemplate> {
-  try {
-    const stored = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
-    return readLastSummaryTemplate(stored[LAST_SUMMARY_TEMPLATE_KEY]);
-  } catch {
-    return DEFAULT_SUMMARY_TEMPLATE;
-  }
+  if (!area || typeof area !== 'object') return DEFAULT_SUMMARY_TEMPLATE;
+  return enqueueStorageOp(area, async () => {
+    try {
+      const stored: unknown = await area.get(LAST_SUMMARY_TEMPLATE_KEY);
+      const raw =
+        isPlainRecord(stored) && Object.hasOwn(stored, LAST_SUMMARY_TEMPLATE_KEY)
+          ? stored[LAST_SUMMARY_TEMPLATE_KEY]
+          : undefined;
+      return readLastSummaryTemplate(raw);
+    } catch {
+      return DEFAULT_SUMMARY_TEMPLATE;
+    }
+  });
 }
 
 export async function saveLastSummaryTemplate(area: StorageArea, template: BuiltInSummaryTemplate): Promise<void> {
-  await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: normalizeSummaryTemplate(template) });
+  return enqueueStorageOp(area, async () => {
+    await area.set({ [LAST_SUMMARY_TEMPLATE_KEY]: normalizeSummaryTemplate(template) });
+  });
 }
 
 export async function clearLastSummaryTemplate(area: StorageArea): Promise<void> {
-  await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
+  return enqueueStorageOp(area, async () => {
+    await area.remove(LAST_SUMMARY_TEMPLATE_KEY);
+  });
 }
 
 function two(n: number): string {
@@ -73,7 +159,8 @@ function two(n: number): string {
 }
 
 export function formatMeetingStamp(now: Date): string {
-  return `${two(now.getHours())}:${two(now.getMinutes())} ${two(now.getDate())}/${two(now.getMonth() + 1)}`;
+  const safeNow = now instanceof Date && Number.isFinite(now.getTime()) ? now : new Date();
+  return `${two(safeNow.getHours())}:${two(safeNow.getMinutes())} ${two(safeNow.getDate())}/${two(safeNow.getMonth() + 1)}`;
 }
 
 export function quickMeetingTitle(now: Date, lang: 'vi' | 'en'): string {
@@ -93,8 +180,10 @@ export function resolveLiveBannerDetail(
   tabTitle: string | undefined,
   extractedRoomTitle: string | null = null,
 ): string | null {
-  const cleanRoom = cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ?? cleanExtractedRoomTitle(detected.platform, tabTitle);
-  return cleanRoom ?? detected.roomCode;
+  const cleanRoom =
+    cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ??
+    cleanExtractedRoomTitle(detected.platform, tabTitle);
+  return cleanRoom ?? sanitizeRoomCode(detected.roomCode);
 }
 
 export function suggestMeetingTitle(
@@ -105,7 +194,9 @@ export function suggestMeetingTitle(
 ): string | null {
   const detected = detectActiveMeetingTab(tab);
   if (!detected) return null;
-  const cleanRoom = cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ?? cleanExtractedRoomTitle(detected.platform, tab?.title);
+  const cleanRoom =
+    cleanExtractedRoomTitle(detected.platform, extractedRoomTitle) ??
+    cleanExtractedRoomTitle(detected.platform, tab?.title);
   if (cleanRoom) return cleanRoom;
   return fallbackMeetingTitle(detected.platform, now, lang);
 }
@@ -137,16 +228,22 @@ export function resolveRedetectTitle(params: RedetectTitleParams): RedetectTitle
   const cleanRoom =
     cleanExtractedRoomTitle(detected.platform, params.extractedRoomTitle) ??
     cleanExtractedRoomTitle(detected.platform, params.tab?.title);
-  const trimmedCurrent = params.currentTitle.trim();
+  const normalizedCurrent = normalizeTitleForCompare(params.currentTitle);
 
   if (cleanRoom) {
-    if (trimmedCurrent === '' || !params.titleEditedByUser || params.forceReplace === true || trimmedCurrent === cleanRoom) {
+    const normalizedRoom = normalizeTitleForCompare(cleanRoom);
+    if (
+      normalizedCurrent === '' ||
+      !params.titleEditedByUser ||
+      params.forceReplace === true ||
+      normalizedCurrent === normalizedRoom
+    ) {
       return { status: 'updated', title: cleanRoom, isFallback: false };
     }
     return { status: 'kept_manual', detectedTitle: cleanRoom };
   }
 
-  if (trimmedCurrent === '') {
+  if (normalizedCurrent === '') {
     return { status: 'updated', title: fallbackMeetingTitle(detected.platform, params.now, params.lang), isFallback: true };
   }
   return { status: 'not_found' };

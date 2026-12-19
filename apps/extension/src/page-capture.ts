@@ -31,10 +31,95 @@ export function capturePage(feature: PageCaptureFeature, clicked: boolean, read:
   return { command: feature.command, input: feature.toInput({ page: read() }) };
 }
 
+const WHITESPACE_RUN_RE = /[\s\u0085]+/g;
+const UNSAFE_TEXT_RE = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+function isBidiControlCodePoint(code: number): boolean {
+  return (
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0x200e ||
+    code === 0x200f ||
+    code === 0x061c
+  );
+}
+
+function isUnsafeDecodedCodePoint(code: number): boolean {
+  if (code === 0) return true;
+  if (code >= 0xd800 && code <= 0xdfff) return true;
+  if (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) return true;
+  if (code >= 0x7f && code <= 0x9f) return true;
+  return isBidiControlCodePoint(code);
+}
+
+function stripLoneSurrogates(value: string): string {
+  let out = '';
+  let last = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      out += value.slice(last, i);
+      last = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += value.slice(last, i);
+      last = i + 1;
+    }
+  }
+  if (last === 0) return value;
+  return out + value.slice(last);
+}
+
+/** Truncates `value` to at most `maxUnits` UTF-16 code units without splitting a surrogate pair. */
+function clampCodePoints(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function clampBodyWithEllipsis(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (maxUnits < 3) return clampCodePoints(value, maxUnits);
+  if (value.length <= maxUnits) return value;
+  return `${clampCodePoints(value, maxUnits - 3).trimEnd()}...`;
+}
+
+/** Strips lone surrogates, control characters, and bidi override/isolate controls while collapsing inline whitespace. */
+function sanitizeInlineText(value: string): string {
+  return stripLoneSurrogates(value)
+    .replace(WHITESPACE_RUN_RE, ' ')
+    .replace(UNSAFE_TEXT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Strips lone surrogates, unsafe C0/C1 controls (preserving tab/LF/CR), and bidi override/isolate controls. */
+function sanitizeMultilineText(value: string): string {
+  return stripLoneSurrogates(value).replace(UNSAFE_TEXT_RE, (ch) =>
+    ch === '\t' || ch === '\n' || ch === '\r' ? ch : '',
+  );
+}
+
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || isBidiControlCodePoint(code)) return true;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
   }
   return false;
 }
@@ -53,15 +138,18 @@ export function validateClipUrl(raw: string): string | null {
   }
   if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname.length === 0) return null;
   if (parsed.username !== '' || parsed.password !== '') return null;
-  return parsed.toString();
+  const normalized = parsed.toString();
+  if (normalized.length > CLIP_URL_MAX) return null;
+  return normalized;
 }
 
 /** Parses comma-separated tags from user input into lowercase deduplicated tags within server limits. */
 export function parseTagsInput(raw: string): string[] {
+  if (typeof raw !== 'string') return [];
   const tags: string[] = [];
   const seen = new Set<string>();
   for (const part of raw.split(',')) {
-    const clean = part.trim().replace(/^#+/, '').trim().toLowerCase();
+    const clean = sanitizeInlineText(part).replace(/^#+/, '').trim().toLowerCase();
     if (!clean || clean.length > CLIP_TAG_MAX || seen.has(clean)) continue;
     seen.add(clean);
     tags.push(clean);
@@ -76,9 +164,13 @@ export const NOTES_CLIP_FEATURE: PageCaptureFeature = {
   command: 'notes.note.clip',
   toInput: ({ page }) => {
     const sourceUrl = validateClipUrl(page.url);
+    const rawTitle = typeof page.title === 'string' ? page.title : '';
+    const rawBody = typeof page.selectedText === 'string' ? page.selectedText : '';
     return {
-      title: page.title.replace(/\s+/g, ' ').trim().slice(0, CLIP_TITLE_MAX) || (sourceUrl ?? 'Untitled page'),
-      body: page.selectedText.trim().slice(0, CLIP_BODY_MAX),
+      title:
+        clampCodePoints(sanitizeInlineText(rawTitle), CLIP_TITLE_MAX) ||
+        (sourceUrl ? clampCodePoints(sourceUrl, CLIP_TITLE_MAX) : 'Untitled page'),
+      body: clampCodePoints(sanitizeMultilineText(rawBody).replace(/\r\n?/g, '\n').trim(), CLIP_BODY_MAX),
       ...(sourceUrl ? { sourceUrl } : {}),
     };
   },
@@ -120,6 +212,9 @@ const SKIP_TAGS = new Set([
   'button',
 ]);
 
+const VOID_SKIP_TAGS = new Set(['input', 'embed']);
+const RAW_TEXT_SKIP_TAGS = new Set(['script', 'style', 'noscript', 'textarea', 'iframe']);
+
 const HEADING_LEVEL: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
 const BLOCK_BREAK_TAGS = new Set(['p', 'div', 'section', 'article', 'main', 'figure', 'figcaption', 'table', 'tr', 'dt', 'dd']);
 
@@ -135,17 +230,18 @@ const NAMED_ENTITIES: Record<string, string> = {
   hellip: '...',
 };
 
+function decodeNumericEntity(raw: string, radix: 10 | 16, full: string): string {
+  const code = Number.parseInt(raw, radix);
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return full;
+  if (isUnsafeDecodedCodePoint(code)) return '';
+  return String.fromCodePoint(code);
+}
+
 function decodeEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (full, body: string) => {
     const lower = body.toLowerCase();
-    if (lower.startsWith('#x')) {
-      const code = Number.parseInt(lower.slice(2), 16);
-      return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
-    }
-    if (lower.startsWith('#')) {
-      const code = Number.parseInt(lower.slice(1), 10);
-      return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
-    }
+    if (lower.startsWith('#x')) return decodeNumericEntity(lower.slice(2), 16, full);
+    if (lower.startsWith('#')) return decodeNumericEntity(lower.slice(1), 10, full);
     return Object.hasOwn(NAMED_ENTITIES, lower) ? NAMED_ENTITIES[lower]! : full;
   });
 }
@@ -199,7 +295,7 @@ function stripDelimited(input: string, open: string, close: string): string {
 /** Converts untrusted HTML into bounded, readable Markdown with only http/https links retained. */
 export function htmlToMarkdown(html: string, baseUrl: string | null = null): string {
   if (typeof html !== 'string' || html.trim() === '') return '';
-  let cleaned = html;
+  let cleaned = stripLoneSurrogates(html);
   let prev: string;
   do {
     prev = cleaned;
@@ -210,7 +306,11 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
   const listStack: Array<{ kind: 'ul' | 'ol'; index: number }> = [];
   const linkStack: Array<{ href: string | null; buf: string[]; lastChar: string }> = [];
   let inPre = false;
-  let inCode = false;
+  let codeDepth = 0;
+  let boldDepth = 0;
+  let italicDepth = 0;
+  let pendingCloseBold = false;
+  let pendingCloseItalic = false;
   let inBlockquote = false;
   let lastIndex = 0;
   let lastChar = '';
@@ -253,7 +353,7 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
   for (const match of cleaned.matchAll(tagPattern)) {
     const idx = match.index ?? 0;
     if (idx > lastIndex && skipStack.length === 0) {
-      const rawText = decodeEntities(cleaned.slice(lastIndex, idx)).replaceAll('\u0000', '');
+      const rawText = sanitizeMultilineText(decodeEntities(cleaned.slice(lastIndex, idx)));
       if (inPre) {
         pushText(rawText.replace(/\r\n?/g, '\n'));
       } else {
@@ -274,13 +374,26 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
     const selfClosing = match[3] === '/';
 
     if (skipStack.length > 0) {
-      if (!closing && !selfClosing && SKIP_TAGS.has(tag)) skipStack.push(tag);
-      else if (closing && skipStack[skipStack.length - 1] === tag) skipStack.pop();
+      const top = skipStack[skipStack.length - 1]!;
+      if (RAW_TEXT_SKIP_TAGS.has(top)) {
+        if (closing && tag === top) skipStack.pop();
+        continue;
+      }
+      if (!closing) {
+        if (!selfClosing && SKIP_TAGS.has(tag) && !VOID_SKIP_TAGS.has(tag)) {
+          skipStack.push(tag);
+        }
+      } else {
+        const matchIndex = skipStack.lastIndexOf(tag);
+        if (matchIndex !== -1) {
+          skipStack.length = matchIndex;
+        }
+      }
       continue;
     }
 
     if (!closing && SKIP_TAGS.has(tag)) {
-      if (!selfClosing) skipStack.push(tag);
+      if (!selfClosing && !VOID_SKIP_TAGS.has(tag)) skipStack.push(tag);
       continue;
     }
 
@@ -308,37 +421,87 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
 
     if (tag === 'pre') {
       if (!closing) {
-        ensureLineBreak(2);
-        pushText('```\n');
-        inPre = true;
-      } else {
-        if (inPre) {
-          ensureLineBreak(1);
-          pushText('```');
+        if (!selfClosing && !inPre && linkStack.length === 0) {
+          if (codeDepth > 0) {
+            pushText('`');
+            codeDepth = 0;
+            if (pendingCloseItalic) {
+              pushText('*');
+              pendingCloseItalic = false;
+            }
+            if (pendingCloseBold) {
+              pushText('**');
+              pendingCloseBold = false;
+            }
+          }
           ensureLineBreak(2);
+          pushText('```\n');
+          inPre = true;
         }
+      } else if (inPre) {
+        ensureLineBreak(1);
+        pushText('```');
+        ensureLineBreak(2);
         inPre = false;
       }
       continue;
     }
 
     if (tag === 'code' && !inPre) {
-      if (!closing && !inCode) {
-        pushText('`');
-        inCode = true;
-      } else if (closing && inCode) {
-        pushText('`');
-        inCode = false;
+      if (!closing) {
+        if (!selfClosing) {
+          if (codeDepth === 0) pushText('`');
+          codeDepth += 1;
+        }
+      } else if (codeDepth > 0) {
+        codeDepth -= 1;
+        if (codeDepth === 0) {
+          pushText('`');
+          if (pendingCloseItalic) {
+            pushText('*');
+            pendingCloseItalic = false;
+          }
+          if (pendingCloseBold) {
+            pushText('**');
+            pendingCloseBold = false;
+          }
+        }
       }
       continue;
     }
 
     if (tag === 'strong' || tag === 'b') {
-      pushText('**');
+      if (!inPre) {
+        if (!closing) {
+          if (!selfClosing && codeDepth === 0) {
+            if (boldDepth === 0) pushText('**');
+            boldDepth += 1;
+          }
+        } else if (boldDepth > 0) {
+          boldDepth -= 1;
+          if (boldDepth === 0) {
+            if (codeDepth > 0) pendingCloseBold = true;
+            else pushText('**');
+          }
+        }
+      }
       continue;
     }
     if (tag === 'em' || tag === 'i') {
-      pushText('*');
+      if (!inPre) {
+        if (!closing) {
+          if (!selfClosing && codeDepth === 0) {
+            if (italicDepth === 0) pushText('*');
+            italicDepth += 1;
+          }
+        } else if (italicDepth > 0) {
+          italicDepth -= 1;
+          if (italicDepth === 0) {
+            if (codeDepth > 0) pendingCloseItalic = true;
+            else pushText('*');
+          }
+        }
+      }
       continue;
     }
 
@@ -416,13 +579,42 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
   }
 
   if (lastIndex < cleaned.length && skipStack.length === 0) {
-    const tail = decodeEntities(cleaned.slice(lastIndex)).replaceAll('\u0000', '').replace(/\s+/g, ' ');
-    if (tail.trim()) pushText(tail);
+    const rawTail = sanitizeMultilineText(decodeEntities(cleaned.slice(lastIndex)));
+    if (inPre) {
+      const normalizedTail = rawTail.replace(/\r\n?/g, '\n');
+      if (normalizedTail !== '') pushText(normalizedTail);
+    } else {
+      const collapsed = rawTail.replace(/\s+/g, ' ');
+      if (collapsed.trim()) {
+        const prevLastChar = linkStack.length > 0 ? linkStack[linkStack.length - 1]!.lastChar : lastChar;
+        const atStart = prevLastChar === '' || prevLastChar === '\n' || prevLastChar === ' ';
+        pushText(atStart ? collapsed.replace(/^ /, '') : collapsed);
+      }
+    }
+  }
+  if (codeDepth > 0) {
+    pushText('`');
+    codeDepth = 0;
+  }
+  if (italicDepth > 0 || pendingCloseItalic) {
+    pushText('*');
+    italicDepth = 0;
+    pendingCloseItalic = false;
+  }
+  if (boldDepth > 0 || pendingCloseBold) {
+    pushText('**');
+    boldDepth = 0;
+    pendingCloseBold = false;
   }
   while (linkStack.length > 0) {
     const popped = linkStack.pop()!;
     const label = popped.buf.join('').replace(/\s+/g, ' ').trim();
     if (label) pushText(popped.href ? `[${escapeLinkLabel(label)}](${escapeLinkHref(popped.href)})` : label);
+  }
+  if (inPre) {
+    ensureLineBreak(1);
+    pushText('```');
+    inPre = false;
   }
 
   const normalized = parts
@@ -433,8 +625,7 @@ export function htmlToMarkdown(html: string, baseUrl: string | null = null): str
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  if (normalized.length <= CLIP_BODY_MAX) return normalized;
-  return `${normalized.slice(0, CLIP_BODY_MAX - 3).trimEnd()}...`;
+  return clampBodyWithEllipsis(normalized, CLIP_BODY_MAX);
 }
 
 /**
@@ -451,33 +642,60 @@ export function snapshotDomPage(): DomClipSnapshot {
   const SELECTION_NOISE =
     `script, style, noscript, template, iframe, object, embed, svg, canvas, input, textarea, select, ${HIDDEN_SELECTOR}`;
 
+  const safeSlice = (text: string, max: number): string => {
+    if (text.length <= max) return text;
+    const code = text.charCodeAt(max - 1);
+    return code >= 0xd800 && code <= 0xdbff ? text.slice(0, max - 1) : text.slice(0, max);
+  };
+
+  const resolveElement = (node: Node | null | undefined): Element | null => {
+    if (!node) return null;
+    if (typeof Element !== 'undefined' && node instanceof Element) return node;
+    if (typeof (node as { closest?: unknown }).closest === 'function') return node as unknown as Element;
+    return node.parentElement ?? null;
+  };
+
+  const inFormControl = (el: Element | null): boolean => Boolean(el?.closest?.('input, textarea, select'));
+
   const sanitizeClone = (node: Node, selector: string): { html: string; text: string } => {
     const box = document.createElement('div');
     box.append(node.cloneNode(true));
     for (const el of box.querySelectorAll(selector)) el.remove();
     return {
-      html: box.innerHTML.slice(0, MAX_HTML),
-      text: (box.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT),
+      html: safeSlice(box.innerHTML, MAX_HTML),
+      text: safeSlice((box.textContent ?? '').replace(/\s+/g, ' ').trim(), MAX_TEXT),
     };
   };
 
   let selectedHtml = '';
   let selectedText = '';
   const sel = window.getSelection();
-  const activeTag = document.activeElement?.tagName;
+  const activeTag = document.activeElement?.tagName?.toUpperCase();
   const inFormField = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
   if (sel && !sel.isCollapsed && !inFormField) {
-    const anchorEl = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
-    if (!anchorEl?.closest('input, textarea, select')) {
+    const anchorEl = resolveElement(sel.anchorNode);
+    const focusEl = resolveElement(sel.focusNode);
+    if (!inFormControl(anchorEl) && !inFormControl(focusEl)) {
       const wrap = document.createElement('div');
+      let touchesFormControl = false;
       for (let i = 0; i < sel.rangeCount; i += 1) {
-        wrap.append(sel.getRangeAt(i).cloneContents());
+        const range = sel.getRangeAt(i);
+        if (
+          inFormControl(resolveElement(range.startContainer)) ||
+          inFormControl(resolveElement(range.endContainer))
+        ) {
+          touchesFormControl = true;
+          break;
+        }
+        wrap.append(range.cloneContents());
       }
-      for (const el of wrap.querySelectorAll(SELECTION_NOISE)) el.remove();
-      const sanitizedSelectionText = (wrap.textContent ?? '').replace(/\s+/g, ' ').trim();
-      if (sanitizedSelectionText) {
-        selectedText = sanitizedSelectionText.slice(0, MAX_TEXT);
-        selectedHtml = wrap.innerHTML.slice(0, MAX_HTML);
+      if (!touchesFormControl) {
+        for (const el of wrap.querySelectorAll(SELECTION_NOISE)) el.remove();
+        const sanitizedSelectionText = (wrap.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (sanitizedSelectionText) {
+          selectedText = safeSlice(sanitizedSelectionText, MAX_TEXT);
+          selectedHtml = safeSlice(wrap.innerHTML, MAX_HTML);
+        }
       }
     }
   }
@@ -505,19 +723,35 @@ export function snapshotDomPage(): DomClipSnapshot {
   };
 }
 
+function isValidDomClipSnapshot(value: unknown): value is DomClipSnapshot {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.url === 'string' &&
+    typeof candidate.title === 'string' &&
+    typeof candidate.selectedHtml === 'string' &&
+    typeof candidate.selectedText === 'string' &&
+    typeof candidate.contentHtml === 'string' &&
+    typeof candidate.textFallback === 'string'
+  );
+}
+
 /** Converts a DOM capture snapshot into bounded title + Markdown + validated sourceUrl payload. */
 export function snapshotToClip(snapshot: DomClipSnapshot): ClippedPagePayload | null {
+  if (!isValidDomClipSnapshot(snapshot)) return null;
   const sourceUrl = validateClipUrl(snapshot.url);
   if (!sourceUrl) return null;
-  const cleanTitle = snapshot.title.replace(/\s+/g, ' ').trim().slice(0, CLIP_TITLE_MAX);
-  const title = cleanTitle || new URL(sourceUrl).hostname.slice(0, CLIP_TITLE_MAX);
+  const cleanTitle = clampCodePoints(sanitizeInlineText(snapshot.title), CLIP_TITLE_MAX);
+  const title = cleanTitle || clampCodePoints(sanitizeInlineText(new URL(sourceUrl).hostname), CLIP_TITLE_MAX);
 
-  const hasSelection = snapshot.selectedText.trim().length > 0;
+  const hasSelection = sanitizeInlineText(snapshot.selectedText).length > 0;
   const rawHtml = hasSelection ? snapshot.selectedHtml : snapshot.contentHtml;
   let body = htmlToMarkdown(rawHtml, sourceUrl);
   if (body === '') {
-    const fallback = (hasSelection ? snapshot.selectedText : snapshot.textFallback).replace(/\r\n?/g, '\n').replaceAll('\u0000', '').trim();
-    body = fallback.length > CLIP_BODY_MAX ? `${fallback.slice(0, CLIP_BODY_MAX - 3).trimEnd()}...` : fallback;
+    const fallback = sanitizeMultilineText(hasSelection ? snapshot.selectedText : snapshot.textFallback)
+      .replace(/\r\n?/g, '\n')
+      .trim();
+    body = clampBodyWithEllipsis(fallback, CLIP_BODY_MAX);
   }
   return { title, body, sourceUrl };
 }
@@ -545,17 +779,27 @@ export async function captureActiveTab(apis: ActiveTabCaptureApis): Promise<Acti
   if (!granted) return { ok: false, reason: 'permission' };
   const tabs = await apis.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   const tab = tabs[0];
-  if (tab?.id === undefined) return { ok: false, reason: 'failed' };
-  if (typeof tab.url === 'string' && tab.url.length > 0 && !validateClipUrl(tab.url)) {
+  if (typeof tab?.id !== 'number' || !Number.isInteger(tab.id) || tab.id < 0) {
+    return { ok: false, reason: 'failed' };
+  }
+  const pendingUrl = (tab as chrome.tabs.Tab & { pendingUrl?: unknown }).pendingUrl;
+  const tabUrl =
+    typeof tab.url === 'string' && tab.url.length > 0
+      ? tab.url
+      : typeof pendingUrl === 'string' && pendingUrl.length > 0
+        ? pendingUrl
+        : null;
+  if (tabUrl !== null && !validateClipUrl(tabUrl)) {
     return { ok: false, reason: 'unsupportedUrl' };
   }
+  let results: Array<chrome.scripting.InjectionResult<DomClipSnapshot>>;
   try {
-    const results = await apis.scripting.executeScript({ target: { tabId: tab.id }, func: snapshotDomPage });
-    const snapshot = results[0]?.result;
-    if (!snapshot) return { ok: false, reason: 'failed' };
-    const clip = snapshotToClip(snapshot);
-    return clip ? { ok: true, clip } : { ok: false, reason: 'unsupportedUrl' };
+    results = await apis.scripting.executeScript({ target: { tabId: tab.id }, func: snapshotDomPage });
   } catch {
     return { ok: false, reason: apis.activeTabJustGranted ? 'reopenNeeded' : 'failed' };
   }
+  const snapshot: unknown = Array.isArray(results) ? results[0]?.result : undefined;
+  if (!isValidDomClipSnapshot(snapshot)) return { ok: false, reason: 'failed' };
+  const clip = snapshotToClip(snapshot);
+  return clip ? { ok: true, clip } : { ok: false, reason: 'unsupportedUrl' };
 }

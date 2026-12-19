@@ -354,12 +354,29 @@ export const zPostCreate = z.strictObject({
   aiAssisted: z.literal(true).optional(),
   // The idea it is made from (#701).
   ideaId: zId.optional(),
+  // Optional campaign and content tags attached on creation (#10271).
+  labelIds: z
+    .array(zId)
+    .max(MAX_LABELS_PER_POST)
+    .refine((ids) => new Set(ids).size === ids.length, 'labels repeat')
+    .optional(),
 });
 
 // `actorOrigin` is who made the call: the app ('ui', every person's own create) or an MCP grant ('mcp', the one MCP draft command of mcp.ts, which passes origin 'ai').
 export async function createPost(ctx: CommandContext, input: z.infer<typeof zPostCreate>, actorOrigin: 'ui' | 'mcp' = 'ui') {
   const userId = requireUser(ctx);
   distinctConnections(input.channels);
+  const labelIds = input.labelIds ?? [];
+  if (labelIds.length > 0) {
+    const found = await ctx.trx
+      .selectFrom('ludy_social.label')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', labelIds)
+      .forKeyShare()
+      .execute();
+    if (found.length !== labelIds.length) throw new DomainError('LABEL_NOT_FOUND', 404, 'Có nhãn không tồn tại hoặc đã bị xóa');
+  }
   const media = await resolveMedia(ctx, input.media ?? []);
   const inserted = await ctx.trx
     .insertInto('ludy_social.post')
@@ -379,6 +396,13 @@ export async function createPost(ctx: CommandContext, input: z.infer<typeof zPos
     .returning(POST_COLUMNS)
     .executeTakeFirstOrThrow();
   await writePostMedia(ctx, inserted.id, media);
+  if (labelIds.length > 0) {
+    await ctx.trx
+      .insertInto('ludy_social.post_label')
+      .values(labelIds.map((labelId) => ({ org_id: ctx.orgId, post_id: inserted.id, label_id: labelId, created_at: ctx.now })))
+      .onConflict((oc) => oc.columns(['org_id', 'post_id', 'label_id']).doNothing())
+      .execute();
+  }
   const post: PostRow = { ...inserted, media };
   const variants = await insertVariants(ctx, post, input.channels, 0);
   // A draft made over MCP emits no event: the grant's sealed context has no run to stamp one with, the database lets it write no outbox row, and nothing listens for the event yet (the person's own
@@ -396,11 +420,18 @@ export const postCreate = defineCommand({
   handler: async (ctx, input) => {
     const { post, variants, media } = await createPost(ctx, input);
     // A draft of an idea kept from the AI's suggestions (#1181) is tainted like any AI help, whatever the client says.
-    const ideaOrigin = input.ideaId ? await linkIdeaToPost(ctx, input.ideaId, post.id) : null;
+    const ideaOrigin = input.ideaId ? await linkIdeaToPost(ctx, input.ideaId, post.id, { copyLabels: input.labelIds === undefined }) : null;
     if (ideaOrigin === 'ai' && input.origin !== 'ai' && input.aiAssisted !== true) {
       await ctx.trx.updateTable('ludy_social.post').set({ tainted: true }).where('org_id', '=', ctx.orgId).where('id', '=', post.id).execute();
     }
-    ctx.audit({ post_id: post.id, variants: variants.length, media: media.length, origin: input.origin ?? 'human', ...(input.ideaId ? { idea_id: input.ideaId } : {}) });
+    ctx.audit({
+      post_id: post.id,
+      variants: variants.length,
+      media: media.length,
+      origin: input.origin ?? 'human',
+      ...(input.ideaId ? { idea_id: input.ideaId } : {}),
+      ...(input.labelIds && input.labelIds.length > 0 ? { label_ids: input.labelIds } : {}),
+    });
     return { postId: post.id, revision: post.revision, variants };
   },
 });
@@ -433,7 +464,7 @@ function refuseMissingRequiredMedia(post: PostContent, variants: readonly Varian
 }
 
 export const zMcpDraftCreate = zPostCreate
-  .omit({ origin: true, aiAssisted: true, ideaId: true, media: true, channels: true })
+  .omit({ origin: true, aiAssisted: true, ideaId: true, labelIds: true, media: true, channels: true })
   .extend({
     channels: z.array(zMcpDraftChannel).min(1).max(MAX_CHANNELS_PER_POST),
     mediaIds: zMcpMediaIds.optional().describe('Library media file IDs to attach to this draft (from ludy_social_media_library, up to 20, in order).'),
@@ -1546,6 +1577,8 @@ export interface VariantView {
   // The platform's own id of the published post: what the conversation core joins its comment threads to (#2303).
   externalPostId: string | null;
   publishedAt: string | null;
+  // Reached the deterministic >=2x channel median threshold (#1132, #10272).
+  outperforming: boolean;
   // Taken down from its platform (#860): when the platform confirmed it, and who asked and why. removal: where a
   // person's ask to remove a published channel stands, until it is removed.
   removedAt: string | null;
@@ -1838,6 +1871,7 @@ async function viewPosts(ctx: QueryContext, requested: string[], options: { bann
               externalUrl: v.external_url,
               externalPostId: v.external_post_id,
               publishedAt: iso(v.published_at),
+              outperforming: v.outperform_notified_at !== null,
               removedAt: iso(v.removed_at),
               removedBy: v.status === 'removed' ? v.removed_by : null,
               removeReason: v.status === 'removed' ? v.remove_reason : null,
@@ -2109,6 +2143,8 @@ export const postList = defineQuery({
     connectionId: zId.optional(),
     // Posts with this label (#639).
     labelId: zId.optional(),
+    // Posts carrying all of these campaign/content labels (#10271, AND semantics, max 5).
+    labelIds: z.array(zId).max(5).optional(),
     // Posts assigned to the viewer (#640) or to a member (#1300); posts written by the viewer or a member (#1300).
     assignee: zSocialMemberFilter.optional(),
     author: zSocialMemberFilter.optional(),
