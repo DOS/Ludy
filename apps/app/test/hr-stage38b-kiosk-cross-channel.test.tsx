@@ -23,6 +23,7 @@ import type {
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+import type { KioskOfflineQueueEntry } from '../src/routes/hr-kiosk.tsx';
 
 const LE_ID = '00000000-0000-7000-8000-000000009901';
 const LOC_Q1_ID = '00000000-0000-7000-8000-000000009911';
@@ -221,7 +222,6 @@ const {
   hasForbiddenQueryToken,
   readOfflineQueue,
   writeOfflineQueue,
-  type KioskOfflineQueueEntry,
 } = await import('../src/routes/hr-kiosk.tsx');
 const { HrKioskPanel } = await import('../src/components/hr-kiosk-panel.tsx');
 const { HrKioskOfflineQueue } = await import('../src/components/hr-kiosk-offline-queue.tsx');
