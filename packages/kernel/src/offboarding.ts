@@ -390,6 +390,8 @@ export const EXPORT_TABLES = {
   'social.idea': { from: 'ludy_social.idea', omit: [] },
   'social.idea_label': { from: 'ludy_social.idea_label', omit: [] },
   'social.label': { from: 'ludy_social.label', omit: [] },
+  'social.listening_item': { from: 'ludy_social.listening_item', omit: [] },
+  'social.listening_source': { from: 'ludy_social.listening_source', omit: ['hook_key_hash'] },
   'social.media_archive': { from: 'ludy_social.media_archive', omit: [] },
   'social.media_attribution': { from: 'ludy_social.media_attribution', omit: [] },
   'social.media_tag': { from: 'ludy_social.media_tag', omit: [] },

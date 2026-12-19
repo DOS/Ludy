@@ -27324,6 +27324,7 @@ export const en = {
       social_alt_text: 'Image descriptions (alt text)',
       social_ideas: 'Post idea suggestions',
       social_summary: 'Report period summaries',
+      social_listening_triage: 'Listening mention triage and reply drafts',
       email_draft: 'Drafting email campaigns',
       email_rewrite: 'Rewriting email drafts and subject variants',
       email_campaign_summary: 'Summarizing post-send email campaign results',
@@ -33296,6 +33297,7 @@ export const en = {
         queue_low: 'A channel queue running low',
         post_outperforming: 'A post doing much better than usual',
         assignment_due: 'Due date reminders for posts assigned to you',
+        listening_urgent: 'Urgent social listening alerts',
       },
       text: {
         review_requested: '{actor} sent a post for review',
@@ -33325,6 +33327,8 @@ export const en = {
         post_outperforming_reach: 'A post on {channel} is getting {ratio, number}× its usual engagement and {reach, number}× its usual reach',
         assignment_due_soon: 'A post assigned to you is due at {due}',
         assignment_overdue: 'A post assigned to you was due at {due} and is not out yet',
+        listening_urgent: 'Urgent complaint from {source} needs review',
+        listening_urgent_spike: 'Negative spike of {count, number} mentions in the last 24 hours from {source}',
       },
     },
     threadsExtras: {
@@ -38409,6 +38413,13 @@ export const en = {
       FEED_LIMIT: 'An organization can have at most 10 feeds',
       FEED_EXISTS: 'This feed is already added',
       FEED_NOT_FOUND: 'This feed was not found',
+      LISTENING_SOURCE_LIMIT: 'An organization can have at most 20 social listening sources',
+      LISTENING_SOURCE_NOT_FOUND: 'This social listening source was not found',
+      LISTENING_ITEM_NOT_FOUND: 'This listening mention or review was not found',
+      NOT_WEBHOOK_SOURCE: 'This action is only supported for webhook listening sources',
+      INVALID_SOURCE_FEED: 'The RSS feed address or source configuration is not valid',
+      INVALID_CURSOR: 'The pagination cursor is not valid',
+      FOLLOWUP_TASK_EXISTS: 'A follow-up task is already linked to this listening item',
       IDEA_NOT_FOUND: 'This idea was not found',
       IDEA_DRAFTED: 'This idea already has a draft',
       IDEA_ARCHIVED: 'This idea is archived; restore it before writing a post from it',
@@ -43744,6 +43755,25 @@ export const en = {
       links: {
         revoke_for_member: 'Revoke the links of a member who lost access',
       },
+      listening: {
+        source: {
+          create: 'Create a social listening or review source',
+          update: 'Update a social listening or review source',
+          rotate_secret: 'Rotate the webhook signing secret for a listening source',
+          remove: 'Remove a social listening or review source',
+          test_event: 'Send a test event to a listening source',
+          list: 'List social listening and review sources',
+        },
+        item: {
+          triage: 'Triage and update status of a listening item',
+          triage_ai_save: 'Save AI coworker triage and reply draft for a listening item',
+          link_party: 'Link a listening item to a CRM contact or company',
+          create_followup_task: 'Create a follow-up task from a listening item',
+          list: 'List listening mentions and reviews',
+          summary: 'Read summary counts of listening mentions and reviews',
+          get: 'Read details of a listening item',
+        },
+      },
       mcp: {
         metrics_summary: 'Let an AI app read how the published posts are doing',
         metrics_totals: 'Let an AI app read the totals of the published posts',
@@ -43758,6 +43788,7 @@ export const en = {
         occasions: 'Let an AI app read the upcoming big selling occasions (Tết, 8/3, 20/10, Black Friday) in Engage',
         labels: 'Let an AI app read the Engage post labels',
         queue_slots: 'Let an AI app see the open queue slots of an Engage channel',
+        listening_ingest: 'Let an AI app stage an external mention or review into social listening',
       },
       media: {
         archive: 'Archive a library file',

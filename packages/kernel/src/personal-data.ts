@@ -812,6 +812,47 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_record',
     reason: 'Review feedback comment text (including pinned feedback on public review links, #9796) is an append-only record of what a client said about a post; it is removed with the org',
   },
+  // Social listening mentions and reviews (#9894): author and free-text fields redacted in place on erasure while keeping the row and triage status intact.
+  'ludy_social.listening_item.author_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Author display name on an ingested social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
+  'ludy_social.listening_item.author_handle': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Author social handle on an ingested social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
+  'ludy_social.listening_item.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional title on an ingested social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
+  'ludy_social.listening_item.body': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Mention or review body on an ingested social listening item (#9894): replaced with the erasure mark while keeping the row structure',
+  },
+  'ludy_social.listening_item.external_url': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Source URL on an ingested social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
+  'ludy_social.listening_item.triage_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Human triage note on a social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
+  'ludy_social.listening_item.ai_reason': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uy AI triage rationale on a social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
+  'ludy_social.listening_item.ai_reply_draft': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Uy AI suggested reply draft on a social listening mention or review (#9894): cleared on erasure while keeping the row structure',
+  },
   // Notes and to-dos (#1678, notes step N9, ADR-0037 section 5): free text a member wrote, which may name or describe a
   // person. A shared note is listed with its text; a private note and every to-do (always private) are counted per
   // author, never shown, and the erasure deletes them once their author was told. The folded search words are rebuilt
@@ -4133,6 +4174,41 @@ async function findPersonalData(
       row: r.row,
     });
   }
+  // Social listening mentions and reviews linked to a person the value matches (#9894; exclude rows already redacted).
+  const seenListeningItemIds = new Set(
+    matches.filter((m) => m.column.startsWith('ludy_social.listening_item.') && m.rowId !== null).map((m) => m.rowId!),
+  );
+  const listeningBodyEntry = PERSONAL_DATA_COLUMNS['ludy_social.listening_item.body'];
+  const linkedListeningItems = await sql<{ id: string; row: Record<string, unknown> }>`
+    SELECT li.id, pg_catalog.to_jsonb(li) AS row
+      FROM ludy_social.listening_item li
+      JOIN ludy_kernel.party p ON p.org_id = li.org_id AND p.id = li.party_id
+     WHERE li.org_id = ${orgId}::uuid
+       AND p.kind = 'person'
+       AND ${partySignalFilter}
+       AND (
+         li.body <> ${ERASED_TEXT_MARK}
+         OR li.author_name IS NOT NULL
+         OR li.author_handle IS NOT NULL
+         OR li.title IS NOT NULL
+         OR li.external_url IS NOT NULL
+         OR li.triage_note IS NOT NULL
+         OR li.ai_reason IS NOT NULL
+         OR li.ai_reply_draft IS NOT NULL
+       )
+     ORDER BY li.published_at DESC, li.id
+     LIMIT ${PERSONAL_DATA_ROW_LIMIT + 1}`.execute(trx);
+  if (linkedListeningItems.rows.length > PERSONAL_DATA_ROW_LIMIT) truncated = true;
+  for (const r of linkedListeningItems.rows.slice(0, PERSONAL_DATA_ROW_LIMIT)) {
+    if (seenListeningItemIds.has(r.id)) continue;
+    matches.push({
+      column: 'ludy_social.listening_item.body',
+      handling: listeningBodyEntry.handling,
+      reason: listeningBodyEntry.reason,
+      rowId: r.id,
+      row: r.row,
+    });
+  }
   const seenActivityIds = new Set(matches.filter((m) => m.column.startsWith('ludy_crm.activity_log.') && m.rowId !== null).map((m) => m.rowId!));
   const activityEntry = PERSONAL_DATA_COLUMNS['ludy_crm.activity_log.title'];
   const linkedActivities = await sql<{ id: string; row: Record<string, unknown> }>`
@@ -4555,6 +4631,14 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.github_task_link.latest_commit_message',
   'ludy_crm.enrichment_external_proposal.proposed_value',
   'ludy_crm.enrichment_external_proposal.source_label',
+  'ludy_social.listening_item.author_name',
+  'ludy_social.listening_item.author_handle',
+  'ludy_social.listening_item.title',
+  'ludy_social.listening_item.body',
+  'ludy_social.listening_item.external_url',
+  'ludy_social.listening_item.triage_note',
+  'ludy_social.listening_item.ai_reason',
+  'ludy_social.listening_item.ai_reply_draft',
   'ludy_hr.candidate.notes',
   'ludy_hr.candidate.cv_filename',
   'ludy_hr.interview_scorecard.notes',
@@ -5494,6 +5578,79 @@ export const personalDataErase = defineCommand({
                    (ep.source_label = ${ERASED_TEXT_MARK} AND o.source_label <> ${ERASED_TEXT_MARK}) AS erased_label`.execute(ctx.trx);
       add('ludy_crm.enrichment_external_proposal.proposed_value', redactedExternalProposals.filter((r) => r.erased_value).length);
       add('ludy_crm.enrichment_external_proposal.source_label', redactedExternalProposals.filter((r) => r.erased_label).length);
+    }
+
+    // Social listening mentions and reviews linked to an erased/forgotten party or a matched person, or mentioning the erased value (#9894).
+    // Clear external_url to NULL (never the text mark) so its https?:// CHECK holds, and leave triage status/decided_by/decided_at intact.
+    if (forgottenExternalPartyIds.length > 0 || matchedExternalPersonIds.length > 0 || !shortNumber) {
+      const listeningTextMatch = !shortNumber
+        ? sql<boolean>`(
+            ${freeTextMatch(probe, sql.ref('li.author_name'))}
+            OR ${freeTextMatch(probe, sql.ref('li.author_handle'))}
+            OR ${freeTextMatch(probe, sql.ref('li.title'))}
+            OR ${freeTextMatch(probe, sql.ref('li.body'))}
+            OR ${freeTextMatch(probe, sql.ref('li.external_url'))}
+            OR ${freeTextMatch(probe, sql.ref('li.triage_note'))}
+            OR ${freeTextMatch(probe, sql.ref('li.ai_reason'))}
+            OR ${freeTextMatch(probe, sql.ref('li.ai_reply_draft'))}
+          )`
+        : sql<boolean>`false`;
+      const { rows: redactedListening } = await sql<{
+        erased_author_name: boolean;
+        erased_author_handle: boolean;
+        erased_title: boolean;
+        erased_body: boolean;
+        erased_external_url: boolean;
+        erased_triage_note: boolean;
+        erased_ai_reason: boolean;
+        erased_ai_reply_draft: boolean;
+      }>`
+        UPDATE ludy_social.listening_item li
+           SET author_name = NULL,
+               author_handle = NULL,
+               title = NULL,
+               body = ${ERASED_TEXT_MARK},
+               external_url = NULL,
+               triage_note = NULL,
+               ai_reason = NULL,
+               ai_reply_draft = NULL,
+               updated_at = ${ctx.now}
+          FROM ludy_social.listening_item o
+          LEFT JOIN ludy_kernel.party p ON p.org_id = o.org_id AND p.id = o.party_id
+         WHERE o.org_id = li.org_id
+           AND o.id = li.id
+           AND li.org_id = ${ctx.orgId}::uuid
+           AND (
+             li.body <> ${ERASED_TEXT_MARK}
+             OR li.author_name IS NOT NULL
+             OR li.author_handle IS NOT NULL
+             OR li.title IS NOT NULL
+             OR li.external_url IS NOT NULL
+             OR li.triage_note IS NOT NULL
+             OR li.ai_reason IS NOT NULL
+             OR li.ai_reply_draft IS NOT NULL
+           )
+           AND (
+             (${forgottenExternalPartyIds.length > 0} AND li.party_id = ANY(${forgottenExternalPartyIds}::uuid[]))
+             OR (${matchedExternalPersonIds.length > 0} AND p.kind = 'person' AND li.party_id = ANY(${matchedExternalPersonIds}::uuid[]))
+             OR ${listeningTextMatch}
+           )
+         RETURNING (o.author_name IS NOT NULL) AS erased_author_name,
+                   (o.author_handle IS NOT NULL) AS erased_author_handle,
+                   (o.title IS NOT NULL) AS erased_title,
+                   (o.body <> ${ERASED_TEXT_MARK}) AS erased_body,
+                   (o.external_url IS NOT NULL) AS erased_external_url,
+                   (o.triage_note IS NOT NULL) AS erased_triage_note,
+                   (o.ai_reason IS NOT NULL) AS erased_ai_reason,
+                   (o.ai_reply_draft IS NOT NULL) AS erased_ai_reply_draft`.execute(ctx.trx);
+      add('ludy_social.listening_item.author_name', redactedListening.filter((r) => r.erased_author_name).length);
+      add('ludy_social.listening_item.author_handle', redactedListening.filter((r) => r.erased_author_handle).length);
+      add('ludy_social.listening_item.title', redactedListening.filter((r) => r.erased_title).length);
+      add('ludy_social.listening_item.body', redactedListening.filter((r) => r.erased_body).length);
+      add('ludy_social.listening_item.external_url', redactedListening.filter((r) => r.erased_external_url).length);
+      add('ludy_social.listening_item.triage_note', redactedListening.filter((r) => r.erased_triage_note).length);
+      add('ludy_social.listening_item.ai_reason', redactedListening.filter((r) => r.erased_ai_reason).length);
+      add('ludy_social.listening_item.ai_reply_draft', redactedListening.filter((r) => r.erased_ai_reply_draft).length);
     }
 
     // Zalo OA share-info consent records (#8183): erasing the contact erases both pending shared values and the Decree 13 consent record.

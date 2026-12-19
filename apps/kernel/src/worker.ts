@@ -1768,6 +1768,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             opsAlert('[projects-portal-cleanup] ALERT the nightly client portal OTP cleanup failed; the error is in the worker log', error);
           });
       }
+      if (deps.runtime.installed('social')) {
+        await (async () => {
+          let totalDeleted = 0;
+          for (let page = 0; page < 20; page += 1) {
+            const { rows } = await sql<{ deleted: number }>`SELECT ludy_social.listening_items_purge_expired(90, 500) AS deleted`.execute(
+              deps.workerDb,
+            );
+            const deleted = Number(rows[0]?.deleted ?? 0);
+            totalDeleted += deleted;
+            if (deleted < 500) break;
+          }
+          if (totalDeleted > 0) console.log(`[social-listening-retention] deleted=${totalDeleted}`);
+        })().catch((error: unknown) => {
+          opsAlert('[social-listening-retention] ALERT the nightly purge of expired listening items failed; the error is in the worker log', error);
+        });
+      }
       if (deps.runtime.installed('notes')) {
         await sweepNoteShareOtpCleanup({ runtime: deps.runtime, workerDb: deps.workerDb })
           .then((res) => {

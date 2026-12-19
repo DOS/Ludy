@@ -19,6 +19,7 @@ import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote,
 import { CONVERSATION_INTENTS, ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
+import { mcpListeningIngest } from '@ludy/mod-social';
 import { mcpBookingLinkDeal, mcpBookingMarkNoShow, mcpDealCreate, mcpDealMove, mcpDealUpdate, mcpDossierAttachResearch, mcpDyBundleStage, mcpEnrichmentProposeExternal, mcpNextStepDone, mcpNextStepSnooze, mcpOrderShipmentQuote, mcpQuoteRevise, mcpQuoteSave } from '@ludy/mod-crm';
 import type { McpWriteBudget } from './mcp-write-limit.ts';
 import type { ToolDescriptor } from './mcp-protocol.ts';
@@ -477,6 +478,26 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         required: ['proposalId', 'deduplicated', 'partyId', 'field', 'status'],
       },
       project: (v) => pick(v, ['proposalId', 'deduplicated', 'partyId', 'field', 'status']),
+    }),
+    tool({
+      name: 'ludy_social_listening_ingest',
+      module: 'social',
+      scope: ENGAGE,
+      title: 'Ingest an external social mention or review for human review',
+      description: `Ingests ONE external social mention, customer review, or news clip into Ludy Social Listening (sourceLabel, externalId, platform, itemKind, body, and optional authorName, authorHandle, title, externalUrl, rating, publishedAt). Idempotent on (sourceLabel, externalId): duplicate deliveries return inserted: false without modifying existing rows. Every ingested row is stored strictly as status "open", sentiment "unclassified", and tainted: true for human triage in Ludy; this tool never modifies or deletes existing rows, never notifies customers, and never posts externally. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpListeningIngest,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          itemId: NS,
+          inserted: { type: 'boolean' },
+          status: { enum: ['open'] },
+          sentiment: { enum: ['unclassified'] },
+          tainted: { enum: [true] },
+        },
+        required: ['itemId', 'inserted', 'status', 'sentiment', 'tainted'],
+      },
+      project: (v) => pick(v, ['itemId', 'inserted', 'status', 'sentiment', 'tainted']),
     }),
   ];
 }

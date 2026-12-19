@@ -215,7 +215,10 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/meetings/src/translate-run.ts': { 'lines <- batch.length': 'count of transcript lines queued in this translation batch' },
   // Not classified before ludy_kernel.party.job_title (#6495) made `jobTitle` a classified column name; neither fact carries the string value, only a boolean presence flag.
   'modules/hr/src/employees.ts': { 'hasJobTitle <- input.jobTitle !== undefined': 'whether a job title was passed when creating an employee, a boolean' },
-  'modules/hr/src/recruiting.ts': { 'hasJobTitle <- jobTitle !== null': 'whether a job title was set when hiring a candidate, a boolean' },
+  'modules/hr/src/recruiting.ts': {
+    'hasJobTitle <- jobTitle !== null': 'whether a job title was set when hiring a candidate, a boolean',
+    'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR recruiting brief audit, never ludy_social.listening_item.ai_reason (#9894)',
+  },
   // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; each fact below holds counts, key ids, or internal batch item metadata, never Dy action bundle items.
   'packages/kernel/src/subject-key-reseal.ts': {
     'from_key_ids <- [...new Set(input.items.map((i) => i.fromKeyId))].sort()': 'key ids replaced during envelope key resealing, never Dy action bundle items',
@@ -226,6 +229,19 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/finance/src/stock-opening.ts': { 'items <- prepared.length': 'count of opening stock items recorded, never Dy action bundle items' },
   'modules/hr/src/contract-conversion.ts': { 'items <- [...auditEntries]': 'employee ids, employment ids, contract types, and boolean flags from contract conversion, never Dy action bundle items' },
   'modules/meetings/src/redact.ts': { 'targetIds <- targetIds = [...new Set(input.items.map((i) => i.targetId))].sort()': 'redacted meeting target ids, never Dy action bundle items' },
+  // Not classified before ludy_social.listening_item.ai_reason (#9894) made `aiReason` a classified column name; HR AI audit commands record a closed-set AI fallback/reason code, never listening item text.
+  'modules/hr/src/addendum-assets.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR addendum audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/attendance.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR attendance anomaly audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/business-trip-expenses.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR receipt OCR audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/contract-renewal.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR contract renewal audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/executive-dashboard.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR executive digest audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/recruiting-email.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR candidate email draft audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/recruiting-intake.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR CV intake audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/recruiting-offers.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR recruiting offers/JD audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/recruiting-screen.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR candidate screening audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/shifts.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR shift coverage audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/stage8c-compensation.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR raise impact audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/hr/src/team-directory.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR absence coverage audit, never ludy_social.listening_item.ai_reason (#9894)' },
 };
 
 // An expression with every auditValue(...) call cut out (blanked, so offsets keep).

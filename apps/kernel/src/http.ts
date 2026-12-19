@@ -254,6 +254,19 @@ import {
   isGithubHookKey,
   type GithubAppWebhookConfig,
 } from './projects-github-webhook.ts';
+import {
+  ListeningDeliveryReplayCache,
+  MAX_SOCIAL_LISTENING_WEBHOOK_BYTES,
+  SOCIAL_LISTENING_DELIVERY_HEADER,
+  SOCIAL_LISTENING_SIGNATURE_HEADER,
+  SOCIAL_LISTENING_TIMESTAMP_HEADER,
+  SOCIAL_LISTENING_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE,
+  SOCIAL_LISTENING_WEBHOOK_PATH,
+  SOCIAL_LISTENING_WEBHOOK_SOURCE_LIMIT_PER_MINUTE,
+  acceptSocialListeningWebhook,
+  isValidListeningHookKey,
+  verifyListeningWebhookHeaders,
+} from './social-listening-webhook.ts';
 import { MAX_MISA_AMIS_CALLBACK_BYTES, acceptMisaAmisCallback, unsignedMisaAmisLimiterFor } from './misa-amis-callback.ts';
 import type { AmisCallbackKey } from '@ludy/misa-amis';
 import { FACEBOOK_MAX_NOTICE_BYTES, TELEGRAM_MAX_NOTICE_BYTES, WHATSAPP_MAX_NOTICE_BYTES, ZALO_MAX_NOTICE_BYTES } from '@ludy/channel';
@@ -978,6 +991,10 @@ export interface HttpDeps {
   // Projects GitHub Integration (#5158, ADR-0060): App webhook secrets; unset disables App webhook while PAT hooks stay org/module-gated.
   githubWebhook?: GithubAppWebhookConfig;
   githubWebhookLimits?: Partial<{ address: RateLimiter; hook: RateLimiter }>;
+  // BYO social listening & review webhook limits/replays/clock (#9894).
+  socialListeningWebhookLimits?: Partial<{ address: RateLimiter; source: RateLimiter }>;
+  socialListeningReplays?: ListeningDeliveryReplayCache;
+  socialListeningNow?: () => number;
   // External AI coworker chat gateway port (#5682); defaults to NOOP_EXTERNAL_AGENT_CHAT_PORT when AGENT_GATEWAY_URL is unset.
   externalAgentChat?: ExternalAgentChatPort | null;
   coworkerChatConcurrency?: ConcurrencyLimiter;
@@ -2373,6 +2390,101 @@ export function createHttpApp(deps: HttpDeps) {
         'bitbucket_token',
         { sig: BITBUCKET_SIGNATURE_HEADER, event: BITBUCKET_EVENT_HEADER, delivery: BITBUCKET_REQUEST_UUID_HEADER },
         'projects-bitbucket-hook',
+      );
+    }
+  }
+
+  // BYO social listening & review webhook receiver (#9894): public per-source signed webhook.
+  // Order before reading the body: hookKey syntax (404) -> per-IP rate limit (429 + Retry-After) -> required headers & replay timestamp (400/401)
+  // -> bodyLimit (64 KB) -> constant-time HMAC-SHA256 verification against CredentialBroker-sealed secret -> deterministic classify -> ingest.
+  if (runtime.installed('social')) {
+    const listeningBroker = deps.channels?.broker ?? deps.broker;
+    if (listeningBroker && listeningBroker.id !== 'none') {
+      const listeningBilling = deps.billing ?? { entitlements: async () => ['full'] };
+      const listeningAddressLimit =
+        deps.socialListeningWebhookLimits?.address ?? new RateLimiter({ perMinute: SOCIAL_LISTENING_WEBHOOK_ADDRESS_LIMIT_PER_MINUTE });
+      const listeningSourceLimit =
+        deps.socialListeningWebhookLimits?.source ?? new RateLimiter({ perMinute: SOCIAL_LISTENING_WEBHOOK_SOURCE_LIMIT_PER_MINUTE });
+      const listeningReplays = deps.socialListeningReplays ?? new ListeningDeliveryReplayCache();
+      const listeningNow = deps.socialListeningNow ?? Date.now;
+
+      app.post(
+        SOCIAL_LISTENING_WEBHOOK_PATH,
+        async (c, next) => {
+          if (!isValidListeningHookKey(c.req.param('hookKey') ?? '')) {
+            c.header('connection', 'close');
+            return c.json({ code: 'NOT_FOUND' }, 404);
+          }
+          const decision = listeningAddressLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+          if (!decision.allowed) {
+            warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+            c.header('retry-after', String(decision.retryAfterSeconds));
+            c.header('connection', 'close');
+            return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+          }
+          const hdr = verifyListeningWebhookHeaders(
+            {
+              signature: c.req.header(SOCIAL_LISTENING_SIGNATURE_HEADER),
+              timestamp: c.req.header(SOCIAL_LISTENING_TIMESTAMP_HEADER),
+              delivery: c.req.header(SOCIAL_LISTENING_DELIVERY_HEADER),
+            },
+            listeningNow(),
+          );
+          if (!hdr.ok) {
+            c.header('connection', 'close');
+            return c.json({ code: hdr.code }, hdr.status);
+          }
+          await next();
+        },
+        bodyLimit({ maxSize: MAX_SOCIAL_LISTENING_WEBHOOK_BYTES }),
+        async (c) => {
+          try {
+            const rawBytes = new Uint8Array(await c.req.arrayBuffer());
+            let rawBody: string;
+            try {
+              rawBody = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
+            } catch {
+              return c.json({ code: 'WEBHOOK_MALFORMED' }, 400);
+            }
+            const outcome = await acceptSocialListeningWebhook(
+              runtime,
+              listeningBroker,
+              {
+                hookKey: c.req.param('hookKey') ?? '',
+                signature: c.req.header(SOCIAL_LISTENING_SIGNATURE_HEADER),
+                timestamp: c.req.header(SOCIAL_LISTENING_TIMESTAMP_HEADER),
+                delivery: c.req.header(SOCIAL_LISTENING_DELIVERY_HEADER),
+                rawBody,
+                bodyBytes: rawBytes.byteLength,
+              },
+              listeningSourceLimit,
+              listeningReplays,
+              listeningBilling,
+              listeningNow,
+            );
+            if (outcome.status === 404) return c.json({ code: 'NOT_FOUND' }, 404);
+            if (outcome.status === 429) {
+              c.header('retry-after', String(outcome.retryAfterSeconds));
+              c.header('connection', 'close');
+              return c.json({ code: 'RATE_LIMITED', retryAfterSeconds: outcome.retryAfterSeconds }, 429);
+            }
+            if (outcome.status === 202) {
+              return c.json(
+                {
+                  accepted: outcome.accepted,
+                  deduplicated: outcome.deduplicated,
+                  urgentAlerts: outcome.urgentAlerts,
+                  replayed: outcome.replayed,
+                },
+                202,
+              );
+            }
+            return c.json({ code: outcome.code }, outcome.status);
+          } catch (error) {
+            console.error('[social-listening-webhook] request failed:', error instanceof Error ? error.name : 'error');
+            return c.json({ code: 'INTERNAL' }, 500);
+          }
+        },
       );
     }
   }
