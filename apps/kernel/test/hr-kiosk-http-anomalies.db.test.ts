@@ -15,7 +15,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PayrollPromptLeakError, reviewAttendanceAnomalies } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -58,6 +58,16 @@ import { loadConfig } from '../src/config.ts';
 import { extractKioskDeviceToken, maskKioskCode } from '../src/hr-kiosk-http.ts';
 import { createHttpApp } from '../src/http.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
+
+vi.mock('@ludy/l10n-vn', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@ludy/l10n-vn')>();
+  return {
+    ...real,
+    PAYROLL_RULES: Object.freeze(
+      real.PAYROLL_RULES.map((row) => Object.freeze({ ...row, status: 'confirmed' as const })),
+    ),
+  };
+});
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -332,7 +342,9 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
       queries: [...kernelQueries({ inboundDomain: null }), ...hrQueries],
     });
 
-    const dummyAuth = async (): Promise<AuthUser | null> => null;
+    const dummyAuth = async (): Promise<AuthUser> => {
+      throw new Error('unexpected auth call on public kiosk edge');
+    };
     http = createHttpApp({
       config: baseConfig,
       runtime: rt,
@@ -995,8 +1007,8 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // 9. Ly 4 deterministic kiosk anomaly rules (llmCost: 0)
     // Add a narrow shift assignment on todayVn so empA's online punch outside the shift triggers kiosk_off_shift
-    // (Use a 02:00-03:00 shift unless current VN hour is 01:00-04:00, in which case use 14:00-15:00.)
-    const shiftStart = vnHourNow >= 1 && vnHourNow <= 4 ? 14 * 60 : 2 * 60;
+    // (Use 18:00-19:00 before noon VN and 06:00-07:00 from noon onward, always >= 5h away from the punch.)
+    const shiftStart = vnHourNow < 12 ? 18 * 60 : 6 * 60;
     const shiftEnd = shiftStart + 60;
     const offShiftTpl = await o.exec<HrShiftTemplateView>(o.owner, 'hr.shift.template.create', {
       code: 'CA_TEST_OFF',
@@ -1033,7 +1045,8 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     );
     expect(briefOff.ai).toEqual({ ok: false, reason: 'off' });
     expect((briefOff.kioskAnomalies ?? []).length).toBeGreaterThanOrEqual(4);
-    expect(briefOff.summary.length).toBeGreaterThan(0);
+    expect(briefOff.summary).toBeTruthy();
+    expect((briefOff.summary ?? '').length).toBeGreaterThan(0);
 
     // 10. VyTasksRail operational watches (hr.action_feed, llmCost: 0, role & branch scoped)
     const ownerFeed = await o.query<HrActionFeedResult>(o.owner, 'hr.action_feed', {});
