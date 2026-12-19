@@ -827,7 +827,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       const auditRes = await c.query<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event
           WHERE org_id = $1 AND command = 'projects.handover_pack.save_retro_to_wiki'
-          ORDER BY at DESC LIMIT 1`,
+          ORDER BY occurred_at DESC, id DESC LIMIT 1`,
         [orgA.orgId],
       );
       expect(auditRes.rows[0]?.detail.noteId).toBeUndefined();
