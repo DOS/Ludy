@@ -9,7 +9,7 @@
 //     calling email.changeSubscription or email.createContact, all 6 ineligibleReason blocks, fresh UUID per submit,
 //     stale-response org/epoch fencing, and VI/EN i18n parity.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, createElement, type ReactNode } from 'react';
+import { StrictMode, act, createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -862,6 +862,34 @@ describe('Wave 33A Slice 2 ContactProjectsStrip (#10441)', () => {
       'strip hidden silently on FORBIDDEN',
     );
     expect(container.textContent).not.toContain('Không có quyền truy cập');
+
+    // Cold load inside React StrictMode must render projects cleanly (no false stale rejection).
+    state.byPartyError = null;
+    state.queryClient.clear();
+    state.byPartyResult = makeByPartyResult(PARTY_ID, [
+      makeProjectItem({ name: 'Dự án StrictMode Cold Load' }),
+    ]);
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          {wrapIntl('vi', <ContactProjectsStrip key="strict-mode-case" partyId={PARTY_ID} slug="acme" />)}
+        </StrictMode>,
+      );
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.textContent.includes('Dự án StrictMode Cold Load'),
+      'StrictMode cold load rendered projects strip',
+    );
+
+    // Org mismatch during route transition fires 0 queries and renders nothing.
+    state.executedQueries.length = 0;
+    state.currentOrg = 'org-a';
+    const mismatchHtml = renderToStaticMarkup(
+      wrapI18n('vi', <ContactProjectsStrip partyId={PARTY_ID} slug="org-b" />),
+    );
+    expect(mismatchHtml).toBe('');
+    expect(state.executedQueries.filter((q) => q.path.startsWith('projects.'))).toEqual([]);
   });
 
   it('mounts inside CS Inbox ContactPanel (info tab) and CRM ContactsPage sheet for both person and organization', () => {
@@ -1441,6 +1469,80 @@ describe('Wave 33A Slice 2 ProjectHandoverEmailEnrollCard & Drawer integration (
     expect(state.toasts).toEqual([]);
     expect(invalidateSpy).not.toHaveBeenCalled();
     invalidateSpy.mockRestore();
+  });
+
+  it('resets direct attestation and aria-expanded when selected sequence changes or becomes ineligible on reload', async () => {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        wrapIntl(
+          'vi',
+          <ProjectHandoverEmailEnrollCard
+            projectId={PROJECT_1_ID}
+            slug="acme"
+            canWrite
+            isArchived={false}
+            emailEnabled
+          />,
+        ),
+      );
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="handover-email-direct-toggle"]') !== null,
+      'direct toggle rendered for reset test',
+    );
+    await act(async () => {
+      container
+        .querySelector('[data-testid="handover-email-direct-toggle"]')!
+        .dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    await act(async () => {
+      container
+        .querySelector('[data-testid="handover-email-attest-checkbox"]')!
+        .dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await flushAsync();
+    });
+    expect(
+      container.querySelector('[data-testid="handover-email-direct-toggle"]')?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(
+      container.querySelector('[data-testid="handover-email-attest-checkbox"]')?.getAttribute('aria-checked'),
+    ).toBe('true');
+
+    // Simulate reload where Sequence 1 disappears and falls back to Sequence 2 (different topic).
+    state.enrollOptionsResult = makeEnrollOptions({
+      sequences: [
+        makeSequenceOption({
+          sequenceId: SEQ_2_ID,
+          sequenceName: 'Chuỗi gia hạn Q1',
+          topicId: TOPIC_2_ID,
+          topicName: 'Gia hạn hợp đồng',
+        }),
+      ],
+    });
+    await act(async () => {
+      await state.queryClient.invalidateQueries({
+        queryKey: ['projects', 'handoverPack', 'emailEnrollOptions', { projectId: PROJECT_1_ID }],
+      });
+      await flushAsync();
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="handover-email-direct-panel"]') === null,
+      'direct panel closed after sequence reload',
+    );
+    expect(
+      container.querySelector('[data-testid="handover-email-direct-toggle"]')?.getAttribute('aria-expanded'),
+    ).toBe('false');
   });
 
   it('maintains strict VI/EN i18n parity with zero em/en dashes for partyStrip and emailEnroll keys', () => {

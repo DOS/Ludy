@@ -4,20 +4,20 @@
 // Displays strictly client-safe delivery data (no budget, rates, margin, notes, or contact PII),
 // fences stale cross-org responses via slug + cache epoch + captureCurrentOrg, hides silently on
 // MODULE_OFF / FORBIDDEN, and exposes an optional vySlot for Wave 33A Slice 3.
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import {
-  type ProjectByPartyItem,
-  type ProjectByPartyResult,
-  type ProjectPartyHandoverStatus,
-  type ProjectStatus,
+import type {
+  ProjectByPartyItem,
+  ProjectByPartyResult,
+  ProjectPartyHandoverStatus,
+  ProjectStatus,
 } from '@ludy/kernel-contract';
-import { useEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
-import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { errorMessage, orpc } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { useProjectsAppEnabled } from '../../lib/cross-app-modules.ts';
 import { isModuleOff } from '../../lib/errors.ts';
@@ -146,18 +146,30 @@ function ProjectStripItemRow({
       data-project-id={project.id}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <Link
-          to="/$slug/projects/$id"
-          params={{ slug, id: project.id }}
-          data-testid="contact-project-link"
-          className={cn(
-            'min-w-0 truncate rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring',
-            compact ? 'text-xs' : 'text-sm',
-            PHONE_TARGET,
-          )}
-        >
-          {project.name}
-        </Link>
+        {slug ? (
+          <Link
+            to="/$slug/projects/$id"
+            params={{ slug, id: project.id }}
+            data-testid="contact-project-link"
+            className={cn(
+              'min-w-0 max-w-full rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring',
+              compact ? 'text-xs' : 'text-sm',
+              PHONE_TARGET,
+            )}
+          >
+            <span className="truncate">{project.name}</span>
+          </Link>
+        ) : (
+          <span
+            data-testid="contact-project-link"
+            className={cn(
+              'min-w-0 max-w-full truncate font-medium text-foreground',
+              compact ? 'text-xs' : 'text-sm',
+            )}
+          >
+            {project.name}
+          </span>
+        )}
         <Badge
           variant={PROJECT_STATUS_BADGE_VARIANT[project.status]}
           data-testid="contact-project-status-badge"
@@ -255,21 +267,19 @@ export function ContactProjectsStrip({
   className,
 }: ContactProjectsStripProps) {
   const t = useTranslations('projects.partyStrip');
+  const qc = useQueryClient();
   const params = useParams({ strict: false }) as { slug?: string } | undefined;
-  const resolvedSlug = slug ?? params?.slug ?? captureCurrentOrg() ?? '';
-  const projectsEnabled = useProjectsAppEnabled(!paused);
+  const liveOrg = captureCurrentOrg();
+  const resolvedSlug = slug ?? params?.slug ?? liveOrg ?? '';
+  const orgMatches = !resolvedSlug || liveOrg === null || liveOrg === resolvedSlug;
+  const projectsEnabled = useProjectsAppEnabled(!paused && partyId.length > 0 && orgMatches);
   const limit = compact ? 5 : 10;
-
-  const requestSeqRef = useRef(0);
-  useEffect(() => {
-    requestSeqRef.current += 1;
-  }, [resolvedSlug, partyId, limit]);
 
   const baseQuery = orpc.projects.byParty.queryOptions({
     input: { partyId, limit, includeArchived: false },
   });
 
-  const queryActive = projectsEnabled && !paused && partyId.length > 0;
+  const queryActive = projectsEnabled && !paused && partyId.length > 0 && orgMatches;
   const projectsQuery = useQuery({
     ...baseQuery,
     queryKey: [...baseQuery.queryKey, resolvedSlug],
@@ -277,22 +287,20 @@ export function ContactProjectsStrip({
     retry: false,
     queryFn: async (ctx) => {
       const originOrg = captureCurrentOrg();
-      const originEpoch = queryClient ? getCacheEpoch(queryClient) : 0;
-      const seq = (requestSeqRef.current += 1);
+      if (resolvedSlug && originOrg !== null && originOrg !== resolvedSlug) {
+        throw new StaleProjectsOrgContextError();
+      }
+      const originEpoch = getCacheEpoch(qc);
       const runBase = baseQuery.queryFn as (c: typeof ctx) => Promise<ProjectByPartyResult>;
       const result = await runBase(ctx);
-      const currentEpoch = queryClient ? getCacheEpoch(queryClient) : 0;
-      if (seq !== requestSeqRef.current || !isSameOrgContext(originOrg) || currentEpoch !== originEpoch) {
+      if (!isSameOrgContext(originOrg) || getCacheEpoch(qc) !== originEpoch) {
         throw new StaleProjectsOrgContextError();
       }
       return result;
     },
   });
 
-  if (!projectsEnabled || paused || partyId.length === 0) return null;
-
-  const liveOrg = captureCurrentOrg();
-  if (resolvedSlug && liveOrg !== null && liveOrg !== resolvedSlug) return null;
+  if (!projectsEnabled || paused || partyId.length === 0 || !orgMatches) return null;
 
   if (projectsQuery.isError && isSilentProjectsStripError(projectsQuery.error)) {
     return null;

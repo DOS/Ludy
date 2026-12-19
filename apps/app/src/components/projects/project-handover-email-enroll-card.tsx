@@ -114,11 +114,13 @@ export function ProjectHandoverEmailEnrollCard({
   const originSelectId = useId();
   const attestCheckboxId = useId();
 
+  const liveOrg = captureCurrentOrg();
+  const orgMatches = !slug || liveOrg === null || liveOrg === slug;
   const autoEmailEnabled = useEmailAppEnabled(
-    emailEnabled === undefined && canWrite && !isArchived,
+    emailEnabled === undefined && canWrite && !isArchived && orgMatches,
   );
   const resolvedEmailEnabled = emailEnabled ?? autoEmailEnabled;
-  const active = canWrite && !isArchived && resolvedEmailEnabled;
+  const active = canWrite && !isArchived && resolvedEmailEnabled && orgMatches;
 
   const baseOptionsQuery = orpc.projects.handoverPack.emailEnrollOptions.queryOptions({
     input: { projectId },
@@ -131,6 +133,9 @@ export function ProjectHandoverEmailEnrollCard({
     retry: false,
     queryFn: async (ctx) => {
       const originOrg = captureCurrentOrg();
+      if (slug && originOrg !== null && originOrg !== slug) {
+        throw new StaleEmailEnrollOrgContextError();
+      }
       const originEpoch = getCacheEpoch(qc);
       const runBase = baseOptionsQuery.queryFn as (
         c: typeof ctx,
@@ -166,20 +171,40 @@ export function ProjectHandoverEmailEnrollCard({
   const directToggleRef = useRef<HTMLButtonElement>(null);
   const directBasisRef = useRef<HTMLSelectElement>(null);
   const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
   const requestSeqRef = useRef(0);
   const activeContextRef = useRef({ slug, projectId });
   activeContextRef.current = { slug, projectId };
+
+  const selectedSequence =
+    sequences.find((s) => s.sequenceId === selectedSequenceId) ?? sequences[0] ?? null;
+  const contact = data?.contact ?? null;
+  const ineligibleReason = resolveHandoverEmailIneligibleReason(selectedSequence, data);
+  const isSubmitting = submittingMode !== null;
+  const directPanelVisible = Boolean(
+    active &&
+      directModeOpen &&
+      selectedSequence?.eligible &&
+      selectedSequence.attestedOptInAction !== null &&
+      ineligibleReason === null,
+  );
+  const activeSequenceTopicKey = selectedSequence
+    ? `${selectedSequence.sequenceId}:${selectedSequence.topicId}`
+    : '';
+  const prevSequenceTopicKeyRef = useRef(activeSequenceTopicKey);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      submittingRef.current = false;
       requestSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     requestSeqRef.current += 1;
+    submittingRef.current = false;
     setDirectModeOpen(false);
     setAttested(false);
     setSubmittingMode(null);
@@ -193,16 +218,34 @@ export function ProjectHandoverEmailEnrollCard({
     }
   }, [defaultSequenceId, sequences, selectedSequenceId]);
 
+  useEffect(() => {
+    if (prevSequenceTopicKeyRef.current !== activeSequenceTopicKey) {
+      prevSequenceTopicKeyRef.current = activeSequenceTopicKey;
+      setDirectModeOpen(false);
+      setAttested(false);
+    }
+  }, [activeSequenceTopicKey]);
+
+  useEffect(() => {
+    if (
+      directModeOpen &&
+      (!selectedSequence?.eligible ||
+        selectedSequence.attestedOptInAction === null ||
+        ineligibleReason !== null)
+    ) {
+      setDirectModeOpen(false);
+      setAttested(false);
+    }
+  }, [directModeOpen, ineligibleReason, selectedSequence]);
+
   useInlineDisclosureFocus({
-    open: directModeOpen && active,
+    open: directPanelVisible,
     openTargetRef: directBasisRef,
     returnTargetRef: directToggleRef,
+    returnReady: !isSubmitting,
   });
 
   if (!active) return null;
-
-  const liveOrg = captureCurrentOrg();
-  if (slug && liveOrg !== null && liveOrg !== slug) return null;
 
   if (optionsQuery.isError && isSilentEmailEnrollError(optionsQuery.error)) {
     return null;
@@ -216,11 +259,6 @@ export function ProjectHandoverEmailEnrollCard({
     return null;
   }
 
-  const selectedSequence =
-    sequences.find((s) => s.sequenceId === selectedSequenceId) ?? sequences[0] ?? null;
-  const contact = data?.contact ?? null;
-  const ineligibleReason = resolveHandoverEmailIneligibleReason(selectedSequence, data);
-  const isSubmitting = submittingMode !== null;
   const canSendDoi = Boolean(
     selectedSequence &&
       selectedSequence.eligible &&
@@ -254,7 +292,8 @@ export function ProjectHandoverEmailEnrollCard({
     activeContextRef.current.projectId === guard.originProjectId;
 
   const handleSendDoiInvite = async () => {
-    if (!canSendDoi || !selectedSequence?.recommendedAction) return;
+    if (submittingRef.current || !canSendDoi || !selectedSequence?.recommendedAction) return;
+    submittingRef.current = true;
     const guard = {
       originOrg: captureCurrentOrg(),
       originSlug: slug,
@@ -291,6 +330,9 @@ export function ProjectHandoverEmailEnrollCard({
       if (!isGuardStillCurrent(guard)) return;
       setSubmitError(err);
     } finally {
+      if (guard.seq === requestSeqRef.current) {
+        submittingRef.current = false;
+      }
       if (isGuardStillCurrent(guard)) {
         setSubmittingMode(null);
       }
@@ -299,7 +341,10 @@ export function ProjectHandoverEmailEnrollCard({
 
   const handleDirectSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!canSubmitDirect || !selectedSequence?.attestedOptInAction || !contact?.email) return;
+    if (submittingRef.current || !canSubmitDirect || !selectedSequence?.attestedOptInAction || !contact?.email) {
+      return;
+    }
+    submittingRef.current = true;
     const guard = {
       originOrg: captureCurrentOrg(),
       originSlug: slug,
@@ -325,11 +370,12 @@ export function ProjectHandoverEmailEnrollCard({
           idempotencyKey,
         });
       } else {
+        const trimmedName = contact.partyName?.trim().slice(0, 200);
         await api.email.createContact({
           partyId: action.params.partyId,
-          ...(contact.partyName ? { name: contact.partyName } : {}),
+          ...(trimmedName ? { name: trimmedName } : {}),
           email: action.params.email,
-          topicIds: [selectedSequence.topicId],
+          topicIds: [...action.params.topicIds],
           consentBasis: basis,
           consentSource: origin,
           idempotencyKey,
@@ -349,6 +395,9 @@ export function ProjectHandoverEmailEnrollCard({
       if (!isGuardStillCurrent(guard)) return;
       setSubmitError(err);
     } finally {
+      if (guard.seq === requestSeqRef.current) {
+        submittingRef.current = false;
+      }
       if (isGuardStillCurrent(guard)) {
         setSubmittingMode(null);
       }
@@ -377,7 +426,7 @@ export function ProjectHandoverEmailEnrollCard({
           <p className="text-xs text-muted-foreground" data-testid="handover-email-loading">
             {t('loading')}
           </p>
-        ) : optionsQuery.isError ? (
+        ) : initialOptions === undefined && optionsQuery.isError ? (
           <ErrorText>{errorMessage(optionsQuery.error)}</ErrorText>
         ) : (
           <>
@@ -497,7 +546,7 @@ export function ProjectHandoverEmailEnrollCard({
                       selectedSequence.attestedOptInAction === null ||
                       ineligibleReason !== null
                     }
-                    aria-expanded={directModeOpen}
+                    aria-expanded={directPanelVisible}
                     onClick={() => {
                       setDirectModeOpen((prev) => {
                         const next = !prev;
@@ -512,7 +561,7 @@ export function ProjectHandoverEmailEnrollCard({
                   </Button>
                 </div>
 
-                {directModeOpen && selectedSequence?.eligible && selectedSequence.attestedOptInAction && (
+                {directPanelVisible && (
                   <form
                     className="space-y-3 rounded-md border border-border bg-muted/30 p-3"
                     data-testid="handover-email-direct-panel"
