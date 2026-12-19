@@ -429,6 +429,17 @@ function isProposalResettable(status: string, voided: boolean): boolean {
   return RESETTABLE_PROPOSAL_STATUSES.has(status) || (status === 'executed' && voided);
 }
 
+// Matches the RESTRICTIVE `le_scope` policy on `ludy_finance.einvoice_draft` (20261122110000):
+// when the caller's session has wildcard `'*'` in `ludy_kernel.ctx_le_scope()`, no legal entity
+// in this org is hidden by RLS, so a 404 from `finance.einvoice_draft.get` proves the draft was deleted.
+async function callerSeesEveryEntity(trx: QueryContext['trx']): Promise<boolean> {
+  const { rows } = await sql<{ sees_all: boolean }>`
+    SELECT coalesce('*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]), false) AS sees_all`.execute(
+    trx,
+  );
+  return rows[0]?.sees_all === true;
+}
+
 export const projectExpenseProposeFinanceVoucher = defineCommand({
   name: 'projects.expense.propose_finance_voucher',
   input: zProjectExpenseProposeFinanceVoucherInput,
@@ -1217,8 +1228,19 @@ export const projectExpenseUnmarkBilled = defineCommand({
         );
       }
 
+      // `ludy_finance.einvoice_draft` enforces RESTRICTIVE `le_scope` RLS, which turns out-of-scope
+      // drafts into 404 in `finance.einvoice_draft.get`. Require wildcard `le_scope` (`*`) before
+      // treating 404 as deleted so a restricted project manager can never unmark an out-of-scope invoice.
+      const seesEveryEntity = await callerSeesEveryEntity(ctx.trx);
+      if (!seesEveryEntity) {
+        throw new DomainError(
+          'PROJECT_EXPENSE_INVOICE_UNVERIFIED',
+          409,
+          'Chỉ người dùng có quyền xem toàn bộ pháp nhân mới có thể xác minh hóa đơn điện tử đã xóa trước khi gỡ đánh dấu',
+        );
+      }
+
       for (const draftId of linkedDraftIds) {
-        let draftState: string | null = null;
         try {
           const lookup = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', {
             draftId,
@@ -1230,28 +1252,31 @@ export const projectExpenseUnmarkBilled = defineCommand({
               'Không thể xác minh trạng thái bản nháp hóa đơn điện tử trước khi gỡ đánh dấu',
             );
           }
-          draftState = lookup.value.state;
-        } catch (err) {
-          if (err instanceof DomainError && err.status === 404) {
-            // Draft was deleted in Finance: safe to unlink and re-bill.
-            draftState = null;
-          } else if (err instanceof DomainError && err.status === 403) {
+          if (lookup.value.state === 'draft') {
             throw new DomainError(
-              'PROJECT_EXPENSE_INVOICE_UNVERIFIED',
+              'PROJECT_EXPENSE_INVOICE_DRAFT_ACTIVE',
               409,
-              'Bạn không có quyền xem hóa đơn điện tử liên kết để xác minh trạng thái trước khi gỡ đánh dấu',
+              'Bản nháp hóa đơn điện tử liên kết vẫn đang tồn tại trong Tài chính; hãy xóa bản nháp đó trong Tài chính trước khi gỡ đánh dấu',
             );
-          } else {
-            throw err;
           }
-        }
-
-        if (draftState !== null && draftState !== 'draft') {
           throw new DomainError(
             'PROJECT_EXPENSE_INVOICE_ISSUED',
             409,
             'Không thể gỡ đánh dấu hóa đơn cho chi phí thuộc hóa đơn điện tử đã phát hành hoặc đang xử lý',
           );
+        } catch (err) {
+          if (err instanceof DomainError && err.status === 404) {
+            // Verified with wildcard `le_scope`: draft is confirmed deleted in Finance.
+            continue;
+          }
+          if (err instanceof DomainError && err.status === 403) {
+            throw new DomainError(
+              'PROJECT_EXPENSE_INVOICE_UNVERIFIED',
+              409,
+              'Bạn không có quyền xem hóa đơn điện tử liên kết để xác minh trạng thái trước khi gỡ đánh dấu',
+            );
+          }
+          throw err;
         }
       }
     }
@@ -1395,7 +1420,7 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
 
     const draftById = new Map<
       string,
-      { state: string; total: string; invoiceNumber: string | null }
+      { state: string; total: string | null; invoiceNumber: string | null }
     >();
     if (financeEnabled) {
       const draftIds = [
@@ -1405,23 +1430,36 @@ export const projectExpenseLiveFinanceStatus = defineQuery({
             .filter((id): id is string => typeof id === 'string'),
         ),
       ];
-      for (const draftId of draftIds) {
-        try {
-          const lookup = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', {
-            draftId,
-          });
-          if (lookup.status === 'ok') {
-            draftById.set(draftId, {
-              state: lookup.value.state,
-              total: lookup.value.total,
-              invoiceNumber: lookup.value.issuedNumber ?? null,
+      if (draftIds.length > 0) {
+        const seesEveryEntity = await callerSeesEveryEntity(ctx.trx);
+        for (const draftId of draftIds) {
+          try {
+            const lookup = await ctx.query<FinanceDraftLookupResult>('finance.einvoice_draft.get', {
+              draftId,
             });
-          }
-        } catch (err) {
-          if (err instanceof DomainError && (err.status === 404 || err.status === 403)) {
-            // Draft deleted or outside legal-entity scope: degrade gracefully.
-          } else {
-            throw err;
+            if (lookup.status === 'ok') {
+              draftById.set(draftId, {
+                state: lookup.value.state,
+                total: lookup.value.total,
+                invoiceNumber: lookup.value.issuedNumber ?? null,
+              });
+            }
+          } catch (err) {
+            if (err instanceof DomainError && err.status === 404) {
+              draftById.set(draftId, {
+                state: seesEveryEntity ? 'deleted' : 'unverified',
+                total: null,
+                invoiceNumber: null,
+              });
+            } else if (err instanceof DomainError && err.status === 403) {
+              draftById.set(draftId, {
+                state: 'unverified',
+                total: null,
+                invoiceNumber: null,
+              });
+            } else {
+              throw err;
+            }
           }
         }
       }

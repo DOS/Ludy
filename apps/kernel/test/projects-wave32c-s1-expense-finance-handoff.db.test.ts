@@ -703,6 +703,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
         budgetCurrency: 'VND',
         budgetAmount: '80000000.00',
         clientPartyId: env.clientId,
+        ownerUserId: env.projLead.userId,
       },
     );
 
@@ -829,10 +830,64 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       financeDraftTotal: '7020000',
     });
 
-    // 5b. Draft deleted in Finance -> unmark_billed unlocks expenses -> re-bill succeeds cleanly
+    // 5a. While the Finance draft still exists (even in 'draft' state), unmark_billed is refused
+    //     so users cannot orphan an active draft and double-bill the same expenses.
+    await expect(
+      execFull(env.orgId, env.owner.userId, 'projects.expense.unmark_billed', {
+        projectId: projId,
+        expenseIds: [billable1.expense.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_INVOICE_DRAFT_ACTIVE', status: 409 });
+
+    // 5a2. Restricted-le_scope project manager (owner of this project, but scoped to another branch)
+    //      sees 'unverified' in live_finance_status and is refused unmark_billed even though
+    //      finance.einvoice_draft.get returns 404 under RESTRICTIVE le_scope RLS.
+    const branchBId = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+         VALUES ($1, 'Chi nhánh B', 'branch', $2) RETURNING id`,
+        [env.orgId, env.owner.userId],
+      );
+      return r.rows[0]!.id;
+    });
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [env.orgId, env.projLead.userId, branchBId, env.owner.userId],
+      ),
+    );
+    const liveScopedManager = await queryFull<ProjectExpenseLiveFinanceStatusResult>(
+      env.orgId,
+      env.projLead.userId,
+      'projects.expense.live_finance_status',
+      { projectId: projId, expenseIds: [billable1.expense.id] },
+    );
+    expect(liveScopedManager.items[0]).toMatchObject({
+      expenseId: billable1.expense.id,
+      financeInvoiceDraftId: drafted.financeInvoiceDraftId,
+      financeDraftState: 'unverified',
+      financeDraftTotal: null,
+    });
+    await expect(
+      execFull(env.orgId, env.projLead.userId, 'projects.expense.unmark_billed', {
+        projectId: projId,
+        expenseIds: [billable1.expense.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_INVOICE_UNVERIFIED', status: 409 });
+
+    // 5b. Draft deleted in Finance -> owner sees financeDraftState='deleted' -> unmark_billed unlocks -> re-bill succeeds
     await execFull(env.orgId, env.owner.userId, 'finance.einvoice_draft.delete', {
       draftId: drafted.financeInvoiceDraftId!,
     });
+
+    const liveAfterDelete = await queryFull<ProjectExpenseLiveFinanceStatusResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.live_finance_status',
+      { projectId: projId, expenseIds: [billable1.expense.id] },
+    );
+    expect(liveAfterDelete.items[0]?.financeDraftState).toBe('deleted');
 
     const unmarkedAfterDelete = await execFull<ProjectExpenseUnmarkBilledResult>(
       env.orgId,
@@ -862,7 +917,8 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     expect(rebilled.financeInvoiceDraftId).toBeTruthy();
     expect(rebilled.financeInvoiceDraftId).not.toBe(drafted.financeInvoiceDraftId);
 
-    // 5c. Once the Finance e-invoice is issued, unmark_billed is strictly refused (409 PROJECT_EXPENSE_INVOICE_ISSUED)
+    // 5c. Once the Finance e-invoice is issued, unmark_billed is strictly refused for both owner (409 ISSUED)
+    //     and the restricted-le_scope project manager (409 UNVERIFIED)
     await withAdmin((c) =>
       c.query(`UPDATE ludy_finance.einvoice_draft SET state = 'issued' WHERE org_id = $1 AND id = $2`, [
         env.orgId,
@@ -875,6 +931,12 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
         expenseIds: [billable1.expense.id],
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_INVOICE_ISSUED', status: 409 });
+    await expect(
+      execFull(env.orgId, env.projLead.userId, 'projects.expense.unmark_billed', {
+        projectId: projId,
+        expenseIds: [billable1.expense.id],
+      }),
+    ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_INVOICE_UNVERIFIED', status: 409 });
 
     // 6. Finance OFF fallback: propose_finance_voucher fails with 404 MODULE_OFF,
     //    passthrough invoice draft falls back cleanly to manual_ref, unmark_billed works for manual_ref
