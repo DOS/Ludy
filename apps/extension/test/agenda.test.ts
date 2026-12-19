@@ -38,6 +38,10 @@ describe('the agenda scope in the sign-in', () => {
     expect(scopes(true)?.split(' ')).toEqual([...FEATURES.map((f) => f.scope), AGENDA_SCOPE]);
     expect(signInScopes(['meetings'], false)).toEqual(['meetings']);
     expect(signInScopes(['meetings'], true)).toEqual(['meetings', 'agenda']);
+    expect(signInScopes(['meetings', 'agenda'], true)).toEqual(['meetings', 'agenda']);
+    expect(signInScopes(['agenda', 'meetings', 'meetings'], true)).toEqual(['agenda', 'meetings']);
+    expect(signInScopes(['meetings', 'meetings', 'notes'], false)).toEqual(['meetings', 'notes']);
+    expect(signInScopes(['  meetings  ', '', '   '], true)).toEqual(['meetings', 'agenda']);
   });
 });
 
@@ -62,6 +66,69 @@ describe('the answer of the next-meetings read', () => {
     expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, title: 7 }] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [{ ...event, joinHost: 7 }] } })).toBeNull();
     expect(readAgendaNext({ json: { enabled: true, events: [42] } })).toBeNull();
+    // Inverted time window (endsAt < startsAt) and impossible ISO calendar dates are rejected.
+    expect(
+      readAgendaNext({
+        json: { enabled: true, events: [{ ...event, startsAt: event.endsAt, endsAt: event.startsAt }] },
+      }),
+    ).toBeNull();
+    expect(
+      readAgendaNext({
+        json: { enabled: true, events: [{ ...event, startsAt: '2026-02-31T02:00:00.000Z' }] },
+      }),
+    ).toBeNull();
+    expect(
+      readAgendaNext({
+        json: { enabled: true, events: [{ ...event, startsAt: '2026-02-31t00:00:00Z' }] },
+      }),
+    ).toBeNull();
+    expect(
+      readAgendaNext({
+        json: { enabled: true, events: [{ ...event, startsAt: 'foo 1', endsAt: 'foo 2' }] },
+      }),
+    ).toBeNull();
+  });
+
+  it('deduplicates repeated IDs, accepts zero-duration windows, strips control/bidi chars, and truncates by code points (#10133)', () => {
+    const secondId = '33333333-3333-4333-8333-333333333333';
+    const deduped = readAgendaNext({
+      json: {
+        enabled: true,
+        events: [
+          { ...event, id: AGENDA_ID, title: 'First title', endsAt: event.startsAt },
+          { ...event, id: AGENDA_ID.toUpperCase(), title: 'Duplicate title' },
+          { ...event, id: secondId, title: 'Second title' },
+        ],
+      },
+    });
+    expect(deduped?.events).toHaveLength(2);
+    expect(deduped?.events[0]?.id).toBe(AGENDA_ID);
+    expect(deduped?.events[0]?.title).toBe('First title');
+    expect(deduped?.events[1]?.id).toBe(secondId);
+
+    const emojiTitle = '🎉'.repeat(210);
+    const emojiHost = '🚀'.repeat(110);
+    const sanitized = readAgendaNext({
+      json: {
+        enabled: true,
+        events: [
+          { ...event, title: emojiTitle, joinHost: emojiHost },
+          {
+            ...event,
+            title: 'Họp\r\ngiao\tban\u0007\u009F\u200E\u200F\u202E\u2066\u2069\u061C',
+            joinHost: 'meet.google.com\u202E\u0000\n',
+          },
+          { ...event, title: 'No host', joinHost: ' \u202E\u0007 ' },
+        ],
+      },
+    });
+    expect(sanitized?.events[0]?.title).toBe('🎉'.repeat(200));
+    expect(sanitized?.events[0]?.title.isWellFormed()).toBe(true);
+    expect(sanitized?.events[0]?.joinHost).toBe('🚀'.repeat(100));
+    expect(sanitized?.events[0]?.joinHost?.isWellFormed()).toBe(true);
+    expect(sanitized?.events[1]?.title).toBe('Họp giao ban');
+    expect(sanitized?.events[1]?.joinHost).toBe('meet.google.com');
+    expect(sanitized?.events[2]?.joinHost).toBeNull();
   });
 });
 
@@ -75,6 +142,7 @@ describe('pre-meeting prep parsing, deep link guard, and bilingual copy (#8914)'
     expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, agendaId: 'bad' }] } })).toBeNull();
     expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingId: '../x' }] } })).toBeNull();
     expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingDate: 'invalid' }] } })).toBeNull();
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingDate: '2026-02-31T02:00:00.000Z' }] } })).toBeNull();
     expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, decisions: ['1', '2', '3', '4'] }] } })).toBeNull();
     expect(
       readAgendaPrep({
@@ -84,16 +152,75 @@ describe('pre-meeting prep parsing, deep link guard, and bilingual copy (#8914)'
         },
       }),
     ).toBeNull();
+
+    // Strips control/bidi chars, truncates by code points, and normalizes unparseable/impossible dueDate values to null (#10133).
+    const hardened = readAgendaPrep({
+      json: {
+        enabled: true,
+        items: [
+          {
+            ...prepItem,
+            previousMeetingTitle: `Tuần\r\ntrước\u202E\u0007 ${'🔥'.repeat(150)}`,
+            decisions: ['Chốt\nngân\tsách\u200F\u202E\u2066\u2069'],
+            openActions: [
+              { title: 'Hợp lệ ISO', dueDate: ' 2026-12-17T17:00:00+07:00 ' },
+              { title: 'Ngày không tồn tại\u202E\u0007', dueDate: '2026-02-31' },
+              { title: 'Chuỗi rác', dueDate: 'foo 1' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(hardened?.items).toHaveLength(1);
+    const first = hardened?.items[0];
+    expect(first?.previousMeetingTitle.isWellFormed()).toBe(true);
+    expect([...(first?.previousMeetingTitle ?? '')]).toHaveLength(140);
+    expect(first?.previousMeetingTitle).toBe(`Tuần trước ${'🔥'.repeat(129)}`);
+    expect(first?.decisions).toEqual(['Chốt ngân sách']);
+    expect(first?.openActions).toEqual([
+      { title: 'Hợp lệ ISO', dueDate: '2026-12-17T17:00:00+07:00' },
+      { title: 'Ngày không tồn tại', dueDate: null },
+      { title: 'Chuỗi rác', dueDate: null },
+    ]);
+
+    const invalidDueVariants = readAgendaPrep({
+      json: {
+        enabled: true,
+        items: [
+          {
+            ...prepItem,
+            openActions: [
+              { title: 'Impossible timestamp', dueDate: '2026-02-31T00:00:00Z' },
+              { title: 'Numeric garbage', dueDate: '1' },
+              { title: 'Bidi prefixed', dueDate: '\u202E2026-11-20' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(invalidDueVariants?.items[0]?.openActions.map((a) => a.dueDate)).toEqual([null, null, null]);
   });
 
   it('builds safe Ludy deep links strictly after UUID and origin validation', () => {
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos')).toBe(`https://app.ludy.vn/dos/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'a')).toBe(`https://app.ludy.vn/a/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'cong-ty_1')).toBe(`https://app.ludy.vn/cong-ty_1/meetings/${PREV_MEETING_ID}`);
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID)).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, '')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', 'not-a-uuid', 'dos')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', '../settings', 'dos')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', 'javascript:alert(1)', 'dos')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, '../evil')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos?x=1')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos#frag')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos evil')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, ' dos ')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos\n')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos\u0007')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos\u202E')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, '-dos')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos-')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'a'.repeat(65))).toBeNull();
     expect(agendaPrepUrl('http://evil.example', PREV_MEETING_ID, 'dos')).toBeNull();
   });
 
@@ -127,6 +254,40 @@ describe('the card line', () => {
     const odd = agendaLine('Soon: {title} {time}{where}', 'x', { ...event, title: "Q&A $& $' {time} {where} $$" }, 'en-US');
     expect(odd.startsWith("Soon: Q&A $& $' {time} {where} $$ ")).toBe(true);
     expect(odd.endsWith(' (Google Meet)')).toBe(true);
+
+    // Invalid timestamps never render "Invalid Date", collapse whitespace around {time}, and preserve literal tokens + sanitize titles (#10133).
+    const badTimeWithHost = agendaLine(
+      VIETNAMESE.agendaLine,
+      VIETNAMESE.agendaUntitled,
+      { ...event, startsAt: 'not-a-date', title: 'Họp\r\ngiao\tban\u202E\u0007' },
+      'vi-VN',
+    );
+    expect(badTimeWithHost).toBe('Sắp họp: Họp giao ban (Google Meet)');
+    expect(badTimeWithHost).not.toContain('Invalid Date');
+
+    const badTimeNoHost = agendaLine(
+      VIETNAMESE.agendaLine,
+      VIETNAMESE.agendaUntitled,
+      { ...event, startsAt: '2026-02-31T00:00:00Z', joinHost: null },
+      'vi-VN',
+    );
+    expect(badTimeNoHost).toBe('Sắp họp: Họp giao ban');
+
+    const badTimeOddTitle = agendaLine(
+      'Soon: {title} {time}{where}',
+      '(no title)',
+      { ...event, startsAt: 'invalid', title: "Q&A $& $' {time} {where} $$" },
+      'en-US',
+    );
+    expect(badTimeOddTitle).toBe("Soon: Q&A $& $' {time} {where} $$ (Google Meet)");
+
+    const controlOnlyTitle = agendaLine(
+      ENGLISH.agendaLine,
+      ENGLISH.agendaUntitled,
+      { ...event, startsAt: 'invalid', title: ' \u202E\u0007\n ', joinHost: null },
+      'en-US',
+    );
+    expect(controlOnlyTitle).toBe('Starting soon: (no title)');
   });
 });
 
