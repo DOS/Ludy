@@ -36,6 +36,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendance-checkin-card.tsx';
 import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
+import { HrKioskOfflineQueue } from '../components/hr-kiosk-offline-queue.tsx';
+import { HrKioskPanel, filterManagedWorkLocations } from '../components/hr-kiosk-panel.tsx';
 import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
 import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
@@ -328,16 +330,23 @@ export function HrAttendancePage() {
   const { locale } = useLocaleSetting();
 
   const [month, setMonth] = useState(() => vietnamMonth(new Date()));
-  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals' | 'timesheet'>(() => {
+  const [activeTab, setActiveTab] = useState<'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk'>(() => {
     if (typeof window !== 'undefined') {
       const tabParam = new URLSearchParams(window.location?.search ?? '').get('tab');
-      if (tabParam === 'attendance' || tabParam === 'shifts' || tabParam === 'approvals' || tabParam === 'timesheet') {
+      if (
+        tabParam === 'attendance' ||
+        tabParam === 'shifts' ||
+        tabParam === 'approvals' ||
+        tabParam === 'timesheet' ||
+        tabParam === 'kiosk'
+      ) {
         return tabParam;
       }
       const hash = window.location?.hash ?? '';
       if (hash === '#hr-attendance-tabpanel-approvals') return 'approvals';
       if (hash === '#hr-attendance-tabpanel-timesheet') return 'timesheet';
       if (hash === '#hr-attendance-tabpanel-shifts') return 'shifts';
+      if (hash === '#hr-attendance-tabpanel-kiosk') return 'kiosk';
     }
     return 'attendance';
   });
@@ -365,7 +374,7 @@ export function HrAttendancePage() {
   const [logStatusFilter, setLogStatusFilter] = useState('');
   const mountedRef = useRef(true);
 
-  const handleTabChange = (next: 'attendance' | 'shifts' | 'approvals' | 'timesheet') => {
+  const handleTabChange = (next: 'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk') => {
     setActiveTab(next);
     if (typeof window !== 'undefined' && window.location?.hash?.startsWith('#hr-attendance-tabpanel-')) {
       window.history?.replaceState?.(
@@ -390,6 +399,7 @@ export function HrAttendancePage() {
       if (hash === '#hr-attendance-tabpanel-approvals') setActiveTab('approvals');
       else if (hash === '#hr-attendance-tabpanel-timesheet') setActiveTab('timesheet');
       else if (hash === '#hr-attendance-tabpanel-shifts') setActiveTab('shifts');
+      else if (hash === '#hr-attendance-tabpanel-kiosk') setActiveTab('kiosk');
       else if (hash === '#hr-attendance-tabpanel-attendance') setActiveTab('attendance');
     };
     window.addEventListener('hashchange', onHashChange);
@@ -416,6 +426,13 @@ export function HrAttendancePage() {
 
   const l1TimesheetQ = useQuery({
     ...orpc.hr.timesheetPeriod.get.queryOptions({ input: { month } }),
+    enabled: !canManage && roleHere === 'member',
+    retry: false,
+    staleTime: 15_000,
+  });
+
+  const l1KioskOfflineQ = useQuery({
+    ...orpc.hr.kiosk.offlinePunch.list.queryOptions({ input: { limit: 1 } }),
     enabled: !canManage && roleHere === 'member',
     retry: false,
     staleTime: 15_000,
@@ -600,11 +617,15 @@ export function HrAttendancePage() {
   const workLocationsQ = useQuery({
     ...orpc.hr.workLocations.list.queryOptions({
       input: {
-        ...(activeEntityId ? { legalEntityId: activeEntityId } : {}),
+        ...(activeEntityId
+          ? { legalEntityId: activeEntityId }
+          : l1KioskOfflineQ.data?.legalEntityId
+            ? { legalEntityId: l1KioskOfflineQ.data.legalEntityId }
+            : {}),
         includeArchived: false,
       },
     }),
-    enabled: canManage,
+    enabled: canManage || Boolean(l1KioskOfflineQ.data),
     retry: false,
     staleTime: 30_000,
   });
@@ -654,19 +675,28 @@ export function HrAttendancePage() {
     );
     const showShifts = Boolean(l1RosterQ.data);
     const showTimesheet = Boolean(l1TimesheetQ.data || l1RosterQ.data);
-    if (l1RosterQ.data || hasL1Approvals || l1TimesheetQ.data) {
+    const showKiosk = Boolean(l1KioskOfflineQ.data);
+    const memberManagedLocations = filterManagedWorkLocations(
+      workLocationsQ.data?.locations ?? [],
+      meQ.data?.userId,
+    );
+    if (l1RosterQ.data || hasL1Approvals || l1TimesheetQ.data || showKiosk) {
       const effectiveMemberTab =
         activeTab === 'shifts' && showShifts
           ? 'shifts'
           : activeTab === 'timesheet' && showTimesheet
             ? 'timesheet'
-            : 'approvals';
+            : activeTab === 'kiosk' && showKiosk
+              ? 'kiosk'
+              : hasL1Approvals || l1RosterQ.data || l1TimesheetQ.data
+                ? 'approvals'
+                : 'kiosk';
       return (
         <PageCanvas>
           <PageHeader title={t('title')} subtitle={t('subtitle')} />
           <Tabs
             value={effectiveMemberTab}
-            onValueChange={(next) => handleTabChange(next as 'approvals' | 'shifts' | 'timesheet')}
+            onValueChange={(next) => handleTabChange(next as 'approvals' | 'shifts' | 'timesheet' | 'kiosk')}
             className="space-y-6"
             data-testid="hr-attendance-member-tabs"
           >
@@ -719,6 +749,21 @@ export function HrAttendancePage() {
                     {t('timesheetFreezeTab')}
                   </TabsTrigger>
                 )}
+                {showKiosk && (
+                  <TabsTrigger
+                    id="hr-attendance-member-tab-kiosk"
+                    value="kiosk"
+                    className={`flex-none px-3 ${PHONE_TARGET}`}
+                    render={renderTabTriggerButton(
+                      'hr-attendance-member-tab-kiosk',
+                      'hr-attendance-member-tabpanel-kiosk',
+                      effectiveMemberTab === 'kiosk',
+                      'hr-attendance-tab-kiosk',
+                    )}
+                  >
+                    {t('kioskTab')}
+                  </TabsTrigger>
+                )}
               </TabsList>
             </div>
             <TabsContent id="hr-attendance-member-tabpanel-approvals" value="approvals">
@@ -736,6 +781,21 @@ export function HrAttendancePage() {
                   month={month}
                   isAdmin={false}
                   onMonthChange={setMonth}
+                />
+              </TabsContent>
+            )}
+            {showKiosk && l1KioskOfflineQ.data && (
+              <TabsContent id="hr-attendance-member-tabpanel-kiosk" value="kiosk" className="space-y-6">
+                <HrKioskOfflineQueue
+                  key={`member-offline-${l1KioskOfflineQ.data.legalEntityId}`}
+                  legalEntityId={l1KioskOfflineQ.data.legalEntityId}
+                  workLocations={memberManagedLocations}
+                />
+                <HrKioskPanel
+                  key={`member-kiosk-${l1KioskOfflineQ.data.legalEntityId}`}
+                  legalEntityId={l1KioskOfflineQ.data.legalEntityId}
+                  workLocations={memberManagedLocations}
+                  canManage={false}
                 />
               </TabsContent>
             )}
@@ -889,7 +949,7 @@ export function HrAttendancePage() {
 
       <Tabs
         value={activeTab}
-        onValueChange={(next) => handleTabChange(next as 'attendance' | 'shifts' | 'approvals' | 'timesheet')}
+        onValueChange={(next) => handleTabChange(next as 'attendance' | 'shifts' | 'approvals' | 'timesheet' | 'kiosk')}
         className="space-y-6"
         data-testid="hr-attendance-tabs"
       >
@@ -951,8 +1011,38 @@ export function HrAttendancePage() {
             >
               {t('timesheetFreezeTab')}
             </TabsTrigger>
+            <TabsTrigger
+              id="hr-attendance-tab-kiosk"
+              value="kiosk"
+              className={`flex-none px-3 ${PHONE_TARGET}`}
+              render={renderTabTriggerButton(
+                'hr-attendance-tab-kiosk',
+                'hr-attendance-tabpanel-kiosk',
+                activeTab === 'kiosk',
+                'hr-attendance-tab-kiosk',
+              )}
+            >
+              {t('kioskTab')}
+            </TabsTrigger>
           </TabsList>
         </div>
+
+        <TabsContent id="hr-attendance-tabpanel-kiosk" value="kiosk" className="space-y-6">
+          <HrKioskOfflineQueue
+            key={`offline-${activeEntityId || 'default'}`}
+            legalEntityId={activeEntityId}
+            workLocations={workLocationsQ.data?.locations ?? []}
+            kioskAnomalies={lyBrief?.kioskAnomalies ?? []}
+            onChanged={refreshAttendance}
+          />
+          <HrKioskPanel
+            key={`kiosk-${activeEntityId || 'default'}`}
+            legalEntityId={activeEntityId}
+            workLocations={workLocationsQ.data?.locations ?? []}
+            canManage={true}
+            onChanged={refreshAttendance}
+          />
+        </TabsContent>
 
         <TabsContent id="hr-attendance-tabpanel-approvals" value="approvals" className="space-y-6">
           <HrApprovalHubPanel
@@ -1210,6 +1300,31 @@ export function HrAttendancePage() {
                     })}
                   </Badge>
                 ))}
+              </div>
+            )}
+            {(lyBrief.kioskAnomalies?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="hr-attendance-ly-kiosk-anomalies">
+                {lyBrief.kioskAnomalies?.map((ka, idx) => (
+                  <Badge
+                    key={`${ka.kind}:${ka.employeeId ?? ka.deviceId ?? idx}:${ka.workDate ?? ''}`}
+                    variant={ka.severity === 'high' ? 'destructive' : 'warning'}
+                  >
+                    {t(`kiosk.offlineQueue.anomalies.kinds.${ka.kind}`)}
+                    {ka.employeeName ? ` · ${ka.employeeName}` : ''}
+                    {ka.deviceName ? ` · ${ka.deviceName}` : ''}
+                    {`: ${ka.detail}`}
+                  </Badge>
+                ))}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={PHONE_TARGET}
+                  onClick={() => handleTabChange('kiosk')}
+                  data-testid="hr-attendance-open-kiosk-tab-btn"
+                >
+                  {t('kiosk.openKioskTabBtn')}
+                </Button>
               </div>
             )}
             {!lyBrief.ai.ok && <p className="text-xs text-muted-foreground">{t('anomaliesAiOff')}</p>}
