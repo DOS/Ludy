@@ -72,8 +72,8 @@ jobs:
     outputs:
       environment: ${{ steps.target.outputs.environment }}
       action: ${{ steps.target.outputs.action }}
-      release: ${{ steps.target.outputs.release }}
-      sha: ${{ steps.target.outputs.sha }}
+      release: ${{ steps.ci.outputs.release || steps.target.outputs.release }}
+      sha: ${{ steps.ci.outputs.sha || steps.target.outputs.sha }}
       skip: ${{ steps.ci.outputs.skip }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,17 +140,21 @@ jobs:
       # A release must have passed CI: the required check runs on its commit (DEPLOY_REQUIRED_CHECKS, one name per
       # line) all succeeded. Waits up to 30 minutes for runs that are still going, as after a tag right after a merge.
       # A push to `dev` whose commit is no longer the head of `dev` and had a check cancelled or failed is superseded
-      # once the newer head has its own deploy run: this run then skips the release and stays green instead of failing
-      # (#9567). While checks are still running, it is skipped only once that newer `dev` head has already passed every
-      # required check (`head_checks_green`, #10153), so rapid merges cannot starve `beta` deployments. If the newer
-      # head has no deploy run (a `[skip ci]` commit, a push by GITHUB_TOKEN), nothing is skipped. Tags, manual runs and
-      # the current `dev` head still fail on a red check.
+      # once the newer head has its own deploy run: before skipping, `catchup_green_dev` checks for a newer green `dev`
+      # commit strictly ahead of `https://beta-api.ludy.vn/version` and deploys it immediately (#10174); otherwise this
+      # run skips the release and stays green instead of failing (#9567). A manual `workflow_dispatch` to `beta` on `dev`
+      # whose own checks were cancelled (never failed) also catches up to the newest green `dev` commit ahead of live
+      # beta. While checks are still running, a superseded push is skipped only once that newer `dev` head has already
+      # passed every required check (`head_checks_green`, #10153), so rapid merges cannot starve `beta` deployments. If
+      # the newer head has no deploy run (a `[skip ci]` commit, a push by GITHUB_TOKEN), nothing is skipped. Tags,
+      # `pilot`, manual runs with real failures and the current `dev` head still fail on a red check.
       - name: CI is green on the release commit
         id: ci
         if: steps.target.outputs.action == 'deploy'
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          ENVIRONMENT: ${{ steps.target.outputs.environment }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
@@ -199,8 +203,59 @@ jobs:
           ci_run_cancelled() {
             local cancelled
             cancelled="$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=push&per_page=20" \
-              --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "cancelled" and (.path == ".github/workflows/ci.yml" or .path == ".github/workflows/e2e.yml"))] | length')" || return 1
+              --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "cancelled" and (.path == ".github/workflows/dev-ci.yml" or .path == ".github/workflows/ci.yml" or .path == ".github/workflows/e2e.yml"))] | length')" || return 1
             [ "${cancelled:-0}" -gt 0 ] 2>/dev/null
+          }
+          catchup_green_dev() {
+            [ "$ENVIRONMENT" = beta ] && [ "$REF" = refs/heads/dev ] || return 1
+            local reason="$1" version_json live_build='' commits cand cand_runs name row status conclusion checked ok cand_release
+            if version_json="$(curl -q --silent --show-error --fail --globoff --max-redirs 0 --proto '=https' --max-time 15 \
+              --header 'Cache-Control: no-cache' --header 'Pragma: no-cache' -- https://beta-api.ludy.vn/version 2>/dev/null)"; then
+              live_build="$(jq -r '.build // empty' <<<"$version_json" 2>/dev/null || true)"
+              if ! [[ "$live_build" =~ ^[0-9a-f]{40}$ ]]; then
+                live_build=''
+              fi
+            fi
+            commits="$(gh api "repos/$REPO/commits?sha=dev&per_page=30" --jq '.[].sha')" || return 1
+            while IFS= read -r cand; do
+              [ -n "$cand" ] || continue
+              if ! [[ "$cand" =~ ^[0-9a-f]{40}$ ]]; then
+                continue
+              fi
+              if [ -n "$live_build" ] && [ "$cand" = "$live_build" ]; then
+                break
+              fi
+              [ "$cand" != "$SHA" ] || continue
+              cand_runs="$(gh api "repos/$REPO/commits/$cand/check-runs?filter=latest&per_page=100" --paginate \
+                --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || continue
+              checked=0 ok=1
+              while IFS= read -r name; do
+                [ -n "$name" ] || continue
+                checked=$((checked + 1))
+                row="$(awk -F'\t' -v n="$name" '$1 == n { print; exit }' <<<"$cand_runs")"
+                status="$(cut -f2 <<<"$row")" conclusion="$(cut -f3 <<<"$row")"
+                if [ "$status" != completed ] || [ "$conclusion" != success ]; then
+                  ok=0
+                  break
+                fi
+              done <<<"$REQUIRED"
+              if ((checked > 0 && ok == 1)); then
+                if [ -n "$live_build" ]; then
+                  if [ "$(gh api "repos/$REPO/compare/$live_build...$cand" --jq .status 2>/dev/null || true)" != ahead ]; then
+                    continue
+                  fi
+                fi
+                cand_release="dev-${cand:0:12}"
+                echo "::notice::catching up beta from ${live_build:+${live_build:0:12}}${live_build:-unknown} to newest green dev commit ${cand:0:12} ($reason)"
+                {
+                  echo "sha=$cand"
+                  echo "release=$cand_release"
+                } >> "$GITHUB_OUTPUT"
+                echo "Catch-up: deploying newest green \`dev\` commit \`${cand:0:12}\` ($cand_release) instead of \`${SHA:0:12}\` ($reason)." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            done <<<"$commits"
+            return 1
           }
           skip_superseded() {
             echo "::notice::$SHA is superseded by newer dev head ${superseded_head:0:12} ($1); skipping this release, the newer commit's run deploys"
@@ -223,19 +278,36 @@ jobs:
             if ((${#failed[@]} > 0)); then
               # The newer head's deploy run can show up a few seconds after its push cancelled this commit's CI.
               for i in 1 2 3; do
-                if superseded; then skip_superseded "${failed[*]}"; fi
+                if superseded; then
+                  catchup_green_dev "${failed[*]}" || true
+                  skip_superseded "${failed[*]}"
+                fi
                 ((i < 3)) && [ "$EVENT" = push ] && [ "$REF" = refs/heads/dev ] && [[ "${failed[*]}" == *cancelled* ]] || break
                 sleep 15
               done
+              if [ "$EVENT" = workflow_dispatch ] && [ "$ENVIRONMENT" = beta ] && [ "$REF" = refs/heads/dev ]; then
+                all_cancelled=1
+                for item in "${failed[@]}"; do
+                  if [[ "$item" != *": cancelled" ]]; then all_cancelled=0; break; fi
+                done
+                if ((all_cancelled == 1)); then
+                  catchup_green_dev "manual dispatch with cancelled checks: ${failed[*]}" || true
+                fi
+              fi
               printf '::error::required check not green: %s\n' "${failed[@]}"; exit 1
             fi
             if ((${#pending[@]} == 0)); then echo 'every required check passed'; break; fi
             # Every two minutes, to keep the API calls of a long wait low.
-            if ((polls % 4 == 1)) && superseded; then
-              if ((${#missing[@]} > 0)) && ci_run_cancelled; then
-                skip_superseded "CI cancelled before starting: ${missing[*]}"
-              elif head_checks_green; then
-                skip_superseded "newer dev head already green while still running: ${pending[*]}"
+            if ((polls % 4 == 1)); then
+              if superseded; then
+                if ((${#missing[@]} > 0)) && ci_run_cancelled; then
+                  catchup_green_dev "CI cancelled before starting: ${missing[*]}" || true
+                  skip_superseded "CI cancelled before starting: ${missing[*]}"
+                elif head_checks_green; then
+                  skip_superseded "newer dev head already green while still running: ${pending[*]}"
+                fi
+              elif [ "$EVENT" = workflow_dispatch ] && [ "$ENVIRONMENT" = beta ] && [ "$REF" = refs/heads/dev ] && ((${#missing[@]} > 0)) && ci_run_cancelled; then
+                catchup_green_dev "manual dispatch with CI cancelled before starting: ${missing[*]}" || true
               fi
             fi
             if ((SECONDS > deadline)); then
