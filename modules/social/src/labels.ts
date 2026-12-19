@@ -79,7 +79,7 @@ function campaignOf(was: CampaignFields, input: CampaignInput): CampaignFields {
 const columns = (c: CampaignFields) => ({ starts_on: c.startsOn, ends_on: c.endsOn, utm_campaign: c.utmCampaign, utm_medium: c.utmMedium });
 const day = (d: Date | string | null) => (d === null ? null : typeof d === 'string' ? d.slice(0, 10) : d.toISOString().slice(0, 10));
 
-function requireUser(ctx: CommandContext): string {
+function requireUser(ctx: CommandContext | QueryContext): string {
   if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
   return ctx.actor.userId;
 }
@@ -289,5 +289,66 @@ export async function campaignsOfPosts(trx: Trx, orgId: string, postIds: readonl
   return out;
 }
 
+export interface LabelSuggestContext {
+  aiStopped: boolean;
+  labels: Label[];
+  post: {
+    id: string;
+    title: string | null;
+    body: string;
+    labelIds: string[];
+  } | null;
+}
+
+// Read-only context for Uy's metered label suggestions (#10318): checks kill-switch state, loads org labels
+// (bounded to LABEL_LIMIT), and when postId is given enforces org + channel-scope access before returning post text
+// and already-attached label IDs.
+export const labelSuggestContext = defineQuery({
+  name: 'social.label.suggest_context',
+  input: z.strictObject({ postId: zId.optional() }),
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<LabelSuggestContext> => {
+    requireUser(ctx);
+    const gateRes = await sql<{ ai_stopped: boolean }>`
+      SELECT (
+        ludy_kernel.global_kill_switch_on('ai')
+        OR EXISTS (
+          SELECT 1 FROM ludy_kernel.kill_switch k
+          WHERE k.org_id = ${ctx.orgId}::uuid
+            AND k.released_at IS NULL
+            AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'social'))
+        )
+      ) AS ai_stopped`.execute(ctx.trx);
+    const aiStopped = gateRes.rows[0]?.ai_stopped === true;
+
+    let post: LabelSuggestContext['post'] = null;
+    if (input.postId) {
+      const row = await ctx.trx
+        .selectFrom('ludy_social.post')
+        .select(['id', 'title', 'body'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.postId)
+        .executeTakeFirst();
+      if (!row) throw new DomainError('POST_NOT_FOUND', 404, 'Không tìm thấy bài đăng này');
+      await refusePostOutside(ctx, row.id);
+      const attached = await ctx.trx
+        .selectFrom('ludy_social.post_label')
+        .select('label_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('post_id', '=', row.id)
+        .execute();
+      post = {
+        id: row.id,
+        title: row.title,
+        body: row.body,
+        labelIds: attached.map((r) => r.label_id),
+      };
+    }
+
+    const labels = await readLabels(ctx);
+    return { aiStopped, labels, post };
+  },
+});
+
 export const labelCommands = [labelCreate, labelUpdate, labelDelete, postSetLabels];
-export const labelQueries = [labelList];
+export const labelQueries = [labelList, labelSuggestContext];

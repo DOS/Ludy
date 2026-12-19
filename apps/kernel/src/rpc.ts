@@ -96,7 +96,7 @@ import {
   SOCIAL_LISTENING_BINDING_PROVIDER,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
-import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type LabelSuggestContext, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -653,7 +653,7 @@ export type BookingReader = Pick<SchedulingReader, 'read'>;
 
 // Drafts Social posts with the deployment's model (SocialWriter in @ludy/agent); unset: AI drafting is off.
 export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
-  Partial<Pick<SocialWriter, 'hashtags' | 'ideas' | 'summary'>> & {
+  Partial<Pick<SocialWriter, 'hashtags' | 'ideas' | 'summary' | 'suggestLabels'>> & {
     // An image's alt text from its stored bytes (#817), when the deployment's model takes images (AI_VISION), within
     // maxChars when the chosen channels take less than the writer's own limit (#1121). The read stops at the size the
     // file row records (#1126).
@@ -6311,6 +6311,78 @@ export function createRpcHandler(
               refuseBudget(error);
               console.error('[social-ai] hashtags failed', error instanceof Error ? error.name : typeof error);
               throw new DomainError('AI_DRAFT_FAILED', 503, `${COWORKERS.marketing} không soạn được bài lúc này, hãy thử lại sau`);
+            } finally {
+              ticket.release();
+            }
+          }),
+        ),
+        // Metered Uy label suggestions (#10318): suggests up to 3 matching existing org labels for explicit user
+        // acceptance. Enforces role, kill-switch, org/channel isolation, DraftBudget, and server-side ID intersection.
+        suggestLabels: os.social.posts.suggestLabels.handler(({ context, input }) =>
+          inSocial(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+              throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không dùng được gợi ý nhãn AI');
+            }
+            if (!socialWriter?.suggestLabels) {
+              throw new DomainError('AI_NOT_CONFIGURED', 503, 'Máy chủ chưa cấu hình AI (AI_BASE_URL, AI_MODEL)');
+            }
+            const loaded = await runtime.query<LabelSuggestContext>(
+              'social.label.suggest_context',
+              input.postId ? { postId: input.postId } : {},
+              { actor, orgId },
+            );
+            if (loaded.aiStopped) {
+              throw new DomainError('AI_STOPPED', 422, 'Tính năng AI đang tạm dừng bởi quản trị viên');
+            }
+            const excluded = new Set<string>([...(input.excludeIds ?? []), ...(loaded.post?.labelIds ?? [])]);
+            const candidates = loaded.labels
+              .filter((l) => !excluded.has(l.id))
+              .map((l) => ({
+                id: l.id,
+                name: l.name,
+                isCampaign: Boolean(l.startsOn || l.endsOn || l.utmCampaign || l.utmMedium),
+                startsOn: l.startsOn,
+                endsOn: l.endsOn,
+                utmCampaign: l.utmCampaign,
+              }));
+            const resolvedTitle = loaded.post ? (loaded.post.title ?? '').trim() : (input.title ?? '').trim();
+            const resolvedText = loaded.post ? loaded.post.body.trim() : (input.text ?? '').trim();
+            if (candidates.length === 0 || (!resolvedTitle && !resolvedText)) {
+              return { suggestions: [] };
+            }
+            const ticket = drafts.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError(
+                'RATE_LIMITED',
+                429,
+                ticket.reason === 'busy'
+                  ? 'Đang chờ AI trả lời, hãy đợi xong rồi thử tiếp'
+                  : 'Đã dùng AI nhiều lần trong phút này, hãy thử lại sau ít phút',
+                { retryAfterSeconds: ticket.retryAfterSeconds },
+              );
+            }
+            const allowedIds = new Set(candidates.map((c) => c.id));
+            try {
+              const result = await socialWriter.suggestLabels({
+                title: resolvedTitle || null,
+                text: resolvedText,
+                candidates,
+                language: input.language ?? 'vi',
+              });
+              const seen = new Set<string>();
+              const suggestions: { labelId: string; reason: string | null }[] = [];
+              for (const item of result.suggestions) {
+                if (!allowedIds.has(item.labelId) || seen.has(item.labelId)) continue;
+                seen.add(item.labelId);
+                suggestions.push({ labelId: item.labelId, reason: item.reason ?? null });
+                if (suggestions.length === 3) break;
+              }
+              return { suggestions };
+            } catch (error: unknown) {
+              refuseBudget(error);
+              console.error('[social-ai] suggestLabels failed', error instanceof Error ? error.name : typeof error);
+              throw new DomainError('AI_LABEL_SUGGEST_FAILED', 503, `${COWORKERS.marketing} chưa gợi ý được nhãn lúc này, hãy thử lại sau`);
             } finally {
               ticket.release();
             }

@@ -3,8 +3,8 @@
 // A campaign label (#1169) shows its dates and tags, and the post screen says where its channels do not follow them.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useEffect, useRef, useState } from 'react';
+import { useLocale, useTranslations } from 'use-intl';
 import { campaignFindings, isCampaign, type CampaignChannel, type CampaignFinding } from '@ludy/mod-social/contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -13,9 +13,13 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { cn } from '@ludy/ui/lib/utils';
+import { AiActionButton } from './ai-action-button.tsx';
+import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getConfig } from '../lib/auth.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { MAX_SOCIAL_FILTER_LABELS } from '../lib/social.ts';
 import { LABEL_COLORS, LABEL_SWATCH, LABEL_TONE, MAX_LABELS_PER_POST, labelsOf, toggleLabel, type LabelColor } from '../lib/social-labels.ts';
 
@@ -237,6 +241,164 @@ function GroupedLabelToggles({
   );
 }
 
+type LabelSuggestionItem = Awaited<ReturnType<typeof client.social.posts.suggestLabels>>['suggestions'][number];
+
+// Metered Uy label suggestions (#10318): shared across Composer, QuickTagPopover, and LabelPicker.
+// Hidden completely when AI is off, never queries orpc.ai.meter directly (uses AiActionButton for pre-click gating),
+// and never auto-applies labels until the user explicitly clicks a suggested label chip.
+function UyLabelSuggestions({
+  postId,
+  postText,
+  postTitle,
+  all,
+  current,
+  disabled,
+  onAccept,
+}: {
+  postId?: string | undefined;
+  postText?: string | undefined;
+  postTitle?: string | null | undefined;
+  all: readonly SocialLabel[];
+  current: readonly string[];
+  disabled: boolean;
+  onAccept: (id: string) => void;
+}) {
+  const t = useTranslations('social.labels');
+  const tSurface = useTranslations('proposalSurface');
+  const locale = useLocale();
+  const marketingName = useCoworkerNames().marketing;
+  const [panelState, setPanelState] = useState<'idle' | 'empty' | 'ready'>('idle');
+  const [suggestions, setSuggestions] = useState<readonly LabelSuggestionItem[]>([]);
+  const activePostIdRef = useRef(postId);
+  activePostIdRef.current = postId;
+  const suggest = useMutation({
+    mutationFn: async () => {
+      const requestedPostId = postId;
+      const trimmedText = (postText ?? '').trim().slice(0, 20_000);
+      const trimmedTitle = (postTitle ?? '').trim().slice(0, 500);
+      const data = await client.social.posts.suggestLabels({
+        ...(requestedPostId
+          ? { postId: requestedPostId }
+          : {
+              ...(trimmedText ? { text: trimmedText } : {}),
+              ...(trimmedTitle ? { title: trimmedTitle } : {}),
+            }),
+        excludeIds: current.slice(0, MAX_LABELS_PER_POST),
+        language: locale === 'en' ? 'en' : 'vi',
+      });
+      return { requestedPostId, data };
+    },
+    onSuccess: ({ requestedPostId, data }) => {
+      if (requestedPostId !== activePostIdRef.current) return;
+      setSuggestions(data.suggestions);
+      setPanelState(data.suggestions.length > 0 ? 'ready' : 'empty');
+    },
+  });
+  const resetSuggest = suggest.reset;
+  useEffect(() => {
+    setPanelState('idle');
+    setSuggestions([]);
+    resetSuggest();
+  }, [postId, resetSuggest]);
+
+  if (getConfig().aiEnabled !== true) return null;
+  if (all.length === 0 || current.length >= MAX_LABELS_PER_POST) return null;
+  const hasRemaining = all.some((label) => !current.includes(label.id));
+  if (!hasRemaining) return null;
+  const labelById = new Map(all.map((label) => [label.id, label]));
+
+  const hasContent = Boolean((postText ?? '').trim() || (postTitle ?? '').trim());
+  const resolved = suggestions.flatMap((item) => {
+    if (current.includes(item.labelId)) return [];
+    const label = labelById.get(item.labelId);
+    return label ? [{ label, reason: item.reason }] : [];
+  });
+  const showSurface = panelState === 'empty' || (panelState === 'ready' && resolved.length > 0);
+
+  const dismiss = () => {
+    setPanelState('idle');
+    setSuggestions([]);
+  };
+
+  const accept = (labelId: string) => {
+    onAccept(labelId);
+    const next = suggestions.filter((item) => item.labelId !== labelId);
+    setSuggestions(next);
+    if (next.length === 0) setPanelState('idle');
+  };
+
+  return (
+    <div className="space-y-2" data-testid="uy-label-suggestions">
+      <AiActionButton
+        type="button"
+        aiModule="social"
+        variant="outline"
+        size="sm"
+        data-testid="uy-label-suggest-btn"
+        className="max-md:min-h-11"
+        loading={suggest.isPending}
+        disabled={disabled || suggest.isPending || (!postId && !hasContent)}
+        onClick={() => suggest.mutate()}
+      >
+        {t('suggestBtn', { name: marketingName })}
+      </AiActionButton>
+      {suggest.error && <ErrorText>{errorMessage(suggest.error)}</ErrorText>}
+      <div role="status" aria-live="polite" aria-atomic="false" data-testid="uy-label-suggest-status">
+        {showSurface && (
+          <ProposalSurface proposed className="space-y-2.5 p-3" data-testid="uy-label-suggest-surface">
+            <CoworkerAttribution
+              coworker="marketing"
+              showRole={false}
+              badgeLabel={tSurface('draftLabels.suggestedBy', { name: marketingName })}
+              badgeVariant="proposal"
+              tag="ai"
+              aside={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="uy-label-suggest-dismiss"
+                  className="h-7 px-2 text-xs max-md:min-h-11"
+                  onClick={dismiss}
+                >
+                  {t('suggestDismiss')}
+                </Button>
+              }
+            />
+            {panelState === 'empty' ? (
+              <p className="text-xs text-muted-foreground" data-testid="uy-label-suggest-empty">
+                {t('suggestEmpty', { name: marketingName })}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">{t('suggestHint')}</p>
+                <div className="flex flex-col gap-1.5">
+                  {resolved.map(({ label, reason }) => (
+                    <div key={label.id} className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="uy-label-accept"
+                        data-label-id={label.id}
+                        aria-label={t('suggestApply', { name: label.name })}
+                        disabled={disabled}
+                        onClick={() => accept(label.id)}
+                        className="inline-flex items-center rounded-4xl max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50"
+                      >
+                        <LabelChip label={label} className="cursor-pointer hover:opacity-85" />
+                      </button>
+                      {reason && <span className="text-xs text-muted-foreground">{reason}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </ProposalSurface>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // The post screen's labels: every label of the org grouped by campaign vs content tag, and a quick way to add a new one.
 // onPut: a label was turned on (#1169), so the screen may fill its empty UTM fields from a campaign label; it answers
 // whether it did, and the picker then says the change waits to be saved.
@@ -305,6 +467,7 @@ export function LabelPicker({
           ) : (
             <GroupedLabelToggles all={all} current={current} disabled={save.isPending || create.isPending} onToggle={toggle} />
           )}
+          <UyLabelSuggestions postId={postId} all={all} current={current} disabled={save.isPending || create.isPending} onAccept={toggle} />
           <form
             className="flex gap-2"
             onSubmit={(e) => {
@@ -336,12 +499,16 @@ export function LabelPicker({
 export function ComposeLabelPicker({
   slug,
   labelIds,
+  postText,
+  postTitle,
   disabled = false,
   onChange,
   onPut,
 }: {
   slug: string;
   labelIds: readonly string[];
+  postText?: string | undefined;
+  postTitle?: string | null | undefined;
   disabled?: boolean | undefined;
   onChange: (next: string[]) => void;
   onPut?: ((label: SocialLabel) => void) | undefined;
@@ -393,6 +560,7 @@ export function ComposeLabelPicker({
           ) : (
             <GroupedLabelToggles all={all} current={labelIds} disabled={busy} onToggle={toggle} />
           )}
+          <UyLabelSuggestions postText={postText} postTitle={postTitle} all={all} current={labelIds} disabled={busy} onAccept={toggle} />
           {staleIds.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {staleIds.map((id) => (
@@ -528,6 +696,7 @@ export function QuickTagPopover({
         ) : (
           <GroupedLabelToggles all={labels} current={current} disabled={busy} onToggle={toggle} />
         )}
+        <UyLabelSuggestions postId={postId} all={labels} current={current} disabled={busy} onAccept={toggle} />
         <form
           className="flex gap-1.5 border-t pt-2.5"
           onSubmit={(e) => {

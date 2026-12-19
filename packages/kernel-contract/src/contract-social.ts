@@ -330,6 +330,24 @@ export const socialContract = {
     suggestHashtags: oc
       .input(z.strictObject({ text: z.string().trim().min(1).max(20_000), connectionId: zId.optional(), language: z.enum(['vi', 'en']), exclude: z.array(z.string().max(100)).max(50) }))
       .output(z.object({ hashtags: z.array(z.string()) })),
+    // Existing org labels Uy suggests for a draft or saved post (#10318), tainted like every AI suggestion and metered
+    // through AI_FEATURES['social.label_suggest']. Never mutates post labels; the user accepts explicitly with one click.
+    suggestLabels: oc
+      .input(
+        z
+          .strictObject({
+            postId: zId.optional(),
+            text: z.string().trim().max(20_000).optional(),
+            title: z.string().trim().max(500).nullable().optional(),
+            excludeIds: z.array(zId).max(10).optional(),
+            language: z.enum(['vi', 'en']).optional(),
+          })
+          .refine((v) => v.postId !== undefined || (v.text ?? '').length > 0 || (v.title ?? '').length > 0, {
+            message: 'postId or non-empty text/title required',
+            path: ['text'],
+          }),
+      )
+      .output(z.object({ suggestions: z.array(z.object({ labelId: zId, reason: z.string().nullable() })).max(3) })),
   },
   // How published posts did (S8): the latest capture of each variant published in the last days days (30 by default).
   metrics: {

@@ -28,6 +28,8 @@ export const AI_FEATURES = {
   'social.summary': 'social',
   // Uy operational coworker triage for BYO social listening & review items (#9894): strict closed-enum sentiment, plain-text reason, optional reply draft, CRM follow-up suggestion; zero DB writes.
   'social.listening_triage': 'social',
+  // Uy operational coworker label suggestions in Composer, QuickTagPopover, and LabelPicker (#10318): strict candidate ID intersection, max 3, zero DB writes.
+  'social.label_suggest': 'social',
   'crm.booking_schedule': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
