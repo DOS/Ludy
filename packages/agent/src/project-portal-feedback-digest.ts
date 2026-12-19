@@ -423,18 +423,18 @@ export function projectPortalFeedbackDigestPrompt(input: ProjectPortalFeedbackDi
 }
 
 const EN_NEGATED_OR_PENDING_APPROVAL_RE =
-  /\b(?:not|never|has\s+not|have\s+not|did\s+not|didn't|haven't|hasn't|not\s+yet|no|without|pending|awaiting|before|for(?:\s+your|\s+client)?|seeking|request(?:ing|ed)?)\s+(?:your\s+|client\s+|final\s+)?(?:approv(?:ed|al|ing)|sign(?:ed)?\s*off|accept(?:ed|ance))\b|\bto\s+(?:be\s+)?approv(?:ed|e)\b/giu;
+  /\b(?:0|zero|not|never|has\s+not|have\s+not|did\s+not|didn't|haven't|hasn't|not\s+yet|no|without|pending|awaiting|before|for(?:\s+your|\s+client)?|seeking|request(?:ing|ed)?)\s+(?:your\s+|client\s+|final\s+)?(?:(?:items?|deliverables?|feedback)\s+)?(?:approv(?:ed|als?|ing)|sign(?:ed)?\s*off|accept(?:ed|ance))\b|\bto\s+(?:be\s+)?approv(?:ed|e)\b/giu;
 const VI_NEGATED_OR_PENDING_APPROVAL_RE =
-  /(?:^|[^\p{L}])(?:chưa|không|chờ|đợi|trước\s+khi|để(?:\s+(?:anh\/chị|khách(?:\s+hàng)?))?|cần|xin)\s+(?:được\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt(?=$|[^\p{L}])|(?:^|[^\p{L}])(?:chưa|không)\s+đồng\s+ý\s+(?:duyệt|chốt)(?=$|[^\p{L}])/giu;
+  /(?:^|[^\p{L}\d])0\s+(?:(?:mục|hạng\s+mục|lượt|phản\s+hồi)\s+)?(?:đã\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt(?=$|[^\p{L}])|(?:^|[^\p{L}])(?:chưa|không|chờ|đợi|trước\s+khi|cần|xin|(?:để|nhờ|mời)(?:\s+(?:anh\/chị|anh|chị|bạn|quý\s+khách|khách(?:\s+hàng)?))?)\s+(?:được\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt(?=$|[^\p{L}])|(?:^|[^\p{L}])(?:chưa|không)\s+đồng\s+ý\s+(?:duyệt|chốt)(?=$|[^\p{L}])/giu;
 const EN_POSITIVE_APPROVAL_RE =
   /\b(?:approved|signed\s*off(?:\s+on)?|accepted\s+(?:the\s+|this\s+)?(?:deliverable|design|layout|work|draft|version|milestone|banner|page)|thank(?:s|\s+you)\s+for\s+(?:your\s+)?(?:approving|approval|signing\s*off)|confirm(?:ed|ing)?\s+(?:your\s+|the\s+)?approval|after\s+(?:your\s+)?approval)\b/iu;
 const VI_POSITIVE_APPROVAL_RE =
   /(?:^|[^\p{L}])(?:đã\s+(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt|xác\s+nhận\s+(?:phê\s+)?duyệt|đồng\s+ý\s+(?:duyệt|chốt)|cảm\s+ơn\s+[^.!?,]{0,40}(?:đã\s+)?(?:xác\s+nhận\s+)?(?:phê\s+)?duyệt|sau\s+khi\s+(?:phê\s+)?duyệt)(?=$|[^\p{L}])/iu;
 
 const EN_NEGATED_REVISION_RE =
-  /\b(?:no|not|never|without|zero)\s+(?:further\s+)?(?:changes?\s+requested|revisions?\s+(?:requested|needed|required)|edits?\s+needed|rejection)\b/giu;
+  /\b(?:0|zero|no|not|never|without)\s+(?:further\s+)?(?:(?:items?|deliverables?|feedback)\s+)?(?:changes?\s+requested|change\s+requests?|revisions?\s+(?:requests?|requested|needed|required)|revision\s+(?:requests?|notes?)|request(?:ed|ing)\s+(?:changes?|revisions?)|edits?\s+needed|rejection)\b/giu;
 const VI_NEGATED_REVISION_RE =
-  /(?:^|[^\p{L}])(?:không|chưa)\s+(?:có\s+|cần\s+)?(?:yêu\s+cầu\s+)?(?:chỉnh\s+sửa|sửa\s+lại|từ\s+chối)(?=$|[^\p{L}])/giu;
+  /(?:^|[^\p{L}\d])(?:0\s+(?:(?:mục|hạng\s+mục|phản\s+hồi)\s+)?|(?:không|chưa)\s+(?:có\s+|cần\s+)?)(?:yêu\s+cầu\s+)?(?:chỉnh\s+sửa|sửa\s+lại|từ\s+chối)(?=$|[^\p{L}])/giu;
 const EN_POSITIVE_REVISION_RE =
   /\b(?:requested?\s+(?:changes?|revisions?|edits?|updates?)|ask(?:ed|ing)\s+for\s+(?:changes?|revisions?|edits?)|changes?\s+requested|revision\s+(?:request|notes?)|rejected(?:\s+the|\s+this)?|did\s+not\s+approve|not\s+approved|has\s+not\s+approved)\b|^\s*revise\b/iu;
 const VI_POSITIVE_REVISION_RE =
@@ -471,7 +471,7 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = {
 };
 
 const COUNT_NUM_PATTERN =
-  '(?:\\d{1,3}|zero|no|one|two|three|four|five|six|seven|eight|nine|ten|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)';
+  '(?:\\d+|zero|no|one|two|three|four|five|six|seven|eight|nine|ten|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)';
 
 const COUNT_MENTION_PATTERNS: ReadonlyArray<{
   field: keyof ProjectPortalFeedbackDigestCounts;
@@ -501,14 +501,14 @@ const COUNT_MENTION_PATTERNS: ReadonlyArray<{
   {
     field: 'unreplied',
     re: new RegExp(
-      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:unreplied(?:\\s+(?:items?|feedback|messages?))?|items?\\s+awaiting\\s+reply|(?:(?:mục|phản\\s+hồi)\\s+)?chưa\\s+(?:trả\\s+lời|phản\\s+hồi))(?=$|[^\\p{L}\\d])`,
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:unreplied(?:\\s+(?:items?|feedback|messages?))?|items?\\s+awaiting\\s+reply|(?:(?:mục|phản\\s+hồi)\\s+)?chưa\\s+(?:được\\s+)?(?:trả\\s+lời|phản\\s+hồi))(?=$|[^\\p{L}\\d])`,
       'giu',
     ),
   },
   {
     field: 'total',
     re: new RegExp(
-      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:(?:total\\s+|recent\\s+|latest\\s+)?(?:client\\s+)?feedback\\s+items?|(?:total\\s+|recent\\s+|latest\\s+)?client\\s+feedback|(?:tổng\\s+)?phản\\s+hồi(?:\\s+(?:từ\\s+khách\\s+hàng|khách\\s+hàng|gần\\s+nhất))?)(?!\\s+(?:chưa\\s+(?:trả\\s+lời|phản\\s+hồi)|đã\\s+(?:trả\\s+lời|phản\\s+hồi)|awaiting\\s+reply|unreplied|replied))(?=$|[^\\p{L}\\d])`,
+      `(?:^|[^\\p{L}\\d])(${COUNT_NUM_PATTERN})\\s+(?:(?:total\\s+|recent\\s+|latest\\s+)?(?:client\\s+)?feedback\\s+items?|(?:total\\s+|recent\\s+|latest\\s+)?client\\s+feedback|(?:tổng\\s+)?phản\\s+hồi(?:\\s+(?:từ\\s+khách\\s+hàng|khách\\s+hàng|gần\\s+nhất))?)(?!\\s+(?:chưa\\s+(?:được\\s+)?(?:trả\\s+lời|phản\\s+hồi)|đã\\s+(?:được\\s+)?(?:trả\\s+lời|phản\\s+hồi)|đã\\s+(?:xác\\s+nhận\\s+)?(?:phê\\s+)?duyệt|yêu\\s+cầu\\s+(?:chỉnh\\s+)?sửa|cần\\s+(?:chỉnh\\s+)?sửa|góp\\s+ý|nhận\\s+xét|awaiting\\s+reply|unreplied|replied|approved|requesting\\s+(?:changes?|revisions?)|with\\s+(?:changes?|revisions?)|changes?\\s+requested|revisions?|pending))(?=$|[^\\p{L}\\d])`,
       'giu',
     ),
   },
@@ -545,7 +545,7 @@ function hasExplicitRevisionVerdictClaim(raw: string): boolean {
 
 function parseCountToken(token: string): number | null {
   const normalized = token.toLowerCase();
-  if (/^\d{1,3}$/.test(normalized)) return Number.parseInt(normalized, 10);
+  if (/^\d+$/.test(normalized)) return Number.parseInt(normalized, 10);
   const mapped = NUMBER_WORDS[normalized];
   return mapped === undefined ? null : mapped;
 }

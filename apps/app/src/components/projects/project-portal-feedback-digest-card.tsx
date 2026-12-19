@@ -201,6 +201,7 @@ export function ProjectPortalFeedbackDigestCard({
   const resetCreateTaskMutation = createTaskMutation.reset;
 
   useEffect(() => {
+    activeSelectionRef.current = selectionKey;
     digestRequestSeqRef.current += 1;
     pendingIdempotencyRef.current = null;
     setPendingDigestSeq(null);
@@ -213,6 +214,10 @@ export function ProjectPortalFeedbackDigestCard({
     setCreatingFeedbackId(null);
     resetDigestMutation();
     resetCreateTaskMutation();
+    return () => {
+      activeSelectionRef.current = '';
+      digestRequestSeqRef.current += 1;
+    };
   }, [selectionKey, resetDigestMutation, resetCreateTaskMutation]);
 
   const fallbackNotice = useMemo(() => {

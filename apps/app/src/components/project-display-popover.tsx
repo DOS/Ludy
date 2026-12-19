@@ -134,8 +134,9 @@ function isDisplayCustomized({
     const calendarCancelledCustomized = Boolean(onIncludeCancelledChange && includeCancelled);
     return !prefs.showCompleted || calendarPropsCustomized || calendarCancelledCustomized;
   }
+  const effectivePrefs = view === 'table' ? { ...prefs, density: 'comfortable' as const } : prefs;
   return (
-    hasNonDefaultDisplayPrefs(prefs) ||
+    hasNonDefaultDisplayPrefs(effectivePrefs) ||
     Boolean(onSortChange && sortValue) ||
     Boolean(sortByCustomFieldId) ||
     Boolean(view === 'table' && hasCustomTableColumns) ||
@@ -166,6 +167,7 @@ export function ProjectDisplayPanel({
   const isBoardView = view === 'board';
   const showGroupingControls = !isTimelineView && !isCalendarView;
   const showSwimlanes = view === undefined || view === 'board';
+  const showDensityControls = view === undefined || view === 'board' || view === 'list';
   const groupOptions = isBoardView ? BOARD_GROUP_BY_OPTIONS : PROJECT_GROUP_BY_VALUES;
   const effectiveGroupValue: ProjectGroupBy =
     isBoardView && prefs.groupBy === 'none' ? 'status' : prefs.groupBy;
@@ -293,36 +295,38 @@ export function ProjectDisplayPanel({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="shrink-0 text-xs text-muted-foreground">{t('display.density')}</span>
-            <div
-              role="group"
-              aria-label={t('display.density')}
-              data-testid="display-density-group"
-              className="inline-flex w-40 rounded-md border border-border bg-muted/40 p-0.5"
-            >
-              {PROJECT_DISPLAY_DENSITIES.map((option) => {
-                const active = prefs.density === option;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    aria-pressed={active}
-                    data-testid={`display-density-${option}`}
-                    onClick={() => actions.setDensity?.(option)}
-                    className={cn(
-                      'inline-flex min-h-11 flex-1 items-center justify-center rounded-sm px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
-                      active
-                        ? 'bg-background text-foreground shadow-2xs'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {t(DENSITY_LABEL_KEYS[option])}
-                  </button>
-                );
-              })}
+          {showDensityControls && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="shrink-0 text-xs text-muted-foreground">{t('display.density')}</span>
+              <div
+                role="group"
+                aria-label={t('display.density')}
+                data-testid="display-density-group"
+                className="inline-flex w-40 rounded-md border border-border bg-muted/40 p-0.5"
+              >
+                {PROJECT_DISPLAY_DENSITIES.map((option) => {
+                  const active = prefs.density === option;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      aria-pressed={active}
+                      data-testid={`display-density-${option}`}
+                      onClick={() => actions.setDensity?.(option)}
+                      className={cn(
+                        'inline-flex min-h-11 flex-1 items-center justify-center rounded-sm px-2 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-7',
+                        active
+                          ? 'bg-background text-foreground shadow-2xs'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {t(DENSITY_LABEL_KEYS[option])}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {sortOptions && sortOptions.length > 0 && onSortChange && (
             <div className="flex items-center justify-between gap-2">

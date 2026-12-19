@@ -430,7 +430,7 @@ suite('projects wave 19A slice 4 @Vy client portal feedback digest (#8704)', () 
         fromDigest: true,
         tainted: false,
       }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
 
     const converted = await exec<{ taskId: string; projectTaskId: string; taskKey: string | null }>(
       memberA.userId,

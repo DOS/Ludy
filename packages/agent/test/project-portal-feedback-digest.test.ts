@@ -500,5 +500,76 @@ describe('@Vy client portal feedback & revision digest (#8704)', () => {
     );
     expect(validFutureApprovalDraft).not.toBeNull();
     expect(validFutureApprovalDraft?.items).toHaveLength(1);
+
+    // 6) Zero-count summaries, verdict-qualified total phrases, and polite VI future-approval drafts MUST remain valid
+    const validZeroCountEn = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Portal has 0 approved items and 2 feedback items requesting changes in the latest up to 60 feedback items.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to adjust mobile subtitle contrast.',
+            suggestedTaskTitle: 'Adjust mobile subtitle contrast',
+            draftReply: 'Thanks for the note, we will share a revised build soon.',
+          },
+        ],
+      },
+      noApprovedInput,
+    );
+    expect(validZeroCountEn).not.toBeNull();
+
+    const validZeroCountAndPoliteVi = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Cổng có 0 mục đã duyệt, 2 phản hồi yêu cầu chỉnh sửa và 2 phản hồi chưa được trả lời.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Anh Tuấn cần đổi màu chữ tiêu đề phụ trên điện thoại.',
+            suggestedTaskTitle: 'Điều chỉnh màu chữ tiêu đề phụ trên di động',
+            draftReply: 'Chào Anh Tuấn, nhóm sẽ sửa màu chữ và gửi lại để anh xác nhận duyệt sớm nhé.',
+          },
+        ],
+      },
+      { ...noApprovedInput, locale: 'vi' },
+    );
+    expect(validZeroCountAndPoliteVi).not.toBeNull();
+
+    const onlyApprovedInput: ProjectPortalFeedbackDigestInput = {
+      ...SAMPLE_INPUT,
+      locale: 'vi',
+      feedback: SAMPLE_INPUT.feedback.filter((fb) => fb.verdict === 'approved'),
+    };
+    const validZeroRevisionVi = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'Có 0 yêu cầu chỉnh sửa và 1 phản hồi đã duyệt.',
+        items: [
+          {
+            sourceFeedbackId: FB_APPROVED,
+            issueSummary: 'Chị Mai đã duyệt bố cục trang chủ.',
+            suggestedTaskTitle: 'Chốt bàn giao trang chủ',
+            draftReply: 'Cảm ơn Chị Mai đã xác nhận duyệt bố cục.',
+          },
+        ],
+      },
+      onlyApprovedInput,
+    );
+    expect(validZeroRevisionVi).not.toBeNull();
+
+    // 7) 4+ digit hallucinated counts MUST also be caught and refused
+    const fourDigitHallucination = verifyProjectPortalFeedbackDigestOutput(
+      {
+        summary: 'There are 1000 revision requests awaiting review.',
+        items: [
+          {
+            sourceFeedbackId: FB_UNREPLIED_CHANGES,
+            issueSummary: 'Client asked to brighten mobile subtitle contrast.',
+            suggestedTaskTitle: 'Improve mobile subtitle contrast',
+            draftReply: 'Thanks for the feedback, we will update it soon.',
+          },
+        ],
+      },
+      { ...SAMPLE_INPUT, locale: 'en' },
+    );
+    expect(fourDigitHallucination).toBeNull();
   });
 });

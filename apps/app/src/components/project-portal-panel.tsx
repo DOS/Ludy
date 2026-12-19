@@ -226,7 +226,6 @@ export function ProjectPortalPanelView({
   useEffect(() => {
     setAllowedEmailsDraft(allowedEmailsKey);
     setAllowedEmailsError(null);
-    setPendingReplyOverwrite(null);
   }, [activeLink?.id, allowedEmailsKey]);
 
   useEffect(() => {
@@ -244,6 +243,7 @@ export function ProjectPortalPanelView({
     setUpdateAiAssisted(false);
     setVyNoticeState(null);
     setResolvingFeedbackId(initialResolvingFeedbackId);
+    setPendingReplyOverwrite(null);
   }, [activeLink?.id]);
 
   const invalidate = (ctx?: PortalOrgEpochContext) => {

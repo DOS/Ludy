@@ -2602,7 +2602,7 @@ export function ProjectBoardView({
         tabIndex={rowKbdActive ? 0 : -1}
         className={`project-list-row vt-card group flex min-h-11 flex-wrap items-center justify-between gap-2 ${
           isCompact ? 'px-3 py-1.5 md:min-h-9 md:px-2.5 md:py-1' : 'px-3 py-1.5'
-        } transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:flex-nowrap ${
+        } transition-colors hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none sm:flex-nowrap ${
           pendingCreate ? 'opacity-85' : ''
         } ${
           indentedChild ? 'border-l-2 border-l-primary/40 bg-muted/10 pl-8' : ''

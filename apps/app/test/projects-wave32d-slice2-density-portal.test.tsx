@@ -10,7 +10,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
 import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -177,6 +176,13 @@ vi.mock('@ludy/ui/components/dialog', () => {
   };
 });
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const { ProjectPortalFeedbackDigestCard } = await import(
   '../src/components/projects/project-portal-feedback-digest-card.tsx'
 );
@@ -266,20 +272,31 @@ function makeDigestResult(
 
 function makePortalLinkList(): ProjectPortalLinkListResult {
   return {
+    projectId: PROJECT_1,
     canWrite: true,
+    canManage: true,
     clientTitleRequiredTaskIds: [],
     links: [
       {
         id: LINK_1,
         projectId: PROJECT_1,
         label: 'Cổng Khách Hàng A',
-        active: true,
-        otpRequired: false,
-        feedbackEnabled: true,
-        allowedEmails: [],
-        expiresAt: '2027-01-15T00:00:00.000Z',
-        lastAccessedAt: null,
         brand: null,
+        allowedEmails: [],
+        allowClientFeedback: true,
+        showDueDate: true,
+        state: 'live',
+        expiresAt: '2027-01-15T00:00:00.000Z',
+        revokedAt: null,
+        createdBy: '00000000-0000-4000-8000-000000000099',
+        createdByName: 'Minh',
+        canManage: true,
+        approvalSummary: {
+          total: 2,
+          approved: 1,
+          changesRequested: 1,
+          pending: 0,
+        },
         createdAt: '2026-12-01T00:00:00.000Z',
         updatedAt: '2026-12-01T00:00:00.000Z',
         tasks: [],
@@ -288,15 +305,18 @@ function makePortalLinkList(): ProjectPortalLinkListResult {
           {
             id: FB_1,
             portalLinkId: LINK_1,
+            projectId: PROJECT_1,
             portalTaskId: null,
             verdict: 'changes_requested',
             authorName: 'Anh Tuấn',
-            authorEmail: null,
             body: 'Đổi màu nút đăng ký trên mobile.',
+            tainted: true,
             replyBody: null,
             repliedBy: null,
             repliedByName: null,
             repliedAt: null,
+            replyCount: 0,
+            replyUpdatedAt: null,
             resolutionStatus: 'open',
             resolutionNote: null,
             resolvedBy: null,
@@ -309,15 +329,18 @@ function makePortalLinkList(): ProjectPortalLinkListResult {
           {
             id: FB_2,
             portalLinkId: LINK_1,
+            projectId: PROJECT_1,
             portalTaskId: null,
             verdict: 'approved',
             authorName: 'Chị Mai',
-            authorEmail: null,
             body: 'Bố cục rõ ràng, đồng ý duyệt.',
+            tainted: true,
             replyBody: null,
             repliedBy: null,
             repliedByName: null,
             repliedAt: null,
+            replyCount: 0,
+            replyUpdatedAt: null,
             resolutionStatus: 'open',
             resolutionNote: null,
             resolvedBy: null,
