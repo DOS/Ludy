@@ -185,7 +185,7 @@ function syncPermissionActionButtonsDisabled(busy: boolean): void {
   for (const id of PERMISSION_ACTION_BUTTON_IDS) {
     const btn = document.getElementById(id) as HTMLButtonElement | null;
     if (!btn) continue;
-    btn.disabled = busy;
+    btn.disabled = busy || (starting && id !== 'meetings-off');
     if (busy) btn.setAttribute('aria-busy', 'true');
     else btn.removeAttribute?.('aria-busy');
   }
@@ -278,6 +278,14 @@ let serverModules: { apiAddress: string; promise: Promise<readonly string[] | nu
 // this org until org switch or sign-out.
 let strictOrg = false;
 const CONFIG_DISCOVERY_TIMEOUT_MS = 3_000;
+const TITLE_MAX_CODE_POINTS = 200;
+const CONTROL_OR_BIDI_GLOBAL_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\u2028\u2029]+/gu;
+
+function sanitizeFillTitle(raw: string): string {
+  const cleaned = raw.toWellFormed().replace(CONTROL_OR_BIDI_GLOBAL_RE, '');
+  const codePoints = Array.from(cleaned);
+  return codePoints.length <= TITLE_MAX_CODE_POINTS ? cleaned : codePoints.slice(0, TITLE_MAX_CODE_POINTS).join('');
+}
 const STOP_NOTICES = new Set<string>([T.uploaded, T.uploadFailed, T.stopFailed, T.recordingIdle]);
 // Cache definitive non-owned checks per popup open so secondary re-renders never re-query the same meetingId (#4725, #10009).
 const verifiedLegacyChecked = new Set<string>();
@@ -1058,7 +1066,7 @@ async function render(): Promise<void> {
         root.replaceChildren(shell);
         for (const run of pass.onMount.splice(0)) run();
       }
-      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec), takeNoticeBanner)));
+      view.append(...(await signedInView(state, pass.onMount, tabs[0], Boolean(initRec), takeNoticeBanner, pass.isCurrent)));
     }
     if (!pass.isCurrent()) return null;
     return () => {
@@ -1190,6 +1198,7 @@ async function signedInView(
   currentTab?: chrome.tabs.Tab | undefined,
   hasInitRecording = false,
   takeNoticeBanner: () => Node | null = () => null,
+  isCurrent: () => boolean = () => true,
 ): Promise<Node[]> {
   const account = activeAccount(state);
   if (!account) return [];
@@ -1377,7 +1386,7 @@ async function signedInView(
       }
       await saveState(area, next);
       if (!STOP_NOTICES.has(notice)) notice = T.loadFailed;
-      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording, takeNoticeBanner);
+      if (activeAccount(next)) return await signedInView(next, onMount, currentTab, hasInitRecording, takeNoticeBanner, isCurrent);
       const recovery = await renderRecoveryBanners(next, null, onMount);
       const banner = takeNoticeBanner();
       return [...recovery.nodes, ...(banner ? [banner] : []), ...signInView(next)];
@@ -1495,6 +1504,7 @@ async function signedInView(
         hasNotes && !recovery.hasRecording,
         { ...(currentTab ? { currentTab } : {}), detectedTab, extractedRoomTitle },
         useMeetingsBanner ? takeNoticeBanner : undefined,
+        isCurrent,
       )
     : [];
   const notesNodes = hasNotes
@@ -1936,6 +1946,7 @@ async function meetingsView(
   hideHeading = false,
   liveCall: LiveCallProbe = { detectedTab: null, extractedRoomTitle: null },
   takeNoticeBanner: () => Node | null = () => null,
+  isCurrent: () => boolean = () => true,
 ): Promise<Node[]> {
   if (hasActiveRecording) return [];
   const out: Node[] = [h('h2', { class: hideHeading ? 'sr-only' : undefined }, T.meetings)];
@@ -1962,7 +1973,7 @@ async function meetingsView(
           {
             class: 'primary btn-block btn-lg',
             id: 'meetings-on',
-            disabled: permissionActionBusy,
+            disabled: permissionActionBusy || starting,
             'aria-busy': permissionActionBusy ? 'true' : undefined,
             onclick: () => void turnOn(),
           },
@@ -2045,7 +2056,7 @@ async function meetingsView(
             type: 'button',
             class: 'btn-secondary btn-sm btn-block',
             id: 'enable-auto-detect',
-            disabled: permissionActionBusy,
+            disabled: permissionActionBusy || starting,
             'aria-busy': permissionActionBusy ? 'true' : undefined,
             onclick: () => void enableAutoDetect(),
           },
@@ -2128,13 +2139,24 @@ async function meetingsView(
     }
   };
 
-  const clearInlineRedetectStatus = () => {
-    if (!redetectStatus) return;
-    redetectStatus = '';
-    const statusEl = document.getElementById('live-redetect-status');
-    if (statusEl) {
-      statusEl.textContent = '';
-      statusEl.hidden = true;
+  const cancelInlineRedetect = () => {
+    const wasBusy = redetectBusy;
+    const hadStatus = Boolean(redetectStatus);
+    resetRedetectState();
+    if (wasBusy) {
+      const redetectBtn = document.getElementById('live-redetect') as HTMLButtonElement | null;
+      if (redetectBtn) {
+        redetectBtn.disabled = starting;
+        redetectBtn.textContent = T.liveRedetect;
+        redetectBtn.removeAttribute?.('aria-busy');
+      }
+    }
+    if (hadStatus) {
+      const statusEl = document.getElementById('live-redetect-status');
+      if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.hidden = true;
+      }
     }
   };
   const title = h('input', { type: 'text', id: 'title', value: draft.title, maxlength: '200', placeholder: T.meetingTitlePlaceholder });
@@ -2142,7 +2164,7 @@ async function meetingsView(
     draft.title = title.value;
     titleEditedByUser = true;
     titleAutoFilledFallback = false;
-    clearInlineRedetectStatus();
+    cancelInlineRedetect();
     syncStartDisabled();
   });
   const quickTitleBtn = h(
@@ -2157,7 +2179,7 @@ async function meetingsView(
         titleEditedByUser = true;
         titleAutoFilledFallback = false;
         title.value = draft.title;
-        clearInlineRedetectStatus();
+        cancelInlineRedetect();
         syncStartDisabled();
         title.focus();
       },
@@ -2275,7 +2297,7 @@ async function meetingsView(
 
   const linkTargetFields: Node[] = [];
   if (me.scopes.includes('meetings')) {
-    const linkKey = `${state.apiAddress}\0${me.orgId}\0${token}`;
+    const linkKey = `${state.apiAddress}\0${me.orgId}\0${me.tokenId}`;
     if (linkTargetsRead?.key !== linkKey) {
       const promise = createClient(state.apiAddress, token)
         .linkTargets({ signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS) })
@@ -2290,39 +2312,52 @@ async function meetingsView(
     const targets = await currentLinkRead.promise;
     if (!targets) {
       if (linkTargetsRead === currentLinkRead) linkTargetsRead = null;
-    } else if (linkTargetsRead === currentLinkRead) {
-      resolvedLinkTargets = targets;
-      if (draft.projectId && !targets.projects.some((p) => p.id === draft.projectId)) {
-        draft.projectId = '';
-      }
-      if (draft.partyId && !targets.parties.some((p) => p.id === draft.partyId)) {
-        draft.partyId = '';
-      }
-      if (targets.projects.length > 0) {
-        const projectSelect = h(
-          'select',
-          { id: 'link-project' },
-          h('option', { value: '' }, T.linkNone),
-          ...targets.projects.map((p) => h('option', { value: p.id, selected: draft.projectId === p.id }, p.name)),
-        );
-        projectSelect.addEventListener('change', () => {
-          draft.projectId = projectSelect.value;
-          syncOptionsSummary();
-        });
-        linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-project' }, T.linkProject), projectSelect));
-      }
-      if (targets.parties.length > 0) {
-        const partySelect = h(
-          'select',
-          { id: 'link-party' },
-          h('option', { value: '' }, T.linkNone),
-          ...targets.parties.map((p) => h('option', { value: p.id, selected: draft.partyId === p.id }, p.name)),
-        );
-        partySelect.addEventListener('change', () => {
-          draft.partyId = partySelect.value;
-          syncOptionsSummary();
-        });
-        linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-party' }, T.linkParty), partySelect));
+    } else if (linkTargetsRead === currentLinkRead && isCurrent()) {
+      const latestScope = await readActiveAccountScope();
+      const expectedScope: ActiveAccountScope = {
+        appAddress: state.appAddress,
+        apiAddress: state.apiAddress,
+        orgId: me.orgId,
+        tokenId: me.tokenId || null,
+      };
+      if (
+        linkTargetsRead === currentLinkRead &&
+        isCurrent() &&
+        isSameSignedInScope(expectedScope, latestScope)
+      ) {
+        resolvedLinkTargets = targets;
+        if (draft.projectId && !targets.projects.some((p) => p.id === draft.projectId)) {
+          draft.projectId = '';
+        }
+        if (draft.partyId && !targets.parties.some((p) => p.id === draft.partyId)) {
+          draft.partyId = '';
+        }
+        if (targets.projects.length > 0) {
+          const projectSelect = h(
+            'select',
+            { id: 'link-project' },
+            h('option', { value: '' }, T.linkNone),
+            ...targets.projects.map((p) => h('option', { value: p.id, selected: draft.projectId === p.id }, p.name)),
+          );
+          projectSelect.addEventListener('change', () => {
+            draft.projectId = projectSelect.value;
+            syncOptionsSummary();
+          });
+          linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-project' }, T.linkProject), projectSelect));
+        }
+        if (targets.parties.length > 0) {
+          const partySelect = h(
+            'select',
+            { id: 'link-party' },
+            h('option', { value: '' }, T.linkNone),
+            ...targets.parties.map((p) => h('option', { value: p.id, selected: draft.partyId === p.id }, p.name)),
+          );
+          partySelect.addEventListener('change', () => {
+            draft.partyId = partySelect.value;
+            syncOptionsSummary();
+          });
+          linkTargetFields.push(h('div', {}, h('label', { class: 'block', for: 'link-party' }, T.linkParty), partySelect));
+        }
       }
     }
   }
@@ -3106,7 +3141,7 @@ async function agendaView(
                   ? h('span', { class: 'agenda-countdown', 'data-tone': countdown.tone }, countdown.label)
                   : null,
               ),
-              h('button', { class: 'agenda-record btn-secondary btn-sm', onclick: () => void fillTitle(event.title) }, T.agendaRecord),
+              h('button', { class: 'agenda-record btn-secondary btn-sm', disabled: starting, onclick: () => void fillTitle(event.title) }, T.agendaRecord),
             ),
             prepItem ? renderAgendaPrepCard(prepItem, openUrl, todayIso, agendaScopeKey, !(sameScope && collapsedPrepIds.has(prepItem.agendaId))) : null,
           );
@@ -3166,7 +3201,8 @@ async function agendaView(
 
 // Puts the event's title in the recording form and nothing else: no consent is ticked, nothing starts.
 async function fillTitle(title: string): Promise<void> {
-  draft.title = title.slice(0, 200);
+  if (starting) return;
+  draft.title = sanitizeFillTitle(title);
   titleAutoFilled = true;
   titleEditedByUser = true;
   titleAutoFilledFallback = false;
@@ -3174,8 +3210,8 @@ async function fillTitle(title: string): Promise<void> {
   // A new meeting is a new notice: in strict orgs the member confirms it again, whatever they ticked for an earlier one.
   draft.consentAgreed = false;
   agendaNote = strictOrg ? T.agendaFilled : T.agendaFilledReady;
-  await render();
-  document.getElementById('title')?.focus();
+  await render().catch(() => undefined);
+  if (!starting) document.getElementById('title')?.focus();
 }
 
 function lostView(lost: LostState, scopeMatch: ScopeMatch): Node[] {
@@ -3250,12 +3286,16 @@ async function dismissLost(): Promise<void> {
 }
 
 async function turnOn(): Promise<void> {
-  if (permissionActionBusy) return;
+  if (permissionActionBusy || starting) return;
   permissionActionBusy = true;
   syncPermissionActionButtonsDisabled(true);
   notice = '';
   try {
-    await activeTab.captureBaseline(chrome.permissions);
+    const [beforeScope] = await Promise.all([
+      readActiveAccountScope(),
+      activeTab.captureBaseline(chrome.permissions),
+    ]);
+    if (!beforeScope || beforeScope.orgId === null) return;
     const feature = FEATURES.find((f) => f.id === 'meetings')!;
     // The browser asks for tab capture, offscreen, activeTab, scripting, and the 4 pinned meeting origins on this click.
     const granted = await chrome.permissions
@@ -3265,12 +3305,24 @@ async function turnOn(): Promise<void> {
       })
       .catch(() => false);
     activeTab.onMeetingsEnabled(granted);
+    const afterPromptScope = await readActiveAccountScope();
+    if (!isSameSignedInScope(beforeScope, afterPromptScope)) {
+      return;
+    }
     if (!granted) {
       notice = T.permissionDenied;
     } else {
-      await saveState(area, withFeature(await loadState(area), 'meetings', true));
+      const latest = await loadState(area);
+      if (!isSameSignedInScope(beforeScope, accountScopeFromState(latest))) {
+        return;
+      }
+      await saveState(area, withFeature(latest, 'meetings', true));
       // The microphone prompt cannot show in an offscreen document: the member answers it once on a page of the extension.
       const mic = await navigator.permissions.query({ name: 'microphone' as PermissionName }).catch(() => null);
+      const afterMicScope = await readActiveAccountScope();
+      if (!isSameSignedInScope(beforeScope, afterMicScope)) {
+        return;
+      }
       if (mic?.state !== 'granted') {
         await chrome.tabs.create({ url: chrome.runtime.getURL('mic.html') }).catch(() => undefined);
       }
@@ -3280,7 +3332,7 @@ async function turnOn(): Promise<void> {
   } finally {
     permissionActionBusy = false;
     syncPermissionActionButtonsDisabled(false);
-    await render();
+    await render().catch(() => undefined);
   }
 }
 
@@ -3296,7 +3348,10 @@ async function redetectMeetingTitle(): Promise<void> {
     btn.setAttribute('aria-busy', 'true');
   }
   cachedRoomTitle = null;
+  let beforeScope: ActiveAccountScope | null = null;
   try {
+    beforeScope = await readActiveAccountScope();
+    if (seq !== redetectOpSeq || starting) return;
     const tabs = (await chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => [])) ?? [];
     if (seq !== redetectOpSeq || starting) return;
     const tab = tabs[0];
@@ -3305,6 +3360,9 @@ async function redetectMeetingTitle(): Promise<void> {
       scripting: chrome.scripting,
     });
     if (seq !== redetectOpSeq || starting) return;
+    const afterScope = await readActiveAccountScope();
+    if (seq !== redetectOpSeq || starting) return;
+    if (!isSameSignedInScope(beforeScope, afterScope)) return;
     const detected = detectActiveMeetingTab(tab);
     if (detected && tab?.id !== undefined && tab.url) {
       cachedRoomTitle = { key: `${tab.id}\0${tab.url}`, title: extracted };
@@ -3333,8 +3391,11 @@ async function redetectMeetingTitle(): Promise<void> {
     }
   } catch {
     if (seq === redetectOpSeq && !starting) {
-      redetectStatus = T.liveRedetectNotFound;
-      redetectStatusTone = 'warn';
+      const afterScope = await readActiveAccountScope();
+      if (seq === redetectOpSeq && !starting && isSameSignedInScope(beforeScope, afterScope)) {
+        redetectStatus = T.liveRedetectNotFound;
+        redetectStatusTone = 'warn';
+      }
     }
   } finally {
     if (seq === redetectOpSeq) {
@@ -3347,27 +3408,35 @@ async function redetectMeetingTitle(): Promise<void> {
 }
 
 async function enableAutoDetect(): Promise<void> {
-  if (permissionActionBusy) return;
+  if (permissionActionBusy || starting) return;
   permissionActionBusy = true;
   syncPermissionActionButtonsDisabled(true);
   notice = '';
   try {
+    const beforeScope = await readActiveAccountScope();
+    if (!beforeScope || beforeScope.orgId === null) return;
     const granted = await chrome.permissions
       .request({
         permissions: [...MEETINGS_OPTIONAL_PERMISSIONS],
         origins: [...MEETINGS_OPTIONAL_HOST_PERMISSIONS],
       })
       .catch(() => false);
+    const afterScope = await readActiveAccountScope();
+    if (!isSameSignedInScope(beforeScope, afterScope)) {
+      return;
+    }
     if (!granted) {
       notice = T.autoDetectPermissionDenied;
     } else {
       cachedRoomTitle = null;
       resetRedetectState();
     }
+  } catch {
+    // Keep permission controls recoverable if storage access fails transiently.
   } finally {
     permissionActionBusy = false;
     syncPermissionActionButtonsDisabled(false);
-    await render();
+    await render().catch(() => undefined);
   }
 }
 
@@ -3378,8 +3447,14 @@ async function turnOff(): Promise<void> {
   notice = '';
   try {
     resetStartInFlight();
-    await activeTab.captureBaseline(chrome.permissions);
+    const [beforeScope] = await Promise.all([
+      readActiveAccountScope(),
+      activeTab.captureBaseline(chrome.permissions),
+    ]);
     const current = await loadState(area);
+    if (!isSameSignedInScope(beforeScope, accountScopeFromState(current))) {
+      return;
+    }
     const remove = permissionsToRemove('meetings', current.enabled);
     const removeOrigins = originsToRemove('meetings');
     if (remove.length > 0 || removeOrigins.length > 0) {
@@ -3391,6 +3466,10 @@ async function turnOff(): Promise<void> {
         .catch(() => false);
     }
     await activeTab.onPermissionsRemoved(remove, chrome.permissions);
+    const afterScope = await readActiveAccountScope();
+    if (!isSameSignedInScope(beforeScope, afterScope)) {
+      return;
+    }
     cachedRoomTitle = null;
     strictOrg = false;
     noticeExpanded = false;
@@ -3402,13 +3481,17 @@ async function turnOff(): Promise<void> {
     draft.consentAgreed = false;
     await clearLastConsentMethod(area).catch(() => undefined);
     await clearLastSummaryTemplate(area).catch(() => undefined);
-    await saveState(area, withFeature(await loadState(area), 'meetings', false));
+    const latest = await loadState(area);
+    if (!isSameSignedInScope(beforeScope, accountScopeFromState(latest))) {
+      return;
+    }
+    await saveState(area, withFeature(latest, 'meetings', false));
   } catch {
     // Keep permission controls recoverable if storage access fails transiently.
   } finally {
     permissionActionBusy = false;
     syncPermissionActionButtonsDisabled(false);
-    await render();
+    await render().catch(() => undefined);
   }
 }
 
@@ -3430,10 +3513,17 @@ async function startRecording(): Promise<void> {
     redetectBtn.removeAttribute?.('aria-busy');
     redetectBtn.textContent = T.liveRedetect;
   }
+  const enableAutoDetectBtn = document.getElementById('enable-auto-detect') as HTMLButtonElement | null;
+  if (enableAutoDetectBtn) enableAutoDetectBtn.disabled = true;
   const clipperToggle = document.getElementById('clipper-toggle') as HTMLInputElement | null;
   if (clipperToggle) clipperToggle.disabled = true;
   let shouldRender = true;
   let revealStrictFocus = false;
+  let beforeScope: ActiveAccountScope | null = null;
+  const isSameScope = async (): Promise<boolean> => {
+    const afterScope = await readActiveAccountScope();
+    return isSameSignedInScope(beforeScope, afterScope);
+  };
   try {
     const resolved = resolveStartConsent(draft, strictOrg);
     const blocker = consentBlocker(resolved);
@@ -3443,6 +3533,14 @@ async function startRecording(): Promise<void> {
     }
     if (activeTab.isJustGranted()) {
       notice = T.meetingsReopenRequired;
+      return;
+    }
+    beforeScope = await readActiveAccountScope();
+    if (opSeq !== startOpSeq) {
+      shouldRender = false;
+      return;
+    }
+    if (!beforeScope || beforeScope.orgId === null) {
       return;
     }
     let tab: chrome.tabs.Tab | undefined;
@@ -3467,7 +3565,22 @@ async function startRecording(): Promise<void> {
         shouldRender = false;
         return;
       }
-      notice = T.blockers.device;
+      const stillSameScope = await isSameScope();
+      if (opSeq !== startOpSeq) {
+        shouldRender = false;
+        return;
+      }
+      if (stillSameScope) {
+        notice = T.blockers.device;
+      }
+      return;
+    }
+    if (!(await isSameScope())) {
+      if (opSeq !== startOpSeq) shouldRender = false;
+      return;
+    }
+    if (opSeq !== startOpSeq) {
+      shouldRender = false;
       return;
     }
     // The tab's address, when the browser gave it, so the server can tell a second capture of the same call; nothing of it is kept.
@@ -3494,6 +3607,15 @@ async function startRecording(): Promise<void> {
       shouldRender = Boolean(reply?.ok);
       return;
     }
+    const stillSameScope = await isSameScope();
+    if (opSeq !== startOpSeq) {
+      shouldRender = Boolean(reply?.ok);
+      return;
+    }
+    if (!stillSameScope) {
+      shouldRender = true;
+      return;
+    }
     if (!reply || typeof reply.ok !== 'boolean') {
       notice = T.blockers.setup;
       return;
@@ -3514,25 +3636,33 @@ async function startRecording(): Promise<void> {
         partyId: '',
       };
       resetLiveNoteState();
-      await clearSessionLiveNotes(chrome.storage.session);
+      await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
       resetRedetectState();
       resetMeetingFormPreferences();
       noticeExpanded = false;
       copyNote = '';
       concurrency.invalidateNoticeOp();
       agendaNote = '';
-      if (wasStrictOrg && isWrittenConsentMethod(usedMethod)) {
+      if (wasStrictOrg && isWrittenConsentMethod(usedMethod) && opSeq === startOpSeq && (await isSameScope())) {
         await saveLastConsentMethod(area, usedMethod).catch(() => undefined);
       }
-      await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
+      if (opSeq === startOpSeq && (await isSameScope())) {
+        await saveLastSummaryTemplate(area, usedTemplate).catch(() => undefined);
+      }
     } else {
-      notice = T.blockers[reply.reason] ?? T.blockers.setup;
+      notice = Object.hasOwn(T.blockers, reply.reason) ? T.blockers[reply.reason] : T.blockers.setup;
       // Another capture of this call exists: which kind of client and since when, in words (ADR-0055 slice 1, #4123).
       if (reply.reason === 'captureRunning') {
         const since = reply.held ? new Date(reply.held.since) : null;
+        const kindLabel =
+          reply.held && Object.hasOwn(T.captureKinds, reply.held.kind)
+            ? T.captureKinds[reply.held.kind]
+            : undefined;
         notice =
-          reply.held && since && !Number.isNaN(since.getTime())
-            ? (reply.held.own === true ? T.blockers.captureRunningOwn : T.blockers.captureRunning).replace('{kind}', T.captureKinds[reply.held.kind]).replace('{time}', since.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+          reply.held && kindLabel && since && !Number.isNaN(since.getTime())
+            ? (reply.held.own === true ? T.blockers.captureRunningOwn : T.blockers.captureRunning)
+                .replace('{kind}', kindLabel)
+                .replace('{time}', since.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
             : T.blockers.captureRunningUnknown;
       }
       if (reply.reason === 'consentPolicy') {
@@ -3548,7 +3678,7 @@ async function startRecording(): Promise<void> {
         consentMethodLoaded = false;
         if (resolved.consentMethod === 'told_at_start') {
           const stored = await loadLastConsentMethod(area, false).catch(() => '');
-          if (stored === 'told_at_start') {
+          if (stored === 'told_at_start' && opSeq === startOpSeq && (await isSameScope())) {
             await clearLastConsentMethod(area).catch(() => undefined);
           }
         }
@@ -3562,12 +3692,36 @@ async function startRecording(): Promise<void> {
       shouldRender = false;
       return;
     }
-    notice = T.blockers.setup;
+    const stillSameScope = await isSameScope();
+    if (opSeq !== startOpSeq) {
+      shouldRender = false;
+      return;
+    }
+    if (stillSameScope) {
+      notice = T.blockers.setup;
+    }
   } finally {
     if (opSeq === startOpSeq) starting = false;
     if (shouldRender) {
-      await render();
-      if (revealStrictFocus && opSeq === startOpSeq && strictOrg) {
+      let rendered = true;
+      await render().catch(() => {
+        rendered = false;
+        return undefined;
+      });
+      if (!rendered && opSeq === startOpSeq) {
+        const currentStartBtn = document.getElementById('start') as HTMLButtonElement | null;
+        if (currentStartBtn) {
+          currentStartBtn.disabled = startFormBlocker(draft, strictOrg) !== null;
+          currentStartBtn.textContent = T.start;
+          currentStartBtn.removeAttribute?.('aria-busy');
+        }
+        const currentRedetectBtn = document.getElementById('live-redetect') as HTMLButtonElement | null;
+        if (currentRedetectBtn) {
+          currentRedetectBtn.disabled = redetectBusy;
+          if (!redetectBusy) currentRedetectBtn.removeAttribute?.('aria-busy');
+        }
+        syncPermissionActionButtonsDisabled(permissionActionBusy);
+      } else if (rendered && revealStrictFocus && opSeq === startOpSeq && strictOrg) {
         document.getElementById(draft.consentMethod ? 'agreed' : 'method')?.focus();
       }
     }
@@ -3581,16 +3735,19 @@ interface ActiveAccountScope {
   tokenId: string | null;
 }
 
-async function readActiveAccountScope(): Promise<ActiveAccountScope | null> {
-  const current = await loadState(area).catch(() => null);
-  if (!current) return null;
-  const account = activeAccount(current);
+function accountScopeFromState(state: State): ActiveAccountScope {
+  const account = activeAccount(state);
   return {
-    appAddress: current.appAddress,
-    apiAddress: current.apiAddress,
+    appAddress: state.appAddress,
+    apiAddress: state.apiAddress,
     orgId: account?.orgId ?? null,
     tokenId: account?.tokenId ?? null,
   };
+}
+
+async function readActiveAccountScope(): Promise<ActiveAccountScope | null> {
+  const current = await loadState(area).catch(() => null);
+  return current ? accountScopeFromState(current) : null;
 }
 
 function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountScope | null): boolean {
@@ -3599,6 +3756,10 @@ function sameActiveAccountScope(a: ActiveAccountScope | null, b: ActiveAccountSc
   if (a.appAddress !== b.appAddress || a.apiAddress !== b.apiAddress || a.orgId !== b.orgId) return false;
   if (a.tokenId !== null && b.tokenId !== null && a.tokenId !== b.tokenId) return false;
   return true;
+}
+
+function isSameSignedInScope(before: ActiveAccountScope | null, after: ActiveAccountScope | null): boolean {
+  return before !== null && before.orgId !== null && after !== null && sameActiveAccountScope(before, after);
 }
 
 function syncLiveNoteControlsDisabled(): void {
