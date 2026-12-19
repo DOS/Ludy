@@ -1,0 +1,168 @@
+name: beta-freshness
+
+# Hourly monitor that checks whether the live beta API (`https://beta-api.ludy.vn/version`) stays fresh
+# relative to `dev` (issue #10153). Read-only, zero secrets. Fails red when beta lags more than 2 hours
+# behind a green `dev` commit, or when `dev` is more than 4 hours ahead of beta with zero green commits.
+
+on:
+  schedule:
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: beta-freshness
+  cancel-in-progress: false
+
+jobs:
+  freshness:
+    name: Beta freshness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare deployed beta build against recent dev commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REQUIRED: ${{ vars.DEPLOY_REQUIRED_CHECKS }}
+          BETA_VERSION_URL: https://beta-api.ludy.vn/version
+          MAX_GREEN_LAG_SECONDS: '7200'
+          MAX_NO_GREEN_LAG_SECONDS: '14400'
+        run: |
+          set -euo pipefail
+          if [ -z "$REQUIRED" ]; then REQUIRED=$'Lint, typecheck, test\nPlaywright on docker compose'; fi
+
+          version_json="$(curl -q --silent --show-error --fail --globoff --max-redirs 0 --proto '=https' --max-time 15 \
+            --header 'Cache-Control: no-cache' --header 'Pragma: no-cache' -- "$BETA_VERSION_URL")" || {
+            echo "::error::Failed to fetch $BETA_VERSION_URL"
+            exit 1
+          }
+          build="$(jq -r '.build // empty' <<<"$version_json")"
+          if ! [[ "$build" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$BETA_VERSION_URL returned missing or invalid build SHA: ${build:-<empty>}"
+            exit 1
+          fi
+          echo "Deployed beta build: $build"
+
+          commits_tsv="$(gh api "repos/$REPO/commits?sha=dev&per_page=30" \
+            --jq '.[] | [.sha, (.commit.committer.date // .commit.author.date // "")] | @tsv')"
+          if [ -z "$commits_tsv" ]; then
+            echo "::error::Could not read recent commits on dev"
+            exit 1
+          fi
+
+          dev_head_sha='' dev_head_date=''
+          IFS=$'\t' read -r dev_head_sha dev_head_date <<<"$(head -n 1 <<<"$commits_tsv")"
+          if ! [[ "$dev_head_sha" =~ ^[0-9a-f]{40}$ ]] || [ -z "$dev_head_date" ]; then
+            echo "::error::Invalid dev HEAD metadata: sha=$dev_head_sha date=$dev_head_date"
+            exit 1
+          fi
+          echo "dev HEAD: $dev_head_sha ($dev_head_date)"
+
+          sha_at_or_ahead() {
+            local deployed="$1" target="$2" status
+            [ "$deployed" = "$target" ] && return 0
+            status="$(gh api "repos/$REPO/compare/$target...$deployed" --jq .status 2>/dev/null || true)"
+            [ "$status" = identical ] || [ "$status" = ahead ]
+          }
+
+          commit_is_green() {
+            local sha="$1" runs name row status conclusion checked=0
+            runs="$(gh api "repos/$REPO/commits/$sha/check-runs?filter=latest&per_page=100" --paginate \
+              --jq '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv')" || return 1
+            while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              checked=$((checked + 1))
+              row="$(awk -F'\t' -v n="$name" '$1 == n { print; exit }' <<<"$runs")"
+              status="$(cut -f2 <<<"$row")" conclusion="$(cut -f3 <<<"$row")"
+              [ "$status" = completed ] && [ "$conclusion" = success ] || return 1
+            done <<<"$REQUIRED"
+            ((checked > 0))
+          }
+
+          if sha_at_or_ahead "$build" "$dev_head_sha"; then
+            echo "Beta is up to date with dev HEAD ($build)."
+            echo "### Beta freshness: OK" >> "$GITHUB_STEP_SUMMARY"
+            echo "Deployed \`$build\` is at or ahead of \`dev\` HEAD \`$dev_head_sha\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          now_epoch="$(date -u +%s)"
+          latest_green_sha='' latest_green_date=''
+          oldest_green_sha='' oldest_green_date='' oldest_green_age=0
+          oldest_unbuilt_sha='' oldest_unbuilt_date='' oldest_unbuilt_age=0
+
+          while IFS=$'\t' read -r sha commit_date; do
+            [ -n "$sha" ] || continue
+            if [ "$sha" = "$build" ]; then
+              break
+            fi
+            commit_epoch="$(date -u -d "$commit_date" +%s)"
+            commit_age=$((now_epoch - commit_epoch))
+            if ((commit_age < 0)); then commit_age=0; fi
+            oldest_unbuilt_sha="$sha"
+            oldest_unbuilt_date="$commit_date"
+            oldest_unbuilt_age="$commit_age"
+
+            if commit_is_green "$sha"; then
+              if [ -z "$latest_green_sha" ]; then
+                latest_green_sha="$sha"
+                latest_green_date="$commit_date"
+              fi
+              oldest_green_sha="$sha"
+              oldest_green_date="$commit_date"
+              oldest_green_age="$commit_age"
+              if ((oldest_green_age > MAX_GREEN_LAG_SECONDS)); then
+                break
+              fi
+            fi
+          done <<<"$commits_tsv"
+
+          if [ -n "$latest_green_sha" ]; then
+            if sha_at_or_ahead "$build" "$latest_green_sha"; then
+              echo "Beta ($build) is at or ahead of latest green dev commit ($latest_green_sha)."
+              echo "### Beta freshness: OK" >> "$GITHUB_STEP_SUMMARY"
+              echo "Deployed \`$build\` is at or ahead of latest green \`dev\` commit \`$latest_green_sha\`." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if ((oldest_green_age > MAX_GREEN_LAG_SECONDS)); then
+              echo "::error::Beta deploy lag > 2h: deployed $build, latest green dev $latest_green_sha (oldest undeployed green $oldest_green_sha from $oldest_green_date, age ${oldest_green_age}s)"
+              {
+                echo "### Beta freshness: LAGGING (> 2h)"
+                echo "- Deployed: \`$build\`"
+                echo "- Latest green \`dev\`: \`$latest_green_sha\` ($latest_green_date)"
+                echo "- Oldest undeployed green \`dev\`: \`$oldest_green_sha\` ($oldest_green_date, age ${oldest_green_age}s)"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Beta ($build) is within 2h of undeployed green dev commits (latest: $latest_green_sha, oldest undeployed green age: ${oldest_green_age}s)."
+            {
+              echo "### Beta freshness: OK"
+              echo "- Deployed: \`$build\`"
+              echo "- Latest green \`dev\`: \`$latest_green_sha\` ($latest_green_date)"
+              echo "- Oldest undeployed green \`dev\`: \`$oldest_green_sha\` (age ${oldest_green_age}s <= ${MAX_GREEN_LAG_SECONDS}s)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if ((oldest_unbuilt_age > MAX_NO_GREEN_LAG_SECONDS)); then
+            echo "::error::Beta deploy lag > 4h with no green dev commits: deployed $build, dev HEAD $dev_head_sha (oldest undeployed dev $oldest_unbuilt_sha from $oldest_unbuilt_date, age ${oldest_unbuilt_age}s)"
+            {
+              echo "### Beta freshness: STALE (> 4h with no green dev commits)"
+              echo "- Deployed: \`$build\`"
+              echo "- \`dev\` HEAD: \`$dev_head_sha\` ($dev_head_date)"
+              echo "- Oldest undeployed \`dev\`: \`$oldest_unbuilt_sha\` ($oldest_unbuilt_date, age ${oldest_unbuilt_age}s)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "No newer green dev commit yet; oldest undeployed commit $oldest_unbuilt_sha is ${oldest_unbuilt_age}s old (<= ${MAX_NO_GREEN_LAG_SECONDS}s)."
+          {
+            echo "### Beta freshness: OK (awaiting green CI on dev)"
+            echo "- Deployed: \`$build\`"
+            echo "- \`dev\` HEAD: \`$dev_head_sha\` ($dev_head_date)"
+            echo "- Oldest undeployed \`dev\`: \`$oldest_unbuilt_sha\` (age ${oldest_unbuilt_age}s <= ${MAX_NO_GREEN_LAG_SECONDS}s)"
+          } >> "$GITHUB_STEP_SUMMARY"
