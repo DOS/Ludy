@@ -6,6 +6,8 @@ import { createClient } from '../src/api.ts';
 import { FEATURES } from '../src/features.ts';
 import {
   CLIP_BODY_MAX,
+  CLIP_TAG_MAX,
+  CLIP_TITLE_MAX,
   NOTES_CLIP_FEATURE,
   WEB_CLIPPER_PERMISSIONS,
   captureActiveTab,
@@ -16,6 +18,20 @@ import {
   snapshotToClip,
   validateClipUrl,
 } from '../src/page-capture.ts';
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
 
 describe('Quick Capture permissions and API client', () => {
   it('needs zero optional browser permissions for Notes Quick Capture', () => {
@@ -79,12 +95,24 @@ describe('Quick Capture permissions and API client', () => {
     expect(parseTagsInput('a'.repeat(50) + ', ok')).toEqual(['ok']);
     expect(parseTagsInput(Array.from({ length: 25 }, (_, i) => `t${i}`).join(','))).toHaveLength(20);
   });
+
+  it('sanitizes control, bidi, newline, and lone-surrogate chars in tags and counts code points (#10231)', () => {
+    const maxEmojiTag = '🚀'.repeat(CLIP_TAG_MAX);
+    const overEmojiTag = '🚀'.repeat(CLIP_TAG_MAX + 1);
+    expect(parseTagsInput(`${maxEmojiTag}, ${overEmojiTag}`)).toEqual([maxEmojiTag]);
+    expect(parseTagsInput(' #tag\nwith\ttabs , \u202ehop\u0007\u0085 , \u2066\u0007\ud800 , ok\udfff ')).toEqual([
+      'tag with tabs',
+      'hop',
+      'ok',
+    ]);
+  });
 });
 
 describe('URL validation', () => {
   it('accepts normal http/https URLs and refuses unsafe schemes or embedded credentials', () => {
     expect(validateClipUrl('https://example.com/a/b?q=1#sec')).toBe('https://example.com/a/b?q=1#sec');
     expect(validateClipUrl('http://localhost:8080/page')).toBe('http://localhost:8080/page');
+    expect(validateClipUrl('https://example.com/🚀')).toBe('https://example.com/%F0%9F%9A%80');
     for (const bad of [
       '',
       '   ',
@@ -98,6 +126,15 @@ describe('URL validation', () => {
       'https://user:secret@example.com/private',
       'https://user@example.com/',
       'https://example.com/\ninjected',
+      'https://example.com/\u0080c1',
+      'https://example.com/\u0085nel',
+      'https://example.com/\u009fc1',
+      'https://example.com/\u202ebidi',
+      'https://example.com/\u2066isolate',
+      'https://example.com/\u200frlm',
+      'https://example.com/\u061calm',
+      'https://example.com/\ud800surrogate',
+      'https://example.com/\udfffsurrogate',
       `https://example.com/${'a'.repeat(2100)}`,
     ]) {
       expect(validateClipUrl(bad), bad).toBeNull();
@@ -216,6 +253,122 @@ describe('HTML to Markdown conversion and escaping', () => {
     expect(fallbackClip?.title).toBe('example.com');
     expect(fallbackClip?.body.length).toBeLessThanOrEqual(CLIP_BODY_MAX);
     expect(fallbackClip?.body.endsWith('...')).toBe(true);
+  });
+
+  it('does not swallow remaining content after void <input>/<embed>, mismatched skip tags, or raw-text blocks (#10231)', () => {
+    const html = `
+      <p>Before input</p>
+      <input type="text" value="ignored">
+      <h2>After input heading</h2>
+      <embed src="https://example.com/widget.swf">
+      <p>After embed paragraph with <a href="/ok">link</a></p>
+      <form><input type="email"><p>Inside form</p></form>
+      <p>After form</p>
+      <nav><header>Nested unclosed header</nav>
+      <p>After mismatched nav</p>
+      <nav><header><nav>Inner nav</nav>Still in header</header></nav>
+      <p>After properly nested nav</p>
+      <script>const html = "<nav><form><script>";</script>
+      <p>After script with fake tags</p>
+      <style>.x::after { content: "<header></nav>"; }</style>
+      <p>After style with fake tags</p>
+      <noscript><iframe src="https://example.com"><nav>No JS</noscript>
+      <p>After noscript with fake tags</p>
+      <nav><script>const closeNav = "</nav>";</script>Still in nav</nav>
+      <p>After nav wrapping script</p>
+    `;
+    const md = htmlToMarkdown(html, 'https://example.com/');
+    expect(md).toContain('Before input');
+    expect(md).toContain('## After input heading');
+    expect(md).toContain('After embed paragraph with [link](https://example.com/ok)');
+    expect(md).not.toContain('Inside form');
+    expect(md).toContain('After form');
+    expect(md).not.toContain('Nested unclosed header');
+    expect(md).toContain('After mismatched nav');
+    expect(md).not.toContain('Inner nav');
+    expect(md).not.toContain('Still in header');
+    expect(md).toContain('After properly nested nav');
+    expect(md).not.toContain('const html');
+    expect(md).toContain('After script with fake tags');
+    expect(md).toContain('After style with fake tags');
+    expect(md).not.toContain('No JS');
+    expect(md).toContain('After noscript with fake tags');
+    expect(md).not.toContain('Still in nav');
+    expect(md).toContain('After nav wrapping script');
+  });
+
+  it('strips lone surrogates, C0/C1 controls, and bidi overrides from decoded entities and raw text (#10231)', () => {
+    const html =
+      '<p>A&#55296;&#xD800;&#xDFFF;&#57343;&#0;&#x07;&#11;&#x1f;&#x7f;&#x85;&#159;&#x202A;&#x202E;&#x2066;&#x2069;&#x200E;&#x200F;&#x061C;B&#x1F680;\u202e\u0085\u0007\ud800C</p>' +
+      '<pre>line1&#10;line2</pre>';
+    const md = htmlToMarkdown(html, 'https://example.com/');
+    expect(md).toContain('AB🚀C');
+    expect(md).toContain('```\nline1\nline2\n```');
+    expect(hasLoneSurrogate(md)).toBe(false);
+    const hasUnsafeControlOrBidi = Array.from(md).some((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return (
+        (code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+        (code >= 0x7f && code <= 0x9f) ||
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2066 && code <= 0x2069) ||
+        code === 0x200e ||
+        code === 0x200f ||
+        code === 0x061c
+      );
+    });
+    expect(hasUnsafeControlOrBidi).toBe(false);
+  });
+
+  it('clamps astral Unicode titles and bodies on code-point boundaries without splitting surrogate pairs (#10231)', () => {
+    const astralTitle = `${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀trailing\u202e\u0007`;
+    const astralBody = `${'a'.repeat(CLIP_BODY_MAX - 4)}🚀zzzzz`;
+
+    const featureInput = NOTES_CLIP_FEATURE.toInput({
+      page: {
+        url: 'https://example.com/astral',
+        title: astralTitle,
+        selectedText: `${'b'.repeat(CLIP_BODY_MAX - 1)}🚀extra\u202e`,
+      },
+    });
+    expect(featureInput.title).toBe(`${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀`);
+    expect(hasLoneSurrogate(String(featureInput.title))).toBe(false);
+    expect(featureInput.body).toBe(`${'b'.repeat(CLIP_BODY_MAX - 1)}🚀`);
+    expect(hasLoneSurrogate(String(featureInput.body))).toBe(false);
+
+    const mdAstral = htmlToMarkdown(`<p>${astralBody}</p>`, 'https://example.com/');
+    expect(mdAstral.endsWith('🚀...')).toBe(true);
+    expect(Array.from(mdAstral).length).toBe(CLIP_BODY_MAX);
+    expect(hasLoneSurrogate(mdAstral)).toBe(false);
+
+    const clip = snapshotToClip({
+      url: 'https://example.com/astral',
+      title: astralTitle,
+      selectedHtml: '',
+      selectedText: '\u202e\u0007   ',
+      contentHtml: '',
+      textFallback: astralBody,
+    });
+    expect(clip).not.toBeNull();
+    expect(clip?.title).toBe(`${'a'.repeat(CLIP_TITLE_MAX - 1)}🚀`);
+    expect(hasLoneSurrogate(clip?.title ?? '')).toBe(false);
+    expect(clip?.body.endsWith('🚀...')).toBe(true);
+    expect(Array.from(clip?.body ?? '').length).toBe(CLIP_BODY_MAX);
+    expect(hasLoneSurrogate(clip?.body ?? '')).toBe(false);
+  });
+
+  it('closes unclosed <pre> and <code> fences at EOF and balances emphasis tags (#10231)', () => {
+    expect(htmlToMarkdown('<pre>const x = 1;\n  const y = 2;', 'https://example.com/')).toBe('```\nconst x = 1;\n  const y = 2;\n```');
+    expect(htmlToMarkdown('<pre><code>const a = 1;', 'https://example.com/')).toBe('```\nconst a = 1;\n```');
+    expect(htmlToMarkdown('<p>Run <code>npm test', 'https://example.com/')).toBe('Run `npm test`');
+    expect(htmlToMarkdown('<a href="https://example.com/cli">Run <code>npm', 'https://example.com/')).toBe(
+      '[Run `npm`](https://example.com/cli)',
+    );
+    expect(htmlToMarkdown('<p>Clean <b/><strong/><i/><em/><code/><pre/>text</b></strong></i></em></code></pre></p>')).toBe(
+      'Clean text',
+    );
+    expect(htmlToMarkdown('<p><strong><b>Deep</b></strong> and <em><i>Tilt</i></em></p>')).toBe('**Deep** and *Tilt*');
+    expect(htmlToMarkdown('<p>Unclosed <strong>bold and <em>italic')).toBe('Unclosed **bold and *italic***');
   });
 });
 
@@ -427,6 +580,155 @@ describe('Web Clipper opt-in execution boundary', () => {
       expect(snap.contentHtml).not.toContain('HIDDEN_ANCESTOR_ARTICLE');
       expect(snap.contentHtml).not.toContain('ARIA_HIDDEN_MAIN');
       expect(snap.contentHtml).not.toContain('DISPLAY_NONE_ARTICLE');
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+      (globalThis as { window?: unknown }).window = prevWin;
+    }
+  });
+
+  it('validates tab.id, tab.pendingUrl, and malformed snapshots without throwing or misclassifying reopenNeeded (#10231)', async () => {
+    const contains = vi.fn(async () => true);
+    const executeSpy = vi.fn(async () => []);
+    const executeScript = executeSpy as unknown as typeof chrome.scripting.executeScript;
+
+    for (const badTab of [{ id: -1, url: 'https://example.com' }, { id: 1.5, url: 'https://example.com' }, { id: Number.NaN }]) {
+      expect(
+        await captureActiveTab({
+          permissions: { contains },
+          tabs: { query: vi.fn(async () => [badTab]) },
+          scripting: { executeScript },
+          clicked: true,
+          activeTabJustGranted: true,
+        }),
+      ).toEqual({ ok: false, reason: 'failed' });
+    }
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    const pendingInternal = await captureActiveTab({
+      permissions: { contains },
+      tabs: { query: vi.fn(async () => [{ id: 5, url: '', pendingUrl: 'chrome://settings' } as chrome.tabs.Tab]) },
+      scripting: { executeScript },
+      clicked: true,
+    });
+    expect(pendingInternal).toEqual({ ok: false, reason: 'unsupportedUrl' });
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    expect(snapshotToClip(null as unknown as Parameters<typeof snapshotToClip>[0])).toBeNull();
+    expect(
+      snapshotToClip({
+        url: 'https://example.com',
+        title: 123,
+        selectedHtml: '',
+        selectedText: '',
+        contentHtml: '',
+        textFallback: '',
+      } as unknown as Parameters<typeof snapshotToClip>[0]),
+    ).toBeNull();
+
+    const malformedScript = vi.fn(async () => [
+      { result: { url: 'https://example.com', title: 123 } },
+    ]) as unknown as typeof chrome.scripting.executeScript;
+    expect(
+      await captureActiveTab({
+        permissions: { contains },
+        tabs: { query: vi.fn(async () => [{ id: 8, url: 'https://example.com' }]) },
+        scripting: { executeScript: malformedScript },
+        clicked: true,
+        activeTabJustGranted: true,
+      }),
+    ).toEqual({ ok: false, reason: 'failed' });
+
+    const internalSnapScript = vi.fn(async () => [
+      {
+        result: {
+          url: 'chrome://settings',
+          title: 'Settings',
+          selectedHtml: '',
+          selectedText: '',
+          contentHtml: '<p>Internal</p>',
+          textFallback: 'Internal',
+        },
+      },
+    ]) as unknown as typeof chrome.scripting.executeScript;
+    expect(
+      await captureActiveTab({
+        permissions: { contains },
+        tabs: { query: vi.fn(async () => [{ id: 8 }]) },
+        scripting: { executeScript: internalSnapScript },
+        clicked: true,
+        activeTabJustGranted: true,
+      }),
+    ).toEqual({ ok: false, reason: 'unsupportedUrl' });
+  });
+
+  it('excludes selections whose focusNode drags into form fields and keeps snapshotDomPage self-contained (#10231)', () => {
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const prevWin = (globalThis as { window?: unknown }).window;
+
+    const makeFormAwareNode = (formTag: string | null) => ({
+      parentElement: null,
+      closest: (sel: string) => (formTag && sel.includes(formTag) ? {} : null),
+    });
+
+    const bodyNode = {
+      cloneNode: () => ({ innerHTML: '<p>Page body</p>', textContent: 'Page body' }),
+      closest: () => null,
+    };
+
+    const runWithSelection = (anchorFormTag: string | null, focusFormTag: string | null) => {
+      (globalThis as { window: unknown }).window = {
+        location: { href: 'https://example.com/form' },
+        getSelection: () => ({
+          isCollapsed: false,
+          anchorNode: makeFormAwareNode(anchorFormTag),
+          focusNode: makeFormAwareNode(focusFormTag),
+          rangeCount: 1,
+          getRangeAt: () => ({
+            startContainer: makeFormAwareNode(anchorFormTag),
+            endContainer: makeFormAwareNode(focusFormTag),
+            cloneContents: () => ({ innerHTML: '<p>Selected secret</p>', textContent: 'Selected secret' }),
+          }),
+        }),
+      };
+      (globalThis as { document: unknown }).document = {
+        title: 'Form Page',
+        activeElement: null,
+        body: bodyNode,
+        documentElement: bodyNode,
+        createElement: () => {
+          let held: { innerHTML?: string; textContent?: string } | null = null;
+          return {
+            append(node: { innerHTML?: string; textContent?: string }) {
+              held = node;
+            },
+            querySelectorAll: () => [],
+            get innerHTML() {
+              return held?.innerHTML ?? '';
+            },
+            get textContent() {
+              return held?.textContent ?? '';
+            },
+          };
+        },
+        querySelectorAll: () => [],
+      };
+      // Invoke via serialized function body to verify zero outer closures or module imports.
+      const serialized = new Function(`return (${snapshotDomPage.toString()})();`) as () => ReturnType<typeof snapshotDomPage>;
+      return serialized();
+    };
+
+    try {
+      const draggedIntoInput = runWithSelection(null, 'input');
+      expect(draggedIntoInput.selectedText).toBe('');
+      expect(draggedIntoInput.selectedHtml).toBe('');
+
+      const draggedIntoTextarea = runWithSelection(null, 'textarea');
+      expect(draggedIntoTextarea.selectedText).toBe('');
+      expect(draggedIntoTextarea.selectedHtml).toBe('');
+
+      const safeSelection = runWithSelection(null, null);
+      expect(safeSelection.selectedText).toBe('Selected secret');
+      expect(safeSelection.selectedHtml).toBe('<p>Selected secret</p>');
     } finally {
       (globalThis as { document?: unknown }).document = prevDoc;
       (globalThis as { window?: unknown }).window = prevWin;
