@@ -409,6 +409,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_deal_stage_history.sql',
       // #9894 (BYO social listening & review monitoring): org_purge restates the full table list adding ludy_social.listening_item, listening_source_secret, and listening_source, preserving the meetings translation policy intact.
       'ludy_social_listening.sql',
+      // #10100 (Wave 5C-A1 recurring sales invoices): org_purge restates the full table list adding ludy_finance.recurring_sales_invoice_run and recurring_sales_invoice ahead of einvoice_draft, preserving the meetings translation policy intact.
+      'ludy_finance_recurring_sales_invoices.sql',
     ]);
   });
 });
