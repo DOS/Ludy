@@ -393,8 +393,9 @@ export function computeBranchAllocationPure(
       b.net = b.net.plus(bNet);
       b.employerCost = b.employerCost.plus(bEmployerCost);
 
-      // Cross-branch floater tracking: employee worked at a branch other than their home location.
-      if (usedHoursWeighted && w.key !== homeKey) {
+      // Cross-branch floater tracking: employee worked at a branch other than their assigned home branch.
+      // Employees with no assigned home branch (UNASSIGNED_KEY) do not generate synthetic floater transfers.
+      if (usedHoursWeighted && homeKey !== UNASSIGNED_KEY && w.key !== homeKey && w.key !== UNASSIGNED_KEY) {
         const hrsRounded = w.weight.toDecimalPlaces(2);
         const homeBucket = getOrCreateBucket(buckets, homeKey);
         b.floaterHoursBorrowed = b.floaterHoursBorrowed.plus(hrsRounded);
@@ -669,7 +670,6 @@ async function computeLiveRunBranchAllocation(
       .where('employee_id', 'in', empIds)
       .where('work_date', '>=', start)
       .where('work_date', '<=', end)
-      .where('work_location_id', 'is not', null)
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.shift_assignment as sa')
@@ -690,7 +690,6 @@ async function computeLiveRunBranchAllocation(
       .where('sa.publish_status', '=', 'published')
       .where('sa.work_date', '>=', start)
       .where('sa.work_date', '<=', end)
-      .where('sa.work_location_id', 'is not', null)
       .execute(),
   ]);
 
@@ -699,16 +698,18 @@ async function computeLiveRunBranchAllocation(
   );
 
   // 1. Actual worked hours from attendance_log per (employee, work_location_id).
+  // Logs without a work_location_id are credited to the employee's home branch (or UNASSIGNED_KEY)
+  // rather than dropped, so mixed null-location and branch logs weight costs accurately.
   const actualHoursByEmp = new Map<string, Map<string, DecimalValue>>();
   for (const row of attendanceRows) {
     if (
-      !row.work_location_id ||
       row.status === 'missing_checkout' ||
       row.worked_minutes === null ||
       row.worked_minutes <= 0
     ) {
       continue;
     }
+    const locKey = row.work_location_id ?? homeByEmp.get(row.employee_id) ?? UNASSIGNED_KEY;
     const mins = Math.min(1440, row.worked_minutes);
     const hrs = money(String(mins)).div(60);
     let byLoc = actualHoursByEmp.get(row.employee_id);
@@ -716,13 +717,13 @@ async function computeLiveRunBranchAllocation(
       byLoc = new Map<string, DecimalValue>();
       actualHoursByEmp.set(row.employee_id, byLoc);
     }
-    byLoc.set(row.work_location_id, (byLoc.get(row.work_location_id) ?? money('0')).plus(hrs));
+    byLoc.set(locKey, (byLoc.get(locKey) ?? money('0')).plus(hrs));
   }
 
   // 2. Fallback scheduled shift hours from published shift_assignment joined to shift_template.
   const shiftHoursByEmp = new Map<string, Map<string, DecimalValue>>();
   for (const row of shiftRows) {
-    if (!row.work_location_id) continue;
+    const locKey = row.work_location_id ?? homeByEmp.get(row.employee_id) ?? UNASSIGNED_KEY;
     const rawMins =
       row.end_minute - row.start_minute + (row.crosses_midnight ? 1440 : 0) - row.break_minutes;
     if (rawMins <= 0) continue;
@@ -732,7 +733,7 @@ async function computeLiveRunBranchAllocation(
       byLoc = new Map<string, DecimalValue>();
       shiftHoursByEmp.set(row.employee_id, byLoc);
     }
-    byLoc.set(row.work_location_id, (byLoc.get(row.work_location_id) ?? money('0')).plus(hrs));
+    byLoc.set(locKey, (byLoc.get(locKey) ?? money('0')).plus(hrs));
   }
 
   const lineInputs: BranchCostLineInput[] = payLines.map((line) => {

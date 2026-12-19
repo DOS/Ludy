@@ -366,6 +366,21 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     const empC = empCRes.employeeId as string;
 
+    // 4th employee with ZERO attendance logs in 2026-08 to verify sync_attendance_pay never zeroes
+    // per_worked_day allowances or awards a phantom attendance bonus when an employee does not clock in.
+    const empNoLogsRes = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Pham Khong Cham Cong',
+      homeLocationId: locQ1.id,
+      departmentId: deptOps.departmentId,
+      employment: {
+        effectiveFrom: '2026-01-01',
+        contractType: 'indefinite',
+        region: 'I',
+        baseWage: '13000000',
+      },
+    });
+    const empNoLogs = empNoLogsRes.employeeId as string;
+
     // 3. Create 4 attendance bonus policies to verify specificity precedence:
     //    branch+dept (1,000,000, maxLate=1) > branch Q1 (800,000, maxLate=2) > dept Sales (600,000, maxLate=1) > org default (500,000)
     await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
@@ -426,6 +441,15 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
       employeeId: empB,
+      code: 'lunch',
+      label: 'Phu cap an trua theo ngay cong',
+      amount: '50000',
+      calcBasis: 'per_worked_day',
+      namedInContract: true,
+      effectiveFrom: '2026-01-01',
+    });
+    await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empNoLogs,
       code: 'lunch',
       label: 'Phu cap an trua theo ngay cong',
       amount: '50000',
@@ -586,11 +610,12 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(preview.runId).toBe(augRun.runId);
     expect(preview.runStatus).toBe('draft');
     expect(preview.llmCost).toBe(0);
-    expect(preview.rows).toHaveLength(3);
+    expect(preview.rows).toHaveLength(4);
 
     const rowA = preview.rows.find((e) => e.employeeId === empA)!;
     const rowB = preview.rows.find((e) => e.employeeId === empB)!;
     const rowC = preview.rows.find((e) => e.employeeId === empC)!;
+    const rowNoLogs = preview.rows.find((e) => e.employeeId === empNoLogs)!;
 
     // Policy specificity & evaluation checks
     expect(rowA.policyScope).toBe('branch_department');
@@ -619,6 +644,13 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(rowC.nearMissReason).toBe('late_count_exceeded');
     expect(rowC.lateCount).toBe(2);
     expect(rowC.computedAttendanceBonus).toBe('0');
+
+    // Employee without attendance_log rows falls back to standard working days (22.00) and gets no phantom bonus
+    expect(rowNoLogs.workedDays).toBe('22.00');
+    expect(rowNoLogs.qualified).toBe(false);
+    expect(rowNoLogs.nearMiss).toBe(false);
+    expect(rowNoLogs.computedAttendanceBonus).toBe('0');
+    expect(rowNoLogs.computedPerDayAllowanceTotal).toBe('1100000');
 
     // Deterministic checks (llmCost: 0)
     expect(preview.deterministicChecks.some((c) => c.code === 'chuyen_can_near_miss' && c.llmCost === 0 && c.count === 1)).toBe(
@@ -730,10 +762,15 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       prorateWithBase: false,
     });
 
-    // Manual override on empB preserved
+    // Manual override on empB preserved; empNoLogs untouched (no 0.00 worked-day wipe)
     expect(lineBInputs1.attendanceBonus).toBe('950000');
     expect(lineBInputs1.attendanceBonusFromPolicy).toBe(false);
     expect(lineCInputs1.attendanceBonus).toBe('0');
+    const lineNoLogsInputs1 = zHrPayrollInputs.parse(
+      augSheetAfter1.lines.find((l) => l.employeeId === empNoLogs)!.inputs,
+    );
+    expect(lineNoLogsInputs1.attendanceWorkedDays).toBeUndefined();
+    expect(lineNoLogsInputs1.allowances.find((a) => a.code === 'lunch')?.amount).toBe('1100000');
 
     // Invalid resetManualOverridesForLineId rejected with 404 HR_LINE_NOT_FOUND
     await expect(

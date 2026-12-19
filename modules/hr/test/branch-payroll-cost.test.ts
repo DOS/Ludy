@@ -195,6 +195,30 @@ describe('HR Stage 39A S39A-2 branch payroll cost pure calculations (#10360)', (
       lowerEmpCost.buckets.reduce((acc, b) => acc.plus(money(b.employerCostVnd)), money('0')),
     );
     expect(edgeSum).toBe('10000000');
+
+    // Employee without an assigned homeLocationId working at Q1 must NOT create synthetic floater transfers
+    const unassignedHome = computeBranchAllocationPure([
+      {
+        employeeId: 'emp-unassigned-home',
+        homeLocationId: null,
+        grossVnd: '10000000',
+        employerBhxhVnd: '1700000',
+        employerBhytVnd: '300000',
+        employerBhtnVnd: '100000',
+        employerUnionVnd: '200000',
+        overtimeVnd: '0',
+        attendanceBonusVnd: '0',
+        perDayAllowanceVnd: '0',
+        netVnd: '8950000',
+        employerCostVnd: '12300000',
+        hoursByLocation: new Map([[locQ1, money('160')]]),
+      },
+    ]);
+    expect(unassignedHome.floaterTransfers).toEqual([]);
+    expect(unassignedHome.buckets).toHaveLength(1);
+    expect(unassignedHome.buckets[0]!.workLocationId).toBe(locQ1);
+    expect(unassignedHome.buckets[0]!.floaterCostBorrowedVnd).toBe('0');
+    expect(unassignedHome.buckets[0]!.floaterCostLentVnd).toBe('0');
   });
 
   it('produces a formula-safe 3-sheet ExcelJS workbook neutralizing injection payloads in branch names', async () => {

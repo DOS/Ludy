@@ -246,6 +246,7 @@ async function computeRunAttendancePayPreviewData(
   preview: HrAttendancePayPreviewResult;
   workedDaysByEmployee: Map<string, string>;
   computedBonusByLineId: Map<string, string>;
+  empIdsWithLogs: Set<string>;
 }> {
   const runRow = await ctx.trx
     .selectFrom('ludy_hr.payroll_run')
@@ -274,9 +275,11 @@ async function computeRunAttendancePayPreviewData(
     .execute();
 
   const empIds = [...new Set(payLines.map((l) => l.employee_id))];
-  const [empRows, deptRows, locRows, policyRows, perDayRows, snapshots] =
+  const monthStartDate = monthStart(run.month);
+  const monthEndDate = monthEnd(run.month);
+  const [empRows, deptRows, locRows, policyRows, perDayRows, loggedEmpRows, snapshots] =
     empIds.length === 0
-      ? [[], [], [], [], [], [] as MonthlyEmployeeSnapshotMetrics[]]
+      ? [[], [], [], [], [], [] as Array<{ employee_id: string }>, [] as MonthlyEmployeeSnapshotMetrics[]]
       : await Promise.all([
           ctx.trx
             .selectFrom('ludy_hr.payroll_employee')
@@ -341,6 +344,16 @@ async function computeRunAttendancePayPreviewData(
             .orderBy('created_at', 'asc')
             .orderBy('id', 'asc')
             .execute(),
+          ctx.trx
+            .selectFrom('ludy_hr.attendance_log')
+            .select(['employee_id'])
+            .distinct()
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', run.legal_entity_id)
+            .where('employee_id', 'in', empIds)
+            .where('work_date', '>=', monthStartDate)
+            .where('work_date', '<=', monthEndDate)
+            .execute(),
           computeMonthlyTimesheetSnapshots(ctx.trx, {
             orgId: ctx.orgId,
             legalEntityId: run.legal_entity_id,
@@ -352,6 +365,7 @@ async function computeRunAttendancePayPreviewData(
   const empById = new Map(empRows.map((e) => [e.id, e]));
   const deptNameById = new Map(deptRows.map((d) => [d.id, d.name]));
   const locNameById = new Map(locRows.map((l) => [l.id, l.name]));
+  const empIdsWithLogs = new Set(loggedEmpRows.map((r) => r.employee_id));
   const snapshotByEmp = new Map(snapshots.map((s) => [s.employeeId, s]));
   const perDayByEmp = new Map<string, RawPerDayAllowanceRow[]>();
   for (const r of perDayRows) {
@@ -392,7 +406,10 @@ async function computeRunAttendancePayPreviewData(
   const rows: HrAttendancePayPreviewRow[] = payLines.map((line, index) => {
     const emp = empById.get(line.employee_id);
     const existing = parseInputs(line.inputs);
-    const snap = snapshotByEmp.get(line.employee_id);
+    // Treat an employee with zero attendance_log rows in the month as having no attendance snapshot:
+    // fall back to standard/existing worked days and never zero out per-day allowances or award a phantom bonus.
+    const hasLogs = empIdsWithLogs.has(line.employee_id);
+    const snap = hasLogs ? snapshotByEmp.get(line.employee_id) : undefined;
 
     const standardDays = snap?.standardDays ?? money(run.working_days).toDecimalPlaces(2).toFixed(2);
     const workedDays =
@@ -406,7 +423,9 @@ async function computeRunAttendancePayPreviewData(
       snap?.unpaidDays ?? money(existing.unpaidLeaveDays).toDecimalPlaces(2).toFixed(2);
     const missingCheckoutCount = snap?.missingCheckoutCount ?? 0;
 
-    workedDaysByEmployee.set(line.employee_id, workedDays);
+    if (hasLogs && snap) {
+      workedDaysByEmployee.set(line.employee_id, workedDays);
+    }
 
     const homeLocationId = emp?.home_location_id ?? null;
     const departmentId = emp?.department_id ?? null;
@@ -423,7 +442,7 @@ async function computeRunAttendancePayPreviewData(
     let failedReasons: string[] = [];
     let computedAttendanceBonus = '0';
 
-    if (resolved) {
+    if (resolved && hasLogs && snap) {
       const evaluation = evaluateAttendanceBonusPolicy(
         {
           bonusAmount: resolved.policy.bonus_amount,
@@ -453,9 +472,8 @@ async function computeRunAttendancePayPreviewData(
         nearMissCount += 1;
         nearMissAliases.push(`E${index + 1}`);
       }
+      computedBonusByLineId.set(line.id, computedAttendanceBonus);
     }
-
-    computedBonusByLineId.set(line.id, computedAttendanceBonus);
 
     const currentAttendanceBonus = toMoney(money(existing.attendanceBonus ?? '0').toDecimalPlaces(0));
     const attendanceBonusDiff = toMoney(
@@ -579,53 +597,90 @@ async function computeRunAttendancePayPreviewData(
     deterministicChecks,
   });
 
-  return { run, preview, workedDaysByEmployee, computedBonusByLineId };
+  return { run, preview, workedDaysByEmployee, computedBonusByLineId, empIdsWithLogs };
 }
 
 /**
  * Lightweight count-only helper for `hr.today.actionFeed` (`chuyen-can-near-miss` watch).
- * Owner/admin only; returns strictly an integer count of near-miss employees in the month (zero VND/PII).
+ * Owner/admin only; returns strictly an integer count of near-miss employees in the active draft run (zero VND/PII).
  */
 export async function computeNearMissCountForEntity(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   month: string,
 ): Promise<number> {
-  const policyRows = await ctx.trx
-    .selectFrom('ludy_hr.attendance_bonus_policy')
-    .select([
-      'id',
-      'name',
-      'bonus_amount',
-      'max_late_count',
-      'max_early_leave_count',
-      'max_unpaid_leave_days',
-      'min_worked_days',
-      'allow_missing_checkout',
-      'work_location_id',
-      'department_id',
-      'active',
-      'effective_from',
-      'effective_to',
-    ])
+  // Only scan attendance snapshots when both an active policy and an open draft payroll run exist.
+  const [draftRun, policyRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('month', '=', month)
+      .where('status', '=', 'draft')
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst(),
+    ctx.trx
+      .selectFrom('ludy_hr.attendance_bonus_policy')
+      .select([
+        'id',
+        'name',
+        'bonus_amount',
+        'max_late_count',
+        'max_early_leave_count',
+        'max_unpaid_leave_days',
+        'min_worked_days',
+        'allow_missing_checkout',
+        'work_location_id',
+        'department_id',
+        'active',
+        'effective_from',
+        'effective_to',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('active', '=', true)
+      .execute(),
+  ]);
+  if (!draftRun || policyRows.length === 0) return 0;
+
+  const payLineEmps = await ctx.trx
+    .selectFrom('ludy_hr.payroll_line')
+    .select(['employee_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('run_id', '=', draftRun.id)
+    .where('kind', '=', 'pay')
+    .execute();
+  const payEmpIds = [...new Set(payLineEmps.map((r) => r.employee_id))];
+  if (payEmpIds.length === 0) return 0;
+
+  const loggedRows = await ctx.trx
+    .selectFrom('ludy_hr.attendance_log')
+    .select(['employee_id'])
+    .distinct()
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
-    .where('active', '=', true)
+    .where('employee_id', 'in', payEmpIds)
+    .where('work_date', '>=', monthStart(month))
+    .where('work_date', '<=', monthEnd(month))
     .execute();
-  if (policyRows.length === 0) return 0;
+  const loggedEmpIds = loggedRows.map((r) => r.employee_id);
+  if (loggedEmpIds.length === 0) return 0;
 
   const [snapshots, empMetaRows] = await Promise.all([
     computeMonthlyTimesheetSnapshots(ctx.trx, {
       orgId: ctx.orgId,
       legalEntityId,
       month,
+      employeeIds: loggedEmpIds,
     }),
     ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
       .select(['id', 'home_location_id', 'department_id'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
-      .where('erased_at', 'is', null)
+      .where('id', 'in', loggedEmpIds)
       .execute(),
   ]);
   if (snapshots.length === 0) return 0;
@@ -742,14 +797,17 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
       }
     }
 
-    const { preview, workedDaysByEmployee, computedBonusByLineId } =
+    const { preview, workedDaysByEmployee, computedBonusByLineId, empIdsWithLogs } =
       await computeRunAttendancePayPreviewData(ctx, payRun.id);
 
-    // Load active catalog allowances for all locked pay lines so skipped manual overrides are counted accurately.
-    const allLockedEmpIds = [...new Set(lines.map((l) => l.employee_id))];
+    // Load active catalog allowances only for locked pay lines that have attendance logs in the month;
+    // employees without attendance logs keep their standard-days allowances untouched.
+    const loggedLockedEmpIds = [
+      ...new Set(lines.filter((l) => empIdsWithLogs.has(l.employee_id)).map((l) => l.employee_id)),
+    ];
     const catalogAllowancesByEmp = await loadActiveRecurringAllowancesByEmployee(
       ctx,
-      allLockedEmpIds,
+      loggedLockedEmpIds,
       payRun.legal_entity_id,
       payRun.month,
       {
@@ -771,20 +829,24 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
     for (const line of lines) {
       const person = people.get(line.employee_id);
       if (!person) continue;
+      if (!empIdsWithLogs.has(line.employee_id)) continue;
 
       const existing = parseInputs(line.inputs);
       const resetThis = parsed.resetManualOverridesForLineId === line.id;
+      const hasComputedBonus = computedBonusByLineId.has(line.id);
       const computedBonus = computedBonusByLineId.get(line.id) ?? '0';
 
       let nextAttendanceBonus = existing.attendanceBonus;
       let nextAttendanceBonusFromPolicy = existing.attendanceBonusFromPolicy;
       let bonusSkipped = false;
       const bonusManualOverride = isAttendanceBonusManualOverride(existing);
-      if (!bonusManualOverride || resetThis) {
-        nextAttendanceBonus = computedBonus;
-        nextAttendanceBonusFromPolicy = true;
-      } else {
-        bonusSkipped = true;
+      if (hasComputedBonus) {
+        if (!bonusManualOverride || resetThis) {
+          nextAttendanceBonus = computedBonus;
+          nextAttendanceBonusFromPolicy = true;
+        } else {
+          bonusSkipped = true;
+        }
       }
 
       let nextAllowances = existing.allowances;
