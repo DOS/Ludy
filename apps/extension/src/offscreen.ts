@@ -6,7 +6,7 @@ import { isOwnSender, parseCaptureStart, type Lost, type OffscreenMessage, type 
 
 let current: Running | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
-let starting = false;
+let startPromise: Promise<void> | null = null;
 let stopping: Promise<StopReply> | null = null;
 let failedStop: Running | null = null;
 
@@ -25,7 +25,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   if (message.type === 'capture-status') {
     const activeRunning = current ?? failedStop;
     respond({
-      active: activeRunning !== null || starting || stopping !== null,
+      active: activeRunning !== null || startPromise !== null || stopping !== null,
       ...(activeRunning ? { meetingId: activeRunning.meetingId, paused: activeRunning.isPaused?.() === true } : {}),
     });
     return undefined;
@@ -36,87 +36,95 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       respond({ ok: false, reason: 'invalid' } satisfies StartReply);
       return undefined;
     }
+    if (current || startPromise || stopping) {
+      void Promise.resolve({ ok: false, reason: 'busy' } satisfies StartReply).then(respond);
+      return true;
+    }
     let markStartResponded!: () => void;
     const startResponded = new Promise<void>((resolve) => {
       markStartResponded = resolve;
     });
+    let settledStart: Promise<void> | null = null;
     const respondStart = (reply: StartReply): void => {
+      if (startPromise === settledStart) startPromise = null;
       try {
         respond(reply);
       } finally {
         markStartResponded();
       }
     };
-    void (async (): Promise<StartReply> => {
-      if (current || starting || stopping) return { ok: false, reason: 'busy' };
-      starting = true;
+    const startTask = (async (): Promise<StartReply> => {
       const staleFailed = failedStop;
       failedStop = null;
-      try {
-        if (staleFailed) await staleFailed.stop().catch(() => undefined);
-        const started = await startCapture(command);
-        if (!started.ok) return { ok: false, reason: started.reason, ...(started.held ? { held: started.held } : {}) };
-        const running = started.running;
-        current = running;
-        // A recording that ends without the member's click (A1, #3159): what was saved is uploaded with the reason code, and the
-        // worker is told so the badge and the popup say so. The same running object, so a stop the member clicks is not reported.
-        running.onLost((reason) => {
-          if ((current !== running && failedStop !== running) || stopping !== null) return;
-          current = null;
-          failedStop = null;
-          clearTicker();
-          let task: Promise<StopReply> | null = null;
-          let settled = false;
-          task = (async (): Promise<StopReply> => {
+      if (staleFailed) await staleFailed.stop().catch(() => undefined);
+      if (stopping !== null) return { ok: false, reason: 'setup' };
+      const started = await startCapture(command);
+      if (!started.ok) return { ok: false, reason: started.reason, ...(started.held ? { held: started.held } : {}) };
+      const running = started.running;
+      current = running;
+      // A recording that ends without the member's click (A1, #3159): what was saved is uploaded with the reason code, and the
+      // worker is told so the badge and the popup say so. The same running object, so a stop the member clicks is not reported.
+      running.onLost((reason) => {
+        if ((current !== running && failedStop !== running) || stopping !== null) return;
+        current = null;
+        failedStop = null;
+        clearTicker();
+        let task: Promise<StopReply> | null = null;
+        let settled = false;
+        task = (async (): Promise<StopReply> => {
+          try {
+            let done: { uploaded: boolean; meetingId: string; message?: string };
             try {
-              let done: { uploaded: boolean; meetingId: string; message?: string };
-              try {
-                done = await running.stop(reason);
-              } catch {
-                done = { uploaded: false, meetingId: running.meetingId };
-              }
-              // Wait until capture-start's reply has been sent so the worker can bind meetingId before receiving 'lost'.
-              await startResponded;
-              await chrome.runtime
-                .sendMessage({
-                  type: 'lost',
-                  reason,
-                  meetingId: running.meetingId,
-                  title: command.title.trim(),
-                  uploaded: done.uploaded,
-                } satisfies Lost)
-                .catch(() => undefined);
-              return { ok: true, ...done };
-            } finally {
-              settled = true;
-              if (stopping === task) stopping = null;
+              done = await running.stop(reason);
+            } catch {
+              done = { uploaded: false, meetingId: running.meetingId };
             }
-          })();
-          if (!settled) stopping = task;
-          void task;
-        });
-        if (current === running) {
-          clearTicker();
-          ticker = setInterval(() => {
-            if (current !== running) {
-              clearTicker();
-              return;
-            }
-            if (running.isPaused?.()) return;
-            void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: running.elapsedMs() } satisfies Tick).catch(() => undefined);
-          }, 1000);
-        }
-        return {
-          ok: true,
-          meetingId: running.meetingId,
-          startedAt: running.startedAt,
-          micMissing: running.micMissing,
-          ...(running.videoMissing ? { videoMissing: true } : {}),
-        };
-      } finally {
-        starting = false;
+            // Wait until capture-start's reply has been sent so the worker can bind meetingId before receiving 'lost'.
+            await startResponded;
+            await chrome.runtime
+              .sendMessage({
+                type: 'lost',
+                reason,
+                meetingId: running.meetingId,
+                title: command.title.trim(),
+                uploaded: done.uploaded,
+              } satisfies Lost)
+              .catch(() => undefined);
+            return { ok: true, ...done };
+          } finally {
+            settled = true;
+            if (stopping === task) stopping = null;
+          }
+        })();
+        if (!settled) stopping = task;
+        void task;
+      });
+      if (current === running && stopping === null) {
+        clearTicker();
+        ticker = setInterval(() => {
+          if (current !== running) {
+            clearTicker();
+            return;
+          }
+          if (running.isPaused?.()) return;
+          void chrome.runtime.sendMessage({ type: 'tick', elapsedMs: running.elapsedMs() } satisfies Tick).catch(() => undefined);
+        }, 1000);
       }
-    })().then(respondStart, () => respondStart({ ok: false, reason: 'setup' } satisfies StartReply));
+      return {
+        ok: true,
+        meetingId: running.meetingId,
+        startedAt: running.startedAt,
+        micMissing: running.micMissing,
+        ...(running.videoMissing ? { videoMissing: true } : {}),
+      };
+    })();
+    settledStart = startTask
+      .then(respondStart, () => respondStart({ ok: false, reason: 'setup' } satisfies StartReply))
+      .catch(() => undefined)
+      .finally(() => {
+        if (startPromise === settledStart) startPromise = null;
+      });
+    startPromise = settledStart;
     return true;
   }
   if (message.type === 'capture-pause') {
@@ -152,21 +160,28 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   if (message.type === 'capture-stop') {
     void (async (): Promise<StopReply> => {
       if (stopping) return stopping;
-      const running = current ?? failedStop;
-      if (!running) return { ok: false, reason: 'idle' };
-      current = null;
-      failedStop = null;
-      // Keep ticker cleared even if running.stop() rejects so intervals never leak while awaiting a retry.
-      clearTicker();
+      const pendingStart = startPromise;
+      if (!pendingStart && !current && !failedStop) return { ok: false, reason: 'idle' };
       let task: Promise<StopReply> | null = null;
       let settled = false;
       task = (async (): Promise<StopReply> => {
         try {
-          const done = await running.stop();
-          return { ok: true, ...done };
-        } catch {
-          failedStop = running;
-          return { ok: false, reason: 'error' };
+          if (pendingStart) {
+            await pendingStart.catch(() => undefined);
+          }
+          const running = current ?? failedStop;
+          if (!running) return { ok: false, reason: 'idle' };
+          current = null;
+          failedStop = null;
+          // Keep ticker cleared even if running.stop() rejects so intervals never leak while awaiting a retry.
+          clearTicker();
+          try {
+            const done = await running.stop();
+            return { ok: true, ...done };
+          } catch {
+            failedStop = running;
+            return { ok: false, reason: 'error' };
+          }
         } finally {
           settled = true;
           if (stopping === task) stopping = null;

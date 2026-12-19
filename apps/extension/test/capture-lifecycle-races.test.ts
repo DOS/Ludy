@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression tests for #9954: offscreen and background capture lifecycle races
-// (onLost/ticker/dedupe during stop, overlapping capture-start, pause/resume vs stop,
-// async tick TOCTOU, start storage rollback and best-effort badge, and markLost badge preservation).
+// Regression tests for #9954 and #10053: offscreen and background capture lifecycle races
+// (onLost/ticker/dedupe during stop, overlapping capture-start, start-vs-stop coordination,
+// pause/resume vs stop, async tick TOCTOU, start/markLost/pause storage failures,
+// markLost badge preservation, and finalizeStop live-meeting badge sequencing).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOST_KEY, pendingScopeKey, RECORDING_KEY, type RecordingState } from '../src/messages.ts';
+import { RECENT_MEETINGS_KEY, recentMeetingsAccountKey, type RecentMeetingEntry } from '../src/recent-meetings.ts';
 import { VIETNAMESE } from '../src/strings.ts';
 
 type RuntimeListener = (raw: unknown, sender: unknown, respond: (res: unknown) => void) => boolean | undefined;
@@ -473,6 +475,163 @@ describe('offscreen capture lifecycle races (#9954)', () => {
     await settle();
     expect(events).toEqual(['start-replied', 'lost-sent']);
   });
+
+  it('awaits in-flight startCapture when capture-stop arrives during startup and stops cleanly without spurious idle (#10053)', async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+
+    const startDeferred = createDeferred<{
+      ok: true;
+      running: {
+        meetingId: string;
+        startedAt: number;
+        micMissing: boolean;
+        elapsedMs: () => number;
+        onLost: (cb: (reason: 'tab_closed' | 'unknown' | 'storage_full') => void) => void;
+        stop: () => Promise<{ uploaded: boolean; meetingId: string }>;
+      };
+    }>();
+    let startCalls = 0;
+    let stopCalls = 0;
+    const sentMessages: unknown[] = [];
+    const listeners: RuntimeListener[] = [];
+
+    vi.doMock('../src/capture-run.ts', () => ({
+      startCapture: async () => {
+        startCalls += 1;
+        if (startCalls === 1) return startDeferred.promise;
+        return {
+          ok: true,
+          running: {
+            meetingId: MEETING_ID_2,
+            startedAt: 1_700_000_002_000,
+            micMissing: false,
+            elapsedMs: () => 1_000,
+            onLost: () => undefined,
+            stop: async () => ({ uploaded: true, meetingId: MEETING_ID_2 }),
+          },
+        };
+      },
+    }));
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        id: 'ext-offscreen',
+        sendMessage: async (msg: unknown) => {
+          sentMessages.push(msg);
+          return undefined;
+        },
+        onMessage: {
+          addListener: (fn: RuntimeListener) => listeners.push(fn),
+        },
+      },
+    });
+
+    await import('../src/offscreen.ts');
+    const sendOffscreen = (msg: unknown) =>
+      new Promise<unknown>((resolve) => {
+        let resolved = false;
+        const respond = (reply: unknown) => {
+          resolved = true;
+          resolve(reply);
+        };
+        const handled = listeners[0]!(msg, { id: 'ext-offscreen' }, respond);
+        if (!handled && !resolved) resolve(undefined);
+      });
+
+    const startPromise = sendOffscreen(baseCaptureStart('stream-booting'));
+    await flushMicrotasks();
+    expect(startCalls).toBe(1);
+    expect(await sendOffscreen({ target: 'offscreen', type: 'capture-status' })).toEqual({ active: true });
+
+    // capture-stop arrives while startCapture() is still booting -> must wait, not reply idle.
+    let stopSettled = false;
+    const stop1Promise = sendOffscreen({ target: 'offscreen', type: 'capture-stop' }).then((res) => {
+      stopSettled = true;
+      return res;
+    });
+    const stop2Promise = sendOffscreen({ target: 'offscreen', type: 'capture-stop' });
+    await flushMicrotasks();
+    expect(stopSettled).toBe(false);
+
+    // Overlapping capture-start during booting+stopping replies busy; pause/resume reply idle.
+    expect(await sendOffscreen(baseCaptureStart('stream-overlap'))).toEqual({ ok: false, reason: 'busy' });
+    expect(await sendOffscreen({ target: 'offscreen', type: 'capture-pause' })).toEqual({ ok: false, reason: 'idle' });
+    expect(await sendOffscreen({ target: 'offscreen', type: 'capture-resume' })).toEqual({ ok: false, reason: 'idle' });
+
+    // Resolve startCapture -> offscreen replies to capture-start, suppresses synchronous onLost and ticker, and stops once.
+    startDeferred.resolve({
+      ok: true,
+      running: {
+        meetingId: MEETING_ID,
+        startedAt: 1_700_000_000_000,
+        micMissing: false,
+        elapsedMs: () => 500,
+        onLost: (cb) => {
+          cb('tab_closed');
+        },
+        stop: async () => {
+          stopCalls += 1;
+          return { uploaded: true, meetingId: MEETING_ID };
+        },
+      },
+    });
+
+    expect(await startPromise).toMatchObject({ ok: true, meetingId: MEETING_ID });
+    expect(await stop1Promise).toEqual({ ok: true, uploaded: true, meetingId: MEETING_ID });
+    expect(await stop2Promise).toEqual({ ok: true, uploaded: true, meetingId: MEETING_ID });
+    expect(stopCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(sentMessages).toEqual([]);
+    expect(await sendOffscreen({ target: 'offscreen', type: 'capture-status' })).toEqual({ active: false });
+
+    // Subsequent start still works cleanly.
+    expect(await sendOffscreen(baseCaptureStart('stream-after-stop'))).toMatchObject({ ok: true, meetingId: MEETING_ID_2 });
+    expect(startCalls).toBe(2);
+  });
+
+  it('settles capture-stop with idle cleanly when an in-flight startCapture fails (#10053)', async () => {
+    vi.resetModules();
+    const startDeferred = createDeferred<{ ok: false; reason: 'device' }>();
+    const listeners: RuntimeListener[] = [];
+
+    vi.doMock('../src/capture-run.ts', () => ({
+      startCapture: async () => startDeferred.promise,
+    }));
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        id: 'ext-offscreen',
+        sendMessage: async () => undefined,
+        onMessage: {
+          addListener: (fn: RuntimeListener) => listeners.push(fn),
+        },
+      },
+    });
+
+    await import('../src/offscreen.ts');
+    const sendOffscreen = (msg: unknown) =>
+      new Promise<unknown>((resolve) => {
+        const handled = listeners[0]!(msg, { id: 'ext-offscreen' }, resolve);
+        expect(handled).toBe(true);
+      });
+
+    const startPromise = sendOffscreen(baseCaptureStart('stream-fail-boot'));
+    await flushMicrotasks();
+
+    let stopSettled = false;
+    const stopPromise = sendOffscreen({ target: 'offscreen', type: 'capture-stop' }).then((res) => {
+      stopSettled = true;
+      return res;
+    });
+    await flushMicrotasks();
+    expect(stopSettled).toBe(false);
+
+    startDeferred.resolve({ ok: false, reason: 'device' });
+    expect(await startPromise).toEqual({ ok: false, reason: 'device' });
+    expect(await stopPromise).toEqual({ ok: false, reason: 'idle' });
+  });
 });
 
 describe('background worker lifecycle races (#9954)', () => {
@@ -489,9 +648,11 @@ describe('background worker lifecycle races (#9954)', () => {
     onStorageGet?: (keys: string | string[], fallback: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
     onStorageSet?: (items: Record<string, unknown>, fallback: () => Promise<void>) => Promise<void>;
     onStorageRemove?: (key: string, fallback: () => Promise<void>) => Promise<void>;
+    onSetBadgeText?: (text: string) => void;
     failSetBadgeText?: boolean;
     fetchMock?: (url: string) => Promise<Response>;
     withLiveTabs?: boolean;
+    disableStorageOnChanged?: boolean;
   }) {
     vi.resetModules();
     const storageData: Record<string, unknown> = {
@@ -550,9 +711,13 @@ describe('background worker lifecycle races (#9954)', () => {
         session: {
           remove: async () => undefined,
         },
-        onChanged: {
-          addListener: (fn: (changes: Record<string, unknown>, areaName: string) => void) => storageChangedListeners.push(fn),
-        },
+        ...(opts.disableStorageOnChanged
+          ? {}
+          : {
+              onChanged: {
+                addListener: (fn: (changes: Record<string, unknown>, areaName: string) => void) => storageChangedListeners.push(fn),
+              },
+            }),
       },
       ...(opts.withLiveTabs
         ? {
@@ -563,6 +728,7 @@ describe('background worker lifecycle races (#9954)', () => {
         : {}),
       action: {
         setBadgeText: async (details: { text: string }) => {
+          opts.onSetBadgeText?.(details.text);
           if (opts.failSetBadgeText) throw new Error('action setBadgeText transient failure');
           badgeState.text = details.text;
           badgeState.textHistory.push(details.text);
@@ -981,5 +1147,353 @@ describe('background worker lifecycle races (#9954)', () => {
     expect(bg.storageData[RECORDING_KEY]).toBeUndefined();
     expect(bg.badgeState.text).toBe('!');
     expect(bg.badgeState.color).toBe('#b54708');
+  });
+
+  it('awaits startInFlight inside runStop() so stopping during capture-start stops cleanly without closing offscreen prematurely (#10053)', async () => {
+    const fetchOk = async (url: string) => {
+      if (url.endsWith('/api/config')) return new Response(JSON.stringify({ uploads: 'direct' }), { status: 200 });
+      if (url.endsWith('/api/extension/me')) {
+        return new Response(
+          JSON.stringify({
+            tokenId: 'tok-1',
+            orgId: 'org-1',
+            scopes: ['meetings'],
+            expiresAt: '2027-01-01T00:00:00Z',
+            features: { meetings: true },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const captureStartSent = createDeferred<void>();
+    const captureStartReply = createDeferred<{ ok: true; meetingId: string; startedAt: number; micMissing: boolean }>();
+    const events: string[] = [];
+
+    const bg = await bootBackground({
+      contexts: [{ contextType: 'OFFSCREEN_DOCUMENT' }],
+      fetchMock: fetchOk,
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-start') {
+          events.push('capture-start');
+          captureStartSent.resolve();
+          return captureStartReply.promise;
+        }
+        if (msg.type === 'capture-stop') {
+          events.push('capture-stop');
+          return { ok: true, uploaded: true, meetingId: MEETING_ID };
+        }
+        return { ok: false, reason: 'idle' };
+      },
+    });
+
+    const startPromise = bg.sendAsync(baseStartRequest('stream-start-vs-stop'));
+    await captureStartSent.promise;
+
+    // Issue stop while capture-start is still in flight.
+    let stopSettled = false;
+    const stopPromise = bg.sendAsync({ type: 'stop' }).then((res) => {
+      stopSettled = true;
+      return res;
+    });
+    await flushMicrotasks();
+
+    // runStop() must wait for startInFlight: no premature capture-stop, no premature closeDocument, no spurious idle.
+    expect(stopSettled).toBe(false);
+    expect(events).toEqual(['capture-start']);
+    expect(bg.getCloseDocumentCalls()).toBe(0);
+
+    captureStartReply.resolve({
+      ok: true,
+      meetingId: MEETING_ID,
+      startedAt: 1_700_000_000_000,
+      micMissing: false,
+    });
+
+    expect(await startPromise).toMatchObject({ ok: true, meetingId: MEETING_ID });
+    expect(await stopPromise).toEqual({ ok: true, uploaded: true, meetingId: MEETING_ID });
+    expect(events).toEqual(['capture-start', 'capture-stop']);
+    expect(bg.storageData[RECORDING_KEY]).toBeUndefined();
+    expect(bg.storageData[pendingScopeKey(MEETING_ID)]).toBeUndefined();
+    expect(bg.getCloseDocumentCalls()).toBe(1);
+    expect(bg.badgeState.text).toBe('');
+    expect(bg.badgeState.textHistory).not.toContain('REC');
+
+    // Case 2: stop arrives before capture-start is sent (while /api/extension/me is pending) -> aborts start cleanly without capture-start.
+    const meEntered = createDeferred<void>();
+    const meDeferred = createDeferred<Response>();
+    const bgPreCapture = await bootBackground({
+      contexts: [],
+      fetchMock: async (url: string) => {
+        if (url.endsWith('/api/config')) return new Response(JSON.stringify({ uploads: 'direct' }), { status: 200 });
+        if (url.endsWith('/api/extension/me')) {
+          meEntered.resolve();
+          return meDeferred.promise;
+        }
+        return new Response('{}', { status: 404 });
+      },
+      sendMessage: async () => {
+        throw new Error('Receiving end does not exist');
+      },
+    });
+
+    const earlyStart = bgPreCapture.sendAsync(baseStartRequest('stream-pre-capture-stop'));
+    await meEntered.promise;
+
+    let earlyStopSettled = false;
+    const earlyStop = bgPreCapture.sendAsync({ type: 'stop' }).then((res) => {
+      earlyStopSettled = true;
+      return res;
+    });
+    await flushMicrotasks();
+    expect(earlyStopSettled).toBe(false);
+    expect(bgPreCapture.getCloseDocumentCalls()).toBe(0);
+
+    meDeferred.resolve(
+      new Response(
+        JSON.stringify({
+          tokenId: 'tok-1',
+          orgId: 'org-1',
+          scopes: ['meetings'],
+          expiresAt: '2027-01-01T00:00:00Z',
+          features: { meetings: true },
+        }),
+        { status: 200 },
+      ),
+    );
+    expect(await earlyStart).toEqual({ ok: false, reason: 'setup' });
+    expect(await earlyStop).toEqual({ ok: false, reason: 'idle' });
+    expect(bgPreCapture.sentMessages.filter((m) => m.type === 'capture-start')).toEqual([]);
+    expect(bgPreCapture.getCloseDocumentCalls()).toBe(1);
+  });
+
+  it('completes recent-meeting recording, lost badge update, and offscreen teardown in markLost even when storage get/set/remove fails (#10053)', async () => {
+    const recentKey = recentMeetingsAccountKey({
+      appAddress: 'https://app.ludy.vn',
+      apiAddress: 'https://api.ludy.vn',
+      orgId: 'org-1',
+      tokenId: 'tok-1',
+    });
+    expect(recentKey).toBeTruthy();
+
+    // Case 1: storage.local.get(RECORDING_KEY) rejects.
+    const bgGetFail = await bootBackground({
+      storage: {
+        [RECORDING_KEY]: baseRecordingState(MEETING_ID),
+        [pendingScopeKey(MEETING_ID)]: { orgId: 'org-1', address: 'https://api.ludy.vn', tokenId: 'tok-1' },
+      },
+      onStorageGet: async (keys, fallback) => {
+        if (keys === RECORDING_KEY) throw new Error('storage get failed');
+        return fallback();
+      },
+    });
+
+    const getFailRes = await bgGetFail.sendAsync({
+      type: 'lost',
+      reason: 'tab_closed',
+      meetingId: MEETING_ID,
+      title: 'Weekly Sync',
+      uploaded: true,
+    });
+    expect(getFailRes).toEqual({ ok: true });
+    expect(bgGetFail.badgeState.text).toBe('!');
+    expect(bgGetFail.badgeState.color).toBe('#b54708');
+    expect(bgGetFail.badgeState.title).toBe(VIETNAMESE.lostTitle);
+    expect(bgGetFail.getCloseDocumentCalls()).toBe(1);
+    expect(bgGetFail.storageData[RECORDING_KEY]).toBeUndefined();
+    const getFailRecent = (
+      bgGetFail.storageData[RECENT_MEETINGS_KEY] as { accounts: Record<string, RecentMeetingEntry[]> } | undefined
+    )?.accounts[recentKey!];
+    expect(getFailRecent).toHaveLength(1);
+    expect(getFailRecent?.[0]?.meetingId).toBe(MEETING_ID);
+
+    // Case 2: storage.local.set({ [LOST_KEY] }) rejects.
+    const bgSetFail = await bootBackground({
+      storage: {
+        [RECORDING_KEY]: baseRecordingState(MEETING_ID),
+      },
+      onStorageSet: async (items, fallback) => {
+        if (LOST_KEY in items) throw new Error('QuotaExceededError');
+        await fallback();
+      },
+    });
+
+    const setFailRes = await bgSetFail.sendAsync({
+      type: 'lost',
+      reason: 'storage_full',
+      meetingId: MEETING_ID,
+      title: 'Weekly Sync',
+      uploaded: true,
+    });
+    expect(setFailRes).toEqual({ ok: true });
+    expect(bgSetFail.badgeState.text).toBe('!');
+    expect(bgSetFail.badgeState.color).toBe('#b54708');
+    expect(bgSetFail.badgeState.title).toBe(VIETNAMESE.lostTitle);
+    expect(bgSetFail.getCloseDocumentCalls()).toBe(1);
+    expect(bgSetFail.storageData[RECORDING_KEY]).toBeUndefined();
+    const setFailRecent = (
+      bgSetFail.storageData[RECENT_MEETINGS_KEY] as { accounts: Record<string, RecentMeetingEntry[]> } | undefined
+    )?.accounts[recentKey!];
+    expect(setFailRecent).toHaveLength(1);
+    expect(setFailRecent?.[0]?.meetingId).toBe(MEETING_ID);
+
+    // Case 3: storage.local.remove(RECORDING_KEY) rejects.
+    const bgRemoveFail = await bootBackground({
+      storage: {
+        [RECORDING_KEY]: baseRecordingState(MEETING_ID_2),
+      },
+      onStorageRemove: async (key, fallback) => {
+        if (key === RECORDING_KEY) throw new Error('storage remove failed');
+        await fallback();
+      },
+    });
+
+    const removeFailRes = await bgRemoveFail.sendAsync({
+      type: 'lost',
+      reason: 'unknown',
+      meetingId: MEETING_ID_2,
+      title: 'Weekly Sync',
+      uploaded: true,
+    });
+    expect(removeFailRes).toEqual({ ok: true });
+    expect(bgRemoveFail.badgeState.text).toBe('!');
+    expect(bgRemoveFail.badgeState.color).toBe('#b54708');
+    expect(bgRemoveFail.badgeState.title).toBe(VIETNAMESE.lostTitle);
+    expect(bgRemoveFail.getCloseDocumentCalls()).toBe(1);
+    const removeFailRecent = (
+      bgRemoveFail.storageData[RECENT_MEETINGS_KEY] as { accounts: Record<string, RecentMeetingEntry[]> } | undefined
+    )?.accounts[recentKey!];
+    expect(removeFailRecent).toHaveLength(1);
+    expect(removeFailRecent?.[0]?.meetingId).toBe(MEETING_ID_2);
+  });
+
+  it('keeps activeRecordings and toolbar badge aligned with offscreen when storage.local.set fails during runPauseToggle (#10053)', async () => {
+    const recentKey = recentMeetingsAccountKey({
+      appAddress: 'https://app.ludy.vn',
+      apiAddress: 'https://api.ludy.vn',
+      orgId: 'org-1',
+      tokenId: 'tok-1',
+    });
+    expect(recentKey).toBeTruthy();
+
+    const startedAt = Date.now() - 120_000;
+    const bg = await bootBackground({
+      storage: {
+        [RECORDING_KEY]: {
+          ...baseRecordingState(MEETING_ID),
+          startedAt,
+        },
+      },
+      onStorageSet: async (items, fallback) => {
+        if (RECORDING_KEY in items) throw new Error('QuotaExceededError');
+        await fallback();
+      },
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-pause') return { ok: true, paused: true, elapsedMs: 12_000 };
+        if (msg.type === 'capture-resume') return { ok: true, paused: false, elapsedMs: 12_000, resumedAt: Date.now() };
+        if (msg.type === 'capture-stop') return { ok: true, uploaded: true, meetingId: MEETING_ID };
+        return { ok: false, reason: 'idle' };
+      },
+    });
+
+    // Pause fails to persist RECORDING_KEY, yet updates badge and in-memory state cleanly without rejection.
+    const pauseReply = await bg.sendAsync({ type: 'pause' });
+    expect(pauseReply).toEqual({ ok: true, paused: true, elapsedMs: 12_000 });
+    expect(bg.badgeState.text).toBe('||');
+    expect(bg.badgeState.color).toBe('#d97706');
+
+    // A stale tick reading un-updated storage must not revert the amber '||' badge back to 'REC'.
+    bg.sendFireAndForget({ type: 'tick', elapsedMs: 15_000 });
+    await settle();
+    expect(bg.badgeState.text).toBe('||');
+
+    // Stopping while paused uses the updated in-memory activeRecordings elapsedMs (12s, not 120s).
+    const stopReply = await bg.sendAsync({ type: 'stop' });
+    expect(stopReply).toEqual({ ok: true, uploaded: true, meetingId: MEETING_ID });
+    const recentItems = (
+      bg.storageData[RECENT_MEETINGS_KEY] as { accounts: Record<string, RecentMeetingEntry[]> } | undefined
+    )?.accounts[recentKey!];
+    expect(recentItems).toHaveLength(1);
+    expect(recentItems?.[0]?.lengthSeconds).toBe(12);
+
+    // Resume also updates badge back to 'REC' cleanly even when storage.local.set rejects.
+    const bgResume = await bootBackground({
+      storage: {
+        [RECORDING_KEY]: {
+          ...baseRecordingState(MEETING_ID_2),
+          paused: true,
+          elapsedMs: 12_000,
+        },
+      },
+      onStorageSet: async (items, fallback) => {
+        if (RECORDING_KEY in items) throw new Error('QuotaExceededError');
+        await fallback();
+      },
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-resume') return { ok: true, paused: false, elapsedMs: 12_000, resumedAt: Date.now() };
+        return { ok: false, reason: 'idle' };
+      },
+    });
+
+    const resumeReply = await bgResume.sendAsync({ type: 'resume' });
+    expect(resumeReply).toMatchObject({ ok: true, paused: false, elapsedMs: 12_000 });
+    expect(bgResume.badgeState.text).toBe('REC');
+    expect(bgResume.badgeState.color).toBe('#d92d20');
+
+    // Subsequent ticks must keep updating the REC badge clock using activeRecordings even though storage still holds paused: true.
+    bgResume.sendFireAndForget({ type: 'tick', elapsedMs: 15_000 });
+    await settle();
+    expect(bgResume.badgeState.text).toBe('REC');
+    expect(bgResume.badgeState.title).toContain('00:15');
+  });
+
+  it('removes RECORDING_KEY before setBadge(null) invokes refreshLiveMeetingBadge() in finalizeStop (#10053)', async () => {
+    const removeEntered = createDeferred<void>();
+    const releaseRemove = createDeferred<void>();
+    const timeline: string[] = [];
+
+    const bg = await bootBackground({
+      storage: { [RECORDING_KEY]: baseRecordingState(MEETING_ID) },
+      withLiveTabs: true,
+      // Disable storage.onChanged so ONLY finalizeStop's setBadge(null) -> refreshLiveMeetingBadge() can render the live badge.
+      disableStorageOnChanged: true,
+      sendMessage: async (msg) => {
+        if (msg.type === 'capture-stop') return { ok: true, uploaded: true, meetingId: MEETING_ID };
+        return { ok: false, reason: 'idle' };
+      },
+      onStorageRemove: async (key, fallback) => {
+        if (key === RECORDING_KEY) {
+          removeEntered.resolve();
+          await releaseRemove.promise;
+          await fallback();
+          timeline.push('recording-removed');
+          return;
+        }
+        await fallback();
+      },
+      onSetBadgeText: (text) => {
+        timeline.push(`badge:${text}`);
+      },
+    });
+
+    const stopPromise = bg.sendAsync({ type: 'stop' });
+    await removeEntered.promise;
+    await flushMicrotasks();
+
+    // setBadge(null) must NOT run while removeRecordingKeyWithRetry() is still pending.
+    expect(timeline).toEqual([]);
+
+    releaseRemove.resolve();
+    expect(await stopPromise).toEqual({ ok: true, uploaded: true, meetingId: MEETING_ID });
+
+    await vi.waitFor(() => {
+      expect(bg.badgeState.text).toBe('●');
+    });
+    expect(bg.badgeState.color).toBe('#16a34a');
+    expect(bg.badgeState.title).toContain('Google Meet');
+    expect(timeline.indexOf('recording-removed')).toBeGreaterThanOrEqual(0);
+    expect(timeline.indexOf('badge:')).toBeGreaterThan(timeline.indexOf('recording-removed'));
+    expect(timeline.indexOf('badge:●')).toBeGreaterThan(timeline.indexOf('badge:'));
   });
 });

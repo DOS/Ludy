@@ -337,16 +337,28 @@ async function markLost(lost: LostState): Promise<void> {
   const capturedInFlightScope = !wasAlreadyStopped ? inFlightStartScope : null;
   await serializeMeetingTerminal(lost.meetingId, async () => {
     const scopeStorageKey = pendingScopeKey(lost.meetingId);
+    let recordingReadFailed = false;
     const [storedRec, storedScopeRec, state] = await Promise.all([
-      chrome.storage.local.get(RECORDING_KEY),
+      chrome.storage.local.get(RECORDING_KEY).catch(() => {
+        recordingReadFailed = true;
+        return {} as Record<string, unknown>;
+      }),
       chrome.storage.local.get(scopeStorageKey).catch(() => ({}) as Record<string, unknown>),
-      loadState(chrome.storage.local),
+      loadState(chrome.storage.local).catch(() => undefined),
     ]);
     const existing = storedRec[RECORDING_KEY] as RecordingState | undefined;
-    if (existing) setBoundedMap(activeRecordings, existing.meetingId, existing);
+    if (existing && !activeRecordings.has(existing.meetingId)) {
+      setBoundedMap(activeRecordings, existing.meetingId, existing);
+    }
     const cachedRecording =
-      existing && existing.meetingId === lost.meetingId ? existing : activeRecordings.get(lost.meetingId);
-    const ownsRecording = !existing || existing.meetingId === lost.meetingId;
+      activeRecordings.get(lost.meetingId) ??
+      (existing && existing.meetingId === lost.meetingId ? existing : undefined);
+    const hasOtherLiveRecording = [...activeRecordings.keys()].some(
+      (id) => id !== lost.meetingId && !stoppedRecordingIds.has(id),
+    );
+    const ownsRecording = recordingReadFailed
+      ? !hasOtherLiveRecording && !(wasAlreadyStopped && startInFlight !== null)
+      : !existing || existing.meetingId === lost.meetingId;
     const storedScope = readPendingScope(storedScopeRec[scopeStorageKey]);
     const pendingScope =
       pendingStartScopes.get(lost.meetingId) ??
@@ -354,7 +366,7 @@ async function markLost(lost: LostState): Promise<void> {
       (ownsRecording ? capturedInFlightScope : null);
     const orgId = cachedRecording?.orgId ?? pendingScope?.orgId;
     const tokenId = cachedRecording?.tokenId ?? pendingScope?.tokenId;
-    const address = cachedRecording?.address ?? pendingScope?.address ?? state.apiAddress;
+    const address = cachedRecording?.address ?? pendingScope?.address ?? state?.apiAddress;
     if (orgId && address) {
       setBoundedMap(pendingStartScopes, lost.meetingId, {
         orgId,
@@ -371,11 +383,11 @@ async function markLost(lost: LostState): Promise<void> {
     // Persist LOST_KEY before deleting RECORDING_KEY so storage.onChanged never sees both absent.
     // Skip overwriting LOST_KEY if a newer, different recording already owns RECORDING_KEY.
     if (ownsRecording) {
-      await chrome.storage.local.set({ [LOST_KEY]: scopedLost });
-      if (existing?.meetingId === lost.meetingId) {
-        await chrome.storage.local.remove(RECORDING_KEY);
+      await chrome.storage.local.set({ [LOST_KEY]: scopedLost }).catch(() => undefined);
+      if (recordingReadFailed || existing?.meetingId === lost.meetingId) {
+        await chrome.storage.local.remove(RECORDING_KEY).catch(() => undefined);
       }
-      await clearSessionLiveNotes(chrome.storage.session);
+      await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
     }
     if (lost.uploaded) {
       await chrome.storage.local.remove(scopeStorageKey).catch(() => undefined);
@@ -461,6 +473,7 @@ async function start(request: StartRequest): Promise<StartReply> {
   const account = activeAccount(state);
   if (!account || state.enabled.meetings !== true) return { ok: false, reason: 'signedOut' };
   if (!(await chrome.permissions.contains({ permissions: ['tabCapture', 'offscreen'] }))) return { ok: false, reason: 'permission' };
+  if (stopInFlight !== null) return { ok: false, reason: 'setup' };
   const client = createClient(state.apiAddress, account.token);
   let meError: unknown = null;
   const [{ uploads }, me, offscreenReady] = await Promise.all([
@@ -498,10 +511,19 @@ async function start(request: StartRequest): Promise<StartReply> {
     address: state.apiAddress,
     tokenId: me.tokenId,
   };
+  if (stopInFlight !== null) {
+    await closeOffscreen();
+    return { ok: false, reason: 'setup' };
+  }
   // Clear any stale LOST_KEY from a prior recording BEFORE starting capture so an early onLost for this recording can never be wiped.
   try {
     await chrome.storage.local.remove(LOST_KEY);
   } catch {
+    await closeOffscreen();
+    await setBadge(null).catch(() => undefined);
+    return { ok: false, reason: 'setup' };
+  }
+  if (stopInFlight !== null) {
     await closeOffscreen();
     await setBadge(null).catch(() => undefined);
     return { ok: false, reason: 'setup' };
@@ -590,7 +612,9 @@ async function start(request: StartRequest): Promise<StartReply> {
     });
     return { ok: false, reason: 'setup' };
   }
-  await setBadge(recording).catch(() => undefined);
+  if (stopInFlight === null) {
+    await setBadge(recording).catch(() => undefined);
+  }
   return reply;
 }
 
@@ -683,7 +707,11 @@ async function runPauseToggle(wantPaused: boolean, epoch: number): Promise<Pause
     elapsedMs: reply.elapsedMs,
     ...(!reply.paused ? { resumedAt: reply.resumedAt ?? Date.now() } : {}),
   };
-  await chrome.storage.local.set({ [RECORDING_KEY]: nextRecording });
+  try {
+    await chrome.storage.local.set({ [RECORDING_KEY]: nextRecording });
+  } catch {
+    // Keep in-memory state and toolbar badge consistent with offscreen on transient storage write errors.
+  }
   setBoundedMap(activeRecordings, nextRecording.meetingId, nextRecording);
   if (isPauseInvalidated(epoch, latest.meetingId)) {
     if (stoppedRecordingIds.has(latest.meetingId)) {
@@ -710,8 +738,14 @@ function stop(): Promise<StopReply> {
 }
 
 async function runStop(): Promise<StopReply> {
+  const pendingStart = startInFlight;
+  if (pendingStart) {
+    await pendingStart.catch(() => undefined);
+  }
   const existing = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
-  if (existing) setBoundedMap(activeRecordings, existing.meetingId, existing);
+  if (existing && !activeRecordings.has(existing.meetingId)) {
+    setBoundedMap(activeRecordings, existing.meetingId, existing);
+  }
   if (existing && stoppedRecordingIds.has(existing.meetingId)) {
     return serializeMeetingTerminal(existing.meetingId, async () => {
       const removed = await removeMatchingRecordingKey(existing.meetingId);
@@ -757,8 +791,8 @@ async function runStop(): Promise<StopReply> {
   const targetMeetingId = reply.ok ? reply.meetingId : existing?.meetingId;
   const finalizeStop = async (): Promise<StopReply> => {
     const cachedRecording =
-      (existing && (!targetMeetingId || existing.meetingId === targetMeetingId) ? existing : undefined) ??
-      (targetMeetingId ? activeRecordings.get(targetMeetingId) : undefined);
+      (targetMeetingId ? activeRecordings.get(targetMeetingId) : undefined) ??
+      (existing && (!targetMeetingId || existing.meetingId === targetMeetingId) ? existing : undefined);
     let currentRec: RecordingState | undefined;
     let currentRecReadOk = true;
     try {
@@ -781,9 +815,15 @@ async function runStop(): Promise<StopReply> {
             recording: cachedRecording,
           }).catch(() => undefined)
         : null;
+    // Remove RECORDING_KEY before setBadge(null) invokes refreshLiveMeetingBadge() so it never reads the stale key and bails out.
+    const removeAndRefreshBadge = (shouldRemoveRecording ? removeRecordingKeyWithRetry() : Promise.resolve(true))
+      .catch(() => false)
+      .then(async (removed) => {
+        await setBadge(null).catch(() => undefined);
+        return removed;
+      });
     const [removeResult] = await Promise.allSettled([
-      shouldRemoveRecording ? removeRecordingKeyWithRetry() : Promise.resolve(true),
-      setBadge(null),
+      removeAndRefreshBadge,
       closeOffscreenOnce(targetMeetingId),
       ...(reply.ok && reply.uploaded ? [chrome.storage.local.remove(pendingScopeKey(reply.meetingId))] : []),
       ...(recordRecentPromise ? [recordRecentPromise] : []),
@@ -808,8 +848,10 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       .get(RECORDING_KEY)
       .then((stored) => {
         if (stopInFlight || epoch !== stopEpoch || gen !== badgeGeneration) return;
-        const state = stored[RECORDING_KEY] as RecordingState | undefined;
-        if (!state || state.paused === true || stoppedRecordingIds.has(state.meetingId)) return;
+        const storedState = stored[RECORDING_KEY] as RecordingState | undefined;
+        if (!storedState) return;
+        const state = activeRecordings.get(storedState.meetingId) ?? storedState;
+        if (state.paused === true || stoppedRecordingIds.has(state.meetingId)) return;
         return setBadge(state, tick.elapsedMs);
       })
       .catch(() => undefined);
