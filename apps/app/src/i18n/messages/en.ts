@@ -31101,7 +31101,7 @@ export const en = {
         statusSubmitted: 'Submitted',
         statusApproved: 'Approved',
         memberFilterLabel: 'Member',
-        memberSelfOption: 'My timesheet',
+        memberSelfOption: 'Your timesheet',
         addRowLabel: 'Add task row',
         addRowBtn: 'Add row',
         draftCountBadge: 'Draft: {count}',

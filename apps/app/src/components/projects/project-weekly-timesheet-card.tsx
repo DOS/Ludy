@@ -467,12 +467,9 @@ export function ProjectWeeklyTimesheetCard({
   const canInlineEditCell = (entries: readonly ProjectTimeWeeklyGridEntry[]): boolean => {
     if (!canWrite || !isViewingSelf) return false;
     if (entries.length === 0) return true;
-    if (entries.length === 1) {
-      const single = entries[0]!;
-      return !single.running && single.canManage && !isTimeEntryLockedForEdit(single);
-    }
-    // Multiple entries on the same day: allow quick-adding another entry if user can write.
-    return true;
+    return entries.some(
+      (entry) => !entry.running && entry.canManage && !isTimeEntryLockedForEdit(entry),
+    );
   };
 
   const openInlineEdit = (rowIndex: number, dayIndex: number, row: ProjectTimeWeeklyGridRow) => {

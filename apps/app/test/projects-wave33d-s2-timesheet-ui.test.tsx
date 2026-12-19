@@ -111,6 +111,12 @@ vi.mock('@ludy/ui/components/dialog', () => ({
   DialogFooter: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => (
     <div {...rest}>{children}</div>
   ),
+  DialogTrigger: ({ children }: { children?: ReactNode; render?: ReactNode; disabled?: boolean }) => (
+    <span>{children}</span>
+  ),
+  DialogClose: ({ children }: { children?: ReactNode; render?: ReactNode; onClick?: () => void }) => (
+    <span>{children}</span>
+  ),
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
