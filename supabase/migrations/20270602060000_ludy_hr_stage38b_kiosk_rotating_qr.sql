@@ -1188,7 +1188,7 @@ BEGIN
     RAISE EXCEPTION 'HR_ROTATING_QR_INTERVAL_MISMATCH' USING ERRCODE = '22023';
   END IF;
 
-  v_step := pg_catalog.floor(pg_catalog.extract(epoch FROM pg_catalog.now()) / v_row.rotation_seconds)::bigint;
+  v_step := pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.now()) / v_row.rotation_seconds)::bigint;
   v_mac := pg_catalog.left(
     pg_catalog.encode(
       ludy_hr.pulse_hmac_sha256(
@@ -1331,7 +1331,7 @@ BEGIN
   RETURNING id, ludy_hr.branch_qr_secret.work_location_id, ludy_hr.branch_qr_secret.rotation_seconds, hmac_key, created_at
   INTO v_row;
 
-  v_step := pg_catalog.floor(pg_catalog.extract(epoch FROM pg_catalog.now()) / v_row.rotation_seconds)::bigint;
+  v_step := pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.now()) / v_row.rotation_seconds)::bigint;
   v_mac := pg_catalog.left(
     pg_catalog.encode(
       ludy_hr.pulse_hmac_sha256(
@@ -1483,7 +1483,7 @@ BEGIN
     RETURN;
   END IF;
 
-  v_now_step := pg_catalog.floor(pg_catalog.extract(epoch FROM pg_catalog.now()) / v_row.rotation_seconds)::bigint;
+  v_now_step := pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.now()) / v_row.rotation_seconds)::bigint;
   IF pg_catalog.abs(v_step - v_now_step) > 1 THEN
     valid := false;
     work_location_id := NULL;
@@ -1729,6 +1729,7 @@ VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+#variable_conflict use_column
 DECLARE
   v_uid uuid;
   v_role text;
@@ -1801,7 +1802,7 @@ BEGIN
     p_org_id, p_legal_entity_id, p_employee_id, v_code, p_pin_salt, p_pin_hash,
     0, 0, NULL, 0, NULL, v_uid, pg_catalog.now()
   )
-  ON CONFLICT (org_id, employee_id) DO UPDATE
+  ON CONFLICT ON CONSTRAINT employee_kiosk_pin_employee_uq DO UPDATE
     SET kiosk_code = EXCLUDED.kiosk_code,
         pin_salt = EXCLUDED.pin_salt,
         pin_hash = EXCLUDED.pin_hash,
@@ -1968,7 +1969,7 @@ BEGIN
      AND e.legal_entity_id = p_legal_entity_id
      AND e.id = p_employee_id;
 
-  IF NOT FOUND OR v_emp.erased_at IS NOT NULL OR v_emp.status IS DISTINCT FROM 'active' THEN
+  IF NOT FOUND THEN
     IF v_role NOT IN ('owner', 'admin') THEN
       RAISE EXCEPTION 'FORBIDDEN' USING ERRCODE = '42501';
     END IF;
@@ -1980,6 +1981,10 @@ BEGIN
        OR NOT ludy_hr.is_active_location_manager(p_org_id, v_emp.home_location_id) THEN
       RAISE EXCEPTION 'FORBIDDEN' USING ERRCODE = '42501';
     END IF;
+  END IF;
+
+  IF v_emp.erased_at IS NOT NULL OR v_emp.status IS DISTINCT FROM 'active' THEN
+    RAISE EXCEPTION 'HR_EMPLOYEE_NOT_ACTIVE' USING ERRCODE = 'P0002';
   END IF;
 
   UPDATE ludy_hr.employee_kiosk_pin p
@@ -2341,7 +2346,7 @@ BEGIN
          updated_at = pg_catalog.now()
    WHERE d.org_id = v_dev.org_id AND d.id = v_dev.id;
 
-  v_step := pg_catalog.floor(pg_catalog.extract(epoch FROM pg_catalog.now()) / v_row.rotation_seconds)::bigint;
+  v_step := pg_catalog.floor(pg_catalog.date_part('epoch', pg_catalog.now()) / v_row.rotation_seconds)::bigint;
   v_mac := pg_catalog.left(
     pg_catalog.encode(
       ludy_hr.pulse_hmac_sha256(
@@ -2680,6 +2685,7 @@ VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+#variable_conflict use_column
 DECLARE
   v_dev record;
   v_pin record;
@@ -2687,6 +2693,7 @@ DECLARE
   v_today date;
   v_yesterday date;
   v_inserted record;
+  v_was_inserted boolean := false;
   v_existing record;
   v_mins integer;
   v_next_status text;
@@ -2757,7 +2764,7 @@ BEGIN
    WHERE d.org_id = v_dev.org_id AND d.id = v_dev.id;
 
   v_ts := COALESCE(p_punched_at, pg_catalog.now());
-  IF pg_catalog.abs(pg_catalog.extract(epoch FROM (v_ts - pg_catalog.now()))) > 300 THEN
+  IF pg_catalog.abs(pg_catalog.date_part('epoch', v_ts - pg_catalog.now())) > 300 THEN
     v_ts := pg_catalog.now();
   END IF;
   v_today := (v_ts AT TIME ZONE 'Asia/Ho_Chi_Minh')::date;
@@ -2776,6 +2783,7 @@ BEGIN
     ON CONFLICT (org_id, employee_id, work_date) DO NOTHING
     RETURNING id, ludy_hr.attendance_log.work_date, ludy_hr.attendance_log.status
     INTO v_inserted;
+    v_was_inserted := FOUND;
 
     UPDATE ludy_hr.employee_kiosk_pin p
        SET failed_attempts = 0,
@@ -2787,17 +2795,14 @@ BEGIN
      WHERE p.org_id = v_dev.org_id
        AND p.id = v_pin.id;
 
-    IF FOUND THEN
-      -- Check whether INSERT returned a new row vs ON CONFLICT DO NOTHING.
-      IF v_inserted.id IS NOT NULL THEN
-        attendance_log_id := v_inserted.id;
-        work_date := v_inserted.work_date;
-        punch_kind := 'check_in';
-        status := v_inserted.status;
-        already_recorded := false;
-        RETURN NEXT;
-        RETURN;
-      END IF;
+    IF v_was_inserted THEN
+      attendance_log_id := v_inserted.id;
+      work_date := v_inserted.work_date;
+      punch_kind := 'check_in';
+      status := v_inserted.status;
+      already_recorded := false;
+      RETURN NEXT;
+      RETURN;
     END IF;
 
     SELECT a.id, a.work_date, a.status
@@ -2924,6 +2929,7 @@ VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
+#variable_conflict use_column
 DECLARE
   v_dev record;
   v_pin record;
@@ -2931,6 +2937,7 @@ DECLARE
   v_now timestamptz;
   v_skew integer;
   v_row record;
+  v_was_inserted boolean := false;
   v_pin_verified boolean;
 BEGIN
   IF p_org_id IS NULL
@@ -3005,7 +3012,7 @@ BEGIN
     END IF;
   END IF;
 
-  v_skew := LEAST(2147483647, GREATEST(-2147483648, pg_catalog.round(pg_catalog.extract(epoch FROM (v_now - p_device_recorded_at)))))::integer;
+  v_skew := LEAST(2147483647::double precision, GREATEST(-2147483648::double precision, pg_catalog.round(pg_catalog.date_part('epoch', v_now - p_device_recorded_at))))::integer;
 
   UPDATE ludy_hr.kiosk_device d
      SET last_seen_at = v_now,
@@ -3024,6 +3031,7 @@ BEGIN
   ON CONFLICT (org_id, kiosk_device_id, client_punch_id) DO NOTHING
   RETURNING ludy_hr.kiosk_offline_punch.id, ludy_hr.kiosk_offline_punch.review_status, ludy_hr.kiosk_offline_punch.clock_skew_seconds
   INTO v_row;
+  v_was_inserted := FOUND;
 
   IF v_pin_verified THEN
     UPDATE ludy_hr.employee_kiosk_pin p
@@ -3037,7 +3045,7 @@ BEGIN
        AND p.id = v_pin.id;
   END IF;
 
-  IF v_row.id IS NOT NULL THEN
+  IF v_was_inserted THEN
     id := v_row.id;
     review_status := v_row.review_status;
     clock_skew_seconds := v_row.clock_skew_seconds;
