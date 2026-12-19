@@ -60,7 +60,13 @@ interface CatchUpCardProps {
 type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  epoch?: number;
+  scope?: string;
 };
+
+function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
+  return Boolean(err && err.message === 'stale-session' && !err.reason);
+}
 
 function todayVietnamIso(): string {
   try {
@@ -91,7 +97,9 @@ function formatCatchUpActionError(outcome: {
 }): string {
   if (
     (outcome.reason === 'rate-limited' || outcome.reason === 'catch-up-busy') &&
-    outcome.retryAfterSeconds
+    typeof outcome.retryAfterSeconds === 'number' &&
+    Number.isFinite(outcome.retryAfterSeconds) &&
+    outcome.retryAfterSeconds > 0
   ) {
     return t('meetings.detail.catchUp.error.busyWait', {
       seconds: String(outcome.retryAfterSeconds),
@@ -124,11 +132,20 @@ export function CatchUpCard(props: CatchUpCardProps) {
   const palette = usePalette();
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
-  const todayIso = useMemo(() => todayVietnamIso(), []);
+
+  const eligible = canViewCatchUpCard({
+    isRecorder,
+    role,
+    hasPublishedMinutes,
+    resultsRestricted,
+    accessRevoked,
+  });
 
   const [vyLoading, setVyLoading] = useState(false);
   const [vyAnswer, setVyAnswer] = useState<CatchUpAnswer | null>(null);
   const [vyError, setVyError] = useState<string | null>(null);
+  const [sharingMode, setSharingMode] = useState<'copy' | 'share' | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -137,38 +154,103 @@ export function CatchUpCard(props: CatchUpCardProps) {
   const mountedRef = useRef(true);
   const catchUpActingRef = useRef(false);
   const catchUpSeqRef = useRef(0);
+  const shareActingRef = useRef(false);
+  const shareSeqRef = useRef(0);
+  const retryActingRef = useRef(false);
+  const retrySeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const eligibleRef = useRef(eligible);
+  const aiEnabledRef = useRef(aiEnabled);
+  const isReadOnlyRef = useRef(isReadOnly);
+  const accessRevokedRef = useRef(accessRevoked);
+  const resultsRestrictedRef = useRef(resultsRestricted);
+  const isRedactedRef = useRef(false);
   const onScopeRevokedRef = useRef(onScopeRevoked);
   const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
 
+  function resetCardState() {
+    catchUpActingRef.current = false;
+    shareActingRef.current = false;
+    retryActingRef.current = false;
+    catchUpSeqRef.current += 1;
+    shareSeqRef.current += 1;
+    retrySeqRef.current += 1;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    if (!mountedRef.current) return;
+    setVyLoading(false);
+    setSharingMode(null);
+    setRetrying(false);
+    setVyAnswer(null);
+    setVyError(null);
+    setShareFeedback(null);
+  }
+
+  function isSameOnlineTenant(): boolean {
+    const cur = session.state();
+    const bound = session.boundUserId();
+    return (
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      bound === userId
+    );
+  }
+
+  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
+    return meetingsCache.epoch() === startEpoch && isSameOnlineTenant();
+  }
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      catchUpActingRef.current = false;
+      shareActingRef.current = false;
+      retryActingRef.current = false;
+      catchUpSeqRef.current += 1;
+      shareSeqRef.current += 1;
+      retrySeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    eligibleRef.current = eligible;
+    aiEnabledRef.current = aiEnabled;
+    isReadOnlyRef.current = isReadOnly;
+    accessRevokedRef.current = accessRevoked;
+    resultsRestrictedRef.current = resultsRestricted;
+  }, [eligible, aiEnabled, isReadOnly, accessRevoked, resultsRestricted]);
+
+  useEffect(() => {
     scopeRef.current = currentScope;
-    catchUpActingRef.current = false;
-    catchUpSeqRef.current += 1;
-    revokedErrRef.current = null;
-    notFoundErrRef.current = null;
-    setVyLoading(false);
-    setVyAnswer(null);
-    setVyError(null);
-    setShareFeedback(null);
+    resetCardState();
   }, [currentScope]);
+
+  useEffect(() => {
+    if (accessRevoked || resultsRestricted || !eligible) {
+      resetCardState();
+    }
+  }, [accessRevoked, resultsRestricted, eligible]);
+
+  useEffect(() => {
+    if (isReadOnly) {
+      resetCardState();
+    }
+  }, [isReadOnly]);
 
   useEffect(() => {
     if (!aiEnabled) {
       catchUpActingRef.current = false;
       catchUpSeqRef.current += 1;
-      setVyLoading(false);
-      setVyAnswer(null);
-      setVyError(null);
+      if (mountedRef.current) {
+        setVyLoading(false);
+        setVyAnswer(null);
+        setVyError(null);
+      }
     }
   }, [aiEnabled]);
 
@@ -181,43 +263,25 @@ export function CatchUpCard(props: CatchUpCardProps) {
   }, [onMeetingNotFound]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const sameOnlineTenant =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameOnlineTenant && mountedRef.current) {
-        catchUpActingRef.current = false;
-        catchUpSeqRef.current += 1;
-        setVyLoading(false);
+        bound === userId;
+      if (!sameOnlineTenant) {
+        resetCardState();
       }
     });
   }, [serverUrl, orgSlug, userId]);
-
-  function isSameOnlineTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
-  }
-
-  const eligible = canViewCatchUpCard({
-    isRecorder,
-    role,
-    hasPublishedMinutes,
-    resultsRestricted,
-    accessRevoked,
-  });
 
   const statusQueryKey = useMemo(
     () => ['meetings', 'catch-up', serverUrl, orgSlug, userId ?? '', meetingId] as const,
@@ -227,13 +291,33 @@ export function CatchUpCard(props: CatchUpCardProps) {
   // Sensitive read (`sensitive: true`): fetch once per mount/invalidation, never refetch on window focus.
   const statusQuery = useQuery<CatchUpStatus, QueryReasonError>({
     queryKey: statusQueryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (
+        signal?.aborted ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        isReadOnlyRef.current
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingCatchUpStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal?.aborted &&
+              mountedRef.current &&
+              scopeRef.current === startScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -244,19 +328,34 @@ export function CatchUpCard(props: CatchUpCardProps) {
           accessRevoked,
         },
       );
+      if (
+        signal?.aborted ||
+        !mountedRef.current ||
+        scopeRef.current !== startScope ||
+        !isSameOnlineTenantEpoch(startEpoch) ||
+        !eligibleRef.current ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        isReadOnlyRef.current
+      ) {
+        throw new Error('stale-session');
+      }
       if (!outcome.ok) {
-        const err: QueryReasonError = new Error(outcome.reason);
-        err.reason = outcome.reason;
-        err.retryAfterSeconds = outcome.retryAfterSeconds ?? null;
-        if (isSameOnlineTenantEpoch(startEpoch)) {
-          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-            revokedErrRef.current = err;
-            onScopeRevokedRef.current();
-          } else if (outcome.reason === 'not-found') {
-            notFoundErrRef.current = err;
-            onMeetingNotFoundRef.current();
-          }
-        }
+        const err: QueryReasonError = Object.assign(new Error(outcome.reason), {
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
+        });
+        throw err;
+      }
+      if (outcome.value.meetingId !== meetingId) {
+        const err: QueryReasonError = Object.assign(new Error('refused'), {
+          reason: 'refused' as const,
+          retryAfterSeconds: null,
+          epoch: startEpoch,
+          scope: startScope,
+        });
         throw err;
       }
       return outcome.value;
@@ -267,9 +366,56 @@ export function CatchUpCard(props: CatchUpCardProps) {
     refetchOnWindowFocus: false,
   });
 
+  const todayIso = useMemo(() => {
+    void currentScope;
+    void statusQuery.dataUpdatedAt;
+    return todayVietnamIso();
+  }, [currentScope, statusQuery.dataUpdatedAt]);
+
+  const status =
+    statusQuery.data && statusQuery.data.meetingId === meetingId ? statusQuery.data : null;
+  const isRedacted = status?.reason === 'redacted';
+
+  useEffect(() => {
+    isRedactedRef.current = isRedacted;
+    if (isRedacted) {
+      resetCardState();
+    }
+  }, [isRedacted]);
+
   useEffect(() => {
     const err = statusQuery.error;
-    if (!err) return;
+    if (!err || isStaleSessionError(err)) {
+      revokedErrRef.current = null;
+      notFoundErrRef.current = null;
+      return;
+    }
+    if (err.reason !== 'module-disabled' && err.reason !== 'auth') {
+      revokedErrRef.current = null;
+    }
+    if (err.reason !== 'not-found') {
+      notFoundErrRef.current = null;
+    }
+    if (
+      !mountedRef.current ||
+      !eligible ||
+      !eligibleRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current ||
+      resultsRestricted ||
+      resultsRestrictedRef.current ||
+      isReadOnly ||
+      isReadOnlyRef.current
+    ) {
+      return;
+    }
+    if (err.scope && err.scope !== scopeRef.current) {
+      return;
+    }
+    const errEpoch = typeof err.epoch === 'number' ? err.epoch : meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(errEpoch)) {
+      return;
+    }
     if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
@@ -281,15 +427,71 @@ export function CatchUpCard(props: CatchUpCardProps) {
         onMeetingNotFoundRef.current();
       }
     }
-  }, [statusQuery.error]);
+  }, [
+    statusQuery.error,
+    eligible,
+    accessRevoked,
+    resultsRestricted,
+    isReadOnly,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
+
+  async function handleRetryStatus() {
+    if (
+      statusQuery.isFetching ||
+      retryActingRef.current ||
+      !eligibleRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
+      isReadOnlyRef.current
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
+    const startScope = scopeRef.current;
+    const seq = ++retrySeqRef.current;
+    retryActingRef.current = true;
+    setRetrying(true);
+    try {
+      await statusQuery.refetch();
+    } catch {
+      // Query errors are surfaced through statusQuery.error.
+    } finally {
+      if (scopeRef.current === startScope && retrySeqRef.current === seq) {
+        retryActingRef.current = false;
+        if (mountedRef.current) {
+          setRetrying(false);
+        }
+      }
+    }
+  }
 
   async function handleRunCatchUp() {
-    if (!eligible || isReadOnly || !aiEnabled || vyLoading || catchUpActingRef.current) return;
-    const status = statusQuery.data;
-    if (!status || !status.available) return;
+    if (
+      !eligible ||
+      !eligibleRef.current ||
+      isReadOnly ||
+      isReadOnlyRef.current ||
+      !aiEnabled ||
+      !aiEnabledRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
+      isRedactedRef.current ||
+      vyLoading ||
+      catchUpActingRef.current
+    ) {
+      return;
+    }
+    if (!status || !status.available || isRedacted) return;
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = currentScope;
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    const startScope = currentScope;
     const seq = ++catchUpSeqRef.current;
     catchUpActingRef.current = true;
     setVyLoading(true);
@@ -300,7 +502,16 @@ export function CatchUpCard(props: CatchUpCardProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              scopeRef.current === startScope &&
+              catchUpSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -312,13 +523,22 @@ export function CatchUpCard(props: CatchUpCardProps) {
           accessRevoked,
         },
       );
-      if (!mountedRef.current || scopeRef.current !== activeScope || catchUpSeqRef.current !== seq) {
-        return;
-      }
-      if (!isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== startScope ||
+        catchUpSeqRef.current !== seq ||
+        !eligibleRef.current ||
+        !aiEnabledRef.current ||
+        isReadOnlyRef.current ||
+        accessRevokedRef.current ||
+        resultsRestrictedRef.current ||
+        isRedactedRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         return;
       }
       if (!outcome.ok) {
+        setVyAnswer(null);
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
           onScopeRevokedRef.current();
           return;
@@ -330,9 +550,26 @@ export function CatchUpCard(props: CatchUpCardProps) {
         setVyError(formatCatchUpActionError(outcome));
         return;
       }
+      setVyError(null);
       setVyAnswer(outcome.value);
+    } catch {
+      if (
+        mountedRef.current &&
+        scopeRef.current === startScope &&
+        catchUpSeqRef.current === seq &&
+        eligibleRef.current &&
+        aiEnabledRef.current &&
+        !isReadOnlyRef.current &&
+        !accessRevokedRef.current &&
+        !resultsRestrictedRef.current &&
+        !isRedactedRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setVyAnswer(null);
+        setVyError(t('meetings.detail.catchUp.codes.default'));
+      }
     } finally {
-      if (scopeRef.current === activeScope && catchUpSeqRef.current === seq) {
+      if (scopeRef.current === startScope && catchUpSeqRef.current === seq) {
         catchUpActingRef.current = false;
         if (mountedRef.current) {
           setVyLoading(false);
@@ -342,7 +579,19 @@ export function CatchUpCard(props: CatchUpCardProps) {
   }
 
   async function handleCopyOrShare(mode: 'copy' | 'share') {
-    const status = statusQuery.data;
+    if (
+      shareActingRef.current ||
+      !eligible ||
+      !eligibleRef.current ||
+      isReadOnly ||
+      isReadOnlyRef.current ||
+      accessRevokedRef.current ||
+      resultsRestrictedRef.current ||
+      isRedacted ||
+      isRedactedRef.current
+    ) {
+      return;
+    }
     if (!status) return;
     const text = formatCatchUpPlainText({
       meetingTitle,
@@ -351,39 +600,73 @@ export function CatchUpCard(props: CatchUpCardProps) {
       locale,
     });
     if (!text) return;
+
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) return;
+    const startScope = currentScope;
+    const seq = ++shareSeqRef.current;
+    shareActingRef.current = true;
+    setSharingMode(mode);
     setShareFeedback(null);
-    if (mode === 'copy') {
-      const copied = await sharePort.copyText(text);
-      if (!mountedRef.current) return;
-      setShareFeedback(
-        copied
-          ? { tone: 'info', text: t('meetings.detail.catchUp.copied') }
-          : { tone: 'danger', text: t('meetings.detail.catchUp.shareUnavailable') },
-      );
-      return;
-    }
-    const result = await sharePort.shareText({
-      title: t('meetings.detail.catchUp.title'),
-      message: text,
-    });
-    if (!mountedRef.current) return;
-    if (result === 'shared') {
-      setShareFeedback({ tone: 'info', text: t('meetings.detail.catchUp.shared') });
-    } else if (result === 'unavailable') {
-      setShareFeedback({ tone: 'danger', text: t('meetings.detail.catchUp.shareUnavailable') });
+
+    const isStillValid = () =>
+      mountedRef.current &&
+      scopeRef.current === startScope &&
+      shareSeqRef.current === seq &&
+      eligibleRef.current &&
+      !accessRevokedRef.current &&
+      !resultsRestrictedRef.current &&
+      !isReadOnlyRef.current &&
+      !isRedactedRef.current &&
+      isSameOnlineTenantEpoch(startEpoch);
+
+    try {
+      if (mode === 'copy') {
+        const copied = await sharePort.copyText(text);
+        if (!isStillValid()) return;
+        setShareFeedback(
+          copied
+            ? { tone: 'info', text: t('meetings.detail.catchUp.copied') }
+            : { tone: 'danger', text: t('meetings.detail.catchUp.shareUnavailable') },
+        );
+        return;
+      }
+      const result = await sharePort.shareText({
+        title: t('meetings.detail.catchUp.title'),
+        message: text,
+      });
+      if (!isStillValid()) return;
+      if (result === 'shared') {
+        setShareFeedback({ tone: 'info', text: t('meetings.detail.catchUp.shared') });
+      } else if (result === 'unavailable') {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.catchUp.shareUnavailable') });
+      }
+    } catch {
+      if (isStillValid()) {
+        setShareFeedback({ tone: 'danger', text: t('meetings.detail.catchUp.shareUnavailable') });
+      }
+    } finally {
+      if (scopeRef.current === startScope && shareSeqRef.current === seq) {
+        shareActingRef.current = false;
+        if (mountedRef.current) {
+          setSharingMode(null);
+        }
+      }
     }
   }
 
   if (!eligible) return null;
 
-  const status = statusQuery.data;
   if (status && (status.reason === 'is_recorder' || status.reason === 'not_published')) {
     return null;
   }
 
-  const yourItems = status?.yourItems ?? [];
-  const hasShareable = yourItems.length > 0 || (vyAnswer?.state === 'written' && vyAnswer.lines.length > 0);
-  const canRunVy = Boolean(status?.available && aiEnabled && !isReadOnly);
+  const yourItems = status && !isRedacted ? status.yourItems : [];
+  const hasShareable =
+    Boolean(status && !isRedacted) &&
+    (yourItems.length > 0 || (vyAnswer?.state === 'written' && vyAnswer.lines.length > 0));
+  const canRunVy = Boolean(status && !isRedacted && status.available && aiEnabled && !isReadOnly);
+  const retryBusy = statusQuery.isFetching || retrying;
   const estimateCost = status?.estimate?.cost
     ? formatAskEstimateCost(status.estimate.cost, locale)
     : null;
@@ -429,7 +712,7 @@ export function CatchUpCard(props: CatchUpCardProps) {
           <ActivityIndicator accessibilityLabel={t('meetings.detail.catchUp.loading')} />
           <Body tone="muted">{t('meetings.detail.catchUp.loading')}</Body>
         </View>
-      ) : statusQuery.isError ? (
+      ) : statusQuery.isError && !isStaleSessionError(statusQuery.error) ? (
         <View style={{ gap: 8 }}>
           <Banner tone="danger">
             <Body tone="danger">
@@ -442,7 +725,9 @@ export function CatchUpCard(props: CatchUpCardProps) {
           <View style={{ alignSelf: 'flex-start' }}>
             <SecondaryButton
               label={t('meetings.prep.retry')}
-              onPress={() => void statusQuery.refetch()}
+              busy={retryBusy}
+              disabled={retryBusy}
+              onPress={() => void handleRetryStatus()}
             />
           </View>
         </View>
@@ -640,10 +925,14 @@ export function CatchUpCard(props: CatchUpCardProps) {
                   <View style={styles.actionsRow}>
                     <SecondaryButton
                       label={t('meetings.detail.catchUp.copyButton')}
+                      busy={sharingMode === 'copy'}
+                      disabled={sharingMode !== null}
                       onPress={() => void handleCopyOrShare('copy')}
                     />
                     <SecondaryButton
                       label={t('meetings.detail.catchUp.shareButton')}
+                      busy={sharingMode === 'share'}
+                      disabled={sharingMode !== null}
                       onPress={() => void handleCopyOrShare('share')}
                     />
                   </View>
