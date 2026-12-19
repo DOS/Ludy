@@ -651,6 +651,363 @@ describe('recording hotkeys lifecycle manager (#9122)', () => {
     reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
     expect(deferred).toHaveLength(5);
   });
+
+  it('locks bookmark and note while async handlers are in flight and isolates generations across unregisterAll and rebinding (#10261)', async () => {
+    const reg = fakeShortcutRegistry();
+    const bookmarkDeferred: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    const noteDeferred: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    let syncPauseCalls = 0;
+
+    const manager = createRecordingHotkeysManager({
+      shortcut: reg.adapter,
+      handlers: {
+        onBookmark: () =>
+          new Promise<void>((resolve, reject) => {
+            bookmarkDeferred.push({ resolve, reject });
+          }),
+        onQuickNoteFocus: () =>
+          new Promise<void>((resolve, reject) => {
+            noteDeferred.push({ resolve, reject });
+          }),
+        onTogglePause: () => {
+          syncPauseCalls += 1;
+        },
+      },
+    });
+
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+
+    // Holding down bookmark/note ignores overlapping async calls, while actions remain independent
+    reg.trigger(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    expect(bookmarkDeferred).toHaveLength(1);
+    expect(noteDeferred).toHaveLength(1);
+
+    // Synchronous handler releases immediately so consecutive sync triggers both run without microtask wait
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(syncPauseCalls).toBe(2);
+
+    // Rebinding bookmark in sync() bumps bookmark generation & clears its lock without touching note's lock
+    const reboundConfig = {
+      ...baseConfig,
+      bookmark: 'CommandOrControl+Alt+B',
+    };
+    manager.sync({ signedIn: true, phase: 'recording', config: reboundConfig });
+    reg.trigger('CommandOrControl+Alt+B');
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    expect(bookmarkDeferred).toHaveLength(2);
+    expect(noteDeferred).toHaveLength(1);
+
+    // Late settlement from old bookmark binding must NOT unlock the new bookmark binding
+    bookmarkDeferred[0]!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger('CommandOrControl+Alt+B');
+    expect(bookmarkDeferred).toHaveLength(2);
+
+    // New bookmark settles -> next trigger works
+    bookmarkDeferred[1]!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger('CommandOrControl+Alt+B');
+    expect(bookmarkDeferred).toHaveLength(3);
+
+    // unregisterAll() invalidates note generation so late rejection from Session 1 cannot clear Session 2's note lock
+    manager.unregisterAll();
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    expect(noteDeferred).toHaveLength(2);
+
+    noteDeferred[0]!.reject(new Error('stale note failure'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    expect(noteDeferred).toHaveLength(2);
+
+    noteDeferred[1]!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    expect(noteDeferred).toHaveLength(3);
+  });
+
+  it('swallows throwing log() callbacks so unregisterAll(), sync(), and action failures never abort or leak shortcuts (#10261)', async () => {
+    const registered = new Map<string, () => void>();
+    const unregisterCalls: string[] = [];
+    let throwOnRegister = false;
+    let throwOnUnregisterFor: string | null = null;
+    let bookmarkCalls = 0;
+
+    const adapter: GlobalShortcutAdapter = {
+      register(accelerator, cb) {
+        if (throwOnRegister && accelerator === DEFAULT_RECORDING_BOOKMARK_ACCELERATOR) {
+          throw new Error('register boom');
+        }
+        registered.set(accelerator, cb);
+        return true;
+      },
+      unregister(accelerator) {
+        unregisterCalls.push(accelerator);
+        registered.delete(accelerator);
+        if (accelerator === throwOnUnregisterFor) {
+          throw new Error('unregister boom');
+        }
+      },
+    };
+
+    const manager = createRecordingHotkeysManager({
+      shortcut: adapter,
+      log: () => {
+        throw new Error('closed log stream');
+      },
+      handlers: {
+        onBookmark: () => {
+          bookmarkCalls += 1;
+          if (bookmarkCalls === 1) throw new Error('sync handler boom');
+          if (bookmarkCalls === 2) return Promise.reject(new Error('async handler boom'));
+          return undefined;
+        },
+        onQuickNoteFocus: () => undefined,
+        onTogglePause: () => undefined,
+      },
+    });
+
+    // Throwing register + throwing log still registers remaining shortcuts
+    throwOnRegister = true;
+    const partial = manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    expect(partial.registered).toEqual({
+      note: DEFAULT_RECORDING_NOTE_ACCELERATOR,
+      pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+    });
+    expect(partial.failures).toEqual([{ action: 'bookmark', accelerator: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR }]);
+
+    // Register all 3 cleanly
+    throwOnRegister = false;
+    const full = manager.sync({ signedIn: true, phase: 'recording', config: baseConfig, retryFailed: true });
+    expect(full.registered).toEqual({
+      bookmark: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+      note: DEFAULT_RECORDING_NOTE_ACCELERATOR,
+      pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+    });
+
+    // Sync throw + async rejection with throwing log do not escape or wedge the lock
+    const bookmarkCb = registered.get(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR)!;
+    expect(() => bookmarkCb()).not.toThrow();
+    expect(() => bookmarkCb()).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(() => bookmarkCb()).not.toThrow();
+    expect(bookmarkCalls).toBe(3);
+
+    // Throwing unregister on bookmark + throwing log still unregisters note and pause and clears entries
+    throwOnUnregisterFor = DEFAULT_RECORDING_BOOKMARK_ACCELERATOR;
+    expect(() => manager.unregisterAll()).not.toThrow();
+    expect(unregisterCalls).toEqual([
+      DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+      DEFAULT_RECORDING_NOTE_ACCELERATOR,
+      DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+    ]);
+    expect(registered.size).toBe(0);
+    expect(manager.status()).toEqual({ active: false, registered: {}, failures: [] });
+  });
+
+  it('guards re-entrant unregisterAll() and nested sync() during shortcut.register() without leaking OS bindings (#10261)', () => {
+    const registered = new Map<string, () => void>();
+    const unregisterCalls: string[] = [];
+    let reentrantHook: ((accelerator: string) => void) | null = null;
+
+    const adapter: GlobalShortcutAdapter = {
+      register(accelerator, cb) {
+        registered.set(accelerator, cb);
+        const hook = reentrantHook;
+        reentrantHook = null;
+        if (hook) hook(accelerator);
+        return true;
+      },
+      unregister(accelerator) {
+        unregisterCalls.push(accelerator);
+        registered.delete(accelerator);
+      },
+    };
+
+    const manager = createRecordingHotkeysManager({
+      shortcut: adapter,
+      handlers: {
+        onBookmark: () => undefined,
+        onQuickNoteFocus: () => undefined,
+        onTogglePause: () => undefined,
+      },
+    });
+
+    // 1. Re-entrant unregisterAll() during register(bookmark) immediately unregisters bookmark and leaves active: false
+    reentrantHook = () => {
+      manager.unregisterAll();
+    };
+    const afterUnreg = manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    expect(afterUnreg).toEqual({ active: false, registered: {}, failures: [] });
+    expect(manager.status()).toEqual({ active: false, registered: {}, failures: [] });
+    expect(registered.size).toBe(0);
+    expect(unregisterCalls).toContain(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR);
+
+    // 2. Re-entrant sync() switching bookmark to a new key during register(oldKey) cleans up oldKey and preserves newer state
+    unregisterCalls.length = 0;
+    const newerConfig = {
+      ...baseConfig,
+      bookmark: 'CommandOrControl+Alt+K',
+    };
+    reentrantHook = () => {
+      manager.sync({ signedIn: true, phase: 'recording', config: newerConfig });
+    };
+    const afterNestedSync = manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    expect(afterNestedSync).toEqual({
+      active: true,
+      registered: {
+        bookmark: 'CommandOrControl+Alt+K',
+        note: DEFAULT_RECORDING_NOTE_ACCELERATOR,
+        pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      },
+      failures: [],
+    });
+    expect(registered.has(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR)).toBe(false);
+    expect(registered.has('CommandOrControl+Alt+K')).toBe(true);
+    expect(unregisterCalls).toContain(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR);
+
+    // 3. Re-entrant sync() with the same accelerator does not unregister the live shortcut owned by the newer sync
+    manager.unregisterAll();
+    unregisterCalls.length = 0;
+    reentrantHook = () => {
+      manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    };
+    const afterSameSync = manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    expect(afterSameSync).toEqual({
+      active: true,
+      registered: {
+        bookmark: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+        note: DEFAULT_RECORDING_NOTE_ACCELERATOR,
+        pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      },
+      failures: [],
+    });
+    expect(registered.has(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR)).toBe(true);
+    expect(registered.size).toBe(3);
+
+    // 4. Re-entrant sync() reassigning bookmark's key (or platform alias) to note preserves note's live OS binding
+    manager.unregisterAll();
+    unregisterCalls.length = 0;
+    reentrantHook = () => {
+      manager.sync({
+        signedIn: true,
+        phase: 'recording',
+        config: {
+          enabled: true,
+          bookmark: 'CommandOrControl+Alt+K',
+          note: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+          pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+        },
+      });
+    };
+    const afterReassignSync = manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    expect(afterReassignSync).toEqual({
+      active: true,
+      registered: {
+        bookmark: 'CommandOrControl+Alt+K',
+        note: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR,
+        pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      },
+      failures: [],
+    });
+    expect(registered.has(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR)).toBe(true);
+    expect(registered.has('CommandOrControl+Alt+K')).toBe(true);
+    expect(unregisterCalls).not.toContain(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR);
+  });
+
+  it('fails closed on nullish/malformed config and non-string accelerator values without throwing TypeError (#10261)', () => {
+    const reg = fakeShortcutRegistry();
+    const manager = createRecordingHotkeysManager({
+      shortcut: reg.adapter,
+      handlers: {
+        onBookmark: () => undefined,
+        onQuickNoteFocus: () => undefined,
+        onTogglePause: () => undefined,
+      },
+    });
+
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    expect(reg.registered.size).toBe(3);
+
+    // Nullish/non-object config fails closed and unregisters active bindings
+    const malformedInputs = [
+      { signedIn: true, phase: 'recording', config: null },
+      { signedIn: true, phase: 'recording', config: undefined },
+      { signedIn: true, phase: 'recording', config: [] },
+      null,
+    ] as unknown as Array<Parameters<typeof manager.sync>[0]>;
+
+    for (const badInput of malformedInputs) {
+      manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+      expect(reg.registered.size).toBe(3);
+      const status = manager.sync(badInput);
+      expect(status).toEqual({ active: false, registered: {}, failures: [] });
+      expect(reg.registered.size).toBe(0);
+    }
+
+    // Non-string accelerator fields never throw and still register valid sibling actions
+    const partialStatus = manager.sync({
+      signedIn: true,
+      phase: 'recording',
+      config: {
+        enabled: true,
+        bookmark: null as unknown as string,
+        note: 123 as unknown as string,
+        pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      },
+    });
+    expect(partialStatus).toEqual({
+      active: true,
+      registered: {
+        pause: DEFAULT_RECORDING_PAUSE_ACCELERATOR,
+      },
+      failures: [
+        { action: 'bookmark', accelerator: '' },
+        { action: 'note', accelerator: '' },
+      ],
+    });
+    expect(formatRecordingHotkeysError(partialStatus.failures, 'darwin')).toBe(
+      'Không đăng ký được phím tắt ghi âm Đánh dấu, Ghi chú nhanh vì đang bị ứng dụng khác dùng.',
+    );
+  });
+
+  it('sanitizes control/bidi characters and omits empty parentheses in formatRecordingHotkeysError (#10261)', () => {
+    // Valid binding preserves exact formatting
+    expect(
+      formatRecordingHotkeysError(
+        [{ action: 'bookmark', accelerator: DEFAULT_RECORDING_BOOKMARK_ACCELERATOR }],
+        'darwin',
+      ),
+    ).toBe('Không đăng ký được phím tắt ghi âm Đánh dấu (Cmd+Option+M) vì đang bị ứng dụng khác dùng.');
+
+    // Empty and control/bidi-only values omit empty ()
+    expect(
+      formatRecordingHotkeysError(
+        [
+          { action: 'bookmark', accelerator: '' },
+          { action: 'note', accelerator: ' \x00\x1f\x7f\u202A\u202E\u2066\u2069\u200E\u200F\u061C\t\r\n ' },
+        ],
+        'darwin',
+      ),
+    ).toBe('Không đăng ký được phím tắt ghi âm Đánh dấu, Ghi chú nhanh vì đang bị ứng dụng khác dùng.');
+
+    // Mixed control/bidi characters are stripped and whitespace is collapsed
+    expect(
+      formatRecordingHotkeysError(
+        [
+          { action: 'bookmark', accelerator: '\u202ECommandOrControl+Alt+M\x07' },
+          { action: 'pause', accelerator: '  bad\x00\u2066\n\t  key\x7f\u061C  ' },
+        ],
+        'darwin',
+      ),
+    ).toBe(
+      'Không đăng ký được phím tắt ghi âm Đánh dấu (Cmd+Option+M), Tạm dừng/Tiếp tục (bad key) vì đang bị ứng dụng khác dùng.',
+    );
+  });
 });
 
 describe('recording hotkeys end-to-end capture controller + pill focus dispatch (#9122)', () => {
