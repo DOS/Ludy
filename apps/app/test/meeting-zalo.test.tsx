@@ -34,6 +34,7 @@ const state = vi.hoisted(() => ({
   client: null as unknown as import('@tanstack/react-query').QueryClient,
   modules: ['kernel', 'crm', 'social', 'meetings'] as string[],
   params: { slug: 'acme' } as { slug?: unknown } | undefined,
+  paramsThrow: false,
   linksByMeeting: {} as Record<string, unknown[]>,
   conversationsByParty: {} as Record<string, unknown[]>,
   detailsByConversation: {} as Record<string, unknown>,
@@ -101,7 +102,10 @@ vi.mock('../src/lib/reply-handoff.ts', () => ({
 }));
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useParams: () => state.params,
+  useParams: () => {
+    if (state.paramsThrow) throw new TypeError("Cannot read properties of null (reading 'stores')");
+    return state.params;
+  },
   useNavigate: () => (target: unknown) => {
     state.navigated.push(target);
     if (state.navigateImpl) return state.navigateImpl(target);
@@ -214,6 +218,7 @@ function resetState(): void {
   state.client.clear();
   state.modules = ['kernel', 'crm', 'social', 'meetings'];
   state.params = { slug: 'acme' };
+  state.paramsThrow = false;
   state.linksByMeeting = {};
   state.conversationsByParty = {};
   state.detailsByConversation = {};
@@ -384,6 +389,13 @@ describe('MeetingZalo', () => {
     const html = render([thread('t1')], { allowed: true, reason: null }, 'vi');
     expect(html).toContain(viMessages.meetings.zalo.title);
     expect(Object.keys(viMessages.meetings.zalo).sort()).toEqual(Object.keys(en.meetings.zalo).sort());
+  });
+
+  it('does not call useParams when the panel is hidden (modules missing or no Zalo threads)', () => {
+    state.paramsThrow = true;
+    expect(render([], null)).toBe('');
+    state.modules = ['kernel', 'crm', 'meetings'];
+    expect(render([thread('t1')], null)).toBe('');
   });
 
   it('polls conversation window only while the Zalo section is active (#6546)', () => {

@@ -167,15 +167,46 @@ export function MeetingZalo({
   idPrefix?: string | undefined;
 }) {
   useModulesVersion(); // the apps of the org can change while this screen is open
-  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
-  const rawSlug = typeof params?.slug === 'string' ? params.slug.trim() : '';
-  const slug = rawSlug.length > 0 ? rawSlug : null;
   const on = installed();
   const links = useQuery({ ...orpc.meetings.links.list.queryOptions({ input: { meetingId } }), enabled: on });
   const partyIds = on ? [...new Set((links.data ?? []).filter((l) => l.kind === 'party' && l.targetId.length > 0).map((l) => l.targetId))] : [];
   const lists = useQueries({ queries: partyIds.map((partyId) => ({ ...orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }), ...FRESH, enabled: on, retry: false })) });
   const threads = zaloThreadsOf(lists.map((q) => q.data));
   if (!on || threads.length === 0) return null;
+  return (
+    <ZaloPanelHost
+      meetingId={meetingId}
+      title={title}
+      summary={summary}
+      decisions={decisions}
+      items={items}
+      threads={threads}
+      idPrefix={idPrefix}
+    />
+  );
+}
+
+// Keep router hook access behind the `on && threads.length > 0` gate so screens rendered without a router context (when the panel is hidden) never throw in useParams().
+function ZaloPanelHost({
+  meetingId,
+  title,
+  summary,
+  decisions,
+  items,
+  threads,
+  idPrefix = '',
+}: {
+  meetingId: string;
+  title: string;
+  summary: string | null;
+  decisions: readonly string[];
+  items: readonly ActionItemView[];
+  threads: readonly ZaloThread[];
+  idPrefix?: string | undefined;
+}) {
+  const params = useParams({ strict: false }) as { slug?: unknown } | undefined;
+  const rawSlug = typeof params?.slug === 'string' ? params.slug.trim() : '';
+  const slug = rawSlug.length > 0 ? rawSlug : null;
   return (
     <ZaloPanel
       key={`${slug ?? ''}:${meetingId}`}
