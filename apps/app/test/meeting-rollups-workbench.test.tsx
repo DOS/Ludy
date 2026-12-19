@@ -852,10 +852,12 @@ describe('Cross-Meeting Rollups Workbench mounted DOM & a11y flows (#9772)', () 
     expect(container.querySelector('[data-testid="project-status-block-open"]')).not.toBeNull();
 
     // Run 2 on same project returns Rules mode: active section, query, and copy status reset cleanly
+    // Filtering, copying, and resetting trigger zero extra RPCs (only write settle invalidates projectStatus.status).
     await act(async () => {
       clickNode(container.querySelector('[data-testid="project-status-section-open"]'));
       setFieldValue(container.querySelector('[data-testid="project-status-filter"]')!, 'hop dong');
     });
+    expect(state.queryFetches).toEqual(['meetings.projectStatus.status']);
     await act(async () => {
       clickNode(container.querySelector('[data-testid="project-status-run"]'));
       await flushMicrotasks();
@@ -883,9 +885,10 @@ describe('Cross-Meeting Rollups Workbench mounted DOM & a11y flows (#9772)', () 
     expect(copiedRules).not.toContain('\u202E');
 
     // Switch projectId without parent key: clears stale answer panel, filters, and copy status with 0 extra RPCs
+    // (only the 2 write settlements invalidated projectStatus.status).
     await render(<MeetingProjectStatus projectId={PROJECT_2} slug="acme" />);
     expect(container.querySelector('[data-testid="project-status-panel"]')).toBeNull();
-    expect(state.queryFetches).toEqual([]);
+    expect(state.queryFetches).toEqual(['meetings.projectStatus.status', 'meetings.projectStatus.status']);
 
     // Direct ProjectStatusResult prop change also resets filter cleanly
     await render(<ProjectStatusResult slug="acme" answer={PS_VY_ANSWER} />);
