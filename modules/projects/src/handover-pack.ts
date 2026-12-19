@@ -330,22 +330,50 @@ async function loadPortalSnapshot(
       task_title: string | null;
       task_status: string | null;
       approval_required: boolean;
+      from_meeting: boolean;
     }>`
       SELECT
         pt.id,
         pt.task_id,
         pt.client_title,
-        t.title AS task_title,
+        CASE
+          WHEN m.from_meeting THEN NULL
+          ELSE t.title
+        END AS task_title,
         t.status AS task_status,
-        pt.approval_required
+        pt.approval_required,
+        m.from_meeting
       FROM ludy_projects.portal_task pt
       LEFT JOIN ludy_kernel.task t
         ON t.org_id = pt.org_id
        AND t.id = pt.task_id
+      CROSS JOIN LATERAL (
+        SELECT COALESCE((
+          pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+          AND (
+            pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+            OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+            OR (
+              t.source_ref ->> 'type' = 'projects.roadmap_item'
+              AND EXISTS (
+                SELECT 1
+                FROM ludy_projects.roadmap_signal rs
+                WHERE rs.org_id = t.org_id
+                  AND rs.roadmap_item_id = CASE
+                    WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                  END
+                  AND rs.source_type = 'meetings.meeting'
+              )
+            )
+          )
+        ), false) AS from_meeting
+      ) m
       WHERE pt.org_id = ${orgId}::uuid
         AND pt.portal_link_id = ${link.id}::uuid
         AND pt.project_id = ${projectId}::uuid
-      ORDER BY pt.sort_order ASC, pt.id ASC`.execute(trx),
+        AND (pt.client_title IS NOT NULL OR NOT m.from_meeting)
+      ORDER BY pt.sort_order ASC, pt.id ASC
+      LIMIT 200`.execute(trx),
     sql<{
       portal_task_id: string;
       verdict: 'approved' | 'changes_requested' | 'comment';
@@ -475,12 +503,16 @@ function buildClientSummaryMarkdown(snapshot: ProjectHandoverPackSnapshot): stri
     }
   }
 
-  return lines.join('\n').trim();
+  const raw = lines.join('\n').trim();
+  if (raw.length <= PROJECT_PORTAL_UPDATE_BODY_MAX) return raw;
+  const suffix = '\n...';
+  return `${raw.slice(0, PROJECT_PORTAL_UPDATE_BODY_MAX - suffix.length).trimEnd()}${suffix}`;
 }
 
 /**
  * Builds strictly client-safe portal update payload for publish_to_portal.
  * Explicitly excludes snapshot.internalMargin, retro_what_went_well, retro_what_to_improve, and retro_action_items.
+ * Never silently truncates approved client summary copy.
  */
 function buildClientSafePortalUpdatePayload(
   projectName: string,
@@ -492,8 +524,8 @@ function buildClientSafePortalUpdatePayload(
     kind === 'retainer_end'
       ? `Bàn giao chu kỳ Retainer - ${projectName}`
       : `Gói bàn giao hoàn tất - ${projectName}`;
-  const title = (requestedTitle?.trim() || defaultTitle).slice(0, PROJECT_PORTAL_UPDATE_TITLE_MAX);
-  const bodyMd = clientSummaryMd.trim().slice(0, PROJECT_PORTAL_UPDATE_BODY_MAX);
+  const title = (requestedTitle?.trim() || defaultTitle).slice(0, PROJECT_PORTAL_UPDATE_TITLE_MAX).trim();
+  const bodyMd = clientSummaryMd.trim();
   return { title, bodyMd };
 }
 
@@ -1009,7 +1041,7 @@ export const projectHandoverPackPublishToPortal = defineCommand({
       );
     }
 
-    if (existing.status === 'published_to_portal' && existing.portal_update_id !== null) {
+    if (existing.status === 'published_to_portal') {
       throw new DomainError(
         'HANDOVER_PACK_ALREADY_PUBLISHED',
         409,
@@ -1017,16 +1049,21 @@ export const projectHandoverPackPublishToPortal = defineCommand({
       );
     }
 
-    if (existing.client_summary_md.trim() === '') {
+    const trimmedSummary = existing.client_summary_md.trim();
+    if (trimmedSummary === '') {
       throw new DomainError(
         'HANDOVER_PACK_SUMMARY_REQUIRED',
         422,
         'Bản tóm tắt khách hàng không được để trống khi xuất bản lên cổng khách hàng',
       );
     }
-
-    const storedSnapshot = parseSnapshot(existing.snapshot_json, existing, false);
-    const targetPortalLinkId = input.portalLinkId ?? storedSnapshot.portal.activeLinkId ?? undefined;
+    if (trimmedSummary.length > PROJECT_PORTAL_UPDATE_BODY_MAX) {
+      throw new DomainError(
+        'HANDOVER_PACK_SUMMARY_TOO_LONG',
+        422,
+        `Bản tóm tắt khách hàng vượt quá giới hạn ${PROJECT_PORTAL_UPDATE_BODY_MAX} ký tự của cổng khách hàng; vui lòng rút gọn và duyệt lại trước khi xuất bản`,
+      );
+    }
 
     let linkQuery = ctx.trx
       .selectFrom('ludy_projects.portal_link')
@@ -1034,8 +1071,8 @@ export const projectHandoverPackPublishToPortal = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id);
 
-    if (targetPortalLinkId !== undefined) {
-      linkQuery = linkQuery.where('id', '=', targetPortalLinkId);
+    if (input.portalLinkId !== undefined) {
+      linkQuery = linkQuery.where('id', '=', input.portalLinkId);
     } else {
       linkQuery = linkQuery
         .where('revoked_at', 'is', null)
@@ -1044,7 +1081,7 @@ export const projectHandoverPackPublishToPortal = defineCommand({
         .orderBy('id', 'desc');
     }
 
-    const portalLink = await linkQuery.limit(1).forShare().executeTakeFirst();
+    const portalLink = await linkQuery.limit(1).forUpdate().executeTakeFirst();
     if (!portalLink) {
       throw new DomainError(
         'PORTAL_LINK_NOT_FOUND',
@@ -1182,7 +1219,7 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
       existing.kind === 'retainer_end'
         ? `Tổng kết chu kỳ Retainer - ${project.name}`
         : `Bài học kinh nghiệm & SOP - ${project.name}`;
-    const noteTitle = (input.title?.trim() || defaultTitle).slice(0, NOTE_TITLE_MAX);
+    const noteTitle = (input.title?.trim() || defaultTitle).slice(0, NOTE_TITLE_MAX).trim();
     const noteBody = buildRetroWikiBody(
       project,
       existing.kind,
@@ -1193,15 +1230,55 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
     );
 
     const isPrivateProject = project.visibility === 'private';
-    const note = await ctx.run<{ noteId: string; revision: number }>('notes.note.create', {
-      title: noteTitle,
-      body: noteBody,
-      tags: [PROJECT_HANDOVER_PACK_WIKI_TAG],
-      visibility: isPrivateProject ? 'private' : 'org',
-      editableByOrg: !isPrivateProject,
-      docKind: input.docKind ?? 'note',
-      tainted: false,
-    });
+    let note: { noteId: string; revision: number } | null = null;
+    if (existing.saved_wiki_note_id !== null) {
+      let existingNoteRevision: number | null = null;
+      try {
+        const lookup = await ctx.query<{ revision: number; deletedAt: string | null }>('notes.note.get', {
+          noteId: existing.saved_wiki_note_id,
+        });
+        if (lookup.status === 'ok' && lookup.value.deletedAt === null) {
+          existingNoteRevision = lookup.value.revision;
+        }
+      } catch (err) {
+        if (!(err instanceof DomainError) || (err.code !== 'NOTE_NOT_FOUND' && err.code !== 'FORBIDDEN')) {
+          throw err;
+        }
+      }
+      if (existingNoteRevision !== null) {
+        const updatedNote = await ctx.tryRun<{ noteId: string; revision: number }>(
+          'notes.note.update',
+          {
+            noteId: existing.saved_wiki_note_id,
+            revision: existingNoteRevision,
+            title: noteTitle,
+            body: noteBody,
+            tags: [PROJECT_HANDOVER_PACK_WIKI_TAG],
+          },
+          {
+            recover: (r) =>
+              r.code === 'NOTE_AUTHOR_ONLY' ||
+              r.code === 'NOTE_NOT_FOUND' ||
+              r.code === 'NOTE_IN_TRASH' ||
+              r.code === 'NOTE_CONFLICT',
+          },
+        );
+        if (updatedNote.status === 'ok') {
+          note = updatedNote.value;
+        }
+      }
+    }
+    if (note === null) {
+      note = await ctx.run<{ noteId: string; revision: number }>('notes.note.create', {
+        title: noteTitle,
+        body: noteBody,
+        tags: [PROJECT_HANDOVER_PACK_WIKI_TAG],
+        visibility: isPrivateProject ? 'private' : 'org',
+        editableByOrg: !isPrivateProject,
+        docKind: input.docKind ?? 'note',
+        tainted: false,
+      });
+    }
 
     const linked = await ctx.tryRun(
       'notes.link.add',
@@ -1211,6 +1288,8 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
           r.code === 'NOTE_AUTHOR_ONLY' || r.code === 'NOTE_LINK_LIMIT' || r.code === 'NOTE_LINK_EXISTS',
       },
     );
+    const linkedToProject =
+      linked.status === 'ok' || (linked.status === 'refused' && linked.refusal.code === 'NOTE_LINK_EXISTS');
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_handover_pack')
@@ -1236,21 +1315,23 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
       'projects.project',
       project.id,
       'projects.handover_pack_retro_saved',
-      'Đã lưu bài học kinh nghiệm dự án vào Wiki công ty',
+      isPrivateProject
+        ? 'Đã lưu bài học kinh nghiệm dự án vào ghi chú riêng tư'
+        : 'Đã lưu bài học kinh nghiệm dự án vào Wiki công ty',
     );
     ctx.audit({
       projectId: project.id,
       packId: updated.id,
       noteId: note.noteId,
       revision: note.revision,
-      linkedToProject: linked.status === 'ok',
+      linkedToProject,
     });
 
     return {
       pack: toHandoverPackView(updated, profiles, isManager),
       noteId: note.noteId,
       revision: note.revision,
-      linkedToProject: linked.status === 'ok',
+      linkedToProject,
     };
   },
 });

@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS ludy_projects.project_handover_pack (
   ),
   CONSTRAINT project_handover_pack_approval_state_ck CHECK (
     (status = 'draft' AND approved_at IS NULL AND approved_by IS NULL AND portal_update_id IS NULL)
-    OR (status IN ('approved', 'published_to_portal') AND approved_at IS NOT NULL)
+    OR (status = 'approved' AND approved_at IS NOT NULL AND portal_update_id IS NULL)
+    OR (status = 'published_to_portal' AND approved_at IS NOT NULL)
   ),
   CONSTRAINT project_handover_pack_project_fk
     FOREIGN KEY (org_id, project_id)
@@ -95,12 +96,23 @@ BEGIN
 END $$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.project_handover_pack TO ludy_tenant;
 
--- Guard immutable identity columns and require project manager/owner/admin/system authority for approval and portal publish state transitions.
+-- Guard immutable identity columns and require project manager/owner/admin/system authority for approval, snapshot mutation, portal publish, and deleting approved/published rows.
 CREATE OR REPLACE FUNCTION ludy_projects.project_handover_pack_guard() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF ludy_kernel.ctx_org_id() IS NOT NULL AND OLD.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
+      RETURN OLD;
+    END IF;
+    IF OLD.status IN ('approved', 'published_to_portal')
+       AND NOT ludy_projects.project_owner_write_allowed(OLD.org_id, OLD.project_id) THEN
+      RAISE EXCEPTION 'PROJECT_HANDOVER_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    RETURN OLD;
+  END IF;
+
   IF ludy_kernel.ctx_org_id() IS NOT NULL AND NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RETURN NEW;
   END IF;
@@ -122,12 +134,19 @@ BEGIN
   END IF;
 
   IF (NEW.status IS DISTINCT FROM OLD.status
-      OR (NEW.approved_by IS DISTINCT FROM OLD.approved_by AND NEW.approved_by IS NOT NULL)
+      OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
       OR NEW.approved_at IS DISTINCT FROM OLD.approved_at
-      OR (NEW.portal_update_id IS DISTINCT FROM OLD.portal_update_id AND NEW.portal_update_id IS NOT NULL)
+      OR NEW.snapshot_json IS DISTINCT FROM OLD.snapshot_json
+      OR (NEW.portal_update_id IS DISTINCT FROM OLD.portal_update_id
+          AND (NEW.portal_update_id IS NOT NULL
+               OR EXISTS (
+                 SELECT 1
+                   FROM ludy_projects.portal_update pu
+                  WHERE pu.org_id = OLD.org_id
+                    AND pu.id = OLD.portal_update_id
+               )))
       OR (OLD.status IN ('approved', 'published_to_portal')
-          AND (NEW.client_summary_md IS DISTINCT FROM OLD.client_summary_md
-               OR NEW.snapshot_json IS DISTINCT FROM OLD.snapshot_json)))
+          AND NEW.client_summary_md IS DISTINCT FROM OLD.client_summary_md))
      AND NOT ludy_projects.project_owner_write_allowed(NEW.org_id, NEW.project_id) THEN
     RAISE EXCEPTION 'PROJECT_HANDOVER_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
@@ -139,7 +158,7 @@ REVOKE ALL ON FUNCTION ludy_projects.project_handover_pack_guard()
 
 DROP TRIGGER IF EXISTS project_handover_pack_guard ON ludy_projects.project_handover_pack;
 CREATE TRIGGER project_handover_pack_guard
-  BEFORE INSERT OR UPDATE ON ludy_projects.project_handover_pack
+  BEFORE INSERT OR UPDATE OR DELETE ON ludy_projects.project_handover_pack
   FOR EACH ROW EXECUTE FUNCTION ludy_projects.project_handover_pack_guard();
 
 -- Prevent attaching handover packs to template projects or converting a handover-pack-bearing project into a template.

@@ -9,7 +9,7 @@
 //   - Multi-tenant org_id + #2604 private-project RLS isolation, unsealed session fail-closed, DB triggers,
 //     member ON DELETE SET NULL, and PDPL find/erase redaction across text & JSONB columns.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -47,10 +47,6 @@ function vnToday(): string {
 function vnMonthStart(): string {
   const d = new Date(Date.now() + 7 * 60 * 60 * 1000);
   return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
-}
-
-function tokenSha256(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
 }
 
 suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal gate & wiki save (#10093)', () => {
@@ -185,7 +181,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     await inviteAndJoin(org.orgId, owner.userId, member, 'member');
     await inviteAndJoin(org.orgId, owner.userId, viewer, 'viewer');
 
-    const createdProj = await exec<{ project: { id: string } }>(org.orgId, owner.userId, 'projects.project.create', {
+    const createdProj = await exec<{ projectId: string }>(org.orgId, owner.userId, 'projects.project.create', {
       name: 'Website Redesign Q4',
       description: 'Redesign website for client',
       visibility: 'org',
@@ -193,11 +189,10 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       budgetCurrency: 'VND',
       budgetAmount: '50000000',
       budgetHours: '40',
-      defaultHourlyRate: '1000000',
       defaultHourlyCostRate: '350000',
-      memberIds: [owner.userId, member.userId, viewer.userId],
+      memberUserIds: [owner.userId, member.userId, viewer.userId],
     });
-    const projectId = createdProj.project.id;
+    const projectId = createdProj.projectId;
 
     // Configure monthly retainer (40h cap, 50,000,000 VND).
     await exec(org.orgId, owner.userId, 'projects.retainer.update_config', {
@@ -209,17 +204,20 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       rolloverMode: 'none',
     });
 
-    // Create 2 milestones: 1 completed with signed eSign certificate code, 1 active.
+    // Create 2 milestones: 1 completed with signed eSign certificate code, 1 open.
     const ms1 = await exec<{ milestone: { id: string } }>(org.orgId, owner.userId, 'projects.milestone.create', {
       projectId,
       name: 'Giai đoạn 1 - Thiết kế UI',
-      status: 'completed',
       targetOn: vnToday(),
+    });
+    await exec(org.orgId, owner.userId, 'projects.milestone.update', {
+      projectId,
+      milestoneId: ms1.milestone.id,
+      status: 'completed',
     });
     const ms2 = await exec<{ milestone: { id: string } }>(org.orgId, owner.userId, 'projects.milestone.create', {
       projectId,
       name: 'Giai đoạn 2 - Lập trình & Go-live',
-      status: 'active',
       targetOn: vnToday(),
     });
 
@@ -241,10 +239,27 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     const t1 = await exec<{ taskId: string }>(org.orgId, owner.userId, 'projects.task.create', {
       projectId,
       title: 'Bàn giao Figma Design System',
+      assigneePositionId: null,
     });
     const t2 = await exec<{ taskId: string }>(org.orgId, owner.userId, 'projects.task.create', {
       projectId,
       title: 'Triển khai Landing Page',
+      assigneePositionId: null,
+    });
+    // Also create a meeting-derived task shared on portal WITHOUT client_title (ADR-0047: internal title must NEVER leak).
+    const secretMeetingTitle = 'SECRET-MEETING-ONLY-TITLE-4747';
+    const tMeeting = await exec<{ taskId: string }>(org.orgId, owner.userId, 'projects.task.create', {
+      projectId,
+      title: secretMeetingTitle,
+      assigneePositionId: null,
+    });
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.task
+            SET source_ref = '{"type":"meetings.meeting","id":"00000000-0000-0000-0000-000000000001"}'::jsonb
+          WHERE org_id = $1 AND id = $2`,
+        [org.orgId, tMeeting.taskId],
+      );
     });
     await exec(org.orgId, owner.userId, 'projects.task.set_metadata', {
       projectId,
@@ -299,7 +314,6 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       label: 'Cổng bàn giao Website Q4',
       allowClientFeedback: true,
       showDueDate: true,
-      tokenHash: tokenSha256('wave31c-portal-token'),
     });
     const pt1 = await exec<{ portalTask: { id: string } }>(org.orgId, owner.userId, 'projects.portal.task.add', {
       portalLinkId: portalLink.link.id,
@@ -312,6 +326,14 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       taskId: t2.taskId,
       clientTitle: 'Trang chủ Production',
       approvalRequired: true,
+    });
+    // Add meeting-derived task to portal with NULL client_title directly in SQL to verify ADR-0047 exclusion.
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_projects.portal_task (org_id, portal_link_id, project_id, task_id, client_title, approval_required, sort_order)
+         VALUES ($1, $2, $3, $4, NULL, false, 99)`,
+        [org.orgId, portalLink.link.id, projectId, tMeeting.taskId],
+      );
     });
     await withAdmin(async (c) => {
       await c.query(
@@ -347,6 +369,9 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     expect(generated.pack.snapshot.portal.approvalRequiredCount).toBe(2);
     expect(generated.pack.snapshot.portal.approvedDeliverableCount).toBe(1);
     expect(generated.pack.snapshot.portal.changesRequestedCount).toBe(1);
+    // ADR-0047: meeting-derived task with NULL client_title is excluded from client handover snapshot & summary.
+    expect(JSON.stringify(generated.pack.snapshot.portal)).not.toContain(secretMeetingTitle);
+    expect(generated.pack.clientSummaryMd).not.toContain(secretMeetingTitle);
 
     // Manager sees exact internalMargin: laborCost = 25.5*350000 + 4.5*400000 = 8925000 + 1800000 = 10725000.00;
     // expenses = 2500000.00; totalActualCost = 13225000.00; grossMargin = 50000000 - 13225000 = 36775000.00.
@@ -478,6 +503,29 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       }),
     ).rejects.toMatchObject({ code: 'HANDOVER_PACK_NOT_APPROVED', status: 409 });
 
+    // Reject publish if approved clientSummaryMd exceeds portal_update 8,000-char limit (never silently truncate).
+    await exec(org.orgId, owner.userId, 'projects.handover_pack.update', {
+      projectId,
+      packId: generated.pack.id,
+      clientSummaryMd: 'X'.repeat(8500),
+    });
+    await exec(org.orgId, owner.userId, 'projects.handover_pack.approve', {
+      projectId,
+      packId: generated.pack.id,
+    });
+    await expect(
+      exec(org.orgId, owner.userId, 'projects.handover_pack.publish_to_portal', {
+        projectId,
+        packId: generated.pack.id,
+      }),
+    ).rejects.toMatchObject({ code: 'HANDOVER_PACK_SUMMARY_TOO_LONG', status: 422 });
+
+    // Restore valid summary and re-approve before publishing to portal.
+    await exec(org.orgId, owner.userId, 'projects.handover_pack.update', {
+      projectId,
+      packId: generated.pack.id,
+      clientSummaryMd: `${editedSummary}\nBản chỉnh sửa cuối trước bàn giao.`,
+    });
     await exec(org.orgId, owner.userId, 'projects.handover_pack.approve', {
       projectId,
       packId: generated.pack.id,
@@ -602,6 +650,23 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       expect(note.body).not.toContain('36775000');
     });
 
+    // Re-calling save_retro_to_wiki updates the existing Wiki note in-place instead of creating an orphan duplicate.
+    const resavedWiki = zProjectHandoverPackSaveRetroToWikiResult.parse(
+      await exec<ProjectHandoverPackSaveRetroToWikiResult>(
+        org.orgId,
+        owner.userId,
+        'projects.handover_pack.save_retro_to_wiki',
+        {
+          projectId,
+          packId: generated.pack.id,
+          title: 'Bài học kinh nghiệm - Cập nhật v2',
+        },
+      ),
+    );
+    expect(resavedWiki.noteId).toBe(savedWiki.noteId);
+    expect(resavedWiki.revision).toBe(savedWiki.revision + 1);
+    expect(resavedWiki.linkedToProject).toBe(true);
+
     // When notes module is not installed, save_retro_to_wiki returns MODULE_OFF cleanly.
     await expect(
       rtNoNotes.execute(
@@ -624,12 +689,12 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     await inviteAndJoin(orgA.orgId, ownerA.userId, outsiderMemberA, 'member');
 
     const piiEmail = `handover-pii-${randomUUID().slice(0, 8)}@example.com`;
-    const privProj = await exec<{ project: { id: string } }>(orgA.orgId, ownerA.userId, 'projects.project.create', {
+    const privProj = await exec<{ projectId: string }>(orgA.orgId, ownerA.userId, 'projects.project.create', {
       name: `Private Audit for ${piiEmail}`,
       visibility: 'private',
-      memberIds: [ownerA.userId, creatorA.userId],
+      memberUserIds: [ownerA.userId, creatorA.userId],
     });
-    const privId = privProj.project.id;
+    const privId = privProj.projectId;
 
     // creatorA drafts a handover pack on the private project with PII in every text/JSONB field.
     const privDraft = zProjectHandoverPackMutateResult.parse(
@@ -718,7 +783,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       ).rejects.toMatchObject({ code: '42501' });
     });
 
-    // Non-manager raw SQL attempt to self-approve is blocked by DB trigger (42501).
+    // Non-manager raw SQL attempts to self-approve or tamper with snapshot_json are blocked by DB trigger (42501).
     await withAdmin(async (c) => {
       await c.query('BEGIN');
       await c.query('SET LOCAL ROLE ludy_app');
@@ -729,6 +794,56 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
               SET status = 'approved', approved_by = $3, approved_at = now()
             WHERE org_id = $1 AND id = $2`,
           [orgA.orgId, privDraft.pack.id, creatorA.userId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await c.query('ROLLBACK');
+    });
+
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL ROLE ludy_app');
+      await enterUser(c, creatorA.userId, orgA.orgId);
+      await expect(
+        c.query(
+          `UPDATE ludy_projects.project_handover_pack
+              SET snapshot_json = '{"tampered":true}'::jsonb
+            WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, privDraft.pack.id],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await c.query('ROLLBACK');
+    });
+
+    // Approve pack so we verify non-manager cannot clear approved_by or DELETE approved row, while PDPL erase succeeds.
+    await exec(orgA.orgId, ownerA.userId, 'projects.handover_pack.approve', {
+      projectId: privId,
+      packId: privDraft.pack.id,
+    });
+
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL ROLE ludy_app');
+      await enterUser(c, creatorA.userId, orgA.orgId);
+      await expect(
+        c.query(
+          `UPDATE ludy_projects.project_handover_pack
+              SET approved_by = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, privDraft.pack.id],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await c.query('ROLLBACK');
+    });
+
+    await withAdmin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL ROLE ludy_app');
+      await enterUser(c, creatorA.userId, orgA.orgId);
+      await expect(
+        c.query(
+          `DELETE FROM ludy_projects.project_handover_pack
+            WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, privDraft.pack.id],
         ),
       ).rejects.toMatchObject({ code: '42501' });
       await c.query('ROLLBACK');
@@ -746,12 +861,6 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
         [orgA.orgId, privDraft.pack.id],
       );
       expect(row.rows[0]?.created_by).toBeNull();
-    });
-
-    // Approve pack so we also verify PDPL erase succeeds on approved/published rows (owner/admin authority).
-    await exec(orgA.orgId, ownerA.userId, 'projects.handover_pack.approve', {
-      projectId: privId,
-      packId: privDraft.pack.id,
     });
 
     // PDPL find detects all 5 PII columns on project_handover_pack.

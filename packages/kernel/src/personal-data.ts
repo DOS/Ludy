@@ -60,10 +60,10 @@ import {
   PROJECT_GOAL_CHECKIN_NOTE_MAX,
   PROJECT_GOAL_DESCRIPTION_MAX,
   PROJECT_GOAL_TITLE_MAX,
-  PROJECT_HANDOVER_PACK_ACTION_ITEM_OWNER_MAX,
-  PROJECT_HANDOVER_PACK_ACTION_ITEM_TITLE_MAX,
-  PROJECT_HANDOVER_PACK_RETRO_MAX,
-  PROJECT_HANDOVER_PACK_SUMMARY_MAX,
+  PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX,
+  PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX,
+  PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX,
+  PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX,
   PROJECT_ISSUE_TEMPLATE_BODY_MAX,
   PROJECT_ISSUE_TEMPLATE_NAME_MAX,
   PROJECT_ISSUE_TEMPLATE_TITLE_PREFIX_MAX,
@@ -8179,17 +8179,17 @@ export const personalDataErase = defineCommand({
                END,
                client_summary_md = CASE
                  WHEN hp.client_summary_md <> '' AND ${handoverSummaryMatch}
-                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.client_summary_md'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_SUMMARY_MAX}::int)
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.client_summary_md'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX}::int)
                  ELSE hp.client_summary_md
                END,
                retro_what_went_well = CASE
                  WHEN hp.retro_what_went_well <> '' AND ${handoverWellMatch}
-                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_went_well'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_MAX}::int)
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_went_well'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX}::int)
                  ELSE hp.retro_what_went_well
                END,
                retro_what_to_improve = CASE
                  WHEN hp.retro_what_to_improve <> '' AND ${handoverImproveMatch}
-                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_to_improve'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_MAX}::int)
+                   THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('hp.retro_what_to_improve'), REDACTED_MARK)}, ${PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX}::int)
                  ELSE hp.retro_what_to_improve
                END,
                retro_action_items = CASE
@@ -8204,7 +8204,7 @@ export const personalDataErase = defineCommand({
                                CASE
                                  WHEN pg_catalog.jsonb_typeof(act.elem -> 'title') = 'string' AND ${handoverActionTitleMatch}
                                    THEN COALESCE(
-                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionTitleRedact}, ${PROJECT_HANDOVER_PACK_ACTION_ITEM_TITLE_MAX}::int)), ''),
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionTitleRedact}, ${PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX}::int)), ''),
                                      ${REDACTED_MARK}
                                    )
                                  ELSE act.elem ->> 'title'
@@ -8212,7 +8212,7 @@ export const personalDataErase = defineCommand({
                                'owner',
                                CASE
                                  WHEN pg_catalog.jsonb_typeof(act.elem -> 'owner') = 'string' AND ${handoverActionOwnerMatch}
-                                   THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionOwnerRedact}, ${PROJECT_HANDOVER_PACK_ACTION_ITEM_OWNER_MAX}::int)), '')
+                                   THEN NULLIF(pg_catalog.btrim(pg_catalog.left(${handoverActionOwnerRedact}, ${PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX}::int)), '')
                                  ELSE act.elem ->> 'owner'
                                END
                              )
