@@ -244,6 +244,8 @@ const PENDING_TABLES = new Set<string>([
   // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #10093 Step 0 (#10112) -> Slice 1 (Wave 31C): ludy_projects.project_handover_pack graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #10092 Step 0 (#10110) -> Slice 1: ludy_projects.sop_playbook and ludy_projects.sop_playbook_run graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
+  // #10250 Step 0 (#10264, Wave 32B Slice 1): client portal document request rows under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true. Lands before its table.
+  'ludy_projects.portal_document_request',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -467,6 +469,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.todo_filter', () => 'false'], // Author-only saved smart filters on My Work (#8350, ADR-0037); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
+  ['ludy_projects.portal_document_request', () => 'false'], // Projects Client Portal Document Requests (#10250, Wave 32B Slice 1); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_task', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
@@ -880,6 +883,7 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_projects.portal_document_request',
   'ludy_projects.project_automation_rule',
   'ludy_projects.project_comms_attachment',
   'ludy_projects.project_comms_channel',
@@ -930,6 +934,7 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.portal_document_request', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_automation_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_comms_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_projects.project_comms_channel', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -8541,6 +8546,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         updated_by: o.owner,
       },
     }),
+  },
+  // Projects Client Portal Document Requests (#10250, Wave 32B Slice 1 Step 0): tainted client upload requests bound to a portal link and project under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.portal_document_request': {
+    update: { set: 'title = title', blindSet: "title = 'RLS matrix doc request'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const link = projectsPortalLinkRow(o, project.id);
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          { table: 'ludy_projects.portal_link', values: link },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          portal_link_id: link.id,
+          title: 'RLS matrix document request',
+          status: 'requested',
+          tainted: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // Projects Client Portals Slice 2 (#2603 / #5892 Step 0 / #5894 Slice 2, ADR-0062): tainted client sign-off/comment feedback bound to a portal link and project.
   'ludy_projects.portal_feedback': {
