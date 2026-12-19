@@ -30,6 +30,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.retainerRenewalDue', params: { count: 2 } },
   { key: 'projects.expensesMissingVoucher', params: { count: 2 } },
   { key: 'projects.expensesUnbilledPassthrough', params: { count: 3 } },
+  { key: 'projects.portalDocRequestsOverdue', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -135,6 +136,15 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.expensesUnbilledPassthrough', { count: 3 })).toBe(
       '3 khoản chi hộ dự án đã phát sinh quá 7 ngày chưa lập hóa đơn thu lại khách',
+    );
+    expect(enSay('today.items.projects.portalDocRequestsOverdue', { count: 1 })).toBe(
+      '1 client portal document request is overdue',
+    );
+    expect(enSay('today.items.projects.portalDocRequestsOverdue', { count: 2 })).toBe(
+      '2 client portal document requests are overdue',
+    );
+    expect(viSay('today.items.projects.portalDocRequestsOverdue', { count: 2 })).toBe(
+      '2 yêu cầu tài liệu trên cổng khách hàng đã quá hạn',
     );
   });
 });

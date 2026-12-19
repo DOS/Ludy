@@ -202,6 +202,7 @@ export * from './project-cycle-summary.ts';
 export * from './project-portal.ts';
 export * from './project-portal-feedback-digest.ts';
 export * from './project-portal-reply-draft.ts';
+export * from './project-portal-doc-reminder.ts';
 export * from './project-schedule-assist.ts';
 export * from './meeting-portal-update.ts';
 export * from './project-roadmap.ts';

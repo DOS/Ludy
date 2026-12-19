@@ -426,6 +426,12 @@ export {
 export { projectsManifest } from './manifest.ts';
 export { projectsToday } from './today.ts';
 export {
+  projectPortalDocReminderQueries,
+  projectPortalDocRequestReminderSource,
+  type ProjectPortalDocReminderSource,
+  type ProjectPortalDocReminderSourceItem,
+} from './portal-doc-reminder.ts';
+export {
   addLocalDays,
   daysBetweenLocalDates,
   daysInMonth,

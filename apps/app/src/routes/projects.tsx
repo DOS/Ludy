@@ -208,6 +208,11 @@ const LazyProjectPortalPanel = lazy(() =>
     default: m.ProjectPortalPanel,
   })),
 );
+const LazyProjectPortalDocReminderVyCard = lazy(() =>
+  import('../components/projects/project-portal-doc-reminder-vy-card.tsx').then((m) => ({
+    default: m.ProjectPortalDocReminderVyCard,
+  })),
+);
 const LazyProjectRoadmapPanel = lazy(() =>
   import('../components/project-roadmap-panel.tsx').then((m) => ({
     default: m.ProjectRoadmapPanel,
@@ -4641,20 +4646,29 @@ export function ProjectDetailView({
         />
       ) : view === 'portal' ? (
         <Suspense fallback={<ListSkeleton rows={4} />}>
-          <LazyProjectPortalPanel
-          key={project.id}
-          projectId={project.id}
-          projectStatus={project.status}
-          slug={slug}
-          tasks={resolveTimeTabTasks({
-            boardFiltered,
-            boardTasks: board.tasks,
-            unfilteredTasks: timeTasksQuery.data?.tasks,
-          })}
-          onOpenTask={(taskId) => {
-            handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
-          }}
-        />
+          <div className="space-y-4">
+            <LazyProjectPortalDocReminderVyCard
+              key={`doc-reminder-${project.id}`}
+              slug={slug}
+              projectId={project.id}
+              projectStatus={project.status}
+              canWrite={project.canWrite}
+            />
+            <LazyProjectPortalPanel
+              key={project.id}
+              projectId={project.id}
+              projectStatus={project.status}
+              slug={slug}
+              tasks={resolveTimeTabTasks({
+                boardFiltered,
+                boardTasks: board.tasks,
+                unfilteredTasks: timeTasksQuery.data?.tasks,
+              })}
+              onOpenTask={(taskId) => {
+                handleOpenProjectTaskById(taskId, { fallbackNavigate: false });
+              }}
+            />
+          </div>
         </Suspense>
       ) : view === 'automations' ? (
         <div className="mx-auto w-full max-w-5xl py-1" data-testid="project-automations-tab-panel">

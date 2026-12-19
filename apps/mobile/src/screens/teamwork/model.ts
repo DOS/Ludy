@@ -165,6 +165,7 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
   'projects.retainerRenewalDue': 'teamwork.alerts.today.retainerRenewalDue',
   'projects.expensesMissingVoucher': 'teamwork.alerts.today.expensesMissingVoucher',
   'projects.expensesUnbilledPassthrough': 'teamwork.alerts.today.expensesUnbilledPassthrough',
+  'projects.portalDocRequestsOverdue': 'teamwork.alerts.today.portalDocRequestsOverdue',
   'projects.more': 'teamwork.alerts.today.more',
 };
 

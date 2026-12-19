@@ -1978,3 +1978,94 @@ export const zProjectPortalDocRequestDownloadMetaResult: z.ZodType<
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   tainted: z.literal(true),
 });
+
+// Wave 32B Slice 3 (#10331): Metered @Vy Missing-Docs Reminder Drafter
+export const PROJECT_PORTAL_DOC_REMINDER_TONES = ['polite', 'firm'] as const;
+export type ProjectPortalDocReminderTone = (typeof PROJECT_PORTAL_DOC_REMINDER_TONES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_LOCALES = ['vi', 'en'] as const;
+export type ProjectPortalDocReminderLocale = (typeof PROJECT_PORTAL_DOC_REMINDER_LOCALES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_AI_STATES = [
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'empty',
+  'forbidden',
+  'refused',
+  'failed',
+] as const;
+export type ProjectPortalDocReminderAiState = (typeof PROJECT_PORTAL_DOC_REMINDER_AI_STATES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_SOURCES = ['ai', 'deterministic'] as const;
+export type ProjectPortalDocReminderSource = (typeof PROJECT_PORTAL_DOC_REMINDER_SOURCES)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_FALLBACK_REASONS = [
+  'empty',
+  'forbidden',
+  'ai_off',
+  'paused',
+  'budget_exceeded',
+  'busy',
+  'leak_refused',
+  'unavailable',
+] as const;
+export type ProjectPortalDocReminderFallbackReason =
+  (typeof PROJECT_PORTAL_DOC_REMINDER_FALLBACK_REASONS)[number];
+
+export const PROJECT_PORTAL_DOC_REMINDER_ZALO_MAX = 1200;
+export const PROJECT_PORTAL_DOC_REMINDER_EMAIL_SUBJECT_MAX = 180;
+export const PROJECT_PORTAL_DOC_REMINDER_EMAIL_BODY_MAX = 2500;
+
+export const zProjectPortalDocRequestReminderDraftInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.optional(),
+  tone: z.enum(PROJECT_PORTAL_DOC_REMINDER_TONES).optional(),
+  locale: z.enum(PROJECT_PORTAL_DOC_REMINDER_LOCALES).optional(),
+});
+export type ProjectPortalDocRequestReminderDraftInput = z.input<
+  typeof zProjectPortalDocRequestReminderDraftInput
+>;
+
+export interface ProjectPortalDocRequestReminderDraftResult {
+  projectId: string;
+  portalLinkId: string | null;
+  portalLabel: string | null;
+  locale: ProjectPortalDocReminderLocale;
+  tone: ProjectPortalDocReminderTone;
+  aiState: ProjectPortalDocReminderAiState;
+  source: ProjectPortalDocReminderSource;
+  fallbackReason?: ProjectPortalDocReminderFallbackReason | undefined;
+  zaloMessage: string;
+  emailSubject: string;
+  emailBody: string;
+  missingCount: number;
+  overdueCount: number;
+  reuploadCount: number;
+  tainted: true;
+  humanApprovalRequired: true;
+}
+
+export const zProjectPortalDocRequestReminderDraftResult: z.ZodType<
+  ProjectPortalDocRequestReminderDraftResult,
+  ProjectPortalDocRequestReminderDraftResult
+> = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.nullable(),
+  portalLabel: z.string().max(120).nullable(),
+  locale: z.enum(PROJECT_PORTAL_DOC_REMINDER_LOCALES),
+  tone: z.enum(PROJECT_PORTAL_DOC_REMINDER_TONES),
+  aiState: z.enum(PROJECT_PORTAL_DOC_REMINDER_AI_STATES),
+  source: z.enum(PROJECT_PORTAL_DOC_REMINDER_SOURCES),
+  fallbackReason: z.enum(PROJECT_PORTAL_DOC_REMINDER_FALLBACK_REASONS).optional(),
+  zaloMessage: z.string().max(PROJECT_PORTAL_DOC_REMINDER_ZALO_MAX),
+  emailSubject: z.string().max(PROJECT_PORTAL_DOC_REMINDER_EMAIL_SUBJECT_MAX),
+  emailBody: z.string().max(PROJECT_PORTAL_DOC_REMINDER_EMAIL_BODY_MAX),
+  missingCount: z.number().int().nonnegative(),
+  overdueCount: z.number().int().nonnegative(),
+  reuploadCount: z.number().int().nonnegative(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});

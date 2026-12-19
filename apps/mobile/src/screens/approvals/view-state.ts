@@ -229,6 +229,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} khoản chi hộ dự án đã phát sinh quá 7 ngày chưa lập hóa đơn thu lại khách',
     en: '{count} billable pass-through project expense(s) are over 7 days old and still unbilled',
   },
+  'projects.portalDocRequestsOverdue': {
+    vi: '{count} yêu cầu tài liệu trên cổng khách hàng đã quá hạn',
+    en: '{count} client portal document request(s) are overdue',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',
