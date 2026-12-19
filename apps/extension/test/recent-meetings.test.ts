@@ -936,3 +936,94 @@ describe('recent recordings triage status filters (#9708)', () => {
     }
   });
 });
+
+describe('recent meetings hardening (#10081)', () => {
+  const KEY = 'https://app.ludy.vn|https://api.ludy.vn|org-1|tok-1';
+  const NOW = 1_800_000_000_000;
+  const stored = (accounts: Record<string, unknown[]>) => ({ v: 1, accounts });
+  const entry = (id: string, recordedAtMs: number, extra: Record<string, unknown> = {}) => ({
+    meetingId: id,
+    title: 'T',
+    recordedAtMs,
+    lengthSeconds: 60,
+    status: 'completed',
+    ...extra,
+  });
+
+  it('serializes loadRecentMeetings behind a queued clear and a queued record', async () => {
+    const area = memoryStorage();
+    await recordRecentMeeting(area, KEY, entry(ID_1, NOW - 1000) as never, NOW);
+    const clearing = clearRecentMeetingsForAccount(area, KEY, NOW);
+    const loadAfterClear = loadRecentMeetings(area, KEY, NOW);
+    const recording = recordRecentMeeting(area, KEY, entry(ID_2, NOW - 500) as never, NOW);
+    const loadAfterRecord = loadRecentMeetings(area, KEY, NOW);
+    await clearing;
+    expect(await loadAfterClear).toEqual([]);
+    await recording;
+    expect((await loadAfterRecord).map((e) => e.meetingId)).toEqual([ID_2]);
+  });
+
+  it('prunes expired entries from storage on load and skips the write on a clean read', async () => {
+    const area = memoryStorage();
+    await area.set({
+      [RECENT_MEETINGS_KEY]: stored({
+        [KEY]: [entry(ID_1, NOW - RECENT_MEETING_MAX_AGE_MS - 10), entry(ID_2, NOW - 1000)],
+        other: [entry(ID_3, NOW - RECENT_MEETING_MAX_AGE_MS - 10)],
+      }),
+    });
+    const setSpy = vi.spyOn(area, 'set');
+    expect((await loadRecentMeetings(area, KEY, NOW)).map((e) => e.meetingId)).toEqual([ID_2]);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    const raw = (await area.get(RECENT_MEETINGS_KEY))[RECENT_MEETINGS_KEY] as { accounts: Record<string, unknown[]> };
+    expect(Object.keys(raw.accounts)).toEqual([KEY]);
+    expect(raw.accounts[KEY]).toHaveLength(1);
+    await loadRecentMeetings(area, KEY, NOW);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects far-future timestamps and falls back to the real clock for a non-finite nowMs', () => {
+    expect(sanitizeRecentMeetingEntry(entry(ID_1, NOW + 10 * 60_000), NOW)).toBeNull();
+    expect(sanitizeRecentMeetingEntry(entry(ID_1, NOW + 60_000), NOW)).not.toBeNull();
+    expect(sanitizeRecentMeetingEntry(entry(ID_1, 1000), Number.NaN)).toBeNull();
+    expect(sanitizeRecentMeetingEntry(entry(ID_1, Date.now() - 1000), Number.NaN)).not.toBeNull();
+  });
+
+  it('rejects delimiter and control characters in identity segments', () => {
+    const base = { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-1', tokenId: 'tok-1' };
+    expect(recentMeetingsAccountKey({ ...base, orgId: 'org-1|tok-x' })).toBeNull();
+    expect(recentMeetingsAccountKey({ ...base, tokenId: 'tok\n1' })).toBeNull();
+    expect(recentMeetingsAccountKey({ ...base, orgId: '   ' })).toBeNull();
+    expect(recentMeetingsAccountKey({ ...base, orgId: ' org-1 ' })).toBe(KEY);
+  });
+
+  it('clearRecentMeetingsForOrg ignores identities with a delimiter or blank segment', async () => {
+    const area = memoryStorage();
+    await recordRecentMeeting(area, KEY, entry(ID_1, NOW - 1000) as never, NOW);
+    await clearRecentMeetingsForOrg(area, { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-1|tok-1' }, NOW);
+    await clearRecentMeetingsForOrg(area, { appAddress: ' ', apiAddress: 'https://api.ludy.vn', orgId: 'org-1' }, NOW);
+    expect(await loadRecentMeetings(area, KEY, NOW)).toHaveLength(1);
+    await clearRecentMeetingsForOrg(area, { appAddress: 'https://app.ludy.vn', apiAddress: 'https://api.ludy.vn', orgId: 'org-1' }, NOW);
+    expect(await loadRecentMeetings(area, KEY, NOW)).toEqual([]);
+  });
+
+  it('truncates titles on code points, never inside a surrogate pair', () => {
+    const title = `${'a'.repeat(159)}😀tail`;
+    const out = sanitizeRecentMeetingEntry(entry(ID_1, NOW - 1000, { title }), NOW)!;
+    expect(Array.from(out.title)).toHaveLength(160);
+    expect(out.title.endsWith('😀')).toBe(true);
+  });
+
+  it('ignores an invalid runtime status in updateRecentMeetingStatus', async () => {
+    const area = memoryStorage();
+    await recordRecentMeeting(area, KEY, entry(ID_1, NOW - 1000) as never, NOW);
+    const res = await updateRecentMeetingStatus(area, KEY, ID_1, 'bogus' as never, null, NOW);
+    expect(res.changed).toBe(false);
+    expect((await loadRecentMeetings(area, KEY, NOW))[0]!.status).toBe('completed');
+  });
+
+  it('meetingWebUrl rejects control characters in the org slug', () => {
+    expect(meetingWebUrl('https://app.ludy.vn', 'acme\u0000x', ID_1)).toBeNull();
+    expect(meetingWebUrl('https://app.ludy.vn', 'acme\nx', ID_1)).toBeNull();
+    expect(meetingWebUrl('https://app.ludy.vn', 'acme', ID_1)).toBe(`https://app.ludy.vn/o/acme/meetings/${ID_1}`);
+  });
+});
