@@ -491,3 +491,464 @@ describe('createRecentMeetingsRefresher races (#9957)', () => {
     refresher.stop();
   });
 });
+
+describe('recent meetings transient read failures and listener safety (#10121)', () => {
+  const NOW = Date.parse('2026-12-13T10:00:00.000Z');
+  const FILE = '/tmp/recent-meetings-10121.bin';
+  const BASE = 'https://app.ludy.vn';
+  const keyA = recentMeetingsKeyFor({ ludyUrl: BASE, orgId: 'org-a', userId: 'u1' })!;
+  const keyB = recentMeetingsKeyFor({ ludyUrl: BASE, orgId: 'org-b', userId: 'u2' })!;
+
+  const seedDisk = async (mem: ReturnType<typeof makeMemoryIo>): Promise<void> => {
+    const seed = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    await seed.record(keyA, { meetingId: UUIDS[0]!, title: 'A0', recordedAtMs: NOW - 3_000, lengthSeconds: 10 });
+    await seed.record(keyA, { meetingId: UUIDS[1]!, title: 'A1', recordedAtMs: NOW - 2_000, lengthSeconds: 10 });
+    await seed.record(keyB, { meetingId: UUIDS[2]!, title: 'B2', recordedAtMs: NOW - 1_000, lengthSeconds: 10 });
+  };
+
+  const failingReads = (mem: ReturnType<typeof makeMemoryIo>, failures: number): FileIO => {
+    let left = failures;
+    return {
+      read: async (path: string) => {
+        if (left > 0) {
+          left -= 1;
+          throw new Error('EIO');
+        }
+        return mem.io.read(path);
+      },
+      write: mem.io.write,
+      remove: mem.io.remove,
+    };
+  };
+
+  it('never overwrites or deletes the disk file after a transient read failure, then merges on recovery', async () => {
+    const mem = makeMemoryIo();
+    await seedDisk(mem);
+    const before = Buffer.from(mem.files.get(FILE)!).toString('hex');
+    const writesBefore = mem.writes;
+
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: failingReads(mem, 2), now: () => NOW });
+    await store.record(keyA, { meetingId: UUIDS[3]!, title: 'A3', recordedAtMs: NOW - 500, lengthSeconds: 10 });
+    await store.updateStatus(keyA, UUIDS[3]!, 'processing');
+    expect(mem.writes).toBe(writesBefore);
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+
+    const items = await store.list(keyA);
+    expect(items.map((m) => m.meetingId).sort()).toEqual([UUIDS[0]!, UUIDS[1]!, UUIDS[3]!].sort());
+    expect(mem.files.has(FILE)).toBe(true);
+  });
+
+  it('does not resurrect pre-load remove() and clearAccount() once the disk file loads', async () => {
+    const mem = makeMemoryIo();
+    await seedDisk(mem);
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: failingReads(mem, 2), now: () => NOW });
+
+    await store.remove(keyA, UUIDS[0]!);
+    await store.clearAccount(keyB);
+    expect(mem.writes).toBe(3);
+
+    expect((await store.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect(await store.list(keyB)).toEqual([]);
+
+    const fresh = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    expect((await fresh.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect(await fresh.list(keyB)).toEqual([]);
+  });
+
+  it('loads before the invalid-UUID early return in remove()', async () => {
+    const mem = makeMemoryIo();
+    await seedDisk(mem);
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    const res = await store.remove(keyA, 'not-a-uuid');
+    expect(res.removed).toBe(false);
+    expect(res.items.map((m) => m.meetingId).sort()).toEqual([UUIDS[0]!, UUIDS[1]!].sort());
+  });
+
+  const makeRefresher = (opts: {
+    store: ReturnType<typeof createRecentMeetingsStore>;
+    onUpdate: (key: string, items: RecentMeetingItem[], refreshing: boolean) => void;
+    onUnauthorized?: () => void;
+    fetchStatus?: (apiUrl: string, token: string, id: string, signal: AbortSignal) => Promise<DesktopMeetingStatusResult>;
+  }) => {
+    const sess: RecentMeetingsRefreshSession = {
+      key: keyA,
+      apiUrl: BASE,
+      token: 'tok',
+      tokenId: 'tok-1',
+      meetingsEnabled: true,
+    };
+    return createRecentMeetingsRefresher({
+      store: opts.store,
+      getSession: () => sess,
+      isHomeVisible: () => true,
+      fetchStatus: opts.fetchStatus ?? (async () => ({ state: 'unknown' })),
+      onUpdate: opts.onUpdate,
+      onUnauthorized: opts.onUnauthorized,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+  };
+
+  it('suspend() during a forced refresh emits refreshing: false', async () => {
+    const mem = makeMemoryIo();
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    await store.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'A0',
+      recordedAtMs: NOW - 1_000,
+      lengthSeconds: 10,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+    const updates: boolean[] = [];
+    const started: { notify: (() => void) | null } = { notify: null };
+    const refresher = makeRefresher({
+      store,
+      onUpdate: (_k, _items, refreshing) => updates.push(refreshing),
+      fetchStatus: (_a, _t, _id, signal) =>
+        new Promise<DesktopMeetingStatusResult>((resolve) => {
+          started.notify?.();
+          signal.addEventListener('abort', () => resolve({ state: 'unknown' }), { once: true });
+        }),
+    });
+    const fetchStarted = new Promise<void>((resolve) => {
+      started.notify = resolve;
+    });
+    const run = refresher.refreshNow(true);
+    await fetchStarted;
+    expect(updates.at(-1)).toBe(true);
+
+    refresher.suspend();
+    await run;
+    await store.list(keyA);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(refresher.isRefreshing()).toBe(false);
+    expect(updates.at(-1)).toBe(false);
+    refresher.stop();
+  });
+
+  it('a throwing onUpdate listener does not skip onUnauthorized', async () => {
+    const mem = makeMemoryIo();
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    await store.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'A0',
+      recordedAtMs: NOW - 1_000,
+      lengthSeconds: 10,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+    let unauthorized = 0;
+    const refresher = makeRefresher({
+      store,
+      onUpdate: () => {
+        throw new Error('listener boom');
+      },
+      onUnauthorized: () => {
+        unauthorized += 1;
+      },
+      fetchStatus: async () => ({ state: 'unauthorized' }) as DesktopMeetingStatusResult,
+    });
+    await expect(refresher.refreshNow(true)).resolves.toBeDefined();
+    expect(unauthorized).toBe(1);
+    refresher.stop();
+  });
+
+  it('clears a pre-load remove() tombstone when the same meetingId is re-recorded before disk load', async () => {
+    const mem = makeMemoryIo();
+    await seedDisk(mem);
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: failingReads(mem, 2), now: () => NOW });
+
+    await store.remove(keyA, UUIDS[0]!);
+    await store.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'A0 re-recorded',
+      recordedAtMs: NOW - 100,
+      lengthSeconds: 25,
+    });
+
+    const items = await store.list(keyA);
+    expect(items.map((m) => m.meetingId)).toEqual([UUIDS[0], UUIDS[1]]);
+    expect(items[0]?.title).toBe('A0 re-recorded');
+
+    const fresh = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    const persisted = await fresh.list(keyA);
+    expect(persisted.map((m) => m.meetingId)).toEqual([UUIDS[0], UUIDS[1]]);
+    expect(persisted[0]?.title).toBe('A0 re-recorded');
+  });
+
+  it('suspend() followed by resume() + refreshNow(true) while store.list() is pending does not clobber the newer refresh', async () => {
+    const mem = makeMemoryIo();
+    const baseStore = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    await baseStore.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'A0',
+      recordedAtMs: NOW - 1_000,
+      lengthSeconds: 10,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+
+    let pauseNextList = false;
+    const pausedList: { release: (() => void) | null } = { release: null };
+    const gatedStore: ReturnType<typeof createRecentMeetingsStore> = {
+      list: (accountKey) => {
+        if (pauseNextList) {
+          pauseNextList = false;
+          return new Promise<RecentMeetingItem[]>((resolve) => {
+            pausedList.release = () => {
+              void baseStore.list(accountKey).then(resolve);
+            };
+          });
+        }
+        return baseStore.list(accountKey);
+      },
+      record: baseStore.record,
+      updateStatus: baseStore.updateStatus,
+      remove: baseStore.remove,
+      clearAccount: baseStore.clearAccount,
+    };
+
+    const updates: Array<{ key: string; refreshing: boolean }> = [];
+    const sess: RecentMeetingsRefreshSession = {
+      key: keyA,
+      apiUrl: BASE,
+      token: 'tok',
+      tokenId: 'tok-1',
+      meetingsEnabled: true,
+    };
+    let fetchCount = 0;
+    const fetch1Started: { notify: (() => void) | null } = { notify: null };
+    const fetch2Started: { notify: (() => void) | null } = { notify: null };
+    const fetch2Release: { release: (() => void) | null } = { release: null };
+
+    const refresher = createRecentMeetingsRefresher({
+      store: gatedStore,
+      getSession: () => sess,
+      isHomeVisible: () => false,
+      fetchStatus: (_a, _t, _id, signal) => {
+        fetchCount += 1;
+        const callIndex = fetchCount;
+        return new Promise<DesktopMeetingStatusResult>((resolve) => {
+          if (callIndex === 1) {
+            fetch1Started.notify?.();
+          } else {
+            fetch2Started.notify?.();
+            fetch2Release.release = () => resolve({ state: 'unknown' });
+          }
+          signal.addEventListener('abort', () => resolve({ state: 'unknown' }), { once: true });
+        });
+      },
+      onUpdate: (key, _items, refreshing) => updates.push({ key, refreshing }),
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    const waitFetch1 = new Promise<void>((resolve) => {
+      fetch1Started.notify = resolve;
+    });
+    const run1 = refresher.refreshNow(true);
+    await waitFetch1;
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: true });
+
+    pauseNextList = true;
+    refresher.suspend();
+    expect(pausedList.release).not.toBeNull();
+
+    refresher.resume();
+    const waitFetch2 = new Promise<void>((resolve) => {
+      fetch2Started.notify = resolve;
+    });
+    const run2 = refresher.refreshNow(true);
+    await waitFetch2;
+    expect(refresher.isRefreshing()).toBe(true);
+    const countDuringRun2 = updates.length;
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: true });
+
+    // Resolving suspend()'s stale store.list() must not emit refreshing: false over the active run2.
+    pausedList.release?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updates.slice(countDuringRun2)).toEqual([]);
+    expect(refresher.isRefreshing()).toBe(true);
+
+    fetch2Release.release?.();
+    await run1;
+    await run2;
+    expect(refresher.isRefreshing()).toBe(false);
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: false });
+    refresher.stop();
+  });
+
+  it('suspend() followed by stop() or account switch while store.list() is pending emits no stale update', async () => {
+    const runCase = async (afterSuspend: (refresher: ReturnType<typeof createRecentMeetingsRefresher>, setSession: (s: RecentMeetingsRefreshSession) => void) => void) => {
+      const mem = makeMemoryIo();
+      const baseStore = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+      await baseStore.record(keyA, {
+        meetingId: UUIDS[0]!,
+        title: 'A0',
+        recordedAtMs: NOW - 1_000,
+        lengthSeconds: 10,
+        status: 'uploaded',
+        tokenId: 'tok-1',
+      });
+
+      let pauseNextList = false;
+      const pausedList: { release: (() => void) | null } = { release: null };
+      const gatedStore: ReturnType<typeof createRecentMeetingsStore> = {
+        list: (accountKey) => {
+          if (pauseNextList) {
+            pauseNextList = false;
+            return new Promise<RecentMeetingItem[]>((resolve) => {
+              pausedList.release = () => {
+                void baseStore.list(accountKey).then(resolve);
+              };
+            });
+          }
+          return baseStore.list(accountKey);
+        },
+        record: baseStore.record,
+        updateStatus: baseStore.updateStatus,
+        remove: baseStore.remove,
+        clearAccount: baseStore.clearAccount,
+      };
+
+      let currentSession: RecentMeetingsRefreshSession = {
+        key: keyA,
+        apiUrl: BASE,
+        token: 'tok',
+        tokenId: 'tok-1',
+        meetingsEnabled: true,
+      };
+      const updates: Array<{ key: string; refreshing: boolean }> = [];
+      const started: { notify: (() => void) | null } = { notify: null };
+      const refresher = createRecentMeetingsRefresher({
+        store: gatedStore,
+        getSession: () => currentSession,
+        isHomeVisible: () => true,
+        fetchStatus: (_a, _t, _id, signal) =>
+          new Promise<DesktopMeetingStatusResult>((resolve) => {
+            started.notify?.();
+            signal.addEventListener('abort', () => resolve({ state: 'unknown' }), { once: true });
+          }),
+        onUpdate: (key, _items, refreshing) => updates.push({ key, refreshing }),
+        setInterval: () => 1,
+        clearInterval: () => undefined,
+      });
+
+      const waitFetch = new Promise<void>((resolve) => {
+        started.notify = resolve;
+      });
+      const run = refresher.refreshNow(true);
+      await waitFetch;
+      expect(updates.at(-1)).toEqual({ key: keyA, refreshing: true });
+
+      pauseNextList = true;
+      refresher.suspend();
+      expect(pausedList.release).not.toBeNull();
+      const countBefore = updates.length;
+
+      afterSuspend(refresher, (next) => {
+        currentSession = next;
+      });
+
+      pausedList.release?.();
+      await run;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(updates.slice(countBefore)).toEqual([]);
+      refresher.stop();
+    };
+
+    await runCase((refresher) => {
+      refresher.stop();
+    });
+
+    await runCase((_refresher, setSession) => {
+      setSession({
+        key: keyB,
+        apiUrl: BASE,
+        token: 'tok-b',
+        tokenId: 'tok-b',
+        meetingsEnabled: true,
+      });
+    });
+  });
+
+  it('runRefresh() early exit when meetingsEnabled flips false mid-load clears a pending refresh spinner', async () => {
+    const mem = makeMemoryIo();
+    const baseStore = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    await baseStore.record(keyA, {
+      meetingId: UUIDS[0]!,
+      title: 'A0',
+      recordedAtMs: NOW - 1_000,
+      lengthSeconds: 10,
+      status: 'uploaded',
+      tokenId: 'tok-1',
+    });
+
+    const listGates: Array<() => void> = [];
+    let gateLists = false;
+    const gatedStore: ReturnType<typeof createRecentMeetingsStore> = {
+      list: (accountKey) => {
+        if (gateLists) {
+          return new Promise<RecentMeetingItem[]>((resolve) => {
+            listGates.push(() => {
+              void baseStore.list(accountKey).then(resolve);
+            });
+          });
+        }
+        return baseStore.list(accountKey);
+      },
+      record: baseStore.record,
+      updateStatus: baseStore.updateStatus,
+      remove: baseStore.remove,
+      clearAccount: baseStore.clearAccount,
+    };
+
+    let sess: RecentMeetingsRefreshSession = {
+      key: keyA,
+      apiUrl: BASE,
+      token: 'tok',
+      tokenId: 'tok-1',
+      meetingsEnabled: true,
+    };
+    const updates: Array<{ key: string; refreshing: boolean }> = [];
+    const started: { notify: (() => void) | null } = { notify: null };
+    const refresher = createRecentMeetingsRefresher({
+      store: gatedStore,
+      getSession: () => sess,
+      isHomeVisible: () => true,
+      fetchStatus: (_a, _t, _id, signal) =>
+        new Promise<DesktopMeetingStatusResult>((resolve) => {
+          started.notify?.();
+          signal.addEventListener('abort', () => resolve({ state: 'unknown' }), { once: true });
+        }),
+      onUpdate: (key, _items, refreshing) => updates.push({ key, refreshing }),
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+    });
+
+    const waitFetch = new Promise<void>((resolve) => {
+      started.notify = resolve;
+    });
+    const run1 = refresher.refreshNow(true);
+    await waitFetch;
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: true });
+
+    // Hide Home while store.list is gated so pendingUiRefreshClearKey remains set for keyA.
+    gateLists = true;
+    refresher.onHomeHidden();
+    // Start a second refresh before onHomeHidden's clear resolves, then disable meetingsEnabled mid-load.
+    const run2 = refresher.refreshNow(true);
+    sess = { ...sess, meetingsEnabled: false };
+    gateLists = false;
+    while (listGates.length > 0) {
+      listGates.shift()!();
+    }
+
+    await run1;
+    await run2;
+    expect(refresher.isRefreshing()).toBe(false);
+    expect(updates.at(-1)).toEqual({ key: keyA, refreshing: false });
+    refresher.stop();
+  });
+});
