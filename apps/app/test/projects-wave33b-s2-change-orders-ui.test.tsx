@@ -223,7 +223,7 @@ const { ProjectChangeOrdersPanel } = await import(
 );
 const { PublicPortalView } = await import('../src/routes/portal.$token.tsx');
 
-const TOKEN = 'portal-token-wave33b-s2-0123456789abcdef01234';
+const TOKEN = 'portal-token-wave33b-s2-0123456789abcdef012';
 const PROJECT_ID = '0190c4a1-0000-7000-8000-000000000100';
 const CO_ID_1 = '0190c4a1-0000-7000-8000-000000000201';
 const CO_ID_2 = '0190c4a1-0000-7000-8000-000000000202';
