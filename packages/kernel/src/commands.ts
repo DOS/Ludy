@@ -99,6 +99,7 @@ import { DEFAULT_UPLOAD_BYTES_PER_DAY, admitUpload, admitUploadCommand, assertUp
 import { userStatusCommands } from './user-status.ts';
 import { subjectKeyCommands } from './subject-key-reseal.ts';
 import { hrMinutesAttachCommands } from './hr-minutes-attach.ts';
+import { orgApiKeyCommands } from './api-keys.ts';
 import { taxCalendarCommands } from './tax-calendar.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 import { coworkerChatCommands } from './coworker-chat.ts';
@@ -1450,6 +1451,7 @@ const otherKernelCommands = [
   ...personalDataCommands,
   ...subjectKeyCommands,
   ...hrMinutesAttachCommands,
+  ...orgApiKeyCommands,
   ...coworkerChatCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,

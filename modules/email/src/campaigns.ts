@@ -231,6 +231,7 @@ interface MarketingSettingRow {
   click_tracking_enabled: boolean;
   open_tracking_enabled: boolean;
   monthly_send_cap: number | null;
+  api_daily_send_cap: number;
   warmup_daily_cap: number;
   warmup_last_scaled_on: Date | string | null;
   max_daily_cap: number;
@@ -249,6 +250,7 @@ const SETTING_COLS = [
   'click_tracking_enabled',
   'open_tracking_enabled',
   'monthly_send_cap',
+  'api_daily_send_cap',
   'warmup_daily_cap',
   'warmup_last_scaled_on',
   'max_daily_cap',
@@ -266,6 +268,7 @@ const DEFAULT_SETTING: EmailMarketingSetting = {
   clickTrackingEnabled: false,
   openTrackingEnabled: false,
   monthlySendCap: null,
+  apiDailySendCap: 1000,
   warmupDailyCap: 50,
   maxDailyCap: 1000,
   guardPausedAt: null,
@@ -283,6 +286,7 @@ function settingView(row: MarketingSettingRow | undefined): EmailMarketingSettin
     clickTrackingEnabled: row.click_tracking_enabled,
     openTrackingEnabled: row.open_tracking_enabled,
     monthlySendCap: row.monthly_send_cap,
+    apiDailySendCap: row.api_daily_send_cap,
     warmupDailyCap: row.warmup_daily_cap,
     maxDailyCap: row.max_daily_cap,
     guardPausedAt: row.guard_paused_at ? row.guard_paused_at.toISOString() : null,
@@ -639,6 +643,10 @@ async function computeGuardMetrics(
   const hardBounceCount = Number(evRows[0]?.hard_bounces ?? '0');
   const sentToday = Number(todayRows[0]?.today_cnt ?? '0');
   const sentThisMonth = Number(monthRows[0]?.month_cnt ?? '0');
+  const { rows: apiTodayRows } = await sql<{ cnt: number }>`
+    SELECT ludy_email.api_daily_usage_today() AS cnt
+  `.execute(ctx.trx);
+  const apiDailySentToday = Number(apiTodayRows[0]?.cnt ?? 0);
   const evalResult = evaluateMarketingGuardRates({ sentCount, complaintCount, hardBounceCount });
 
   return {
@@ -653,6 +661,7 @@ async function computeGuardMetrics(
       effectiveDailyCap: Math.min(setting.warmupDailyCap, setting.maxDailyCap),
       sentThisMonth,
       effectiveMonthlyCap: setting.monthlySendCap ?? defaultMonthlySendCap(),
+      apiDailySentToday,
       complaintsSupported: complaintsSupported(),
     },
     breached: evalResult.breached,
@@ -2505,6 +2514,7 @@ export const emailMarketingSettingUpdate = defineCommand({
       'click_tracking_enabled',
       'open_tracking_enabled',
       'monthly_send_cap',
+      'api_daily_send_cap',
       'updated_at',
     ]),
   ],
@@ -2522,6 +2532,7 @@ export const emailMarketingSettingUpdate = defineCommand({
         click_tracking_enabled: input.clickTrackingEnabled ?? existing.click_tracking_enabled,
         open_tracking_enabled: input.openTrackingEnabled ?? existing.open_tracking_enabled,
         monthly_send_cap: input.monthlySendCap !== undefined ? input.monthlySendCap : existing.monthly_send_cap,
+        api_daily_send_cap: input.apiDailySendCap !== undefined ? input.apiDailySendCap : existing.api_daily_send_cap,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2535,6 +2546,7 @@ export const emailMarketingSettingUpdate = defineCommand({
       clickTrackingEnabled: updated.click_tracking_enabled,
       openTrackingEnabled: updated.open_tracking_enabled,
       monthlySendCap: updated.monthly_send_cap,
+      apiDailySendCap: updated.api_daily_send_cap,
     });
     return settingView(updated);
   },

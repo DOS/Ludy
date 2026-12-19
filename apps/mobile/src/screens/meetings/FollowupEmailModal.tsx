@@ -96,7 +96,48 @@ type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   code?: string | null;
   retryAfterSeconds?: number | null;
+  epoch?: number;
+  scope?: string;
 };
+
+function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
+  return Boolean(err && err.message === 'stale-session' && !err.reason);
+}
+
+function matchesReadableTenant(
+  cur: ReturnType<typeof session.state>,
+  bound: string | null,
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): boolean {
+  const userMatches = userId === null ? bound === null : bound === userId;
+  return (
+    cur.status === 'active' &&
+    cur.serverUrl === serverUrl &&
+    cur.orgSlug === orgSlug &&
+    userMatches
+  );
+}
+
+// Authenticated online queries/mutations deliberately fail closed when userId or boundUserId is null.
+function matchesOnlineTenant(
+  cur: ReturnType<typeof session.state>,
+  bound: string | null,
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+): boolean {
+  return (
+    cur.status === 'active' &&
+    !cur.readOnly &&
+    cur.serverUrl === serverUrl &&
+    cur.orgSlug === orgSlug &&
+    userId !== null &&
+    bound !== null &&
+    bound === userId
+  );
+}
 
 function formatNumberForLocale(value: number, locale: Locale): string {
   try {
@@ -193,7 +234,10 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [staleRequired, setStaleRequired] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  const [reloading, setReloading] = useState(false);
   const [copiedFallback, setCopiedFallback] = useState(false);
+  const [fallbackBusy, setFallbackBusy] = useState(false);
+  const [sessionInvalidated, setSessionInvalidated] = useState(false);
   const [fallbackFeedback, setFallbackFeedback] = useState<{
     tone: 'info' | 'danger';
     text: string;
@@ -203,8 +247,17 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey(deviceCrypto));
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const activeActionRef = useRef<'send' | 'wording' | 'note' | null>(null);
+  const reloadingRef = useRef(false);
+  const fallbackBusyRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const reloadLockSeqRef = useRef(0);
+  const fallbackLockSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
+  const visibleRef = useRef(visible);
+  const accessRevokedRef = useRef(accessRevoked);
+  const isReadOnlyRef = useRef(isReadOnly);
+  const aiEnabledRef = useRef(aiEnabled);
   const onCloseRef = useRef(onClose);
   const onSentRef = useRef(onSent);
   const onScopeRevokedRef = useRef(onScopeRevoked);
@@ -216,12 +269,26 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      activeActionRef.current = null;
+      reloadingRef.current = false;
+      fallbackBusyRef.current = false;
+      requestSeqRef.current += 1;
+      reloadLockSeqRef.current += 1;
+      fallbackLockSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     scopeRef.current = currentScope;
   }, [currentScope]);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+    accessRevokedRef.current = accessRevoked;
+    isReadOnlyRef.current = isReadOnly;
+    aiEnabledRef.current = aiEnabled;
+  }, [visible, accessRevoked, isReadOnly, aiEnabled]);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -243,14 +310,19 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
   }
 
-  // Full clean reset on modal open/close or server/org/user/meeting switch.
-  useEffect(() => {
+  function resetComposerState() {
     actingRef.current = false;
+    activeActionRef.current = null;
+    reloadingRef.current = false;
+    fallbackBusyRef.current = false;
     requestSeqRef.current += 1;
+    reloadLockSeqRef.current += 1;
+    fallbackLockSeqRef.current += 1;
     hydratedDraftSigRef.current = null;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     idempotencyKeyRef.current = createIdempotencyKey(deviceCrypto);
+    if (!mountedRef.current) return;
     setStageChoice(undefined);
     setVersionChoice(undefined);
     setBilingualChoice(false);
@@ -287,57 +359,129 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     setSendError(null);
     setStaleRequired(false);
     setReloadToken(0);
+    setReloading(false);
     setCopiedFallback(false);
+    setFallbackBusy(false);
     setFallbackFeedback(null);
+  }
+
+  const noteStatusQueryKey = useMemo(
+    () => ['meetings', 'followup-note-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
+  // Full clean reset on modal open/close or server/org/user/meeting switch.
+  useEffect(() => {
+    setSessionInvalidated(false);
+    resetComposerState();
   }, [visible, currentScope]);
 
-  // Close modal immediately if tenant/account session changes; cancel in-flight ops if device flips offline.
+  // Wipe sensitive composer state immediately if access is revoked while open.
   useEffect(() => {
+    if (!accessRevoked) return;
+    resetComposerState();
+    qc.removeQueries({
+      queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
+    });
+    qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+  }, [accessRevoked, serverUrl, orgSlug, userId, meetingId, noteStatusQueryKey, qc]);
+
+  // Cancel in-flight online operations if device enters offline read-only mode.
+  useEffect(() => {
+    if (!isReadOnly) return;
+    actingRef.current = false;
+    activeActionRef.current = null;
+    reloadingRef.current = false;
+    requestSeqRef.current += 1;
+    reloadLockSeqRef.current += 1;
+    if (mountedRef.current) {
+      setSending(false);
+      setWordingPending(false);
+      setNotePending(false);
+      setReloading(false);
+    }
+  }, [isReadOnly]);
+
+  // Cancel in-flight Vy calls if AI is disabled while modal is open (without disrupting manual send).
+  useEffect(() => {
+    if (aiEnabled) return;
+    if (activeActionRef.current === 'wording' || activeActionRef.current === 'note') {
+      actingRef.current = false;
+      activeActionRef.current = null;
+      requestSeqRef.current += 1;
+    }
+    if (mountedRef.current) {
+      setWordingPending(false);
+      setNotePending(false);
+      setWordingError(null);
+      setNoteError(null);
+    }
+  }, [aiEnabled]);
+
+  // Wipe sensitive drafts and close modal immediately if tenant/account/epoch changes; cancel in-flight ops if device flips offline.
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const sameReadableTenant =
-        cur.status === 'active' &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!sameReadableTenant && mountedRef.current) {
-        actingRef.current = false;
-        requestSeqRef.current += 1;
-        setSending(false);
-        setWordingPending(false);
-        setNotePending(false);
-        onCloseRef.current();
+        !epochChanged &&
+        matchesReadableTenant(cur, bound, serverUrl, orgSlug, userId);
+      if (!sameReadableTenant) {
+        resetComposerState();
+        qc.removeQueries({
+          queryKey: ['meetings', 'followup-draft', serverUrl, orgSlug, userId ?? '', meetingId],
+        });
+        qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+        if (mountedRef.current) {
+          setSessionInvalidated(true);
+          if (visibleRef.current) {
+            onCloseRef.current();
+          }
+        }
         return;
       }
-      if (cur.status === 'active' && cur.readOnly && mountedRef.current) {
+      if (cur.status === 'active' && cur.readOnly) {
         actingRef.current = false;
+        activeActionRef.current = null;
+        reloadingRef.current = false;
         requestSeqRef.current += 1;
-        setSending(false);
-        setWordingPending(false);
-        setNotePending(false);
+        reloadLockSeqRef.current += 1;
+        if (mountedRef.current) {
+          setSending(false);
+          setWordingPending(false);
+          setNotePending(false);
+          setReloading(false);
+        }
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, meetingId, noteStatusQueryKey, qc]);
 
   function isSameReadableTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
     return (
       meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId)
     );
   }
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    return cur.status === 'active' && !cur.readOnly && isSameReadableTenantEpoch(startEpoch);
+    return (
+      meetingsCache.epoch() === startEpoch &&
+      matchesOnlineTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId)
+    );
   }
 
-  const canQueryOnline = visible && !isReadOnly && !accessRevoked && isRecorder && role !== 'viewer';
+  const sessionReadable =
+    !sessionInvalidated &&
+    matchesReadableTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId);
+  const sessionOnline =
+    !sessionInvalidated &&
+    matchesOnlineTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId);
+  const canQueryOnline =
+    visible && !isReadOnly && !accessRevoked && isRecorder && role !== 'viewer' && sessionOnline;
   const effectiveBilingualChoice = stageChoice === 'draft' ? false : bilingualChoice;
   const effectiveVersionChoice =
     stageChoice === 'draft' || effectiveBilingualChoice ? undefined : versionChoice;
@@ -366,21 +510,35 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     ],
   );
 
-  const noteStatusQueryKey = useMemo(
-    () => ['meetings', 'followup-note-status', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-
   // Lazily loads `meetings.followup.draft` ONLY when the modal opens.
   const draftQuery = useQuery<MeetingFollowupDraft, QueryReasonError>({
     queryKey: draftQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !visibleRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingFollowupDraft(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === startScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -392,7 +550,15 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           accessRevoked,
         },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !visibleRef.current ||
+        scopeRef.current !== startScope ||
+        accessRevokedRef.current ||
+        isReadOnlyRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -400,6 +566,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           reason: outcome.reason,
           code: outcome.code ?? null,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
       return outcome.value;
@@ -416,11 +584,30 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     queryKey: noteStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const startScope = currentScope;
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !visibleRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingFollowupNoteStatus(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === startScope &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -430,7 +617,16 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           accessRevoked,
         },
       );
-      if (signal.aborted || !isSameOnlineTenantEpoch(startEpoch)) {
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !visibleRef.current ||
+        scopeRef.current !== startScope ||
+        accessRevokedRef.current ||
+        isReadOnlyRef.current ||
+        !aiEnabledRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -438,6 +634,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           reason: outcome.reason,
           code: outcome.code ?? null,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          epoch: startEpoch,
+          scope: startScope,
         });
       }
       return outcome.value;
@@ -486,37 +684,102 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   }, [fallbackBilingual, effectiveBilingualChoice, stageChoice, draftErrCode]);
 
   useEffect(() => {
-    const err = draftQuery.error ?? noteStatusQuery.error;
-    if (!err) {
+    const errors = [draftQuery.error, noteStatusQuery.error].filter(
+      (err): err is QueryReasonError =>
+        err !== null && err !== undefined && !isStaleSessionError(err),
+    );
+    if (errors.length === 0) {
       revokedErrRef.current = null;
       notFoundErrRef.current = null;
       return;
     }
-    if (err.reason === 'module-disabled' || err.reason === 'auth') {
-      if (revokedErrRef.current !== err) {
-        revokedErrRef.current = err;
+
+    const revokedErr = errors.find(
+      (err) => err.reason === 'module-disabled' || err.reason === 'auth',
+    );
+    const notFoundErr = errors.find((err) => err.reason === 'not-found');
+    if (!revokedErr) {
+      revokedErrRef.current = null;
+    }
+    if (!notFoundErr) {
+      notFoundErrRef.current = null;
+    }
+
+    if (
+      !mountedRef.current ||
+      !visible ||
+      !visibleRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current ||
+      isReadOnly ||
+      isReadOnlyRef.current
+    ) {
+      return;
+    }
+
+    if (revokedErr) {
+      if (revokedErrRef.current !== revokedErr) {
+        if (revokedErr.scope && revokedErr.scope !== scopeRef.current) {
+          return;
+        }
+        const errEpoch =
+          typeof revokedErr.epoch === 'number' ? revokedErr.epoch : meetingsCache.epoch();
+        if (!isSameOnlineTenantEpoch(errEpoch)) {
+          return;
+        }
+        resetComposerState();
+        revokedErrRef.current = revokedErr;
         onCloseRef.current();
         onScopeRevokedRef.current();
       }
       return;
     }
-    if (err.reason === 'not-found') {
-      if (notFoundErrRef.current !== err) {
-        notFoundErrRef.current = err;
+
+    if (notFoundErr) {
+      if (notFoundErrRef.current !== notFoundErr) {
+        if (notFoundErr.scope && notFoundErr.scope !== scopeRef.current) {
+          return;
+        }
+        const errEpoch =
+          typeof notFoundErr.epoch === 'number' ? notFoundErr.epoch : meetingsCache.epoch();
+        if (!isSameOnlineTenantEpoch(errEpoch)) {
+          return;
+        }
+        resetComposerState();
+        notFoundErrRef.current = notFoundErr;
         onCloseRef.current();
         onMeetingNotFoundRef.current();
       }
     }
-  }, [draftQuery.error, noteStatusQuery.error]);
+  }, [
+    draftQuery.error,
+    noteStatusQuery.error,
+    visible,
+    accessRevoked,
+    isReadOnly,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
-  const draft = draftQuery.data ?? null;
+  const draft = sessionOnline && !isReadOnly && !accessRevoked ? (draftQuery.data ?? null) : null;
   const draftSignature = draft
     ? `${draft.meetingId}:${draft.stage ?? 'published'}:${draft.lang}:${draft.bilingual ? 'bi' : 'mono'}:${draft.factsKey}`
     : null;
 
-  // Hydrate composer fields whenever a fresh draft version loads.
+  // Hydrate composer fields whenever a fresh draft version loads for the bound online tenant.
   useEffect(() => {
-    if (!visible || !draft || !draftSignature) return;
+    if (
+      !visible ||
+      !draft ||
+      !draftSignature ||
+      sessionInvalidated ||
+      isReadOnly ||
+      accessRevoked ||
+      !matchesOnlineTenant(session.state(), session.boundUserId(), serverUrl, orgSlug, userId)
+    ) {
+      return;
+    }
     if (hydratedDraftSigRef.current === draftSignature) return;
     hydratedDraftSigRef.current = draftSignature;
     touchIdempotencyKey();
@@ -549,7 +812,18 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
     setStaleRequired(false);
     setCopiedFallback(false);
     setFallbackFeedback(null);
-  }, [visible, draft, draftSignature, reloadToken]);
+  }, [
+    visible,
+    draft,
+    draftSignature,
+    reloadToken,
+    sessionInvalidated,
+    isReadOnly,
+    accessRevoked,
+    serverUrl,
+    orgSlug,
+    userId,
+  ]);
 
   const recorderEmail = useMemo(() => {
     if (!userId) return null;
@@ -642,7 +916,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
 
   const offlineFallbackText = useMemo(
     () =>
-      isReadOnly
+      sessionReadable && isReadOnly && !accessRevoked
         ? buildOfflineFollowupFallbackText({
             title: meetingTitle,
             heldAtLabel,
@@ -651,10 +925,13 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
             locale,
           })
         : null,
-    [isReadOnly, meetingTitle, heldAtLabel, results, orgMembers, locale],
+    [sessionReadable, isReadOnly, accessRevoked, meetingTitle, heldAtLabel, results, orgMembers, locale],
   );
 
   const plainTextFallback = useMemo(() => {
+    if (!sessionReadable || accessRevoked) {
+      return '';
+    }
     if (draft) {
       return formatFollowupPlainTextEmail({
         style,
@@ -669,7 +946,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       });
     }
     return offlineFallbackText ?? '';
-  }, [draft, style, subject, greeting, lead, closing, noteBody, offlineFallbackText]);
+  }, [sessionReadable, accessRevoked, draft, style, subject, greeting, lead, closing, noteBody, offlineFallbackText]);
 
   const busy = sending || wordingPending || notePending;
   const noteStatus = aiEnabled ? noteStatusQuery.data?.status ?? null : null;
@@ -691,8 +968,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
 
   function handleRequestClose() {
     if (busy) return;
-    actingRef.current = false;
-    requestSeqRef.current += 1;
+    resetComposerState();
     onClose();
   }
 
@@ -753,11 +1029,31 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   }
 
   async function handleAskVyWording() {
-    if (!visible || !draft || !aiEnabled || isReadOnly || accessRevoked || actingRef.current) return;
+    if (
+      !visible ||
+      !visibleRef.current ||
+      !draft ||
+      !aiEnabled ||
+      !aiEnabledRef.current ||
+      isReadOnly ||
+      isReadOnlyRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current ||
+      actingRef.current ||
+      reloadingRef.current ||
+      fallbackBusyRef.current
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
+    let shouldInvalidateNoteStatus = true;
     actingRef.current = true;
+    activeActionRef.current = 'wording';
     setWordingPending(true);
     setWordingError(null);
     try {
@@ -765,7 +1061,17 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === activeScope &&
+              requestSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId: draft.meetingId,
@@ -780,19 +1086,29 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       );
       if (
         !mountedRef.current ||
+        !visibleRef.current ||
         scopeRef.current !== activeScope ||
         requestSeqRef.current !== seq ||
+        accessRevokedRef.current ||
+        isReadOnlyRef.current ||
+        !aiEnabledRef.current ||
         !isSameOnlineTenantEpoch(startEpoch)
       ) {
         return;
       }
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          shouldInvalidateNoteStatus = false;
+          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          resetComposerState();
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          shouldInvalidateNoteStatus = false;
+          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          resetComposerState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
           return;
@@ -809,10 +1125,36 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         setReviewed(false);
         touchIdempotencyKey();
       }
+    } catch {
+      if (
+        mountedRef.current &&
+        visibleRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        !accessRevokedRef.current &&
+        !isReadOnlyRef.current &&
+        aiEnabledRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setWordingError(formatFollowupActionError({ reason: 'refused' }));
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && requestSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
-        setWordingPending(false);
+        activeActionRef.current = null;
+        if (mountedRef.current) {
+          setWordingPending(false);
+        }
+      }
+      if (
+        shouldInvalidateNoteStatus &&
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        !accessRevokedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        void qc.invalidateQueries({ queryKey: noteStatusQueryKey, exact: true });
       }
     }
   }
@@ -820,19 +1162,30 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
   async function handleGenerateVyNote() {
     if (
       !visible ||
+      !visibleRef.current ||
       !draft ||
       !aiEnabled ||
+      !aiEnabledRef.current ||
       isReadOnly ||
+      isReadOnlyRef.current ||
       accessRevoked ||
+      accessRevokedRef.current ||
       actingRef.current ||
+      reloadingRef.current ||
+      fallbackBusyRef.current ||
       noteActionBlocked
     ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
+    let shouldInvalidateNoteStatus = true;
     actingRef.current = true;
+    activeActionRef.current = 'note';
     setNotePending(true);
     setNoteError(null);
     try {
@@ -840,7 +1193,17 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === activeScope &&
+              requestSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId: draft.meetingId,
@@ -855,19 +1218,29 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       );
       if (
         !mountedRef.current ||
+        !visibleRef.current ||
         scopeRef.current !== activeScope ||
         requestSeqRef.current !== seq ||
+        accessRevokedRef.current ||
+        isReadOnlyRef.current ||
+        !aiEnabledRef.current ||
         !isSameOnlineTenantEpoch(startEpoch)
       ) {
         return;
       }
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          shouldInvalidateNoteStatus = false;
+          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          resetComposerState();
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          shouldInvalidateNoteStatus = false;
+          qc.removeQueries({ queryKey: noteStatusQueryKey, exact: true });
+          resetComposerState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
           return;
@@ -883,37 +1256,108 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         setNoteReviewed(false);
         touchIdempotencyKey();
       }
+    } catch {
+      if (
+        mountedRef.current &&
+        visibleRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        !accessRevokedRef.current &&
+        !isReadOnlyRef.current &&
+        aiEnabledRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setNoteError(formatFollowupActionError({ reason: 'refused' }));
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && requestSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
-        setNotePending(false);
+        activeActionRef.current = null;
+        if (mountedRef.current) {
+          setNotePending(false);
+        }
+      }
+      if (
+        shouldInvalidateNoteStatus &&
+        mountedRef.current &&
+        scopeRef.current === activeScope &&
+        !accessRevokedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        void qc.invalidateQueries({ queryKey: noteStatusQueryKey, exact: true });
       }
     }
   }
 
   async function handleReloadDraft() {
-    if (busy || draftQuery.isFetching || isReadOnly) return;
-    const activeScope = currentScope;
-    const startEpoch = meetingsCache.epoch();
-    setSendError(null);
-    const refreshed = await draftQuery.refetch();
-    if (!mountedRef.current || scopeRef.current !== activeScope || !isSameOnlineTenantEpoch(startEpoch)) {
+    if (
+      !visible ||
+      !visibleRef.current ||
+      busy ||
+      actingRef.current ||
+      reloadingRef.current ||
+      fallbackBusyRef.current ||
+      draftQuery.isFetching ||
+      isReadOnly ||
+      isReadOnlyRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current
+    ) {
       return;
     }
-    if (refreshed.isSuccess && refreshed.data) {
-      hydratedDraftSigRef.current = null;
-      setStaleRequired(false);
-      setReloadToken((n) => n + 1);
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
+    const activeScope = currentScope;
+    const seq = ++requestSeqRef.current;
+    const lockSeq = ++reloadLockSeqRef.current;
+    reloadingRef.current = true;
+    setReloading(true);
+    setSendError(null);
+    try {
+      const refreshed = await draftQuery.refetch();
+      if (
+        !mountedRef.current ||
+        !visibleRef.current ||
+        scopeRef.current !== activeScope ||
+        requestSeqRef.current !== seq ||
+        accessRevokedRef.current ||
+        isReadOnlyRef.current ||
+        !isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        return;
+      }
+      if (refreshed.isSuccess && refreshed.data) {
+        hydratedDraftSigRef.current = null;
+        setStaleRequired(false);
+        setReloadToken((n) => n + 1);
+      }
+    } catch {
+      // Query errors are surfaced through draftQuery.error.
+    } finally {
+      if (scopeRef.current === activeScope && reloadLockSeqRef.current === lockSeq) {
+        reloadingRef.current = false;
+        if (mountedRef.current) {
+          setReloading(false);
+        }
+      }
     }
   }
 
   async function handleSendEmail() {
     if (
       !visible ||
+      !visibleRef.current ||
       !draft ||
       isReadOnly ||
+      isReadOnlyRef.current ||
       accessRevoked ||
+      accessRevokedRef.current ||
       actingRef.current ||
+      reloadingRef.current ||
+      fallbackBusyRef.current ||
       draftQuery.isFetching ||
       staleRequired ||
       !sendValidation?.ok
@@ -921,10 +1365,14 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      return;
+    }
     const activeScope = currentScope;
     const seq = ++requestSeqRef.current;
     const snapshotKey = idempotencyKeyRef.current;
     actingRef.current = true;
+    activeActionRef.current = 'send';
     setSending(true);
     setSendError(null);
     setStaleRequired(false);
@@ -934,7 +1382,17 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              mountedRef.current &&
+              visibleRef.current &&
+              scopeRef.current === activeScope &&
+              requestSeqRef.current === seq &&
+              isSameOnlineTenantEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId: draft.meetingId,
@@ -966,19 +1424,24 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       );
       if (
         !mountedRef.current ||
+        !visibleRef.current ||
         scopeRef.current !== activeScope ||
         requestSeqRef.current !== seq ||
+        accessRevokedRef.current ||
+        isReadOnlyRef.current ||
         !isSameOnlineTenantEpoch(startEpoch)
       ) {
         return;
       }
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          resetComposerState();
           onCloseRef.current();
           onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          resetComposerState();
           onCloseRef.current();
           onMeetingNotFoundRef.current();
           return;
@@ -1005,49 +1468,150 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
       });
       onSentRef.current(outcome.value);
       onCloseRef.current();
+    } catch {
+      if (
+        mountedRef.current &&
+        visibleRef.current &&
+        scopeRef.current === activeScope &&
+        requestSeqRef.current === seq &&
+        !accessRevokedRef.current &&
+        !isReadOnlyRef.current &&
+        isSameOnlineTenantEpoch(startEpoch)
+      ) {
+        setSendError(formatFollowupActionError({ reason: 'refused' }));
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && requestSeqRef.current === seq) {
+      if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
         actingRef.current = false;
-        setSending(false);
+        activeActionRef.current = null;
+        if (mountedRef.current) {
+          setSending(false);
+        }
       }
     }
   }
 
   async function handleCopyFallback() {
     const text = plainTextFallback.trim();
-    if (!text) return;
-    const activeScope = currentScope;
-    const startEpoch = meetingsCache.epoch();
-    const ok = await sharePort.copyText(text);
-    if (!mountedRef.current || scopeRef.current !== activeScope || !isSameReadableTenantEpoch(startEpoch)) {
+    if (
+      !text ||
+      !visible ||
+      !visibleRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current ||
+      busy ||
+      actingRef.current ||
+      reloadingRef.current ||
+      fallbackBusyRef.current
+    ) {
       return;
     }
-    setCopiedFallback(ok);
-    setFallbackFeedback(
-      ok
-        ? { tone: 'info', text: t('meetings.detail.followup.copiedSuccess') }
-        : { tone: 'danger', text: t('meetings.detail.followup.copyError') },
-    );
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameReadableTenantEpoch(startEpoch)) {
+      return;
+    }
+    const activeScope = currentScope;
+    const seq = ++requestSeqRef.current;
+    const lockSeq = ++fallbackLockSeqRef.current;
+    fallbackBusyRef.current = true;
+    setFallbackBusy(true);
+
+    const isStillValid = () =>
+      mountedRef.current &&
+      visibleRef.current &&
+      !accessRevokedRef.current &&
+      scopeRef.current === activeScope &&
+      requestSeqRef.current === seq &&
+      isSameReadableTenantEpoch(startEpoch);
+
+    try {
+      const ok = await sharePort.copyText(text);
+      if (!isStillValid()) {
+        return;
+      }
+      setCopiedFallback(ok);
+      setFallbackFeedback(
+        ok
+          ? { tone: 'info', text: t('meetings.detail.followup.copiedSuccess') }
+          : { tone: 'danger', text: t('meetings.detail.followup.copyError') },
+      );
+    } catch {
+      if (isStillValid()) {
+        setCopiedFallback(false);
+        setFallbackFeedback({
+          tone: 'danger',
+          text: t('meetings.detail.followup.copyError'),
+        });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && fallbackLockSeqRef.current === lockSeq) {
+        fallbackBusyRef.current = false;
+        if (mountedRef.current) {
+          setFallbackBusy(false);
+        }
+      }
+    }
   }
 
   async function handleShareFallback() {
     const text = plainTextFallback.trim();
-    if (!text) return;
-    const activeScope = currentScope;
-    const startEpoch = meetingsCache.epoch();
-    const result = await sharePort.shareText({
-      title: subject.trim() || meetingTitle.trim() || undefined,
-      message: text,
-    });
-    if (!mountedRef.current || scopeRef.current !== activeScope || !isSameReadableTenantEpoch(startEpoch)) {
+    if (
+      !text ||
+      !visible ||
+      !visibleRef.current ||
+      accessRevoked ||
+      accessRevokedRef.current ||
+      busy ||
+      actingRef.current ||
+      reloadingRef.current ||
+      fallbackBusyRef.current
+    ) {
       return;
     }
-    if (result === 'shared') {
-      setFallbackFeedback({ tone: 'info', text: t('meetings.detail.followup.sharedSuccess') });
-    } else if (result === 'dismissed') {
-      setFallbackFeedback(null);
-    } else {
-      setFallbackFeedback({ tone: 'danger', text: t('meetings.detail.followup.shareUnavailable') });
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameReadableTenantEpoch(startEpoch)) {
+      return;
+    }
+    const activeScope = currentScope;
+    const seq = ++requestSeqRef.current;
+    const lockSeq = ++fallbackLockSeqRef.current;
+    fallbackBusyRef.current = true;
+    setFallbackBusy(true);
+
+    const isStillValid = () =>
+      mountedRef.current &&
+      visibleRef.current &&
+      !accessRevokedRef.current &&
+      scopeRef.current === activeScope &&
+      requestSeqRef.current === seq &&
+      isSameReadableTenantEpoch(startEpoch);
+
+    try {
+      const result = await sharePort.shareText({
+        title: subject.trim() || meetingTitle.trim() || undefined,
+        message: text,
+      });
+      if (!isStillValid()) {
+        return;
+      }
+      if (result === 'shared') {
+        setFallbackFeedback({ tone: 'info', text: t('meetings.detail.followup.sharedSuccess') });
+      } else if (result === 'dismissed') {
+        setFallbackFeedback(null);
+      } else {
+        setFallbackFeedback({ tone: 'danger', text: t('meetings.detail.followup.shareUnavailable') });
+      }
+    } catch {
+      if (isStillValid()) {
+        setFallbackFeedback({ tone: 'danger', text: t('meetings.detail.followup.shareUnavailable') });
+      }
+    } finally {
+      if (scopeRef.current === activeScope && fallbackLockSeqRef.current === lockSeq) {
+        fallbackBusyRef.current = false;
+        if (mountedRef.current) {
+          setFallbackBusy(false);
+        }
+      }
     }
   }
 
@@ -1162,7 +1726,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
             </Banner>
           ) : null}
 
-          {!isReadOnly && (draftQuery.isPending || waitingFallback) ? (
+          {!isReadOnly && sessionOnline && !accessRevoked && (draftQuery.isPending || waitingFallback) ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 }}>
               <ActivityIndicator color={palette.primary} />
               <Body tone="muted">{t('meetings.detail.followup.loading')}</Body>
@@ -1170,9 +1734,11 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
           ) : null}
 
           {!isReadOnly &&
+          sessionOnline &&
+          !accessRevoked &&
           !waitingFallback &&
           draftQuery.error &&
-          draftQuery.error.message !== 'stale-session' ? (
+          !isStaleSessionError(draftQuery.error) ? (
             <Banner tone="danger">
               <Body tone="danger">
                 {formatFollowupActionError({
@@ -1508,7 +2074,7 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                             : t('meetings.detail.followup.wordingButton')
                         }
                         busy={wordingPending}
-                        disabled={busy}
+                        disabled={busy || reloading || fallbackBusy}
                         onPress={() => void handleAskVyWording()}
                       />
                       {beforeWording && fromVy ? (
@@ -1596,7 +2162,13 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                                 : t('meetings.detail.followup.noteButton')
                             }
                             busy={notePending}
-                            disabled={busy || noteStatusQuery.isPending || noteActionBlocked}
+                            disabled={
+                              busy ||
+                              reloading ||
+                              fallbackBusy ||
+                              noteStatusQuery.isPending ||
+                              noteActionBlocked
+                            }
                             onPress={() => void handleGenerateVyNote()}
                           />
                           {beforeNote !== null && noteFromVy ? (
@@ -1791,8 +2363,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                     <View style={{ alignSelf: 'flex-start' }}>
                       <SecondaryButton
                         label={t('meetings.detail.followup.reloadButton')}
-                        busy={draftQuery.isFetching}
-                        disabled={busy || draftQuery.isFetching}
+                        busy={reloading || draftQuery.isFetching}
+                        disabled={busy || reloading || fallbackBusy || draftQuery.isFetching}
                         onPress={() => void handleReloadDraft()}
                       />
                     </View>
@@ -1816,6 +2388,8 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                   busy={sending}
                   disabled={
                     busy ||
+                    reloading ||
+                    fallbackBusy ||
                     isReadOnly ||
                     draftQuery.isFetching ||
                     staleRequired ||
@@ -1838,12 +2412,12 @@ export function FollowupEmailModal(props: FollowupEmailModalProps) {
                       ? t('meetings.detail.followup.copiedButton')
                       : t('meetings.detail.followup.copyButton')
                   }
-                  disabled={busy}
+                  disabled={busy || reloading || fallbackBusy}
                   onPress={() => void handleCopyFallback()}
                 />
                 <SecondaryButton
                   label={t('meetings.detail.followup.shareButton')}
-                  disabled={busy}
+                  disabled={busy || reloading || fallbackBusy}
                   onPress={() => void handleShareFallback()}
                 />
               </View>
