@@ -201,7 +201,14 @@ import {
   projectSavedViewSave,
   projectSavedViewSetShared,
 } from './saved-views.ts';
-import { projectBulkCommands, projectTaskBulkUpdate } from './bulk.ts';
+import {
+  projectBulkCommands,
+  projectBulkQueries,
+  projectTaskBulkTriageSource,
+  projectTaskBulkUpdate,
+  type ProjectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSourceTask,
+} from './bulk.ts';
 import {
   interpolateAutomationCommsMessage,
   projectAutomationCommands,
@@ -758,6 +765,9 @@ export {
   projectSavedViewSave,
   projectSavedViewSetShared,
   projectTaskBulkUpdate,
+  projectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSource,
+  type ProjectTaskBulkTriageSourceTask,
   projectMilestoneCreate,
   projectMilestoneDelete,
   projectMilestoneList,
@@ -946,6 +956,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectMetaFieldQueries,
   ...projectCommsQueries,
   ...projectSavedViewQueries,
+  ...projectBulkQueries,
   ...projectGoalQueries,
   ...projectMilestoneQueries,
   ...projectMilestoneBridgeQueries,

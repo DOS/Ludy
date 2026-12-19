@@ -154,7 +154,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, SopPlaybookAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -423,6 +423,10 @@ import {
   prepareHandoverRetrospectiveDraft,
   projectHandoverAi,
 } from './project-handover-ai.ts';
+import {
+  prepareBulkTriageSuggest,
+  projectBulkTriageAi,
+} from './project-bulk-triage-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -2022,6 +2026,15 @@ export function createRpcHandler(
                   conversationReader.projectHandoverRetroDraft.bind(conversationReader),
               }
             : {}),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectBulkTriageCoworker = projectBulkTriageAi(
+    conversationReader?.projectBulkTriageSuggest
+      ? {
+          projectBulkTriageSuggest:
+            conversationReader.projectBulkTriageSuggest.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -11879,6 +11892,26 @@ export function createRpcHandler(
       task: {
         setMetadata: os.projects.task.setMetadata.handler(projectsCommand('projects.task.set_metadata')),
         bulkUpdate: os.projects.task.bulkUpdate.handler(projectsCommand('projects.task.bulk_update')),
+        vyBulkTriageSuggest: os.projects.task.vyBulkTriageSuggest.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectTaskBulkTriageSource>(
+              'projects.task.bulk_triage_source',
+              {
+                projectId: input.projectId,
+                taskIds: input.taskIds,
+                locale: input.locale ?? 'vi',
+              },
+              { actor, orgId },
+            );
+            return prepareBulkTriageSuggest(
+              projectBulkTriageCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
         setCustomField: os.projects.task.setCustomField.handler(projectsCommand('projects.task.set_custom_field')),
         listSubIssues: os.projects.task.listSubIssues.handler(projectsQuery('projects.task.list_sub_issues')),
         createSubIssue: os.projects.task.createSubIssue.handler(projectsCommand('projects.task.create_sub_issue')),

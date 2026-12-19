@@ -5074,6 +5074,7 @@ export function ProjectDetailView({
               labels={board.labels ?? []}
               customFields={board.customFields ?? []}
               cyclesEnabled={cyclesEnabled}
+              projectArchived={project.status === 'archived'}
               onClearSelection={() => {
                 setSelectedTaskIds([]);
                 lastSelectedTaskIdRef.current = null;

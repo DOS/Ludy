@@ -291,6 +291,8 @@ export const AI_FEATURES = {
   'projects.triage_assist': 'projects',
   // Vy's issue triage & duplicate suggestion proposal on one project issue (#6341, ADR-0064): proposes issueType, priority, allowlisted labels/duplicates, and reason; zero tools, human applies explicitly.
   'projects.issue_triage_suggest': 'projects',
+  // Vy's metered bulk triage proposal on the Projects multi-select bar (#10296, Wave 32D Slice 3): proposes common triage fields + rationale across 1..50 tasks; zero tools, <<< >>> fenced untrusted text, fail-closed verifier, deterministic AI-off fallback, zero DB writes.
+  'projects.bulk_triage_suggest': 'projects',
   // Vy's transient GitHub PR/issue status summary on one project task (#5159, ADR-0060 D6): zero tools, <<< >>> fenced external data, checked by summaryNumbersOutside/draftLinksOutside/injection guards; never stored.
   'projects.github_pr_summary': 'projects',
   // Vy's read-only GitHub issue match ranking on one project task (#5159, ADR-0060 D6): zero tools, allowlisted candidateId checks (UNKNOWN_ID fails closed); human clicks Confirm Link via taskLinkAdd.
