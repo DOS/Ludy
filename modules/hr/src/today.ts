@@ -2563,28 +2563,68 @@ async function appendKioskOperationalWatches(
   }
 
   const fromDate = addDaysLocalDate(todayVn, -30);
-  const [pendingRow, statsList] = await Promise.all([
-    pendingQ.executeTakeFirst(),
-    Promise.all(
-      entityRows.map((row) =>
-        sql<{
-          locked_count: number;
-          elevated_failure_count: number;
-          offline_high_skew_count: number;
-        }>`
-          SELECT locked_count, elevated_failure_count, offline_high_skew_count
-            FROM ludy_hr.kiosk_pin_anomaly_stats(
-              ${ctx.orgId}::uuid,
-              ${row.legal_entity_id}::uuid,
-              ${fromDate}::date,
-              ${todayVn}::date
-            )
-        `.execute(ctx.trx),
-      ),
-    ),
-  ]);
+  let lockedTotal = 0;
+  let anomalyTotal = 0;
+  let pendingTotal = 0;
 
-  const pendingTotal = Number(pendingRow?.total ?? 0);
+  if (opts.isAdmin) {
+    const [pendingRow, statsList] = await Promise.all([
+      pendingQ.executeTakeFirst(),
+      Promise.all(
+        entityRows.map((row) =>
+          sql<{
+            locked_count: number;
+            elevated_failure_count: number;
+            offline_high_skew_count: number;
+          }>`
+            SELECT locked_count, elevated_failure_count, offline_high_skew_count
+              FROM ludy_hr.kiosk_pin_anomaly_stats(
+                ${ctx.orgId}::uuid,
+                ${row.legal_entity_id}::uuid,
+                ${fromDate}::date,
+                ${todayVn}::date
+              )
+          `.execute(ctx.trx),
+        ),
+      ),
+    ]);
+    pendingTotal = Number(pendingRow?.total ?? 0);
+    for (const res of statsList) {
+      const row = res.rows[0];
+      if (!row) continue;
+      const locked = Number(row.locked_count ?? 0);
+      const elevated = Number(row.elevated_failure_count ?? 0);
+      const skew = Number(row.offline_high_skew_count ?? 0);
+      lockedTotal += locked;
+      anomalyTotal += Math.max(locked, elevated) + skew;
+    }
+  } else {
+    // Non-admin branch managers see anomaly counts strictly scoped to their managed branches.
+    const branchSkewQ = ctx.trx
+      .selectFrom('ludy_hr.kiosk_offline_punch as op')
+      .innerJoin('ludy_hr.kiosk_device as d', (join) =>
+        join
+          .onRef('d.org_id', '=', 'op.org_id')
+          .onRef('d.legal_entity_id', '=', 'op.legal_entity_id')
+          .onRef('d.id', '=', 'op.kiosk_device_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('op.org_id', '=', ctx.orgId)
+      .where('op.review_status', '<>', 'rejected')
+      .where(leFilterSql('op.legal_entity_id', opts.legalEntityId))
+      .where('d.work_location_id', 'in', [...opts.managedLocationIds])
+      .where(sql<boolean>`pg_catalog.abs(op.clock_skew_seconds) > 300`)
+      .where(sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${fromDate}::date`)
+      .where(sql<boolean>`(op.device_recorded_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= ${todayVn}::date`);
+
+    const [pendingRow, branchSkewRow] = await Promise.all([
+      pendingQ.executeTakeFirst(),
+      branchSkewQ.executeTakeFirst(),
+    ]);
+    pendingTotal = Number(pendingRow?.total ?? 0);
+    anomalyTotal = Number(branchSkewRow?.total ?? 0);
+  }
+
   if (pendingTotal > 0) {
     items.push({
       id: 'kiosk-offline-pending',
@@ -2599,17 +2639,6 @@ async function appendKioskOperationalWatches(
     });
   }
 
-  let lockedTotal = 0;
-  let anomalyTotal = 0;
-  for (const res of statsList) {
-    const row = res.rows[0];
-    if (!row) continue;
-    const locked = Number(row.locked_count ?? 0);
-    const elevated = Number(row.elevated_failure_count ?? 0);
-    const skew = Number(row.offline_high_skew_count ?? 0);
-    lockedTotal += locked;
-    anomalyTotal += Math.max(locked, elevated) + skew;
-  }
   if (anomalyTotal > 0) {
     items.push({
       id: 'kiosk-anomaly-review',

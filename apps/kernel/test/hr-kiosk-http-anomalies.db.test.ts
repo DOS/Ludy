@@ -770,10 +770,34 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
       status: 'queued',
       queuedForReview: true,
       pinVerified: false,
+      clockSkewSeconds: null,
     });
-    expect(Math.abs(syncQ1Body.results[2]?.clockSkewSeconds ?? 0)).toBeGreaterThan(300);
 
-    // Replay returns duplicate without creating another row
+    // PIN-free unknown code returns indistinguishable opaque queued response with zero DB write
+    const syncUnknownNoPinRes = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
+      token: pairedQ1.deviceToken,
+      body: {
+        items: [
+          {
+            clientPunchId: 'off-unknown-nopin',
+            kioskCode: 'NV9999',
+            action: 'check_in',
+            deviceRecordedAt: skewedTs,
+          },
+        ],
+      },
+    });
+    expect(syncUnknownNoPinRes.status).toBe(200);
+    const syncUnknownNoPinBody = (await syncUnknownNoPinRes.json()) as HrKioskEdgeOfflineSyncResult;
+    expect(syncUnknownNoPinBody.results[0]).toMatchObject({
+      clientPunchId: 'off-unknown-nopin',
+      status: 'queued',
+      queuedForReview: true,
+      pinVerified: false,
+      clockSkewSeconds: null,
+    });
+
+    // PIN-verified replay returns duplicate without creating another row
     const syncReplayRes = await kioskPost(http, '/api/hr/kiosk/offline-sync', {
       token: pairedQ1.deviceToken,
       body: {
@@ -781,6 +805,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
           {
             clientPunchId: 'off-aug10-in',
             kioskCode: 'NV0001',
+            pin: '123456',
             action: 'check_in',
             deviceRecordedAt: '2026-08-10T08:00:00+07:00',
           },
@@ -1025,10 +1050,11 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
     expect(mgrQ1Feed.items.some((i) => i.id === 'kiosk-offline-pending')).toBe(true);
     expect(mgrQ1Feed.items.some((i) => i.id === 'kiosk-anomaly-review')).toBe(true);
 
-    // mgrQ7 rejected its only offline punch -> no kiosk-offline-pending for Q7
+    // mgrQ7 rejected its only offline punch and has zero Q7 high-skew punches -> no kiosk watches for Q7
     const mgrQ7Feed = await o.query<HrActionFeedResult>(o.mgrQ7, 'hr.action_feed', {});
     expect(mgrQ7Feed.llmCost).toBe(0);
     expect(mgrQ7Feed.items.some((i) => i.id === 'kiosk-offline-pending')).toBe(false);
+    expect(mgrQ7Feed.items.some((i) => i.id === 'kiosk-anomaly-review')).toBe(false);
 
     // Regular staff and viewer never see manager kiosk watches
     const staffFeed = await o.query<HrActionFeedResult>(o.staffA, 'hr.action_feed', {});

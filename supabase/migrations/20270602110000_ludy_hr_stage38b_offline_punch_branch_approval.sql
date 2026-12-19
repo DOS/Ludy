@@ -300,6 +300,7 @@ BEGIN
      AND NEW.exception_decided_by IS NULL
      AND NEW.exception_decided_at IS NULL
      AND NEW.note IS NULL
+     AND NOT ludy_hr.is_self_employee(NEW.org_id, NEW.employee_id)
      AND ludy_hr.is_active_location_manager(NEW.org_id, NEW.work_location_id) THEN
     SELECT wl.legal_entity_id, wl.archived_at INTO v_loc_entity, v_loc_archived
       FROM ludy_hr.work_location wl
@@ -778,6 +779,7 @@ BEGIN
             AND op.review_status = 'pending'
             AND op.device_recorded_at = NEW.checked_out_at
             AND d.work_location_id IS NOT NULL
+            AND NOT ludy_hr.is_self_employee(OLD.org_id, OLD.employee_id)
             AND ludy_hr.is_active_location_manager(d.org_id, d.work_location_id)
             AND (OLD.work_location_id = d.work_location_id OR OLD.kiosk_device_id = op.kiosk_device_id)
             AND OLD.work_date IN (
@@ -1014,53 +1016,53 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_hr.hr_stage6b_payroll_run_locked(uuid, uuid, text) TO ludy_tenant;
 
--- 8. Update public_kiosk_offline_enqueue() so PIN-free offline sync releases the transient
---    pending_attempts lookup slot (without clearing failed_attempts or locked_until).
-CREATE OR REPLACE FUNCTION ludy_hr.public_kiosk_offline_enqueue(
+-- 8. Update public_kiosk_pin_lookup() to support transaction-local 'code_only' mode for
+--    PIN-free offline sync: returns employee_id/legal_entity_id with pin_salt=NULL, pin_hash=NULL,
+--    and never reads or modifies pending_attempts (zero interference with online PIN throttling).
+CREATE OR REPLACE FUNCTION ludy_hr.public_kiosk_pin_lookup(
   p_org_id uuid,
   p_device_id uuid,
-  p_employee_id uuid,
-  p_client_punch_id text,
-  p_punch_kind text,
-  p_device_recorded_at timestamptz,
-  p_pin_verified boolean DEFAULT false
+  p_kiosk_code text
 )
 RETURNS TABLE(
-  id uuid,
-  review_status text,
-  clock_skew_seconds integer,
-  duplicate boolean
+  employee_id uuid,
+  legal_entity_id uuid,
+  pin_salt bytea,
+  pin_hash text,
+  failed_attempts integer,
+  locked_until timestamptz,
+  is_locked boolean
 )
 LANGUAGE plpgsql
 VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-#variable_conflict use_column
 DECLARE
+  v_code text;
   v_dev record;
   v_pin record;
-  v_client_id text;
   v_now timestamptz;
-  v_skew integer;
-  v_row record;
-  v_was_inserted boolean := false;
-  v_pin_verified boolean;
+  v_failed integer;
+  v_pending integer;
+  v_locked timestamptz;
+  v_code_only boolean := false;
 BEGIN
-  IF p_org_id IS NULL
-     OR p_device_id IS NULL
-     OR p_employee_id IS NULL
-     OR p_device_recorded_at IS NULL
-     OR p_punch_kind NOT IN ('check_in', 'check_out') THEN
+  v_code_only := (pg_catalog.current_setting('ludy_hr.kiosk_lookup_mode', true) = 'code_only');
+  IF v_code_only THEN
+    PERFORM pg_catalog.set_config('ludy_hr.kiosk_lookup_mode', '', true);
+  END IF;
+
+  IF p_org_id IS NULL OR p_device_id IS NULL OR p_kiosk_code IS NULL THEN
     RETURN;
   END IF;
 
-  v_client_id := pg_catalog.btrim(COALESCE(p_client_punch_id, ''));
-  IF pg_catalog.length(v_client_id) < 1 OR pg_catalog.length(v_client_id) > 128 THEN
+  v_code := pg_catalog.upper(pg_catalog.btrim(p_kiosk_code));
+  IF v_code !~ '^[A-Z0-9_-]{2,24}$' THEN
     RETURN;
   END IF;
 
-  SELECT d.org_id, d.id, d.legal_entity_id
+  SELECT d.org_id, d.legal_entity_id
     INTO v_dev
     FROM ludy_hr.kiosk_device d
     JOIN ludy_kernel.tenant t ON t.org_id = d.org_id
@@ -1080,117 +1082,114 @@ BEGIN
     RETURN;
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-      FROM ludy_hr.payroll_employee e
-     WHERE e.org_id = v_dev.org_id
-       AND e.legal_entity_id = v_dev.legal_entity_id
-       AND e.id = p_employee_id
+  IF v_code_only THEN
+    SELECT p.employee_id, p.legal_entity_id, p.failed_attempts, p.locked_until
+      INTO v_pin
+      FROM ludy_hr.employee_kiosk_pin p
+      JOIN ludy_hr.payroll_employee e
+        ON e.org_id = p.org_id
+       AND e.legal_entity_id = p.legal_entity_id
+       AND e.id = p.employee_id
+     WHERE p.org_id = v_dev.org_id
+       AND p.legal_entity_id = v_dev.legal_entity_id
+       AND p.kiosk_code = v_code
        AND e.status = 'active'
-       AND e.erased_at IS NULL
-  ) THEN
+       AND e.erased_at IS NULL;
+
+    IF NOT FOUND THEN
+      RETURN;
+    END IF;
+
+    v_now := pg_catalog.now();
+    employee_id := v_pin.employee_id;
+    legal_entity_id := v_pin.legal_entity_id;
+    pin_salt := NULL;
+    pin_hash := NULL;
+    failed_attempts := v_pin.failed_attempts;
+    locked_until := v_pin.locked_until;
+    is_locked := (v_pin.locked_until IS NOT NULL AND v_pin.locked_until > v_now);
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  SELECT p.id, p.employee_id, p.legal_entity_id, p.pin_salt, p.pin_hash,
+         p.failed_attempts, p.pending_attempts, p.pending_claimed_at, p.locked_until
+    INTO v_pin
+    FROM ludy_hr.employee_kiosk_pin p
+    JOIN ludy_hr.payroll_employee e
+      ON e.org_id = p.org_id
+     AND e.legal_entity_id = p.legal_entity_id
+     AND e.id = p.employee_id
+   WHERE p.org_id = v_dev.org_id
+     AND p.legal_entity_id = v_dev.legal_entity_id
+     AND p.kiosk_code = v_code
+     AND e.status = 'active'
+     AND e.erased_at IS NULL
+   FOR UPDATE OF p;
+
+  IF NOT FOUND THEN
     RETURN;
   END IF;
 
   v_now := pg_catalog.now();
-  v_pin_verified := COALESCE(p_pin_verified, false);
-
-  IF v_pin_verified THEN
-    SELECT p.id, p.pending_attempts, p.pending_claimed_at, p.locked_until
-      INTO v_pin
-      FROM ludy_hr.employee_kiosk_pin p
-     WHERE p.org_id = v_dev.org_id
-       AND p.legal_entity_id = v_dev.legal_entity_id
-       AND p.employee_id = p_employee_id
-     FOR UPDATE;
-
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'HR_KIOSK_PIN_NOT_SET' USING ERRCODE = 'P0002';
-    END IF;
-
-    IF v_pin.locked_until IS NOT NULL AND v_pin.locked_until > v_now THEN
-      RAISE EXCEPTION 'HR_KIOSK_PIN_LOCKED' USING ERRCODE = '42501';
-    END IF;
-
-    IF v_pin.pending_attempts <= 0
-       OR v_pin.pending_claimed_at IS NULL
-       OR v_pin.pending_claimed_at < v_now - interval '60 seconds' THEN
-      RAISE EXCEPTION 'HR_KIOSK_PIN_NOT_VERIFIED' USING ERRCODE = '42501';
-    END IF;
-  END IF;
-
-  v_skew := LEAST(2147483647::double precision, GREATEST(-2147483648::double precision, pg_catalog.round(pg_catalog.date_part('epoch', v_now - p_device_recorded_at))))::integer;
-
-  UPDATE ludy_hr.kiosk_device d
-     SET last_seen_at = v_now,
-         updated_at = v_now
-   WHERE d.org_id = v_dev.org_id AND d.id = v_dev.id;
-
-  INSERT INTO ludy_hr.kiosk_offline_punch (
-    org_id, legal_entity_id, kiosk_device_id, employee_id, client_punch_id,
-    punch_kind, device_recorded_at, server_received_at, clock_skew_seconds,
-    pin_verified, review_status, updated_at
-  ) VALUES (
-    v_dev.org_id, v_dev.legal_entity_id, v_dev.id, p_employee_id, v_client_id,
-    p_punch_kind, p_device_recorded_at, v_now, v_skew,
-    v_pin_verified, 'pending', v_now
-  )
-  ON CONFLICT (org_id, kiosk_device_id, client_punch_id) DO NOTHING
-  RETURNING ludy_hr.kiosk_offline_punch.id, ludy_hr.kiosk_offline_punch.review_status, ludy_hr.kiosk_offline_punch.clock_skew_seconds
-  INTO v_row;
-  v_was_inserted := FOUND;
-
-  IF v_pin_verified THEN
-    UPDATE ludy_hr.employee_kiosk_pin p
-       SET failed_attempts = 0,
-           pending_attempts = 0,
-           pending_claimed_at = NULL,
-           lockout_count = 0,
-           locked_until = NULL,
-           updated_at = v_now
-     WHERE p.org_id = v_dev.org_id
-       AND p.id = v_pin.id;
-  ELSE
-    -- Release the transient lookup slot claimed on the PIN-free offline-sync path without
-    -- resetting failed_attempts or locked_until so PIN-free syncs never throttle online PINs.
-    UPDATE ludy_hr.employee_kiosk_pin p
-       SET pending_attempts = GREATEST(0, p.pending_attempts - 1),
-           pending_claimed_at = CASE WHEN p.pending_attempts <= 1 THEN NULL ELSE p.pending_claimed_at END,
-           updated_at = v_now
-     WHERE p.org_id = v_dev.org_id
-       AND p.legal_entity_id = v_dev.legal_entity_id
-       AND p.employee_id = p_employee_id
-       AND p.pending_attempts > 0
-       AND p.pending_claimed_at IS NOT NULL
-       AND p.pending_claimed_at >= v_now - interval '5 seconds';
-  END IF;
-
-  IF v_was_inserted THEN
-    id := v_row.id;
-    review_status := v_row.review_status;
-    clock_skew_seconds := v_row.clock_skew_seconds;
-    duplicate := false;
+  IF v_pin.locked_until IS NOT NULL AND v_pin.locked_until > v_now THEN
+    employee_id := v_pin.employee_id;
+    legal_entity_id := v_pin.legal_entity_id;
+    pin_salt := NULL;
+    pin_hash := NULL;
+    failed_attempts := v_pin.failed_attempts;
+    locked_until := v_pin.locked_until;
+    is_locked := true;
     RETURN NEXT;
     RETURN;
   END IF;
 
-  SELECT op.id, op.review_status, op.clock_skew_seconds
-    INTO v_row
-    FROM ludy_hr.kiosk_offline_punch op
-   WHERE op.org_id = v_dev.org_id
-     AND op.kiosk_device_id = v_dev.id
-     AND op.client_punch_id = v_client_id;
-
-  IF FOUND THEN
-    id := v_row.id;
-    review_status := v_row.review_status;
-    clock_skew_seconds := v_row.clock_skew_seconds;
-    duplicate := true;
-    RETURN NEXT;
+  IF v_pin.locked_until IS NOT NULL AND v_pin.locked_until <= v_now THEN
+    v_failed := 0;
+    v_pending := 0;
+    v_locked := NULL;
+  ELSE
+    v_failed := v_pin.failed_attempts;
+    IF v_pin.pending_claimed_at IS NULL OR v_pin.pending_claimed_at < v_now - interval '60 seconds' THEN
+      v_pending := 0;
+    ELSE
+      v_pending := v_pin.pending_attempts;
+    END IF;
+    v_locked := NULL;
   END IF;
+
+  IF (v_failed + v_pending) >= 5 THEN
+    employee_id := v_pin.employee_id;
+    legal_entity_id := v_pin.legal_entity_id;
+    pin_salt := NULL;
+    pin_hash := NULL;
+    failed_attempts := v_failed;
+    locked_until := COALESCE(v_pin.pending_claimed_at + interval '60 seconds', v_now + interval '60 seconds');
+    is_locked := true;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+
+  UPDATE ludy_hr.employee_kiosk_pin p
+     SET failed_attempts = v_failed,
+         pending_attempts = LEAST(100, v_pending + 1),
+         pending_claimed_at = v_now,
+         locked_until = NULL,
+         updated_at = v_now
+   WHERE p.org_id = v_dev.org_id
+     AND p.id = v_pin.id;
+
+  employee_id := v_pin.employee_id;
+  legal_entity_id := v_pin.legal_entity_id;
+  pin_salt := v_pin.pin_salt;
+  pin_hash := v_pin.pin_hash;
+  failed_attempts := v_failed;
+  locked_until := NULL;
+  is_locked := false;
+  RETURN NEXT;
 END;
 $$;
-REVOKE ALL ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_hr.public_kiosk_pin_lookup(uuid, uuid, text) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -1200,7 +1199,7 @@ BEGIN
     WHERE ((rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user)
        OR rolname IN ('supabase_etl_admin', 'supabase_read_only_user')
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_hr.public_kiosk_pin_lookup(uuid, uuid, text) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) TO ludy_app;
+GRANT EXECUTE ON FUNCTION ludy_hr.public_kiosk_pin_lookup(uuid, uuid, text) TO ludy_app;

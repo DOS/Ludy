@@ -435,8 +435,18 @@ export async function runKioskOfflineSync(
   }
   const parsed = parsedResult.data;
 
-  // Deduplicate employee_id lookup for PIN-free offline rows within one batch so
-  // multiple offline punches for one employee do not consume extra 60s verification slots.
+  // Bound scrypt CPU work per offline-sync request (max 10 PIN-carrying items per batch).
+  const MAX_PIN_ITEMS_PER_SYNC = 10;
+  const pinItemCount = parsed.items.filter((i) => i.pin !== undefined).length;
+  if (pinItemCount > MAX_PIN_ITEMS_PER_SYNC) {
+    throw new DomainError(
+      'HR_KIOSK_BATCH_TOO_LARGE',
+      400,
+      `Mỗi lần đồng bộ ngoại tuyến chỉ hỗ trợ tối đa ${MAX_PIN_ITEMS_PER_SYNC} lượt xác thực mã PIN`,
+    );
+  }
+
+  // Cache read-only code_only employee resolution per batch (zero pending_attempts mutation).
   const noPinEmployeeCache = new Map<string, string | null>();
   const results: HrKioskEdgeOfflineSyncItemResult[] = [];
   let acceptedCount = 0;
@@ -520,22 +530,23 @@ export async function runKioskOfflineSync(
       if (noPinEmployeeCache.has(item.kioskCode)) {
         employeeId = noPinEmployeeCache.get(item.kioskCode) ?? null;
       } else {
-        const lookupRes = await sql<{ employee_id: string }>`
-          SELECT employee_id
-            FROM ludy_hr.public_kiosk_pin_lookup(
-              ${device.orgId}::uuid,
-              ${device.deviceId}::uuid,
-              ${item.kioskCode}::text
-            )
-        `.execute(runtime.db);
+        const lookupRes = await runtime.db.transaction().execute(async (trx) => {
+          await sql`SELECT pg_catalog.set_config('ludy_hr.kiosk_lookup_mode', 'code_only', true)`.execute(trx);
+          return sql<{ employee_id: string }>`
+            SELECT employee_id
+              FROM ludy_hr.public_kiosk_pin_lookup(
+                ${device.orgId}::uuid,
+                ${device.deviceId}::uuid,
+                ${item.kioskCode}::text
+              )
+          `.execute(trx);
+        });
         employeeId = lookupRes.rows[0]?.employee_id ?? null;
         noPinEmployeeCache.set(item.kioskCode, employeeId);
       }
       if (!employeeId) {
-        // Avoid an employee-code enumeration oracle on PIN-free offline sync: perform
-        // constant-cost dummy scrypt work and return an opaque queued acknowledgement without
-        // writing any row to the database.
-        await runDummyKioskPinScrypt('0000');
+        // Return an indistinguishable opaque queued response (clockSkewSeconds: null, no DB row)
+        // matching the PIN-free known-code response shape so kiosk codes cannot be enumerated.
         acceptedCount += 1;
         results.push({
           clientPunchId: item.clientPunchId,
@@ -543,7 +554,7 @@ export async function runKioskOfflineSync(
           status: 'queued',
           queuedForReview: true,
           pinVerified: false,
-          clockSkewSeconds: 0,
+          clockSkewSeconds: null,
         });
         continue;
       }
@@ -583,19 +594,33 @@ export async function runKioskOfflineSync(
         continue;
       }
 
-      if (enq.duplicate) {
-        duplicateCount += 1;
-      } else {
+      if (!pinVerified) {
+        // For PIN-free items, keep the response indistinguishable from unknown-code responses
+        // (map duplicate -> queued and omit clockSkewSeconds; managers still see exact skew in review UI).
         acceptedCount += 1;
+        results.push({
+          clientPunchId: item.clientPunchId,
+          maskedCode,
+          status: 'queued',
+          queuedForReview: true,
+          pinVerified: false,
+          clockSkewSeconds: null,
+        });
+      } else {
+        if (enq.duplicate) {
+          duplicateCount += 1;
+        } else {
+          acceptedCount += 1;
+        }
+        results.push({
+          clientPunchId: item.clientPunchId,
+          maskedCode,
+          status: enq.duplicate ? 'duplicate' : 'queued',
+          queuedForReview: true,
+          pinVerified: true,
+          clockSkewSeconds: Number(enq.clock_skew_seconds ?? 0),
+        });
       }
-      results.push({
-        clientPunchId: item.clientPunchId,
-        maskedCode,
-        status: enq.duplicate ? 'duplicate' : 'queued',
-        queuedForReview: true,
-        pinVerified,
-        clockSkewSeconds: Number(enq.clock_skew_seconds ?? 0),
-      });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       rejectedCount += 1;

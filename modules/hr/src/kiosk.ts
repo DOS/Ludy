@@ -58,6 +58,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveEntity, resolveWorkLocation, userOf } from './employees.ts';
+import { assertNotSelfApprover } from './self-helpers.ts';
 import { STAFF_ROLES, resolveSelfEmployee } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isActiveLocationManager, loadManagedLocationSet, loadWorkLocationLabels } from './work-locations.ts';
@@ -1452,6 +1453,11 @@ export const kioskOfflinePunchDecide = defineCommand({
       }
     }
 
+    const pendingEmployeeIds = [...new Set(pendingRows.map((r) => r.employee_id))];
+    for (const empId of pendingEmployeeIds) {
+      await assertNotSelfApprover(ctx.trx, ctx.orgId, callerUserId, ctx.role ?? 'member', empId, isAdmin);
+    }
+
     const reviewNote = parsed.note && parsed.note.length > 0 ? parsed.note : null;
 
     if (pendingRows.length > 0 && parsed.decision === 'reject') {
@@ -1540,7 +1546,7 @@ export const kioskOfflinePunchDecide = defineCommand({
           if (row.punch_kind === 'check_in') {
             const existing = await ctx.trx
               .selectFrom('ludy_hr.attendance_log')
-              .select(['id'])
+              .select(['id', 'work_location_id', 'kiosk_device_id'])
               .where('org_id', '=', ctx.orgId)
               .where('employee_id', '=', row.employee_id)
               .where('work_date', '=', workDate)
@@ -1548,6 +1554,19 @@ export const kioskOfflinePunchDecide = defineCommand({
               .executeTakeFirst();
 
             if (existing) {
+              if (
+                !isAdmin &&
+                !(
+                  (device?.work_location_id && existing.work_location_id === device.work_location_id) ||
+                  existing.kiosk_device_id === row.kiosk_device_id
+                )
+              ) {
+                throw new DomainError(
+                  'FORBIDDEN',
+                  403,
+                  'Bản ghi chấm công trong ngày thuộc chi nhánh khác nên quản lý chi nhánh không thể liên kết lượt check-in ngoại tuyến này',
+                );
+              }
               savedLogId = existing.id;
             } else {
               const inserted = await ctx.trx
