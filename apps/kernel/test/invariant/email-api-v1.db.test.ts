@@ -1012,6 +1012,13 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(contactsCreated.status).toBe(200);
     const contactsSecret = contactsCreated.body.secret;
 
+    // Restore Org A daily send cap after Slice 1's cap-of-3 test so Slice 2 DOI emails are not immediately capped.
+    await runtime.execute(
+      'email.marketing_setting.update',
+      { apiDailySendCap: 1000 },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
     const orgBContactsCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
       'org/apiKeys/create',
       foreignOwner,

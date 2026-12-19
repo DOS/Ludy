@@ -40984,6 +40984,7 @@ export const vi = {
         preview: 'Xem trước phân loại danh sách liên hệ email từ CSV',
       },
       mcp: {
+        api_messages: 'Cho ứng dụng AI xem thống kê trạng thái gửi của External Email API v1 mà không kèm thông tin người nhận',
         audiences: 'Cho ứng dụng AI xem các tệp người nhận email và số liên hệ của từng tệp',
         campaign_draft_save: 'Cho ứng dụng AI lưu một bản nháp chiến dịch email mới để người xem lại, sửa và gửi',
         campaign_results: 'Cho ứng dụng AI xem kết quả của một chiến dịch email dưới dạng số liệu',
@@ -40993,6 +40994,7 @@ export const vi = {
         opt_out: 'Cho ứng dụng AI ghi nhận khách hàng từ chối nhận email tiếp thị từ hội thoại',
         segment_presets: 'Cho ứng dụng AI xem số lượng liên hệ theo các phân khúc hành vi CRM mẫu sẵn',
         senders: 'Cho ứng dụng AI xem các tên miền gửi email và kết quả kiểm tra',
+        sequences: 'Cho ứng dụng AI xem các chuỗi email, trạng thái, số bước và số liên hệ đang tham gia',
         template_draft_save: 'Cho ứng dụng AI lưu một mẫu email tiếp thị mới, chưa xuất bản, để người xem lại và xuất bản',
         templates: 'Cho ứng dụng AI xem tên và tiêu đề của các mẫu email',
         topics: 'Cho ứng dụng AI xem các chủ đề tiếp thị email',
