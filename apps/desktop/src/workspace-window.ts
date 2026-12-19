@@ -351,6 +351,7 @@ let badgeCountListener: ((event: IpcMainEvent, count: unknown) => void) | null =
 let showNotificationListener: ((event: IpcMainEvent, title: unknown, options: unknown) => void) | null = null;
 let focusShortcutOwned = false;
 let willQuitShortcutListener: (() => void) | null = null;
+let activeConfig: DesktopConfig | null = null;
 
 export function teardownWorkspaceHandlers(): void {
   if (badgeCountListener) {
@@ -379,6 +380,7 @@ export function teardownWorkspaceHandlers(): void {
       // Ignore shortcut unregister errors during shutdown or teardown.
     }
   }
+  activeConfig = null;
   workspaceHandlersRegistered = false;
 }
 
@@ -387,11 +389,14 @@ export function __resetWorkspaceHandlersForTest(): void {
 }
 
 export function setupWorkspaceHandlers(config: DesktopConfig): void {
+  activeConfig = config;
   if (workspaceHandlersRegistered) return;
   workspaceHandlersRegistered = true;
 
+  const getActiveConfig = (): DesktopConfig => activeConfig ?? config;
+
   const isSenderValid = (event: IpcMainEvent): boolean => {
-    const parsed = parseWorkspaceUrl(config.ludyUrl);
+    const parsed = parseWorkspaceUrl(getActiveConfig().ludyUrl);
     if (!parsed) return false;
     const allowedOrigin = parsed.origin;
     if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== allowedOrigin) return false;
@@ -412,7 +417,7 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
 
   showNotificationListener = (event: IpcMainEvent, title: unknown, options: unknown) => {
     if (!isSenderValid(event)) return;
-    const createdOrigin = parseWorkspaceUrl(config.ludyUrl)?.origin;
+    const createdOrigin = parseWorkspaceUrl(getActiveConfig().ludyUrl)?.origin;
     if (!createdOrigin) return;
     let supported = false;
     try {
@@ -444,7 +449,7 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
         const route = rawRoute;
         notification.on('click', () => {
           try {
-            const currentParsed = parseWorkspaceUrl(config.ludyUrl);
+            const currentParsed = parseWorkspaceUrl(getActiveConfig().ludyUrl);
             const w = getWorkspaceWindow();
             if (!currentParsed || currentParsed.origin !== createdOrigin || !w || w.isDestroyed()) return;
             if (workspaceWindowOrigin !== null && workspaceWindowOrigin !== createdOrigin) return;
@@ -476,7 +481,7 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
             win.show();
             win.focus();
           } else {
-            void ensureWorkspaceWindow(config);
+            void ensureWorkspaceWindow(getActiveConfig());
           }
         }) === true;
     }

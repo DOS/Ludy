@@ -679,5 +679,18 @@ describe('Workspace Shell', () => {
     mockState.mockIpcMain.emit('workspace-set-badge-count', fakeValidEvent, 7);
     expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledTimes(1);
     expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledWith(7);
+
+    // 6. Calling setupWorkspaceHandlers with an updated config refreshes activeConfig without duplicate listeners
+    const updatedConfig: DesktopConfig = { ...config, ludyUrl: 'https://updated.ludy.vn' };
+    await ensureWorkspaceWindow(updatedConfig);
+    setupWorkspaceHandlers(updatedConfig);
+    expect(mockState.mockIpcMain.listenerCount('workspace-set-badge-count')).toBe(1);
+    const updatedWin = asMockWindow(getWorkspaceWindow());
+    updatedWin.webContents.mainFrame.url = 'https://updated.ludy.vn/home';
+    const updatedEvent = { sender: updatedWin.webContents, senderFrame: updatedWin.webContents.mainFrame };
+    mockState.mockApp.setBadgeCount.mockClear();
+    mockState.mockIpcMain.emit('workspace-set-badge-count', updatedEvent, 9);
+    expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledTimes(1);
+    expect(mockState.mockApp.setBadgeCount).toHaveBeenCalledWith(9);
   });
 });
