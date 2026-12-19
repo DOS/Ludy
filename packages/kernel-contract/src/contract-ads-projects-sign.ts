@@ -495,6 +495,13 @@ import {
   zProjectIntakeFormRevokeInput,
   zProjectIntakeFormUpdateResult,
   zProjectIntakeFormUpdateRpcInput,
+  zProjectPortalDocRequestCreateInput,
+  zProjectPortalDocRequestDeleteInput,
+  zProjectPortalDocRequestDeleteResult,
+  zProjectPortalDocRequestListInput,
+  zProjectPortalDocRequestListResult,
+  zProjectPortalDocRequestMutateResult,
+  zProjectPortalDocRequestReviewInput,
   zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackConvertToTaskResult,
   zProjectPortalFeedbackDigestInput,
@@ -1654,6 +1661,20 @@ export const projectsContract = {
     updateDraftWithVy: oc
       .input(zProjectPortalUpdateDraftWithVyInput)
       .output(zProjectPortalUpdateDraftWithVyResult),
+    docRequests: {
+      list: oc
+        .input(zProjectPortalDocRequestListInput)
+        .output(zProjectPortalDocRequestListResult),
+      create: oc
+        .input(zProjectPortalDocRequestCreateInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestMutateResult),
+      review: oc
+        .input(zProjectPortalDocRequestReviewInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestMutateResult),
+      delete: oc
+        .input(zProjectPortalDocRequestDeleteInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalDocRequestDeleteResult),
+    },
   },
   intakeForms: {
     list: oc.input(zProjectIntakeFormListInput).output(zProjectIntakeFormListResult),

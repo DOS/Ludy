@@ -13495,6 +13495,12 @@ export function createRpcHandler(
             );
           }),
         ),
+        docRequests: {
+          list: os.projects.portal.docRequests.list.handler(projectsQuery('projects.portal.doc_request.list')),
+          create: os.projects.portal.docRequests.create.handler(projectsCommand('projects.portal.doc_request.create')),
+          review: os.projects.portal.docRequests.review.handler(projectsCommand('projects.portal.doc_request.review')),
+          delete: os.projects.portal.docRequests.delete.handler(projectsCommand('projects.portal.doc_request.delete')),
+        },
       },
       intakeForms: {
         list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),

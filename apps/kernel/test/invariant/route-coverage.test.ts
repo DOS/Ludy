@@ -201,14 +201,14 @@ const PUBLIC: Record<string, string> = {
     'paired shared-device HR kiosk online PIN punch (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 20/min per-IP and per-device-hash rate limits, 2 KiB cap, Node scrypt + timingSafeEqual (dummy scrypt on miss), 5-fail/15m lockout, idempotent attendance_log write via public_kiosk_pin_punch, and strictly masked zero-PII confirmation',
   '/api/hr/kiosk/offline-sync':
     'paired shared-device HR kiosk offline punch batch sync (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 10/min per-IP and per-device-hash rate limits, 32 KiB cap, <= 50 items, optional scrypt PIN verification in tab memory, idempotent enqueue into ludy_hr.kiosk_offline_punch (review_status = pending) via public_kiosk_offline_enqueue without direct attendance_log writes',
+  '/api/projects/portal/document-request/upload':
+    'public Projects client portal document-request tainted file upload (#10250, Wave 32B Slice 1, graduated from Step 0 #10264): POST multipart/form-data with 43-char 256-bit capability token in x-portal-token header or multipart form field (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP (10/min) + per-token (10/min) rate limits and concurrency caps (16 global / 2 per IP) before bodyLimit, <= 10 MiB magic-byte allowlist rejecting SVG/HTML/XHTML/XML/binaries, and writes exclusively via ludy_projects.portal_document_request_preflight and portal_document_request_record_upload with tainted = true',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/projects/portal/document-request/upload':
-    'public Projects client portal document-request tainted file upload (#10250, Wave 32B Slice 1 Step 0): POST multipart/form-data with 43-char 256-bit capability token in x-portal-token header or multipart form field (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP (10/min) + per-token (10/min) rate limits and concurrency caps (4 global / 2 per IP) before bodyLimit, <= 10 MiB magic-byte allowlist rejecting SVG/HTML/XHTML/XML/binaries, and writes exclusively via ludy_projects.portal_document_request_preflight and portal_document_request_record_upload with tainted = true',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -518,6 +518,12 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/projects/issueTemplates/create'],
       ['POST', '/api/rpc/projects/issueTemplates/update'],
       ['POST', '/api/rpc/projects/issueTemplates/delete'],
+      // Projects Client Portal Document Requests (Wave 32B Slice 1, #10250): authenticated download and RPC management stay closed to extension tokens.
+      ['GET', `/api/projects/portal/document-requests/${UUID}/download`],
+      ['POST', '/api/rpc/projects/portal/docRequests/list'],
+      ['POST', '/api/rpc/projects/portal/docRequests/create'],
+      ['POST', '/api/rpc/projects/portal/docRequests/review'],
+      ['POST', '/api/rpc/projects/portal/docRequests/delete'],
       ['GET', `/api/meetings/${UUID}/audio`],
       ['GET', `/api/meetings/${UUID}/video`],
       ['GET', `/api/files/${UUID}`],

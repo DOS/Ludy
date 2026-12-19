@@ -9,7 +9,7 @@ import {
   zProjectPortalPublicCustomField,
   type ProjectPortalPublicCustomField,
 } from './projects-custom-fields.ts';
-import { zId, zTaskStatus } from './schemas.ts';
+import { zId, zLocalDate, zTaskStatus } from './schemas.ts';
 
 type PortalTaskStatus = z.infer<typeof zTaskStatus>;
 
@@ -41,6 +41,13 @@ export type ProjectIntakeCustomQuestionType = (typeof PROJECT_INTAKE_CUSTOM_QUES
 export const zProjectIntakeCustomQuestionType = z.enum(PROJECT_INTAKE_CUSTOM_QUESTION_TYPES);
 
 export const PROJECT_PORTAL_DELIVERABLES_MAX = 200;
+export const PROJECT_PORTAL_DOC_REQUESTS_MAX = 50;
+export const PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX = 200;
+export const PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX = 2000;
+export const PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX = 1000;
+export const PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX = 120;
+export const PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES = 10 * 1024 * 1024;
+export const PORTAL_TOKEN_HEADER = 'x-portal-token';
 export const PORTAL_SESSION_HEADER = 'x-ludy-portal-session';
 export const PROJECT_PORTAL_LABEL_MAX = 120;
 export const PROJECT_PORTAL_BRAND_NAME_MAX = 80;
@@ -75,6 +82,25 @@ export type ProjectPortalFeedbackResolutionStatus = (typeof PROJECT_PORTAL_FEEDB
 
 export const PROJECT_PORTAL_UPDATE_STATUSES = ['draft', 'published'] as const;
 export type ProjectPortalUpdateStatus = (typeof PROJECT_PORTAL_UPDATE_STATUSES)[number];
+
+export const PROJECT_PORTAL_DOC_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
+export type ProjectPortalDocRequestStatus = (typeof PROJECT_PORTAL_DOC_REQUEST_STATUSES)[number];
+
+export const PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS = ['accept', 'request_reupload'] as const;
+export type ProjectPortalDocRequestReviewAction = (typeof PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS)[number];
+
+export const PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES = [
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'text/plain',
+  'application/zip',
+] as const;
+export type ProjectPortalDocRequestAllowedMime = (typeof PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES)[number];
 
 export const PROJECT_PORTAL_AI_STATES = [
   'used',
@@ -511,6 +537,54 @@ export const zProjectPortalPublicEsignAcceptance: z.ZodType<
   kind: z.enum(['public_hub', 'verify']),
 });
 
+export interface ProjectPortalPublicDocumentRequest {
+  id: string;
+  portalTaskId: string | null;
+  title: string;
+  description: string | null;
+  dueOn: string | null;
+  status: ProjectPortalDocRequestStatus;
+  reuploadNote: string | null;
+  filename: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  uploadedAt: string | null;
+  uploaderName: string | null;
+  tainted: true;
+  createdAt: string;
+}
+
+export const zProjectPortalPublicDocumentRequest: z.ZodType<
+  ProjectPortalPublicDocumentRequest,
+  ProjectPortalPublicDocumentRequest
+> = z.strictObject({
+  id: zId,
+  portalTaskId: zId.nullable(),
+  title: z.string().max(PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX),
+  description: z.string().max(PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX).nullable(),
+  dueOn: zLocalDate.nullable(),
+  status: z.enum(PROJECT_PORTAL_DOC_REQUEST_STATUSES),
+  reuploadNote: z.string().max(PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX).nullable(),
+  filename: z.string().max(255).nullable(),
+  contentType: z.string().max(200).nullable(),
+  sizeBytes: z.number().int().positive().nullable(),
+  uploadedAt: z.string().nullable(),
+  uploaderName: z.string().max(PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX).nullable(),
+  tainted: z.literal(true),
+  createdAt: z.string(),
+});
+
+export interface ProjectPortalDocumentRequestUploadResult {
+  documentRequest: ProjectPortalPublicDocumentRequest;
+}
+
+export const zProjectPortalDocumentRequestUploadResult: z.ZodType<
+  ProjectPortalDocumentRequestUploadResult,
+  ProjectPortalDocumentRequestUploadResult
+> = z.strictObject({
+  documentRequest: zProjectPortalPublicDocumentRequest,
+});
+
 export interface ProjectPortalPublicViewOtpRequired {
   requiresEmailOtp: true;
   org: string;
@@ -543,6 +617,7 @@ export interface ProjectPortalPublicViewOpen {
   deliverables?: ProjectPortalPublicDeliverable[] | undefined;
   intakeForm?: ProjectPortalEmbeddedIntakeForm | null | undefined;
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
+  documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -560,6 +635,7 @@ export interface ProjectPortalPublicViewOpenInput {
   deliverables?: ProjectPortalPublicDeliverable[] | undefined;
   intakeForm?: ProjectPortalEmbeddedIntakeFormInput | null | undefined;
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
+  documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -580,6 +656,7 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   deliverables: z.array(zProjectPortalPublicDeliverable).max(PROJECT_PORTAL_DELIVERABLES_MAX).optional(),
   intakeForm: zProjectPortalEmbeddedIntakeForm.nullable().optional(),
   esignAcceptance: zProjectPortalPublicEsignAcceptance.nullable().optional(),
+  documentRequests: z.array(zProjectPortalPublicDocumentRequest).max(PROJECT_PORTAL_DOC_REQUESTS_MAX).optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;
@@ -1717,4 +1794,187 @@ export const zProjectIntakePublicSubmitResult: z.ZodType<
 > = z.strictObject({
   submitted: z.literal(true),
   submittedAt: z.string(),
+});
+
+// ---------------------------------------------------------------------------
+// Client Portal Document Requests (#10250 Wave 32B Slice 1)
+// ---------------------------------------------------------------------------
+
+export interface ProjectPortalDocumentRequestItem {
+  id: string;
+  portalLinkId: string;
+  projectId: string;
+  portalTaskId: string | null;
+  title: string;
+  description: string | null;
+  dueOn: string | null;
+  status: ProjectPortalDocRequestStatus;
+  reuploadNote: string | null;
+  hasFile: boolean;
+  filename: string | null;
+  contentType: string | null;
+  sizeBytes: number | null;
+  uploadedAt: string | null;
+  uploaderName: string | null;
+  tainted: boolean;
+  reviewedBy: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  createdBy: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const zProjectPortalDocumentRequestItem: z.ZodType<
+  ProjectPortalDocumentRequestItem,
+  ProjectPortalDocumentRequestItem
+> = z.strictObject({
+  id: zId,
+  portalLinkId: zId,
+  projectId: zId,
+  portalTaskId: zId.nullable(),
+  title: z.string(),
+  description: z.string().nullable(),
+  dueOn: zLocalDate.nullable(),
+  status: z.enum(PROJECT_PORTAL_DOC_REQUEST_STATUSES),
+  reuploadNote: z.string().nullable(),
+  hasFile: z.boolean(),
+  filename: z.string().nullable(),
+  contentType: z.string().nullable(),
+  sizeBytes: z.number().int().positive().nullable(),
+  uploadedAt: z.string().nullable(),
+  uploaderName: z.string().nullable(),
+  tainted: z.boolean(),
+  reviewedBy: zId.nullable(),
+  reviewedByName: z.string().nullable(),
+  reviewedAt: z.string().nullable(),
+  createdBy: zId.nullable(),
+  createdByName: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const zProjectPortalDocRequestListInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId.optional(),
+});
+export type ProjectPortalDocRequestListInput = z.infer<typeof zProjectPortalDocRequestListInput>;
+
+export interface ProjectPortalDocRequestListResult {
+  canManage: boolean;
+  requests: ProjectPortalDocumentRequestItem[];
+}
+
+export const zProjectPortalDocRequestListResult: z.ZodType<
+  ProjectPortalDocRequestListResult,
+  ProjectPortalDocRequestListResult
+> = z.strictObject({
+  canManage: z.boolean(),
+  requests: z.array(zProjectPortalDocumentRequestItem),
+});
+
+export const zProjectPortalDocRequestCreateInput = z.strictObject({
+  projectId: zId,
+  portalLinkId: zId,
+  portalTaskId: zId.nullable().optional(),
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX)
+    .refine(noNul, 'NUL is not allowed'),
+  description: z
+    .string()
+    .trim()
+    .max(PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .nullable()
+    .optional(),
+  dueOn: zLocalDate.nullable().optional(),
+});
+export type ProjectPortalDocRequestCreateInput = z.input<typeof zProjectPortalDocRequestCreateInput>;
+
+export interface ProjectPortalDocRequestMutateResult {
+  request: ProjectPortalDocumentRequestItem;
+}
+
+export const zProjectPortalDocRequestMutateResult: z.ZodType<
+  ProjectPortalDocRequestMutateResult,
+  ProjectPortalDocRequestMutateResult
+> = z.strictObject({
+  request: zProjectPortalDocumentRequestItem,
+});
+
+export const zProjectPortalDocRequestReviewInput = z
+  .strictObject({
+    projectId: zId,
+    requestId: zId,
+    action: z.enum(PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS),
+    reuploadNote: z
+      .string()
+      .trim()
+      .max(PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX)
+      .refine(noNul, 'NUL is not allowed')
+      .nullable()
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.action === 'request_reupload' && (!val.reuploadNote || val.reuploadNote.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Vui lòng nhập lý do yêu cầu khách hàng tải lại tài liệu',
+        path: ['reuploadNote'],
+      });
+    }
+  });
+export type ProjectPortalDocRequestReviewInput = z.input<typeof zProjectPortalDocRequestReviewInput>;
+
+export const zProjectPortalDocRequestDeleteInput = z.strictObject({
+  projectId: zId,
+  requestId: zId,
+});
+export type ProjectPortalDocRequestDeleteInput = z.infer<typeof zProjectPortalDocRequestDeleteInput>;
+
+export interface ProjectPortalDocRequestDeleteResult {
+  id: string;
+  deleted: true;
+}
+
+export const zProjectPortalDocRequestDeleteResult: z.ZodType<
+  ProjectPortalDocRequestDeleteResult,
+  ProjectPortalDocRequestDeleteResult
+> = z.strictObject({
+  id: zId,
+  deleted: z.literal(true),
+});
+
+export const zProjectPortalDocRequestDownloadMetaInput = z.strictObject({
+  requestId: zId,
+});
+export type ProjectPortalDocRequestDownloadMetaInput = z.infer<typeof zProjectPortalDocRequestDownloadMetaInput>;
+
+export interface ProjectPortalDocRequestDownloadMetaResult {
+  id: string;
+  projectId: string;
+  storageKey: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  tainted: true;
+}
+
+export const zProjectPortalDocRequestDownloadMetaResult: z.ZodType<
+  ProjectPortalDocRequestDownloadMetaResult,
+  ProjectPortalDocRequestDownloadMetaResult
+> = z.strictObject({
+  id: zId,
+  projectId: zId,
+  storageKey: z.string().min(1),
+  filename: z.string().min(1).max(255),
+  contentType: z.string().min(1).max(200),
+  sizeBytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  tainted: z.literal(true),
 });
