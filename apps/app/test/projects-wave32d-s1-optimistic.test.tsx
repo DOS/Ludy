@@ -765,6 +765,11 @@ const {
   rollbackOptimisticTaskFieldPatch,
 } = await import('../src/lib/project-optimistic.ts');
 const { DEFAULT_PROJECT_DISPLAY_PREFS } = await import('../src/lib/project-display-prefs.ts');
+const { notifyProjectViewSelect } = await import('../src/lib/project-nav-prefs.ts');
+const {
+  resetSpreadsheetColumnVisibility,
+  setSpreadsheetColumnVisibility,
+} = await import('../src/lib/project-spreadsheet.ts');
 const { ProjectBulkActionBar } = await import('../src/components/project-bulk-action-bar.tsx');
 const { ProjectSpreadsheetView } = await import('../src/components/projects/project-spreadsheet-view.tsx');
 const { ProjectDetailView, taskDetailToProjectTaskCard } = await import('../src/routes/projects.tsx');
@@ -1019,6 +1024,7 @@ const domHarness = createScopedDomHarness(() => {
   rpcControls.lastBoardGroupUpdater = null;
   rpcControls.lastTimelineDatesHandler = null;
   rpcControls.lastPortalOpenTask = null;
+  resetSpreadsheetColumnVisibility(PROJECT_ID);
   rpcControls.queryClient.clear();
 });
 
@@ -1280,7 +1286,7 @@ describe('Wave 32D Slice 1: project-optimistic.ts helpers & guards', () => {
         tainted: false,
         checkedOut: false,
         due: '2026-12-28T00:00:00.000Z',
-        checklist: [{ id: 'c1', text: 'Kiểm tra mobile', done: false }],
+        checklist: [{ text: 'Kiểm tra mobile', done: false }],
         revision: 7,
         createdAt: '2026-12-12T08:00:00.000Z',
       },
@@ -1336,9 +1342,8 @@ describe('Wave 32D Slice 1: ProjectBulkActionBar 0ms optimistic UI', () => {
     rpcControls.bulkUpdateQueue.push(() => failDef.promise);
 
     await act(async () => {
-      const prioritySelect = container.querySelector('[data-testid="bulk-priority-select"] select') ??
-        container.querySelector('[data-testid="bulk-priority-select"]');
-      setSelectValue(prioritySelect!, 'urgent');
+      const prioritySelect = container.querySelector('[data-testid="bulk-priority-select"]')!;
+      setSelectValue(prioritySelect, 'urgent');
     });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="bulk-apply-button"]')!);
@@ -1418,9 +1423,8 @@ describe('Wave 32D Slice 1: ProjectBulkActionBar 0ms optimistic UI', () => {
     const okDef = createDeferred<{ updatedCount: number }>();
     rpcControls.bulkUpdateQueue.push(() => okDef.promise);
     await act(async () => {
-      const prioritySelect = container.querySelector('[data-testid="bulk-priority-select"] select') ??
-        container.querySelector('[data-testid="bulk-priority-select"]');
-      setSelectValue(prioritySelect!, 'high');
+      const prioritySelect = container.querySelector('[data-testid="bulk-priority-select"]')!;
+      setSelectValue(prioritySelect, 'high');
     });
     await act(async () => {
       clickNode(container.querySelector('[data-testid="bulk-apply-button"]')!);
@@ -1440,6 +1444,12 @@ describe('Wave 32D Slice 1: ProjectBulkActionBar 0ms optimistic UI', () => {
 describe('Wave 32D Slice 1: ProjectSpreadsheetView 0ms inline edits', () => {
   it('optimistically updates title, issueType, labels, and custom fields at 0ms with rollback and org/epoch guards', async () => {
     const body = domHarness.installScopedDom();
+    setSpreadsheetColumnVisibility(PROJECT_ID, {
+      issueType: true,
+      labels: true,
+      points: true,
+      cycle: true,
+    });
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -1647,6 +1657,12 @@ describe('Wave 32D Slice 1: ProjectSpreadsheetView 0ms inline edits', () => {
 describe('Wave 32D Slice 1: ProjectDetailView remaining mutations & #8722 Req #6', () => {
   it('optimistically updates swimlane/group drags, points, cycle, and Timeline dates with rollback + org/epoch guards', async () => {
     const body = domHarness.installScopedDom();
+    setSpreadsheetColumnVisibility(PROJECT_ID, {
+      issueType: true,
+      labels: true,
+      points: true,
+      cycle: true,
+    });
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
     const root = createRoot(container as unknown as Element);
@@ -1751,8 +1767,8 @@ describe('Wave 32D Slice 1: ProjectDetailView remaining mutations & #8722 Req #6
       setInputValue(input, '8');
     });
     await act(async () => {
-      const form = container.querySelector(`[data-testid="spreadsheet-points-popover-${task.id}"] form`)!;
-      submitForm(form);
+      const popover = container.querySelector(`[data-testid="spreadsheet-points-popover-${task.id}"]`)!;
+      submitForm(popover.querySelector('form')!);
     });
     expect(rpcControls.setTaskPointsCalls).toHaveLength(1);
     expect(rpcControls.queryClient.getQueryData<ProjectBoard>(boardKey)?.tasks[0]?.storyPoints).toBe(8);
@@ -1861,28 +1877,44 @@ describe('Wave 32D Slice 1: ProjectDetailView remaining mutations & #8722 Req #6
     const archivedFallbackTaskId = '00000000-0000-4000-8000-000000000888';
 
     const unfilteredBoardKey = ['projects', 'board', { projectId: PROJECT_ID }];
-    // Seed unfiltered board initially without hiddenPortalTask so refetch path is exercised.
+    const filteredBoardKey = ['projects', 'board', { projectId: PROJECT_ID, milestoneId: MILESTONE_V1.id }];
+    // Seed unfiltered board initially without hiddenPortalTask and filtered board with only visibleTask.
     rpcControls.queryClient.setQueryData(unfilteredBoardKey, makeBoard([visibleTask]));
+    rpcControls.queryClient.setQueryData(filteredBoardKey, makeBoard([visibleTask]));
 
     await act(async () => {
-      root.render(wrap('vi', <ProjectDetailView key="portal-fallback" initialView="portal" />));
+      root.render(wrap('vi', <ProjectDetailView key="portal-fallback" initialView="board" />));
+      await flushAsync();
+    });
+
+    // Activate a board filter (milestoneFilter -> boardFiltered === true), then switch to Portal view.
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="project-filter-button"]')!);
+    });
+    await act(async () => {
+      setSelectValue(container.querySelector('[data-testid="project-milestone-filter"]')!, MILESTONE_V1.id);
+    });
+    await act(async () => {
+      notifyProjectViewSelect(PROJECT_ID, 'portal');
       await flushAsync();
     });
     expect(rpcControls.lastPortalOpenTask).not.toBeNull();
 
-    // 1) Refetch returns hiddenPortalTask -> EditProjectTaskDialog opens with that task.
+    // 1) Refetching timeTasksQuery (unfiltered { projectId }) returns hiddenPortalTask -> EditProjectTaskDialog opens.
+    rpcControls.boardQueryCalls.length = 0;
     rpcControls.boardQueryQueue.push(async () => makeBoard([visibleTask, hiddenPortalTask]));
     await act(async () => {
       rpcControls.lastPortalOpenTask!(hiddenPortalTask.id);
       await flushAsync();
     });
 
+    expect(rpcControls.boardQueryCalls.some((input) => input.milestoneId === undefined)).toBe(true);
     const dialog1 = container.querySelector('[data-testid="probe-edit-task-dialog"]');
     expect(dialog1).not.toBeNull();
     expect(dialog1?.getAttribute('data-task-id')).toBe(hiddenPortalTask.id);
     expect(dialog1?.getAttribute('data-task-title')).toBe('Yêu cầu chỉnh sửa Portal');
 
-    // 2) When board refetch still does not include the task (e.g. truncated/cancelled), falls back to tasks.get.
+    // 2) When unfiltered board refetch still does not include the task (e.g. truncated/cancelled), falls back to tasks.get.
     rpcControls.boardQueryQueue.push(async () => makeBoard([visibleTask, hiddenPortalTask]));
     rpcControls.tasksGetQueue.push(async () => ({
       task: {
@@ -1911,7 +1943,19 @@ describe('Wave 32D Slice 1: ProjectDetailView remaining mutations & #8722 Req #6
     expect(dialog2?.getAttribute('data-task-id')).toBe(archivedFallbackTaskId);
     expect(dialog2?.getAttribute('data-task-title')).toBe('Task lấy qua tasks.get');
 
-    // 3) Stale org/epoch switch mid-flight must NOT open stale task or show error toast.
+    // 3) When timeTasksQuery.refetch resolves with error and tasks.get returns null, surfaces the refetch error toast.
+    rpcControls.toastCalls.length = 0;
+    rpcControls.boardQueryQueue.push(async () => {
+      throw new Error('Lỗi tải lại danh sách việc');
+    });
+    rpcControls.tasksGetQueue.push(async () => null);
+    await act(async () => {
+      rpcControls.lastPortalOpenTask!('00000000-0000-4000-8000-000000000998');
+      await flushAsync();
+    });
+    expect(rpcControls.toastCalls).toEqual([{ message: 'Lỗi tải lại danh sách việc', kind: 'error' }]);
+
+    // 4) Stale org/epoch switch mid-flight must NOT open stale task or show error toast.
     const staleOpenTaskId = '00000000-0000-4000-8000-000000000999';
     const staleRefetchDef = createDeferred<ProjectBoard>();
     rpcControls.boardQueryQueue.push(() => staleRefetchDef.promise);

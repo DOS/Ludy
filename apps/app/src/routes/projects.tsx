@@ -2694,6 +2694,9 @@ export function ProjectDetailView({
         // refetch the unfiltered project board first (#8722 req #6).
         const refreshed = boardFiltered ? await timeTasksQuery.refetch() : await boardQuery.refetch();
         if (!isStillCurrent()) return;
+        if (refreshed.error) {
+          lastError = refreshed.error;
+        }
         const loaded = refreshed.data?.tasks.find((item) => item.id === taskId);
         if (loaded) {
           pendingOpenTaskIdRef.current = null;
