@@ -59,8 +59,12 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
+  // #10094 (Stage 38B, Step 0): per-branch/org 32-byte HMAC secret for rotating attendance QR (lqr1.*) and salted-scrypt employee kiosk PIN credentials:
+  // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_hr.branch_qr_secret',
   // #7123 / #7126 (Stage 15 HR): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Its table landed in Stage 15, which removed it from PENDING_TABLES.
   'ludy_hr.chat_channel_target',
+  'ludy_hr.employee_kiosk_pin',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -211,6 +215,11 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
+  // #10094 (Stage 38B, S38B-1, Step 0 for Batch 79): rotating QR & paired kiosk tables. Land before their tables.
+  'ludy_hr.branch_qr_secret',
+  'ludy_hr.employee_kiosk_pin',
+  'ludy_hr.kiosk_device',
+  'ludy_hr.kiosk_offline_punch',
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
@@ -242,6 +251,8 @@ const PENDING_TABLES = new Set<string>([
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
   // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
+  // #10093 Step 0 (Wave 31C Slice 1, Step 0 for Batch 79): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed. Lands before its table.
+  'ludy_projects.project_handover_pack',
   // #10092 Step 0 (Wave 31B Slice 1): reusable SOP playbooks and idempotent execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed. Land before their tables.
   'ludy_projects.sop_playbook',
   'ludy_projects.sop_playbook_run',
@@ -338,6 +349,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
   ['ludy_hr.job_opening', () => 'false'], // HR, as above.
+  ['ludy_hr.kiosk_device', () => 'false'], // HR Stage 38B (#10094): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin and branch-manager kiosk device management runs only in a user context.
+  ['ludy_hr.kiosk_offline_punch', () => 'false'], // HR Stage 38B (#10094): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin and branch-manager offline punch review runs only in a user context.
   ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_carryover_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_request', () => 'false'], // HR, as above.
@@ -484,6 +497,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_expense', () => 'false'], // Projects Wave 25 Slice 1 (#9539 / #9538); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_goal_link', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6619, ADR-0066); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.project_handover_pack', () => 'false'], // Projects Wave 31C Slice 1 (#10093); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_intake_form', () => 'false'], // Projects Client Portal v2 Wave 17F (#8342); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_issue_template', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
@@ -611,6 +625,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
   ['ludy_hr.job_opening', 'false'],
+  ['ludy_hr.kiosk_device', 'false'],
+  ['ludy_hr.kiosk_offline_punch', 'false'],
   ['ludy_hr.kpi_commission_entry', 'false'],
   ['ludy_hr.leave_carryover_entry', 'false'],
   ['ludy_hr.leave_request', 'false'],
@@ -885,6 +901,7 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_custom_field',
   'ludy_projects.project_expense',
   'ludy_projects.project_goal_link',
+  'ludy_projects.project_handover_pack',
   'ludy_projects.project_issue_template',
   'ludy_projects.project_label',
   'ludy_projects.project_meta_field',
@@ -934,6 +951,7 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_custom_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_expense', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_goal_link', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.project_handover_pack', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_issue_template', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_label', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_meta_field', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1068,6 +1086,9 @@ const hrShiftTemplateCode = () => `SHIFT_${String(++hrShiftTemplateSeq).padStart
 // Stage 38A multi-branch work locations (#9861): unique branch codes per entity across seeded and probed rows.
 let hrWorkLocationSeq = 0;
 const hrWorkLocationCode = () => `LOC_${String(++hrWorkLocationSeq).padStart(4, '0')}`;
+// Stage 38B employee kiosk codes (#10094): unique per (org_id, legal_entity_id) across seeded and probed rows.
+let hrKioskCodeSeq = 0;
+const hrKioskCode = () => `K${String(++hrKioskCodeSeq).padStart(4, '0')}`;
 let hrShiftDateSeq = 0;
 const hrShiftDate = () => new Date(Date.UTC(2026, 0, 1 + hrShiftDateSeq++)).toISOString().slice(0, 10);
 // A pay run (#2531) is unique per entity and month: each seeded one takes the next month from January 2000.
@@ -5371,6 +5392,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #10094 (Stage 38B, Step 0): per-branch/org 32-byte HMAC secret for rotating anti-buddy-punch attendance QR (lqr1.*). Definer-only, in MACHINERY (RLS enabled, zero login-role grants). active='false' avoids partial active unique index collisions across multiple matrix rows. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.branch_qr_secret': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        hmac_key: `\\x${hex64()}`,
+        rotation_seconds: 30,
+        active: 'false',
+      },
+    }),
+  },
   // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
   'ludy_hr.business_trip_expense': {
     update: { set: 'updated_at = updated_at' },
@@ -5688,6 +5721,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #10094 (Stage 38B, Step 0): salted-scrypt employee kiosk PIN credentials (16-byte pin_salt, scrypt hex64 pin_hash, lockout counters). Definer-only, in MACHINERY (RLS enabled, zero login-role grants). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_kiosk_pin': {
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          kiosk_code: hrKioskCode(),
+          pin_salt: `\\x${randomBytes(16).toString('hex')}`,
+          pin_hash: hex64(),
+        },
+      };
+    },
+  },
   // #6515 (Stage 11C, S11-3): employee self-service profile and payroll bank change requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
   'ludy_hr.employee_profile_change_request': {
     update: { set: 'updated_at = updated_at' },
@@ -5804,6 +5854,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_hr.job_opening': {
     update: { set: 'title = title' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix opening' } }),
+  },
+  // #10094 (Stage 38B, Step 0): paired shared-device kiosk registration (SHA-256 token_sha256 only; owner/admin or is_active_location_manager in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.kiosk_device': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        device_name: 'RLS matrix kiosk',
+        token_sha256: hex64(),
+      },
+    }),
+  },
+  // #10094 (Stage 38B, Step 0): offline kiosk punch staging queue awaiting manager approval (owner/admin or is_active_location_manager SELECT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false, tenant INSERT false via definer only). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.kiosk_offline_punch': {
+    update: { set: 'updated_at = updated_at' },
+    noInsertControl: 'rows are inserted only by the paired kiosk SECURITY DEFINER (ludy_hr.public_kiosk_offline_enqueue); tenant INSERT is closed (#10094)',
+    make: (o) => {
+      const device = randomUUID();
+      const employee = randomUUID();
+      const now = new Date().toISOString();
+      return {
+        setup: [
+          { table: 'ludy_hr.kiosk_device', values: { org_id: o.id, id: device, device_name: 'RLS matrix kiosk', token_sha256: hex64() } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          kiosk_device_id: device,
+          employee_id: employee,
+          client_punch_id: randomUUID(),
+          punch_kind: 'check_in',
+          device_recorded_at: now,
+          server_received_at: now,
+          clock_skew_seconds: 0,
+          pin_verified: 'true',
+          review_status: 'pending',
+        },
+      };
+    },
   },
   // #5424 (Stage 8C): KPI bonus or sales commission entry per employee and month (owners and admins in a user context; system and agent contexts read and write none).
   'ludy_hr.kpi_commission_entry': {
@@ -8890,6 +8981,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           goal_id: goal.id,
           project_id: project.id,
+        },
+      };
+    },
+  },
+  // Projects Wave 31C Slice 1 (#10093, Step 0 for Batch 79): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.project_handover_pack': {
+    update: { set: 'client_summary_md = client_summary_md', blindSet: "client_summary_md = 'RLS matrix handover summary'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          kind: 'completion',
+          status: 'draft',
+          snapshot_json: '{}',
+          client_summary_md: 'RLS matrix handover summary',
+          retro_what_went_well: 'Clear milestone sign-off',
+          retro_what_to_improve: 'Earlier scope freeze',
+          retro_action_items: '[]',
+          created_by: o.owner,
         },
       };
     },
@@ -12219,7 +12333,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
-      if (relation.entityColumn) {
+      if (relation.entityColumn && !MACHINERY.has(table)) {
         const column = relation.entityColumn;
         it('has the RESTRICTIVE le_scope policy, and a member limited to another entity reaches none of its rows', async () => {
           const factory = factoryFor(table);
@@ -12282,6 +12396,18 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             expect(expectRows(deleted, `${where} (delete)`).rowCount, `${where}: rows of another entity deleted`).toBe(0);
           }
           await expectScopedVyOutside(table, others, parents ? built.row : null);
+        });
+      } else if (relation.entityColumn && MACHINERY.has(table)) {
+        const column = relation.entityColumn;
+        it('is definer-only (MACHINERY): entity-scoped actors are refused direct reads', async () => {
+          const others = `${column} <> '${branch}'::uuid`;
+          for (const actor of [scoped, scopedVy]) {
+            expectDenied(
+              await probe(actor, (c) => c.query(`SELECT org_id::text AS org FROM ${table} WHERE ${others}`)),
+              PRIVILEGE_DENIED,
+              `${actor.name} on ${table} (MACHINERY entity-scoped read)`,
+            );
+          }
         });
       }
 
