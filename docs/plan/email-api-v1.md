@@ -64,7 +64,7 @@ All Slice 2 endpoints require `Authorization: Bearer <ludy_ak_...>` with scope `
 ### `POST /api/v1/email/contacts/upsert`
 - **Headers:** `Content-Type: application/json`, optional `Idempotency-Key: <1..128 safe chars>`
 - **Body:** `{ email, name?, partyKind?: 'person' | 'organization', phone? }`
-- **Behavior:** Normalizes `email` (trimmed lowercase), matches an active non-erased org `contact_point` / `party` or creates a new external-trust CRM party + email `contact_point` (and optional phone `contact_point`). External API upserts update `name`/`phone` on `external`-trust parties and only fill `NULL` fields on trusted parties without overwriting human-verified CRM records. Idempotency replay keys store only IDs and creation flags (no PII at rest) and hydrate live non-erased fields on replay.
+- **Behavior:** Normalizes `email` (trimmed lowercase), matches an active non-erased org `contact_point` / `party` or creates a new external-trust CRM party + email `contact_point` (and optional phone `contact_point`). External API upserts update `name`/`phone` on `external`-trust parties, only fill `NULL` fields on trusted parties without overwriting human-verified CRM records, and omit existing trusted CRM `name`/`phone` (`null`) from the response so `email:contacts` keys cannot enumerate human CRM records by email. Idempotency replay keys store only IDs and creation flags (no PII at rest) and hydrate live non-erased fields on replay.
 - **Responses:** `201 Created` (new party) or `200 OK` (existing party) with `{ partyId, contactPointId, email, name, partyKind, phone, created, contactPointCreated }`; `409 IDEMPOTENCY_CONFLICT` on key reuse with a different payload.
 
 ### `POST /api/v1/email/subscriptions`

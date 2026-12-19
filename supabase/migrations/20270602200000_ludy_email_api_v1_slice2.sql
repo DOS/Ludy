@@ -147,8 +147,8 @@ BEGIN
       END IF;
       v_replay_party_id := NULLIF(v_existing.response ->> 'partyId', '')::uuid;
       v_replay_cp_id := NULLIF(v_existing.response ->> 'contactPointId', '')::uuid;
-      SELECT p.name, p.kind, p.phone
-      INTO v_final_name, v_final_kind, v_final_phone
+      SELECT p.name, p.kind, p.phone, p.source_trust
+      INTO v_final_name, v_final_kind, v_final_phone, v_party_source_trust
       FROM ludy_kernel.party p
       WHERE p.org_id = v_ak.org_id
         AND p.id = v_replay_party_id
@@ -168,9 +168,9 @@ BEGIN
           'partyId', v_replay_party_id,
           'contactPointId', v_replay_cp_id,
           'email', v_replay_email,
-          'name', v_final_name,
+          'name', CASE WHEN v_party_source_trust = 'external' THEN v_final_name ELSE NULL END,
           'partyKind', v_final_kind,
-          'phone', v_final_phone,
+          'phone', CASE WHEN v_party_source_trust = 'external' THEN v_final_phone ELSE NULL END,
           'created', COALESCE((v_existing.response ->> 'created')::boolean, false),
           'contactPointCreated', COALESCE((v_existing.response ->> 'contactPointCreated')::boolean, false)
         )
@@ -338,9 +338,9 @@ BEGIN
     'partyId', v_party_id,
     'contactPointId', v_cp_id,
     'email', v_email,
-    'name', v_final_name,
+    'name', CASE WHEN v_party_created OR v_party_source_trust = 'external' THEN v_final_name ELSE NULL END,
     'partyKind', v_final_kind,
-    'phone', v_final_phone,
+    'phone', CASE WHEN v_party_created OR v_party_source_trust = 'external' THEN v_final_phone ELSE NULL END,
     'created', v_party_created,
     'contactPointCreated', v_cp_created
   );
@@ -1521,11 +1521,6 @@ GRANT EXECUTE ON FUNCTION ludy_email.api_v1_sequence_enroll(text, text, text, uu
 -- ---------------------------------------------------------------------------
 -- 5. ludy_email.mcp_api_v1_messages (sealed company MCP read definer, ludy_tenant)
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module partial index on ludy_kernel.mail_message for ludy_email.mcp_api_v1_messages 30-day counts
-CREATE INDEX IF NOT EXISTS mail_message_api_v1_created_idx
-  ON ludy_kernel.mail_message (org_id, created_at DESC, id DESC)
-  WHERE source = 'email.api_v1';
-
 CREATE OR REPLACE FUNCTION ludy_email.mcp_api_v1_messages(
   p_limit integer DEFAULT 20,
   p_status text DEFAULT NULL
