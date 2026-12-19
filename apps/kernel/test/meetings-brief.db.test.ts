@@ -12,8 +12,8 @@ import type { ModelPort } from '@ludy/agent/member-vy';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { briefLines, zonedDate, type BriefFacts, type BriefStatus, type Deal, type PipelineStage } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
+import { SIGNAL_PARTIAL_VIEW_CODE, briefLines, zonedDate, type BriefFacts, type BriefStatus, type Deal, type PipelineStage } from '@ludy/kernel-contract';
+import { CredentialVault, DomainError, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-meetings';
@@ -35,6 +35,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
   let branchId = '';
   let runtime: Runtime;
   let noCrm: Runtime;
+  let appDb: ReturnType<typeof createDb>;
   const vaultRoot = parseVaultKey(randomBytes(32).toString('base64'));
   const hashRoot = { id: 'k-brief-1', key: randomBytes(32) };
   const users: Record<string, string> = {};
@@ -129,8 +130,36 @@ suite("Vy's brief before a meeting (#3543)", () => {
   }
   const party = (name: string, duplicateOf: string | null = null) =>
     sqlAdmin<{ id: string }>("INSERT INTO ludy_kernel.party (org_id, name, kind, duplicate_of) VALUES ($1, $2, 'organization', $3) RETURNING id", [orgId, name, duplicateOf]).then((r) => r.rows[0]!.id);
-  const linkParty = (meetingId: string, partyId: string) =>
-    sqlAdmin("INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by) VALUES ($1, $2, $3, $4)", [orgId, meetingId, partyId, users.rec]);
+  const linkParty = (meetingId: string, partyId: string, createdAtOffsetSeconds = 0) =>
+    sqlAdmin(
+      "INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, party_id, created_by, created_at) VALUES ($1, $2, $3, $4, now() + ($5 || ' seconds')::interval)",
+      [orgId, meetingId, partyId, users.rec, String(createdAtOffsetSeconds)],
+    );
+  const linkDeal = (meetingId: string, dealId: string, createdAtOffsetSeconds = 0) =>
+    sqlAdmin(
+      "INSERT INTO ludy_meetings.meeting_link (org_id, meeting_id, deal_id, created_by, created_at) VALUES ($1, $2, $3, $4, now() + ($5 || ' seconds')::interval)",
+      [orgId, meetingId, dealId, users.rec, String(createdAtOffsetSeconds)],
+    );
+  const eraseParty = (partyId: string) =>
+    sqlAdmin("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Đã xóa theo yêu cầu' WHERE org_id = $1 AND id = $2", [orgId, partyId]);
+  type CrmQueryOverride = (ctx: QueryContext, input: unknown, orig: (ctx: QueryContext, input: unknown) => Promise<unknown>) => Promise<unknown>;
+  const runtimeWithCrmOverride = (
+    overrides: Partial<Record<'crm.deal.get' | 'crm.deal.list' | 'crm.stage.list', CrmQueryOverride>>,
+  ): Runtime => {
+    const wrappedCrmQueries = crmQueries.map((q) => {
+      const fn = overrides[q.name as keyof typeof overrides];
+      if (!fn) return q;
+      const orig = q.handler as (ctx: QueryContext, input: unknown) => Promise<unknown>;
+      return {
+        ...q,
+        handler: (ctx: QueryContext, input: unknown) => fn(ctx, input, orig),
+      } as unknown as QueryDef<unknown, unknown>;
+    });
+    return new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...wrappedCrmQueries, ...financeQueries, ...meetingsQueries, ...signQueries],
+    });
+  };
   async function purchaseBill(
     partyId: string,
     invoiceNumber: string,
@@ -533,6 +562,7 @@ suite("Vy's brief before a meeting (#3543)", () => {
     const appPool = createPool({ connectionString: url.toString(), max: 4 });
     pools.push(appPool);
     const db = createDb(appPool);
+    appDb = db;
     const subjectVault = new SubjectVault(new CredentialVault([vaultRoot]).deriveKeys(SUBJECT_WRAP_INFO));
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, subjectVault, keyedHashRoots: [hashRoot] }).register({
       commands: [...kernelCommands, ...crmCommands, ...financeCommands, ...meetingsCommands, ...signCommands],
@@ -1703,5 +1733,242 @@ suite("Vy's brief before a meeting (#3543)", () => {
     expect(vyOut.state).toBe('written');
     expect(vyOut.sentences).toHaveLength(2);
     expect(vyOut.dropped).toBe(1);
+  });
+
+  it('excludes erased parties and scans all party links then deal links before falling back to previousId (#10161)', async () => {
+    const today = zonedDate('Asia/Ho_Chi_Minh', Date.now());
+    const dRecent = addDays(today, -5);
+
+    const pErased = await party('Khách Đã Xóa 10161');
+    await deal(pErased, 'Cơ hội khách đã xóa', '11000000');
+    await purchaseBill(pErased, 'ER-01', dRecent, '4000000');
+    await eraseParty(pErased);
+
+    // Erased party alone yields no customer, no deals, no supplier summary, and an empty brief.
+    const mErasedOnly = await meeting('rec', 'Họp khách đã xóa', -20, ['lan'], null);
+    await linkParty(mErasedOnly, pErased);
+    const erasedOnly = await facts('lan', { meetingId: mErasedOnly });
+    expect(erasedOnly).toEqual({
+      previous: null,
+      decisions: [],
+      items: [],
+      customer: null,
+      deals: [],
+      supplier: null,
+      receivable: null,
+      sign: null,
+      empty: true,
+    });
+    expect(JSON.stringify(erasedOnly)).not.toContain('Đã xóa theo yêu cầu');
+
+    // Recurring series with a readable live customer on the previous meeting.
+    const series = randomUUID();
+    const pPrev = await party('Khách Buổi Trước 10161');
+    const prevDeal = await deal(pPrev, 'Gói buổi trước', '7000000');
+    const mPrev = await meeting('rec', 'Chuỗi 10161 buổi trước', -7 * 24 * 60, ['lan'], series);
+    await publish(mPrev, ['Chốt kế hoạch chuỗi 10161']);
+    await linkParty(mPrev, pPrev);
+
+    // First party link is erased, second party link is live: resolves the second party without jumping to previousId.
+    const pLiveSecond = await party('Khách Hợp Lệ Thứ Hai 10161');
+    const liveSecondDeal = await deal(pLiveSecond, 'Gói khách thứ hai', '9000000');
+    const mMultiParty = await meeting('rec', 'Họp nhiều liên kết đối tác', -15, ['lan'], series);
+    await linkParty(mMultiParty, pErased, -120);
+    await linkParty(mMultiParty, pLiveSecond, -60);
+    const multiPartyOut = await facts('lan', { meetingId: mMultiParty });
+    expect(multiPartyOut.customer).toEqual({ partyId: pLiveSecond, name: 'Khách Hợp Lệ Thứ Hai 10161' });
+    expect(multiPartyOut.deals.map((d) => d.id)).toEqual([liveSecondDeal.id]);
+
+    // First party link is erased, deal link on the SAME meeting points to a live party: resolves the deal's party before previousId.
+    const pDealFallback = await party('Khách Từ Deal Cùng Cuộc Họp 10161');
+    const dealFallback = await deal(pDealFallback, 'Gói từ deal cùng cuộc họp', '13000000');
+    const mPartyThenDeal = await meeting('rec', 'Họp đối tác xóa kèm deal', -14, ['lan'], series);
+    await linkParty(mPartyThenDeal, pErased, -120);
+    await linkDeal(mPartyThenDeal, dealFallback.id, -60);
+    const partyThenDealOut = await facts('lan', { meetingId: mPartyThenDeal });
+    expect(partyThenDealOut.customer).toEqual({ partyId: pDealFallback, name: 'Khách Từ Deal Cùng Cuộc Họp 10161' });
+    expect(partyThenDealOut.deals.map((d) => d.id)).toEqual([dealFallback.id]);
+
+    // Only erased party linked on current meeting: falls back cleanly to previousId's live party.
+    const mFallbackPrev = await meeting('rec', 'Họp lùi về buổi trước', -13, ['lan'], series);
+    await linkParty(mFallbackPrev, pErased);
+    const fallbackPrevOut = await facts('lan', { meetingId: mFallbackPrev });
+    expect(fallbackPrevOut.customer).toEqual({ partyId: pPrev, name: 'Khách Buổi Trước 10161' });
+    expect(fallbackPrevOut.deals.map((d) => d.id)).toEqual([prevDeal.id]);
+
+    // Deal link pointing to an erased party on current meeting: skips erased party and falls back to previousId.
+    const pErasedDealOwner = await party('Khách Deal Đã Xóa 10161');
+    const dealOfErased = await deal(pErasedDealOwner, 'Gói của khách sắp xóa', '5000000');
+    await eraseParty(pErasedDealOwner);
+    const mErasedDeal = await meeting('rec', 'Họp deal của khách đã xóa', -12, ['lan'], series);
+    await linkDeal(mErasedDeal, dealOfErased.id);
+    const erasedDealOut = await facts('lan', { meetingId: mErasedDeal });
+    expect(erasedDealOut.customer).toEqual({ partyId: pPrev, name: 'Khách Buổi Trước 10161' });
+    expect(erasedDealOut.deals.map((d) => d.id)).toEqual([prevDeal.id]);
+  });
+
+  it('enforces retention and RLS on calendar-linked event.meeting_id in targetOf without leaking links from expired or unreadable meetings (#10161)', async () => {
+    const series = randomUUID();
+    const pPrev = await party('Khách Chuỗi Hợp Lệ 10161');
+    const prevDeal = await deal(pPrev, 'Gói chuỗi hợp lệ', '6000000');
+    const mPrev = await meeting('rec', 'Buổi trước hợp lệ 10161', -7 * 24 * 60, ['lan'], series);
+    await publish(mPrev, ['Quyết định buổi trước hợp lệ']);
+    await linkParty(mPrev, pPrev);
+
+    const connection = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_kernel.calendar_connection (org_id, id, user_id, provider, external_account, display_name, scopes, read_events)
+       VALUES ($1, $2, $3, 'google', 'lan-10161@calendar.test', 'lan-10161', '{}', true)`,
+      [orgId, connection, users.lan],
+    );
+
+    // Recorded meeting whose text retention expired: agenda brief must NOT read its meeting_link rows.
+    const pExpiredSecret = await party('Khách Mật Đã Hết Hạn 10161');
+    await deal(pExpiredSecret, 'Gói mật đã hết hạn', '99000000');
+    const mExpired = await meeting('rec', 'Buổi đã hết hạn 10161', -30, ['lan'], series);
+    await linkParty(mExpired, pExpiredSecret);
+    await expireText(mExpired);
+
+    const agExpiredSeries = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, meeting_id)
+         VALUES ($1, $2, $3, $4, 'Sự kiện chuỗi hết hạn', $5, $6, 'Asia/Ho_Chi_Minh', $7, $8) RETURNING id`,
+        [orgId, connection, users.lan, randomUUID(), iso(30), iso(90), series, mExpired],
+      )
+    ).rows[0]!.id;
+
+    const expiredSeriesOut = await facts('lan', { agendaId: agExpiredSeries });
+    expect(expiredSeriesOut.previous?.meetingId).toBe(mPrev);
+    expect(expiredSeriesOut.decisions).toEqual(['Quyết định buổi trước hợp lệ']);
+    expect(expiredSeriesOut.customer).toEqual({ partyId: pPrev, name: 'Khách Chuỗi Hợp Lệ 10161' });
+    expect(expiredSeriesOut.deals.map((d) => d.id)).toEqual([prevDeal.id]);
+    expect(JSON.stringify(expiredSeriesOut)).not.toContain('Khách Mật Đã Hết Hạn');
+
+    // Standalone calendar event linked to the expired meeting degrades cleanly to empty with zero link leakage.
+    const agExpiredStandalone = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, meeting_id)
+         VALUES ($1, $2, $3, $4, 'Sự kiện đơn hết hạn', $5, $6, 'Asia/Ho_Chi_Minh', NULL, $7) RETURNING id`,
+        [orgId, connection, users.lan, randomUUID(), iso(45), iso(105), mExpired],
+      )
+    ).rows[0]!.id;
+
+    const expiredStandaloneOut = await facts('lan', { agendaId: agExpiredStandalone });
+    expect(expiredStandaloneOut).toEqual({
+      previous: null,
+      decisions: [],
+      items: [],
+      customer: null,
+      deals: [],
+      supplier: null,
+      receivable: null,
+      sign: null,
+      empty: true,
+    });
+
+    // Recorded meeting unreadable by lan under RLS (private attendees meeting for rec only): degrades cleanly to mPrev.
+    const pPrivateSecret = await party('Khách Mật Riêng Tư 10161');
+    await deal(pPrivateSecret, 'Gói mật riêng tư', '88000000');
+    const mUnreadable = await meeting('rec', 'Buổi kín không chia sẻ 10161', -20, ['rec'], series);
+    await linkParty(mUnreadable, pPrivateSecret);
+
+    const agUnreadable = (
+      await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_meetings.calendar_agenda (org_id, connection_id, user_id, external_id, title, starts_at, ends_at, time_zone, series_id, meeting_id)
+         VALUES ($1, $2, $3, $4, 'Sự kiện gắn buổi kín', $5, $6, 'Asia/Ho_Chi_Minh', $7, $8) RETURNING id`,
+        [orgId, connection, users.lan, randomUUID(), iso(60), iso(120), series, mUnreadable],
+      )
+    ).rows[0]!.id;
+
+    const unreadableOut = await facts('lan', { agendaId: agUnreadable });
+    expect(unreadableOut.previous?.meetingId).toBe(mPrev);
+    expect(unreadableOut.decisions).toEqual(['Quyết định buổi trước hợp lệ']);
+    expect(unreadableOut.customer).toEqual({ partyId: pPrev, name: 'Khách Chuỗi Hợp Lệ 10161' });
+    expect(JSON.stringify(unreadableOut)).not.toContain('Khách Mật Riêng Tư');
+  });
+
+  it('degrades CRM FORBIDDEN and partial-view errors in deal.get, deal.list, and stage.list while still surfacing unexpected non-auth errors (#10161)', async () => {
+    const today = zonedDate('Asia/Ho_Chi_Minh', Date.now());
+    const dRecent = addDays(today, -7);
+
+    const series = randomUUID();
+    const pPrev = await party('Khách Có Sổ Cái 10161');
+    const prevDeal = await deal(pPrev, 'Gói khách có sổ cái', '12000000');
+    await purchaseBill(pPrev, 'CRM-DENY-01', dRecent, '5000000');
+
+    const mPrev = await meeting('rec', 'Buổi trước CRM 10161', -7 * 24 * 60, ['lan'], series);
+    await publish(mPrev, ['Giữ lại quyết định khi CRM bị chặn']);
+    await item(mPrev, 'Giữ lại đầu việc khi CRM bị chặn', 'in_progress');
+    await linkParty(mPrev, pPrev);
+
+    const pCurDeal = await party('Khách Deal Bị Chặn 10161');
+    const curDeal = await deal(pCurDeal, 'Gói bị chặn', '8000000');
+    const mCurDeal = await meeting('rec', 'Buổi hiện tại gắn deal', -10, ['lan'], series);
+    await linkDeal(mCurDeal, curDeal.id);
+
+    // 1. crm.deal.get FORBIDDEN skips inaccessible deal and falls back cleanly to previousId's customer & Finance summary.
+    const rtDealGetForbidden = runtimeWithCrmOverride({
+      'crm.deal.get': async () => {
+        throw new DomainError('FORBIDDEN', 403, 'CRM deal read denied');
+      },
+    });
+    const dealGetOut = await facts('lan', { meetingId: mCurDeal }, rtDealGetForbidden);
+    expect(dealGetOut.decisions).toEqual(['Giữ lại quyết định khi CRM bị chặn']);
+    expect(dealGetOut.items.map((i) => i.title)).toEqual(['Giữ lại đầu việc khi CRM bị chặn']);
+    expect(dealGetOut.customer).toEqual({ partyId: pPrev, name: 'Khách Có Sổ Cái 10161' });
+    expect(dealGetOut.deals.map((d) => d.id)).toEqual([prevDeal.id]);
+    expect(dealGetOut.supplier).toMatchObject({ payableCount: 1 });
+
+    // 2. crm.deal.list FORBIDDEN and SIGNAL_PARTIAL_VIEW_CODE both degrade to deals: [] while preserving decisions, items, customer, and Finance.
+    for (const code of ['FORBIDDEN', SIGNAL_PARTIAL_VIEW_CODE] as const) {
+      const rtDealListDenied = runtimeWithCrmOverride({
+        'crm.deal.list': async () => {
+          throw new DomainError(code, 403, `CRM deal list denied (${code})`);
+        },
+      });
+      const dealListOut = await facts('lan', { meetingId: mCurDeal }, rtDealListDenied);
+      expect(dealListOut.empty).toBe(false);
+      expect(dealListOut.decisions).toEqual(['Giữ lại quyết định khi CRM bị chặn']);
+      expect(dealListOut.items.map((i) => i.title)).toEqual(['Giữ lại đầu việc khi CRM bị chặn']);
+      expect(dealListOut.customer).toEqual({ partyId: pCurDeal, name: 'Khách Deal Bị Chặn 10161' });
+      expect(dealListOut.deals).toEqual([]);
+    }
+
+    // 3. crm.stage.list partial-view/FORBIDDEN resolves empty stage names cleanly without crashing the brief.
+    let stageCalls = 0;
+    const rtStagePartial = runtimeWithCrmOverride({
+      'crm.stage.list': async () => {
+        stageCalls += 1;
+        throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'CRM stage partial view');
+      },
+    });
+    const stagePartialOut = await facts('lan', { meetingId: mCurDeal }, rtStagePartial);
+    expect(stageCalls).toBe(1);
+    expect(stagePartialOut.customer).toEqual({ partyId: pCurDeal, name: 'Khách Deal Bị Chặn 10161' });
+    expect(stagePartialOut.deals).toEqual([
+      { id: curDeal.id, title: 'Gói bị chặn', stage: '', amount: '8000000.00', expectedClose: '2026-12-31' },
+    ]);
+
+    // 4. Unexpected non-auth errors in any CRM path are still surfaced, never silently swallowed.
+    const rtDealGetBoom = runtimeWithCrmOverride({
+      'crm.deal.get': async () => {
+        throw new DomainError('INTERNAL', 500, 'unexpected deal.get failure');
+      },
+    });
+    expect(await refuses(facts('lan', { meetingId: mCurDeal }, rtDealGetBoom))).toBe('INTERNAL');
+
+    const rtDealListBoom = runtimeWithCrmOverride({
+      'crm.deal.list': async () => {
+        throw new DomainError('INTERNAL', 500, 'unexpected deal.list failure');
+      },
+    });
+    expect(await refuses(facts('lan', { meetingId: mCurDeal }, rtDealListBoom))).toBe('INTERNAL');
+
+    const rtStageListBoom = runtimeWithCrmOverride({
+      'crm.stage.list': async () => {
+        throw new DomainError('INTERNAL', 500, 'unexpected stage.list failure');
+      },
+    });
+    expect(await refuses(facts('lan', { meetingId: mCurDeal }, rtStageListBoom))).toBe('INTERNAL');
   });
 });
