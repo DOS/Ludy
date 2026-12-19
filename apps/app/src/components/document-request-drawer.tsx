@@ -68,6 +68,8 @@ export function DocumentRequestDrawer({
     onSuccess: (result) => {
       toast(t('document_request_created'), 'success');
       void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.byBankLines.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeDocumentRequests.list.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeBooksHealth.summary.key() });
       if (result.uploadToken) {
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
         setCreatedLink({

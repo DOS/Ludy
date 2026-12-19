@@ -53,6 +53,7 @@ import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfid
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { DocumentRequestDrawer } from '../components/document-request-drawer.tsx';
+import { DocumentRequestListPanel } from '../components/document-request-list-panel.tsx';
 import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
 import { toast } from '../lib/toast.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
@@ -659,7 +660,7 @@ export function BankPage() {
   const t = useTranslations('bank');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const search: { account?: string; month?: string } = useSearch({ strict: false });
+  const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
   const org = useQuery(orpc.org.get.queryOptions());
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   // The org's bank accounts: TT133 accounts under 112 and its sub-accounts rolling up to one (the 112 group itself
@@ -797,6 +798,23 @@ export function BankPage() {
   } | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
   const [documentRequestDrawerOpen, setDocumentRequestDrawerOpen] = useState(false);
+  const [docRequestsPanelOpen, setDocRequestsPanelOpen] = useState(() => search.docRequests === 'open');
+  const docRequestsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const booksHealth = useQuery({
+    ...orpc.financeBooksHealth.summary.queryOptions({
+      input: {
+        month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready,
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const docRequestAlertCount =
+    (booksHealth.data?.receivedPendingReview ?? 0) + (booksHealth.data?.overdueCount ?? 0);
+  useEffect(() => {
+    if (search.docRequests === 'open') setDocRequestsPanelOpen(true);
+  }, [search.docRequests]);
   const [rotatedLink, setRotatedLink] = useState<{
     requestId: string;
     recipientName: string;
@@ -927,7 +945,22 @@ export function BankPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            {entity.legalEntityId && (
+              <Button
+                ref={docRequestsTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                data-testid="bank-open-doc-requests-panel"
+                onClick={() => setDocRequestsPanelOpen(true)}
+              >
+                {docRequestAlertCount > 0
+                  ? t('doc_req_panel_open_with_count', { count: String(docRequestAlertCount) })
+                  : t('doc_req_panel_open')}
+              </Button>
+            )}
             <Link to="/$slug/bank/matched" params={{ slug }} className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
               {t('matchedLink')}
             </Link>
@@ -1468,6 +1501,16 @@ export function BankPage() {
           </>
         );
       })()}
+      {entity.legalEntityId && (
+        <DocumentRequestListPanel
+          slug={slug}
+          legalEntityId={entity.legalEntityId}
+          open={docRequestsPanelOpen}
+          onOpenChange={setDocRequestsPanelOpen}
+          canManage={canImport}
+          triggerRef={docRequestsTriggerRef}
+        />
+      )}
       <ConfirmDialog
         open={confirmRotateRequest !== null}
         onOpenChange={(next) => {
