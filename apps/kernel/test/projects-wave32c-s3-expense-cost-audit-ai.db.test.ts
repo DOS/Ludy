@@ -456,7 +456,7 @@ suite('Projects Wave 32C Slice 3: Metered @Vy Cost & Receipt Auditor (#10308)', 
               recommendedActions: [
                 {
                   kind: 'propose_finance_voucher',
-                  priority: 'high',
+                  priority: 'high' as const,
                   flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
                   citedExpenseIds: [expOverdue.expense.id],
                   label: 'Gui de xuat phieu chi cho khoan qua han',
@@ -609,7 +609,7 @@ suite('Projects Wave 32C Slice 3: Metered @Vy Cost & Receipt Auditor (#10308)', 
             recommendedActions: [
               {
                 kind: 'propose_finance_voucher',
-                priority: 'high',
+                priority: 'high' as const,
                 flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
                 citedExpenseIds: [expOverdue.expense.id],
                 label: 'Override',
