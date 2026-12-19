@@ -479,9 +479,9 @@ suite('meeting catch-up for a member who missed a meeting (#5130)', () => {
     // 2. A dismissed item is not in the facts, and isYours still marks the reader's own active item.
     const dismissedId = randomUUID();
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds)
-       VALUES ($1, $2, $3, 'Việc đã bỏ qua', 'Văn Hùng', $4, 'mai', 'published', 'dismissed', null, false, 5)`,
-      [orgId, dismissedId, meetingId, users.reader],
+      `INSERT INTO ludy_meetings.action_item (org_id, id, meeting_id, title, who_drafted, who_parsed, when_drafted, stage, status, task_id, tainted, transcript_seconds, dismissed_by, dismissed_at)
+       VALUES ($1, $2, $3, 'Việc đã bỏ qua', 'Văn Hùng', $4, 'mai', 'published', 'dismissed', null, false, 5, $5, now())`,
+      [orgId, dismissedId, meetingId, users.reader, users.recorder],
     );
     const facts = await query<{ items: { id: string; isYours: boolean }[] }>('reader', 'meetings.catch_up.facts', { meetingId });
     expect(facts.items.some((i) => i.id === dismissedId)).toBe(false);
