@@ -10508,6 +10508,15 @@ export function createRpcHandler(
       linkVoucher: os.bank.linkVoucher.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank.link_voucher', input, { actor, orgId })),
       ),
+      feeSettlementCandidates: os.bank.feeSettlementCandidates.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.bank.fee_settlement_candidates', input, { actor, orgId })),
+      ),
+      matchWithFee: os.bank.matchWithFee.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('finance.bank.match_with_fee', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
       unlinkVoucher: os.bank.unlinkVoucher.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.bank.unlink_voucher', input, { actor, orgId })),
       ),

@@ -934,6 +934,17 @@ export const zVoucherInvoiceAllocation = z.strictObject({
 });
 export type VoucherInvoiceAllocation = z.infer<typeof zVoucherInvoiceAllocation>;
 
+// Optional net-of-fee bank settlement metadata carried on a bank voucher proposal (#10432, Wave 6B-1):
+// lets finance.voucher.record post a balanced 3-line entry (AR: Dr 112x net + Dr feeAccount = Cr 131 full open;
+// AP: Dr 331 full open + Dr feeAccount = Cr 112x gross) while linking cash_voucher.bank_line_id natively.
+export const zVoucherBankFeeSettlement = z.strictObject({
+  documentId: zId,
+  feeAccount: zAccountCode,
+  feeAmount: zVoucherAmount,
+  invoiceOpenAmount: zVoucherAmount,
+});
+export type VoucherBankFeeSettlement = z.infer<typeof zVoucherBankFeeSettlement>;
+
 // The payload of a finance.cash_voucher proposal, built by the server from the request (the party as found, the total
 // computed). finance.voucher.record checks it all again when the proposal is approved.
 export const zCashVoucherProposal = z.object({
@@ -947,6 +958,8 @@ export const zCashVoucherProposal = z.object({
   total: zVoucherAmount,
   // Optional per-invoice VND allocations (e.g. from multi-invoice bank reconciliation, #9193), re-checked at approval.
   invoiceAllocations: z.array(zVoucherInvoiceAllocation).min(1).max(VOUCHER_MAX_LINES).optional(),
+  // Optional net-of-fee bank settlement split (#10432, Wave 6B-1), re-checked under lock at approval.
+  feeSettlement: zVoucherBankFeeSettlement.optional(),
   // The bank statement line the voucher settles (#326); absent on vouchers entered by hand.
   bankLineId: zId.optional(),
   // Optional paired statement line on another bank account of the same legal entity for an internal transfer (#6764).
