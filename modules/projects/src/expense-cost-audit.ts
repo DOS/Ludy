@@ -77,11 +77,13 @@ interface RawExpenseTotalsRow {
   missing_vendor_or_note_count: number;
 }
 
+type MoneyValue = ReturnType<typeof money>;
+
 function canonicalUuid(id: string): string {
   return id.toLowerCase();
 }
 
-function formatMoney4(value: Decimal): string {
+function formatMoney4(value: MoneyValue): string {
   return value.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
 }
 
@@ -583,7 +585,7 @@ export const projectExpenseCostAuditSource = defineQuery({
 
     const flaggedCandidates: Array<{
       item: ProjectExpenseCostAuditFlaggedItem;
-      amountDec: Decimal;
+      amountDec: MoneyValue;
       score: number;
     }> = [];
 

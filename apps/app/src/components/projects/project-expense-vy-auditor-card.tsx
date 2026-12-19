@@ -19,6 +19,14 @@ import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
@@ -319,8 +327,8 @@ export function ProjectExpenseVyAuditorCard({
               data-testid="project-expense-vy-audit-truncated"
             >
               {t('truncatedNotice', {
-                scanned: audit.metrics.scannedExpenseCount,
-                total: audit.metrics.totalExpenseCount,
+                scanned: String(audit.metrics.scannedExpenseCount),
+                total: String(audit.metrics.totalExpenseCount),
               })}
             </div>
           )}
@@ -355,7 +363,7 @@ export function ProjectExpenseVyAuditorCard({
                 {formatSignedMoneyAmount(audit.metrics.totalExpenseAmount, currency, locale)}
               </dd>
               <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                {t('kpiCountSub', { count: audit.metrics.totalExpenseCount })}
+                {t('kpiCountSub', { count: String(audit.metrics.totalExpenseCount) })}
               </dd>
             </div>
 
@@ -371,8 +379,8 @@ export function ProjectExpenseVyAuditorCard({
               </dd>
               <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                 {t('kpiOverdueSub', {
-                  count: audit.metrics.unbookedCount,
-                  overdue: audit.metrics.overdueUnbookedCount,
+                  count: String(audit.metrics.unbookedCount),
+                  overdue: String(audit.metrics.overdueUnbookedCount),
                 })}
               </dd>
             </div>
@@ -389,8 +397,8 @@ export function ProjectExpenseVyAuditorCard({
               </dd>
               <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                 {t('kpiOverdueSub', {
-                  count: audit.metrics.unbilledPassthroughCount,
-                  overdue: audit.metrics.overdueUnbilledPassthroughCount,
+                  count: String(audit.metrics.unbilledPassthroughCount),
+                  overdue: String(audit.metrics.overdueUnbilledPassthroughCount),
                 })}
               </dd>
             </div>
@@ -419,9 +427,9 @@ export function ProjectExpenseVyAuditorCard({
 
           {audit.flags.length > 0 && (
             <div className="space-y-2" data-testid="project-expense-vy-audit-flags">
-              <h5 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                {t('flagsHeading', { count: audit.flags.length })}
-              </h5>
+              <h4 className="text-xs font-semibold text-muted-foreground">
+                {t('flagsHeading', { count: String(audit.flags.length) })}
+              </h4>
               <ul className="flex flex-wrap gap-2">
                 {audit.flags.map((flag) => (
                   <li key={flag.code}>
@@ -441,57 +449,61 @@ export function ProjectExpenseVyAuditorCard({
           )}
 
           <div className="space-y-2">
-            <h5 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              {t('flaggedTableHeading', { count: audit.flaggedItems.length })}
-            </h5>
+            <h4 className="text-xs font-semibold text-muted-foreground">
+              {t('flaggedTableHeading', { count: String(audit.flaggedItems.length) })}
+            </h4>
             {audit.flaggedItems.length === 0 ? (
               <p className="text-xs text-muted-foreground" data-testid="project-expense-vy-audit-empty-flagged">
                 {t('emptyFlagged')}
               </p>
             ) : (
               <div
-                tabIndex={0}
-                role="region"
-                aria-label={t('flaggedTableAria')}
-                className="overflow-x-auto rounded-lg border border-border bg-background/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="rounded-lg border border-border bg-background/80"
                 data-testid="project-expense-vy-audit-table-region"
               >
-                <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-border bg-muted/40 text-muted-foreground">
-                      <th scope="col" className="px-3 py-2 font-medium">{t('colExpense')}</th>
-                      <th scope="col" className="px-3 py-2 font-medium">{t('colIncurred')}</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">{t('colAmount')}</th>
-                      <th scope="col" className="px-3 py-2 font-medium">{t('colVoucher')}</th>
-                      <th scope="col" className="px-3 py-2 font-medium">{t('colPassthrough')}</th>
-                      <th scope="col" className="px-3 py-2 font-medium">{t('colFlags')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
+                <Table
+                  className="min-w-[640px] text-xs"
+                  container={{
+                    tabIndex: 0,
+                    role: 'region',
+                    'aria-label': t('flaggedTableAria'),
+                  }}
+                >
+                  <TableHeader>
+                    <TableRow className="bg-muted/40 text-muted-foreground">
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colExpense')}</TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colIncurred')}</TableHead>
+                      <TableHead className="px-3 py-2 text-right text-xs font-medium">{t('colAmount')}</TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colVoucher')}</TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colPassthrough')}</TableHead>
+                      <TableHead className="px-3 py-2 text-xs font-medium">{t('colFlags')}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {audit.flaggedItems.map((item) => (
-                      <tr key={item.expenseId} className="align-top">
-                        <td className="px-3 py-2">
+                      <TableRow key={item.expenseId} className="align-top">
+                        <TableCell className="px-3 py-2 whitespace-normal">
                           <div className="font-medium text-foreground">{item.title}</div>
-                          <div className="mt-0.5 text-[11px] text-muted-foreground">
+                          <div className="mt-0.5 text-xs text-muted-foreground">
                             {item.vendorName ? item.vendorName : t('missingVendor')}
                             {!item.hasNote ? ` / ${t('missingNote')}` : ''}
                           </div>
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap tabular-nums text-muted-foreground">
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-nowrap tabular-nums text-muted-foreground">
                           <div>{item.incurredOn}</div>
-                          <div className="text-[11px]">{t('daysOld', { days: item.daysSinceIncurred })}</div>
-                        </td>
-                        <td className="px-3 py-2 text-right font-medium whitespace-nowrap tabular-nums text-foreground">
+                          <div className="text-xs">{t('daysOld', { days: String(item.daysSinceIncurred) })}</div>
+                        </TableCell>
+                        <TableCell className="px-3 py-2 text-right font-medium whitespace-nowrap tabular-nums text-foreground">
                           {formatSignedMoneyAmount(item.amount, item.currency, locale)}
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap">
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-nowrap">
                           <Badge variant={voucherBadgeVariant(item.effectiveVoucherStatus, item.voucherVoided)}>
                             {item.voucherVoided
                               ? t('voucherStatus.voided')
                               : t(VOUCHER_STATUS_KEYS[item.effectiveVoucherStatus])}
                           </Badge>
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap">
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-nowrap">
                           {item.billableToClient ? (
                             <Badge variant={item.billedAt !== null ? 'success' : 'warning'}>
                               {item.billedAt !== null ? t('passthroughBilled') : t('passthroughUnbilled')}
@@ -499,29 +511,29 @@ export function ProjectExpenseVyAuditorCard({
                           ) : (
                             <span className="text-muted-foreground">{t('passthroughInternal')}</span>
                           )}
-                        </td>
-                        <td className="px-3 py-2">
+                        </TableCell>
+                        <TableCell className="px-3 py-2 whitespace-normal">
                           <div className="flex flex-wrap gap-1">
                             {item.flagCodes.map((code) => (
-                              <Badge key={code} variant="outline" className="text-[11px]">
+                              <Badge key={code} variant="outline" className="text-xs">
                                 {t(FLAG_LABEL_KEYS[code])}
                               </Badge>
                             ))}
                           </div>
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </div>
             )}
           </div>
 
           {audit.recommendedActions.length > 0 && (
             <div className="space-y-2" data-testid="project-expense-vy-audit-actions">
-              <h5 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <h4 className="text-xs font-semibold text-muted-foreground">
                 {t('actionsHeading')}
-              </h5>
+              </h4>
               <ul className="space-y-2">
                 {audit.recommendedActions.map((act, idx) => (
                   <li
@@ -535,8 +547,8 @@ export function ProjectExpenseVyAuditorCard({
                       <Badge variant="outline">{t(ACTION_KIND_KEYS[act.kind])}</Badge>
                       <span className="text-xs font-medium text-foreground">{act.label}</span>
                       {act.citedExpenseIds.length > 0 && (
-                        <span className="text-[11px] text-muted-foreground tabular-nums">
-                          {t('citedCount', { count: act.citedExpenseIds.length })}
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {t('citedCount', { count: String(act.citedExpenseIds.length) })}
                         </span>
                       )}
                     </div>

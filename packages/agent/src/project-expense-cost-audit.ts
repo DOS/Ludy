@@ -47,7 +47,7 @@ const EM_OR_EN_DASH_RE = /[\u2013\u2014]/;
 const EM_OR_EN_DASH_GLOBAL_RE = /[\u2013\u2014]/g;
 const ASSISTANT_TERM_RE = /\bassistant\b|trợ\s*lý|tro\s*ly/i;
 const EXPENSE_AUTONOMOUS_CLAIM_RE =
-  /(?:\b(?:already|automatically|auto[-\s]?)(?:booked|posted|invoiced|billed|submitted|approved|settled|created\s+(?:the\s+)?(?:voucher|invoice|proposal))\b|\b(?:i|vy)\s+(?:have\s+)?(?:booked|posted|invoiced|billed|approved|submitted)\b|(?:đã|tự\s*động)\s+(?:hạch\s*toán|ghi\s*sổ|duyệt\s+phiếu|gửi\s+phiếu\s+chi|xuất\s+hóa\s+đơn|tạo\s+phiếu\s+chi|phê\s+duyệt))/i;
+  /(?:\b(?:(?:already|automatically)\s+|auto[-\s]?)(?:booked|posted|invoiced|billed|submitted|approved|settled|created\s+(?:the\s+)?(?:voucher|invoice|proposal))\b|\b(?:i|vy)\s+(?:have\s+)?(?:(?:already|automatically)\s+)?(?:booked|posted|invoiced|billed|approved|submitted)\b|(?:đã|tự\s*động)\s+(?:hạch\s*toán|ghi\s*sổ|duyệt\s+phiếu|gửi\s+phiếu\s+chi|xuất\s+hóa\s+đơn|tạo\s+phiếu\s+chi|phê\s+duyệt))/i;
 
 const FOREIGN_CURRENCY_CODE_RE = /\b(VND|USD|EUR|GBP|JPY|SGD|THB|CNY|AUD|CAD|KRW|CHF|HKD)\b/gi;
 const CURRENCY_SYMBOL_CHECKS: ReadonlyArray<{ symbol: RegExp; allowedFor: 'VND' | 'USD' | 'EUR' | 'NONE' }> = [

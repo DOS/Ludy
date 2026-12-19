@@ -32753,7 +32753,7 @@ export const en = {
       stateBusy: 'Another audit request is in progress or rate limited; showing the deterministic audit.',
       stateRefused: 'The AI output did not pass grounding checks, so the verified deterministic audit is shown instead.',
       stateUnavailable: 'The AI service is temporarily unavailable; showing the deterministic audit.',
-      truncatedNotice: 'Item-level voucher breakdown inspected the {scanned} oldest expenses out of {total} total; total project expense and unbilled pass-through KPIs still include every expense.',
+      truncatedNotice: 'Voucher breakdown scanned the {scanned} oldest of {total} expenses; total expense and unbilled pass-through KPIs stay exact.',
       financeOffNotice: 'Finance is not enabled for this organization; voucher statuses reflect only links recorded inside Projects.',
       risk: {
         critical: 'Action required',

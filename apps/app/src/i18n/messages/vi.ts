@@ -32776,7 +32776,7 @@ export const vi = {
       stateBusy: 'Yêu cầu kiểm tra trước đó đang xử lý hoặc tạm giới hạn tốc độ; hiển thị kết quả đối soát chuẩn.',
       stateRefused: 'Nội dung AI không vượt qua bước kiểm tra an toàn nên đã chuyển về bản đối soát chuẩn có căn cứ số liệu.',
       stateUnavailable: 'Dịch vụ AI tạm thời gián đoạn; hiển thị kết quả đối soát chuẩn từ dữ liệu dự án.',
-      truncatedNotice: 'Đã quét chi tiết trạng thái chứng từ cho {scanned} khoản cũ nhất trên tổng số {total} khoản chi phí; tổng chi phí dự án và tổng thu hộ chưa xuất hóa đơn vẫn tính đủ toàn bộ dự án.',
+      truncatedNotice: 'Chỉ quét chứng từ {scanned}/{total} khoản cũ nhất; tổng chi phí và thu hộ chưa xuất hóa đơn vẫn tính đủ.',
       financeOffNotice: 'Ứng dụng Tài chính chưa bật cho tổ chức; trạng thái chứng từ chỉ phản ánh liên kết đã ghi nhận trong dự án.',
       risk: {
         critical: 'Cần xử lý gấp',
