@@ -339,6 +339,8 @@ import {
   zProjectTaskGoalAlignmentResult,
   zProjectTaskBulkUpdateFields,
   zProjectTaskBulkUpdateResult,
+  zProjectBulkTriageSuggestFields,
+  zProjectBulkTriageSuggestResult,
   zProjectIssueTemplatesListResult,
   zProjectIssueTemplateCreateInput,
   zProjectIssueTemplateUpdateFields,
@@ -1076,6 +1078,9 @@ export const projectsContract = {
           .refine(validProjectTaskBulkUpdateInput, PROJECT_TASK_BULK_UPDATE_ISSUE),
       )
       .output(zProjectTaskBulkUpdateResult),
+    vyBulkTriageSuggest: oc
+      .input(zProjectBulkTriageSuggestFields.refine(uniqueBulkTaskIds, PROJECT_TASK_BULK_UPDATE_UNIQUE_IDS_ISSUE))
+      .output(zProjectBulkTriageSuggestResult),
     setCustomField: oc
       .input(zProjectTaskSetCustomFieldInput.extend({ idempotencyKey: zId }))
       .output(zProjectTaskSetCustomFieldResult),

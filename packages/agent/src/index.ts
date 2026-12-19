@@ -98,6 +98,7 @@ export * from './project-retainer-advisor.ts';
 export * from './project-sop-advisor.ts';
 export * from './teamwork-mobile-brief.ts';
 export * from './project-handover.ts';
+export * from './project-bulk-triage.ts';
 export * from './project-custom-fields.ts';
 export * from './project-meta-fields.ts';
 export * from './projects-comms-digest.ts';
