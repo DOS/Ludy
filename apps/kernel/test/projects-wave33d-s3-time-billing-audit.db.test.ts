@@ -663,9 +663,9 @@ suite('Projects Wave 33D Slice 3: Metered @Vy Unbilled Time & Timesheet Auditor 
               ],
               recommendedActions: [
                 {
-                  kind: 'unmark_orphaned_finance_draft',
-                  priority: 'high',
-                  flagCode: 'ORPHANED_FINANCE_DRAFT',
+                  kind: 'unmark_orphaned_finance_draft' as const,
+                  priority: 'high' as const,
+                  flagCode: 'ORPHANED_FINANCE_DRAFT' as const,
                   citedEntryIds: [orphanFinanceEntry.entry.id],
                   label: 'Gỡ liên kết nháp hóa đơn đã xóa',
                   rationale: 'Gỡ liên kết 1 lượt 2 giờ (1.200.000 VND) để lập nháp hóa đơn mới.',

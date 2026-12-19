@@ -33819,7 +33819,7 @@ export const en = {
       kpiMissingSub: '{members} contributors to follow up',
       kpiLinkHealth: 'Finance & HR links',
       kpiLinkIssuesValue: '{count} alerts',
-      kpiLinkSub: '{finance} orphaned drafts · {hr} stuck payouts',
+      kpiLinkSub: '{financeCount} orphaned drafts · {hrCount} stuck payouts',
       flagsHeading: 'Detected flags ({count})',
       flags: {
         MISSING_TIMESHEET_DAYS: 'Missing prior-week timesheet days',

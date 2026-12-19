@@ -33842,7 +33842,7 @@ export const vi = {
       kpiMissingSub: '{members} thành viên cần bổ sung',
       kpiLinkHealth: 'Liên kết Tài chính & Nhân sự',
       kpiLinkIssuesValue: '{count} cảnh báo',
-      kpiLinkSub: '{finance} nháp hóa đơn lỗi · {hr} phiếu chi CTV kẹt',
+      kpiLinkSub: '{financeCount} nháp hóa đơn lỗi · {hrCount} phiếu chi CTV kẹt',
       flagsHeading: 'Cảnh báo phát hiện ({count})',
       flags: {
         MISSING_TIMESHEET_DAYS: 'Thiếu ngày chấm công tuần trước',

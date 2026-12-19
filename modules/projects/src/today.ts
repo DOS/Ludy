@@ -1596,7 +1596,7 @@ export const projectsToday = defineQuery({
         hourly_rate: string | null;
         currency: string;
       }>`
-        WITH eligible AS (
+        WITH eligible AS NOT MATERIALIZED (
           SELECT
             te.id AS entry_id,
             te.project_id,

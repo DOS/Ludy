@@ -320,10 +320,11 @@ describe('Wave 33D Slice 3: ProjectTimeVyAuditorCard UI & i18n parity (#10494)',
 
   it('triggers mutation strictly on click and discards stale in-flight responses on org/epoch/project switch', async () => {
     const dom = createScopedDomHarness();
-    dom.installScopedDom();
-    const container = dom.document.createElement('div');
-    dom.document.body.appendChild(container);
+    const body = dom.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    dom.setMountedRoot(root);
 
     try {
       const deferred = createDeferred<ProjectTimeBillingAuditResult>();
@@ -393,9 +394,6 @@ describe('Wave 33D Slice 3: ProjectTimeVyAuditorCard UI & i18n parity (#10494)',
       });
       expect(container.querySelector('[data-testid="project-time-vy-audit-surface"]')).not.toBeNull();
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
       await dom.teardownScopedDom();
     }
   });

@@ -417,8 +417,8 @@ export function ProjectTimeVyAuditorCard({
               </dd>
               <dd className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                 {t('kpiLinkSub', {
-                  finance: String(audit.metrics.orphanedFinanceDraftCount),
-                  hr: String(audit.metrics.hrPayoutBottleneckCount),
+                  financeCount: String(audit.metrics.orphanedFinanceDraftCount),
+                  hrCount: String(audit.metrics.hrPayoutBottleneckCount),
                 })}
               </dd>
             </div>
