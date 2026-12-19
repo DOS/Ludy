@@ -533,7 +533,7 @@ export function RecurringSalesInvoicesPage() {
             <StatCard
               label={t('kpi.monthlyEstimated')}
               value={
-                <MoneyText className="text-base whitespace-normal break-words sm:whitespace-nowrap sm:text-xl lg:text-2xl">
+                <MoneyText className="text-base sm:text-xl lg:text-2xl whitespace-normal break-words sm:whitespace-nowrap">
                   {f.money(monthlyEstimatedVnd, 'VND')}
                 </MoneyText>
               }
