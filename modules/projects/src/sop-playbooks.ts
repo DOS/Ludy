@@ -16,7 +16,9 @@ import {
   SOP_PLAYBOOK_STEP_DESCRIPTION_MAX,
   SOP_PLAYBOOK_STEP_TITLE_MAX,
   SOP_PLAYBOOK_STEPS_MAX,
+  SOP_PLAYBOOK_STEPS_MAX_BYTES,
   auditValue,
+  keyBetween,
   spreadKeys,
   tableWrite,
   todoDueInstant,
@@ -311,10 +313,23 @@ async function loadLiveCountsByMilestone(
   return map;
 }
 
+function serializeValidatedSteps(steps: readonly SopPlaybookStepView[]): string {
+  const json = JSON.stringify(steps);
+  if (Buffer.byteLength(json, 'utf8') > SOP_PLAYBOOK_STEPS_MAX_BYTES) {
+    throw new DomainError(
+      'VALIDATION',
+      422,
+      'Danh sách bước quy trình SOP vượt quá dung lượng tối đa cho phép (128 KB)',
+    );
+  }
+  return json;
+}
+
 function toRunView(row: RawRunRow, liveCounts?: LiveRunCounts): SopPlaybookRunView {
-  const taskCount = liveCounts ? liveCounts.taskCount : Number(row.task_count ?? 0);
-  const doneTaskCount = Math.min(taskCount, liveCounts ? liveCounts.doneTaskCount : Number(row.done_task_count ?? 0));
-  const lateTaskCount = Math.min(taskCount, liveCounts ? liveCounts.lateTaskCount : Number(row.late_task_count ?? 0));
+  const resolved = liveCounts ?? (row.milestone_id !== null ? { taskCount: 0, doneTaskCount: 0, lateTaskCount: 0 } : undefined);
+  const taskCount = resolved ? resolved.taskCount : Number(row.task_count ?? 0);
+  const doneTaskCount = Math.min(taskCount, resolved ? resolved.doneTaskCount : Number(row.done_task_count ?? 0));
+  const lateTaskCount = Math.min(taskCount, resolved ? resolved.lateTaskCount : Number(row.late_task_count ?? 0));
   return {
     id: row.id,
     playbookId: row.playbook_id,
@@ -404,25 +419,30 @@ async function resolveExecutablePositionSet(
   creatorUserId: string | null,
   requestedPositionIds: readonly string[],
 ): Promise<Set<string>> {
-  const unique = [...new Set(requestedPositionIds)];
-  if (unique.length === 0) return new Set();
+  const uniqueSorted = [...new Set(requestedPositionIds)].sort();
+  if (uniqueSorted.length === 0) return new Set();
 
+  // Lock referenced positions in canonical ascending UUID order BEFORE task creation
+  // to prevent multi-position deadlocks (40P01) across concurrent playbook runs and task commands.
   const positions = await trx
     .selectFrom('ludy_kernel.position')
-    .select(['id', 'holder_user_id'])
+    .select(['id', 'holder_user_id', 'status'])
     .where('org_id', '=', orgId)
-    .where('status', '=', 'active')
-    .where('id', 'in', unique)
+    .where('id', 'in', uniqueSorted)
+    .orderBy('id', 'asc')
+    .forUpdate()
     .execute();
 
+  const activePositions = positions.filter((p) => p.status === 'active');
+
   if (targetProject.visibility !== 'private') {
-    return new Set(positions.map((p) => p.id));
+    return new Set(activePositions.map((p) => p.id));
   }
 
   // On private projects, never assign tasks to a position held by a user who is not a member of the project.
   if (targetProject.id === null) {
     return new Set(
-      positions
+      activePositions
         .filter((p) => creatorUserId !== null && p.holder_user_id === creatorUserId)
         .map((p) => p.id),
     );
@@ -435,7 +455,7 @@ async function resolveExecutablePositionSet(
     .execute();
   const memberSet = new Set(members.map((m) => m.user_id));
   return new Set(
-    positions
+    activePositions
       .filter((p) => p.holder_user_id !== null && memberSet.has(p.holder_user_id))
       .map((p) => p.id),
   );
@@ -641,11 +661,13 @@ export const sopPlaybookCreate = defineCommand({
   handler: async (ctx, input): Promise<SopPlaybookMutateResult> => {
     const userId = userOf(ctx.actor);
     const projectId = input.projectId ?? null;
+    let boundProjectVisibility: ProjectVisibility = 'org';
 
     if (projectId !== null) {
       const project = await loadProject(ctx.trx, ctx.orgId, projectId, true);
       assertNotArchived(project);
       assertCanManage(ctx, project, userId);
+      boundProjectVisibility = project.visibility;
     } else {
       assertOrgManager(ctx);
     }
@@ -659,20 +681,25 @@ export const sopPlaybookCreate = defineCommand({
       input.steps !== undefined && input.steps.length > 0
         ? input.steps.map(normalizeStepInput)
         : parseStepsFromNoteBody(sourceNote!.body);
+    const serializedSteps = serializeValidatedSteps(normalizedSteps);
 
     await validateStepSeats(ctx.trx, ctx.orgId, projectId, normalizedSteps);
+
+    // Never persist a private note's UUID/revision on an org-visible playbook (org readers would see it in list/offboarding).
+    const persistSourceNoteRef =
+      sourceNote !== null && (sourceNote.visibility !== 'private' || boundProjectVisibility === 'private');
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.sop_playbook')
       .values({
         org_id: ctx.orgId,
-        source_note_id: sourceNote?.id ?? null,
-        source_note_revision: sourceNote?.revision ?? null,
+        source_note_id: persistSourceNoteRef ? sourceNote!.id : null,
+        source_note_revision: persistSourceNoteRef ? sourceNote!.revision : null,
         project_id: projectId,
         name: input.name.trim(),
         cadence: input.cadence,
         schedule_config: JSON.stringify(input.scheduleConfig ?? {}),
-        steps: JSON.stringify(normalizedSteps),
+        steps: serializedSteps,
         active: true,
         next_run_on: input.nextRunOn ?? null,
         last_run_at: null,
@@ -733,29 +760,60 @@ export const sopPlaybookUpdate = defineCommand({
   writes: PLAYBOOK_WRITE,
   handler: async (ctx, input): Promise<SopPlaybookMutateResult> => {
     const userId = userOf(ctx.actor);
+    if (input.syncFromSourceNote === true && input.steps !== undefined) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Không thể vừa đồng bộ từ ghi chú nguồn vừa gửi danh sách bước thủ công trong cùng một lần cập nhật',
+      );
+    }
     const existing = await loadPlaybookRow(ctx.trx, ctx.orgId, input.playbookId, true);
+
+    const effectiveProjectId = input.projectId !== undefined ? input.projectId : existing.project_id;
+    const isDeactivatingOrUnbindingOnly =
+      input.active === false || (input.projectId !== undefined && input.projectId !== existing.project_id);
 
     if (existing.project_id !== null) {
       const currentProject = await loadProject(ctx.trx, ctx.orgId, existing.project_id, false);
       assertCanManage(ctx, currentProject, userId);
+      if (!isDeactivatingOrUnbindingOnly) {
+        assertNotArchived(currentProject);
+      }
     } else {
       assertOrgManager(ctx);
     }
 
-    const effectiveProjectId = input.projectId !== undefined ? input.projectId : existing.project_id;
+    let movedToOrgVisible = false;
     if (input.projectId !== undefined && input.projectId !== existing.project_id) {
       if (effectiveProjectId !== null) {
         const nextProject = await loadProject(ctx.trx, ctx.orgId, effectiveProjectId, true);
         assertNotArchived(nextProject);
         assertCanManage(ctx, nextProject, userId);
+        movedToOrgVisible = nextProject.visibility !== 'private';
       } else {
         assertOrgManager(ctx);
+        movedToOrgVisible = true;
       }
     }
 
     let syncedNote: Note | null = null;
     let nextSteps = parseStoredSteps(existing.steps);
+    let nextSourceNoteId = existing.source_note_id;
     let nextSourceNoteRevision = existing.source_note_revision;
+
+    if (movedToOrgVisible && nextSourceNoteId !== null && ctx.installed('notes')) {
+      // Do not expose a private source note UUID when moving a playbook from a private project to an org-visible scope.
+      try {
+        const noteCheck = await ctx.query<Note>('notes.note.get', { noteId: nextSourceNoteId });
+        if (noteCheck.status !== 'ok' || noteCheck.value.visibility === 'private') {
+          nextSourceNoteId = null;
+          nextSourceNoteRevision = null;
+        }
+      } catch {
+        nextSourceNoteId = null;
+        nextSourceNoteRevision = null;
+      }
+    }
 
     if (input.syncFromSourceNote === true) {
       if (existing.source_note_id === null) {
@@ -763,12 +821,14 @@ export const sopPlaybookUpdate = defineCommand({
       }
       syncedNote = await loadReadableNote(ctx, existing.source_note_id);
       nextSteps = parseStepsFromNoteBody(syncedNote.body, nextSteps);
-      nextSourceNoteRevision = syncedNote.revision;
+      nextSourceNoteRevision = nextSourceNoteId !== null ? syncedNote.revision : null;
     }
 
     if (input.steps !== undefined) {
       nextSteps = input.steps.map(normalizeStepInput);
     }
+
+    const serializedSteps = serializeValidatedSteps(nextSteps);
 
     if (input.steps !== undefined || input.syncFromSourceNote === true || input.projectId !== undefined) {
       await validateStepSeats(ctx.trx, ctx.orgId, effectiveProjectId, nextSteps);
@@ -792,7 +852,8 @@ export const sopPlaybookUpdate = defineCommand({
           input.scheduleConfig !== undefined
             ? JSON.stringify(input.scheduleConfig)
             : JSON.stringify(parseScheduleConfig(existing.schedule_config)),
-        steps: JSON.stringify(nextSteps),
+        steps: serializedSteps,
+        source_note_id: nextSourceNoteId,
         source_note_revision: nextSourceNoteRevision,
         active: nextActive,
         next_run_on: nextRunOn,
@@ -1097,11 +1158,18 @@ export const sopPlaybookRunNow = defineCommand({
     );
 
     // Create kernel tasks BEFORE locking/inserting ludy_projects.project so position -> project lock order stays uniform.
+    // Note (Refs #10092): user runs go through ctx.run('kernel.task.create'); system runs insert into ludy_kernel.task
+    // directly because kernel.task.create currently enforces requireUser(ctx), and Slice 2 will add recurring scheduler wakeup.
     const createdTaskIds: string[] = [];
+    const assignedTaskPairs: Array<{ taskId: string; positionId: string }> = [];
     for (let i = 0; i < steps.length; i += 1) {
       const step = steps[i]!;
       const dueOn = stepDueDates[i]!;
-      const dueIso = todoDueInstant(dueOn, '23:59', DEFAULT_TIME_ZONE);
+      const dueDate = todoDueInstant(dueOn, '23:59', DEFAULT_TIME_ZONE);
+      if (Number.isNaN(dueDate.getTime())) {
+        throw new DomainError('VALIDATION', 422, 'Ngày đến hạn tính từ quy trình SOP không hợp lệ');
+      }
+      const dueIso = dueDate.toISOString();
       const assigneePositionId =
         step.defaultAssigneePositionId !== null && validPositionSet.has(step.defaultAssigneePositionId)
           ? step.defaultAssigneePositionId
@@ -1118,6 +1186,9 @@ export const sopPlaybookRunNow = defineCommand({
         checklist,
       });
       createdTaskIds.push(taskId);
+      if (assigneePositionId !== null) {
+        assignedTaskPairs.push({ taskId, positionId: assigneePositionId });
+      }
     }
 
     // Lock existing target project (re-validating non-archived + manage permission) or spawn a new project now.
@@ -1128,6 +1199,28 @@ export const sopPlaybookRunNow = defineCommand({
       assertNotArchived(lockedProject);
       if (!isSystem) {
         assertCanManage(ctx, lockedProject, userId!);
+      }
+      // Under the project lock, re-validate private-project membership so a concurrent projects.member.remove
+      // cannot leave a newly created private-project task assigned to a removed non-member's seat.
+      if (lockedProject.visibility === 'private' && assignedTaskPairs.length > 0) {
+        const recheckedSeats = await resolveExecutablePositionSet(
+          ctx.trx,
+          ctx.orgId,
+          lockedProject,
+          userId,
+          assignedTaskPairs.map((p) => p.positionId),
+        );
+        const staleTaskIds = assignedTaskPairs
+          .filter((p) => !recheckedSeats.has(p.positionId))
+          .map((p) => p.taskId);
+        if (staleTaskIds.length > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.task')
+            .set({ assignee_position_id: null, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', 'in', staleTaskIds)
+            .execute();
+        }
       }
       targetProject = lockedProject;
     } else {
@@ -1210,12 +1303,33 @@ export const sopPlaybookRunNow = defineCommand({
       .returning('id')
       .executeTakeFirstOrThrow();
 
-    const [columns, allocatedNumbers] = await Promise.all([
+    const [columns, allocatedNumbers, maxSortKeyRow] = await Promise.all([
       loadProjectColumns(ctx.trx, ctx.orgId, targetProject.id, false),
       allocateProjectTaskNumbers(ctx.trx, ctx.orgId, targetProject.id, createdTaskIds.length, ctx.now),
+      ctx.trx
+        .selectFrom('ludy_projects.project_task')
+        .select('sort_key')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', targetProject.id)
+        .where('sort_key', 'is not', null)
+        .orderBy('sort_key', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
     ]);
     const todoColumnId = columns.length > 0 ? resolveTaskColumnId(columns, null, 'todo') : null;
-    const taskKeys = spreadKeys(createdTaskIds.length);
+    const existingMaxKey = maxSortKeyRow?.sort_key ?? null;
+    let taskKeys: string[];
+    if (existingMaxKey === null || existingMaxKey.length >= 160) {
+      taskKeys = spreadKeys(createdTaskIds.length);
+    } else {
+      taskKeys = [];
+      let cursor: string | null = existingMaxKey;
+      for (let i = 0; i < createdTaskIds.length; i += 1) {
+        const nextKey = keyBetween(cursor, null);
+        taskKeys.push(nextKey);
+        cursor = nextKey;
+      }
+    }
 
     await ctx.trx
       .insertInto('ludy_projects.project_task')
@@ -1352,7 +1466,7 @@ export const sopPlaybookRunNow = defineCommand({
     return {
       created: true,
       deduplicated: false,
-      run: toRunView(insertedRun),
+      run: toRunView(insertedRun, { taskCount: createdTaskIds.length, doneTaskCount: 0, lateTaskCount: 0 }),
       targetProjectId: targetProject.id,
       spawnedProject,
       milestoneId: createdMilestone.id,

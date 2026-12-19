@@ -76,6 +76,9 @@ function parseIsoCalendarDate(raw: string): { year: number; month: number; day: 
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
+  if (year < 1000 || year > 9999) {
+    throw new Error(`Date has invalid year: ${raw}`);
+  }
   if (month < 1 || month > 12) {
     throw new Error(`Date has invalid month: ${raw}`);
   }
@@ -104,6 +107,9 @@ export function isVietnamPublicHoliday(dateOn: string, extraHolidayDates?: Reado
   if (extraHolidayDates?.has(normalized)) return true;
   let dates = holidayDateCache.get(parsed.year);
   if (!dates) {
+    if (holidayDateCache.size >= 64) {
+      holidayDateCache.clear();
+    }
     dates = new Set(vietnamPublicHolidays(parsed.year).map((h) => h.date));
     holidayDateCache.set(parsed.year, dates);
   }

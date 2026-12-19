@@ -216,6 +216,16 @@ describe('Deterministic SOP Markdown step parser (#10092)', () => {
     expect(cappedStep.steps[0]?.checklistItems).toHaveLength(SOP_STEP_CHECKLIST_ITEMS_MAX);
   });
 
+  it('handles adversarial heading whitespace in linear time without ReDoS backtracking', () => {
+    const adversarial = `# a${' '.repeat(50_000)}!\n- [ ] Real step`;
+    const started = Date.now();
+    const parsed = parseSopMarkdownSteps(adversarial);
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(parsed.strategy).toBe('checklist');
+    expect(parsed.steps).toHaveLength(1);
+    expect(parsed.steps[0]?.title).toBe('Real step');
+  });
+
   it('infers deterministic relative working days from VN and EN timing hints', () => {
     expect(inferRelativeWorkingDays('Chuẩn bị hồ sơ (D-3)', 1)).toBe(-3);
     expect(inferRelativeWorkingDays('Gửi báo cáo T+4', 1)).toBe(4);

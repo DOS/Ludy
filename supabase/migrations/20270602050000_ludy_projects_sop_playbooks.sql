@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS ludy_projects.sop_playbook (
     pg_catalog.jsonb_typeof(schedule_config) = 'object'
     AND pg_catalog.octet_length(schedule_config::text) <= 8192
   ),
-  steps jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (
+  steps jsonb NOT NULL CHECK (
     pg_catalog.jsonb_typeof(steps) = 'array'
     AND pg_catalog.jsonb_array_length(steps) BETWEEN 1 AND 100
     AND pg_catalog.octet_length(steps::text) <= 131072
@@ -74,7 +74,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.sop_playbook TO ludy
 
 CREATE OR REPLACE FUNCTION ludy_projects.sop_playbook_immutable_guard() RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
@@ -112,7 +112,8 @@ BEGIN
     INTO v_is_template
     FROM ludy_projects.project p
    WHERE p.org_id = NEW.org_id
-     AND p.id = NEW.project_id;
+     AND p.id = NEW.project_id
+     FOR SHARE;
   IF v_is_template IS TRUE THEN
     RAISE EXCEPTION 'SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
@@ -293,7 +294,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_projects.sop_playbook_run TO 
 
 CREATE OR REPLACE FUNCTION ludy_projects.sop_playbook_run_immutable_guard() RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
@@ -330,7 +331,8 @@ BEGIN
     INTO v_is_template
     FROM ludy_projects.project p
    WHERE p.org_id = NEW.org_id
-     AND p.id = NEW.target_project_id;
+     AND p.id = NEW.target_project_id
+     FOR SHARE;
   IF v_is_template IS TRUE THEN
     RAISE EXCEPTION 'SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
@@ -372,6 +374,16 @@ CREATE POLICY sop_playbook_run_owner_insert ON ludy_projects.sop_playbook_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND ludy_projects.project_owner_write_allowed(sop_playbook_run.org_id, sop_playbook_run.target_project_id)
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_projects.sop_playbook sp
+         WHERE sp.org_id = sop_playbook_run.org_id
+           AND sp.id = sop_playbook_run.playbook_id
+           AND (
+             (sp.project_id IS NULL AND (SELECT ludy_kernel.ctx_role()) IN ('owner', 'admin'))
+             OR sp.project_id = sop_playbook_run.target_project_id
+           )
+      )
     )
   );
 
@@ -383,6 +395,12 @@ CREATE POLICY sop_playbook_run_owner_update ON ludy_projects.sop_playbook_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND ludy_projects.project_owner_write_allowed(sop_playbook_run.org_id, sop_playbook_run.target_project_id)
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_projects.sop_playbook sp
+         WHERE sp.org_id = sop_playbook_run.org_id
+           AND sp.id = sop_playbook_run.playbook_id
+      )
     )
   )
   WITH CHECK (
@@ -390,6 +408,16 @@ CREATE POLICY sop_playbook_run_owner_update ON ludy_projects.sop_playbook_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND ludy_projects.project_owner_write_allowed(sop_playbook_run.org_id, sop_playbook_run.target_project_id)
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_projects.sop_playbook sp
+         WHERE sp.org_id = sop_playbook_run.org_id
+           AND sp.id = sop_playbook_run.playbook_id
+           AND (
+             (sp.project_id IS NULL AND (SELECT ludy_kernel.ctx_role()) IN ('owner', 'admin'))
+             OR sp.project_id = sop_playbook_run.target_project_id
+           )
+      )
     )
   );
 
@@ -401,6 +429,12 @@ CREATE POLICY sop_playbook_run_owner_delete ON ludy_projects.sop_playbook_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND ludy_projects.project_owner_write_allowed(sop_playbook_run.org_id, sop_playbook_run.target_project_id)
+      AND EXISTS (
+        SELECT 1
+          FROM ludy_projects.sop_playbook sp
+         WHERE sp.org_id = sop_playbook_run.org_id
+           AND sp.id = sop_playbook_run.playbook_id
+      )
     )
   );
 

@@ -554,7 +554,21 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
       query(orgA.orgId, memberA.userId, 'projects.sop_playbook.preview_from_note', { noteId: privateSop.noteId }),
     ).rejects.toMatchObject({ status: 404 });
 
-    // Owner creates and runs playbook from their own private note -> audit_event masks private note ID!
+    // Creating an org-wide playbook from a private note takes a one-time snapshot and NEVER persists the private note UUID.
+    const orgWideFromPrivate = await exec<SopPlaybookMutateResult>(
+      orgA.orgId,
+      ownerA.userId,
+      'projects.sop_playbook.create',
+      {
+        name: 'Snapshot từ ghi chú riêng tư',
+        sourceNoteId: privateSop.noteId,
+      },
+    );
+    expect(orgWideFromPrivate.playbook.sourceNoteId).toBeNull();
+    expect(orgWideFromPrivate.playbook.sourceNoteRevision).toBeNull();
+    expect(orgWideFromPrivate.playbook.steps).toHaveLength(2);
+
+    // Owner creates and runs private-project playbook from their own private note -> audit_event masks private note ID!
     const fromPrivateNote = await exec<SopPlaybookMutateResult>(
       orgA.orgId,
       ownerA.userId,
@@ -565,6 +579,7 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
         projectId: privateProjectId,
       },
     );
+    expect(fromPrivateNote.playbook.sourceNoteId).toBe(privateSop.noteId);
     await exec<SopPlaybookRunNowResult>(orgA.orgId, ownerA.userId, 'projects.sop_playbook.run_now', {
       playbookId: fromPrivateNote.playbook.id,
       runKey: 'priv-01',
@@ -668,12 +683,49 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
     expect(JSON.stringify(afterErase.rows[0]?.steps)).not.toContain('pii.test@example.vn');
 
     // 8) ludy_kernel.org_purge cleanly deletes sop_playbook_run and sop_playbook (including NULL project_id)
+    const dayMs = 86_400_000;
     await withAdmin(async (c) => {
-      await c.query(
-        `UPDATE ludy_kernel.tenant SET status = 'archived', purge_after = pg_catalog.now() - interval '1 day' WHERE org_id = $1`,
-        [orgA.orgId],
+      await c.query('BEGIN');
+      try {
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA.orgId]);
+        await c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                  ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+          [
+            orgA.orgId,
+            new Date(Date.now() - 36 * dayMs),
+            ownerA.userId,
+            randomUUID(),
+            '0'.repeat(64),
+            new Date(Date.now() - 31 * dayMs),
+            randomUUID(),
+          ],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const wc = await workerPool.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA.orgId]);
+      const purgeRes = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        `SELECT outcome, counts FROM ludy_kernel.org_purge(30)`,
       );
-      await c.query(`SELECT ludy_kernel.org_purge(10)`);
+      expect(purgeRes.rows[0]?.outcome).toBe('ok');
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_projects.sop_playbook_run']).toBeGreaterThanOrEqual(2);
+      expect(purgeRes.rows[0]?.counts.deleted['ludy_projects.sop_playbook']).toBeGreaterThanOrEqual(4);
+      await wc.query('COMMIT');
+    } finally {
+      wc.release();
+    }
+
+    await withAdmin(async (c) => {
       const leftPlaybooks = await c.query<{ c: string }>(
         `SELECT count(*)::text AS c FROM ludy_projects.sop_playbook WHERE org_id = $1`,
         [orgA.orgId],

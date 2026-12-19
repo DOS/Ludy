@@ -26,11 +26,35 @@ export interface ParsedSopPlaybookPreview {
   truncated: boolean;
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/;
+const HEADING_RE = /^(#{1,6})[ \t]+(.+)$/;
 const CHECKBOX_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.+)$/;
 const NUMBERED_RE = /^(\s*)(\d+)[.)]\s+(.+)$/;
 const BULLET_RE = /^(\s*)[-*+]\s+(.+)$/;
-const FENCE_RE = /^\s*(?:```|~~~)/;
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})/;
+
+function stripTrailingAtxHashes(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === ' ' || raw[end - 1] === '\t')) end -= 1;
+  let hashEnd = end;
+  while (hashEnd > 0 && raw[hashEnd - 1] === '#') hashEnd -= 1;
+  // Closing ATX hashes only count when preceded by whitespace or at start of heading text
+  if (hashEnd < end && (hashEnd === 0 || raw[hashEnd - 1] === ' ' || raw[hashEnd - 1] === '\t')) {
+    end = hashEnd;
+    while (end > 0 && (raw[end - 1] === ' ' || raw[end - 1] === '\t')) end -= 1;
+  }
+  return raw.slice(0, end);
+}
+
+function leadingIndent(raw: string): number {
+  let count = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === ' ') count += 1;
+    else if (ch === '\t') count += 2;
+    else break;
+  }
+  return count;
+}
 
 // Non-backtracking single-token timing hints found in Vietnamese & English SME SOP templates.
 const D_OFFSET_RE = /\(\s*[dDtT]\s*([+-])\s*(\d{1,3})\s*\)|\b[dDtT]([+-])(\d{1,3})\b/;
@@ -242,22 +266,44 @@ function collectLines(markdown: string): RawLine[] {
   const bounded = markdown.length > SOP_PARSER_MAX_INPUT_BYTES ? markdown.slice(0, SOP_PARSER_MAX_INPUT_BYTES) : markdown;
   const lines = bounded.split(/\r?\n/);
   const out: RawLine[] = [];
-  let inFence = false;
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
   let currentSection: string | null = null;
   let currentSectionLevel = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i] ?? '';
-    if (FENCE_RE.test(raw)) {
-      inFence = !inFence;
+    const trimmed = raw.trim();
+    if (fenceChar !== null) {
+      // Closing fence: same char, at least opening length, optional surrounding spaces only
+      if (trimmed.length >= fenceLen) {
+        let allSame = true;
+        for (let k = 0; k < trimmed.length; k += 1) {
+          if (trimmed[k] !== fenceChar) {
+            allSame = false;
+            break;
+          }
+        }
+        if (allSame) {
+          fenceChar = null;
+          fenceLen = 0;
+        }
+      }
       continue;
     }
-    if (inFence) continue;
 
-    const h = HEADING_RE.exec(raw.trim());
+    const fenceOpen = FENCE_OPEN_RE.exec(raw);
+    if (fenceOpen) {
+      const marker = fenceOpen[1] ?? '';
+      fenceChar = marker[0] === '~' ? '~' : '`';
+      fenceLen = marker.length;
+      continue;
+    }
+
+    const h = HEADING_RE.exec(trimmed);
     if (h) {
       const level = (h[1] ?? '').length;
-      const headingText = stripInlineMarkdown(h[2] ?? '');
+      const headingText = stripInlineMarkdown(stripTrailingAtxHashes(h[2] ?? ''));
       if (level >= 2 && headingText) {
         currentSection = headingText;
         currentSectionLevel = level;
@@ -321,8 +367,7 @@ function extractChecklistDrafts(lines: readonly RawLine[]): DraftStep[] {
           continue;
         }
       }
-      const leadingSpaces = entry.raw.length - entry.raw.trimStart().length;
-      if (leadingSpaces > currentIndent) {
+      if (leadingIndent(entry.raw) > currentIndent) {
         current.descriptionParts.push(trimmed);
         continue;
       }
@@ -384,8 +429,7 @@ function extractNumberedDrafts(lines: readonly RawLine[]): DraftStep[] {
           continue;
         }
       }
-      const leadingSpaces = entry.raw.length - entry.raw.trimStart().length;
-      if (leadingSpaces > currentIndent) {
+      if (leadingIndent(entry.raw) > currentIndent) {
         current.descriptionParts.push(trimmed);
         continue;
       }
@@ -406,7 +450,7 @@ function extractSectionDrafts(lines: readonly RawLine[]): DraftStep[] {
     const h = HEADING_RE.exec(trimmed);
     if (h) {
       const level = (h[1] ?? '').length;
-      const headingText = stripInlineMarkdown(h[2] ?? '');
+      const headingText = stripInlineMarkdown(stripTrailingAtxHashes(h[2] ?? ''));
       if (level >= 2 && headingText && !isMetadataHeading(headingText)) {
         current = {
           title: headingText,
