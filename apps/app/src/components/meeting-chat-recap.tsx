@@ -3,7 +3,7 @@
 //   - the list built in code ("• title (owner, date)") shows with AI off, and is what an AI answer that fails a check falls back to;
 //   - "Nhờ AI viết lại" has the caller's own coworker word it (the answer is checked line by line in code; nothing is stored);
 //   - "Ngắn hơn" asks for at most three lines.
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import type { ChatRecapAnswer, ChatRecapStatus } from '@ludy/kernel-contract';
@@ -14,7 +14,7 @@ import { Label } from '@ludy/ui/components/label';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
-import { errorMessage, orpc } from '../lib/api.ts';
+import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import { countLinesAndChars } from '../lib/meeting-minutes-workbench.ts';
 import { execCopyFallback } from '../lib/meeting-recap-digest-workbench.ts';
@@ -36,11 +36,13 @@ const CHAT_RECAP_RUN_CODES = [
 export const chatRecapRunCodeOf = (code: string | null): (typeof CHAT_RECAP_RUN_CODES)[number] | 'default' =>
   CHAT_RECAP_RUN_CODES.find((c) => c === code) ?? 'default';
 
-/** Puts the recap on the clipboard, one line to a line; false when the clipboard is missing or refuses (the lines stay on the screen to select). */
+/** Puts the recap on the clipboard, one line to a line; false when empty or when the clipboard is missing or refuses (the lines stay on the screen to select). */
 export async function copyRecap(lines: readonly string[], clipboard: Pick<Clipboard, 'writeText'> | undefined): Promise<boolean> {
+  const text = lines.join('\n');
+  if (text.trim() === '') return false;
   if (!clipboard?.writeText) return false;
   try {
-    await clipboard.writeText(lines.join('\n'));
+    await clipboard.writeText(text);
     return true;
   } catch {
     return false;
@@ -83,9 +85,10 @@ export function ChatRecapBody({
 }: ChatRecapBodyProps) {
   const t = useTranslations('meetings.chatRecap');
   const f = useFormat();
+  const editorId = useId();
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const resolvedTextareaRef = textareaRef ?? internalTextareaRef;
-  const [selectAnnouncement, setSelectAnnouncement] = useState<string | null>(null);
+  const [selectCount, setSelectCount] = useState(0);
   // The checked AI wording when there is one; otherwise the list built in code (an answer that fell back is that list, for the length asked then).
   const lines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
   const generatedText = lines.join('\n');
@@ -98,7 +101,7 @@ export function ChatRecapBody({
   const blockedKey = status.reason === 'forbidden' ? 'blockedForbidden' : status.reason === 'paused' ? 'blockedPaused' : status.reason === 'budget' ? 'blockedBudget' : null;
 
   useEffect(() => {
-    setSelectAnnouncement(null);
+    setSelectCount(0);
   }, [previewText, copied, copyFailed, running]);
 
   useEffect(() => {
@@ -119,21 +122,21 @@ export function ChatRecapBody({
       </p>
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label htmlFor="chat-recap-editor">{t('editorLabel')}</Label>
+          <Label htmlFor={editorId}>{t('editorLabel')}</Label>
           <span className="text-xs tabular-nums text-muted-foreground" data-testid="chat-recap-stats">
             {t('stats', { lines: stats.lines, chars: stats.chars })}
           </span>
         </div>
         <Textarea
           ref={resolvedTextareaRef}
-          id="chat-recap-editor"
+          id={editorId}
           data-testid="chat-recap-lines"
           rows={Math.min(12, Math.max(4, stats.lines || 4))}
           value={previewText}
           readOnly={!onEdit || running}
           onChange={(e) => onEdit?.(e.target.value)}
           onKeyDown={(e) => {
-            if (isImeComposing(e)) return;
+            if (running || isImeComposing(e)) return;
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && previewText.trim() !== '') {
               e.preventDefault();
               onCopy();
@@ -160,7 +163,7 @@ export function ChatRecapBody({
             const el = resolvedTextareaRef.current;
             el?.focus?.();
             el?.select?.();
-            setSelectAnnouncement(t('selectedStatus'));
+            setSelectCount((c) => c + 1);
           }}
           data-testid="chat-recap-select-all"
         >
@@ -187,12 +190,14 @@ export function ChatRecapBody({
           </span>
         )}
       </div>
-      <div role="status" aria-live="polite" className="space-y-1 empty:hidden">
+      <div role="status" aria-live="polite" className="space-y-1 empty:hidden" data-testid="chat-recap-status">
         {copied && <span className="sr-only" data-testid="chat-recap-copied-status">{t('copied')}</span>}
-        {selectAnnouncement !== null && <span className="sr-only" data-testid="chat-recap-select-status">{selectAnnouncement}</span>}
+        {selectCount > 0 && (
+          <span key={selectCount} className="sr-only" data-testid="chat-recap-select-status">
+            {t('selectedStatus')}
+          </span>
+        )}
         {running && <p className="text-xs text-muted-foreground">{t('running')}</p>}
-        {copyFailed && <ErrorText>{t('copyError')}</ErrorText>}
-        {error !== null && <ErrorText>{error}</ErrorText>}
         {fellBack && answer?.errorCode ? <p className="text-xs text-muted-foreground" data-testid="chat-recap-code">{t(`codes.${chatRecapRunCodeOf(answer.errorCode)}`)}</p> : null}
         {blockedKey !== null && !status.available && (
           <p className="text-xs text-muted-foreground" data-testid="chat-recap-blocked">
@@ -200,8 +205,28 @@ export function ChatRecapBody({
           </p>
         )}
       </div>
+      {(copyFailed || error !== null) && (
+        <div className="space-y-1" data-testid="chat-recap-errors">
+          {copyFailed && <ErrorText>{t('copyError')}</ErrorText>}
+          {error !== null && <ErrorText>{error}</ErrorText>}
+        </div>
+      )}
     </div>
   );
+}
+
+interface ChatRecapRunVars {
+  meetingId: string;
+  shorter: boolean;
+  epoch: number;
+}
+
+interface ChatRecapRunResult {
+  meetingId: string;
+  shorter: boolean;
+  epoch: number;
+  answer?: ChatRecapAnswer;
+  error?: unknown;
 }
 
 /** The recap button and its dialog on the page of a published meeting, for any reader of its minutes (the recorder too). */
@@ -211,6 +236,8 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   const statusQuery = useQuery({ ...orpc.meetings.chatRecap.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const [open, setOpen] = useState(false);
   const [shorter, setShorter] = useState(false);
+  const [activeEpoch, setActiveEpoch] = useState(0);
+  const [runResult, setRunResult] = useState<ChatRecapRunResult | null>(null);
   const [editState, setEditState] = useState<{ meetingId: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -218,10 +245,16 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copySeqRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const askInFlightRef = useRef(false);
+  const runEpochRef = useRef(0);
   const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const prevMeetingIdRef = useRef(meetingId);
 
   const clearCopyFeedback = () => {
     copySeqRef.current += 1;
+    copyInFlightRef.current = false;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -231,14 +264,28 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   };
 
   const run = useMutation({
-    mutationFn: (input: { meetingId: string; shorter: boolean }) =>
+    mutationFn: (input: ChatRecapRunVars) =>
       orpc.meetings.chatRecap.write.call({ meetingId: input.meetingId, shorter: input.shorter }),
     onSuccess: (res, vars) => {
-      if (!mountedRef.current || vars.meetingId !== meetingIdRef.current) return;
+      if (!mountedRef.current || vars.meetingId !== meetingIdRef.current || vars.epoch !== runEpochRef.current) return;
+      setRunResult({ meetingId: vars.meetingId, shorter: vars.shorter, epoch: vars.epoch, answer: res });
       if (res.state === 'written') {
         setEditState(null);
         clearCopyFeedback();
       }
+    },
+    onError: (err, vars) => {
+      if (!mountedRef.current || vars.meetingId !== meetingIdRef.current || vars.epoch !== runEpochRef.current) return;
+      setRunResult({ meetingId: vars.meetingId, shorter: vars.shorter, epoch: vars.epoch, error: err });
+    },
+    onSettled: (_data, _error, vars) => {
+      if (runEpochRef.current === vars.epoch) {
+        askInFlightRef.current = false;
+      }
+      void queryClient.invalidateQueries({
+        queryKey: orpc.meetings.chatRecap.status.queryKey({ input: { meetingId: vars.meetingId } }),
+        exact: true,
+      });
     },
   });
   const runResetRef = useRef(run.reset);
@@ -248,7 +295,10 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      runEpochRef.current += 1;
+      askInFlightRef.current = false;
       copySeqRef.current += 1;
+      copyInFlightRef.current = false;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -257,11 +307,17 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
   }, []);
 
   useEffect(() => {
-    meetingIdRef.current = meetingId;
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    runEpochRef.current += 1;
+    setActiveEpoch(runEpochRef.current);
+    askInFlightRef.current = false;
+    setRunResult(null);
     setOpen(false);
     setShorter(false);
     setEditState(null);
     copySeqRef.current += 1;
+    copyInFlightRef.current = false;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -273,27 +329,40 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
 
   const status = statusQuery.data;
   // Nothing to recap (not published, redacted, no decision or item left after the contact rule), or the status cannot be read: no button.
-  if (!status || !status.ready) return null;
+  if (!status || status.meetingId !== meetingId || !status.ready) return null;
 
-  // Scope mutation and edit state synchronously to the active meetingId so switching meetings never leaks prior state.
-  const isCurrentRun = run.variables?.meetingId === meetingId;
-  const answer = isCurrentRun ? run.data : undefined;
+  // Scope mutation and edit state synchronously to the active meetingId, length mode, and request epoch so switching meetings or toggling shorter never leaks prior state.
+  const isCurrentRun =
+    run.variables?.meetingId === meetingId &&
+    run.variables?.shorter === shorter &&
+    run.variables?.epoch === activeEpoch;
+  const isCurrentResult =
+    runResult !== null &&
+    runResult.meetingId === meetingId &&
+    runResult.shorter === shorter &&
+    runResult.epoch === activeEpoch;
+  const answer = isCurrentResult ? runResult.answer : undefined;
   const running = isCurrentRun && run.isPending;
-  const runError = isCurrentRun && run.error ? errorMessage(run.error) : null;
+  const runError = isCurrentResult && runResult.error !== undefined ? errorMessage(runResult.error) : null;
   const editedText = editState?.meetingId === meetingId ? editState.text : null;
   const generatedLines = answer?.state === 'written' ? answer.lines : shorter ? status.shortLines : status.lines;
   const generatedText = generatedLines.join('\n');
   const previewText = editedText ?? generatedText;
-  const ask = (nextShorter: boolean) => run.mutate({ meetingId, shorter: nextShorter });
+  const ask = (nextShorter: boolean) => {
+    if (!mountedRef.current || !status.available || askInFlightRef.current) return;
+    askInFlightRef.current = true;
+    const epoch = ++runEpochRef.current;
+    setActiveEpoch(epoch);
+    setRunResult(null);
+    run.mutate({ meetingId, shorter: nextShorter, epoch });
+  };
   return (
     <section className="space-y-2" data-testid="meeting-chat-recap" aria-label={t('open')}>
       <Dialog
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          if (next) {
-            clearCopyFeedback();
-          }
+          clearCopyFeedback();
         }}
       >
         <DialogTrigger render={<Button size="sm" variant="outline" className="max-md:min-h-11" data-testid="chat-recap-open" />}>{t('open')}</DialogTrigger>
@@ -322,38 +391,51 @@ export function MeetingChatRecap({ meetingId }: { meetingId: string }) {
             }}
             onAsk={() => ask(shorter)}
             onToggleShorter={() => {
+              const wasAskInFlight = askInFlightRef.current;
               const next = !shorter;
+              const shouldReask = answer?.state === 'written' && status.available && !wasAskInFlight;
+              const nextEpoch = ++runEpochRef.current;
+              askInFlightRef.current = false;
+              setActiveEpoch(nextEpoch);
+              setRunResult(null);
+              run.reset();
               setShorter(next);
               setEditState(null);
               clearCopyFeedback();
-              // An AI wording on the screen is asked again for the other length; the code-built list just switches.
-              if (answer && answer.state === 'written') ask(next);
+              // An AI wording on the screen is asked again for the other length only when AI is still available; the code-built list just switches.
+              if (shouldReask) ask(next);
             }}
             onCopy={() => {
-              if (previewText.trim() === '') return;
+              if (previewText.trim() === '' || copyInFlightRef.current) return;
+              copyInFlightRef.current = true;
               const seq = ++copySeqRef.current;
               void copyText(previewText, {
                 clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
                 execCopy: () => execCopyFallback(previewText, textareaRef.current),
-              }).then((ok) => {
-                if (!mountedRef.current || copySeqRef.current !== seq) return;
-                if (copyTimerRef.current !== null) {
-                  clearTimeout(copyTimerRef.current);
-                  copyTimerRef.current = null;
-                }
-                setCopied(ok);
-                setCopyFailed(!ok);
-                if (ok) {
-                  copyTimerRef.current = setTimeout(() => {
-                    if (!mountedRef.current || copySeqRef.current !== seq) return;
-                    setCopied(false);
+              })
+                .catch(() => false)
+                .then((ok) => {
+                  if (copySeqRef.current === seq) {
+                    copyInFlightRef.current = false;
+                  }
+                  if (!mountedRef.current || copySeqRef.current !== seq) return;
+                  if (copyTimerRef.current !== null) {
+                    clearTimeout(copyTimerRef.current);
                     copyTimerRef.current = null;
-                  }, 2500);
-                } else {
-                  textareaRef.current?.focus?.();
-                  textareaRef.current?.select?.();
-                }
-              });
+                  }
+                  setCopied(ok);
+                  setCopyFailed(!ok);
+                  if (ok) {
+                    copyTimerRef.current = setTimeout(() => {
+                      if (!mountedRef.current || copySeqRef.current !== seq) return;
+                      setCopied(false);
+                      copyTimerRef.current = null;
+                    }, 2500);
+                  } else {
+                    textareaRef.current?.focus?.();
+                    textareaRef.current?.select?.();
+                  }
+                });
             }}
           />
         </DialogContent>
