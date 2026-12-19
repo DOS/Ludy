@@ -566,7 +566,7 @@ describe('Wave 33D S2 SSR UI rendering: Weekly Matrix, Finance & HR dialogs, Tim
     const gridData: ProjectTimeWeeklyGridResult = {
       weekStartOn,
       weekEndOn: days[6]!,
-      days,
+      days: [...days],
       timeZone: tz,
       userId: USER_A_ID,
       userDisplayName: 'Minh Anh',
@@ -680,6 +680,7 @@ describe('Wave 33D S2 SSR UI rendering: Weekly Matrix, Finance & HR dialogs, Tim
     expect(html).toContain('data-testid="timesheet-batch-reject-toggle-btn"');
     expect(html).toContain('data-testid="timesheet-deleted-draft-banner"');
     expect(html).toContain('Gỡ liên kết nháp đã xóa');
+    expect(html).toContain('data-testid="timesheet-open-finance-draft-btn"');
     expect(html).toContain('data-testid="timesheet-member-filter"');
 
     // Non-manager hides member selector and batch approve/reject buttons

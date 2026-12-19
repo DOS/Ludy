@@ -153,6 +153,8 @@ export function ProjectWeeklyTimesheetCard({
   contextRef.current = contextKey;
 
   const cellButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const skipNextBlurRef = useRef(false);
+  const cellSubmitInFlightRef = useRef(false);
   const cellEditIdemRef = useRef(createTimeEntryIdempotencyTracker());
   const batchSubmitIdemRef = useRef(createTimeEntryIdempotencyTracker());
   const batchApproveIdemRef = useRef(createTimeEntryIdempotencyTracker());
@@ -171,6 +173,8 @@ export function ProjectWeeklyTimesheetCard({
     setAddedRows([]);
     setAddRowTaskId('__project__');
     setEditingCell(null);
+    skipNextBlurRef.current = false;
+    cellSubmitInFlightRef.current = false;
     setRejectOpen(false);
     setRejectionNote('');
     setRejectionNoteError(false);
@@ -183,6 +187,8 @@ export function ProjectWeeklyTimesheetCard({
 
   useEffect(() => {
     setEditingCell(null);
+    skipNextBlurRef.current = false;
+    cellSubmitInFlightRef.current = false;
     setRejectOpen(false);
     setRejectionNote('');
     setRejectionNoteError(false);
@@ -249,6 +255,9 @@ export function ProjectWeeklyTimesheetCard({
         invalidateTimesheetQueries();
         onEntriesMutated?.();
       },
+      onSettled: () => {
+        cellSubmitInFlightRef.current = false;
+      },
     }),
   );
 
@@ -262,6 +271,9 @@ export function ProjectWeeklyTimesheetCard({
         setActionNotice(null);
         invalidateTimesheetQueries();
         onEntriesMutated?.();
+      },
+      onSettled: () => {
+        cellSubmitInFlightRef.current = false;
       },
     }),
   );
@@ -390,15 +402,19 @@ export function ProjectWeeklyTimesheetCard({
     [allGridEntries],
   );
 
-  const deletedDraftEntryIds = useMemo(
+  const deletedDraftWeekEntries = useMemo(
     () =>
       gridData
         ? allGridEntries
             .filter((e) => isFinanceDraftMissingOrDeleted(e, gridData.financeEnabled))
             .slice(0, PROJECT_TIMESHEET_BATCH_MAX)
-            .map((e) => e.id)
         : [],
     [allGridEntries, gridData],
+  );
+
+  const deletedDraftEntryIds = useMemo(
+    () => deletedDraftWeekEntries.map((e) => e.id),
+    [deletedDraftWeekEntries],
   );
 
   const approvedBillableUnbilledWeekEntries = useMemo(
@@ -413,6 +429,15 @@ export function ProjectWeeklyTimesheetCard({
       ),
     [allGridEntries],
   );
+
+  const financeDialogWeekEntries = useMemo(() => {
+    if (deletedDraftWeekEntries.length === 0) return approvedBillableUnbilledWeekEntries;
+    const seen = new Set(approvedBillableUnbilledWeekEntries.map((e) => e.id));
+    return [
+      ...approvedBillableUnbilledWeekEntries,
+      ...deletedDraftWeekEntries.filter((e) => !seen.has(e.id)),
+    ];
+  }, [approvedBillableUnbilledWeekEntries, deletedDraftWeekEntries]);
 
   const approvedHrEligibleWeekEntries = useMemo(
     () =>
@@ -453,6 +478,8 @@ export function ProjectWeeklyTimesheetCard({
   const openInlineEdit = (rowIndex: number, dayIndex: number, row: ProjectTimeWeeklyGridRow) => {
     const cell = row.days[dayIndex];
     if (!cell || !canInlineEditCell(cell.entries)) return;
+    skipNextBlurRef.current = false;
+    cellSubmitInFlightRef.current = false;
     cellEditIdemRef.current.rotate();
     const singleDraft =
       cell.entries.length === 1 && !cell.entries[0]!.running && !isTimeEntryLockedForEdit(cell.entries[0]!)
@@ -504,7 +531,7 @@ export function ProjectWeeklyTimesheetCard({
   };
 
   const commitInlineEdit = () => {
-    if (!editingCell || cellBusy || !canWrite || gridQuery.isPlaceholderData) return;
+    if (!editingCell || cellBusy || cellSubmitInFlightRef.current || !canWrite || gridQuery.isPlaceholderData) return;
     const parsed = parseTimesheetDurationToMinutes(editingCell.draft);
     if (!parsed.ok) {
       if (parsed.reason === 'empty') {
@@ -527,6 +554,7 @@ export function ProjectWeeklyTimesheetCard({
       return;
     }
 
+    cellSubmitInFlightRef.current = true;
     const idempotencyKey = cellEditIdemRef.current.current();
     if (editingCell.targetEntryId) {
       updateTimeMutation.mutate({
@@ -551,6 +579,7 @@ export function ProjectWeeklyTimesheetCard({
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
+      skipNextBlurRef.current = true;
       const target = editingCell;
       setEditingCell(null);
       if (target) {
@@ -807,14 +836,16 @@ export function ProjectWeeklyTimesheetCard({
               variant="outline"
               size="sm"
               className="min-h-11 shrink-0"
+              disabled={unmarkDraftMutation.isPending || gridQuery.isPlaceholderData}
               loading={unmarkDraftMutation.isPending}
-              onClick={() =>
+              onClick={() => {
+                if (unmarkDraftMutation.isPending || gridQuery.isPlaceholderData) return;
                 unmarkDraftMutation.mutate({
                   projectId,
                   entryIds: deletedDraftEntryIds,
                   idempotencyKey: unmarkDraftIdemRef.current.current(),
-                })
-              }
+                });
+              }}
               data-testid="timesheet-recover-deleted-draft-btn"
             >
               {t('recoverDeletedDraftBtn')}
@@ -924,7 +955,11 @@ export function ProjectWeeklyTimesheetCard({
                                 }}
                                 onKeyDown={handleInlineInputKeyDown}
                                 onBlur={() => {
-                                  if (!cellBusy) {
+                                  if (skipNextBlurRef.current) {
+                                    skipNextBlurRef.current = false;
+                                    return;
+                                  }
+                                  if (!cellBusy && !cellSubmitInFlightRef.current) {
                                     commitInlineEdit();
                                   }
                                 }}
@@ -1069,15 +1104,22 @@ export function ProjectWeeklyTimesheetCard({
 
         {canManageProject && canWrite && (
           <div className="flex flex-wrap items-center gap-2">
-            {onOpenFinanceDraft && approvedBillableUnbilledWeekEntries.length > 0 && (
+            {onOpenFinanceDraft && financeDialogWeekEntries.length > 0 && (
               <Button
                 type="button"
                 variant="outline"
                 className="min-h-11 text-xs"
-                onClick={() => onOpenFinanceDraft(approvedBillableUnbilledWeekEntries)}
+                disabled={gridQuery.isPlaceholderData}
+                onClick={() => onOpenFinanceDraft(financeDialogWeekEntries)}
                 data-testid="timesheet-open-finance-draft-btn"
               >
-                {t('openFinanceDraftBtn', { count: String(approvedBillableUnbilledWeekEntries.length) })}
+                {t('openFinanceDraftBtn', {
+                  count: String(
+                    approvedBillableUnbilledWeekEntries.length > 0
+                      ? approvedBillableUnbilledWeekEntries.length
+                      : deletedDraftWeekEntries.length,
+                  ),
+                })}
               </Button>
             )}
             {onOpenHrPayout && approvedHrEligibleWeekEntries.length > 0 && (
@@ -1085,6 +1127,7 @@ export function ProjectWeeklyTimesheetCard({
                 type="button"
                 variant="outline"
                 className="min-h-11 text-xs"
+                disabled={gridQuery.isPlaceholderData}
                 onClick={() => onOpenHrPayout(approvedHrEligibleWeekEntries)}
                 data-testid="timesheet-open-hr-payout-btn"
               >
