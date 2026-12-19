@@ -69,6 +69,7 @@ import {
   projectPortalDocRequestCommands,
   projectPortalDocRequestQueries,
 } from './portal-doc-requests.ts';
+import { projectPortalDocReminderQueries } from './portal-doc-reminder.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import { sealEphemeralOtpCode } from './roadmap-mail.ts';
 
@@ -3401,4 +3402,5 @@ export const projectPortalQueries = [
   projectPortalFeedbackDigestSource,
   projectPortalFeedbackReplyDraftSource,
   ...projectPortalDocRequestQueries,
+  ...projectPortalDocReminderQueries,
 ] as const;

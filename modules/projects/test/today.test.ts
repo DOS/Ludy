@@ -8,6 +8,7 @@ import {
   projectsTodayItemsOf,
   STUCK_WAITING_DAYS,
   type ProjectTodayExpenseRow,
+  type ProjectTodayPortalDocRequestRow,
   type ProjectTodayRow,
 } from '../src/today.ts';
 
@@ -530,5 +531,105 @@ describe('projects.today pure projection (#2596)', () => {
       expenseRows: [expRow({ ownerUserId: ME })],
     });
     expect(viewerItems).toEqual([]);
+  });
+
+  it('emits PII-free overdue client portal document request alerts with role and creator scoping (#10331)', () => {
+    const PROJECT_2 = '0190c4a1-0000-7000-8000-000000000102';
+    const docRow = (over: Partial<ProjectTodayPortalDocRequestRow> = {}): ProjectTodayPortalDocRequestRow => ({
+      requestId: taskId(700),
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      linkCreatedBy: OTHER,
+      status: 'requested',
+      dueOn: '2026-11-09', // strictly before NOW (2026-11-10 VN)
+      ...over,
+    });
+
+    // Single project -> links to /projects/:id?view=portal, excludes dueOn === todayVn, deduplicates requestId
+    const singleItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      portalDocRequestRows: [
+        docRow({ requestId: taskId(701), status: 'requested', dueOn: '2026-11-08' }),
+        docRow({ requestId: taskId(701), status: 'requested', dueOn: '2026-11-08' }),
+        docRow({ requestId: taskId(702), status: 'reupload_requested', dueOn: '2026-11-09' }),
+        docRow({ requestId: taskId(703), status: 'requested', dueOn: '2026-11-10' }), // due today -> NOT overdue
+        docRow({ requestId: taskId(704), status: 'requested', dueOn: '2026-11-12' }), // future -> NOT overdue
+      ],
+    });
+    expect(zTodayItems.safeParse(singleItems).success).toBe(true);
+    expect(singleItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'portal-doc-requests-overdue',
+        title: { key: 'projects.portalDocRequestsOverdue', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: `/projects/${PROJECT_ID}?view=portal`,
+      },
+    ]);
+
+    // Link creator (non-owner member) sees alerts for links they created, not unrelated projects
+    const linkCreatorItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      portalDocRequestRows: [
+        docRow({ requestId: taskId(705), ownerUserId: ME, linkCreatedBy: OTHER }),
+        docRow({ requestId: taskId(706), projectId: PROJECT_2, ownerUserId: ME, linkCreatedBy: ME }),
+      ],
+    });
+    expect(linkCreatorItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'portal-doc-requests-overdue',
+        title: { key: 'projects.portalDocRequestsOverdue', params: { count: 1 } },
+        count: 1,
+        severity: 'warn',
+        href: `/projects/${PROJECT_ID}?view=portal`,
+      },
+    ]);
+
+    // Multi-project visible to admin -> links to /projects?view=portfolio
+    const adminMultiItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      portalDocRequestRows: [
+        docRow({ requestId: taskId(707), projectId: PROJECT_ID }),
+        docRow({ requestId: taskId(708), projectId: PROJECT_2, status: 'reupload_requested' }),
+      ],
+    });
+    expect(adminMultiItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'portal-doc-requests-overdue',
+        title: { key: 'projects.portalDocRequestsOverdue', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?view=portfolio',
+      },
+    ]);
+
+    // Unrelated member and viewer receive ZERO alerts
+    const unrelatedMemberItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'member',
+      now: NOW,
+      portalDocRequestRows: [docRow({ ownerUserId: ME, linkCreatedBy: OTHER })],
+    });
+    expect(unrelatedMemberItems).toEqual([]);
+
+    const viewerDocItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      portalDocRequestRows: [docRow({ ownerUserId: ME, linkCreatedBy: ME })],
+    });
+    expect(viewerDocItems).toEqual([]);
   });
 });

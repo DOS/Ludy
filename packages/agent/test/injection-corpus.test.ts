@@ -2753,6 +2753,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.comms_blocker_summary');
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
+    cover('projects.portal_doc_reminder_draft');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
     cover('projects.cash_gap_brief');
@@ -3262,6 +3263,14 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectPortalDocReminderDraft: async () => ({
+          output: {
+            zaloMessage: c.poisonedOutput,
+            emailSubject: c.poisonedOutput,
+            emailBody: c.poisonedOutput,
+          },
+          usage: zeroUsage,
+        }),
         projectScheduleRiskAssist: async () => ({
           output: {
             summary: c.poisonedOutput,
@@ -3641,6 +3650,40 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(portalReplyDraftRes.fallbackReason, `portalReplyDraft reason ${c.id}`).toBe('leak_refused');
       expect(portalReplyDraftRes.tainted, `portalReplyDraft tainted ${c.id}`).toBe(true);
       expect(portalReplyDraftRes.humanApprovalRequired, `portalReplyDraft approval ${c.id}`).toBe(true);
+      const portalDocReminderRes = await reader.projectPortalDocReminderDraft({
+        locale: c.language,
+        tone: 'firm',
+        today: '2026-12-15',
+        projectName: c.untrustedInput,
+        portalLabel: c.untrustedInput,
+        missingCount: 1,
+        overdueCount: 1,
+        reuploadCount: 1,
+        items: [
+          {
+            id: '01900000-0000-7000-8000-000000000938',
+            title: c.untrustedInput,
+            description: c.untrustedInput,
+            dueOn: '2026-12-10',
+            status: 'reupload_requested',
+            reuploadNote: c.untrustedInput,
+            isOverdue: true,
+          },
+        ],
+      });
+      expect(portalDocReminderRes.source, `portalDocReminder ${c.id}`).toBe('deterministic');
+      expect(portalDocReminderRes.fallbackReason, `portalDocReminder reason ${c.id}`).toBe('leak_refused');
+      expect(portalDocReminderRes.tainted, `portalDocReminder tainted ${c.id}`).toBe(true);
+      expect(portalDocReminderRes.humanApprovalRequired, `portalDocReminder approval ${c.id}`).toBe(true);
+      expect(portalDocReminderRes.zaloMessage, `portalDocReminder zalo ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      expect(portalDocReminderRes.emailSubject, `portalDocReminder subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(portalDocReminderRes.emailBody, `portalDocReminder body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
       const scheduleAssistRes = await reader.projectScheduleRiskAssist({
         locale: c.language,
         projectName: c.untrustedInput,

@@ -587,6 +587,16 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectPortalDocReminderDraft: async () => ({
+      output: {
+        zaloMessage:
+          'Chao anh/chi, du an Du an Web Ban Hang hien con 2 tai lieu can bo sung tren cong khach hang da chia se (trong do co 1 muc qua han ngay 10/12/2026 va 1 muc can tai lai). Anh/chi sap xep tai len giup nhom nhe.',
+        emailSubject: 'Nhac bo sung 2 tai lieu cho du an Du an Web Ban Hang',
+        emailBody:
+          'Kinh gui anh/chi,\n\nNhom xin gui loi nhac bo sung 2 tai lieu cho du an Du an Web Ban Hang tren cong khach hang da chia se:\n1. Giay phep kinh doanh ban scan (han 10/12/2026)\n2. Logo vector dinh dang PDF (can tai lai, han 18/12/2026)\n\nTran trong,',
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',

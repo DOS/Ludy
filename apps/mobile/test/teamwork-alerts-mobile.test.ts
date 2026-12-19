@@ -881,6 +881,7 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.retainerRenewalDue',
       'projects.expensesMissingVoucher',
       'projects.expensesUnbilledPassthrough',
+      'projects.portalDocRequestsOverdue',
       'projects.more',
     ];
 
@@ -897,6 +898,7 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       expect(isManagerOnlyProjectTodayKey(managerKey)).toBe(true);
     }
     expect(isManagerOnlyProjectTodayKey('projects.taskOverdueDays')).toBe(false);
+    expect(isManagerOnlyProjectTodayKey('projects.portalDocRequestsOverdue')).toBe(false);
 
     const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).sort();
     const enKeys = Object.keys(TEAMWORK_MESSAGES_EN).sort();

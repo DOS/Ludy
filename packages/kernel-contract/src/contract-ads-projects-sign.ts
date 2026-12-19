@@ -509,6 +509,8 @@ import {
   zProjectPortalDocRequestListInput,
   zProjectPortalDocRequestListResult,
   zProjectPortalDocRequestMutateResult,
+  zProjectPortalDocRequestReminderDraftInput,
+  zProjectPortalDocRequestReminderDraftResult,
   zProjectPortalDocRequestReviewInput,
   zProjectPortalFeedbackConvertToTaskInput,
   zProjectPortalFeedbackConvertToTaskResult,
@@ -1715,6 +1717,9 @@ export const projectsContract = {
       delete: oc
         .input(zProjectPortalDocRequestDeleteInput.extend({ idempotencyKey: zId }))
         .output(zProjectPortalDocRequestDeleteResult),
+      reminderDraft: oc
+        .input(zProjectPortalDocRequestReminderDraftInput)
+        .output(zProjectPortalDocRequestReminderDraftResult),
     },
   },
   intakeForms: {
