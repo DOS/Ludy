@@ -690,7 +690,7 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
         title: 'Org-visible SOP',
         visibility: 'org',
         docKind: 'sop',
-        sopStatus: 'approved',
+        sopStatus: 'active',
         body: '- [ ] Bước công khai 1',
       },
     );
