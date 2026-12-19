@@ -64,12 +64,30 @@ export function isReservedSingleModifierShortcut(accelerator: string): boolean {
     .split('+')
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
-  if (parts.length !== 2) return false;
-  const mod = parts[0]!.toLowerCase();
-  const key = parts[1]!.toUpperCase();
-  const isPrimaryMod =
-    mod === 'commandorcontrol' || mod === 'cmdorctrl' || mod === 'command' || mod === 'cmd' || mod === 'control' || mod === 'ctrl';
-  return isPrimaryMod && RESERVED_SINGLE_MOD_KEYS.has(key);
+  if (parts.length < 2) return false;
+  const key = parts[parts.length - 1]!.toUpperCase();
+  if (!RESERVED_SINGLE_MOD_KEYS.has(key)) return false;
+
+  const modTokens = parts.slice(0, -1);
+  const isSinglePrimaryOnPlatform = (isMac: boolean): boolean => {
+    const mods = new Set(
+      modTokens.map((raw) => {
+        const lower = raw.toLowerCase();
+        if (lower === 'commandorcontrol' || lower === 'cmdorctrl') return isMac ? 'command' : 'control';
+        if (lower === 'command' || lower === 'cmd') return 'command';
+        if (lower === 'control' || lower === 'ctrl') return 'control';
+        if (lower === 'meta' || lower === 'super') return 'super';
+        if (lower === 'alt' || lower === 'option') return 'alt';
+        if (lower === 'shift') return 'shift';
+        return lower;
+      }),
+    );
+    if (mods.size !== 1) return false;
+    const [onlyMod] = mods;
+    return onlyMod === 'command' || onlyMod === 'control' || onlyMod === 'super';
+  };
+
+  return isSinglePrimaryOnPlatform(true) || isSinglePrimaryOnPlatform(false);
 }
 
 function isImeComposing(event: KeyboardEvent): boolean {
@@ -93,7 +111,7 @@ export function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
   let main: string | null = null;
   if (/^[A-Za-z0-9]$/.test(raw)) main = raw.toUpperCase();
   else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(raw)) main = raw.toUpperCase();
-  else if (raw === ' ') main = 'Space';
+  else if (raw === ' ' || raw === 'Spacebar' || event.code === 'Space') main = 'Space';
   else if (typeof event.code === 'string') {
     const keyMatch = /^Key([A-Z])$/.exec(event.code);
     const digitMatch = /^Digit([0-9])$/.exec(event.code);
@@ -223,6 +241,7 @@ interface ShortcutFieldController {
   setDisabled(disabled: boolean): void;
   clearInvalid(): void;
   markInvalid(): void;
+  dispose(): void;
 }
 
 function createShortcutFieldController(options: {
@@ -231,13 +250,15 @@ function createShortcutFieldController(options: {
   inputEl: HTMLInputElement | null;
   resetBtn: HTMLButtonElement | null;
   initialDefault: string;
+  canEdit: () => boolean;
   onChange: () => void;
 }): ShortcutFieldController {
-  const { id, label, inputEl, resetBtn, onChange } = options;
+  const { id, label, inputEl, resetBtn, canEdit, onChange } = options;
   let defaultAcc = options.initialDefault;
   let currentPlatform = 'win32';
   let lastCanonicalAcc = options.initialDefault;
   let lastDisplayedAcc = formatAcceleratorLabel(options.initialDefault, currentPlatform);
+  let fieldDisposed = false;
 
   const resetToDefault = (): void => {
     lastCanonicalAcc = defaultAcc;
@@ -248,7 +269,8 @@ function createShortcutFieldController(options: {
     }
   };
 
-  inputEl?.addEventListener('keydown', (event) => {
+  const onKeydown = (event: KeyboardEvent) => {
+    if (fieldDisposed || !canEdit()) return;
     if (isImeComposing(event)) return;
     if (event.key === 'Tab' || event.key === 'Escape' || event.key === 'Enter') return;
     if (event.key === 'Backspace' || event.key === 'Delete') return;
@@ -261,21 +283,29 @@ function createShortcutFieldController(options: {
       event.preventDefault();
       lastCanonicalAcc = captured;
       lastDisplayedAcc = formatAcceleratorLabel(captured, currentPlatform);
-      inputEl.value = lastDisplayedAcc;
-      inputEl.removeAttribute?.('aria-invalid');
+      if (inputEl) {
+        inputEl.value = lastDisplayedAcc;
+        inputEl.removeAttribute?.('aria-invalid');
+      }
       onChange();
     }
-  });
+  };
 
-  inputEl?.addEventListener('input', () => {
-    inputEl.removeAttribute?.('aria-invalid');
+  const onInput = () => {
+    if (fieldDisposed || !canEdit()) return;
+    inputEl?.removeAttribute?.('aria-invalid');
     onChange();
-  });
+  };
 
-  resetBtn?.addEventListener('click', () => {
+  const onResetClick = () => {
+    if (fieldDisposed || !canEdit()) return;
     resetToDefault();
     onChange();
-  });
+  };
+
+  inputEl?.addEventListener('keydown', onKeydown);
+  inputEl?.addEventListener('input', onInput);
+  resetBtn?.addEventListener('click', onResetClick);
 
   return {
     id,
@@ -318,6 +348,13 @@ function createShortcutFieldController(options: {
       inputEl?.setAttribute?.('aria-invalid', 'true');
       inputEl?.focus?.();
     },
+    dispose() {
+      if (fieldDisposed) return;
+      fieldDisposed = true;
+      inputEl?.removeEventListener?.('keydown', onKeydown);
+      inputEl?.removeEventListener?.('input', onInput);
+      resetBtn?.removeEventListener?.('click', onResetClick);
+    },
   };
 }
 
@@ -328,15 +365,20 @@ export function bootSettingsUi(): void {
   let currentPlatform = 'win32';
   let busy = false;
   let signedIn = false;
+  let notificationsAvailable = false;
+  let notesAvailable = false;
+  let lastServerRecordingHotkeysEnabled = false;
   let dirty = false;
   let activeScopeKey: string | null = null;
   let saveSeq = 0;
   let receivedPushedState = false;
   let initialFocusApplied = false;
   let disposed = false;
+  const inFlightActions = new Set<string>();
   const markDirty = () => {
     dirty = true;
   };
+  const canEdit = () => !disposed && signedIn && !busy;
 
   const headingEl = document.getElementById('settings-heading') as HTMLHeadingElement;
   const accountEl = document.getElementById('settings-account')!;
@@ -368,6 +410,23 @@ export function bootSettingsUi(): void {
 
   let allFields: ShortcutFieldController[] = [];
 
+  const setError = (msg: string | null) => {
+    if (msg) {
+      errorBox.textContent = msg;
+      errorBox.classList.remove('hidden');
+      statusBox.textContent = '';
+      statusBox.classList.add('hidden');
+    } else {
+      errorBox.textContent = '';
+      errorBox.classList.add('hidden');
+    }
+  };
+
+  const clearStatus = () => {
+    statusBox.textContent = '';
+    statusBox.classList.add('hidden');
+  };
+
   const updateHotkeyConflictPreview = (): ShortcutConflictPreview | null => {
     if (!signedIn) {
       for (const field of allFields) field.clearInvalid();
@@ -398,10 +457,18 @@ export function bootSettingsUi(): void {
   };
 
   const onShortcutChange = () => {
+    if (!canEdit()) return;
     markDirty();
     setError(null);
-    statusBox.classList.add('hidden');
+    clearStatus();
     updateHotkeyConflictPreview();
+  };
+
+  const onToggleChange = () => {
+    if (!canEdit()) return;
+    markDirty();
+    setError(null);
+    clearStatus();
   };
 
   const quickAddField = createShortcutFieldController({
@@ -410,6 +477,7 @@ export function bootSettingsUi(): void {
     inputEl: shortcutInput,
     resetBtn: shortcutResetBtn,
     initialDefault: 'CommandOrControl+Shift+L',
+    canEdit,
     onChange: onShortcutChange,
   });
   const recordingBookmarkField = createShortcutFieldController({
@@ -418,6 +486,7 @@ export function bootSettingsUi(): void {
     inputEl: recordingBookmarkInput,
     resetBtn: recordingBookmarkResetBtn,
     initialDefault: DEFAULT_REC_BOOKMARK_ACC,
+    canEdit,
     onChange: onShortcutChange,
   });
   const recordingNoteField = createShortcutFieldController({
@@ -426,6 +495,7 @@ export function bootSettingsUi(): void {
     inputEl: recordingNoteInput,
     resetBtn: recordingNoteResetBtn,
     initialDefault: DEFAULT_REC_NOTE_ACC,
+    canEdit,
     onChange: onShortcutChange,
   });
   const recordingPauseField = createShortcutFieldController({
@@ -434,27 +504,58 @@ export function bootSettingsUi(): void {
     inputEl: recordingPauseInput,
     resetBtn: recordingPauseResetBtn,
     initialDefault: DEFAULT_REC_PAUSE_ACC,
+    canEdit,
     onChange: onShortcutChange,
   });
+  const fieldControllers: ShortcutFieldController[] = [
+    quickAddField,
+    recordingBookmarkField,
+    recordingNoteField,
+    recordingPauseField,
+  ];
   const hasRecordingSection = Boolean(
     recordingHotkeysToggle && recordingBookmarkInput && recordingNoteInput && recordingPauseInput,
   );
-  allFields = hasRecordingSection
-    ? [quickAddField, recordingBookmarkField, recordingNoteField, recordingPauseField]
-    : [quickAddField];
+  allFields = hasRecordingSection ? fieldControllers : [quickAddField];
 
-  const setError = (msg: string | null) => {
-    if (msg) {
-      errorBox.textContent = msg;
-      errorBox.classList.remove('hidden');
-      statusBox.classList.add('hidden');
+  const syncControlDisabledState = () => {
+    const editable = signedIn && !busy;
+    notifyToggle.disabled = !editable || !notificationsAvailable;
+    openWebNotifyBtn.disabled = !signedIn;
+    quickAddToggle.disabled = !editable || !notesAvailable;
+    if (recordingHotkeysToggle) {
+      recordingHotkeysToggle.disabled = !editable;
+    }
+    for (const field of fieldControllers) {
+      field.setDisabled(!editable);
+    }
+    saveBtn.disabled = !editable;
+    if (busy) {
+      saveBtn.setAttribute?.('aria-busy', 'true');
     } else {
-      errorBox.textContent = '';
-      errorBox.classList.add('hidden');
+      saveBtn.removeAttribute?.('aria-busy');
+    }
+    if (resetAllHotkeysBtn) {
+      resetAllHotkeysBtn.disabled = !editable;
     }
   };
 
-  const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean } = {}) => {
+  const runBridgeAction = (key: string, fn: () => Promise<void> | void): void => {
+    if (disposed || inFlightActions.has(key)) return;
+    inFlightActions.add(key);
+    void new Promise<void>((resolve) => {
+      resolve(fn());
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        inFlightActions.delete(key);
+      });
+  };
+
+  const renderState = (
+    state: SettingsViewState,
+    options: { preserveEdits?: boolean; saveError?: string | undefined } = {},
+  ) => {
     const nextScopeKey = scopeKeyFor(state);
     const scopeChanged = activeScopeKey !== nextScopeKey;
     const isSignedIn = Boolean(state.orgSlug);
@@ -464,16 +565,20 @@ export function bootSettingsUi(): void {
     if (resetTransientState) {
       dirty = false;
       busy = false;
+      lastServerRecordingHotkeysEnabled = false;
       saveSeq += 1;
       setError(null);
-      statusBox.textContent = '';
-      statusBox.classList.add('hidden');
+      clearStatus();
       for (const field of allFields) field.clearInvalid();
     }
 
     const preserveEdits = options.preserveEdits === true && isSignedIn && !scopeChanged;
+    const prevServerRecordingHotkeysEnabled = lastServerRecordingHotkeysEnabled;
+    lastServerRecordingHotkeysEnabled = state.recordingHotkeysEnabled === true;
     currentPlatform = state.platform;
     signedIn = isSignedIn;
+    notificationsAvailable = Boolean(state.notificationsAvailable);
+    notesAvailable = Boolean(state.notesAvailable);
     const osName = state.platform === 'darwin' ? 'macOS' : 'Windows';
     if (state.orgSlug) {
       const parts = [`Tổ chức: ${state.orgSlug}`, `Hệ điều hành: ${osName}`];
@@ -494,38 +599,41 @@ export function bootSettingsUi(): void {
       if (recordingHotkeysToggle) {
         recordingHotkeysToggle.checked = state.recordingHotkeysEnabled === true;
       }
-    } else if (state.shortcutError && !state.quickAddEnabled) {
-      quickAddToggle.checked = false;
+    } else {
+      if (state.shortcutError && !state.quickAddEnabled) {
+        quickAddToggle.checked = false;
+      }
+      if (
+        recordingHotkeysToggle &&
+        state.recordingHotkeyError &&
+        state.recordingHotkeysEnabled === false &&
+        (prevServerRecordingHotkeysEnabled || (options.saveError !== undefined && options.saveError === state.recordingHotkeyError))
+      ) {
+        recordingHotkeysToggle.checked = false;
+      }
     }
 
-    notifyToggle.disabled = !state.orgSlug || !state.notificationsAvailable;
-    openWebNotifyBtn.disabled = !state.orgSlug;
-
-    quickAddToggle.disabled = !state.orgSlug || !state.notesAvailable;
-    quickAddField.sync(state.quickAddAccelerator, state.defaultAccelerator, currentPlatform, !state.orgSlug, preserveEdits);
-
-    if (recordingHotkeysToggle) {
-      recordingHotkeysToggle.disabled = !state.orgSlug;
-    }
+    const fieldDisabled = !signedIn || busy;
+    quickAddField.sync(state.quickAddAccelerator, state.defaultAccelerator, currentPlatform, fieldDisabled, preserveEdits);
     recordingBookmarkField.sync(
       state.recordingBookmarkAccelerator ?? DEFAULT_REC_BOOKMARK_ACC,
       state.defaultRecordingBookmarkAccelerator ?? DEFAULT_REC_BOOKMARK_ACC,
       currentPlatform,
-      !state.orgSlug,
+      fieldDisabled,
       preserveEdits,
     );
     recordingNoteField.sync(
       state.recordingNoteAccelerator ?? DEFAULT_REC_NOTE_ACC,
       state.defaultRecordingNoteAccelerator ?? DEFAULT_REC_NOTE_ACC,
       currentPlatform,
-      !state.orgSlug,
+      fieldDisabled,
       preserveEdits,
     );
     recordingPauseField.sync(
       state.recordingPauseAccelerator ?? DEFAULT_REC_PAUSE_ACC,
       state.defaultRecordingPauseAccelerator ?? DEFAULT_REC_PAUSE_ACC,
       currentPlatform,
-      !state.orgSlug,
+      fieldDisabled,
       preserveEdits,
     );
 
@@ -551,10 +659,7 @@ export function bootSettingsUi(): void {
       }
     }
 
-    saveBtn.disabled = busy || !state.orgSlug;
-    if (resetAllHotkeysBtn) {
-      resetAllHotkeysBtn.disabled = busy || !state.orgSlug;
-    }
+    syncControlDisabledState();
 
     if (state.shortcutError) {
       shortcutErrorBox.textContent = state.shortcutError;
@@ -569,12 +674,12 @@ export function bootSettingsUi(): void {
     }
   };
 
-  notifyToggle.addEventListener('change', markDirty);
-  quickAddToggle.addEventListener('change', markDirty);
-  recordingHotkeysToggle?.addEventListener('change', markDirty);
+  notifyToggle.addEventListener('change', onToggleChange);
+  quickAddToggle.addEventListener('change', onToggleChange);
+  recordingHotkeysToggle?.addEventListener('change', onToggleChange);
 
-  resetAllHotkeysBtn?.addEventListener('click', () => {
-    if (!signedIn || busy) return;
+  const onResetAllClick = () => {
+    if (!canEdit()) return;
     for (const field of allFields) {
       field.resetToDefault();
     }
@@ -583,27 +688,41 @@ export function bootSettingsUi(): void {
     updateHotkeyConflictPreview();
     statusBox.textContent = 'Đã khôi phục tất cả phím tắt về mặc định. Nhấn Lưu cài đặt để áp dụng.';
     statusBox.classList.remove('hidden');
-  });
+  };
+  resetAllHotkeysBtn?.addEventListener('click', onResetAllClick);
 
-  openWebNotifyBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsOpenWebNotifications()).catch(() => undefined));
-  reconnectBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsReconnect()).catch(() => undefined));
-  closeBtn.addEventListener('click', () => void Promise.resolve(bridge.settingsClose()).catch(() => undefined));
+  const onOpenWebNotifyClick = () => {
+    if (disposed || !signedIn) return;
+    runBridgeAction('open-web-notify', () => bridge.settingsOpenWebNotifications());
+  };
+  const onReconnectClick = () => {
+    if (disposed) return;
+    runBridgeAction('reconnect', () => bridge.settingsReconnect());
+  };
+  const onCloseClick = () => {
+    if (disposed) return;
+    runBridgeAction('close', () => bridge.settingsClose());
+  };
+  openWebNotifyBtn.addEventListener('click', onOpenWebNotifyClick);
+  reconnectBtn.addEventListener('click', onReconnectClick);
+  closeBtn.addEventListener('click', onCloseClick);
 
   const onWindowKeydown = (event: KeyboardEvent) => {
     if (disposed || isImeComposing(event) || event.repeat || busy) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      void Promise.resolve(bridge.settingsClose()).catch(() => undefined);
+      runBridgeAction('close', () => bridge.settingsClose());
     }
   };
   window.addEventListener('keydown', onWindowKeydown);
 
-  form.addEventListener('submit', async (event) => {
+  const onFormSubmit = async (event: Event) => {
+    if (disposed) return;
     event.preventDefault();
     if (busy) return;
     for (const field of allFields) field.clearInvalid();
     setError(null);
-    statusBox.classList.add('hidden');
+    clearStatus();
 
     if (!signedIn) {
       setError('Bạn chưa đăng nhập vào Ludy.');
@@ -625,8 +744,7 @@ export function bootSettingsUi(): void {
     const reqScope = activeScopeKey;
     const reqSeq = ++saveSeq;
     busy = true;
-    saveBtn.disabled = true;
-    if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = true;
+    syncControlDisabledState();
     try {
       const res = await bridge.settingsSave({
         notificationsEnabled: notifyToggle.checked,
@@ -642,14 +760,22 @@ export function bootSettingsUi(): void {
           : {}),
       });
       if (disposed || reqScope !== activeScopeKey || reqSeq !== saveSeq) return;
+      if (!res || typeof res !== 'object' || Array.isArray(res)) {
+        setError('Không lưu được cài đặt. Hãy thử lại.');
+        return;
+      }
+      const validResState =
+        res.state && typeof res.state === 'object' && !Array.isArray(res.state) ? res.state : null;
       if (!res.ok) {
-        if (res.state) {
-          const resScope = scopeKeyFor(res.state);
-          renderState(res.state, { preserveEdits: dirty });
-          if (resScope !== reqScope || !res.state.orgSlug) {
+        if (validResState) {
+          const resScope = scopeKeyFor(validResState);
+          renderState(validResState, { preserveEdits: dirty, saveError: res.error });
+          if (resScope !== reqScope || !validResState.orgSlug) {
             return;
           }
         }
+        busy = false;
+        syncControlDisabledState();
         const msg = res.error ?? 'Không lưu được cài đặt.';
         if (/^Phím tắt Đánh dấu\b/i.test(msg) && hasRecordingSection) {
           recordingBookmarkField.markInvalid();
@@ -663,10 +789,10 @@ export function bootSettingsUi(): void {
         setError(msg);
         return;
       }
-      if (res.state) {
-        const resScope = scopeKeyFor(res.state);
-        renderState(res.state, { preserveEdits: false });
-        if (resScope !== reqScope || !res.state.orgSlug) return;
+      if (validResState) {
+        const resScope = scopeKeyFor(validResState);
+        renderState(validResState, { preserveEdits: false });
+        if (resScope !== reqScope || !validResState.orgSlug) return;
       }
       dirty = false;
       statusBox.textContent = 'Đã lưu cài đặt.';
@@ -677,11 +803,11 @@ export function bootSettingsUi(): void {
     } finally {
       if (!disposed && reqScope === activeScopeKey && reqSeq === saveSeq) {
         busy = false;
-        saveBtn.disabled = !signedIn;
-        if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = !signedIn;
+        syncControlDisabledState();
       }
     }
-  });
+  };
+  form.addEventListener('submit', onFormSubmit);
 
   const applyInitialFocus = () => {
     if (initialFocusApplied) return;
@@ -698,18 +824,34 @@ export function bootSettingsUi(): void {
   };
 
   const unsubscribeState = bridge.onSettingsState((state) => {
-    if (disposed) return;
+    if (disposed || !state || typeof state !== 'object' || Array.isArray(state)) return;
     receivedPushedState = true;
-    renderState(state, { preserveEdits: dirty });
+    renderState(state, { preserveEdits: dirty || busy });
     applyInitialFocus();
   });
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    inFlightActions.clear();
     if (typeof unsubscribeState === 'function') {
-      unsubscribeState();
+      try {
+        unsubscribeState();
+      } catch {
+        // Ignore teardown errors from preload bridge.
+      }
     }
+    for (const field of fieldControllers) {
+      field.dispose();
+    }
+    notifyToggle.removeEventListener?.('change', onToggleChange);
+    quickAddToggle.removeEventListener?.('change', onToggleChange);
+    recordingHotkeysToggle?.removeEventListener?.('change', onToggleChange);
+    resetAllHotkeysBtn?.removeEventListener?.('click', onResetAllClick);
+    openWebNotifyBtn.removeEventListener?.('click', onOpenWebNotifyClick);
+    reconnectBtn.removeEventListener?.('click', onReconnectClick);
+    closeBtn.removeEventListener?.('click', onCloseClick);
+    form.removeEventListener?.('submit', onFormSubmit);
     window.removeEventListener?.('keydown', onWindowKeydown);
     window.removeEventListener?.('pagehide', dispose);
     window.removeEventListener?.('beforeunload', dispose);
@@ -717,15 +859,18 @@ export function bootSettingsUi(): void {
   window.addEventListener?.('pagehide', dispose);
   window.addEventListener?.('beforeunload', dispose);
 
-  void bridge
-    .settingsInit()
+  void Promise.resolve()
+    .then(() => {
+      if (disposed) return null;
+      return bridge.settingsInit();
+    })
     .then((state) => {
       if (disposed) return;
       if (receivedPushedState) {
         applyInitialFocus();
         return;
       }
-      if (!state) {
+      if (!state || typeof state !== 'object' || Array.isArray(state)) {
         throw new Error('EMPTY_SETTINGS_STATE');
       }
       dirty = false;
@@ -734,13 +879,11 @@ export function bootSettingsUi(): void {
     })
     .catch(() => {
       if (disposed || receivedPushedState) return;
-      notifyToggle.disabled = true;
-      openWebNotifyBtn.disabled = true;
-      quickAddToggle.disabled = true;
-      if (recordingHotkeysToggle) recordingHotkeysToggle.disabled = true;
-      for (const field of allFields) field.setDisabled(true);
-      saveBtn.disabled = true;
-      if (resetAllHotkeysBtn) resetAllHotkeysBtn.disabled = true;
+      signedIn = false;
+      busy = false;
+      notificationsAvailable = false;
+      notesAvailable = false;
+      syncControlDisabledState();
       setError('Không tải được cài đặt. Hãy đóng và mở lại cửa sổ Cài đặt.');
       if (!initialFocusApplied) {
         initialFocusApplied = true;
