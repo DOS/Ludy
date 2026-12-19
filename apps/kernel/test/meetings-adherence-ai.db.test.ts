@@ -335,4 +335,177 @@ suite('Vy checking whether a meeting covered its agenda (#3959)', () => {
     expect(facts.omitted).toBe(3);
     expect(await check('rec', current15)).toMatchObject({ state: 'checked', omitted: 3 });
   });
+
+  it('hardens adherenceStart with media lock, FOR SHARE, TRANSCRIBE_RUNNING, TRANSCRIPT_EMPTY, and markAudioUsed (#10371)', async () => {
+    const exec = <T = unknown>(who: string, name: string, input: Record<string, unknown>) =>
+      runtime.execute<T>(name, input, { actor: asUser(who), orgId });
+    const refusesDetailed = (promise: Promise<unknown>) =>
+      promise.then(
+        () => null,
+        (error: unknown) => {
+          const e = error as { code?: string; status?: number };
+          return { ...(e.code ? { code: e.code } : {}), ...(e.status !== undefined ? { status: e.status } : {}) };
+        },
+      );
+    const audioUsedAt = async (meetingId: string) =>
+      (await sqlAdmin<{ audio_used_at: Date | null }>('SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId])).rows[0]?.audio_used_at ?? null;
+
+    // 1. Empty transcript and whitespace-only transcript both fail with TRANSCRIPT_EMPTY (422) and do not stamp audio_used_at.
+    const emptyMeeting = await meeting('Họp chưa có bản ghi', -30, null);
+    expect(await refusesDetailed(exec('rec', 'meetings.adherence.start', { meetingId: emptyMeeting }))).toMatchObject({ code: 'TRANSCRIPT_EMPTY', status: 422 });
+    expect(await audioUsedAt(emptyMeeting)).toBeNull();
+
+    const blankOnly = await meeting('Họp chỉ có khoảng trắng', -30, null);
+    await line(blankOnly, 0, '   \t\n ', 'draft');
+    await line(blankOnly, 5, '\u00a0  ', 'published');
+    expect(await agendaOf('rec', blankOnly)).toMatchObject({ transcriptLines: 0, transcriptFits: false });
+    expect(await runtime.query<AdherenceFacts>('meetings.adherence.facts', { meetingId: blankOnly, typed: ['Chốt giá'] }, { actor: asUser('rec'), orgId })).toMatchObject({ eligible: false, reason: 'no_transcript' });
+    expect(await refusesDetailed(exec('rec', 'meetings.adherence.start', { meetingId: blankOnly }))).toMatchObject({ code: 'TRANSCRIPT_EMPTY', status: 422 });
+    expect(await audioUsedAt(blankOnly)).toBeNull();
+
+    // 2. Active meetings.transcribe run fails with TRANSCRIBE_RUNNING (409) on both direct start and runMeetingAdherence, with no audio_used_at stamp or model call.
+    const transcribing = await meeting('Họp đang chép lời', -30, null);
+    await line(transcribing, 5, 'Nội dung thử nghiệm');
+    await exec('rec', 'kernel.member_vy.run.start', { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: transcribing });
+    expect(await refusesDetailed(exec('rec', 'meetings.adherence.start', { meetingId: transcribing }))).toMatchObject({ code: 'TRANSCRIBE_RUNNING', status: 409 });
+    expect(await refusesDetailed(check('rec', transcribing, ['Chốt giá']))).toMatchObject({ code: 'TRANSCRIBE_RUNNING', status: 409 });
+    expect(modelCalls).toBe(0);
+    expect(await audioUsedAt(transcribing)).toBeNull();
+
+    // 3. Successful adherenceStart stamps audio_used_at once (first start wins).
+    const ready = await meeting('Họp đủ điều kiện', -30, null);
+    await line(ready, 5, 'Chúng ta đã thống nhất báo giá.');
+    expect(await audioUsedAt(ready)).toBeNull();
+    const first = await exec<{ runId: string }>('rec', 'meetings.adherence.start', { meetingId: ready });
+    expect(first.runId).toBeTruthy();
+    const stamped = await audioUsedAt(ready);
+    expect(stamped).not.toBeNull();
+    await exec('rec', 'kernel.member_vy.result.store', { runId: first.runId, outcome: { status: 'ready', body: JSON.stringify({ v: 1, agenda: 1, transcript: 1, covered: 1, dropped: 0 }) } });
+
+    // 4. Deterministic lock-handoff: holding lockMeetingMedia blocks adherenceStart until commit, and FOR SHARE catches concurrent delete or retention expiry.
+    async function startAcrossMediaLock(
+      meetingId: string,
+      mutateUnderLock: (holder: pg.Client) => Promise<void>,
+    ): Promise<{ code?: string; status?: number } | null> {
+      const holder = new pg.Client({ connectionString: adminUrl });
+      await holder.connect();
+      let inTx = false;
+      let startPromise: Promise<{ code?: string; status?: number } | null> | null = null;
+      try {
+        await holder.query('BEGIN');
+        inTx = true;
+        await holder.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [`meetings.live:${orgId}:${meetingId}`]);
+
+        let settled = false;
+        startPromise = refusesDetailed(exec('rec', 'meetings.adherence.start', { meetingId })).finally(() => {
+          settled = true;
+        });
+
+        let waitedOnLock = false;
+        const deadline = Date.now() + 5000;
+        while (!settled && Date.now() < deadline) {
+          const waiting = await sqlAdmin(
+            "SELECT 1 FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'advisory' AND NOT granted LIMIT 1",
+          );
+          if (waiting.rows.length > 0) {
+            waitedOnLock = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(waitedOnLock).toBe(true);
+
+        await mutateUnderLock(holder);
+        await holder.query('COMMIT');
+        inTx = false;
+        return await startPromise;
+      } finally {
+        if (inTx) {
+          await holder.query('ROLLBACK').catch(() => undefined);
+          if (startPromise) await startPromise.catch(() => undefined);
+        }
+        await holder.end();
+      }
+    }
+
+    const deletedConcurrently = await meeting('Họp bị xóa khi chờ khóa', -30, null);
+    await line(deletedConcurrently, 5, 'Nội dung trước khi xóa');
+    expect(
+      await startAcrossMediaLock(deletedConcurrently, async (holder) => {
+        await holder.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedConcurrently]);
+      }),
+    ).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+
+    const expiredConcurrently = await meeting('Họp hết hạn khi chờ khóa', -30, null);
+    await line(expiredConcurrently, 5, 'Nội dung trước khi hết hạn');
+    expect(
+      await startAcrossMediaLock(expiredConcurrently, async (holder) => {
+        await holder.query('UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2', [orgId, expiredConcurrently]);
+      }),
+    ).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    expect(await audioUsedAt(expiredConcurrently)).toBeNull();
+  });
+
+  it('matches Vietnamese đ/Đ deduplication, truncated UTF-8 byte checks, whitespace filtering, and UTF-16 emoji safety across adherenceAgenda and adherenceFacts (#10371)', async () => {
+    const factsOf = (meetingId: string, typed: string[]) => runtime.query<AdherenceFacts>('meetings.adherence.facts', { meetingId, typed }, { actor: asUser('rec'), orgId });
+
+    // 1. Vietnamese đ/Đ vs d deduplication matches between adherenceAgenda and adherenceFacts (14 open items with 1 đ/d duplicate -> 12 listed, 1 omitted).
+    const series = randomUUID();
+    const earlier = await meeting('Giao ban kiểm tra đ và d', -7 * 24 * 60, series);
+    await openItem(earlier, 'Đặt lịch giao hàng đợt 2');
+    await openItem(earlier, 'Dat lich giao hang dot 2');
+    for (let i = 1; i <= 12; i += 1) await openItem(earlier, `Hạng mục mở số ${i}`);
+    const current = await meeting('Giao ban tuần sau đ và d', -90, series);
+    await line(current, 0, '   \t  ', 'draft');
+    await line(current, 5, 'Đã xác nhận đặt lịch giao hàng đợt 2 vào thứ sáu.', 'draft');
+
+    const agenda = await agendaOf('rec', current);
+    const facts = await factsOf(current, []);
+    expect(agenda.items).toHaveLength(12);
+    expect(agenda.omitted).toBe(1);
+    expect(agenda.items.map((i) => i.text)).toEqual(facts.agenda.map((a) => a.text));
+    expect(facts.omitted).toBe(1);
+    expect(agenda.transcriptLines).toBe(1);
+    expect(agenda.transcriptFits).toBe(true);
+    expect(facts.transcript).toHaveLength(1);
+
+    // Typed line with lowercase đ deduplicates against open item with uppercase Đ and keeps source 'typed'.
+    const typedDedup = await factsOf(current, ['đặt lịch giao hàng đợt 2']);
+    expect(typedDedup.agenda[0]).toEqual({ n: 1, text: 'đặt lịch giao hàng đợt 2', source: 'typed' });
+    expect(typedDedup.agenda).toHaveLength(12);
+    expect(typedDedup.omitted).toBe(1);
+
+    // 2. Truncated byte count in adherenceAgenda does not 4x-overcount long ASCII segments (100 segments of 2000 ASCII chars -> 60,000 truncated bytes, fits under 120,000).
+    const longSegments = await meeting('Họp đoạn ASCII dài', -30, null);
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+       SELECT $1::uuid, gen_random_uuid(), $2::uuid, g, g + 1, 'Hà', repeat('a', 2000), 'draft' FROM generate_series(0, 99) g`,
+      [orgId, longSegments],
+    );
+    expect(await agendaOf('rec', longSegments)).toMatchObject({ transcriptLines: 100, transcriptFits: true });
+    const longFacts = await factsOf(longSegments, ['Chốt tiến độ']);
+    expect(longFacts.eligible).toBe(true);
+    expect(longFacts.transcript).toHaveLength(100);
+    expect(longFacts.transcript[0]?.text.length).toBe(600);
+
+    // 3. Astral emoji in open items and transcript segments clamp cleanly to UTF-16 bounds without ZodError or lone surrogates.
+    const emojiSeries = randomUUID();
+    const emojiPrev = await meeting('Họp emoji trước', -7 * 24 * 60, emojiSeries);
+    await openItem(emojiPrev, `${'a'.repeat(199)}🚀tail`);
+    await openItem(emojiPrev, '🚀'.repeat(150));
+    const emojiCur = await meeting('Họp emoji hiện tại', -30, emojiSeries);
+    await line(emojiCur, 5, '🚀'.repeat(400), 'draft');
+
+    const emojiAgenda = await agendaOf('rec', emojiCur);
+    const emojiFacts = await factsOf(emojiCur, []);
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    expect(emojiAgenda.items).toHaveLength(2);
+    expect(emojiFacts.eligible).toBe(true);
+    for (const item of emojiAgenda.items) {
+      expect(item.text.length).toBeLessThanOrEqual(200);
+      expect(loneSurrogate.test(item.text)).toBe(false);
+    }
+    expect(emojiFacts.transcript[0]?.text.length).toBe(600);
+    expect(loneSurrogate.test(emojiFacts.transcript[0]?.text ?? '')).toBe(false);
+  });
 });
