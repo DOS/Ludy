@@ -37,7 +37,7 @@ import { formatMinutesLabel, formatVietnamTime } from '../components/hr-attendan
 import { HrAttendanceImportPanel } from '../components/hr-attendance-import-panel.tsx';
 import { HrGeofencePanel } from '../components/hr-geofence-panel.tsx';
 import { HrKioskOfflineQueue } from '../components/hr-kiosk-offline-queue.tsx';
-import { HrKioskPanel } from '../components/hr-kiosk-panel.tsx';
+import { HrKioskPanel, filterManagedWorkLocations } from '../components/hr-kiosk-panel.tsx';
 import { HrApprovalHubPanel } from '../components/hr-approval-hub-panel.tsx';
 import { HrChatSettingsPanel } from '../components/hr-chat-settings-panel.tsx';
 import { HrLeaveCarryoverPanel } from '../components/hr-leave-carryover-panel.tsx';
@@ -676,6 +676,10 @@ export function HrAttendancePage() {
     const showShifts = Boolean(l1RosterQ.data);
     const showTimesheet = Boolean(l1TimesheetQ.data || l1RosterQ.data);
     const showKiosk = Boolean(l1KioskOfflineQ.data);
+    const memberManagedLocations = filterManagedWorkLocations(
+      workLocationsQ.data?.locations ?? [],
+      meQ.data?.userId,
+    );
     if (l1RosterQ.data || hasL1Approvals || l1TimesheetQ.data || showKiosk) {
       const effectiveMemberTab =
         activeTab === 'shifts' && showShifts
@@ -785,12 +789,12 @@ export function HrAttendancePage() {
                 <HrKioskOfflineQueue
                   key={`member-offline-${l1KioskOfflineQ.data.legalEntityId}`}
                   legalEntityId={l1KioskOfflineQ.data.legalEntityId}
-                  workLocations={workLocationsQ.data?.locations ?? []}
+                  workLocations={memberManagedLocations}
                 />
                 <HrKioskPanel
                   key={`member-kiosk-${l1KioskOfflineQ.data.legalEntityId}`}
                   legalEntityId={l1KioskOfflineQ.data.legalEntityId}
-                  workLocations={workLocationsQ.data?.locations ?? []}
+                  workLocations={memberManagedLocations}
                   canManage={false}
                 />
               </TabsContent>

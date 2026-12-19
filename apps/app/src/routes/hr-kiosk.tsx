@@ -319,7 +319,7 @@ export function HrKioskPage({
   const [revokedNotice, setRevokedNotice] = useState(false);
 
   const [status, setStatus] = useState<HrKioskEdgeStatusResult | null>(initialStatus ?? null);
-  const [statusLoading, setStatusLoading] = useState<boolean>(Boolean(deviceToken && !initialStatus));
+  const [statusLoading, setStatusLoading] = useState<boolean>(false);
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(() => {
     if (!initialStatus) return 0;
     const serverMs = Date.parse(initialStatus.serverNow);
@@ -348,6 +348,7 @@ export function HrKioskPage({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const sessionEpochRef = useRef(0);
+  const statusFetchingEpochRef = useRef<number | null>(null);
   const qrFetchingRef = useRef(false);
   const lastQrRefreshKeyRef = useRef<string | null>(null);
   const syncingRef = useRef(false);
@@ -374,6 +375,8 @@ export function HrKioskPage({
       sessionEpochRef.current += 1;
       lastQrRefreshKeyRef.current = null;
       setDeviceToken(hashToken);
+      setStatus(null);
+      setQrState(null);
       writeStoredDeviceToken(safeLocalStorage(), hashToken);
       setQrDisabled(false);
       setRevokedNotice(false);
@@ -413,6 +416,7 @@ export function HrKioskPage({
     const onOnline = () => {
       autoSyncBlockedRef.current = false;
       lastQrRefreshKeyRef.current = null;
+      setPairingError(null);
       setIsOnline(true);
       setQrOfflinePaused(false);
     };
@@ -497,6 +501,8 @@ export function HrKioskPage({
   // Load device status when paired.
   const refreshStatus = useCallback(async (token: string) => {
     const epoch = sessionEpochRef.current;
+    if (statusFetchingEpochRef.current === epoch) return;
+    statusFetchingEpochRef.current = epoch;
     setStatusLoading(true);
     setPairingError(null);
     try {
@@ -523,17 +529,31 @@ export function HrKioskPage({
         setPairingError(t('errors.statusFailed'));
       }
     } finally {
+      if (statusFetchingEpochRef.current === epoch) {
+        statusFetchingEpochRef.current = null;
+      }
       if (sessionEpochRef.current === epoch) {
         setStatusLoading(false);
       }
     }
   }, [handleRevokedOrInvalidToken, t]);
 
+  // Load device status on pair and recover automatically when an offline-booted paired kiosk reconnects.
   useEffect(() => {
-    if (!deviceToken) return;
+    if (!deviceToken || !isOnline) return;
+    if (status || statusLoading || pairingError) return;
     if (initialStatus && deviceToken === initialDeviceToken) return;
     void refreshStatus(deviceToken);
-  }, [deviceToken, initialDeviceToken, initialStatus, refreshStatus]);
+  }, [
+    deviceToken,
+    isOnline,
+    status,
+    statusLoading,
+    pairingError,
+    initialDeviceToken,
+    initialStatus,
+    refreshStatus,
+  ]);
 
   // Load rotating QR token when online and QR is enabled.
   const fetchQr = useCallback(async (token: string) => {
@@ -831,6 +851,8 @@ export function HrKioskPage({
     }
     sessionEpochRef.current += 1;
     lastQrRefreshKeyRef.current = null;
+    setStatus(null);
+    setQrState(null);
     setPairingInput('');
     setPairingError(null);
     setQrDisabled(false);
