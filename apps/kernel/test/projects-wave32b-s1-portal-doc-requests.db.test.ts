@@ -21,10 +21,10 @@ import {
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
   type ProjectPortalDocRequestListResult,
   type ProjectPortalDocRequestMutateResult,
-  type ProjectPortalLinkMutateResult,
+  type ProjectPortalLinkCreateResult,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
-import { contentGeneration, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { contentGeneration, DomainError, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { newExtensionToken } from '../src/auth-extension.ts';
@@ -80,6 +80,16 @@ const ELF_BYTES = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00
 const GIF_BYTES = enc.encode('GIF89a\x01\x00\x01\x00\x00\x00\x00;');
 
 const tokenSha256 = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
+
+async function expectErrorCode(promise: Promise<unknown>, code: string): Promise<void> {
+  try {
+    await promise;
+    expect.fail(`expected rejection with code ${code}`);
+  } catch (err) {
+    expect(err).toBeInstanceOf(DomainError);
+    expect((err as DomainError).code).toBe(code);
+  }
+}
 
 suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload Engine (#10250)', () => {
   const dbName = `ludy_test_w32b_s1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -158,18 +168,16 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     label: string;
     allowedEmails?: string[];
   }) {
-    const token = randomBytes(32).toString('base64url');
-    const created = await rt.execute<ProjectPortalLinkMutateResult>(
+    const created = await rt.execute<ProjectPortalLinkCreateResult>(
       'projects.portal.link.create',
       {
         projectId: input.projectId,
         label: input.label,
         ...(input.allowedEmails ? { allowedEmails: input.allowedEmails } : {}),
-        tokenHash: tokenSha256(token),
       },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    return { link: created.link, token };
+    return { link: created.link, token: created.token };
   }
 
   async function uploadDoc(
@@ -181,6 +189,7 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       requestId?: string;
       uploaderName?: string;
       bytes?: Uint8Array;
+      extraFileBytes?: Uint8Array;
       filename?: string;
       mimeType?: string;
       sessionHeader?: string;
@@ -194,7 +203,18 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     if (params.requestId !== undefined) form.append('requestId', params.requestId);
     if (params.uploaderName !== undefined) form.append('uploaderName', params.uploaderName);
     if (params.bytes !== undefined) {
-      form.append('file', new Blob([new Uint8Array(params.bytes)], { type: params.mimeType ?? 'application/octet-stream' }), params.filename ?? 'doc.pdf');
+      form.append(
+        'file',
+        new Blob([new Uint8Array(params.bytes)], { type: params.mimeType ?? 'application/octet-stream' }),
+        params.filename ?? 'doc.pdf',
+      );
+    }
+    if (params.extraFileBytes !== undefined) {
+      form.append(
+        'file',
+        new Blob([new Uint8Array(params.extraFileBytes)], { type: 'application/pdf' }),
+        'extra.pdf',
+      );
     }
     const headers: Record<string, string> = {};
     const effectiveHeaderToken = params.omitHeader ? undefined : (params.headerToken ?? params.token);
@@ -280,7 +300,8 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       .register(registry)
       .register({ commands: [orgPurgeCommand({ store })] });
 
-    sessionKey = derivePortalSessionKey(SECRET);
+    sessionKey = derivePortalSessionKey(undefined, SECRET);
+    expect(sessionKey.byteLength).toBe(32);
     app = buildHttpApp({ corsAllowedOrigins: 'https://app.ludy.vn' });
 
     owner = await createPerson('owner');
@@ -366,57 +387,62 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     );
 
     // Non-manager member and viewer cannot create document requests.
-    await expect(
+    await expectErrorCode(
       rt.execute(
         'projects.portal.doc_request.create',
-        { portalLinkId: link.id, title: 'Giay phep kinh doanh' },
+        { projectId, portalLinkId: link.id, title: 'Giay phep kinh doanh' },
         { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toThrow();
+      'FORBIDDEN',
+    );
 
-    await expect(
+    await expectErrorCode(
       rt.execute(
         'projects.portal.doc_request.create',
-        { portalLinkId: link.id, title: 'Giay phep kinh doanh' },
+        { projectId, portalLinkId: link.id, title: 'Giay phep kinh doanh' },
         { actor: asUser(viewer), orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toThrow();
+      'FORBIDDEN',
+    );
 
     // Owner creates linked and unlinked document requests.
     const req1 = await rt.execute<ProjectPortalDocRequestMutateResult>(
       'projects.portal.doc_request.create',
       {
+        projectId,
         portalLinkId: link.id,
         portalTaskId: addedTask.portalTask.id,
         title: 'Giay phep kinh doanh (GPKD)',
         description: 'Ban scan PDF co dau do',
-        dueDate: '2027-06-30',
+        dueOn: '2027-06-30',
       },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    expect(req1.documentRequest.status).toBe('requested');
-    expect(req1.documentRequest.portalTaskId).toBe(addedTask.portalTask.id);
-    expect(req1.documentRequest.tainted).toBe(true);
-    expect('storageKey' in req1.documentRequest).toBe(false);
-    expect('storage_key' in req1.documentRequest).toBe(false);
-    expect('uploaderEmailHash' in req1.documentRequest).toBe(false);
+    expect(req1.request.status).toBe('requested');
+    expect(req1.request.portalTaskId).toBe(addedTask.portalTask.id);
+    expect(req1.request.dueOn).toBe('2027-06-30');
+    expect(req1.request.tainted).toBe(true);
+    expect('storageKey' in req1.request).toBe(false);
+    expect('storage_key' in req1.request).toBe(false);
+    expect('uploaderEmailHash' in req1.request).toBe(false);
 
     const listed = await rt.query<ProjectPortalDocRequestListResult>(
       'projects.portal.doc_request.list',
-      { portalLinkId: link.id },
+      { projectId, portalLinkId: link.id },
       { actor: asUser(owner), orgId },
     );
-    expect(listed.items).toHaveLength(1);
-    expect(listed.items[0]?.id).toBe(req1.documentRequest.id);
+    expect(listed.canManage).toBe(true);
+    expect(listed.requests).toHaveLength(1);
+    expect(listed.requests[0]?.id).toBe(req1.request.id);
 
     // portalView (v2) returns documentRequests without storage_key / sha256 / uploader_email_hash.
-    const viewV2 = await portalView(rt, { token }, undefined, sessionKey);
-    expect(viewV2.status).toBe('ok');
-    if (viewV2.status === 'ok' && viewV2.view.status === 'open') {
-      const openView: ProjectPortalPublicView = viewV2.view;
-      expect(openView.documentRequests).toHaveLength(1);
-      const item = openView.documentRequests[0]!;
-      expect(item.id).toBe(req1.documentRequest.id);
+    const viewV2: ProjectPortalPublicView | null = await portalView(rt, { token });
+    expect(viewV2).not.toBeNull();
+    expect(viewV2?.requiresEmailOtp).toBe(false);
+    if (viewV2 && !viewV2.requiresEmailOtp) {
+      expect(viewV2.documentRequests).toHaveLength(1);
+      const item = viewV2.documentRequests![0]!;
+      expect(item.id).toBe(req1.request.id);
       expect(item.title).toBe('Giay phep kinh doanh (GPKD)');
       expect(item.status).toBe('requested');
       expect('storageKey' in item).toBe(false);
@@ -425,8 +451,9 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     }
 
     // Legacy v1 portal_link_open remains untouched and valid (#8758).
-    const viewV1 = await portalViewLegacyV1(rt, { token }, undefined, sessionKey);
-    expect(viewV1.status).toBe('ok');
+    const viewV1 = await portalViewLegacyV1(rt, { token });
+    expect(viewV1).not.toBeNull();
+    expect(viewV1?.requiresEmailOtp).toBe(false);
 
     // Revoked link refuses creating new document requests.
     const revoked = await createPortalLink({ projectId, label: 'Cong Bi Thu Hoi' });
@@ -435,30 +462,65 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       { portalLinkId: revoked.link.id },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await expect(
+    await expectErrorCode(
       rt.execute(
         'projects.portal.doc_request.create',
-        { portalLinkId: revoked.link.id, title: 'Khong duoc tao' },
+        { projectId, portalLinkId: revoked.link.id, title: 'Khong duoc tao' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toThrow();
+      'PORTAL_LINK_REVOKED',
+    );
 
-    // Archived project refuses creating new document requests.
+    // Expired link refuses creating new document requests.
+    const expiredLink = await createPortalLink({ projectId, label: 'Cong Het Han' });
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.portal_link SET expires_at = now() - interval '1 hour' WHERE org_id = $1 AND id = $2`,
+        [orgId, expiredLink.link.id],
+      );
+    });
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.doc_request.create',
+        { projectId, portalLinkId: expiredLink.link.id, title: 'Khong tao tren link het han' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'PORTAL_LINK_EXPIRED',
+    );
+
+    // Archived project refuses both creating new requests and client uploads to existing requests.
     const archivedLinkId = randomUUID();
+    const archivedToken = randomBytes(32).toString('base64url');
+    const archivedReqId = randomUUID();
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_projects.portal_link (org_id, id, project_id, label, token_hash, created_by)
          VALUES ($1, $2, $3, 'Cong Luu Tru', $4, $5)`,
-        [orgId, archivedLinkId, archivedProjectId, tokenSha256(randomBytes(32).toString('base64url')), owner.id],
+        [orgId, archivedLinkId, archivedProjectId, tokenSha256(archivedToken), owner.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.portal_document_request (org_id, id, project_id, portal_link_id, title, created_by)
+         VALUES ($1, $2, $3, $4, 'Ho so du an luu tru', $5)`,
+        [orgId, archivedReqId, archivedProjectId, archivedLinkId, owner.id],
       );
     });
-    await expect(
+    await expectErrorCode(
       rt.execute(
         'projects.portal.doc_request.create',
-        { portalLinkId: archivedLinkId, title: 'Khong tao tren du an luu tru' },
+        { projectId: archivedProjectId, portalLinkId: archivedLinkId, title: 'Khong tao tren du an luu tru' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toThrow();
+      'PROJECT_ARCHIVED',
+    );
+    const archivedBlobsBefore = store.blobs.size;
+    const archivedUpload = await uploadDoc(app, {
+      token: archivedToken,
+      requestId: archivedReqId,
+      bytes: PDF_BYTES,
+      filename: 'archived.pdf',
+    });
+    expect(archivedUpload.status).toBe(404);
+    expect(store.blobs.size).toBe(archivedBlobsBefore);
   });
 
   it('validates all 9 allowed magic-byte types, rejects SVG/HTML/XML/binary/oversize with zero orphan blobs, and handles reupload cleanup + review lifecycle', async () => {
@@ -498,17 +560,20 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     const rejectReq = (
       await rt.execute<ProjectPortalDocRequestMutateResult>(
         'projects.portal.doc_request.create',
-        { portalLinkId: link.id, title: 'Kiem thu file cam' },
+        { projectId, portalLinkId: link.id, title: 'Kiem thu file cam' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
-    ).documentRequest;
+    ).request;
 
     const blobCountBefore = store.blobs.size;
+    // Active markup placed past byte 65536 inside a plain text file must still be caught.
+    const lateScriptTxt = enc.encode(`${'a'.repeat(70 * 1024)}\n<script>alert(1)</script>`);
     const forbiddenCases: Array<{ name: string; bytes: Uint8Array; filename: string; mime: string }> = [
       { name: 'svg-as-svg', bytes: SVG_BYTES, filename: 'logo.svg', mime: 'image/svg+xml' },
       { name: 'svg-spoofed-png', bytes: SVG_BYTES, filename: 'logo.png', mime: 'image/png' },
       { name: 'html-as-txt', bytes: HTML_BYTES, filename: 'notes.txt', mime: 'text/plain' },
       { name: 'inline-script-txt', bytes: INLINE_SCRIPT_TXT, filename: 'readme.txt', mime: 'text/plain' },
+      { name: 'late-script-past-64k', bytes: lateScriptTxt, filename: 'long.txt', mime: 'text/plain' },
       { name: 'js-ext-plain', bytes: TXT_BYTES, filename: 'payload.js', mime: 'text/plain' },
       { name: 'xml-file', bytes: XML_BYTES, filename: 'invoice.xml', mime: 'application/xml' },
       { name: 'elf-binary', bytes: ELF_BYTES, filename: 'bin.pdf', mime: 'application/pdf' },
@@ -525,6 +590,26 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       expect(res.status, `forbidden case ${tc.name}`).toBe(415);
       expect(store.blobs.size, `no orphan blob for ${tc.name}`).toBe(blobCountBefore);
     }
+
+    // Multi-file upload: invalid token returns uniform opaque 404 (no 413 oracle); valid token returns 413 TOO_MANY_FILES.
+    const multiBadTok = await uploadDoc(app, {
+      token: randomBytes(32).toString('base64url'),
+      requestId: rejectReq.id,
+      bytes: PDF_BYTES,
+      extraFileBytes: PDF_BYTES,
+      filename: 'one.pdf',
+    });
+    expect(multiBadTok.status).toBe(404);
+    const multiValidTok = await uploadDoc(app, {
+      token,
+      requestId: rejectReq.id,
+      bytes: PDF_BYTES,
+      extraFileBytes: PDF_BYTES,
+      filename: 'one.pdf',
+    });
+    expect(multiValidTok.status).toBe(413);
+    expect((await multiValidTok.json()).code).toBe('TOO_MANY_FILES');
+    expect(store.blobs.size).toBe(blobCountBefore);
 
     // Empty file -> 400 NO_FILE.
     const emptyRes = await uploadDoc(app, {
@@ -550,17 +635,33 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     expect(oversizeRes.status).toBe(413);
     expect(store.blobs.size).toBe(blobCountBefore);
 
-    // All 9 allowed magic-byte types succeed (testing header-only and form-field-only token paths too).
-    const allowedCases: Array<{ bytes: Uint8Array; filename: string; expectedMime: string; omitHeader?: boolean }> = [
-      { bytes: PDF_BYTES, filename: 'doc.pdf', expectedMime: 'application/pdf' },
-      { bytes: PNG_BYTES, filename: 'img.png', expectedMime: 'image/png', omitHeader: true },
-      { bytes: JPEG_BYTES, filename: 'photo.jpg', expectedMime: 'image/jpeg' },
-      { bytes: WEBP_BYTES, filename: 'banner.webp', expectedMime: 'image/webp' },
-      { bytes: DOCX_BYTES, filename: 'contract.docx', expectedMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
-      { bytes: XLSX_BYTES, filename: 'budget.xlsx', expectedMime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
-      { bytes: CSV_BYTES, filename: 'table.csv', expectedMime: 'text/csv' },
-      { bytes: TXT_BYTES, filename: 'note.txt', expectedMime: 'text/plain' },
-      { bytes: ZIP_BYTES, filename: 'archive.zip', expectedMime: 'application/zip' },
+    // All 9 allowed magic-byte types succeed (testing header-only, form-field-only, and extension-spoof rewriting).
+    const allowedCases: Array<{
+      bytes: Uint8Array;
+      filename: string;
+      expectedMime: string;
+      expectedExt: string;
+      omitHeader?: boolean;
+    }> = [
+      { bytes: PDF_BYTES, filename: 'doc.html', expectedMime: 'application/pdf', expectedExt: '.pdf' },
+      { bytes: PNG_BYTES, filename: 'img.svg', expectedMime: 'image/png', expectedExt: '.png', omitHeader: true },
+      { bytes: JPEG_BYTES, filename: 'photo.jpg', expectedMime: 'image/jpeg', expectedExt: '.jpg' },
+      { bytes: WEBP_BYTES, filename: 'banner.webp', expectedMime: 'image/webp', expectedExt: '.webp' },
+      {
+        bytes: DOCX_BYTES,
+        filename: 'contract.docx',
+        expectedMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        expectedExt: '.docx',
+      },
+      {
+        bytes: XLSX_BYTES,
+        filename: 'budget.xlsx',
+        expectedMime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        expectedExt: '.xlsx',
+      },
+      { bytes: CSV_BYTES, filename: 'table.csv', expectedMime: 'text/csv', expectedExt: '.csv' },
+      { bytes: TXT_BYTES, filename: 'note.txt', expectedMime: 'text/plain', expectedExt: '.txt' },
+      { bytes: ZIP_BYTES, filename: 'archive.exe', expectedMime: 'application/zip', expectedExt: '.zip' },
     ];
 
     let pdfRequestId = '';
@@ -568,10 +669,10 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       const created = (
         await rt.execute<ProjectPortalDocRequestMutateResult>(
           'projects.portal.doc_request.create',
-          { portalLinkId: link.id, title: `File ${tc.filename}` },
+          { projectId, portalLinkId: link.id, title: `File ${tc.filename}` },
           { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
         )
-      ).documentRequest;
+      ).request;
 
       const res = await uploadDoc(app, {
         token,
@@ -588,7 +689,8 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       const body = (await res.json()) as { documentRequest: { status: string; contentType: string; filename: string } };
       expect(body.documentRequest.status).toBe('uploaded');
       expect(body.documentRequest.contentType).toBe(tc.expectedMime);
-      if (tc.filename === 'doc.pdf') pdfRequestId = created.id;
+      expect(body.documentRequest.filename.endsWith(tc.expectedExt), `canonical ext for ${tc.filename}`).toBe(true);
+      if (tc.expectedMime === 'application/pdf') pdfRequestId = created.id;
     }
 
     // Uploading again while status='uploaded' returns 409 DOC_REQUEST_ALREADY_UPLOADED and leaves zero orphan blobs.
@@ -624,14 +726,39 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       ),
     ).rejects.toThrow();
 
+    // request_reupload requires a non-empty reuploadNote.
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.doc_request.review',
+        { projectId, requestId: pdfRequestId, action: 'request_reupload', reuploadNote: '   ' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'VALIDATION',
+    );
+
     // Manager requests reupload with a note -> client uploads replacement -> old key is queued for cleanup!
     const reupReq = await rt.execute<ProjectPortalDocRequestMutateResult>(
       'projects.portal.doc_request.review',
-      { requestId: pdfRequestId, action: 'request_reupload', reuploadNote: 'Ban scan bi mo, vui long gui lai ban ro net' },
+      {
+        projectId,
+        requestId: pdfRequestId,
+        action: 'request_reupload',
+        reuploadNote: 'Ban scan bi mo, vui long gui lai ban ro net',
+      },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    expect(reupReq.documentRequest.status).toBe('reupload_requested');
-    expect(reupReq.documentRequest.reuploadNote).toBe('Ban scan bi mo, vui long gui lai ban ro net');
+    expect(reupReq.request.status).toBe('reupload_requested');
+    expect(reupReq.request.reuploadNote).toBe('Ban scan bi mo, vui long gui lai ban ro net');
+
+    // Cannot accept a request that is waiting for reupload (must be 'uploaded' first).
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.doc_request.review',
+        { projectId, requestId: pdfRequestId, action: 'accept' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'DOC_REQUEST_NOT_REVIEWABLE',
+    );
 
     const replacementPdf = enc.encode('%PDF-1.4\n% High-res replacement scan\n%%EOF\n');
     const reuploadRes = await uploadDoc(app, {
@@ -659,14 +786,23 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     expect(store.blobs.has(oldKey)).toBe(false);
     expect(store.blobs.has(newKey)).toBe(true);
 
-    // Manager accepts the uploaded document -> further uploads rejected with 409 DOC_REQUEST_ALREADY_ACCEPTED.
+    // Manager accepts the uploaded document -> further uploads and reviews rejected with 409.
     const accepted = await rt.execute<ProjectPortalDocRequestMutateResult>(
       'projects.portal.doc_request.review',
-      { requestId: pdfRequestId, action: 'accept' },
+      { projectId, requestId: pdfRequestId, action: 'accept' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    expect(accepted.documentRequest.status).toBe('accepted');
-    expect(accepted.documentRequest.reuploadNote).toBeNull();
+    expect(accepted.request.status).toBe('accepted');
+    expect(accepted.request.reuploadNote).toBeNull();
+
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.doc_request.review',
+        { projectId, requestId: pdfRequestId, action: 'request_reupload', reuploadNote: 'Muon mo lai' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'DOC_REQUEST_NOT_REVIEWABLE',
+    );
 
     const acceptedConflict = await uploadDoc(app, {
       token,
@@ -698,13 +834,13 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     const extTok = newExtensionToken();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, name, token_hash, scopes, expires_at)
+        `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, device_name, token_hash, scopes, expires_at)
          VALUES ($1, $2, $3, 'Test Ext', $4, ARRAY['meetings'], now() + interval '1 day')`,
         [orgId, randomUUID(), owner.id, extTok.hash],
       );
     });
     const dlExt = await app.request(`/api/projects/portal/document-requests/${pdfRequestId}/download`, {
-      headers: { authorization: `Bearer ${extTok.token}`, 'x-ludy-org': orgSlug },
+      headers: { authorization: `Bearer ${extTok.value}`, 'x-ludy-org': orgSlug },
     });
     expect(dlExt.status).toBe(403);
 
@@ -717,7 +853,7 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     // Deleting the request enqueues newKey into task_attachment_blob_cleanup and sweep removes the blob.
     await rt.execute(
       'projects.portal.doc_request.delete',
-      { requestId: pdfRequestId },
+      { projectId, requestId: pdfRequestId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     await sweepProjectTaskAttachmentBlobs({ workerDb, store, force: true });
@@ -734,10 +870,10 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     const docReq = (
       await rt.execute<ProjectPortalDocRequestMutateResult>(
         'projects.portal.doc_request.create',
-        { portalLinkId: link.id, title: 'Hop dong da ky' },
+        { projectId, portalLinkId: link.id, title: 'Hop dong da ky' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
-    ).documentRequest;
+    ).request;
 
     // Upload without OTP session -> 401 PORTAL_OTP_REQUIRED and zero blob stored.
     const beforeOtpBlobs = store.blobs.size;
@@ -787,7 +923,6 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
           runtime: workerRt,
           mailer: fakeMailer,
           templates: MAIL_TEMPLATES,
-          store,
           publicUrl: 'http://localhost:8080',
           bounceDomain: DEFAULT_MESSAGE_ID_DOMAIN,
         },
@@ -873,10 +1008,10 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     const privReq = (
       await rt.execute<ProjectPortalDocRequestMutateResult>(
         'projects.portal.doc_request.create',
-        { portalLinkId: privLink.id, title: 'Tai lieu mat' },
+        { projectId: privateProjectId, portalLinkId: privLink.id, title: 'Tai lieu mat' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
-    ).documentRequest;
+    ).request;
 
     const privUp = await uploadDoc(app, {
       token: privToken,
@@ -888,9 +1023,14 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     expect(privUp.status).toBe(201);
 
     // Non-member outsider cannot list or download private project document requests.
-    await expect(
-      rt.query('projects.portal.doc_request.list', { portalLinkId: privLink.id }, { actor: asUser(outsider), orgId }),
-    ).rejects.toThrow();
+    await expectErrorCode(
+      rt.query(
+        'projects.portal.doc_request.list',
+        { projectId: privateProjectId, portalLinkId: privLink.id },
+        { actor: asUser(outsider), orgId },
+      ),
+      'PROJECT_NOT_FOUND',
+    );
 
     const outsiderDl = await app.request(`/api/projects/portal/document-requests/${privReq.id}/download`, {
       headers: await authHeaders(orgSlug, outsider),
@@ -909,13 +1049,14 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
       await rt.execute<ProjectPortalDocRequestMutateResult>(
         'projects.portal.doc_request.create',
         {
+          projectId: privateProjectId,
           portalLinkId: privLink.id,
           title: `Ho so ${pdplEmail}`,
           description: `Mo ta chua ${pdplEmail}`,
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
-    ).documentRequest;
+    ).request;
     await uploadDoc(app, {
       token: privToken,
       requestId: pdplReq.id,
@@ -925,7 +1066,12 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     });
     await rt.execute(
       'projects.portal.doc_request.review',
-      { requestId: pdplReq.id, action: 'request_reupload', reuploadNote: `Gui lai cho ${pdplEmail}` },
+      {
+        projectId: privateProjectId,
+        requestId: pdplReq.id,
+        action: 'request_reupload',
+        reuploadNote: `Gui lai cho ${pdplEmail}`,
+      },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -966,21 +1112,20 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
         { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
       )
     ).projectId;
-    const purgeTok = randomBytes(32).toString('base64url');
-    const purgeLink = (
-      await rt.execute<ProjectPortalLinkMutateResult>(
-        'projects.portal.link.create',
-        { projectId: purgeProj, label: 'Cong Purge', tokenHash: tokenSha256(purgeTok) },
-        { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
-      )
-    ).link;
+    const purgeLinkCreated = await rt.execute<ProjectPortalLinkCreateResult>(
+      'projects.portal.link.create',
+      { projectId: purgeProj, label: 'Cong Purge' },
+      { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
+    );
+    const purgeLink = purgeLinkCreated.link;
+    const purgeTok = purgeLinkCreated.token;
     const purgeDocReq = (
       await rt.execute<ProjectPortalDocRequestMutateResult>(
         'projects.portal.doc_request.create',
-        { portalLinkId: purgeLink.id, title: 'File se bi purge' },
+        { projectId: purgeProj, portalLinkId: purgeLink.id, title: 'File se bi purge' },
         { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
       )
-    ).documentRequest;
+    ).request;
 
     const purgeUp = await uploadDoc(app, {
       token: purgeTok,

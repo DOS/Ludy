@@ -4960,9 +4960,10 @@ export function createHttpApp(deps: HttpDeps) {
           declaredType: string | null;
           bytes: Uint8Array | null;
           oversize: boolean;
+          tooManyFiles: boolean;
         }
     > => {
-      const form = await c.req.parseBody().catch(() => null);
+      const form = await c.req.parseBody({ all: true }).catch(() => null);
       if (!form) return { status: 'invalid' };
       let formToken = '';
       if (form.token !== undefined) {
@@ -4976,17 +4977,18 @@ export function createHttpApp(deps: HttpDeps) {
       if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
         return { status: 'invalid' };
       }
+      if (Array.isArray(form.requestId) || Array.isArray(form.uploaderName)) {
+        return { status: 'invalid' };
+      }
       const requestId = form.requestId;
       const uploaderName = form.uploaderName;
       const file = form.file;
-      if (Array.isArray(file)) {
-        throw new DomainError('TOO_MANY_FILES', 413, 'Mỗi lượt chỉ tải lên 1 tệp tài liệu');
-      }
+      const tooManyFiles = Array.isArray(file);
       let filename: unknown = null;
       let declaredType: string | null = null;
       let bytes: Uint8Array | null = null;
       let oversize = false;
-      if (file instanceof File) {
+      if (!tooManyFiles && file instanceof File) {
         filename = file.name;
         declaredType = file.type || null;
         if (file.size > PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES) {
@@ -4995,7 +4997,17 @@ export function createHttpApp(deps: HttpDeps) {
           bytes = new Uint8Array(await file.arrayBuffer());
         }
       }
-      return { status: 'ok', token, requestId, uploaderName, filename, declaredType, bytes, oversize };
+      return {
+        status: 'ok',
+        token,
+        requestId,
+        uploaderName,
+        filename,
+        declaredType,
+        bytes,
+        oversize,
+        tooManyFiles,
+      };
     };
 
     app.post(
@@ -5022,6 +5034,7 @@ export function createHttpApp(deps: HttpDeps) {
               declaredType: parsed.declaredType,
               bytes: parsed.bytes,
               oversize: parsed.oversize,
+              tooManyFiles: parsed.tooManyFiles,
             },
             c.req.header('cookie'),
             portalSessionKey,

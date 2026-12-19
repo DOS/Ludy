@@ -235,7 +235,8 @@ BEGIN
   FROM ludy_projects.project p
   WHERE p.org_id = v_link.org_id
     AND p.id = v_link.project_id
-    AND p.is_template = false;
+    AND p.is_template = false
+    AND p.status <> 'archived';
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
@@ -400,7 +401,8 @@ BEGIN
   FROM ludy_projects.project p
   WHERE p.org_id = v_link.org_id
     AND p.id = v_link.project_id
-    AND p.is_template = false;
+    AND p.is_template = false
+    AND p.status <> 'archived';
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
@@ -1237,7 +1239,7 @@ BEGIN
       AND pdr.portal_link_id = v_link.id
       AND pdr.project_id = v_link.project_id
     ORDER BY pdr.due_on ASC NULLS LAST, pdr.created_at ASC, pdr.id ASC
-    LIMIT 200
+    LIMIT 50
   ) dr;
 
   RETURN QUERY SELECT pg_catalog.jsonb_build_object(
@@ -1344,7 +1346,7 @@ DECLARE
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_intake_form',
-    'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_task', 'ludy_projects.portal_document_request', 'ludy_projects.portal_link',
+    'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',

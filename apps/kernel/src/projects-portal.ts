@@ -55,7 +55,7 @@ export const PORTAL_PUBLIC_FEEDBACK_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE = 30;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOADS_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE = 10;
-export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 4;
+export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 16;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
@@ -568,6 +568,17 @@ export async function portalDeliverableDownload(
 }
 
 const PORTAL_DOC_REQUEST_ALLOWED_MIME_SET = new Set<string>(PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES);
+const PORTAL_DOC_REQUEST_MIME_EXTENSIONS: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'text/csv': 'csv',
+  'text/plain': 'txt',
+  'application/zip': 'zip',
+};
 const PORTAL_DOC_REQUEST_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PORTAL_DOC_REQUEST_FORBIDDEN_TEXT_MARKUP_RE =
   /<!(?:doctype|entity)|<(?:[a-z_][a-z0-9_.-]*:)?(?:script|svg|html|iframe|object|embed)(?=[\s/>]|$)/i;
@@ -605,6 +616,19 @@ function rawLowerExtension(filename: string): string {
   return trimmed.slice(dot + 1).toLowerCase();
 }
 
+// Forces the stored and served filename extension to match the magic-byte sniffed MIME type so
+// a polyglot payload (e.g., valid PDF bytes named invoice.html or logo.svg) can never retain an
+// attacker-controlled active or executable extension on download.
+function safePortalDocRequestFilename(rawName: string, contentType: string): string {
+  const canonicalExt = PORTAL_DOC_REQUEST_MIME_EXTENSIONS[contentType] ?? 'bin';
+  const sanitized = sanitizeAttachmentFilename(rawName, contentType, 255);
+  const dot = sanitized.lastIndexOf('.');
+  const rawBase = dot > 0 ? sanitized.slice(0, dot) : sanitized;
+  const maxBaseLen = Math.max(1, 255 - canonicalExt.length - 1);
+  const base = (rawBase.replace(/\.+$/g, '') || 'tai-lieu').slice(0, maxBaseLen);
+  return `${base}.${canonicalExt}`;
+}
+
 function classifyPortalDocRequestBytes(
   bytes: Uint8Array,
   rawName: string,
@@ -619,12 +643,9 @@ function classifyPortalDocRequestBytes(
     if (ext !== '' && PORTAL_DOC_REQUEST_FORBIDDEN_TEXT_EXTENSIONS.has(ext)) {
       return null;
     }
-    const sample = bytes.subarray(0, Math.min(bytes.byteLength, 64 * 1024));
     let text: string;
     try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(sample, {
-        stream: sample.byteLength < bytes.byteLength,
-      });
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
       return null;
     }
@@ -663,6 +684,7 @@ export interface PortalDocumentRequestUploadInput {
   declaredType?: string | null;
   bytes: Uint8Array | null;
   oversize?: boolean;
+  tooManyFiles?: boolean;
 }
 
 export async function portalDocumentRequestUpload(
@@ -725,6 +747,9 @@ export async function portalDocumentRequestUpload(
     return { status: 'validation_error', message: msg };
   }
 
+  if (input.tooManyFiles) {
+    throw new DomainError('TOO_MANY_FILES', 413, 'Mỗi lượt chỉ tải lên 1 tệp tài liệu');
+  }
   if (input.oversize) {
     throw new DomainError('TOO_LARGE', 413, 'Tệp tài liệu vượt quá giới hạn 10 MB');
   }
@@ -760,7 +785,7 @@ export async function portalDocumentRequestUpload(
     );
   }
 
-  const filename = sanitizeAttachmentFilename(rawName, contentType, 255);
+  const filename = safePortalDocRequestFilename(rawName, contentType);
   const sha256 = sha256Hex(input.bytes);
   const blobId = randomUUID();
   const storageKey = projectTaskAttachmentKey(preflight.orgId, blobId);

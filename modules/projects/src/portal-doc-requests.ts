@@ -263,7 +263,7 @@ export const projectPortalDocRequestCreate = defineCommand({
 
     const link = await ctx.trx
       .selectFrom('ludy_projects.portal_link')
-      .select(['id', 'created_by', 'revoked_at'])
+      .select(['id', 'created_by', 'revoked_at', 'expires_at'])
       .where('org_id', '=', ctx.orgId)
       .where('project_id', '=', project.id)
       .where('id', '=', input.portalLinkId)
@@ -282,6 +282,9 @@ export const projectPortalDocRequestCreate = defineCommand({
     );
     if (link.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 422, 'Liên kết cổng khách hàng đã bị thu hồi');
+    }
+    if (link.expires_at <= ctx.now) {
+      throw new DomainError('PORTAL_LINK_EXPIRED', 422, 'Liên kết cổng khách hàng đã hết hạn');
     }
 
     const portalTaskId = input.portalTaskId ?? null;
@@ -408,16 +411,25 @@ export const projectPortalDocRequestReview = defineCommand({
     if (existing.storage_key === null || existing.status === 'requested') {
       throw new DomainError('DOC_REQUEST_NO_UPLOAD', 422, 'Khách hàng chưa tải tài liệu lên cho yêu cầu này');
     }
+    if (existing.status !== 'uploaded') {
+      throw new DomainError(
+        'DOC_REQUEST_NOT_REVIEWABLE',
+        409,
+        'Chỉ có thể duyệt yêu cầu đang ở trạng thái đã tải lên',
+      );
+    }
 
     const nextStatus: ProjectPortalDocRequestStatus =
       input.action === 'accept' ? 'accepted' : 'reupload_requested';
-    const nextNote =
-      input.action === 'request_reupload' &&
-      input.reuploadNote !== undefined &&
-      input.reuploadNote !== null &&
-      input.reuploadNote.length > 0
-        ? input.reuploadNote
-        : null;
+    const trimmedNote = typeof input.reuploadNote === 'string' ? input.reuploadNote.trim() : '';
+    if (input.action === 'request_reupload' && trimmedNote.length === 0) {
+      throw new DomainError(
+        'REUPLOAD_NOTE_REQUIRED',
+        422,
+        'Vui lòng nhập lý do yêu cầu khách hàng tải lại tài liệu',
+      );
+    }
+    const nextNote = input.action === 'request_reupload' ? trimmedNote : null;
 
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_document_request')

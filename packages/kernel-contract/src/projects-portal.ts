@@ -41,7 +41,7 @@ export type ProjectIntakeCustomQuestionType = (typeof PROJECT_INTAKE_CUSTOM_QUES
 export const zProjectIntakeCustomQuestionType = z.enum(PROJECT_INTAKE_CUSTOM_QUESTION_TYPES);
 
 export const PROJECT_PORTAL_DELIVERABLES_MAX = 200;
-export const PROJECT_PORTAL_DOC_REQUESTS_MAX = 200;
+export const PROJECT_PORTAL_DOC_REQUESTS_MAX = 50;
 export const PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX = 200;
 export const PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX = 2000;
 export const PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX = 1000;
@@ -1906,18 +1906,28 @@ export const zProjectPortalDocRequestMutateResult: z.ZodType<
   request: zProjectPortalDocumentRequestItem,
 });
 
-export const zProjectPortalDocRequestReviewInput = z.strictObject({
-  projectId: zId,
-  requestId: zId,
-  action: z.enum(PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS),
-  reuploadNote: z
-    .string()
-    .trim()
-    .max(PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX)
-    .refine(noNul, 'NUL is not allowed')
-    .nullable()
-    .optional(),
-});
+export const zProjectPortalDocRequestReviewInput = z
+  .strictObject({
+    projectId: zId,
+    requestId: zId,
+    action: z.enum(PROJECT_PORTAL_DOC_REQUEST_REVIEW_ACTIONS),
+    reuploadNote: z
+      .string()
+      .trim()
+      .max(PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX)
+      .refine(noNul, 'NUL is not allowed')
+      .nullable()
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.action === 'request_reupload' && (!val.reuploadNote || val.reuploadNote.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Vui lòng nhập lý do yêu cầu khách hàng tải lại tài liệu',
+        path: ['reuploadNote'],
+      });
+    }
+  });
 export type ProjectPortalDocRequestReviewInput = z.input<typeof zProjectPortalDocRequestReviewInput>;
 
 export const zProjectPortalDocRequestDeleteInput = z.strictObject({
