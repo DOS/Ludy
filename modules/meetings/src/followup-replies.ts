@@ -456,7 +456,6 @@ function followupReplyFactsQuery(messagesMax: number) {
         conversationId: string;
         address: string;
         receivedAt: string;
-        receivedAtMs: number;
         text: string;
         itemIds: string[];
         clipped?: true;
@@ -484,47 +483,51 @@ function followupReplyFactsQuery(messagesMax: number) {
           conversationId: message.conversation_id,
           address,
           receivedAt: message.received_at.toISOString(),
-          receivedAtMs: message.received_at.getTime(),
           text: fresh,
           itemIds: carriedIds,
           ...(clipped ? { clipped: true as const } : {}),
         });
       }
 
-      const oldestItemMsByAddress = new Map<string, number>();
+      // Group matched replies by address (preserving received_at DESC, id DESC order).
+      // Keep replies up to each address's oldest item-carrying reply so older orphan itemIds: [] replies are excluded while newer retractions (even within the same millisecond) stay eligible (#7509, #10227).
+      const matchedByAddress = new Map<string, typeof matchedReplies>();
       for (const reply of matchedReplies) {
-        if (reply.itemIds.length === 0) continue;
-        const prev = oldestItemMsByAddress.get(reply.address);
-        if (prev === undefined || reply.receivedAtMs < prev) {
-          oldestItemMsByAddress.set(reply.address, reply.receivedAtMs);
-        }
+        const list = matchedByAddress.get(reply.address);
+        if (list) list.push(reply);
+        else matchedByAddress.set(reply.address, [reply]);
       }
-      if (oldestItemMsByAddress.size === 0) {
+
+      const eligibleIds = new Set<string>();
+      const repliesByAddress = new Map<string, typeof matchedReplies>();
+      for (const [address, list] of matchedByAddress) {
+        let lastItemIdx = -1;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (list[i]!.itemIds.length > 0) {
+            lastItemIdx = i;
+            break;
+          }
+        }
+        if (lastItemIdx === -1) continue;
+        const slice = list.slice(0, lastItemIdx + 1);
+        repliesByAddress.set(address, slice);
+        for (const reply of slice) eligibleIds.add(reply.id);
+      }
+      if (eligibleIds.size === 0) {
         return finish([], []);
       }
 
-      // Keep replies that carry at least one current item, plus any strictly newer reply from the same address (with itemIds: []) so newerReplyOfSameAddress still sees a newer retraction.
-      // Never include an item-carrying reply without every strictly newer reply of that address, and never waste a cap slot on an orphan itemIds: [] reply with no chosen older item-carrying reply (#7509, #10227).
-      const eligible = matchedReplies.filter(
-        (reply) =>
-          reply.itemIds.length > 0 ||
-          reply.receivedAtMs > (oldestItemMsByAddress.get(reply.address) ?? Number.POSITIVE_INFINITY),
-      );
+      const eligible = matchedReplies.filter((reply) => eligibleIds.has(reply.id));
 
-      const repliesByAddress = new Map<string, typeof eligible>();
-      for (const reply of eligible) {
-        const list = repliesByAddress.get(reply.address);
-        if (list) list.push(reply);
-        else repliesByAddress.set(reply.address, [reply]);
-      }
-
+      // Atomic retraction-safe bundle for an item-carrying reply: itself plus every unchosen newer reply (earlier index in received_at DESC, id DESC order) of the same address.
       const neededIdsFor = (reply: (typeof eligible)[number], chosen: ReadonlySet<string>): string[] => {
         const list = repliesByAddress.get(reply.address) ?? [];
+        const replyIdx = list.findIndex((other) => other.id === reply.id);
+        if (replyIdx === -1) return [];
         const needed: string[] = [];
-        for (const other of list) {
-          if (other.id === reply.id || other.receivedAtMs > reply.receivedAtMs) {
-            if (!chosen.has(other.id)) needed.push(other.id);
-          }
+        for (let i = 0; i <= replyIdx; i += 1) {
+          const other = list[i]!;
+          if (!chosen.has(other.id)) needed.push(other.id);
         }
         return needed;
       };
@@ -546,7 +549,7 @@ function followupReplyFactsQuery(messagesMax: number) {
         return true;
       };
 
-      // Pass 1a: prioritize addresses whose newest item-carrying reply has no strictly newer replies (cost 1 slot) so lone itemIds: [] replies cannot starve active answers.
+      // Pass 1a: prioritize addresses whose newest reply carries items (cost 1 slot) so lone itemIds: [] replies cannot starve active answers.
       for (const reply of newestItemByAddress) {
         if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
         if (neededIdsFor(reply, chosen).length === 1) trySelect(reply);
@@ -556,24 +559,14 @@ function followupReplyFactsQuery(messagesMax: number) {
         if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
         if (!chosen.has(reply.id)) trySelect(reply);
       }
-      // Pass 2: fill remaining slots newest-first with additional item-carrying replies, atomically bundling any unchosen strictly newer replies of the same address.
+      // Pass 2: fill remaining slots newest-first with additional item-carrying replies, atomically bundling any unchosen newer replies of the same address.
       for (const reply of eligible) {
         if (chosen.size >= FOLLOWUP_REPLY_MESSAGES_MAX) break;
         if (reply.itemIds.length === 0 || chosen.has(reply.id)) continue;
         trySelect(reply);
       }
 
-      const chosenReplies: FollowupReplyFacts['replies'] = eligible
-        .filter((reply) => chosen.has(reply.id))
-        .map((reply) => ({
-          id: reply.id,
-          conversationId: reply.conversationId,
-          address: reply.address,
-          receivedAt: reply.receivedAt,
-          text: reply.text,
-          itemIds: reply.itemIds,
-          ...(reply.clipped ? { clipped: true as const } : {}),
-        }));
+      const chosenReplies = eligible.filter((reply) => chosen.has(reply.id));
       const replies: FollowupReplyFacts['replies'] = chosenReplies;
       const repliesCut = eligible.length - chosenReplies.length;
       const carriedItemSet = new Set<string>();

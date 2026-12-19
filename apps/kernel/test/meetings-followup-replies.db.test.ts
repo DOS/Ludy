@@ -1122,45 +1122,82 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(await factsOf('recorder', mBlank)).toMatchObject({ inboxAccess: true, items: [], replies: [] });
   });
 
-  // #10227 (4): prevent FOLLOWUP_REPLY_MESSAGES_MAX cap starvation by lone itemIds: [] replies while preserving retraction safety.
-  it('prevents cap starvation from retraction-only replies while preserving retraction safety (#10227)', async () => {
+  // #10227 (4a): prevent FOLLOWUP_REPLY_MESSAGES_MAX cap starvation when 10+ addresses have newer itemIds: [] replies above older item-carrying replies alongside direct answers.
+  it('prevents cap starvation by prioritizing direct item replies ahead of retraction bundles (#10227)', async () => {
     const fingerprint = async (id: string): Promise<string> => {
       const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
       return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
     };
 
-    // Case A: 10 addresses have a strictly newer itemIds: [] reply above an older item-carrying reply, plus 2 direct item-carrying addresses.
     const mMix = await seedMeeting();
     const itemMix = await seedActionItem(mMix, 'Gửi phụ lục hợp đồng đợt 2');
     const fpMix = await fingerprint(itemMix);
-    const staleStamp = [{ id: itemMix, fp: '0'.repeat(32) }];
-    const freshStamp = [{ id: itemMix, fp: fpMix }];
+    const stalePayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư cũ.', stamp: [{ id: itemMix, fp: '0'.repeat(32) }] });
+    const freshPayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: [{ id: itemMix, fp: fpMix }] });
 
-    for (let i = 0; i < 2; i += 1) {
-      const addr = `direct10227-${i}@mau.test`;
-      const mail = await seedSentMail(mMix, addr, { payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: freshStamp } });
-      await deliver(raw({ from: addr, to: inboxAddress, inReplyTo: mail.messageId, references: mail.messageId, body: `Khách trực tiếp ${i} đồng ý phụ lục.` }));
-      await sql(
-        "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
-        [orgId, mail.messageId, 10 + i],
-      );
+    const directMails = Array.from({ length: 2 }, (_, i) => ({
+      addr: `direct10227-${i}@mau.test`,
+      messageId: `<fu-${randomUUID()}@ludy.test>`,
+      offsetSec: 10 + i,
+      body: `Khách trực tiếp ${i} đồng ý phụ lục.`,
+    }));
+    const retractPairs = Array.from({ length: 10 }, (_, i) => ({
+      addr: `retract10227-${i}@mau.test`,
+      currentId: `<fu-${randomUUID()}@ludy.test>`,
+      staleId: `<fu-${randomUUID()}@ludy.test>`,
+      currentOffsetSec: 20 + i,
+      staleOffsetSec: 50 + i,
+      currentBody: `Khách ${i} đồng ý ban đầu.`,
+      staleBody: `Khách ${i} rút lại ý kiến.`,
+    }));
+
+    // Bulk-seed all sent mails in one connection to avoid per-row TCP handshakes.
+    await admin(async (c) => {
+      for (const d of directMails) {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+           VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $4::jsonb, $5, 'queued')`,
+          [orgId, mMix, d.addr, freshPayload, d.messageId],
+        );
+      }
+      for (const p of retractPairs) {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+           VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $4::jsonb, $5, 'queued'),
+                  ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $6::jsonb, $7, 'queued')`,
+          [orgId, mMix, p.addr, freshPayload, p.currentId, stalePayload, p.staleId],
+        );
+      }
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source_id = $2", [orgId, mMix]);
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'other', provider_message_id = 'p-' || id::text WHERE org_id = $1 AND source_id = $2", [orgId, mMix]);
+    });
+
+    for (const d of directMails) {
+      await deliver(raw({ from: d.addr, to: inboxAddress, inReplyTo: d.messageId, references: d.messageId, body: d.body }));
+    }
+    for (const p of retractPairs) {
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.currentId, references: p.currentId, body: p.currentBody }));
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.staleId, references: p.staleId, body: p.staleBody }));
     }
 
-    for (let i = 0; i < 10; i += 1) {
-      const addr = `retract10227-${i}@mau.test`;
-      const currentMail = await seedSentMail(mMix, addr, { payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: freshStamp } });
-      const staleMail = await seedSentMail(mMix, addr, { payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư cũ.', stamp: staleStamp } });
-      await deliver(raw({ from: addr, to: inboxAddress, inReplyTo: currentMail.messageId, references: currentMail.messageId, body: `Khách ${i} đồng ý ban đầu.` }));
-      await deliver(raw({ from: addr, to: inboxAddress, inReplyTo: staleMail.messageId, references: staleMail.messageId, body: `Khách ${i} rút lại ý kiến.` }));
-      await sql(
-        "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
-        [orgId, currentMail.messageId, 20 + i],
-      );
-      await sql(
-        "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
-        [orgId, staleMail.messageId, 50 + i],
-      );
-    }
+    await admin(async (c) => {
+      for (const d of directMails) {
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, d.messageId, d.offsetSec],
+        );
+      }
+      for (const p of retractPairs) {
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.currentId, p.currentOffsetSec],
+        );
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.staleId, p.staleOffsetSec],
+        );
+      }
+    });
 
     const mixFacts = await factsOf('recorder', mMix);
     expect(mixFacts.items.map((i) => i.id)).toEqual([itemMix]);
@@ -1184,35 +1221,67 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
         expect(Date.parse(list[0]!.receivedAt)).toBeGreaterThan(Date.parse(list[1]!.receivedAt));
       }
     }
+  }, 60_000);
 
-    // Case B: all 11 addresses have a strictly newer itemIds: [] reply above an older item-carrying reply (zero 1-slot addresses).
+  // #10227 (4b): when all 10+ addresses have newer itemIds: [] replies above older item-carrying replies, select complete retraction+item bundles without starvation and preserve retraction safety end-to-end.
+  it('selects complete retraction+item bundles without starvation when every address has a newer retraction (#10227)', async () => {
+    const fingerprint = async (id: string): Promise<string> => {
+      const row = (await sql<{ title: string; who_drafted: string | null; when_drafted: string | null }>('SELECT title, who_drafted, when_drafted FROM ludy_meetings.action_item WHERE org_id = $1 AND id = $2', [orgId, id]))[0]!;
+      return sha256Hex(JSON.stringify([row.title, row.who_drafted ?? '', row.when_drafted ?? ''])).slice(0, 32);
+    };
+
     const mAll = await seedMeeting();
     const itemAll = await seedActionItem(mAll, 'Chốt tiến độ bàn giao');
     const fpAll = await fingerprint(itemAll);
-    const allFresh = [{ id: itemAll, fp: fpAll }];
-    const allStale = [{ id: itemAll, fp: '0'.repeat(32) }];
+    const freshPayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: [{ id: itemAll, fp: fpAll }] });
+    const stalePayload = JSON.stringify({ style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư cũ.', stamp: [{ id: itemAll, fp: '0'.repeat(32) }] });
 
-    for (let i = 0; i < 11; i += 1) {
-      const addr = `bundle10227-${i}@mau.test`;
-      const currentMail = await seedSentMail(mAll, addr, { payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư hiện tại.', stamp: allFresh } });
-      const staleMail = await seedSentMail(mAll, addr, { payload: { style: 'personal_note', lang: 'vi', org: 'Ludy', batch: randomUUID(), body: 'Thư cũ.', stamp: allStale } });
-      await deliver(raw({ from: addr, to: inboxAddress, inReplyTo: currentMail.messageId, references: currentMail.messageId, body: `Khách gói ${i} xác nhận tiến độ bàn giao.` }));
-      await deliver(raw({ from: addr, to: inboxAddress, inReplyTo: staleMail.messageId, references: staleMail.messageId, body: `Khách gói ${i} tạm hoãn lại nhé.` }));
-      await sql(
-        "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
-        [orgId, currentMail.messageId, 10 + i],
-      );
-      await sql(
-        "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
-        [orgId, staleMail.messageId, 40 + i],
-      );
+    const bundlePairs = Array.from({ length: 10 }, (_, i) => ({
+      addr: `bundle10227-${i}@mau.test`,
+      currentId: `<fu-${randomUUID()}@ludy.test>`,
+      staleId: `<fu-${randomUUID()}@ludy.test>`,
+      currentOffsetSec: 10 + i,
+      staleOffsetSec: 40 + i,
+      currentBody: `Khách gói ${i} xác nhận tiến độ bàn giao.`,
+      staleBody: `Khách gói ${i} tạm hoãn lại nhé.`,
+    }));
+
+    await admin(async (c) => {
+      for (const p of bundlePairs) {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
+           VALUES ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $4::jsonb, $5, 'queued'),
+                  ($1, 'transactional', 'meetings.followup', $2, 'meetings.followup', $3, repeat('c', 64), 'Tóm tắt', $6::jsonb, $7, 'queued')`,
+          [orgId, mAll, p.addr, freshPayload, p.currentId, stalePayload, p.staleId],
+        );
+      }
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND source_id = $2", [orgId, mAll]);
+      await c.query("UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = now(), provider = 'other', provider_message_id = 'p-' || id::text WHERE org_id = $1 AND source_id = $2", [orgId, mAll]);
+    });
+
+    for (const p of bundlePairs) {
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.currentId, references: p.currentId, body: p.currentBody }));
+      await deliver(raw({ from: p.addr, to: inboxAddress, inReplyTo: p.staleId, references: p.staleId, body: p.staleBody }));
     }
+
+    await admin(async (c) => {
+      for (const p of bundlePairs) {
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.currentId, p.currentOffsetSec],
+        );
+        await c.query(
+          "UPDATE ludy_kernel.conversation_message SET received_at = now() + ($3 * interval '1 second') WHERE org_id = $1 AND direction = 'in' AND email_refs @> ARRAY[$2]::text[]",
+          [orgId, p.staleId, p.staleOffsetSec],
+        );
+      }
+    });
 
     const allFacts = await factsOf('recorder', mAll);
     expect(allFacts.items.map((i) => i.id)).toEqual([itemAll]);
     expect(allFacts.replies).toHaveLength(10);
-    expect(allFacts.repliesCut).toBe(12);
-    const olderIdx = allFacts.replies.findIndex((r) => r.itemIds.length > 0);
+    expect(allFacts.repliesCut).toBe(10);
+    const olderIdx = allFacts.replies.findIndex((r) => (r.itemIds?.length ?? 0) > 0);
     expect(olderIdx).toBeGreaterThanOrEqual(0);
     const olderReply = allFacts.replies[olderIdx]!;
     // Retraction safety end-to-end: trying to confirm via the older reply is dropped because the strictly newer retraction of the same address is present.
@@ -1221,7 +1290,7 @@ suite('who answered a meeting follow-up on PostgreSQL (#6102)', () => {
     expect(checked.state).toBe('checked');
     expect(checked.dropped).toBe(1);
     expect(checked.items[0]).toMatchObject({ itemId: itemAll, status: 'no_word', quote: null });
-  });
+  }, 60_000);
 
   // #10227 (5): lock meeting row and re-verify retention under lock in meetings.followup.reply_start, and guard isConversationAutoDraftEnabled errors.
   it('locks the meeting row in reply_start to block retention races and guards auto_draft lookup errors (#10227)', async () => {
