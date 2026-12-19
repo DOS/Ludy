@@ -552,7 +552,10 @@ export function bootSettingsUi(): void {
       });
   };
 
-  const renderState = (state: SettingsViewState, options: { preserveEdits?: boolean; saveError?: string } = {}) => {
+  const renderState = (
+    state: SettingsViewState,
+    options: { preserveEdits?: boolean; saveError?: string | undefined } = {},
+  ) => {
     const nextScopeKey = scopeKeyFor(state);
     const scopeChanged = activeScopeKey !== nextScopeKey;
     const isSignedIn = Boolean(state.orgSlug);
