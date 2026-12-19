@@ -7,6 +7,7 @@
 import { sql } from 'kysely';
 import {
   PROJECT_CHANGE_ORDERS_MAX,
+  PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS,
   PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX,
   PROJECT_MILESTONES_ACTIVE_MAX,
   PROJECT_MILESTONE_DESCRIPTION_MAX,
@@ -52,8 +53,9 @@ import {
 const TABLES = projectsManifest.tables;
 const CHANGE_ORDER_COLS = TABLES.ludy_projects.project_change_order;
 const MILESTONE_COLS = TABLES.ludy_projects.project_milestone;
-const AMOUNT_DELTA_MAX_ABS = new Decimal('999999999999999.99');
-const TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES = new Set(['declined', 'voided', 'expired']);
+const AMOUNT_DELTA_MAX_ABS = new Decimal(PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS);
+const PROJECT_BUDGET_AMOUNT_MAX = new Decimal('9999999999999999.99');
+const PROJECT_BUDGET_HOURS_MAX = new Decimal('99999999.99');
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 const changeOrderNotFound = () =>
@@ -645,6 +647,7 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_change_order', [
       'status',
+      'portal_link_id',
       'approved_via',
       'esign_envelope_id',
       'decision_note',
@@ -716,14 +719,11 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
           module: 'sign',
         });
       }
-      if (
-        input.decision === 'approved' &&
-        TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(lookup.value.envelope.status)
-      ) {
+      if (input.decision === 'approved' && lookup.value.envelope.status !== 'completed') {
         throw new DomainError(
           'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
           422,
-          'Không thể dùng hồ sơ eSign đã bị từ chối, hủy hoặc hết hạn để duyệt phụ lục',
+          'Chỉ có thể ghi nhận duyệt qua eSign khi hồ sơ eSign đã hoàn tất ký',
         );
       }
       esignEnvelopeId = lookup.value.envelope.id;
@@ -740,11 +740,14 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
         ? input.decidedByName.trim()
         : await resolveCallerDisplayName(ctx.trx, userId);
     const decisionNote = descriptionOf(input.decisionNote);
+    // A draft that was never sent to a client portal must not leak internal decision notes onto a pre-attached portal link.
+    const nextPortalLinkId = existing.status === 'draft' ? null : existing.portal_link_id;
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_change_order')
       .set({
         status: input.decision,
+        portal_link_id: nextPortalLinkId,
         approved_via: approvedVia,
         esign_envelope_id: esignEnvelopeId,
         decision_note: decisionNote,
@@ -852,6 +855,13 @@ export const projectChangeOrderApply = defineCommand({
           'Áp dụng phụ lục sẽ làm ngân sách dự án nhỏ hơn 0',
         );
       }
+      if (computedBudget.greaterThan(PROJECT_BUDGET_AMOUNT_MAX)) {
+        throw new DomainError(
+          'CHANGE_ORDER_INVALID_AMOUNT',
+          422,
+          'Ngân sách dự án sau điều chỉnh vượt quá giới hạn cho phép',
+        );
+      }
       nextBudgetAmount = formatMoney2(computedBudget);
     }
 
@@ -865,6 +875,13 @@ export const projectChangeOrderApply = defineCommand({
           'CHANGE_ORDER_NEGATIVE_HOURS',
           422,
           'Áp dụng phụ lục sẽ làm định mức giờ dự án nhỏ hơn 0',
+        );
+      }
+      if (computedHours.greaterThan(PROJECT_BUDGET_HOURS_MAX)) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'Định mức giờ dự án sau điều chỉnh vượt quá giới hạn cho phép',
         );
       }
       nextBudgetHours = formatMoney2(computedHours);

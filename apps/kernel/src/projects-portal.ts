@@ -877,15 +877,15 @@ export async function portalChangeOrderDecide(
   if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
     return { status: 'not_found' };
   }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
   const input = zProjectPortalChangeOrderDecideInput.safeParse(body);
   if (!input.success) {
     return {
       status: 'validation_error',
       message: input.error.issues[0]?.message ?? 'Thông tin xác nhận phụ lục không hợp lệ',
     };
-  }
-  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
-    return { status: 'not_found' };
   }
 
   const tokenHash = sha256Hex(token);

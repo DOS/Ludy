@@ -18,7 +18,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
@@ -132,15 +132,6 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
     const email = `${tag}-${randomUUID().slice(0, 8)}@w33b.test`;
     const id = await upsertIdentity(db, { issuer: ISSUER, subject, email, name: `User ${tag}` });
     return { id, subject, email };
-  }
-
-  async function inviteAndJoin(targetOrgId: string, inviter: Person, invitee: Person, role: 'member' | 'viewer') {
-    const inv = await rt.execute<{ token: string }>(
-      'kernel.invite.create',
-      { email: invitee.email, role },
-      { actor: asUser(inviter), orgId: targetOrgId, idempotencyKey: randomUUID() },
-    );
-    await rt.execute('kernel.invite.accept', { token: inv.token }, { actor: asUser(invitee) });
   }
 
   async function createPortalLink(input: {
@@ -278,54 +269,33 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
     db = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    const shippedFull = ['projects', 'sign'] as const;
-    const shippedNoSign = ['projects'] as const;
     const fullManifests = [...TEST_MANIFESTS.filter((m) => m.id !== 'sign'), signManifest];
     const noSignManifests = TEST_MANIFESTS.filter((m) => m.id !== 'sign');
+    const fullRegistry = {
+      commands: [...kernelCommands, ...projectsCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries, ...signQueries],
+    };
 
-    rt = new Runtime({
-      db,
+    rt = new Runtime(db, {
       manifests: fullManifests,
-      commands: [...buildKernelCommands(), ...projectsCommands, ...signCommands],
-      queries: [
-        ...kernelQueries({
-          inboundDomain: null,
-          apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
-        }),
-        ...projectsQueries,
-        ...signQueries,
-      ],
-      apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
-    });
+      entitlements: async () => ['full'],
+    }).register(fullRegistry);
 
-    rtNoSign = new Runtime({
-      db,
+    rtNoSign = new Runtime(db, {
       manifests: noSignManifests,
-      commands: [...buildKernelCommands(), ...projectsCommands],
-      queries: [
-        ...kernelQueries({
-          inboundDomain: null,
-          apps: { shipped: shippedNoSign, deployment: shippedNoSign, entitlements: async () => ['full'] },
-        }),
-        ...projectsQueries,
-      ],
-      apps: { shipped: shippedNoSign, deployment: shippedNoSign, entitlements: async () => ['full'] },
+      absentModules: ['sign'],
+      entitlements: async () => ['full'],
+    }).register({
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
 
-    workerRt = new Runtime({
-      db: workerDb,
+    workerRt = new Runtime(workerDb, {
       manifests: fullManifests,
-      commands: [...buildKernelCommands(), ...projectsCommands, ...signCommands, orgPurgeCommand],
-      queries: [
-        ...kernelQueries({
-          inboundDomain: null,
-          apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
-        }),
-        ...projectsQueries,
-        ...signQueries,
-      ],
-      apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
-    });
+      entitlements: async () => ['full'],
+    })
+      .register(fullRegistry)
+      .register({ commands: [orgPurgeCommand({ store })] });
 
     app = buildHttpApp();
 
@@ -337,9 +307,15 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
 
     const createdOrg = await createOrg(rt, asUser(owner), 'Cong ty Wave 33B');
     orgId = createdOrg.orgId;
-    await inviteAndJoin(orgId, owner, member, 'member');
-    await inviteAndJoin(orgId, owner, viewer, 'viewer');
-    await inviteAndJoin(orgId, owner, outsider, 'member');
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES
+           ($1, $2, 'member'),
+           ($1, $3, 'viewer'),
+           ($1, $4, 'member')`,
+        [orgId, member.id, viewer.id, outsider.id],
+      ),
+    );
 
     const otherOrg = await createOrg(rt, asUser(otherOrgOwner), 'Cong ty Khac 33B');
     otherOrgId = otherOrg.orgId;
@@ -391,6 +367,17 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
   });
 
   it('runs full scope change order lifecycle, apply deltas + guards, and Wave 28A billable milestone bridge', async () => {
+    // Bound check: amountDelta above DB 12-digit cap returns 422 CHANGE_ORDER_INVALID_AMOUNT (never PG 500).
+    await expectErrorCode(
+      rt.execute(
+        'projects.change_order.create',
+        { projectId, title: 'Vuot han muc 12 chu so', amountDelta: '1000000000000.00' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'CHANGE_ORDER_INVALID_AMOUNT',
+      422,
+    );
+
     // 1. Create CO-001 (positive scope addition) and update draft.
     const co1Created = await rt.execute<ProjectChangeOrderMutateResult>(
       'projects.change_order.create',
@@ -705,9 +692,15 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
     expect(viewV1).not.toBeNull();
     expect(viewV1 && 'changeOrders' in viewV1).toBe(false);
 
-    // Missing header token (even if token is in URL query) -> opaque 404.
-    const noHeaderRes = await postDecide(app, {
+    // Token placed in URL query -> 400 PORTAL_QUERY_TOKEN_FORBIDDEN; missing header token altogether -> opaque 404.
+    const queryTokenRes = await postDecide(app, {
       query: `?token=${token}`,
+      body: { changeOrderId: sentCo.id, decision: 'approved', decidedByName: 'Khach A' },
+    });
+    expect(queryTokenRes.status).toBe(400);
+    expect(((await queryTokenRes.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
+
+    const noHeaderRes = await postDecide(app, {
       body: { changeOrderId: sentCo.id, decision: 'approved', decidedByName: 'Khach A' },
     });
     expect(noHeaderRes.status).toBe(404);
@@ -913,7 +906,8 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
   });
 
   it('enforces eSign verification, RBAC/redaction, private/cross-org isolation, agent zero-access, and template guard', async () => {
-    const validEnvId = await seedSignEnvelope(orgId, owner.id, 'valid');
+    const validEnvId = await seedSignEnvelope(orgId, owner.id, 'completed', 'completed');
+    const draftEnvId = await seedSignEnvelope(orgId, owner.id, 'draft');
     const declinedEnvId = await seedSignEnvelope(orgId, owner.id, 'declined', 'declined');
 
     const orgCo = (
@@ -941,22 +935,24 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
       404,
     );
 
-    // Declined eSign envelope cannot approve -> 422 CHANGE_ORDER_ESIGN_ENVELOPE_INVALID.
-    await expectErrorCode(
-      rt.execute(
-        'projects.change_order.record_internal_decision',
-        {
-          projectId,
-          changeOrderId: orgCo.id,
-          decision: 'approved',
-          approvedVia: 'esign',
-          esignEnvelopeId: declinedEnvId,
-        },
-        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
-      ),
-      'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
-      422,
-    );
+    // Unsigned draft and declined eSign envelopes cannot approve -> 422 CHANGE_ORDER_ESIGN_ENVELOPE_INVALID.
+    for (const badEnvId of [draftEnvId, declinedEnvId]) {
+      await expectErrorCode(
+        rt.execute(
+          'projects.change_order.record_internal_decision',
+          {
+            projectId,
+            changeOrderId: orgCo.id,
+            decision: 'approved',
+            approvedVia: 'esign',
+            esignEnvelopeId: badEnvId,
+          },
+          { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+        ),
+        'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
+        422,
+      );
+    }
 
     // Valid eSign envelope succeeds.
     const esignOk = await rt.execute<ProjectChangeOrderMutateResult>(
@@ -1041,18 +1037,59 @@ suite('Wave 33B Slice 1: Scope Change Orders Engine, Client Portal Decision RPC 
       404,
     );
 
-    // Agent context reads ZERO rows from ludy_projects.project_change_order under RLS.
-    const agentCount = await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('SET LOCAL ROLE ludy_tenant');
-      await c.query(`SELECT set_config('app.org_id', $1, true)`, [orgId]);
-      await c.query(`SELECT set_config('app.actor_type', 'agent', true)`);
-      await c.query(`SELECT set_config('app.actor_id', $1, true)`, [randomUUID()]);
-      const r = await c.query<{ cnt: string }>('SELECT count(*)::text AS cnt FROM ludy_projects.project_change_order');
-      await c.query('ROLLBACK');
-      return Number(r.rows[0]!.cnt);
+    // Real sealed agent context reads org projects (positive control) but ZERO rows from project_change_order under RLS;
+    // sealed system context reads > 0 rows from project_change_order (positive control).
+    const agentInst = await rt.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner), orgId },
+    );
+    await rt.execute(
+      'kernel.task.create',
+      { title: 'Viec cho agent kiem tra RLS', assigneePositionId: agentInst.positionId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const agentRun = await workerRt.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: agentInst.agentId },
+      { actor: { type: 'system', component: 'wave33b-test' }, orgId },
+    );
+    expect(agentRun.runId).toBeTruthy();
+
+    const rlsProbe = await workerPool.connect().then(async (client) => {
+      try {
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+        const sysCo = await client.query<{ cnt: string }>(
+          'SELECT count(*)::text AS cnt FROM ludy_projects.project_change_order',
+        );
+        await client.query('ROLLBACK');
+
+        await client.query('BEGIN');
+        await client.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
+          orgId,
+          agentInst.agentId,
+          agentRun.runId,
+        ]);
+        const agentProjects = await client.query<{ cnt: string }>(
+          'SELECT count(*)::text AS cnt FROM ludy_projects.project',
+        );
+        const agentCo = await client.query<{ cnt: string }>(
+          'SELECT count(*)::text AS cnt FROM ludy_projects.project_change_order',
+        );
+        await client.query('ROLLBACK');
+        return {
+          sysCoCount: Number(sysCo.rows[0]!.cnt),
+          agentProjectCount: Number(agentProjects.rows[0]!.cnt),
+          agentCoCount: Number(agentCo.rows[0]!.cnt),
+        };
+      } finally {
+        client.release();
+      }
     });
-    expect(agentCount).toBe(0);
+    expect(rlsProbe.sysCoCount).toBeGreaterThan(0);
+    expect(rlsProbe.agentProjectCount).toBeGreaterThan(0);
+    expect(rlsProbe.agentCoCount).toBe(0);
 
     // Non-template guard trigger blocks inserting a change order on is_template = true project.
     const tpl = await rt.execute<{ templateId: string }>(
