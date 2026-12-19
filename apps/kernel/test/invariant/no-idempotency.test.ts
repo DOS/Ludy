@@ -87,7 +87,16 @@ interface PendingNoIdempotency {
   expires: string;
 }
 // #9888 (Wave 5B-1): finance.balance_confirmation.create and finance.balance_confirmation.link_rotate graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'hr.kiosk.device.pair': {
+    reason: '#10094 (Stage 38B S38B-1, Step 0 for Batch 79): generates a one-time random paired kiosk token returned once to the caller and stored only as SHA-256 hash',
+    expires: '2027-07-31',
+  },
+  'hr.kiosk.device.rotateToken': {
+    reason: '#10094 (Stage 38B S38B-1, Step 0 for Batch 79): replaces paired kiosk token hash with a fresh one-time random token returned once to the caller',
+    expires: '2027-07-31',
+  },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(
