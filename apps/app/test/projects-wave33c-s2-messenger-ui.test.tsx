@@ -126,7 +126,7 @@ vi.mock('../src/lib/permissions.ts', () => ({
           {
             userId: USER_1_ID,
             displayName: 'Minh Tran',
-            email: 'minh@acme.vn',
+            email: 'minh@example.com',
             role: 'owner',
           },
         ],
@@ -214,7 +214,7 @@ vi.mock('../src/lib/api.ts', async () => {
       return { apps: state.orgApps, version: 1, canChange: true };
     }
     if (joined === 'me.get') {
-      return { userId: USER_1_ID, email: 'minh@acme.vn' };
+      return { userId: USER_1_ID, email: 'minh@example.com' };
     }
     if (joined === 'messenger.channelList') {
       return state.channelsList;

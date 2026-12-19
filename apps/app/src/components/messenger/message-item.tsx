@@ -28,18 +28,18 @@ export interface MessengerMessageItemProps {
   currentUserId: string | undefined;
   memberNames: ReadonlyMap<string, string>;
   canApprove: boolean;
-  canReact?: boolean;
-  canModify?: boolean;
-  canCreateTask?: boolean;
-  projectsEnabled?: boolean;
-  cardPreviews?: ReadonlyMap<string, ProjectMessengerCardPreviewCard | null>;
-  hideThreadButton?: boolean;
+  canReact?: boolean | undefined;
+  canModify?: boolean | undefined;
+  canCreateTask?: boolean | undefined;
+  projectsEnabled?: boolean | undefined;
+  cardPreviews?: ReadonlyMap<string, ProjectMessengerCardPreviewCard | null> | undefined;
+  hideThreadButton?: boolean | undefined;
   onToggleReaction: (messageId: string, emoji: string) => void;
-  onOpenThread?: (message: MessengerMessageView) => void;
-  onCreateTask?: (message: MessengerMessageView) => void;
-  onEditMessage?: (messageId: string, body: string) => void;
-  onDeleteMessage?: (messageId: string) => void;
-  onApprovalDecided?: (outcome: 'approved' | 'rejected', title: string) => void;
+  onOpenThread?: ((message: MessengerMessageView) => void) | undefined;
+  onCreateTask?: ((message: MessengerMessageView) => void) | undefined;
+  onEditMessage?: ((messageId: string, body: string) => void) | undefined;
+  onDeleteMessage?: ((messageId: string) => void) | undefined;
+  onApprovalDecided?: ((outcome: 'approved' | 'rejected', title: string) => void) | undefined;
 }
 
 export function MessengerMessageItem({
