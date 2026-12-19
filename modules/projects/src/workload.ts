@@ -49,7 +49,7 @@ import {
   type ProjectWorkloadUnassignedWeekCell,
   type ProjectWorkloadWeekBucket,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext, type Lookup } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertProjectTaskMutable } from './cycles.ts';
 import { projectsManifest } from './manifest.ts';
 import { addLocalDays } from './recurring.ts';
@@ -288,7 +288,7 @@ async function fetchHrWorkloadAvailability(
   ctx: QueryContext,
   startOn: string,
   endOn: string,
-): Promise<Lookup<HrWorkloadAvailabilityResult> | null> {
+): Promise<HrWorkloadAvailabilityResult | null> {
   if (!ctx.installed('hr')) return null;
   if (ctx.appEnabled && !(await ctx.appEnabled('hr'))) return null;
   try {
@@ -539,13 +539,13 @@ async function computeWorkloadSummaryData(
 
     const hrAvailability = await fetchHrWorkloadAvailability(ctx, startDate, endDate);
     const hrSyncStatus: ProjectWorkloadHrSyncStatus =
-      !hrAvailability || hrAvailability.status !== 'success' ? 'hr_unavailable' : hrAvailability.value.scope === 'org' ? 'synced' : 'self_only';
+      hrAvailability === null ? 'hr_unavailable' : hrAvailability.scope === 'org' ? 'synced' : 'self_only';
     const windowHolidays: ProjectWorkloadHoliday[] =
-      hrAvailability && hrAvailability.status === 'success' ? hrAvailability.value.holidays : listVietnamHolidaysInWindow(startDate, endDate);
+      hrAvailability !== null ? hrAvailability.holidays : listVietnamHolidaysInWindow(startDate, endDate);
     const holidayOnlyDateSet = new Set(windowHolidays.filter((h) => h.kind === 'holiday').map((h) => h.date));
     const leavesByUser = new Map<string, HrWorkloadApprovedLeave[]>();
-    if (hrAvailability && hrAvailability.status === 'success') {
-      for (const leave of hrAvailability.value.leaves) {
+    if (hrAvailability !== null) {
+      for (const leave of hrAvailability.leaves) {
         const list = leavesByUser.get(leave.userId) ?? [];
         list.push(leave);
         leavesByUser.set(leave.userId, list);
