@@ -11,6 +11,7 @@ import {
   PROJECT_PORTAL_FEEDBACK_VERDICTS,
   vietnamToday,
   type ProjectPortalFeedbackVerdict,
+  type ProjectPortalPublicChangeOrder,
   type ProjectPortalPublicDeliverable,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
@@ -25,6 +26,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { PortalBrandHeader } from '../components/projects/portal-brand-header.tsx';
+import { PortalChangeOrdersCard } from '../components/projects/portal-change-orders-card.tsx';
 import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
 import { PortalDocumentRequestsChecklist } from '../components/projects/portal-document-requests-checklist.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
@@ -82,6 +84,7 @@ export function PublicPortalView({
   onOtpVerified,
   onFeedbackSubmitted,
   onDocumentRequestUploaded,
+  onChangeOrderDecided,
   initialApprovalFilter = 'all',
   initialTab = 'overview',
 }: {
@@ -91,6 +94,7 @@ export function PublicPortalView({
   onOtpVerified?: (() => void) | undefined;
   onFeedbackSubmitted?: ((feedback: ProjectPortalPublicFeedback) => void) | undefined;
   onDocumentRequestUploaded?: ((docRequest: ProjectPortalPublicDocumentRequest) => void) | undefined;
+  onChangeOrderDecided?: ((changeOrder: ProjectPortalPublicChangeOrder) => void) | undefined;
   initialApprovalFilter?: PortalDeliverableApprovalFilter | undefined;
   initialTab?: 'overview' | 'request' | undefined;
 }) {
@@ -146,6 +150,7 @@ export function PublicPortalView({
   const doneCount = openView ? openView.tasks.filter((item) => item.status === 'done').length : 0;
   const deliverables = openView?.deliverables ?? [];
   const documentRequests = openView?.documentRequests ?? [];
+  const changeOrders = openView?.changeOrders ?? [];
   const embeddedIntakeForm = openView?.intakeForm ?? null;
   const esignAcceptance =
     openView?.esignAcceptance && openView.esignAcceptance.url.startsWith('/-/sign/')
@@ -581,6 +586,19 @@ export function PublicPortalView({
                   defaultUploaderName={feedbackAuthor}
                   onUploaderNameChange={setFeedbackAuthor}
                   onUploaded={onDocumentRequestUploaded}
+                  onOtpRequired={onRetry}
+                  onInvalidLink={onRetry}
+                  onRefresh={onRetry}
+                />
+              )}
+
+              {changeOrders.length > 0 && (
+                <PortalChangeOrdersCard
+                  changeOrders={changeOrders}
+                  token={token}
+                  defaultSignerName={feedbackAuthor}
+                  onSignerNameChange={setFeedbackAuthor}
+                  onDecided={onChangeOrderDecided}
                   onOtpRequired={onRetry}
                   onInvalidLink={onRetry}
                   onRefresh={onRetry}
@@ -1053,6 +1071,27 @@ export function PublicPortalPage({ token }: { token: string }) {
               view: {
                 ...prev.view,
                 documentRequests: nextList,
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+      onChangeOrderDecided={(changeOrder) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp) return prev;
+            const current = prev.view.changeOrders ?? [];
+            const exists = current.some((item) => item.id === changeOrder.id);
+            const nextList = exists
+              ? current.map((item) => (item.id === changeOrder.id ? changeOrder : item))
+              : [...current, changeOrder];
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                changeOrders: nextList,
               },
             };
           },

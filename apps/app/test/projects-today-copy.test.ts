@@ -34,6 +34,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.timesheetUnsubmittedDrafts', params: { count: 2 } },
   { key: 'projects.timesheetPendingApproval', params: { count: 3 } },
   { key: 'projects.timeUnbilledStale', params: { count: 4 } },
+  { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
   { key: 'projects.more', params: { count: 5 } },
 ];
 
@@ -175,6 +176,15 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.timeUnbilledStale', { count: 4 })).toBe(
       '4 lượt giờ công tính phí đã duyệt quá 7 ngày chưa lập hóa đơn',
+    );
+    expect(enSay('today.items.projects.changeOrdersPendingClient', { count: 1 })).toBe(
+      '1 change order has been awaiting client approval for over 3 days',
+    );
+    expect(enSay('today.items.projects.changeOrdersPendingClient', { count: 2 })).toBe(
+      '2 change orders have been awaiting client approval for over 3 days',
+    );
+    expect(viSay('today.items.projects.changeOrdersPendingClient', { count: 2 })).toBe(
+      '2 đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
     );
   });
 });

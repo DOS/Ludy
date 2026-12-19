@@ -46,6 +46,7 @@ export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
   'projects.expensesUnbilledPassthrough',
   'projects.timesheetPendingApproval',
   'projects.timeUnbilledStale',
+  'projects.changeOrdersPendingClient',
 ]);
 
 export function isManagerOnlyProjectTodayKey(key: string): boolean {

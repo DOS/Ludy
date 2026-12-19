@@ -44,3 +44,7 @@ export function useNotesAppEnabled(active = true): boolean {
 export function useMessengerAppEnabled(active = true): boolean {
   return useCrossAppModuleEnabled('messenger', active);
 }
+
+export function useSignAppEnabled(active = true): boolean {
+  return useCrossAppModuleEnabled('sign', active);
+}

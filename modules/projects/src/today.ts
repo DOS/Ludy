@@ -50,10 +50,12 @@ const PROJECT_TODAY_RETAINER_LIMIT = 200;
 const PROJECT_TODAY_EXPENSE_ALERT_LIMIT = 500;
 const PROJECT_TODAY_PORTAL_DOC_LIMIT = 500;
 const PROJECT_TODAY_TIMESHEET_LIMIT = 200;
+const PROJECT_TODAY_CHANGE_ORDER_LIMIT = 200;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
 export const TIMESHEET_PENDING_APPROVAL_STALE_DAYS = 3;
 export const TIME_UNBILLED_STALE_DAYS = 7;
+export const CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS = 3;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
 
@@ -89,6 +91,14 @@ export interface ProjectTodayPortalDocRequestRow {
   linkCreatedBy: string | null;
   status: 'requested' | 'reupload_requested';
   dueOn: string;
+}
+
+export interface ProjectTodayChangeOrderRow {
+  changeOrderId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: 'sent';
+  updatedAt: Date | string;
 }
 
 export interface ProjectTodayExpenseRow {
@@ -220,6 +230,7 @@ export function projectsTodayItemsOf(
     expenseRows?: readonly ProjectTodayExpenseRow[] | undefined;
     portalDocRequestRows?: readonly ProjectTodayPortalDocRequestRow[] | undefined;
     timesheetRows?: readonly ProjectTodayTimesheetRow[] | undefined;
+    changeOrderRows?: readonly ProjectTodayChangeOrderRow[] | undefined;
     financeActive?: boolean | undefined;
   },
 ): TodayItem[] {
@@ -884,6 +895,44 @@ export function projectsTodayItemsOf(
     }
   }
 
+  // Deterministic 0-LLM PII-free stale change orders awaiting client decision > 3 days (Wave 33B Slice 2, #10493).
+  // Manager-only (org owner/admin or project owner); emits counts only (never change-order titles, amounts, or client names).
+  {
+    const changeOrderStaleCutoffMs = nowMs - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS;
+    const seenChangeOrderIds = new Set<string>();
+    const pendingProjectIds = new Set<string>();
+    for (const coRow of options.changeOrderRows ?? []) {
+      if (!canManageProject(role, userId, coRow.ownerUserId)) continue;
+      if (coRow.status !== 'sent') continue;
+      const updatedMs = toDate(coRow.updatedAt).getTime();
+      if (Number.isNaN(updatedMs) || updatedMs >= changeOrderStaleCutoffMs) continue;
+      if (seenChangeOrderIds.has(coRow.changeOrderId)) continue;
+      seenChangeOrderIds.add(coRow.changeOrderId);
+      pendingProjectIds.add(coRow.projectId);
+    }
+
+    if (seenChangeOrderIds.size > 0) {
+      const singleProjectId =
+        pendingProjectIds.size === 1 ? ([...pendingProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -seenChangeOrderIds.size,
+        dedupeKey: 'change-orders-pending-client',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'change-orders-pending-client',
+          title: { key: 'projects.changeOrdersPendingClient', params: { count: seenChangeOrderIds.size } },
+          count: seenChangeOrderIds.size,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
 
@@ -1129,6 +1178,7 @@ export const projectsToday = defineQuery({
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
     const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
+    const changeOrderStaleCutoff = new Date(now.getTime() - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS);
     const financeActive =
       ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
     const expenseStaleCutoffVn = vietnamToday(
@@ -1160,6 +1210,7 @@ export const projectsToday = defineQuery({
       expenseAlertRes,
       portalDocRequestRes,
       timesheetAlertRes,
+      changeOrderRes,
     ] = await Promise.all([
       base
         .select([
@@ -1677,6 +1728,34 @@ export const projectsToday = defineQuery({
           ORDER BY approved_at ASC, entry_id ASC
           LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
         )`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 33B Slice 2, #10493).
+      // Private projects invisible to the caller never enter this read; non-managing members and viewers receive [].
+      sql<{
+        change_order_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        status: string;
+        updated_at: Date | string;
+      }>`
+        SELECT
+          pco.id AS change_order_id,
+          pco.project_id,
+          p.owner_user_id,
+          pco.status,
+          pco.updated_at
+        FROM ludy_projects.project_change_order pco
+        JOIN ludy_projects.project p
+          ON p.org_id = pco.org_id
+         AND p.id = pco.project_id
+        WHERE pco.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND pco.status = 'sent'
+          AND pco.updated_at < ${changeOrderStaleCutoff}
+          AND ${isBudgetManagerExpr}
+        ORDER BY pco.updated_at ASC, pco.id ASC
+        LIMIT ${PROJECT_TODAY_CHANGE_ORDER_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1793,6 +1872,16 @@ export const projectsToday = defineQuery({
       currency: r.currency as ProjectBudgetCurrency,
     }));
 
+    const changeOrderRows: ProjectTodayChangeOrderRow[] = changeOrderRes.rows
+      .filter((r) => r.status === 'sent')
+      .map((r) => ({
+        changeOrderId: r.change_order_id,
+        projectId: r.project_id,
+        ownerUserId: r.owner_user_id,
+        status: 'sent' as const,
+        updatedAt: r.updated_at,
+      }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -1804,6 +1893,7 @@ export const projectsToday = defineQuery({
       expenseRows,
       portalDocRequestRows,
       timesheetRows,
+      changeOrderRows,
       financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),
     });
