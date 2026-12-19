@@ -51,19 +51,8 @@ interface PendingEntry {
 // #9894 (Slice 1): ludy_social.listening_webhook_lookup and listening_webhook_ingest graduated to CHECKED.
 // #10095 (Stage 38B S38B-2): all 7 ludy_hr.public_kiosk_* definers graduated to CHECKED below.
 // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): ludy_projects.portal_document_request_preflight and portal_document_request_record_upload graduated to CHECKED below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  {
-    fn: 'ludy_sign.public_request_otp(text,text,text)',
-    app: 'sign',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'sign-link.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10246 / #10247 (eSign Wave 35B Slice 102 opt-in ZNS/BYO SMS OTP channel overload enforcing org_app_on(org_id, sign), atomic monthly cap reservation, and hr_contract/meeting_minutes exclusion)',
-    expires: '2027-02-28',
-  },
-];
+// #10247 (Wave 35B Slice 102): ludy_sign.public_request_otp(text,text,text) graduated to CHECKED below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -177,6 +166,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.public_verify_certificate(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_record_view(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_request_otp(text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_sign.public_request_otp(text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_otp(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_verify_passcode(text,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_submit(text,boolean,text,text,jsonb,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },

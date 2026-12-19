@@ -248,9 +248,7 @@ const PENDING_TABLES = new Set<string>([
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
-  // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): opt-in BYO Zalo ZNS & SMS messaging delivery/monthly-cap ledger and settings. Land before their tables.
-  'ludy_sign.messaging_delivery',
-  'ludy_sign.messaging_settings',
+  // #10246 Step 0 -> #10247 (eSign Wave 35B Slice 102, Gap A10): ludy_sign.messaging_delivery and ludy_sign.messaging_settings graduated to active RLS checks.
   // #9180 Step 0 -> #9230 (eSign Slice 95d, ADR-0069): ludy_sign.envelope_anchor_receipt graduated to active RLS checks.
   // #7721 Step 0 -> #7731 (eSign Slice 20; Refs #3318): ludy_sign.clause_snippet graduated to active RLS checks.
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.

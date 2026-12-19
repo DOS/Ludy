@@ -602,6 +602,9 @@ export async function runSignView(
       ...brandingProp,
       title: view.title,
       maskedEmail: view.maskedEmail,
+      ...(typeof view.maskedPhone === 'string' || view.maskedPhone === null ? { maskedPhone: view.maskedPhone } : {}),
+      ...(typeof view.smsOtpAvailable === 'boolean' ? { smsOtpAvailable: view.smsOtpAvailable } : {}),
+      ...(typeof view.znsOtpAvailable === 'boolean' ? { znsOtpAvailable: view.znsOtpAvailable } : {}),
       ...(inPerson ? { inPerson: true } : {}),
     },
   };
@@ -630,9 +633,16 @@ export async function runSignOtpRequest(
     | ({ status: 'ok' } & SignPublicOtpRequestResult)
     | SqlErrorPayload
     | null;
+  const channel = parsed.data.channel ?? 'email';
   const res = await runtime.orgless(async (db) => {
+    if (channel === 'email') {
+      const { rows } = await sql<{ result: SqlOtpRequestRow }>`
+        SELECT ludy_sign.public_request_otp(${tokenHash}, ${DEFAULT_MESSAGE_ID_DOMAIN}) AS result
+      `.execute(db);
+      return rows[0]?.result ?? null;
+    }
     const { rows } = await sql<{ result: SqlOtpRequestRow }>`
-      SELECT ludy_sign.public_request_otp(${tokenHash}, ${DEFAULT_MESSAGE_ID_DOMAIN}) AS result
+      SELECT ludy_sign.public_request_otp(${tokenHash}, ${DEFAULT_MESSAGE_ID_DOMAIN}, ${channel}) AS result
     `.execute(db);
     return rows[0]?.result ?? null;
   });
@@ -644,6 +654,8 @@ export async function runSignOtpRequest(
       sent: res.sent,
       expiresInMinutes: res.expiresInMinutes,
       maskedEmail: res.maskedEmail,
+      ...(res.channel ? { channel: res.channel } : { channel }),
+      ...(res.maskedPhone !== undefined ? { maskedPhone: res.maskedPhone } : {}),
     },
   };
 }
