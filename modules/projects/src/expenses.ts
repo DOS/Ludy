@@ -16,6 +16,7 @@ import {
   type ProjectExpenseDeleteResult,
   type ProjectExpenseListResult,
   type ProjectExpenseMutateResult,
+  type ProjectExpenseVoucherHandoffStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
@@ -40,7 +41,7 @@ import {
 const TABLES = projectsManifest.tables;
 const PROJECT_EXPENSE = TABLES.ludy_projects.project_expense;
 
-interface RawExpenseRow {
+export interface RawExpenseRow {
   id: string;
   project_id: string;
   category: string;
@@ -52,17 +53,20 @@ interface RawExpenseRow {
   billable: boolean;
   billed_at: Date | string | null;
   invoice_ref: string | null;
+  voucher_handoff_status: string;
+  finance_voucher_proposal_id: string | null;
+  finance_invoice_draft_id: string | null;
   note: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
 
-function toIso(value: Date | string): string {
+export function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : value;
 }
 
-function toDateString(value: Date | string): string {
+export function toDateString(value: Date | string): string {
   if (typeof value === 'string') return value.slice(0, 10);
   const y = String(value.getUTCFullYear()).padStart(4, '0');
   const m = String(value.getUTCMonth() + 1).padStart(2, '0');
@@ -77,11 +81,11 @@ function normalizeOptionalText(value: string | null | undefined): string | null 
   return trimmed === '' ? null : trimmed;
 }
 
-async function loadExpenseProject(
+export async function loadExpenseProject(
   trx: Trx,
   orgId: string,
   projectId: string,
-  lock: boolean,
+  lock: boolean | 'share',
 ): Promise<ProjectRow> {
   try {
     return await loadProject(trx, orgId, projectId, lock);
@@ -117,7 +121,7 @@ function assertExpenseCurrencyMatchesProject(
   return effective;
 }
 
-function hydrateExpenses(
+export function hydrateExpenses(
   rows: ReadonlyArray<RawExpenseRow>,
   profiles: ReadonlyMap<string, { displayName: string | null; email: string | null }>,
   canManageFlag: boolean,
@@ -136,6 +140,9 @@ function hydrateExpenses(
       billable: row.billable,
       billedAt: row.billed_at === null ? null : toIso(row.billed_at),
       invoiceRef: row.invoice_ref,
+      voucherHandoffStatus: row.voucher_handoff_status as ProjectExpenseVoucherHandoffStatus,
+      financeVoucherProposalId: row.finance_voucher_proposal_id,
+      financeInvoiceDraftId: row.finance_invoice_draft_id,
       note: row.note,
       createdBy: row.created_by,
       createdByDisplayName: profile ? profile.displayName ?? profile.email ?? null : null,
@@ -146,7 +153,7 @@ function hydrateExpenses(
   });
 }
 
-async function fetchExpenseRowById(
+export async function fetchExpenseRowById(
   trx: Trx,
   orgId: string,
   projectId: string,
@@ -166,6 +173,9 @@ async function fetchExpenseRowById(
       pe.billable,
       pe.billed_at,
       pe.invoice_ref,
+      pe.voucher_handoff_status,
+      pe.finance_voucher_proposal_id,
+      pe.finance_invoice_draft_id,
       pe.note,
       pe.created_by,
       pe.created_at,
@@ -222,6 +232,9 @@ export const projectExpenseList = defineQuery({
           pe.billable,
           pe.billed_at,
           pe.invoice_ref,
+          pe.voucher_handoff_status,
+          pe.finance_voucher_proposal_id,
+          pe.finance_invoice_draft_id,
           pe.note,
           pe.created_by,
           pe.created_at,
@@ -385,11 +398,18 @@ export const projectExpenseUpdate = defineCommand({
     if (!existing) {
       throw new DomainError('PROJECT_EXPENSE_NOT_FOUND', 404, 'Không tìm thấy khoản chi phí này');
     }
-    if (existing.billed_at !== null) {
+    if (existing.billed_at !== null || existing.finance_invoice_draft_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_ALREADY_BILLED',
         409,
         'Khoản chi phí đã gắn hóa đơn nên không thể chỉnh sửa hoặc xóa',
+      );
+    }
+    if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_FINANCE_LOCKED',
+        409,
+        'Khoản chi phí đã gửi đề xuất hoặc đã hạch toán sang Tài chính nên không thể chỉnh sửa hoặc xóa',
       );
     }
 
@@ -479,11 +499,18 @@ export const projectExpenseDelete = defineCommand({
     if (!existing) {
       throw new DomainError('PROJECT_EXPENSE_NOT_FOUND', 404, 'Không tìm thấy khoản chi phí này');
     }
-    if (existing.billed_at !== null) {
+    if (existing.billed_at !== null || existing.finance_invoice_draft_id !== null) {
       throw new DomainError(
         'PROJECT_EXPENSE_ALREADY_BILLED',
         409,
         'Khoản chi phí đã gắn hóa đơn nên không thể chỉnh sửa hoặc xóa',
+      );
+    }
+    if (existing.voucher_handoff_status !== 'none' || existing.finance_voucher_proposal_id !== null) {
+      throw new DomainError(
+        'PROJECT_EXPENSE_FINANCE_LOCKED',
+        409,
+        'Khoản chi phí đã gửi đề xuất hoặc đã hạch toán sang Tài chính nên không thể chỉnh sửa hoặc xóa',
       );
     }
 

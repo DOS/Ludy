@@ -3368,11 +3368,15 @@ export type ProjectsProjectTable = Refine<
   }
 >;
 
+export const PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES = ['none', 'proposed', 'posted'] as const;
+export type ProjectExpenseVoucherHandoffStatus = (typeof PROJECT_EXPENSE_VOUCHER_HANDOFF_STATUSES)[number];
+
 export type ProjectsProjectExpenseTable = Refine<
   G.ProjectsProjectExpenseTable,
   {
     category: ProjectExpenseCategory;
     currency: Generated<ProjectBudgetCurrency>;
+    voucher_handoff_status: Generated<ProjectExpenseVoucherHandoffStatus>;
   }
 >;
 

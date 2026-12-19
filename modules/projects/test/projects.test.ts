@@ -272,7 +272,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.dependency.add',
       'projects.dependency.remove',
       'projects.expense.create',
+      'projects.expense.create_passthrough_invoice_draft',
       'projects.expense.delete',
+      'projects.expense.propose_finance_voucher',
+      'projects.expense.reset_rejected_proposal',
+      'projects.expense.unmark_billed',
       'projects.expense.update',
       'projects.github.apply_inbound_event',
       'projects.github.binding.save',
@@ -452,6 +456,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.dependency.list',
       'projects.embeds.resolve',
       'projects.expense.list',
+      'projects.expense.live_finance_status',
+      'projects.expense.passthrough_handoff',
       'projects.github.ai_issue_match_source',
       'projects.github.ai_pr_summary_source',
       'projects.github.binding.get',
@@ -597,7 +603,9 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.kickoff_from_note.') ||
         command.name.startsWith('projects.weekly_status.') ||
-        command.name === 'projects.handover_pack.save_retro_to_wiki'
+        command.name === 'projects.handover_pack.save_retro_to_wiki' ||
+        command.name === 'projects.expense.propose_finance_voucher' ||
+        command.name === 'projects.expense.create_passthrough_invoice_draft'
       ) {
         expect(command.writes).toBeUndefined();
       } else {
