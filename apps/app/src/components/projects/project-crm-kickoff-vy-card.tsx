@@ -342,6 +342,8 @@ export function ProjectCrmKickoffVyCard({
             if (existingId) {
               resolvedMilestoneId = existingId;
               appliedMilestoneIdsRef.current.set(msIdx, existingId);
+            } else if (existingMilestoneSet.has(normalizeNameKey(ms.name))) {
+              skipTasksForUnresolvedDuplicate = true;
             }
           }
         }

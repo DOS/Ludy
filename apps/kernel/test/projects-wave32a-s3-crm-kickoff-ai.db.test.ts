@@ -249,14 +249,15 @@ suite('Wave 32A Slice 3: Metered @Vy CRM Scope-to-Plan Kickoff Advisor (#10315)'
       lines,
       links: [
         {
-          id: randomUUID(),
-          label: 'Private portal link',
-          url: 'https://secret.minhphat.test/token-xyz',
+          id: '00000000-0000-4000-8000-000000000777',
           createdAt: nowIso,
-          expiresAt: null,
+          expiresAt: nowIso,
           revokedAt: null,
+          firstViewedAt: null,
+          views: 0,
+          live: true,
         },
-      ] as Quote['links'],
+      ],
     };
     quoteStore.set(id, { orgId: params.orgId, quote });
     return quote;
@@ -527,7 +528,7 @@ suite('Wave 32A Slice 3: Metered @Vy CRM Scope-to-Plan Kickoff Advisor (#10315)'
     expect(serialized).not.toContain('secret-buyer-pii@minhphat.test');
     expect(serialized).not.toContain('0319876543');
     expect(serialized).not.toContain('99 Nguyen Hue');
-    expect(serialized).not.toContain('secret.minhphat.test');
+    expect(serialized).not.toContain('00000000-0000-4000-8000-000000000777');
     expect(serialized).not.toContain(privateSecret);
   });
 
@@ -669,7 +670,7 @@ suite('Wave 32A Slice 3: Metered @Vy CRM Scope-to-Plan Kickoff Advisor (#10315)'
         'vi',
       ),
     );
-    held.release();
+    if (held.allowed) held.release();
     expect(busyRes.aiState).toBe('busy');
     expect(busyRes.fallbackReason).toBe('busy');
 
