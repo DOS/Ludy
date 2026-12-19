@@ -207,6 +207,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/projects/portal/document-request/upload':
+    'public Projects client portal document-request tainted file upload (#10250, Wave 32B Slice 1 Step 0): POST multipart/form-data with 43-char 256-bit capability token in x-portal-token header or multipart form field (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when allowed_emails is set, per-IP (10/min) + per-token (10/min) rate limits and concurrency caps (4 global / 2 per IP) before bodyLimit, <= 10 MiB magic-byte allowlist rejecting SVG/HTML/XHTML/XML/binaries, and writes exclusively via ludy_projects.portal_document_request_preflight and portal_document_request_record_upload with tainted = true',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

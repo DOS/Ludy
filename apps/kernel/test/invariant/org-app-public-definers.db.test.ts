@@ -62,6 +62,28 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#10246 / #10247 (eSign Wave 35B Slice 102 opt-in ZNS/BYO SMS OTP channel overload enforcing org_app_on(org_id, sign), atomic monthly cap reservation, and hr_contract/meeting_minutes exclusion)',
     expires: '2027-02-28',
   },
+  {
+    fn: 'ludy_projects.portal_document_request_preflight(text,uuid,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10250 (Wave 32B Slice 1 Step 0: public Client Portal document-request upload preflight enforcing org_app_on(org_id, projects), live portal link, optional OTP email hash, and requestable status)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_projects.portal_document_request_record_upload(text,uuid,text,text,text,text,bigint,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10250 (Wave 32B Slice 1 Step 0: public Client Portal document-request atomic tainted upload recorder enforcing org_app_on(org_id, projects), live portal link, optional OTP email hash, and tainted = true)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
