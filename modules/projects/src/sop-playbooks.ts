@@ -529,6 +529,35 @@ export const sopPlaybookPreviewFromNote = defineQuery({
   },
 });
 
+async function canCallerReadSourceNote(
+  ctx: Pick<CommandContext, 'installed' | 'query'>,
+  noteId: string | null,
+): Promise<boolean> {
+  if (noteId === null || !ctx.installed('notes')) {
+    return false;
+  }
+  try {
+    const answer = await ctx.query<Note>('notes.note.get', { noteId });
+    return answer.status === 'ok';
+  } catch (error) {
+    if (error instanceof DomainError && (error.status === 404 || error.code === 'MODULE_OFF')) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function maskUnreadableSourceNote(
+  ctx: Pick<CommandContext, 'installed' | 'query'>,
+  row: RawPlaybookRow,
+): Promise<RawPlaybookRow> {
+  if (row.source_note_id === null) {
+    return row;
+  }
+  const readable = await canCallerReadSourceNote(ctx, row.source_note_id);
+  return readable ? row : { ...row, source_note_id: null, source_note_revision: null };
+}
+
 export const sopPlaybookList = defineQuery({
   name: 'projects.sop_playbook.list',
   input: zSopPlaybookListInput,
@@ -536,6 +565,17 @@ export const sopPlaybookList = defineQuery({
   handler: async (ctx, input): Promise<SopPlaybookListResult> => {
     const userId = userOf(ctx.actor);
     const limit = Math.min(input.limit ?? DEFAULT_LIST_LIMIT, SOP_PLAYBOOK_LIST_LIMIT);
+
+    // Prevent private-note existence oracle: verify caller readability of input.sourceNoteId
+    // under caller RLS BEFORE filtering ludy_projects.sop_playbook by source_note_id.
+    let preverifiedSourceNoteId: string | null = null;
+    if (input.sourceNoteId !== undefined) {
+      const readable = await canCallerReadSourceNote(ctx, input.sourceNoteId);
+      if (!readable) {
+        return { playbooks: [] };
+      }
+      preverifiedSourceNoteId = input.sourceNoteId;
+    }
 
     let q = ctx.trx
       .selectFrom('ludy_projects.sop_playbook')
@@ -629,17 +669,14 @@ export const sopPlaybookList = defineQuery({
       ...new Set(rows.map((r) => r.source_note_id).filter((id): id is string => id !== null)),
     ];
     const readableSourceNoteIds = new Set<string>();
+    if (preverifiedSourceNoteId !== null) {
+      readableSourceNoteIds.add(preverifiedSourceNoteId);
+    }
     if (uniqueSourceNoteIds.length > 0 && ctx.installed('notes')) {
       for (const noteId of uniqueSourceNoteIds) {
-        try {
-          const answer = await ctx.query<Note>('notes.note.get', { noteId });
-          if (answer.status === 'ok') {
-            readableSourceNoteIds.add(noteId);
-          }
-        } catch (error) {
-          if (!(error instanceof DomainError && (error.status === 404 || error.code === 'MODULE_OFF'))) {
-            throw error;
-          }
+        if (readableSourceNoteIds.has(noteId)) continue;
+        if (await canCallerReadSourceNote(ctx, noteId)) {
+          readableSourceNoteIds.add(noteId);
         }
       }
     }
@@ -880,10 +917,21 @@ export const sopPlaybookUpdate = defineCommand({
     }
 
     if (input.syncFromSourceNote === true) {
-      if (existing.source_note_id === null) {
-        throw new DomainError('VALIDATION', 422, 'Quy trình SOP này chưa gắn với ghi chú nguồn để đồng bộ');
+      const noSyncableSourceNoteError = () =>
+        new DomainError('VALIDATION', 422, 'Quy trình SOP này chưa gắn với ghi chú nguồn hợp lệ để đồng bộ');
+      if (existing.source_note_id === null || !ctx.installed('notes')) {
+        throw noSyncableSourceNoteError();
       }
-      syncedNote = await loadReadableNote(ctx, existing.source_note_id);
+      try {
+        syncedNote = await loadReadableNote(ctx, existing.source_note_id);
+      } catch (error) {
+        // Return the exact same error as source_note_id === null so callers cannot probe
+        // whether a playbook holds an unreadable private note ID.
+        if (error instanceof DomainError && (error.status === 404 || error.code === 'MODULE_OFF')) {
+          throw noSyncableSourceNoteError();
+        }
+        throw error;
+      }
       nextSteps = parseStepsFromNoteBody(syncedNote.body, nextSteps);
       nextSourceNoteRevision = nextSourceNoteId !== null ? syncedNote.revision : null;
     }
@@ -964,8 +1012,12 @@ export const sopPlaybookUpdate = defineCommand({
     });
     await ctx.activity('projects.sop_playbook', updated.id, 'projects.sop_playbook.updated', 'Cập nhật quy trình SOP');
 
+    const visibleUpdated =
+      syncedNote !== null && updated.source_note_id === syncedNote.id
+        ? updated
+        : await maskUnreadableSourceNote(ctx, updated);
     return {
-      playbook: toPlaybookView(updated, true, null),
+      playbook: toPlaybookView(visibleUpdated, true, null),
     };
   },
 });
@@ -1027,8 +1079,9 @@ export const sopPlaybookArchive = defineCommand({
     });
     await ctx.activity('projects.sop_playbook', archived.id, 'projects.sop_playbook.archived', 'Lưu trữ quy trình SOP');
 
+    const visibleArchived = await maskUnreadableSourceNote(ctx, archived);
     return {
-      playbook: toPlaybookView(archived, true, null),
+      playbook: toPlaybookView(visibleArchived, true, null),
     };
   },
 });
@@ -1416,35 +1469,43 @@ export const sopPlaybookRunNow = defineCommand({
       )
       .execute();
 
-    const insertedRun = await ctx.trx
-      .insertInto('ludy_projects.sop_playbook_run')
-      .values({
-        org_id: ctx.orgId,
-        playbook_id: playbook.id,
-        run_key: runKey,
-        target_project_id: targetProject.id,
-        milestone_id: createdMilestone.id,
-        status: 'running',
-        started_at: ctx.now,
-        completed_at: null,
-        task_count: createdTaskIds.length,
-        done_task_count: 0,
-        late_task_count: 0,
-      })
-      .returning([
-        'id',
-        'playbook_id',
-        'run_key',
-        'target_project_id',
-        'milestone_id',
-        'status',
-        'started_at',
-        'completed_at',
-        'task_count',
-        'done_task_count',
-        'late_task_count',
-      ])
-      .executeTakeFirstOrThrow();
+    let insertedRun: RawRunRow;
+    try {
+      insertedRun = await ctx.trx
+        .insertInto('ludy_projects.sop_playbook_run')
+        .values({
+          org_id: ctx.orgId,
+          playbook_id: playbook.id,
+          run_key: runKey,
+          target_project_id: targetProject.id,
+          milestone_id: createdMilestone.id,
+          status: 'running',
+          started_at: ctx.now,
+          completed_at: null,
+          task_count: createdTaskIds.length,
+          done_task_count: 0,
+          late_task_count: 0,
+        })
+        .returning([
+          'id',
+          'playbook_id',
+          'run_key',
+          'target_project_id',
+          'milestone_id',
+          'status',
+          'started_at',
+          'completed_at',
+          'task_count',
+          'done_task_count',
+          'late_task_count',
+        ])
+        .executeTakeFirstOrThrow();
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505') {
+        throw new DomainError('CONFLICT', 409, 'Lần chạy với khóa này đã tồn tại cho quy trình SOP');
+      }
+      throw error;
+    }
 
     await ctx.trx
       .updateTable('ludy_projects.sop_playbook')

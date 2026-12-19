@@ -432,11 +432,13 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
 
   it('enforces cross-org RLS, org-wide admin vs plain-member write RLS, private project isolation, private SOP masking, worker ACL, PDPL, and org_purge', async () => {
     const ownerA = await person('owner-a');
+    const adminA = await person('admin-a');
     const memberA = await person('member-a');
     const outsiderA = await person('outsider-a');
     const ownerB = await person('owner-b');
 
     const orgA = await createOrg(rt, asUser(ownerA.userId), 'Org A Isolation');
+    await inviteAndJoin(orgA.orgId, ownerA.userId, adminA, 'admin');
     await inviteAndJoin(orgA.orgId, ownerA.userId, memberA, 'member');
     await inviteAndJoin(orgA.orgId, ownerA.userId, outsiderA, 'member');
     const orgB = await createOrg(rt, asUser(ownerB.userId), 'Org B Isolation');
@@ -603,6 +605,182 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
       expect(JSON.stringify(row.detail)).not.toContain(privateSop.noteId);
       expect(row.detail.sourceNote).toBe('private');
     }
+
+    // 4b) Private SOP note existence-oracle & masking regression tests (#10092 P1-2):
+    // Add adminA to privateProjectId so adminA can see & manage fromPrivateNote, yet CANNOT read ownerA's privateSop.
+    await exec(orgA.orgId, ownerA.userId, 'projects.member.add', {
+      projectId: privateProjectId,
+      userId: adminA.userId,
+    });
+    // list({ sourceNoteId: privateSop.noteId }) MUST return [] before touching sop_playbook (no existence oracle).
+    const adminOracleList = await query<SopPlaybookListResult>(
+      orgA.orgId,
+      adminA.userId,
+      'projects.sop_playbook.list',
+      { sourceNoteId: privateSop.noteId },
+    );
+    expect(adminOracleList.playbooks).toEqual([]);
+
+    // list({ projectId: privateProjectId }) masks sourceNoteId/sourceNoteRevision to null for adminA.
+    const adminPrivateList = await query<SopPlaybookListResult>(
+      orgA.orgId,
+      adminA.userId,
+      'projects.sop_playbook.list',
+      { projectId: privateProjectId },
+    );
+    const adminSeenFromPrivate = adminPrivateList.playbooks.find((p) => p.id === fromPrivateNote.playbook.id);
+    expect(adminSeenFromPrivate).toBeDefined();
+    expect(adminSeenFromPrivate?.sourceNoteId).toBeNull();
+    expect(adminSeenFromPrivate?.sourceNoteRevision).toBeNull();
+
+    // syncFromSourceNote on unreadable private note returns the exact same VALIDATION 422 as source_note_id IS NULL.
+    let errOnNullSource: unknown;
+    try {
+      await exec(orgA.orgId, adminA.userId, 'projects.sop_playbook.update', {
+        playbookId: privatePlaybook.playbook.id,
+        syncFromSourceNote: true,
+      });
+    } catch (e) {
+      errOnNullSource = e;
+    }
+    let errOnPrivateSource: unknown;
+    try {
+      await exec(orgA.orgId, adminA.userId, 'projects.sop_playbook.update', {
+        playbookId: fromPrivateNote.playbook.id,
+        syncFromSourceNote: true,
+      });
+    } catch (e) {
+      errOnPrivateSource = e;
+    }
+    expect(errOnNullSource).toMatchObject({ code: 'VALIDATION', status: 422 });
+    expect(errOnPrivateSource).toMatchObject({
+      code: (errOnNullSource as { code: string }).code,
+      status: (errOnNullSource as { status: number }).status,
+      message: (errOnNullSource as { message: string }).message,
+    });
+
+    // update() and archive() by adminA mask sourceNoteId/sourceNoteRevision to null in returned view.
+    const adminUpdated = await exec<SopPlaybookMutateResult>(
+      orgA.orgId,
+      adminA.userId,
+      'projects.sop_playbook.update',
+      {
+        playbookId: fromPrivateNote.playbook.id,
+        name: 'Quy trình từ ghi chú riêng tư (đã cập nhật)',
+      },
+    );
+    expect(adminUpdated.playbook.sourceNoteId).toBeNull();
+    expect(adminUpdated.playbook.sourceNoteRevision).toBeNull();
+
+    const adminArchived = await exec<SopPlaybookMutateResult>(
+      orgA.orgId,
+      adminA.userId,
+      'projects.sop_playbook.archive',
+      { playbookId: fromPrivateNote.playbook.id },
+    );
+    expect(adminArchived.playbook.sourceNoteId).toBeNull();
+    expect(adminArchived.playbook.sourceNoteRevision).toBeNull();
+
+    // 4c) Offboarding export snapshot masks private source_note_id/source_note_revision while preserving org-visible note links.
+    const orgVisibleSop = await exec<{ noteId: string; revision: number }>(
+      orgA.orgId,
+      ownerA.userId,
+      'notes.note.create',
+      {
+        title: 'Org-visible SOP',
+        visibility: 'org',
+        docKind: 'sop',
+        sopStatus: 'approved',
+        body: '- [ ] Bước công khai 1',
+      },
+    );
+    const fromOrgNote = await exec<SopPlaybookMutateResult>(
+      orgA.orgId,
+      ownerA.userId,
+      'projects.sop_playbook.create',
+      {
+        name: 'Quy trình từ ghi chú công khai',
+        sourceNoteId: orgVisibleSop.noteId,
+      },
+    );
+    const exportedPlaybooks: Array<{
+      id: string;
+      source_note_id: string | null;
+      source_note_revision: number | null;
+    }> = [];
+    await workerRt.stream(
+      'kernel.org.export.snapshot',
+      { table: 'projects.sop_playbook' },
+      { actor: { type: 'system', component: 'org-export' }, orgId: orgA.orgId },
+      async (batch) => {
+        for (const line of (batch as { lines: string[] }).lines) {
+          exportedPlaybooks.push(
+            JSON.parse(line) as {
+              id: string;
+              source_note_id: string | null;
+              source_note_revision: number | null;
+            },
+          );
+        }
+      },
+    );
+    const exportedPrivate = exportedPlaybooks.find((p) => p.id === fromPrivateNote.playbook.id);
+    expect(exportedPrivate).toBeDefined();
+    expect(exportedPrivate?.source_note_id).toBeNull();
+    expect(exportedPrivate?.source_note_revision).toBeNull();
+    const exportedOrg = exportedPlaybooks.find((p) => p.id === fromOrgNote.playbook.id);
+    expect(exportedOrg?.source_note_id).toBe(orgVisibleSop.noteId);
+    expect(exportedOrg?.source_note_revision).toBe(orgVisibleSop.revision);
+
+    // 4d) Non-template trigger runs AFTER INSERT as SECURITY INVOKER (#10092 P1-1):
+    // Cross-org / unauthorized user inserting against a template project hits RLS 42501 BEFORE non-template probe;
+    // authorized owner inserting against their own template project hits 23514 (SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN).
+    const { projectId: templateProjectId } = await exec<{ projectId: string }>(
+      orgA.orgId,
+      ownerA.userId,
+      'projects.project.create',
+      {
+        name: 'Template Project Guard Test',
+      },
+    );
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_projects.project SET is_template = true WHERE org_id = $1 AND id = $2`, [
+        orgA.orgId,
+        templateProjectId,
+      ]),
+    );
+    await withAppClient(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await enterUser(c, ownerB.userId, orgB.orgId);
+        await c.query('SET LOCAL ROLE ludy_tenant');
+        await expect(
+          c.query(
+            `INSERT INTO ludy_projects.sop_playbook (org_id, project_id, name, steps)
+             VALUES ($1, $2, 'Cross-org template probe', '[{"title":"x"}]'::jsonb)`,
+            [orgA.orgId, templateProjectId],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
+    await withAppClient(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await enterUser(c, ownerA.userId, orgA.orgId);
+        await c.query('SET LOCAL ROLE ludy_tenant');
+        await expect(
+          c.query(
+            `INSERT INTO ludy_projects.sop_playbook (org_id, project_id, name, steps)
+             VALUES ($1, $2, 'Owner template check', '[{"title":"x"}]'::jsonb)`,
+            [orgA.orgId, templateProjectId],
+          ),
+        ).rejects.toMatchObject({ code: '23514' });
+      } finally {
+        await c.query('ROLLBACK');
+      }
+    });
 
     // 5) Worker-only SQL helper ludy_projects.sop_playbooks_due(p_limit):
     //    ludy_app is refused 42501; ludy_worker returns due active playbooks only.

@@ -99,7 +99,6 @@ CREATE TRIGGER sop_playbook_immutable_guard
 
 CREATE OR REPLACE FUNCTION ludy_projects.sop_playbook_non_template_guard() RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -115,7 +114,7 @@ BEGIN
      AND p.id = NEW.project_id
      FOR SHARE;
   IF v_is_template IS TRUE THEN
-    RAISE EXCEPTION 'SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END $$;
@@ -124,7 +123,7 @@ REVOKE ALL ON FUNCTION ludy_projects.sop_playbook_non_template_guard()
 
 DROP TRIGGER IF EXISTS sop_playbook_non_template_guard ON ludy_projects.sop_playbook;
 CREATE TRIGGER sop_playbook_non_template_guard
-  BEFORE INSERT OR UPDATE OF org_id, project_id ON ludy_projects.sop_playbook
+  AFTER INSERT OR UPDATE OF org_id, project_id ON ludy_projects.sop_playbook
   FOR EACH ROW EXECUTE FUNCTION ludy_projects.sop_playbook_non_template_guard();
 
 DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.sop_playbook;
@@ -321,7 +320,6 @@ CREATE TRIGGER sop_playbook_run_immutable_guard
 
 CREATE OR REPLACE FUNCTION ludy_projects.sop_playbook_run_non_template_guard() RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -334,7 +332,7 @@ BEGIN
      AND p.id = NEW.target_project_id
      FOR SHARE;
   IF v_is_template IS TRUE THEN
-    RAISE EXCEPTION 'SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'SOP_PLAYBOOK_TEMPLATE_PROJECT_FORBIDDEN' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END $$;
@@ -343,7 +341,7 @@ REVOKE ALL ON FUNCTION ludy_projects.sop_playbook_run_non_template_guard()
 
 DROP TRIGGER IF EXISTS sop_playbook_run_non_template_guard ON ludy_projects.sop_playbook_run;
 CREATE TRIGGER sop_playbook_run_non_template_guard
-  BEFORE INSERT OR UPDATE OF org_id, target_project_id ON ludy_projects.sop_playbook_run
+  AFTER INSERT OR UPDATE OF org_id, target_project_id ON ludy_projects.sop_playbook_run
   FOR EACH ROW EXECUTE FUNCTION ludy_projects.sop_playbook_run_non_template_guard();
 
 DROP POLICY IF EXISTS briefing_sealed_closed ON ludy_projects.sop_playbook_run;
