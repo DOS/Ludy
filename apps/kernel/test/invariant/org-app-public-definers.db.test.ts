@@ -138,6 +138,17 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#10095 (Stage 38B S38B-2 paired kiosk idempotent offline punch enqueue into kiosk_offline_punch with org_app_on(org_id, hr); migration in #10094, caller in S38B-2 PR)',
     expires: '2027-07-31',
   },
+  {
+    fn: 'ludy_sign.public_request_otp(text,text,text)',
+    app: 'sign',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'sign-link.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10246 / #10247 (eSign Wave 35B Slice 102 opt-in ZNS/BYO SMS OTP channel overload enforcing org_app_on(org_id, sign), atomic monthly cap reservation, and hr_contract/meeting_minutes exclusion)',
+    expires: '2027-02-28',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
