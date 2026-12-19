@@ -57,6 +57,7 @@ export * from './finance-intake.ts';
 export * from './finance-home-money.ts';
 export * from './finance-expense-variance.ts';
 export * from './finance-expense-budgets.ts';
+export * from './finance-recurring-sales.ts';
 export * from './finance-unusual-entries.ts';
 export * from './finance-quarter-summary.ts';
 export * from './finance-cit-estimate.ts';

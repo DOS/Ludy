@@ -215,6 +215,9 @@ export const EXPORT_TABLES = {
   'finance.export_template': { from: 'ludy_finance.export_template', omit: [] },
   'finance.einvoice_draft': { from: 'ludy_finance.einvoice_draft', omit: ['idempotency_key'] },
   'finance.einvoice_draft_line': { from: 'ludy_finance.einvoice_draft_line', omit: [] },
+  // Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
+  'finance.recurring_sales_invoice': { from: 'ludy_finance.recurring_sales_invoice', omit: [] },
+  'finance.recurring_sales_invoice_run': { from: 'ludy_finance.recurring_sales_invoice_run', omit: [] },
   'finance.input_vat_check': { from: 'ludy_finance.input_vat_check', omit: [] },
   'finance.entry_review_mark': { from: 'ludy_finance.entry_review_mark', omit: [] },
   'finance.fct_assessment': { from: 'ludy_finance.fct_assessment', omit: [] },

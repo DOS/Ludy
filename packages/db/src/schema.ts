@@ -668,6 +668,31 @@ export type RecurringExpenseTemplateTable = Refine<
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
 
+// Recurring sales invoice schedules and idempotent period run log (#10100, Wave 5C-A1; Refs #10099).
+export const RECURRING_SALES_INVOICE_STATUSES = ['active', 'paused', 'ended'] as const;
+export type RecurringSalesInvoiceStatus = (typeof RECURRING_SALES_INVOICE_STATUSES)[number];
+export const RECURRING_SALES_INVOICE_CADENCES = ['monthly', 'quarterly', 'yearly'] as const;
+export type RecurringSalesInvoiceCadence = (typeof RECURRING_SALES_INVOICE_CADENCES)[number];
+export const RECURRING_SALES_INVOICE_RUN_TRIGGERS = ['scheduled', 'manual'] as const;
+export type RecurringSalesInvoiceRunTrigger = (typeof RECURRING_SALES_INVOICE_RUN_TRIGGERS)[number];
+export const RECURRING_SALES_INVOICE_RUN_STATUSES = ['generated', 'failed'] as const;
+export type RecurringSalesInvoiceRunStatus = (typeof RECURRING_SALES_INVOICE_RUN_STATUSES)[number];
+export type RecurringSalesInvoiceTable = Refine<
+  G.FinanceRecurringSalesInvoiceTable,
+  {
+    status: ColumnType<RecurringSalesInvoiceStatus, RecurringSalesInvoiceStatus | undefined, RecurringSalesInvoiceStatus>;
+    cadence: ColumnType<RecurringSalesInvoiceCadence, RecurringSalesInvoiceCadence, RecurringSalesInvoiceCadence>;
+    buyer_kind: ColumnType<(typeof EINVOICE_BUYER_KINDS)[number], (typeof EINVOICE_BUYER_KINDS)[number], (typeof EINVOICE_BUYER_KINDS)[number]>;
+  }
+>;
+export type RecurringSalesInvoiceRunTable = Refine<
+  G.FinanceRecurringSalesInvoiceRunTable,
+  {
+    trigger_kind: ColumnType<RecurringSalesInvoiceRunTrigger, RecurringSalesInvoiceRunTrigger, never>;
+    status: ColumnType<RecurringSalesInvoiceRunStatus, RecurringSalesInvoiceRunStatus, RecurringSalesInvoiceRunStatus>;
+  }
+>;
+
 // A person's mark that one hit of the monthly review of unusual entries was looked at (#5182): one row per (entry, rule); insert-only for the tenant role.
 export const ENTRY_REVIEW_RULES = ['duplicate_invoice', 'control_manual', 'amount_outlier', 'new_account', 'off_day'] as const;
 export type EntryReviewRule = (typeof ENTRY_REVIEW_RULES)[number];
@@ -4491,6 +4516,8 @@ type Refined = Tables<{
   'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
   'ludy_finance.recurring_expense_generation': RecurringExpenseGenerationTable;
+  'ludy_finance.recurring_sales_invoice': RecurringSalesInvoiceTable;
+  'ludy_finance.recurring_sales_invoice_run': RecurringSalesInvoiceRunTable;
   'ludy_finance.household_profile': HouseholdProfileTable;
   'ludy_finance.household_qtt_expense_override': HouseholdQttExpenseOverrideTable;
   'ludy_finance.opening_invoice': OpeningInvoiceTable;
