@@ -2684,6 +2684,28 @@ export interface FinanceEinvoiceSeriesTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_finance.employee_advance */
+export interface FinanceEmployeeAdvanceTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  party_id: string;
+  advance_date: string;
+  due_date: string | null;
+  amount: string;
+  settled_amount: Generated<string>;
+  currency: Generated<string>;
+  payout_account: string;
+  purpose: string;
+  status: Generated<string>;
+  proposal_id: string | null;
+  payout_voucher_id: string | null;
+  payout_journal_entry_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.entry_review_mark */
 export interface FinanceEntryReviewMarkTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -2693,28 +2715,6 @@ export interface FinanceEntryReviewMarkTable {
   rule: ColumnType<string, string, NotGranted>;
   marked_by: ColumnType<string, string, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-}
-
-/** ludy_finance.employee_advance */
-export interface FinanceEmployeeAdvanceTable {
-  org_id: string;
-  id: ColumnType<string, string | undefined, string>;
-  legal_entity_id: string;
-  party_id: string;
-  advance_date: string;
-  due_date: string | null;
-  amount: string;
-  settled_amount: ColumnType<string, string | undefined, string>;
-  currency: ColumnType<string, string | undefined, string>;
-  payout_account: string;
-  purpose: string;
-  status: ColumnType<string, string | undefined, string>;
-  proposal_id: string | null;
-  payout_voucher_id: string | null;
-  payout_journal_entry_id: string | null;
-  created_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.expense_budget */
@@ -2730,47 +2730,19 @@ export interface FinanceExpenseBudgetTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_finance.expense_claim */
-export interface FinanceExpenseClaimTable {
-  org_id: string;
-  id: ColumnType<string, string | undefined, string>;
-  legal_entity_id: string;
-  party_id: string;
-  kind: string;
-  advance_id: string | null;
-  claim_date: string;
-  title: string;
-  total_net: ColumnType<string, string | undefined, string>;
-  total_vat: ColumnType<string, string | undefined, string>;
-  total_amount: string;
-  delta_amount: ColumnType<string, string | undefined, string>;
-  delta_mode: ColumnType<string, string | undefined, string>;
-  payout_account: string | null;
-  has_vat_non_cash_risk: ColumnType<boolean, boolean | undefined, boolean>;
-  has_missing_invoice: ColumnType<boolean, boolean | undefined, boolean>;
-  ly_flags: ColumnType<unknown, unknown, unknown>;
-  status: ColumnType<string, string | undefined, string>;
-  proposal_id: string | null;
-  settlement_journal_entry_id: string | null;
-  delta_voucher_id: string | null;
-  created_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_finance.expense_claim_line */
 export interface FinanceExpenseClaimLineTable {
   org_id: string;
-  id: ColumnType<string, string | undefined, string>;
+  id: Generated<string>;
   legal_entity_id: string;
   claim_id: string;
   line_no: number;
   expense_date: string;
   description: string;
   expense_account: string;
-  amount_net: ColumnType<string, string | undefined, string>;
-  vat_amount: ColumnType<string, string | undefined, string>;
-  vat_deductible: ColumnType<boolean, boolean | undefined, boolean>;
+  amount_net: Generated<string>;
+  vat_amount: Generated<string>;
+  vat_deductible: Generated<boolean>;
   total: string;
   payment_method: string;
   vendor_name: string | null;
@@ -2780,8 +2752,36 @@ export interface FinanceExpenseClaimLineTable {
   invoice_date: string | null;
   purchase_document_id: string | null;
   receipt_file_id: string | null;
-  vat_non_cash_risk: ColumnType<boolean, boolean | undefined, boolean>;
-  missing_vat_invoice: ColumnType<boolean, boolean | undefined, boolean>;
+  vat_non_cash_risk: Generated<boolean>;
+  missing_vat_invoice: Generated<boolean>;
+}
+
+/** ludy_finance.expense_claim */
+export interface FinanceExpenseClaimTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  party_id: string;
+  kind: string;
+  advance_id: string | null;
+  claim_date: string;
+  title: string;
+  total_net: Generated<string>;
+  total_vat: Generated<string>;
+  total_amount: string;
+  delta_amount: Generated<string>;
+  delta_mode: Generated<string>;
+  payout_account: string | null;
+  has_vat_non_cash_risk: Generated<boolean>;
+  has_missing_invoice: Generated<boolean>;
+  ly_flags: ColumnType<unknown, string | undefined, string>;
+  status: Generated<string>;
+  proposal_id: string | null;
+  settlement_journal_entry_id: string | null;
+  delta_voucher_id: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.export_template */

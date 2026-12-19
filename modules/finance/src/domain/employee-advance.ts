@@ -135,7 +135,7 @@ export function evaluateExpenseClaimLines(rawLines: readonly EvaluatedClaimLineI
   const vatRiskLineNos: number[] = [];
   const blockingNonCashVatLineNos: number[] = [];
   const missingInvoiceLineNos: number[] = [];
-  let minRiskThreshold: Decimal | null = null;
+  let minRiskThreshold: InstanceType<typeof Decimal> | null = null;
 
   const lines: EvaluatedClaimLine[] = rawLines.map((line) => {
     const net = money(line.amountNet);
@@ -337,7 +337,7 @@ export interface ClaimPostingLine {
   debit: string;
   credit: string;
   partyId: string | null;
-  memo: string | null;
+  memo: string;
 }
 
 export function buildSettlementJournalLines(input: {
