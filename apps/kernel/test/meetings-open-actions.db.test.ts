@@ -1412,14 +1412,14 @@ suite('meetings entity filters and open action items (#8773)', () => {
       await c.query(
         `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
          SELECT $1::uuid, pg_catalog.gen_random_uuid(), t.m_id, t.p_id, $4::uuid
-         FROM pg_catalog.unnest($2::uuid[], $3::uuid[]) AS t(m_id, p_id)`,
+         FROM unnest($2::uuid[], $3::uuid[]) AS t(m_id, p_id)`,
         [orgId, fillerMeetings, fillerParties, users.rec],
       );
 
       await c.query(
         `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, project_id, created_by)
          SELECT $1::uuid, pg_catalog.gen_random_uuid(), t.m_id, t.pr_id, $4::uuid
-         FROM pg_catalog.unnest($2::uuid[], $3::uuid[]) AS t(m_id, pr_id)`,
+         FROM unnest($2::uuid[], $3::uuid[]) AS t(m_id, pr_id)`,
         [orgId, fillerMeetings, fillerProjects, users.owner],
       );
 
