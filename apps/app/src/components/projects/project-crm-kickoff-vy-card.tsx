@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
@@ -116,6 +117,10 @@ function newIdempotencyKey(): string {
   const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
   }
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
@@ -326,6 +331,17 @@ export function ProjectCrmKickoffVyCard({
               }
             } else {
               throw err;
+            }
+          }
+        } else if (!createMs && resolvedMilestoneId === null) {
+          const hasSelectedTask = ms.tasks.some(
+            (_task, tIdx) => selectedTasks[taskKey(msIdx, tIdx)] === true,
+          );
+          if (hasSelectedTask) {
+            const existingId = await lookupExistingMilestoneId(ms.name);
+            if (existingId) {
+              resolvedMilestoneId = existingId;
+              appliedMilestoneIdsRef.current.set(msIdx, existingId);
             }
           }
         }
@@ -544,14 +560,21 @@ export function ProjectCrmKickoffVyCard({
                       <div className="flex items-start justify-between gap-2">
                         {canWrite ? (
                           <label className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
-                            <input
-                              type="checkbox"
-                              className="size-4 accent-primary"
+                            <Checkbox
                               checked={msChecked}
                               data-testid={`project-crm-kickoff-vy-milestone-check-${msIdx}`}
-                              onChange={(event) => {
-                                const checked = event.target.checked;
+                              onCheckedChange={(nextChecked) => {
+                                const checked = nextChecked === true;
                                 setSelectedMilestones((prev) => ({ ...prev, [msIdx]: checked }));
+                                if (!checked) {
+                                  setSelectedTasks((prev) => {
+                                    const updated = { ...prev };
+                                    ms.tasks.forEach((_task, tIdx) => {
+                                      updated[taskKey(msIdx, tIdx)] = false;
+                                    });
+                                    return updated;
+                                  });
+                                }
                               }}
                             />
                             <span className="min-w-0 flex-1">{ms.name}</span>
@@ -603,13 +626,11 @@ export function ProjectCrmKickoffVyCard({
                             >
                               {canWrite ? (
                                 <label className="flex min-h-11 flex-1 cursor-pointer items-center gap-2 text-foreground">
-                                  <input
-                                    type="checkbox"
-                                    className="size-4 accent-primary"
+                                  <Checkbox
                                     checked={tChecked}
                                     data-testid={`project-crm-kickoff-vy-task-check-${msIdx}-${tIdx}`}
-                                    onChange={(event) => {
-                                      const checked = event.target.checked;
+                                    onCheckedChange={(nextChecked) => {
+                                      const checked = nextChecked === true;
                                       setSelectedTasks((prev) => ({ ...prev, [key]: checked }));
                                     }}
                                   />

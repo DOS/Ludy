@@ -152,6 +152,18 @@ export const projectCrmKickoffPlanSource = defineQuery({
       resolvedQuoteId = project.crm_quote_id;
     } else {
       resolvedQuoteId = input.quoteId!;
+      // Hydrate a caller-visible linked project via RLS if one exists; private projects invisible to caller remain hidden.
+      const visibleLinked = await ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('crm_quote_id', '=', resolvedQuoteId)
+        .where('is_template', '=', false)
+        .limit(1)
+        .executeTakeFirst();
+      if (visibleLinked) {
+        project = await loadProject(ctx.trx, ctx.orgId, visibleLinked.id, false);
+      }
     }
 
     if (!(await isCrmModuleActive(ctx))) {

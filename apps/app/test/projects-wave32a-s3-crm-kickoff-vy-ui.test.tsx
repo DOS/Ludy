@@ -114,6 +114,27 @@ vi.mock('../src/lib/toast.ts', () => ({
   },
 }));
 
+vi.mock('@ludy/ui/components/checkbox', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Checkbox: ({
+      checked,
+      onCheckedChange,
+      ...rest
+    }: Record<string, unknown> & {
+      checked?: boolean;
+      onCheckedChange?: (next: boolean) => void;
+    }) =>
+      h('button', {
+        type: 'button',
+        role: 'checkbox',
+        'aria-checked': String(Boolean(checked)),
+        onClick: () => onCheckedChange?.(!checked),
+        ...rest,
+      }),
+  };
+});
+
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
 (globalThis.document as unknown as Record<string, unknown>).oninput = null;
@@ -377,8 +398,8 @@ describe('Wave 32A Slice 3: ProjectCrmKickoffVyCard UI & i18n parity (#10315)', 
     expect(findByTestId(container, 'project-crm-kickoff-vy-dup-badge-1')).toBeNull();
     const msCheck0 = findByTestId(container, 'project-crm-kickoff-vy-milestone-check-0');
     const msCheck1 = findByTestId(container, 'project-crm-kickoff-vy-milestone-check-1');
-    expect(msCheck0?.checked).toBe(false);
-    expect(msCheck1?.checked).toBe(true);
+    expect(msCheck0?.getAttribute('aria-checked')).toBe('false');
+    expect(msCheck1?.getAttribute('aria-checked')).toBe('true');
 
     // Click apply -> milestone 0 and its task are skipped (unchecked duplicate), milestone 1 hits 409 and is gracefully
     // counted as skipped, milestone 1's 2 selected tasks are created with assigneePositionId: null, board + milestones
@@ -412,6 +433,59 @@ describe('Wave 32A Slice 3: ProjectCrmKickoffVyCard UI & i18n parity (#10315)', 
     expect(state.toasts).toHaveLength(1);
     expect(state.toasts[0]?.tone).toBe('success');
     expect(findByTestId(container, 'project-crm-kickoff-vy-applied-summary')).not.toBeNull();
+  });
+
+  it('attaches selected task under an unchecked duplicate milestone to the existing milestone ID', async () => {
+    const EXISTING_DUP_MS_ID = '00000000-0000-4000-8000-000000000988';
+    const NEW_MS_ID = '00000000-0000-4000-8000-000000000989';
+    state.handlers.set('projects.crmKickoffPlan', async () => samplePlan());
+    state.handlers.set('projects.milestones.list', async () => ({
+      milestones: [{ id: EXISTING_DUP_MS_ID, name: 'Thiet ke giao dien Website' }],
+    }));
+    state.handlers.set('projects.milestones.create', async () => ({
+      milestone: { id: NEW_MS_ID },
+    }));
+    state.handlers.set('projects.createTask', async () => ({
+      taskId: '00000000-0000-4000-8000-000000000990',
+    }));
+
+    await act(async () => {
+      root.render(
+        wrap(
+          <ProjectCrmKickoffVyCard
+            projectId={PROJECT_ID}
+            crmQuoteId={QUOTE_ID}
+            slug="org-a"
+            canWrite={true}
+          />,
+        ),
+      );
+    });
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-crm-kickoff-vy-trigger')!);
+      await Promise.resolve();
+    });
+
+    // Milestone 0 is a duplicate (unchecked), re-check its first task only and apply.
+    const dupTaskCheck = findByTestId(container, 'project-crm-kickoff-vy-task-check-0-0');
+    expect(dupTaskCheck?.getAttribute('aria-checked')).toBe('false');
+    await act(async () => {
+      clickNode(dupTaskCheck!);
+    });
+    expect(dupTaskCheck?.getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => {
+      clickNode(findByTestId(container, 'project-crm-kickoff-vy-apply')!);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const taskCalls = state.calls.filter((c) => c.route === 'projects.createTask');
+    expect(taskCalls).toHaveLength(3);
+    const firstTaskPayload = taskCalls[0]?.input as { title?: string; milestoneId?: string | null };
+    expect(firstTaskPayload.title).toBe('Chot pham vi giao dien');
+    expect(firstTaskPayload.milestoneId).toBe(EXISTING_DUP_MS_ID);
   });
 
   it('safely retries after a partial createTask failure without duplicating created milestone or tasks', async () => {

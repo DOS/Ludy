@@ -376,19 +376,45 @@ suite('Wave 32A Slice 3: Metered @Vy CRM Scope-to-Plan Kickoff Advisor (#10315)'
       },
     );
 
-    // Non-member of private project -> 404 PROJECT_NOT_FOUND.
+    // Non-member of private project -> 404 PROJECT_NOT_FOUND when targeting projectId.
     await expect(
       query(rt, orgId, member.userId, 'projects.project.crm_kickoff_plan_source', {
         projectId: kicked.projectId,
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
 
-    // Cross-org outsider -> 404 PROJECT_NOT_FOUND.
+    // Non-member calling quoteId-only path NEVER sees private project metadata (projectId stays null, zero milestones/private playbooks).
+    const quoteOnlyForNonMember = await query<ProjectCrmKickoffPlanSource>(
+      rt,
+      orgId,
+      member.userId,
+      'projects.project.crm_kickoff_plan_source',
+      { quoteId: quote.id },
+    );
+    expect(quoteOnlyForNonMember.projectId).toBeNull();
+    expect(quoteOnlyForNonMember.existingMilestoneNames).toEqual([]);
+
+    // Owner calling quoteId-only path hydrates the linked private project they can see.
+    const quoteOnlyForOwner = await query<ProjectCrmKickoffPlanSource>(
+      rt,
+      orgId,
+      owner.userId,
+      'projects.project.crm_kickoff_plan_source',
+      { quoteId: quote.id },
+    );
+    expect(quoteOnlyForOwner.projectId).toBe(kicked.projectId);
+
+    // Cross-org outsider -> 404 PROJECT_NOT_FOUND (and 404 on quoteId-only via caller-scoped crm.quote.get).
     await expect(
       query(rt, otherOrgId, outsider.userId, 'projects.project.crm_kickoff_plan_source', {
         projectId: kicked.projectId,
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+    await expect(
+      query(rt, otherOrgId, outsider.userId, 'projects.project.crm_kickoff_plan_source', {
+        quoteId: quote.id,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
 
     // Unlinked project -> 422 PROJECT_NOT_CRM_LINKED.
     const unlinked = await exec<{ projectId: string }>(
@@ -654,7 +680,7 @@ suite('Wave 32A Slice 3: Metered @Vy CRM Scope-to-Plan Kickoff Advisor (#10315)'
         [orgId, project.projectId],
       );
       const tasks = await c.query<{ n: string }>(
-        `SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND project_id = $2`,
+        `SELECT count(*)::text AS n FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2`,
         [orgId, project.projectId],
       );
       return { milestones: Number(ms.rows[0]?.n ?? 0), tasks: Number(tasks.rows[0]?.n ?? 0) };
@@ -752,7 +778,7 @@ suite('Wave 32A Slice 3: Metered @Vy CRM Scope-to-Plan Kickoff Advisor (#10315)'
         [orgId, project.projectId],
       );
       const tasks = await c.query<{ n: string }>(
-        `SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1 AND project_id = $2`,
+        `SELECT count(*)::text AS n FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2`,
         [orgId, project.projectId],
       );
       return { milestones: Number(ms.rows[0]?.n ?? 0), tasks: Number(tasks.rows[0]?.n ?? 0) };

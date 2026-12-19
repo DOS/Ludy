@@ -275,7 +275,7 @@ function stripDashesAndClean(raw: string, maxLen: number): string {
   return plainLine(raw.replace(/[\u2013\u2014]/g, '-'), maxLen);
 }
 
-function parsePositiveDecimalOrZero(raw: string): Decimal {
+function parsePositiveDecimalOrZero(raw: string) {
   try {
     const d = new Decimal(raw.trim());
     return d.isFinite() && d.gt(0) ? d : new Decimal(0);
@@ -778,8 +778,10 @@ function buildAllowedSummaryInput(
 
   output.milestones.forEach((ms, idx) => {
     figures.push({ label: 'Milestone ordinal', value: idx + 1 });
-    ms.tasks.forEach((_task, taskIdx) => {
+    figures.push({ label: 'Milestone target offset days', value: ms.targetOffsetDays });
+    ms.tasks.forEach((task, taskIdx) => {
       figures.push({ label: 'Task ordinal', value: taskIdx + 1 });
+      figures.push({ label: 'Task due offset days', value: task.dueOffsetDays });
     });
   });
 
