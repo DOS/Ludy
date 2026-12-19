@@ -474,6 +474,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
       'myWork',
       'payroll',
       'recruiting',
+      'recurringSalesInvoices',
       'riskControl',
       'salesInvoices',
       'settingsSecurity',

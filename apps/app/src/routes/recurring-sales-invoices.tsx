@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Recurring Sales Invoices tab (/$slug/sales-invoices/recurring; Wave 5C-A2, #10101; Refs #10099).
 // Works 100% with AI off; with AI on, Ly surfaces an inline read-only billing brief via ProposalSurface +
-// CoworkerAttribution (zero conversational chat drawer or "Ask Ly" buttons per #1210 / DESIGN.md 1.1).
+// CoworkerAttribution (inline domain card only; zero conversational coworker UI per #1210 / DESIGN.md 1.1).
 // Schedules generate UNISSUED sales e-invoice drafts so accountants review and approve before issuing.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
