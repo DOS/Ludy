@@ -4,6 +4,7 @@
 // and action items (never transcript, chapters, audio, video, or draft), stores an id-only
 // marker visible solely to the recorder, owners, and admins (M6), and leaves the HR copy
 // untouched when a meeting is deleted or redacted.
+import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import { readHrMinutesAttach } from '@ludy/kernel';
 import {
@@ -31,7 +32,20 @@ import { lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const MAX_ACTION_ITEMS = 200;
 type Trx = QueryContext['trx'];
+
+function clipUtf16(value: string, max: number): string {
+  if (max <= 0) return '';
+  if (value.length <= max) return value;
+  const last = value.charCodeAt(max - 1);
+  return last >= 0xd800 && last <= 0xdbff ? value.slice(0, max - 1) : value.slice(0, max);
+}
+
+async function lockHrAttach(trx: Trx, orgId: string, meetingId: string): Promise<void> {
+  const key = sql`pg_catalog.hashtextextended(${`meetings.hr_attach:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`}, 0)`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(${key})`.execute(trx);
+}
 
 function normalizeFeature(feature: string): HrMinutesCopyFeature {
   if (feature === 'manual' || feature === 'meetings.summary' || feature === 'meetings.live_notes') {
@@ -49,7 +63,19 @@ function normalizeDecisions(raw: unknown): string[] {
   return raw
     .filter((item): item is string => typeof item === 'string')
     .slice(0, 50)
-    .map((item) => item.slice(0, 1000));
+    .map((item) => clipUtf16(item, 1000));
+}
+
+interface PublishedResultRow {
+  summary: string;
+  decisions: unknown;
+  feature: string;
+}
+
+interface PublishedActionItemRow {
+  title: string;
+  who_drafted: string | null;
+  when_drafted: string | null;
 }
 
 interface PublishedMinutesSnapshot {
@@ -80,6 +106,27 @@ export function computeHrMinutesKey(payload: {
   );
 }
 
+function buildPublishedSnapshot(
+  meetingLanguage: string,
+  result: PublishedResultRow | undefined,
+  items: readonly PublishedActionItemRow[],
+): PublishedMinutesSnapshot | null {
+  const trimmedSummary = result?.summary.trim() ?? '';
+  if (!result || trimmedSummary === '') return null;
+  const language = normalizeLanguage(meetingLanguage);
+  const summary = clipUtf16(trimmedSummary, 8000).trim();
+  if (summary === '') return null;
+  const decisions = normalizeDecisions(result.decisions);
+  const actionItems: HrMinutesCopyActionItem[] = items.slice(0, MAX_ACTION_ITEMS).map((item) => ({
+    title: clipUtf16(item.title, 300),
+    who: clipUtf16(item.who_drafted ?? '', 200),
+    when: clipUtf16(item.when_drafted ?? '', 200),
+  }));
+  const feature = normalizeFeature(result.feature);
+  const minutesKey = computeHrMinutesKey({ language, summary, decisions, actionItems, feature });
+  return { language, summary, decisions, actionItems, feature, minutesKey };
+}
+
 async function readPublishedSnapshot(
   trx: Trx,
   orgId: string,
@@ -105,19 +152,10 @@ async function readPublishedSnapshot(
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    .limit(MAX_ACTION_ITEMS)
     .execute();
 
-  const language = normalizeLanguage(meetingLanguage);
-  const summary = result.summary.trim().slice(0, 8000);
-  const decisions = normalizeDecisions(result.decisions);
-  const actionItems: HrMinutesCopyActionItem[] = items.slice(0, 200).map((item) => ({
-    title: item.title.slice(0, 300),
-    who: (item.who_drafted ?? '').slice(0, 200),
-    when: (item.when_drafted ?? '').slice(0, 200),
-  }));
-  const feature = normalizeFeature(result.feature);
-  const minutesKey = computeHrMinutesKey({ language, summary, decisions, actionItems, feature });
-  return { language, summary, decisions, actionItems, feature, minutesKey };
+  return buildPublishedSnapshot(meetingLanguage, result, items);
 }
 
 async function readPublishedSnapshotsBatch(
@@ -128,7 +166,7 @@ async function readPublishedSnapshotsBatch(
   const map = new Map<string, PublishedMinutesSnapshot | null>();
   if (meetings.length === 0) return map;
   const ids = meetings.map((m) => m.id);
-  const [results, items] = await Promise.all([
+  const [results, itemResult] = await Promise.all([
     trx
       .selectFrom('ludy_meetings.meeting_result')
       .select(['meeting_id', 'summary', 'decisions', 'feature'])
@@ -136,46 +174,43 @@ async function readPublishedSnapshotsBatch(
       .where('meeting_id', 'in', ids)
       .where('stage', '=', 'published')
       .execute(),
-    trx
-      .selectFrom('ludy_meetings.action_item')
-      .select(['meeting_id', 'title', 'who_drafted', 'when_drafted'])
-      .where('org_id', '=', orgId)
-      .where('meeting_id', 'in', ids)
-      .where('stage', '=', 'published')
-      .orderBy('transcript_seconds')
-      .orderBy('created_at')
-      .orderBy('id')
-      .execute(),
+    sql<{
+      meeting_id: string;
+      title: string;
+      who_drafted: string | null;
+      when_drafted: string | null;
+    }>`
+      SELECT x.meeting_id, x.title, x.who_drafted, x.when_drafted
+        FROM (
+          SELECT a.meeting_id, a.title, a.who_drafted, a.when_drafted,
+                 row_number() OVER (
+                   PARTITION BY a.meeting_id
+                   ORDER BY a.transcript_seconds, a.created_at, a.id
+                 ) AS rn
+            FROM ludy_meetings.action_item a
+           WHERE a.org_id = ${orgId}::uuid
+             AND a.meeting_id = ANY(${ids}::uuid[])
+             AND a.stage = 'published'
+        ) x
+       WHERE x.rn <= ${MAX_ACTION_ITEMS}
+       ORDER BY x.meeting_id, x.rn`.execute(trx),
   ]);
 
-  const resultByMeeting = new Map(results.map((r) => [r.meeting_id, r]));
-  const itemsByMeeting = new Map<string, Array<{ title: string; who_drafted: string | null; when_drafted: string | null }>>();
-  for (const item of items) {
-    let bucket = itemsByMeeting.get(item.meeting_id);
+  const resultByMeeting = new Map(results.map((r) => [r.meeting_id.toLowerCase(), r]));
+  const itemsByMeeting = new Map<string, PublishedActionItemRow[]>();
+  for (const item of itemResult.rows) {
+    const key = item.meeting_id.toLowerCase();
+    let bucket = itemsByMeeting.get(key);
     if (!bucket) {
       bucket = [];
-      itemsByMeeting.set(item.meeting_id, bucket);
+      itemsByMeeting.set(key, bucket);
     }
-    if (bucket.length < 200) bucket.push(item);
+    bucket.push(item);
   }
 
   for (const m of meetings) {
-    const result = resultByMeeting.get(m.id);
-    if (!result || result.summary.trim() === '') {
-      map.set(m.id, null);
-      continue;
-    }
-    const language = normalizeLanguage(m.language);
-    const summary = result.summary.trim().slice(0, 8000);
-    const decisions = normalizeDecisions(result.decisions);
-    const actionItems: HrMinutesCopyActionItem[] = (itemsByMeeting.get(m.id) ?? []).map((item) => ({
-      title: item.title.slice(0, 300),
-      who: (item.who_drafted ?? '').slice(0, 200),
-      when: (item.when_drafted ?? '').slice(0, 200),
-    }));
-    const feature = normalizeFeature(result.feature);
-    const minutesKey = computeHrMinutesKey({ language, summary, decisions, actionItems, feature });
-    map.set(m.id, { language, summary, decisions, actionItems, feature, minutesKey });
+    const key = m.id.toLowerCase();
+    map.set(key, buildPublishedSnapshot(m.language, resultByMeeting.get(key), itemsByMeeting.get(key) ?? []));
   }
   return map;
 }
@@ -232,6 +267,7 @@ export function buildMeetingsHrAttachCommands(
       }
 
       await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+      await lockHrAttach(ctx.trx, ctx.orgId, input.meetingId);
       const mtgRow = await ctx.trx
         .selectFrom('ludy_meetings.meeting')
         .select(['visibility', 'language'])
@@ -352,6 +388,37 @@ export function buildMeetingsHrAttachCommands(
         );
       }
 
+      // Lock the meeting row FOR UPDATE when present and updatable under RLS (without throwing if
+      // the meeting was already erased or hidden from a non-attendee manager, preserving post-erasure
+      // and ADR-0063 M6 manager detach), then take the per-meeting advisory lock so non-recorder
+      // managers also serialize cleanly with concurrent attach_hr calls. Skip these locks when
+      // invoked nested from hr.minutes_copy.delete (which already holds a row lock on
+      // ludy_hr.record_minutes) to prevent an AB-BA deadlock with concurrent attach_hr.
+      const nestedFromHrDelete = ctx.parentCommand === 'hr.minutes_copy.delete';
+      if (!nestedFromHrDelete) {
+        const lockedMeeting = await ctx.trx
+          .selectFrom('ludy_meetings.meeting')
+          .select(['recorder_user_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', input.meetingId)
+          .forUpdate()
+          .executeTakeFirst();
+
+        await lockHrAttach(ctx.trx, ctx.orgId, input.meetingId);
+
+        const currentRole = await memberRole(ctx.trx, ctx.orgId, userId);
+        const stillManager = currentRole === 'owner' || currentRole === 'admin';
+        const stillRecorder = lockedMeeting?.recorder_user_id === userId;
+        if (!stillManager && !stillRecorder) {
+          if (!lockedMeeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Không tìm thấy cuộc họp này');
+          throw new DomainError(
+            'FORBIDDEN',
+            403,
+            'Chỉ người ghi cuộc họp, chủ sở hữu hoặc quản trị viên mới gỡ được liên kết hồ sơ nhân sự',
+          );
+        }
+      }
+
       const deleted = await ctx.trx
         .deleteFrom('ludy_meetings.minutes_hr_link')
         .where('org_id', '=', ctx.orgId)
@@ -370,7 +437,7 @@ export function buildMeetingsHrAttachCommands(
         linkId: deleted.id,
       });
 
-      if (ctx.installed('hr')) {
+      if (!nestedFromHrDelete && ctx.installed('hr')) {
         await ctx.tryRun(
           'hr.minutes_copy.delete',
           { copyId: input.copyId },
@@ -468,63 +535,93 @@ export function buildMeetingsHrAttachQueries(
       if (input.items.length === 0) return { items: [] };
 
       const copyIds = [...new Set(input.items.map((item) => item.copyId))];
-      const meetingIds = [...new Set(input.items.map((item) => item.meetingId))];
 
-      const [linkRows, auditRows, readableMeetings] = await Promise.all([
-        ctx.trx
-          .selectFrom('ludy_meetings.minutes_hr_link')
-          .select(['copy_id', 'meeting_id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('copy_id', 'in', copyIds)
-          .execute(),
+      // Verify (copyId, meetingId) links first so forged pairs can never probe audit_event or meeting rows.
+      const linkRows = await ctx.trx
+        .selectFrom('ludy_meetings.minutes_hr_link')
+        .select(['copy_id', 'meeting_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('copy_id', 'in', copyIds)
+        .execute();
+
+      const liveMeetingByCopy = new Map<string, string>(
+        linkRows.map((r) => [r.copy_id.toLowerCase(), r.meeting_id.toLowerCase()]),
+      );
+      const verifiedMeetingIds = [
+        ...new Set(
+          input.items
+            .filter((item) => liveMeetingByCopy.get(item.copyId.toLowerCase()) === item.meetingId.toLowerCase())
+            .map((item) => item.meetingId.toLowerCase()),
+        ),
+      ];
+
+      if (verifiedMeetingIds.length === 0) {
+        return zMeetingsHrStatusResult.parse({
+          items: input.items.map((item) => ({ copyId: item.copyId, status: 'erased' as const })),
+        });
+      }
+
+      const [auditRows, readableMeetings] = await Promise.all([
         ctx.trx
           .selectFrom('ludy_kernel.audit_event')
-          .select(['target_id', 'command', 'occurred_at'])
+          .select(['target_id', 'command', sql<Date | string>`max(occurred_at)`.as('latest_at')])
           .where('org_id', '=', ctx.orgId)
           .where('target_type', '=', 'meetings.meeting')
-          .where('target_id', 'in', meetingIds)
+          .where('target_id', 'in', verifiedMeetingIds)
           .where('outcome', '=', 'ok')
           .where('command', 'in', ['meetings.transcript.redact', 'meetings.result.publish'])
+          .groupBy(['target_id', 'command'])
           .execute(),
         ctx.trx
           .selectFrom('ludy_meetings.meeting')
           .select(['id', 'language'])
           .where('org_id', '=', ctx.orgId)
-          .where('id', 'in', meetingIds)
+          .where('id', 'in', verifiedMeetingIds)
           .execute(),
       ]);
 
-      const liveCopySet = new Set(linkRows.map((r) => r.copy_id));
-      const readableLanguageByMeeting = new Map(readableMeetings.map((m) => [m.id, m.language]));
+      const readableLanguageByMeeting = new Map(readableMeetings.map((m) => [m.id.toLowerCase(), m.language]));
       const snapshotByMeeting = await readPublishedSnapshotsBatch(ctx.trx, ctx.orgId, readableMeetings);
 
-      const eventsByMeeting = new Map<string, { latestRedactMs: number; latestPublishMs: number }>();
+      const eventsByMeeting = new Map<string, { latestRedactMs: number | null; latestPublishMs: number | null }>();
       for (const ev of auditRows) {
-        if (!ev.target_id) continue;
-        const ms = new Date(ev.occurred_at).getTime();
-        const cur = eventsByMeeting.get(ev.target_id) ?? { latestRedactMs: -1, latestPublishMs: -1 };
-        if (ev.command === 'meetings.transcript.redact' && ms > cur.latestRedactMs) {
+        if (!ev.target_id || !ev.latest_at) continue;
+        const ms = new Date(ev.latest_at).getTime();
+        if (!Number.isFinite(ms)) continue;
+        const targetKey = ev.target_id.toLowerCase();
+        const cur = eventsByMeeting.get(targetKey) ?? { latestRedactMs: null, latestPublishMs: null };
+        if (ev.command === 'meetings.transcript.redact' && (cur.latestRedactMs === null || ms > cur.latestRedactMs)) {
           cur.latestRedactMs = ms;
-        } else if (ev.command === 'meetings.result.publish' && ms > cur.latestPublishMs) {
+        } else if (
+          ev.command === 'meetings.result.publish' &&
+          (cur.latestPublishMs === null || ms > cur.latestPublishMs)
+        ) {
           cur.latestPublishMs = ms;
         }
-        eventsByMeeting.set(ev.target_id, cur);
+        eventsByMeeting.set(targetKey, cur);
       }
 
       const items = input.items.map((item) => {
+        const copyKey = item.copyId.toLowerCase();
+        const meetingKey = item.meetingId.toLowerCase();
         let status: HrMinutesCopySourceStatus = 'current';
-        if (!liveCopySet.has(item.copyId)) {
+        if (liveMeetingByCopy.get(copyKey) !== meetingKey) {
           status = 'erased';
         } else {
           const attachedMs = new Date(item.attachedAt).getTime();
-          const evs = eventsByMeeting.get(item.meetingId);
-          const hasRedactAfter = evs ? evs.latestRedactMs > attachedMs : false;
-          const hasPublishAfter = evs ? evs.latestPublishMs > attachedMs : false;
+          const attachedValid = Number.isFinite(attachedMs);
+          const evs = eventsByMeeting.get(meetingKey);
+          const hasRedactAfter =
+            evs !== undefined && evs.latestRedactMs !== null && (!attachedValid || evs.latestRedactMs > attachedMs);
+          const hasPublishAfter =
+            evs !== undefined && evs.latestPublishMs !== null && (!attachedValid || evs.latestPublishMs > attachedMs);
           const redactedAfterPublish =
-            hasRedactAfter && (!hasPublishAfter || (evs?.latestRedactMs ?? -1) >= (evs?.latestPublishMs ?? -1));
+            hasRedactAfter &&
+            (!hasPublishAfter ||
+              (evs?.latestRedactMs ?? Number.NEGATIVE_INFINITY) >= (evs?.latestPublishMs ?? Number.NEGATIVE_INFINITY));
 
-          if (readableLanguageByMeeting.has(item.meetingId)) {
-            const snap = snapshotByMeeting.get(item.meetingId) ?? null;
+          if (readableLanguageByMeeting.has(meetingKey)) {
+            const snap = snapshotByMeeting.get(meetingKey) ?? null;
             if (snap && snap.minutesKey === item.minutesKey) {
               status = 'current';
             } else if (redactedAfterPublish || !snap) {
