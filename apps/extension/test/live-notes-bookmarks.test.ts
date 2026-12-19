@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClient } from '../src/api.ts';
 import {
+  LIVE_NOTE_ELAPSED_MAX,
   LIVE_NOTE_QUICK_TAGS,
   LIVE_NOTE_TEXT_MAX,
   LIVE_NOTES_SESSION_KEY,
@@ -16,6 +17,8 @@ import {
   formatElapsedStamp,
   formatSessionLiveNotesForCopy,
   loadSessionLiveNotes,
+  readSessionLiveNotes,
+  type LiveNoteSessionEntry,
   type SessionStorageLike,
 } from '../src/live-notes-session.ts';
 import { RECORDING_KEY } from '../src/messages.ts';
@@ -275,6 +278,357 @@ describe('session live notes hardening (#10018)', () => {
       { ...base, elapsedSeconds: Number.NaN, stamp: '[00:\n00]\u0000', text: 'first' },
     ]);
     expect(copy).toBe('[00: 00] first\n[00:05] later');
+  });
+});
+
+describe('session live notes hardening (#10277)', () => {
+  const noLoneSurrogate = (value: string) =>
+    !/[\uD800-\uDFFF]/.test(value.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''));
+  const base = { isBookmark: false, savedAt: '2026-12-19T10:00:00.000Z' };
+
+  it('never wipes existing saved notes when storage.session.get rejects or returns a non-object', async () => {
+    const backing: Record<string, unknown> = {};
+    let getMode: 'ok' | 'reject' | 'null' | 'undefined' | 'string' | 'array' = 'ok';
+    let setCalls = 0;
+    const session: SessionStorageLike = {
+      async get(key: string) {
+        if (getMode === 'reject') throw new Error('transient session read failure');
+        if (getMode === 'null') return null as unknown as Record<string, unknown>;
+        if (getMode === 'undefined') return undefined as unknown as Record<string, unknown>;
+        if (getMode === 'string') return 'bad' as unknown as Record<string, unknown>;
+        if (getMode === 'array') return [] as unknown as Record<string, unknown>;
+        return key in backing ? { [key]: backing[key] } : {};
+      },
+      async set(items: Record<string, unknown>) {
+        setCalls += 1;
+        Object.assign(backing, items);
+      },
+      async remove(key: string) {
+        delete backing[key];
+      },
+    };
+
+    await appendSessionLiveNote(session, MEETING_ID, { ...base, elapsedSeconds: 10, stamp: '[00:10]', text: 'n1' });
+    await appendSessionLiveNote(session, MEETING_ID, { ...base, elapsedSeconds: 20, stamp: '[00:20]', text: 'n2' });
+    expect(setCalls).toBe(2);
+
+    for (const mode of ['reject', 'null', 'undefined', 'string', 'array'] as const) {
+      getMode = mode;
+      const result = await appendSessionLiveNote(session, MEETING_ID, {
+        ...base,
+        elapsedSeconds: 30,
+        stamp: '[00:30]',
+        text: `transient-${mode}`,
+      });
+      expect(result).toHaveLength(1);
+      expect(result[0]?.text).toBe(`transient-${mode}`);
+    }
+    // None of the transient get failures called set() or wiped n1/n2.
+    expect(setCalls).toBe(2);
+
+    getMode = 'ok';
+    const loaded = await loadSessionLiveNotes(session, MEETING_ID);
+    expect(loaded.map((e) => e.text)).toEqual(['n1', 'n2']);
+
+    const afterRecovery = await appendSessionLiveNote(session, MEETING_ID, {
+      ...base,
+      elapsedSeconds: 40,
+      stamp: '[00:40]',
+      text: 'n3',
+    });
+    expect(setCalls).toBe(3);
+    expect(afterRecovery.map((e) => e.text)).toEqual(['n1', 'n2', 'n3']);
+  });
+
+  it('serializes loadSessionLiveNotes behind queued clear and append operations in FIFO order', async () => {
+    const backing: Record<string, unknown> = {};
+    const events: string[] = [];
+    let releaseRemove: (() => void) | null = null;
+    let releaseSet: (() => void) | null = null;
+    let deferNextRemove = false;
+    let deferNextSet = false;
+
+    const session: SessionStorageLike = {
+      async get(key: string) {
+        events.push('get');
+        return key in backing ? { [key]: backing[key] } : {};
+      },
+      async set(items: Record<string, unknown>) {
+        events.push('set:start');
+        if (deferNextSet) {
+          deferNextSet = false;
+          await new Promise<void>((resolve) => {
+            releaseSet = resolve;
+          });
+        }
+        Object.assign(backing, items);
+        events.push('set:end');
+      },
+      async remove(key: string) {
+        events.push('remove:start');
+        if (deferNextRemove) {
+          deferNextRemove = false;
+          await new Promise<void>((resolve) => {
+            releaseRemove = resolve;
+          });
+        }
+        delete backing[key];
+        events.push('remove:end');
+      },
+    };
+
+    await appendSessionLiveNote(session, MEETING_ID, { ...base, elapsedSeconds: 5, stamp: '[00:05]', text: 'before-clear' });
+    events.length = 0;
+
+    // Queue a clear followed immediately by a load: load must wait and see [].
+    deferNextRemove = true;
+    const clearPromise = clearSessionLiveNotes(session);
+    const loadAfterClear = loadSessionLiveNotes(session, MEETING_ID);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual(['remove:start']);
+    releaseRemove?.();
+    const [, afterClearEntries] = await Promise.all([clearPromise, loadAfterClear]);
+    expect(afterClearEntries).toEqual([]);
+    expect(events).toEqual(['remove:start', 'remove:end', 'get']);
+
+    // Queue an append followed immediately by a load: load must wait and see the appended entry.
+    events.length = 0;
+    deferNextSet = true;
+    const appendPromise = appendSessionLiveNote(session, MEETING_ID, {
+      ...base,
+      elapsedSeconds: 12,
+      stamp: '[00:12]',
+      text: 'after-append',
+    });
+    const loadAfterAppend = loadSessionLiveNotes(session, MEETING_ID);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual(['get', 'set:start']);
+    releaseSet?.();
+    const [, afterAppendEntries] = await Promise.all([appendPromise, loadAfterAppend]);
+    expect(afterAppendEntries.map((e) => e.text)).toEqual(['after-append']);
+    expect(events).toEqual(['get', 'set:start', 'set:end', 'get']);
+  });
+
+  it('normalizes Vietnamese NFD quick-tag prefixes and strips leading Cf/zero-width chars without stacking', () => {
+    const nfdDecision = '[Quyết định] Chốt giá 15tr'.normalize('NFD');
+    const nfdAction = '[Việc cần làm] Gửi hợp đồng'.normalize('NFD');
+    const nfdQuestion = '[Câu hỏi] Khi nào giao hàng?'.normalize('NFD');
+
+    expect(detectLiveNoteQuickTagId(nfdDecision, 'vi')).toBe('decision');
+    expect(detectLiveNoteQuickTagId(nfdAction, 'vi')).toBe('action');
+    expect(detectLiveNoteQuickTagId(nfdQuestion, 'vi')).toBe('question');
+    expect(detectLiveNoteQuickTagId(`\u200B\uFEFF\u202E ${nfdDecision}`, 'vi')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('\u200B[Decision]\u200B Finalize', 'en')).toBe('decision');
+    expect(detectLiveNoteQuickTagId('[Decision]\u202EChốt', 'en')).toBeNull();
+    expect(detectLiveNoteQuickTagId('[Quyết định]Chốt'.normalize('NFD'), 'vi')).toBeNull();
+
+    // Re-applying or switching tags on NFD input replaces cleanly in NFC with zero stacking.
+    expect(applyLiveNoteQuickTagPrefix(nfdDecision, 'decision', 'vi')).toBe('[Quyết định] Chốt giá 15tr');
+    expect(applyLiveNoteQuickTagPrefix(nfdDecision, 'action', 'vi')).toBe('[Việc cần làm] Chốt giá 15tr');
+    expect(applyLiveNoteQuickTagPrefix(nfdAction, 'question', 'vi')).toBe('[Câu hỏi] Gửi hợp đồng');
+    expect(applyLiveNoteQuickTagPrefix(nfdQuestion, 'decision', 'en')).toBe('[Decision] Khi nào giao hàng?');
+    expect(applyLiveNoteQuickTagPrefix(`\u200B\uFEFF ${nfdDecision}`, 'action', 'vi')).toBe(
+      '[Việc cần làm] Chốt giá 15tr',
+    );
+    expect(applyLiveNoteQuickTagPrefix('[Việc cần làm]'.normalize('NFD'), 'decision', 'en')).toBe('[Decision] ');
+    expect(applyLiveNoteQuickTagPrefix('\u200B\uFEFFChốt giá'.normalize('NFD'), 'decision', 'vi')).toBe(
+      '[Quyết định] Chốt giá',
+    );
+  });
+
+  it('strips Cc, Cf/bidi, and unpaired UTF-16 surrogates across cleaner, parser, sanitizer, and copy formatter', async () => {
+    const dirty = '  \uFEFFChốt \u202Egiá\u202C \u206615tr\u2069\u200B\u00AD\u0007\u007F\u009F\uDC00\uD800\uDB40\uDC01 \uD800😀  ';
+    const cleaned = cleanQuickNoteText(dirty);
+    expect(cleaned).toBe('Chốt giá 15tr 😀');
+    expect(noLoneSurrogate(cleaned)).toBe(true);
+
+    const parsed = readSessionLiveNotes(
+      {
+        meetingId: MEETING_ID,
+        entries: [
+          {
+            elapsedSeconds: 65,
+            stamp: '[01:05]\u202E\uD800',
+            text: 'Chốt\u202E giá\u0007\uDC00',
+            isBookmark: false,
+            savedAt: '2026-12-19T10:00:00.000Z\u200B\uD800\u0000',
+          },
+        ],
+      },
+      MEETING_ID,
+    );
+    expect(parsed).toEqual([
+      {
+        elapsedSeconds: 65,
+        stamp: '[01:05]',
+        text: 'Chốt giá',
+        isBookmark: false,
+        savedAt: '2026-12-19T10:00:00.000Z',
+      },
+    ]);
+
+    const session = makeSessionArea();
+    const appended = await appendSessionLiveNote(session, MEETING_ID, {
+      elapsedSeconds: 70,
+      stamp: '\u200B[01:10]\uD800',
+      text: 'Gửi\u202E hợp\u0000 đồng\uDC00',
+      isBookmark: false,
+      savedAt: '\uFEFF2026-12-19T10:01:00.000Z\uD800',
+    });
+    expect(appended).toEqual([
+      {
+        elapsedSeconds: 70,
+        stamp: '[01:10]',
+        text: 'Gửi hợp đồng',
+        isBookmark: false,
+        savedAt: '2026-12-19T10:01:00.000Z',
+      },
+    ]);
+
+    const copied = formatSessionLiveNotesForCopy(
+      [
+        {
+          elapsedSeconds: 10,
+          stamp: '[00:10]\u202E\uD800',
+          text: 'Báo\u200B giá\uDC00\u0007',
+          isBookmark: false,
+          savedAt: base.savedAt,
+        },
+        {
+          elapsedSeconds: 20,
+          stamp: '[00:20]\uFEFF',
+          text: '★',
+          isBookmark: true,
+          savedAt: base.savedAt,
+        },
+      ],
+      'Đánh\u202E dấu\uD800',
+    );
+    expect(copied).toBe('[00:10] Báo giá\n[00:20] ★ Đánh dấu');
+  });
+
+  it('bounds huge string clamping and readSessionLiveNotes scanning on oversized arrays', () => {
+    const hugeAscii = 'a'.repeat(250_000);
+    expect(cleanQuickNoteText(hugeAscii)).toHaveLength(LIVE_NOTE_TEXT_MAX);
+
+    const hugeEmoji = '😀'.repeat(100_000);
+    const clampedEmoji = cleanQuickNoteText(hugeEmoji);
+    expect(Array.from(clampedEmoji)).toHaveLength(LIVE_NOTE_TEXT_MAX);
+    expect(noLoneSurrogate(clampedEmoji)).toBe(true);
+
+    // Oversized valid entries array: stops after collecting LIVE_NOTES_SESSION_MAX from the tail.
+    const validTarget = Array.from({ length: 50_000 }, (_, i) => ({
+      elapsedSeconds: i,
+      stamp: formatElapsedStamp(i),
+      text: `note-${i}`,
+      isBookmark: false,
+      savedAt: base.savedAt,
+    }));
+    let validIndexReads = 0;
+    const validProxy = new Proxy(validTarget, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) validIndexReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const tailValid = readSessionLiveNotes({ meetingId: MEETING_ID, entries: validProxy }, MEETING_ID);
+    expect(tailValid).toHaveLength(LIVE_NOTES_SESSION_MAX);
+    expect(tailValid[0]?.text).toBe(`note-${50_000 - LIVE_NOTES_SESSION_MAX}`);
+    expect(tailValid.at(-1)?.text).toBe('note-49999');
+    expect(validIndexReads).toBe(LIVE_NOTES_SESSION_MAX);
+
+    // Oversized invalid entries array: scan window is bounded without iterating the entire array.
+    const invalidTarget: unknown[] = Array.from({ length: 50_000 }, () => null);
+    let invalidIndexReads = 0;
+    const invalidProxy = new Proxy(invalidTarget, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) invalidIndexReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const tailInvalid = readSessionLiveNotes({ meetingId: MEETING_ID, entries: invalidProxy }, MEETING_ID);
+    expect(tailInvalid).toEqual([]);
+    expect(invalidIndexReads).toBeLessThanOrEqual(LIVE_NOTES_SESSION_MAX * 5);
+  });
+
+  it('rejects blank/non-string meetingId, clamps huge elapsedSeconds, falls back on blank stamp, and guards non-string text', async () => {
+    const session = makeSessionArea();
+    for (const badId of ['', '   ', '\t\n', null as unknown as string, 123 as unknown as string]) {
+      expect(
+        readSessionLiveNotes(
+          { meetingId: badId, entries: [{ ...base, elapsedSeconds: 5, stamp: '[00:05]', text: 'x' }] },
+          badId,
+        ),
+      ).toEqual([]);
+      expect(await loadSessionLiveNotes(session, badId)).toEqual([]);
+      const returned = await appendSessionLiveNote(session, badId, {
+        ...base,
+        elapsedSeconds: 5,
+        stamp: '[00:05]',
+        text: 'x',
+      });
+      expect(returned).toHaveLength(1);
+      expect(session.data[LIVE_NOTES_SESSION_KEY]).toBeUndefined();
+    }
+
+    // Clamp huge elapsedSeconds so stamps never truncate mid-bracket.
+    expect(formatElapsedStamp(LIVE_NOTE_ELAPSED_MAX)).toBe('[999:59:59]');
+    expect(formatElapsedStamp(LIVE_NOTE_ELAPSED_MAX + 1)).toBe('[999:59:59]');
+    expect(formatElapsedStamp(Number.MAX_SAFE_INTEGER)).toBe('[999:59:59]');
+
+    const parsedHugeAndBlank = readSessionLiveNotes(
+      {
+        meetingId: MEETING_ID,
+        entries: [
+          {
+            elapsedSeconds: Number.MAX_SAFE_INTEGER,
+            stamp: '   \u200B\u0007\uD800 ',
+            text: 'overflow elapsed',
+            isBookmark: false,
+            savedAt: base.savedAt,
+          },
+          {
+            elapsedSeconds: 125,
+            stamp: '',
+            text: 'blank stamp',
+            isBookmark: false,
+            savedAt: base.savedAt,
+          },
+        ],
+      },
+      MEETING_ID,
+    );
+    expect(parsedHugeAndBlank[0]?.elapsedSeconds).toBe(LIVE_NOTE_ELAPSED_MAX);
+    expect(parsedHugeAndBlank[0]?.stamp).toBe('[999:59:59]');
+    expect(parsedHugeAndBlank[1]?.stamp).toBe('[02:05]');
+
+    // Non-string entry.text, non-string stamp, null, and array entries never throw in formatSessionLiveNotesForCopy.
+    const malformedEntries = [
+      null as unknown as LiveNoteSessionEntry,
+      [] as unknown as LiveNoteSessionEntry,
+      {
+        elapsedSeconds: 15,
+        stamp: null as unknown as string,
+        text: null as unknown as string,
+        isBookmark: false,
+        savedAt: base.savedAt,
+      },
+      {
+        elapsedSeconds: Number.MAX_SAFE_INTEGER,
+        stamp: '' as string,
+        text: 42 as unknown as string,
+        isBookmark: false,
+        savedAt: base.savedAt,
+      },
+      {
+        elapsedSeconds: 30,
+        stamp: '[00:30]',
+        text: 'Valid note',
+        isBookmark: false,
+        savedAt: base.savedAt,
+      },
+    ];
+    expect(formatSessionLiveNotesForCopy(malformedEntries)).toBe('[00:15]\n[00:30] Valid note\n[999:59:59]');
   });
 });
 
