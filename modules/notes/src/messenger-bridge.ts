@@ -49,12 +49,12 @@ async function loadDisplayNamesOnly(
   const map = new Map<string, string>();
   if (uniqueIds.length === 0) return map;
   // Intentionally select ONLY display_name (never email) so saved thread Markdown never exposes emails.
-  const { rows } = await sql<{ id: string; display_name: string | null }>`
-    SELECT id, display_name
+  const { rows } = await sql<{ user_id: string; display_name: string | null }>`
+    SELECT user_id, display_name
       FROM ludy_kernel.member_profiles(${uniqueIds}::uuid[])`.execute(trx);
   for (const row of rows) {
     const trimmed = row.display_name?.trim();
-    if (trimmed) map.set(row.id, trimmed);
+    if (trimmed) map.set(row.user_id, trimmed);
   }
   return map;
 }
@@ -104,16 +104,19 @@ async function assertTaskLinkPrivacy(
   if (!task) {
     throw new DomainError('NOTE_LINK_TARGET_NOT_FOUND', 404, 'Không tìm thấy bản ghi để gắn liên kết');
   }
-  // If linking a task directly to an org-visible note without an explicit projectId, still fail closed if that task
-  // belongs to a private project visible to the caller.
-  if (visibility === 'org' && explicitProjectId === undefined && (await isModuleActive(ctx, 'projects'))) {
+  // Fail closed whenever linking a task to an org-visible note if that task belongs to a private project
+  // visible to the caller, even when a separate public projectId was also supplied.
+  if (visibility === 'org' && (await isModuleActive(ctx, 'projects'))) {
     const mapped = await ctx.query<Array<{ taskId: string; project: { id: string } }>>('projects.task_projects', {
       taskIds: [taskId],
     });
     if (mapped.status === 'ok') {
-      const parentProjectId = mapped.value[0]?.project.id;
-      if (parentProjectId) {
-        await assertProjectLinkPrivacy(ctx, parentProjectId, visibility);
+      const normalizedExplicit = explicitProjectId?.toLowerCase();
+      for (const entry of mapped.value) {
+        const parentProjectId = entry.project.id;
+        if (parentProjectId && parentProjectId.toLowerCase() !== normalizedExplicit) {
+          await assertProjectLinkPrivacy(ctx, parentProjectId, visibility);
+        }
       }
     }
   }
@@ -192,8 +195,8 @@ export const notesNoteFromMessengerThread = defineCommand({
     const channel = channelRes.value;
     const visibility: NoteVisibility = input.visibility;
 
-    // ADR-0037 fail-closed privacy: never allow private or DM channels to be saved as org-visible notes.
-    if (visibility === 'org' && (channel.kind === 'private' || channel.kind === 'dm')) {
+    // ADR-0037 fail-closed privacy: only public channels may be saved as org-visible notes.
+    if (visibility === 'org' && channel.kind !== 'public') {
       throw new DomainError(
         'MESSENGER_PRIVATE_THREAD_NOTE_VISIBILITY',
         422,

@@ -117,7 +117,7 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
     });
     if (displayName === null) {
       await withAdmin((c) =>
-        c.query('UPDATE ludy_kernel."user" SET display_name = NULL WHERE id = $1', [userId]),
+        c.query('UPDATE ludy_kernel.user_account SET display_name = NULL WHERE id = $1', [userId]),
       );
     }
     return { userId, email };
@@ -490,6 +490,48 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       404,
     );
 
+    // MODULE_OFF when Messenger is disabled for the org via tenant.apps_off
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'messenger') WHERE id = $1`, [orgId]),
+    );
+    try {
+      await expectDomainError(
+        () =>
+          exec(orgId, users.owner.userId, 'projects.task.from_messenger_message', {
+            projectId: sharedProject.projectId,
+            channelId: channel.id,
+            messageId: sent.message.id,
+          }),
+        'MODULE_OFF',
+        404,
+      );
+    } finally {
+      await withAdmin((c) =>
+        c.query(`UPDATE ludy_kernel.tenant SET apps_off = array_remove(apps_off, 'messenger') WHERE id = $1`, [orgId]),
+      );
+    }
+
+    // Outsider cannot convert a message from a private channel they are not a member of (404 NOT_FOUND)
+    const privOnlyChannel = await exec<MessengerChannelView>(orgId, users.owner.userId, 'messenger.channel.create', {
+      kind: 'private',
+      name: 'owner-only-tasks',
+      slug: 'owner-only-tasks',
+    });
+    const privOnlyMsg = await exec<MessengerMessageSendResult>(orgId, users.owner.userId, 'messenger.message.send', {
+      channelId: privOnlyChannel.id,
+      body: 'Private channel action item',
+    });
+    await expectDomainError(
+      () =>
+        exec(orgId, users.outsider.userId, 'projects.task.from_messenger_message', {
+          projectId: sharedProject.projectId,
+          channelId: privOnlyChannel.id,
+          messageId: privOnlyMsg.message.id,
+        }),
+      'NOT_FOUND',
+      404,
+    );
+
     // Soft-deleted message rejected with 409 MESSENGER_MESSAGE_DELETED
     await expectDomainError(
       () =>
@@ -597,9 +639,9 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       );
       expect(labelLink.rows.map((r) => r.label_id)).toEqual([label.label.id]);
 
-      // PII-free audit check: zero cleartext message body or task title in audit_event facts
-      const auditRows = await c.query<{ facts: unknown }>(
-        `SELECT facts FROM ludy_kernel.audit_event
+      // PII-free audit check: zero cleartext message body or task title in audit_event detail
+      const auditRows = await c.query<{ detail: unknown }>(
+        `SELECT detail FROM ludy_kernel.audit_event
           WHERE org_id = $1 AND command = 'projects.task.from_messenger_message'`,
         [orgId],
       );
@@ -759,6 +801,20 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
       422,
     );
 
+    // ADR-0037 fail-closed: public channel + org projectId + task belonging to a DIFFERENT private project -> 422
+    await expectDomainError(
+      () =>
+        exec(orgId, users.owner.userId, 'notes.note.from_messenger_thread', {
+          channelId: pubChannel.id,
+          rootMessageId: rootMsg.message.id,
+          visibility: 'org',
+          projectId: orgProject.projectId,
+          taskId: privProjectTask.taskId,
+        }),
+      'NOTE_PRIVATE_PROJECT_VISIBILITY',
+      422,
+    );
+
     // Valid org-visible note from public thread linked to org project + task via oRPC
     const orgRpc = await callRpc(
       'notes/fromMessengerThread',
@@ -830,22 +886,22 @@ suite('Wave 33C Slice 1: Ludy Messenger <-> Projects & Notes 2-way deep link eng
 
     await withAdmin(async (c) => {
       const auditRow = (
-        await c.query<{ facts: Record<string, unknown> }>(
-          `SELECT facts FROM ludy_kernel.audit_event
+        await c.query<{ detail: Record<string, unknown> }>(
+          `SELECT detail FROM ludy_kernel.audit_event
             WHERE org_id = $1
               AND command = 'notes.note.from_messenger_thread'
-              AND facts->>'noteId' = $2`,
+              AND detail->>'noteId' = $2`,
           [orgId, privSaved.noteId],
         )
       ).rows[0]!;
-      const serialized = JSON.stringify(auditRow.facts);
+      const serialized = JSON.stringify(auditRow.detail);
       expect(serialized).not.toContain(secretTitle);
       expect(serialized).not.toContain(privChannel.id);
       expect(serialized).not.toContain(privateProject.projectId);
       expect(serialized).not.toContain(privProjectTask.taskId);
-      expect(auditRow.facts.source).toBe('private');
-      expect(auditRow.facts.linkedProject).toBe('private');
-      expect(auditRow.facts.linkedTask).toBe('private');
+      expect(auditRow.detail.source).toBe('private');
+      expect(auditRow.detail.linkedProject).toBe('private');
+      expect(auditRow.detail.linkedTask).toBe('private');
     });
   });
 

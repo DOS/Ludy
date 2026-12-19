@@ -71,7 +71,7 @@ function normalizePriority(raw: string | null | undefined): ProjectTaskPriority 
 }
 
 function normalizeIssueType(raw: string | null | undefined): ProjectTaskIssueType {
-  if (raw === 'task' || raw === 'bug' || raw === 'feature' || raw === 'story' || raw === 'chore') {
+  if (raw === 'task' || raw === 'bug' || raw === 'feature' || raw === 'improvement') {
     return raw;
   }
   return 'task';
@@ -85,12 +85,12 @@ async function loadDisplayNamesOnly(
   const map = new Map<string, string>();
   if (uniqueIds.length === 0) return map;
   // Intentionally select ONLY display_name (never email) so preview cards cannot leak member emails.
-  const { rows } = await sql<{ id: string; display_name: string | null }>`
-    SELECT id, display_name
+  const { rows } = await sql<{ user_id: string; display_name: string | null }>`
+    SELECT user_id, display_name
       FROM ludy_kernel.member_profiles(${uniqueIds}::uuid[])`.execute(trx);
   for (const row of rows) {
     const name = row.display_name?.trim();
-    if (name) map.set(row.id, name);
+    if (name) map.set(row.user_id, name);
   }
   return map;
 }
@@ -137,11 +137,14 @@ export const projectsTaskFromMessengerMessage = defineCommand({
     }
 
     // Pre-validate optional columnId and labelIds before locking or inserting a kernel task.
+    let effectiveStatus: TaskStatus = 'todo';
     if (input.columnId !== undefined) {
       const previewColumns = await loadProjectColumns(ctx.trx, ctx.orgId, previewProject.id, false);
-      if (!previewColumns.some((c) => c.id === input.columnId)) {
+      const requestedColumn = previewColumns.find((c) => c.id === input.columnId);
+      if (!requestedColumn) {
         throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
       }
+      effectiveStatus = requestedColumn.taskStatus;
     }
     if (input.labelIds !== undefined && input.labelIds.length > 0) {
       await validateProjectLabelIds(ctx.trx, ctx.orgId, previewProject.id, input.labelIds);
@@ -222,6 +225,10 @@ export const projectsTaskFromMessengerMessage = defineCommand({
       due: input.due ?? null,
     });
 
+    if (effectiveStatus !== 'todo') {
+      await ctx.run('kernel.task.set_status', { id: taskId, status: effectiveStatus });
+    }
+
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(project);
 
@@ -232,9 +239,12 @@ export const projectsTaskFromMessengerMessage = defineCommand({
       if (!matched) {
         throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
       }
+      if (matched.taskStatus !== effectiveStatus) {
+        throw new DomainError('COLUMN_STATUS_MISMATCH', 400, 'Trạng thái không khớp với cột đã chọn');
+      }
       columnId = matched.id;
     } else if (columns.length > 0) {
-      columnId = resolveTaskColumnId(columns, null, 'todo');
+      columnId = resolveTaskColumnId(columns, null, effectiveStatus);
     }
 
     const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, project.id, ctx.now);
@@ -314,8 +324,8 @@ export const projectsMessengerCardPreview = defineQuery({
   handler: async (ctx, input): Promise<ProjectMessengerCardPreviewResult> => {
     userOf(ctx.actor);
 
-    const projectIds = [...new Set(input.items.filter((i) => i.kind === 'project').map((i) => i.id))];
-    const taskIds = [...new Set(input.items.filter((i) => i.kind === 'task').map((i) => i.id))];
+    const projectIds = [...new Set(input.items.filter((i) => i.kind === 'project').map((i) => i.id.toLowerCase()))];
+    const taskIds = [...new Set(input.items.filter((i) => i.kind === 'task').map((i) => i.id.toLowerCase()))];
 
     interface ProjectPreviewRow {
       id: string;
@@ -459,8 +469,9 @@ export const projectsMessengerCardPreview = defineQuery({
     }
 
     const items: ProjectMessengerCardPreviewEntry[] = input.items.map((req) => {
+      const key = req.id.toLowerCase();
       const card: ProjectMessengerCardPreviewCard | null =
-        req.kind === 'project' ? (projectCards.get(req.id) ?? null) : (taskCards.get(req.id) ?? null);
+        req.kind === 'project' ? (projectCards.get(key) ?? null) : (taskCards.get(key) ?? null);
       return {
         kind: req.kind,
         id: req.id,

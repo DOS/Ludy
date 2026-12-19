@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { NOTE_TAG_MAX, NOTE_TAGS_MAX, NOTE_TITLE_MAX } from './notes.ts';
 import {
+  PROJECT_TASK_LABELS_MAX,
   PROJECT_TASK_TITLE_MAX,
   zProjectHealthStatus,
   zProjectStatus,
@@ -13,7 +14,7 @@ import { zId, zTaskStatus } from './schemas.ts';
 
 export const PROJECTS_MESSENGER_TASK_DESCRIPTION_MAX = 10_000;
 export const PROJECTS_MESSENGER_CARD_PREVIEW_MAX = 20;
-export const PROJECTS_MESSENGER_TASK_LABELS_MAX = 20;
+export const PROJECTS_MESSENGER_TASK_LABELS_MAX = PROJECT_TASK_LABELS_MAX;
 export const NOTES_MESSENGER_THREAD_MAX_MESSAGES = 50;
 export const NOTES_MESSENGER_THREAD_DEFAULT_MESSAGES = 30;
 
