@@ -264,7 +264,7 @@ export function SocialPostPerformancePreview({
   const hasMetrics = Boolean(perf?.hasMetrics);
   const primary = perf ? primaryReachMetric(perf) : null;
   const engagementValue = perf?.engagement ?? null;
-  const fallbackClicks = engagementValue === null && perf?.shortLinkClicks !== null && (perf?.shortLinkClicks ?? 0) > 0 ? perf.shortLinkClicks : null;
+  const fallbackClicks = engagementValue === null && perf !== undefined && perf.shortLinkClicks !== null && perf.shortLinkClicks > 0 ? perf.shortLinkClicks : null;
   const rate = perf ? (perf.engagementRate ?? (perf.variants.length > 0 ? engagementRateOf(perf.variants.map((v) => v.metrics)) : null)) : null;
   const rateText = formatRateText(rate, f.number);
 
