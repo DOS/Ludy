@@ -57,8 +57,10 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
   const dbName = `ludy_test_proj_handover_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
   let rtNoNotes: Runtime;
 
   const asUser = (userId: string) => ({
@@ -134,11 +136,29 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
     db = createDb(pool);
+    const workerDb = createDb(workerPool);
 
     const shippedFull = ['kernel', 'projects', 'notes'] as const;
     rt = new Runtime(db, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
+      commands: [...buildKernelCommands({ shippedModules: shippedFull }), ...projectsCommands, ...notesCommands],
+      queries: [
+        ...kernelQueries({
+          inboundDomain: null,
+          apps: { shipped: shippedFull, deployment: shippedFull, entitlements: async () => ['full'] },
+        }),
+        ...projectsQueries,
+        ...notesQueries,
+      ],
+    });
+
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS, stepUp: 'required' }).register({
       commands: [...buildKernelCommands({ shippedModules: shippedFull }), ...projectsCommands, ...notesCommands],
       queries: [
         ...kernelQueries({
@@ -165,6 +185,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
 
   afterAll(async () => {
     await pool?.end();
+    await workerPool?.end();
     if (ADMIN) {
       const root = new pg.Client({ connectionString: ADMIN });
       await root.connect();
@@ -672,6 +693,18 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     expect(resavedWiki.revision).toBe(savedWiki.revision + 1);
     expect(resavedWiki.linkedToProject).toBe(true);
 
+    // Org offboarding export preserves saved_wiki_note_id when it points to an org-visible note.
+    const orgExportRows: Array<Record<string, unknown>> = [];
+    await workerRt.stream(
+      'kernel.org.export.snapshot',
+      { table: 'projects.project_handover_pack' },
+      { actor: { type: 'system', component: 'org-export' }, orgId: org.orgId },
+      async (raw) => {
+        for (const line of (raw as { lines: string[] }).lines) orgExportRows.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    );
+    expect(orgExportRows.find((r) => r.id === generated.pack.id)?.saved_wiki_note_id).toBe(savedWiki.noteId);
+
     // Switching the project from org -> private MUST NOT write private retro into the previously shared org Wiki note!
     const secretAfterPrivate = 'PRIVATE-ONLY-RETRO-AFTER-SWITCH-9099';
     await exec(org.orgId, owner.userId, 'projects.project.update', {
@@ -711,7 +744,27 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       expect(newPrivNote.rows[0]?.body).toContain(secretAfterPrivate);
     });
 
-    // When notes module is not installed, save_retro_to_wiki returns MODULE_OFF cleanly.
+    // Org offboarding export masks saved_wiki_note_id to null once it points to a private note.
+    const privExportRows: Array<Record<string, unknown>> = [];
+    await workerRt.stream(
+      'kernel.org.export.snapshot',
+      { table: 'projects.project_handover_pack' },
+      { actor: { type: 'system', component: 'org-export' }, orgId: org.orgId },
+      async (raw) => {
+        for (const line of (raw as { lines: string[] }).lines) privExportRows.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    );
+    expect(privExportRows.find((r) => r.id === generated.pack.id)?.saved_wiki_note_id).toBeNull();
+
+    // When notes module is not installed, savedWikiNoteId is masked to null on reads and save_retro_to_wiki returns MODULE_OFF.
+    const noNotesGet = zProjectHandoverPackMutateResult.parse(
+      await rtNoNotes.query<ProjectHandoverPackMutateResult>(
+        'projects.handover_pack.get',
+        { projectId, packId: generated.pack.id },
+        { actor: asUser(owner.userId), orgId: org.orgId },
+      ),
+    );
+    expect(noNotesGet.pack.savedWikiNoteId).toBeNull();
     await expect(
       rtNoNotes.execute(
         'projects.handover_pack.save_retro_to_wiki',
@@ -771,7 +824,60 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
         [orgA.orgId, privWiki.noteId],
       );
       expect(noteRes.rows[0]).toEqual({ visibility: 'private', editable_by_org: false });
+      const auditRes = await c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'projects.handover_pack.save_retro_to_wiki'
+          ORDER BY at DESC LIMIT 1`,
+        [orgA.orgId],
+      );
+      expect(auditRes.rows[0]?.detail.noteId).toBeUndefined();
+      expect(auditRes.rows[0]?.detail.savedNoteVisibility).toBe('private');
     });
+
+    // Author (creatorA) sees their own private savedWikiNoteId; another private-project member (even org ownerA) sees null on get/list/update!
+    const creatorGet = zProjectHandoverPackMutateResult.parse(
+      await query<ProjectHandoverPackMutateResult>(orgA.orgId, creatorA.userId, 'projects.handover_pack.get', {
+        projectId: privId,
+        packId: privDraft.pack.id,
+      }),
+    );
+    expect(creatorGet.pack.savedWikiNoteId).toBe(privWiki.noteId);
+
+    const ownerGet = zProjectHandoverPackMutateResult.parse(
+      await query<ProjectHandoverPackMutateResult>(orgA.orgId, ownerA.userId, 'projects.handover_pack.get', {
+        projectId: privId,
+        packId: privDraft.pack.id,
+      }),
+    );
+    expect(ownerGet.pack.savedWikiNoteId).toBeNull();
+
+    const ownerList = zProjectHandoverPackListResult.parse(
+      await query<ProjectHandoverPackListResult>(orgA.orgId, ownerA.userId, 'projects.handover_pack.list', {
+        projectId: privId,
+      }),
+    );
+    expect(ownerList.packs.find((p) => p.id === privDraft.pack.id)?.savedWikiNoteId).toBeNull();
+
+    const ownerUpdate = zProjectHandoverPackMutateResult.parse(
+      await exec<ProjectHandoverPackMutateResult>(orgA.orgId, ownerA.userId, 'projects.handover_pack.update', {
+        projectId: privId,
+        packId: privDraft.pack.id,
+        retroWhatWentWell: `Well coordinated with ${piiEmail}`,
+      }),
+    );
+    expect(ownerUpdate.pack.savedWikiNoteId).toBeNull();
+
+    // Org offboarding export under system context also masks saved_wiki_note_id pointing to creatorA's private note.
+    const orgAExportRows: Array<Record<string, unknown>> = [];
+    await workerRt.stream(
+      'kernel.org.export.snapshot',
+      { table: 'projects.project_handover_pack' },
+      { actor: { type: 'system', component: 'org-export' }, orgId: orgA.orgId },
+      async (raw) => {
+        for (const line of (raw as { lines: string[] }).lines) orgAExportRows.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    );
+    expect(orgAExportRows.find((r) => r.id === privDraft.pack.id)?.saved_wiki_note_id).toBeNull();
 
     // Same-org non-member cannot read or mutate private project's handover packs (#2604 RLS).
     await expect(

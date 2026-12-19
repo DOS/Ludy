@@ -197,7 +197,12 @@ function toHandoverPackView(
   row: HandoverPackRow,
   profiles: ReadonlyMap<string, MemberProfile>,
   isManager: boolean,
+  readableWikiNoteIds: ReadonlySet<string>,
 ): ProjectHandoverPack {
+  const savedWikiNoteId =
+    row.saved_wiki_note_id !== null && readableWikiNoteIds.has(row.saved_wiki_note_id)
+      ? row.saved_wiki_note_id
+      : null;
   return {
     id: row.id,
     projectId: row.project_id,
@@ -208,7 +213,7 @@ function toHandoverPackView(
     retroWhatWentWell: row.retro_what_went_well,
     retroWhatToImprove: row.retro_what_to_improve,
     retroActionItems: parseStoredActionItems(row.retro_action_items),
-    savedWikiNoteId: row.saved_wiki_note_id,
+    savedWikiNoteId,
     portalUpdateId: row.portal_update_id,
     approvedBy: row.approved_by,
     approvedByName: ownerDisplayName(profiles, row.approved_by),
@@ -224,6 +229,34 @@ async function isNotesModuleActive(ctx: Pick<QueryContext, 'installed' | 'appEna
   if (!ctx.installed('notes')) return false;
   if (ctx.appEnabled && !(await ctx.appEnabled('notes'))) return false;
   return true;
+}
+
+// Mask saved_wiki_note_id whenever the caller cannot read the referenced note under notes RLS
+// (e.g. a private note created by another project member, a trashed/deleted note, or Notes disabled).
+async function loadReadableWikiNoteIds(
+  ctx: Pick<QueryContext, 'query' | 'installed' | 'appEnabled'>,
+  rows: readonly Pick<HandoverPackRow, 'saved_wiki_note_id'>[],
+): Promise<ReadonlySet<string>> {
+  const noteIds = [
+    ...new Set(rows.map((r) => r.saved_wiki_note_id).filter((id): id is string => id !== null)),
+  ];
+  if (noteIds.length === 0) return new Set();
+  if (!(await isNotesModuleActive(ctx))) return new Set();
+  const readable = new Set<string>();
+  for (const noteId of noteIds) {
+    try {
+      const lookup = await ctx.query<{ id: string }>('notes.note.get', { noteId });
+      if (lookup.status === 'ok') readable.add(noteId);
+    } catch (err) {
+      if (
+        !(err instanceof DomainError) ||
+        (err.code !== 'NOTE_NOT_FOUND' && err.code !== 'FORBIDDEN' && err.code !== 'MODULE_OFF')
+      ) {
+        throw err;
+      }
+    }
+  }
+  return readable;
 }
 
 async function loadProjectLoggedTimeTotals(
@@ -724,7 +757,7 @@ export const projectHandoverPackGenerateDraft = defineCommand({
     await ctx.activity('projects.project', project.id, 'projects.handover_pack_drafted', 'Đã tạo bản nháp gói bàn giao dự án');
 
     return {
-      pack: toHandoverPackView(inserted, profiles, isManager),
+      pack: toHandoverPackView(inserted, profiles, isManager, new Set()),
       canManage: isManager,
     };
   },
@@ -755,11 +788,12 @@ export const projectHandoverPackList = defineQuery({
       if (r.approved_by) userIds.add(r.approved_by);
     }
     const profiles = await memberProfilesMap(ctx.trx, [...userIds]);
+    const readableWikiNoteIds = await loadReadableWikiNoteIds(ctx, rows);
 
     return {
       projectId: project.id,
       canManage: isManager,
-      packs: rows.map((row) => toHandoverPackView(row, profiles, isManager)),
+      packs: rows.map((row) => toHandoverPackView(row, profiles, isManager, readableWikiNoteIds)),
     };
   },
 });
@@ -785,9 +819,10 @@ export const projectHandoverPackGet = defineQuery({
 
     const userIds = [row.created_by, row.approved_by].filter((id): id is string => id !== null);
     const profiles = await memberProfilesMap(ctx.trx, userIds);
+    const readableWikiNoteIds = await loadReadableWikiNoteIds(ctx, [row]);
 
     return {
-      pack: toHandoverPackView(row, profiles, isManager),
+      pack: toHandoverPackView(row, profiles, isManager, readableWikiNoteIds),
       canManage: isManager,
     };
   },
@@ -880,6 +915,7 @@ export const projectHandoverPackUpdate = defineCommand({
 
     const userIds = [updated.created_by, updated.approved_by].filter((id): id is string => id !== null);
     const profiles = await memberProfilesMap(ctx.trx, userIds);
+    const readableWikiNoteIds = await loadReadableWikiNoteIds(ctx, [updated]);
 
     ctx.audit({
       projectId: project.id,
@@ -892,7 +928,7 @@ export const projectHandoverPackUpdate = defineCommand({
     });
 
     return {
-      pack: toHandoverPackView(updated, profiles, isManager),
+      pack: toHandoverPackView(updated, profiles, isManager, readableWikiNoteIds),
       canManage: isManager,
     };
   },
@@ -965,6 +1001,7 @@ export const projectHandoverPackApprove = defineCommand({
 
     const userIds = [updated.created_by, updated.approved_by].filter((id): id is string => id !== null);
     const profiles = await memberProfilesMap(ctx.trx, userIds);
+    const readableWikiNoteIds = await loadReadableWikiNoteIds(ctx, [updated]);
 
     ctx.audit({
       projectId: project.id,
@@ -977,7 +1014,7 @@ export const projectHandoverPackApprove = defineCommand({
     }
 
     return {
-      pack: toHandoverPackView(updated, profiles, true),
+      pack: toHandoverPackView(updated, profiles, true, readableWikiNoteIds),
       canManage: true,
     };
   },
@@ -1146,6 +1183,7 @@ export const projectHandoverPackPublishToPortal = defineCommand({
 
     const userIds = [updated.created_by, updated.approved_by].filter((id): id is string => id !== null);
     const profiles = await memberProfilesMap(ctx.trx, userIds);
+    const readableWikiNoteIds = await loadReadableWikiNoteIds(ctx, [updated]);
     const publishedAtIso = toIso(createdUpdate.published_at ?? ctx.now);
 
     await ctx.emit('projects.handover_pack.published_to_portal', {
@@ -1171,7 +1209,7 @@ export const projectHandoverPackPublishToPortal = defineCommand({
     });
 
     return {
-      pack: toHandoverPackView(updated, profiles, true),
+      pack: toHandoverPackView(updated, profiles, true, readableWikiNoteIds),
       portalUpdateId: createdUpdate.id,
       portalLinkId: portalLink.id,
       publishedAt: publishedAtIso,
@@ -1322,10 +1360,11 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
     const userIds = [updated.created_by, updated.approved_by].filter((id): id is string => id !== null);
     const profiles = await memberProfilesMap(ctx.trx, userIds);
 
+    // Never record a private note's UUID in org-wide events or audit_event (ADR-0037).
     await ctx.emit('projects.handover_pack.retro_saved_to_wiki', {
       projectId: project.id,
       packId: updated.id,
-      noteId: note.noteId,
+      ...(isPrivateProject ? { visibility: 'private' as const } : { noteId: note.noteId }),
     });
     await ctx.activity(
       'projects.project',
@@ -1338,13 +1377,13 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
     ctx.audit({
       projectId: project.id,
       packId: updated.id,
-      noteId: note.noteId,
+      ...(isPrivateProject ? { savedNoteVisibility: 'private' as const } : { noteId: note.noteId }),
       revision: note.revision,
       linkedToProject,
     });
 
     return {
-      pack: toHandoverPackView(updated, profiles, isManager),
+      pack: toHandoverPackView(updated, profiles, isManager, new Set([note.noteId])),
       noteId: note.noteId,
       revision: note.revision,
       linkedToProject,
