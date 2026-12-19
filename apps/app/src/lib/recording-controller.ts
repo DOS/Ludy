@@ -85,7 +85,7 @@ interface Live {
   captureEnded: boolean;
   // True once the end of this recording is being handled (onStopped runs once, whichever of stop, onstop or onerror comes first).
   stoppedHandled: boolean;
-  // The wait for a stop event the browser still owes (after an error, or Stop on a recorder it already ended); null otherwise.
+  // The wait for a stop event the browser still owes (after stop, an error, or Stop on a recorder it already ended); null otherwise.
   stopFallback: ReturnType<typeof setTimeout> | null;
 }
 
@@ -138,7 +138,20 @@ const IDLE: RecorderSnapshot = { phase: 'idle', error: null, busyId: null, withV
 // The longest a sign-out or an org switch waits for the recording to be saved; the copy stays on the device if the upload is still running.
 const SAVE_WAIT_MS = 60_000;
 const MAX_MS = MAX_MEETING_SECONDS * 1000;
-const RECORD_PATH = /\/meetings\/record\/?$/;
+const RECORD_PATH = /^\/([^/]+)\/meetings\/record\/?$/;
+
+function isOnOrgRecordScreen(slug: string): boolean {
+  if (typeof window === 'undefined') return true;
+  const pathname = window.location?.pathname;
+  if (typeof pathname !== 'string') return false;
+  const match = RECORD_PATH.exec(pathname);
+  if (!match?.[1]) return false;
+  try {
+    return decodeURIComponent(match[1]) === slug;
+  } catch {
+    return match[1] === slug;
+  }
+}
 
 let state: RecorderSnapshot = IDLE;
 const listeners = new Set<() => void>();
@@ -178,12 +191,24 @@ export const recorderElapsedMs = (): number => clock.elapsedMs(Date.now());
 export const isOwnRecording = (id: string): boolean => ownIds.has(id);
 export const clearRecorderError = (): void => patch({ error: null });
 
+function notifyListeners(): void {
+  const snapshot = Array.from(listeners);
+  for (const listener of snapshot) {
+    if (!listeners.has(listener)) continue;
+    try {
+      listener();
+    } catch {
+      // One failing subscriber must not abort notifications to later listeners (such as stopAndSave waiters).
+    }
+  }
+}
+
 function patch(next: Partial<RecorderSnapshot>): void {
   const merged = { ...state, ...next };
   if ((Object.keys(next) as Array<keyof RecorderSnapshot>).every((key) => merged[key] === state[key])) return;
   state = merged;
   syncSideEffects();
-  for (const listener of listeners) listener();
+  notifyListeners();
 }
 
 // What follows the phase: the header bar, the timers, the unload guard and the wake lock's return.
@@ -212,11 +237,11 @@ function syncSideEffects(): void {
   if (guarded) {
     window.addEventListener('beforeunload', warnBeforeLeaving);
     window.addEventListener('pagehide', flush);
-    document.addEventListener('visibilitychange', takeWakeLockAgain);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', takeWakeLockAgain);
   } else {
     window.removeEventListener('beforeunload', warnBeforeLeaving);
     window.removeEventListener('pagehide', flush);
-    document.removeEventListener('visibilitychange', takeWakeLockAgain);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', takeWakeLockAgain);
   }
 }
 
@@ -238,9 +263,9 @@ function flush(): void {
 // The browser drops the wake lock when the tab is hidden: take it again when the tab is back.
 function takeWakeLockAgain(): void {
   const l = live;
-  if (document.visibilityState !== 'visible' || !l || l.recorder.state === 'inactive') return;
+  if (typeof document === 'undefined' || document.visibilityState !== 'visible' || !l || l.stoppedHandled || l.recorder.state === 'inactive') return;
   void requestWakeLock().then((lock) => {
-    if (lock && live === l) {
+    if (lock && live === l && !l.stoppedHandled) {
       // Two quick visibility changes can each take a lock: the one replaced is released, not leaked.
       const previous = l.wakeLock;
       l.wakeLock = lock;
@@ -263,8 +288,20 @@ function onTick(): void {
   }
 }
 
+function trackPending(l: Live, work: () => Promise<void>): void {
+  try {
+    const pending = Promise.resolve(work()).catch(() => undefined);
+    l.pending.add(pending);
+    void pending.finally(() => l.pending.delete(pending));
+  } catch {
+    // The device store failed: the recording still ends and uploads what it holds.
+  }
+}
+
 function releaseDevices(l: Live | null, endRecorder: boolean): void {
   if (!l) return;
+  if (live === l) live = null;
+  if (endRecorder) l.stoppedHandled = true;
   if (l.heartbeat !== null) {
     clearInterval(l.heartbeat);
     l.heartbeat = null;
@@ -281,9 +318,14 @@ function releaseDevices(l: Live | null, endRecorder: boolean): void {
       // already stopped
     }
   }
-  for (const track of l.stream.getTracks()) track.stop();
+  for (const track of l.stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // Ignore individual track stop failures so every remaining track and wake lock are still released.
+    }
+  }
   void l.wakeLock?.release().catch(() => undefined);
-  if (live === l) live = null;
 }
 
 export async function startRecording(input: StartInput): Promise<void> {
@@ -336,6 +378,7 @@ export async function startRecording(input: StartInput): Promise<void> {
         })
       ).meetingId;
       const meetingId = createdMeetingId;
+      if (abortStart) return meetingId;
       if (linkedMeetingId !== meetingId) {
         linkedMeetingId = meetingId;
         // A failed link never blocks the recording (the recorder can link on the meeting page).
@@ -350,7 +393,7 @@ export async function startRecording(input: StartInput): Promise<void> {
           // "Ghi cuộc họp này" from the member's own calendar list: the meeting is linked to that event once it exists (B1).
           ...(input.prefill.agendaId ? [orpc.meetings.agenda.link.call({ agendaId: input.prefill.agendaId, meetingId })] : []),
         ]);
-        if (results.some((r) => r.status === 'rejected')) toast(translate('links.prefillFailed'), 'error');
+        if (!quiet && !abortStart && results.some((r) => r.status === 'rejected')) toast(translate('links.prefillFailed'), 'error');
       }
       return meetingId;
     },
@@ -375,6 +418,11 @@ export async function startRecording(input: StartInput): Promise<void> {
       });
       ownIds.add(writer.meta().id);
       return writer;
+    },
+    abortBegin: async (writer) => {
+      const id = writer.meta().id;
+      ownIds.delete(id);
+      await store.remove(id);
     },
     wakeLock: requestWakeLock,
     // Leaving the recorder screen does not abort a start; only stopAndSave (sign-out, another org) does.
@@ -412,16 +460,25 @@ export async function startRecording(input: StartInput): Promise<void> {
     return;
   }
   const { stream, recorder, writer } = result;
-  // A device that goes away mid-recording (microphone unplugged, permission taken back) ends its tracks: say why it stopped.
-  for (const track of stream.getTracks()) track.addEventListener('ended', () => void writer.markStopped('mic_lost').catch(() => undefined));
   const l: Live = { stream, recorder, writer, pending: new Set(), wakeLock: result.wakeLock, failed: false, liveCapture: null, ctx: { store, slug }, heartbeat: null, captureEnded: false, stoppedHandled: false, stopFallback: null };
   live = l;
+  // A device that goes away mid-recording (microphone unplugged, permission taken back) ends its tracks: say why it stopped.
+  for (const track of stream.getTracks()) {
+    track.addEventListener('ended', () => {
+      if (live !== l || l.stoppedHandled) return;
+      trackPending(l, () => l.writer.markStopped('mic_lost'));
+      const tracks = l.stream.getTracks();
+      if (tracks.length > 0 && tracks.every((t) => t.readyState === 'ended')) {
+        stopRecorder(l);
+      }
+    });
+  }
   recorder.ondataavailable = (event) => {
     const write = writer.addChunk(event.data, clock.elapsedMs(Date.now())).catch(() => {
       // The device refused a chunk (storage full): keep what is saved, stop, and say so.
       if (!l.failed) {
         l.failed = true;
-        void l.writer.markStopped('storage_full').catch(() => undefined);
+        trackPending(l, () => l.writer.markStopped('storage_full'));
         patch({ error: translate('record.saveFailed') });
         stopRecorder(l);
       }
@@ -456,12 +513,20 @@ export async function startRecording(input: StartInput): Promise<void> {
     linkedMeetingId = null;
     patch({ phase: 'recording', stream: withVideo ? stream : null, meetingId: writer.meta().meetingId });
   } catch (err) {
-    // The recorder never ran: free the call at once and drop the cached meeting so a retry opens a fresh live capture.
+    // The recorder never ran: free the call at once, drop the cached meeting, and clean up the empty IDB entry.
     endCapture(l);
     createdMeetingId = null;
     linkedMeetingId = null;
     createdFor = '';
+    quiet = false;
     releaseDevices(l, true);
+    const orphanId = writer.meta().id;
+    ownIds.delete(orphanId);
+    try {
+      await store.remove(orphanId);
+    } catch {
+      // Best-effort cleanup of the empty recording entry must not mask the start error.
+    }
     patch({ phase: 'idle', slug: null, meetingId: null, error: errorMessage(err), stream: null, context: null });
   }
 }
@@ -496,14 +561,10 @@ export function stop(): void {
   if (!l || (state.phase !== 'recording' && state.phase !== 'paused')) return;
   clock.pause(Date.now());
   // The result goes to the member where they pressed Stop: the recorder screen opens the meeting, another screen gets a toast.
-  stoppedOnRecordScreen = typeof window === 'undefined' || RECORD_PATH.test(window.location.pathname);
+  stoppedOnRecordScreen = isOnOrgRecordScreen(l.ctx.slug);
   patch({ phase: 'uploading' });
   // The recorder's own click: no stop reason goes with the upload (A1, #3159).
-  try {
-    void l.writer.markStopped('user').catch(() => undefined);
-  } catch {
-    // The device store failed: the recording still ends and uploads what it holds.
-  }
+  trackPending(l, () => l.writer.markStopped('user'));
   endCapture(l);
   // The live recorder stops first; its last piece is taken in onStopped before the devices are released.
   try {
@@ -515,8 +576,8 @@ export function stop(): void {
 }
 
 // Stops the browser's recorder, so the recorder never waits on 'uploading' for ever (onStopped runs once whichever comes first).
-// One the browser already ended (an error, a lost device) still fires its last chunk and then `stop` as separate tasks: that
-// event is waited for, so the last chunk is kept, with a fallback in case it never comes. One that throws on stop fires none.
+// Both a live stop() and an already-ended recorder schedule a fallback in case the browser never emits `stop`. One that throws
+// on stop fires none and finishes right away.
 function stopRecorder(l: Live): void {
   if (l.stoppedHandled) return;
   if (l.recorder.state === 'inactive') {
@@ -527,6 +588,10 @@ function stopRecorder(l: Live): void {
     l.recorder.stop();
   } catch {
     void onStopped(l);
+    return;
+  }
+  if (!l.stoppedHandled) {
+    l.stopFallback ??= setTimeout(() => void onStopped(l), STOP_EVENT_WAIT_MS);
   }
 }
 
@@ -556,14 +621,15 @@ async function onStopped(l: Live): Promise<void> {
     }
     try {
       // The recorder stopped and nobody clicked, or the device filled: the browser or the device ended it.
-      await l.writer.markStopped('unknown');
+      if (l.writer.meta().stopped === undefined) await l.writer.markStopped('unknown');
     } catch {
       // The device store failed: the reason is only missing, the chunks it holds are still uploaded.
     }
     meta = l.writer.meta();
   } catch (err) {
     // The devices are released in finally; nothing can be uploaded without the recording's details.
-    patch({ phase: 'idle', busyId: null, slug: null, meetingId: null, context: null, stream: null, error: `${translate('record.uploadFailed')} ${errorMessage(err)}` });
+    const [stillBusy = null] = inFlight;
+    patch({ phase: 'idle', busyId: stillBusy, slug: null, meetingId: null, context: null, stream: null, error: `${translate('record.uploadFailed')} ${errorMessage(err)}` });
     quiet = false;
     return;
   } finally {
@@ -590,7 +656,8 @@ async function onStopped(l: Live): Promise<void> {
   } finally {
     // uploadRecording returns the recorder to 'idle'; this covers a failure before it ran.
     if (state.phase === 'uploading') {
-      patch({ phase: 'idle', busyId: null, slug: null, meetingId: null, context: null });
+      const [stillBusy = null] = inFlight;
+      patch({ phase: 'idle', busyId: stillBusy, slug: null, meetingId: null, context: null });
       quiet = false;
     }
   }
@@ -606,17 +673,31 @@ export async function uploadRecording(store: ChunkStore, slug: string, meta: Rec
   try {
     const recording = await assembleRecording(store, meta);
     if (!recording) {
-      await store.remove(meta.id);
+      try {
+        await store.remove(meta.id);
+        ownIds.delete(meta.id);
+      } catch {
+        // Best-effort cleanup of an empty entry must not mask nothingSaved.
+      }
       patch({ error: translate('record.nothingSaved') });
       return false;
     }
     await uploadMeetingMedia(meta.meetingId, meta.kind, recording.file, recording.lengthSeconds, stopReasonForUpload(meta));
-    // Uploaded: the device copy is cleared at once.
-    await store.remove(meta.id);
-    await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+    // Uploaded: clear the device copy and refresh queries best-effort so cleanup failures never misreport a persisted upload.
+    try {
+      await store.remove(meta.id);
+      ownIds.delete(meta.id);
+    } catch {
+      // The server already persisted the upload; keep going without reporting uploadFailed.
+    }
+    try {
+      await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+    } catch {
+      // Cache invalidation is best effort once the upload has succeeded.
+    }
     patch({ error: null });
     const message = translate(partial ? 'record.uploadedPartial' : 'record.uploaded');
-    const onRecordScreen = typeof window === 'undefined' || RECORD_PATH.test(window.location.pathname);
+    const onRecordScreen = isOnOrgRecordScreen(slug);
     if (quiet) {
       // Leaving: nothing to say here, and nowhere to go.
     } else if (navigateToMeeting && (!justStopped || stoppedOnRecordScreen) && onRecordScreen) {
@@ -681,6 +762,7 @@ export function resetRecorderForTests(): void {
   createdMeetingId = null;
   linkedMeetingId = null;
   createdFor = '';
+  stoppedOnRecordScreen = true;
   quiet = false;
   abortStart = false;
   ownIds.clear();
@@ -688,5 +770,5 @@ export function resetRecorderForTests(): void {
   title = '';
   state = IDLE;
   syncSideEffects();
-  for (const listener of listeners) listener();
+  notifyListeners();
 }
