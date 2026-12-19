@@ -39,7 +39,7 @@ import {
   sha256Hex,
   type BlobStore,
 } from '@ludy/kernel-runtime';
-import { setRuleStatus, type PayrollBreakdown } from '@ludy/l10n-vn';
+import type { PayrollBreakdown } from '@ludy/l10n-vn';
 import { hrCommands, hrQueries } from '@ludy/mod-hr';
 import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
@@ -156,7 +156,6 @@ suite('HR Stage 39A S39A-1 attendance pay schema, policies, branch allocation RL
   }
 
   beforeAll(async () => {
-    setRuleStatus('commentary');
     const rootPool = new pg.Client({ connectionString: ADMIN as string });
     await rootPool.connect();
     await rootPool.query(`CREATE DATABASE ${dbName}`);

@@ -43057,6 +43057,12 @@ export const en = {
           list: 'List employee monthly recurring allowances',
           update: 'Update an employee recurring allowance amount or PIT-exempt split',
         },
+        attendance_bonus_policy: {
+          archive: 'Archive an attendance bonus policy',
+          create: 'Create an attendance bonus policy for the entity, branch, or department',
+          list: 'List attendance bonus policies',
+          update: 'Update an attendance bonus policy',
+        },
         kpi: {
           approve: 'Approve a KPI bonus or sales commission entry and sync into draft payroll',
           cancel: 'Cancel a draft KPI bonus or sales commission entry',

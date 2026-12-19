@@ -81,7 +81,7 @@ export interface PerWorkedDayAllowanceResult {
   capRuleId: string | null;
 }
 
-const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function nonNegInt(label: string, value: number): number {
   if (!Number.isInteger(value) || value < 0) {
@@ -190,7 +190,7 @@ export function evaluateAttendanceBonusPolicy(
  * under the statutory monthly cap (including the 1,200,000 VND/month cash meal cap for `lunch`).
  */
 export function calculatePerWorkedDayAllowance(input: PerWorkedDayAllowanceInput): PerWorkedDayAllowanceResult {
-  if (!MONTH_RE.test(input.month)) {
+  if (!MONTH.test(input.month)) {
     throw new Error(`month must be YYYY-MM, received ${input.month}`);
   }
   const dailyRate = positiveDecimal('dailyRate', input.dailyRate);
@@ -199,7 +199,7 @@ export function calculatePerWorkedDayAllowance(input: PerWorkedDayAllowanceInput
     input.prorateCapDays === undefined || input.prorateCapDays === null
       ? null
       : positiveDecimal('prorateCapDays', input.prorateCapDays);
-  if (capDays !== null && capDays.greaterThan(31)) {
+  if (capDays !== null && capDays.greaterThan(money('31'))) {
     throw new Error('prorateCapDays cannot exceed 31');
   }
 

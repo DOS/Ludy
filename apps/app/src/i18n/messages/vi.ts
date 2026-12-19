@@ -43081,6 +43081,12 @@ export const vi = {
           list: 'Xem danh sách phụ cấp định kỳ hàng tháng của nhân viên',
           update: 'Cập nhật mức phụ cấp định kỳ hoặc phần miễn thuế TNCN của nhân viên',
         },
+        attendance_bonus_policy: {
+          archive: 'Lưu trữ chính sách thưởng chuyên cần',
+          create: 'Tạo chính sách thưởng chuyên cần theo công ty, chi nhánh hoặc phòng ban',
+          list: 'Xem danh sách chính sách thưởng chuyên cần',
+          update: 'Cập nhật chính sách thưởng chuyên cần',
+        },
         kpi: {
           approve: 'Duyệt khoản thưởng KPI hoặc hoa hồng và đồng bộ vào bảng lương đang soạn',
           cancel: 'Hủy khoản thưởng KPI hoặc hoa hồng đang ở trạng thái nháp',
