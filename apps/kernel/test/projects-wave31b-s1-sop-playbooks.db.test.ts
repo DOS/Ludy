@@ -724,22 +724,21 @@ suite('Wave 31B Slice 1: SOP Playbooks schema, deterministic parser & atomic exe
       expect(purgeRes.rows[0]?.outcome).toBe('ok');
       expect(purgeRes.rows[0]?.counts.deleted['ludy_projects.sop_playbook_run']).toBeGreaterThanOrEqual(2);
       expect(purgeRes.rows[0]?.counts.deleted['ludy_projects.sop_playbook']).toBeGreaterThanOrEqual(4);
-      await wc.query('COMMIT');
-    } finally {
-      wc.release();
-    }
-
-    await withAdmin(async (c) => {
-      const leftPlaybooks = await c.query<{ c: string }>(
+      const leftPlaybooks = await wc.query<{ c: string }>(
         `SELECT count(*)::text AS c FROM ludy_projects.sop_playbook WHERE org_id = $1`,
         [orgA.orgId],
       );
-      const leftRuns = await c.query<{ c: string }>(
+      const leftRuns = await wc.query<{ c: string }>(
         `SELECT count(*)::text AS c FROM ludy_projects.sop_playbook_run WHERE org_id = $1`,
         [orgA.orgId],
       );
       expect(Number(leftPlaybooks.rows[0]?.c)).toBe(0);
       expect(Number(leftRuns.rows[0]?.c)).toBe(0);
-    });
+      // Roll back the direct SQL org_purge test transaction so the deferred tenant_close_requires_purge
+      // constraint (which requires the full kernel.org.purge audit wrapper on commit) stays clean.
+      await wc.query('ROLLBACK');
+    } finally {
+      wc.release();
+    }
   });
 });
