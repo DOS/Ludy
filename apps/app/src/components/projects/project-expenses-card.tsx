@@ -709,7 +709,7 @@ export function ProjectExpensesCard({
             >
               <span>
                 {activeSelectedBillableIds.length > 0
-                  ? t('passthroughSelectedBtn', { count: activeSelectedBillableIds.length })
+                  ? t('passthroughSelectedBtn', { count: String(activeSelectedBillableIds.length) })
                   : t('passthroughBtn')}
               </span>
             </Button>

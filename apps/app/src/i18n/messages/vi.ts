@@ -30684,7 +30684,7 @@ export const vi = {
       unmarkBilledConfirmTitle: 'Gỡ đánh dấu đã lập hóa đơn?',
       unmarkBilledConfirmDesc: 'Khoản chi sẽ quay về trạng thái chưa lập hóa đơn để có thể gom vào hóa đơn bán hàng mới.',
       financeLockedBadge: 'Đã khóa tài chính',
-      financeOffHint: 'Ứng dụng Tài chính đang tắt. Đề nghị hạch toán và hóa đơn nháp Tài chính được ẩn; bạn vẫn có thể lưu số tham chiếu hóa đơn thủ công cho khoản chi tính lại khách.',
+      financeOffHint: 'Ứng dụng Tài chính đang tắt. Đề nghị hạch toán và hóa đơn nháp được ẩn; bạn vẫn có thể lưu tham chiếu hóa đơn thủ công.',
       selectForPassthroughAria: 'Chọn khoản chi {title} để gom vào hóa đơn',
       voucherPostedCodeBadge: 'Đã hạch toán · {code}',
       voucherStatuses: {
@@ -30758,7 +30758,7 @@ export const vi = {
       passthroughManualDesc: 'Đánh dấu các khoản chi tính lại khách đã lập hóa đơn với số tham chiếu thủ công.',
       passthroughEmpty: 'Không còn khoản chi tính lại khách nào chưa lập hóa đơn.',
       passthroughCountLabel: 'Số khoản chi hộ',
-      passthroughCountValue: '{count} khoản',
+      passthroughCountValue: '{count, plural, other {# khoản}}',
       passthroughTotalLabel: 'Tổng chi hộ',
       passthroughTruncated: 'Đang gom tối đa {count} khoản đầu tiên trong một đợt lập hóa đơn.',
       passthroughBuyerLabel: 'Khách hàng mua hàng (tùy chọn)',

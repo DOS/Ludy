@@ -72,7 +72,7 @@ export function computeExpenseVndPreview(
   currency: ProjectBudgetCurrency,
   rawExchangeRate: string,
 ): ExpenseVndPreviewResult {
-  let amountDec: Decimal;
+  let amountDec: ReturnType<typeof money>;
   try {
     amountDec = money(amount);
   } catch {
@@ -99,7 +99,7 @@ export function computeExpenseVndPreview(
   if (parsedRate === null) {
     return { ok: false, errorKey: 'rateInvalidError' };
   }
-  let converted: Decimal;
+  let converted: ReturnType<typeof money>;
   try {
     converted = amountDec.mul(money(parsedRate)).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
   } catch {

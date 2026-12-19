@@ -47,7 +47,7 @@ export type PassthroughVndPreviewResult =
   | { ok: true; subtotalVnd: string; vatVnd: string; totalVnd: string; parsedRate: string | null }
   | { ok: false; errorKey: ExpenseVndPreviewErrorKey };
 
-function vatRateDecimal(vatRate: ProjectMilestoneVatRate): Decimal {
+function vatRateDecimal(vatRate: ProjectMilestoneVatRate): ReturnType<typeof money> {
   if (vatRate === '8%') return new Decimal('0.08');
   if (vatRate === '10%') return new Decimal('0.10');
   return new Decimal(0);
@@ -64,7 +64,7 @@ export function computePassthroughVndPreview(
   }
 
   let parsedRate: string | null = null;
-  let rateDec: Decimal | null = null;
+  let rateDec: ReturnType<typeof money> | null = null;
   if (currency !== 'VND') {
     const trimmed = rawExchangeRate.trim();
     if (trimmed === '') {
@@ -88,7 +88,7 @@ export function computePassthroughVndPreview(
   let subtotal = new Decimal(0);
   let vatTotal = new Decimal(0);
   for (const line of lines) {
-    let amountDec: Decimal;
+    let amountDec: ReturnType<typeof money>;
     try {
       amountDec = money(line.amount);
     } catch {
@@ -343,7 +343,7 @@ function ProjectExpensePassthroughDialogContent({
                 </p>
                 <p className="tabular-nums">
                   {t('passthroughSuccessDetail', {
-                    count: submitted.expenseCount,
+                    count: String(submitted.expenseCount),
                     ref: submitted.invoiceRef,
                   })}
                 </p>
@@ -416,7 +416,7 @@ function ProjectExpensePassthroughDialogContent({
             {handoff.truncated && (
               <Alert className="border-warning/40 bg-warning/10">
                 <AlertDescription className="text-xs text-foreground">
-                  {t('passthroughTruncated', { count: handoff.expenseCount })}
+                  {t('passthroughTruncated', { count: String(handoff.expenseCount) })}
                 </AlertDescription>
               </Alert>
             )}

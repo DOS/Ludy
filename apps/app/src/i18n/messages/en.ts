@@ -30661,7 +30661,7 @@ export const en = {
       unmarkBilledConfirmTitle: 'Remove billed mark?',
       unmarkBilledConfirmDesc: 'This expense will return to unbilled status so it can be included in a new sales invoice.',
       financeLockedBadge: 'Finance locked',
-      financeOffHint: 'The Finance app is turned off. Voucher proposals and Finance draft invoices are hidden; you can still record manual invoice references for billable expenses.',
+      financeOffHint: 'Finance is off. Voucher proposals and draft invoices are hidden; you can still save manual invoice references.',
       selectForPassthroughAria: 'Select {title} for pass-through invoice',
       voucherPostedCodeBadge: 'Posted · {code}',
       voucherStatuses: {
