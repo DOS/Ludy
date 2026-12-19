@@ -51,7 +51,7 @@ function projectsInstalled(): boolean {
   }
 }
 
-const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
+const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /** Validates an org slug before interpolating it into a router Link param. */
 export function isSafeOrgSlug(slug: string | undefined): slug is string {

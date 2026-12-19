@@ -197,6 +197,12 @@ function setValue(node: FakeDomNode | null | undefined, value: string): void {
   node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
+function readTextareaValue(node: FakeDomNode | null | undefined): string {
+  if (!node) return '';
+  // React 19 initTextarea writes initial controlled <textarea> text to defaultValue on FakeDomNode.
+  return node.value || ((node as unknown as { defaultValue?: string }).defaultValue ?? '') || node.textContent;
+}
+
 function setSelectValue(node: FakeDomNode | null | undefined, nextValue: string): void {
   if (!node) throw new Error('Expected a select');
   for (const opt of node.options) {
@@ -289,8 +295,8 @@ describe('MeetingPortalUpdate', () => {
     expect(isSafeOrgSlug('acme')).toBe(true);
     expect(isSafeOrgSlug('a')).toBe(true);
     expect(isSafeOrgSlug('org-123-vn')).toBe(true);
-    expect(isSafeOrgSlug(`a${'b'.repeat(62)}z`)).toBe(true);
-    expect(isSafeOrgSlug(`a${'b'.repeat(63)}z`)).toBe(false);
+    expect(isSafeOrgSlug(`a${'b'.repeat(61)}z`)).toBe(true);
+    expect(isSafeOrgSlug(`a${'b'.repeat(62)}z`)).toBe(false);
     expect(isSafeOrgSlug('-acme')).toBe(false);
     expect(isSafeOrgSlug('acme-')).toBe(false);
     expect(isSafeOrgSlug('../evil')).toBe(false);
@@ -441,7 +447,7 @@ describe('MeetingPortalUpdate mounted guards (#10259)', () => {
     await m.render(<MeetingPortalUpdate meetingId={MEETING_ID} slug="beta" />);
 
     expect(m.q('[data-testid="portal-update-title-input"]')?.value).toBe(SOURCE.defaultDraft!.title);
-    expect(m.q('[data-testid="portal-update-body-input"]')?.value).toBe(SOURCE.defaultDraft!.bodyMd);
+    expect(readTextareaValue(m.q('[data-testid="portal-update-body-input"]'))).toBe(SOURCE.defaultDraft!.bodyMd);
     expect(m.q('[data-testid="portal-update-save-error"]')).toBeNull();
     expect(m.q('[data-testid="portal-update-project-link"]')?.getAttribute('href')).toContain('slug=beta');
     await act(async () => m.root.unmount());
@@ -718,7 +724,7 @@ describe('MeetingPortalUpdate mounted guards (#10259)', () => {
     // Accepting Vy proposal adopts the text and clears stale save/Vy errors.
     await m.act(() => click(m.q('[data-testid="portal-update-vy-use"]')));
     expect(m.q('[data-testid="portal-update-title-input"]')?.value).toBe('Bản Vy đề xuất');
-    expect(m.q('[data-testid="portal-update-body-input"]')?.value).toBe('Nội dung Vy đề xuất');
+    expect(readTextareaValue(m.q('[data-testid="portal-update-body-input"]'))).toBe('Nội dung Vy đề xuất');
     expect(m.q('[data-testid="portal-update-vy-proposal"]')).toBeNull();
     expect(m.q('[data-testid="portal-update-save-error"]')).toBeNull();
     expect(m.q('[data-testid="portal-update-vy-error"]')).toBeNull();
@@ -754,7 +760,7 @@ describe('MeetingPortalUpdate mounted guards (#10259)', () => {
     // User can explicitly choose to use Vy's proposal.
     await m.act(() => click(m.q('[data-testid="portal-update-vy-use"]')));
     expect(m.q('[data-testid="portal-update-title-input"]')?.value).toBe('Tiêu đề Vy đề xuất sau khi gõ');
-    expect(m.q('[data-testid="portal-update-body-input"]')?.value).toBe('Nội dung Vy đề xuất sau khi gõ');
+    expect(readTextareaValue(m.q('[data-testid="portal-update-body-input"]'))).toBe('Nội dung Vy đề xuất sau khi gõ');
     expect(m.q('[data-testid="portal-update-vy-proposal"]')).toBeNull();
     await act(async () => m.root.unmount());
   });
