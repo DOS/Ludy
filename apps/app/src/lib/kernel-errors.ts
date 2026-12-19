@@ -1390,9 +1390,10 @@ export const KERNEL_ERROR_CODES = [
   // Projects Wave 29D Slice 1 Retainer (#9791).
   'PROJECT_RETAINER_INVALID_CONFIG',
   'PROJECT_RETAINER_TEMPLATE_NOT_FOUND',
-  // Projects Wave 31B Slice 1 SOP Playbooks (#10092).
+  // Projects Wave 31B Slice 1 & 2 SOP Playbooks (#10092, #10200).
   'SOP_PLAYBOOK_NOT_FOUND',
   'SOP_PLAYBOOK_INACTIVE',
+  'SOP_PLAYBOOK_PAUSED',
   'SOP_PLAYBOOK_NO_STEPS',
   // Projects Pro Wave 13 Slice 1 Goals (#6619).
   'PROJECTS_GOALS_DISABLED',

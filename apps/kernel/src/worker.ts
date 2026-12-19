@@ -32,6 +32,7 @@ import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.t
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
+import { PROJECTS_SOP_PLAYBOOK_SWEEP_MS, sweepProjectsSopPlaybooks } from './projects-playbook-worker.ts';
 import { PROJECTS_COMMS_SCHEDULED_SWEEP_MS, sweepProjectsCommsScheduled } from './projects-comms-worker.ts';
 import { ROADMAP_ANNOUNCEMENT_NOTIFY_EVENT, dispatchRoadmapAnnouncementNotifications, sweepRoadmapOtpCleanup } from './projects-roadmap-worker.ts';
 import { sweepPortalOtpCleanup } from './projects-portal-worker.ts';
@@ -4258,6 +4259,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     : null;
   void projectsRetainerSweep();
 
+  // Opt-in recurring SOP playbooks (Wave 31B Slice 2, Refs #10200): every 15 minutes, run due recurring SOP playbooks.
+  let projectsSopPlaybook = false;
+  const projectsSopPlaybookSweep = async () => {
+    if (projectsSopPlaybook || !deps.runtime.installed('projects')) return;
+    projectsSopPlaybook = true;
+    try {
+      const created = await sweepProjectsSopPlaybooks({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (created > 0) console.log(`[projects-sop-playbook] created ${created}`);
+    } catch (error) {
+      console.error('[projects-sop-playbook] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      projectsSopPlaybook = false;
+    }
+  };
+  const projectsSopPlaybookTimer = deps.runtime.installed('projects')
+    ? setInterval(() => void projectsSopPlaybookSweep(), PROJECTS_SOP_PLAYBOOK_SWEEP_MS)
+    : null;
+  void projectsSopPlaybookSweep();
+
   // Scheduled project comms messages (Refs #8340): every minute, publish due async messages.
   let projectsCommsScheduled = false;
   const projectsCommsScheduledSweep = async () => {
@@ -6806,6 +6826,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (recurringTimer) clearInterval(recurringTimer);
     if (projectsRecurringTimer) clearInterval(projectsRecurringTimer);
     if (projectsRetainerTimer) clearInterval(projectsRetainerTimer);
+    if (projectsSopPlaybookTimer) clearInterval(projectsSopPlaybookTimer);
     if (projectsCommsScheduledTimer) clearInterval(projectsCommsScheduledTimer);
     if (reminderTimer) clearInterval(reminderTimer);
     if (queueLowTimer) clearInterval(queueLowTimer);
