@@ -89,13 +89,17 @@ export const zHrKioskDeviceListResult = z.object({
 });
 export type HrKioskDeviceListResult = z.infer<typeof zHrKioskDeviceListResult>;
 
-export const zHrKioskDevicePair = z.strictObject({
-  legalEntityId: zId.optional(),
-  workLocationId: zId.nullable().optional(),
-  deviceName: z.string().trim().min(1).max(HR_KIOSK_DEVICE_NAME_MAX),
-  pinEnabled: z.boolean().default(true),
-  qrEnabled: z.boolean().default(true),
-});
+export const zHrKioskDevicePair = z
+  .strictObject({
+    legalEntityId: zId.optional(),
+    workLocationId: zId.nullable().optional(),
+    deviceName: z.string().trim().min(1).max(HR_KIOSK_DEVICE_NAME_MAX),
+    pinEnabled: z.boolean().default(true),
+    qrEnabled: z.boolean().default(true),
+  })
+  .refine((v) => v.pinEnabled || v.qrEnabled, {
+    message: 'Kiosk device must enable at least PIN or rotating QR mode',
+  });
 export type HrKioskDevicePair = z.input<typeof zHrKioskDevicePair>;
 
 export const zHrKioskDevicePairResult = z.object({

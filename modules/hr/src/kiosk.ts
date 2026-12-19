@@ -1060,7 +1060,8 @@ export const selfKioskPinSet = defineCommand({
       throw new DomainError('HR_EMPLOYEE_ENDED', 409, 'Hồ sơ nhân viên này đã kết thúc làm việc');
     }
 
-    let resolvedCode = parsed.kioskCode;
+    const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+    let resolvedCode = isAdmin ? parsed.kioskCode : undefined;
     if (!resolvedCode) {
       const { rows: metaRows } = await sql<KioskPinMetaRow>`
         SELECT employee_id, display_name, home_location_id, has_pin, kiosk_code,
@@ -1068,7 +1069,8 @@ export const selfKioskPinSet = defineCommand({
           FROM ludy_hr.kiosk_pin_list_meta(${ctx.orgId}::uuid, ${emp.legal_entity_id}::uuid)
       `.execute(ctx.trx);
       const existingCode = metaRows.find((r) => r.employee_id === emp.id)?.kiosk_code;
-      resolvedCode = existingCode ?? `NV${emp.id.replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+      // Use the random tail of UUIDv7 (not the leading timestamp bits) to avoid deterministic collisions.
+      resolvedCode = existingCode ?? `NV${emp.id.replace(/-/g, '').slice(-8).toUpperCase()}`;
     }
 
     const { salt, hash } = await hashKioskPin(parsed.pin);
