@@ -58,6 +58,7 @@ export const PROJECT_PORTAL_FEEDBACK_BODY_MAX = 2000;
 export const PROJECT_PORTAL_FEEDBACK_RESOLUTION_NOTE_MAX = 500;
 export const PROJECT_PORTAL_FEEDBACK_SHARE_NOTE_MAX = 500;
 export const PROJECT_PORTAL_FEEDBACK_TASK_TITLE_MAX = 200;
+export const PROJECT_PORTAL_FEEDBACK_DIGEST_SUMMARY_MAX = 1000;
 export const PROJECT_PORTAL_UPDATES_MAX = 200;
 export const PROJECT_PORTAL_UPDATE_TITLE_MAX = 200;
 export const PROJECT_PORTAL_UPDATE_BODY_MAX = 8000;
@@ -1047,6 +1048,14 @@ export const zProjectPortalFeedbackConvertToTaskInput = z.strictObject({
     .refine(noNul, 'NUL is not allowed')
     .optional(),
   priority: zProjectPortalFeedbackTaskPriority.optional(),
+  fromDigest: z.boolean().optional(),
+  digestSummary: z
+    .string()
+    .trim()
+    .min(1)
+    .max(PROJECT_PORTAL_FEEDBACK_DIGEST_SUMMARY_MAX)
+    .refine(noNul, 'NUL is not allowed')
+    .optional(),
 });
 export type ProjectPortalFeedbackConvertToTaskInput = z.input<typeof zProjectPortalFeedbackConvertToTaskInput>;
 

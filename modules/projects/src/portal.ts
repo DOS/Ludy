@@ -2899,6 +2899,7 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
           taskId: existingPt.task_id,
           projectTaskId: existingPt.id,
           alreadyLinked: true,
+          origin: input.fromDigest ? 'portal_feedback_digest' : 'portal_feedback',
         });
         return {
           taskId: existingPt.task_id,
@@ -2920,6 +2921,7 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
       deliverableTitle: feedback.deliverableTitle,
       authorName: feedback.authorName,
       body: feedback.body,
+      note: input.digestSummary,
       maxLength: PORTAL_FEEDBACK_TASK_DESCRIPTION_MAX,
     });
     const priority: ProjectTaskPriority =
@@ -2981,6 +2983,7 @@ export const projectPortalFeedbackConvertToTask = defineCommand({
       projectTaskId: insertedPt.id,
       priority,
       tainted: true,
+      origin: input.fromDigest ? 'portal_feedback_digest' : 'portal_feedback',
     });
 
     return {

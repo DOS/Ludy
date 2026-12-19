@@ -22,6 +22,10 @@ export const PROJECT_SWIMLANE_BY_VALUES = [
 
 export type ProjectSwimlaneBy = (typeof PROJECT_SWIMLANE_BY_VALUES)[number];
 
+export const PROJECT_DISPLAY_DENSITIES = ['comfortable', 'compact'] as const;
+
+export type ProjectDisplayDensity = (typeof PROJECT_DISPLAY_DENSITIES)[number];
+
 export const PROJECT_DISPLAY_PROPERTIES = [
   'id',
   'priority',
@@ -42,6 +46,7 @@ export type ProjectDisplayProperty = (typeof PROJECT_DISPLAY_PROPERTIES)[number]
 export interface ProjectDisplayPrefs {
   groupBy: ProjectGroupBy;
   swimlaneBy: ProjectSwimlaneBy;
+  density: ProjectDisplayDensity;
   showEmptyCols: boolean;
   showSubIssues: boolean;
   showCompleted: boolean;
@@ -51,6 +56,7 @@ export interface ProjectDisplayPrefs {
 export const DEFAULT_PROJECT_DISPLAY_PREFS: ProjectDisplayPrefs = {
   groupBy: 'status',
   swimlaneBy: 'none',
+  density: 'comfortable',
   showEmptyCols: true,
   showSubIssues: true,
   showCompleted: true,
@@ -84,6 +90,7 @@ const EMPTY_STRING_LIST: readonly string[] = [];
 
 const GROUP_BY_SET: ReadonlySet<string> = new Set(PROJECT_GROUP_BY_VALUES);
 const SWIMLANE_BY_SET: ReadonlySet<string> = new Set(PROJECT_SWIMLANE_BY_VALUES);
+const DENSITY_SET: ReadonlySet<string> = new Set(PROJECT_DISPLAY_DENSITIES);
 
 let cachedPrefsRaw: string | null | undefined;
 let cachedPrefsValue: ProjectDisplayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS;
@@ -129,9 +136,14 @@ export function parseProjectDisplayPrefs(raw: string | null): ProjectDisplayPref
         : DEFAULT_PROJECT_DISPLAY_PREFS.swimlaneBy;
     const swimlaneBy: ProjectSwimlaneBy =
       rawSwimlaneBy !== 'none' && rawSwimlaneBy === groupBy ? 'none' : rawSwimlaneBy;
+    const density: ProjectDisplayDensity =
+      typeof parsed.density === 'string' && DENSITY_SET.has(parsed.density)
+        ? (parsed.density as ProjectDisplayDensity)
+        : DEFAULT_PROJECT_DISPLAY_PREFS.density;
     return {
       groupBy,
       swimlaneBy,
+      density,
       showEmptyCols: typeof parsed.showEmptyCols === 'boolean' ? parsed.showEmptyCols : true,
       showSubIssues: typeof parsed.showSubIssues === 'boolean' ? parsed.showSubIssues : true,
       showCompleted: typeof parsed.showCompleted === 'boolean' ? parsed.showCompleted : true,
@@ -202,6 +214,7 @@ export function isDefaultProjectDisplayPrefs(prefs: ProjectDisplayPrefs): boolea
   if (
     prefs.groupBy !== DEFAULT_PROJECT_DISPLAY_PREFS.groupBy ||
     prefs.swimlaneBy !== DEFAULT_PROJECT_DISPLAY_PREFS.swimlaneBy ||
+    prefs.density !== DEFAULT_PROJECT_DISPLAY_PREFS.density ||
     !prefs.showEmptyCols ||
     !prefs.showSubIssues ||
     !prefs.showCompleted
@@ -218,6 +231,7 @@ export function hasNonDefaultDisplayPrefs(prefs: ProjectDisplayPrefs): boolean {
 export interface ProjectDisplayPrefsActions {
   setGroupBy: (groupBy: ProjectGroupBy) => void;
   setSwimlaneBy: (swimlaneBy: ProjectSwimlaneBy) => void;
+  setDensity?: ((density: ProjectDisplayDensity) => void) | undefined;
   setShowEmptyCols: (show: boolean) => void;
   setShowSubIssues: (show: boolean) => void;
   setShowCompleted: (show: boolean) => void;
@@ -243,6 +257,11 @@ export function useProjectDisplayPrefs(): readonly [ProjectDisplayPrefs, Project
     const current = getProjectDisplayPrefs();
     if (swimlaneBy !== 'none' && swimlaneBy === current.groupBy) return;
     setProjectDisplayPrefs({ ...current, swimlaneBy });
+  }, []);
+
+  const setDensity = useCallback((density: ProjectDisplayDensity) => {
+    const current = getProjectDisplayPrefs();
+    setProjectDisplayPrefs({ ...current, density });
   }, []);
 
   const setShowEmptyCols = useCallback((show: boolean) => {
@@ -279,13 +298,14 @@ export function useProjectDisplayPrefs(): readonly [ProjectDisplayPrefs, Project
     () => ({
       setGroupBy,
       setSwimlaneBy,
+      setDensity,
       setShowEmptyCols,
       setShowSubIssues,
       setShowCompleted,
       toggleProperty,
       reset,
     }),
-    [setGroupBy, setSwimlaneBy, setShowEmptyCols, setShowSubIssues, setShowCompleted, toggleProperty, reset],
+    [setGroupBy, setSwimlaneBy, setDensity, setShowEmptyCols, setShowSubIssues, setShowCompleted, toggleProperty, reset],
   );
 
   return [prefs, actions] as const;
