@@ -22,7 +22,7 @@ import {
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
 
 // The status read is a gate for the button, not a live feed: no refetch on window focus (#10467). A write or an apply invalidates it for its own meeting.
-const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
+const READ_ONCE = { refetchOnWindowFocus: false } as const;
 
 const NOTES_MINUTES_RUN_CODES = [
   'NOTES_MINUTES_UNPARSABLE',

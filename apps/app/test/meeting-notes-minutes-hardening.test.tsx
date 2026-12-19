@@ -209,7 +209,7 @@ describe('MeetingNotesMinutes hardening, mounted (#10467)', () => {
     expect(container.textContent).not.toContain('Stale answer');
   });
 
-  it('a refused apply locks once, skips results and redaction invalidation, links the warning, and Clear drops the draft does not invalidate results or redaction reads', async () => {
+  it('a refused apply locks once, skips results and redaction invalidation, links the warning, and Clear drops the draft', async () => {
     state.handlers.set('meetings.notesMinutes.write', async () => drafted(RUN_1));
     const applyPending = deferred<unknown>();
     state.handlers.set('meetings.notesMinutes.apply', () => applyPending.promise);
