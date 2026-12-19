@@ -343,8 +343,8 @@ describe('session live notes hardening (#10277)', () => {
   it('serializes loadSessionLiveNotes behind queued clear and append operations in FIFO order', async () => {
     const backing: Record<string, unknown> = {};
     const events: string[] = [];
-    let releaseRemove: (() => void) | null = null;
-    let releaseSet: (() => void) | null = null;
+    const deferredRemove: { resolve: (() => void) | null } = { resolve: null };
+    const deferredSet: { resolve: (() => void) | null } = { resolve: null };
     let deferNextRemove = false;
     let deferNextSet = false;
 
@@ -358,7 +358,7 @@ describe('session live notes hardening (#10277)', () => {
         if (deferNextSet) {
           deferNextSet = false;
           await new Promise<void>((resolve) => {
-            releaseSet = resolve;
+            deferredSet.resolve = resolve;
           });
         }
         Object.assign(backing, items);
@@ -369,7 +369,7 @@ describe('session live notes hardening (#10277)', () => {
         if (deferNextRemove) {
           deferNextRemove = false;
           await new Promise<void>((resolve) => {
-            releaseRemove = resolve;
+            deferredRemove.resolve = resolve;
           });
         }
         delete backing[key];
@@ -386,7 +386,8 @@ describe('session live notes hardening (#10277)', () => {
     const loadAfterClear = loadSessionLiveNotes(session, MEETING_ID);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(events).toEqual(['remove:start']);
-    releaseRemove?.();
+    expect(deferredRemove.resolve).not.toBeNull();
+    deferredRemove.resolve?.();
     const [, afterClearEntries] = await Promise.all([clearPromise, loadAfterClear]);
     expect(afterClearEntries).toEqual([]);
     expect(events).toEqual(['remove:start', 'remove:end', 'get']);
@@ -403,7 +404,8 @@ describe('session live notes hardening (#10277)', () => {
     const loadAfterAppend = loadSessionLiveNotes(session, MEETING_ID);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(events).toEqual(['get', 'set:start']);
-    releaseSet?.();
+    expect(deferredSet.resolve).not.toBeNull();
+    deferredSet.resolve?.();
     const [, afterAppendEntries] = await Promise.all([appendPromise, loadAfterAppend]);
     expect(afterAppendEntries.map((e) => e.text)).toEqual(['after-append']);
     expect(events).toEqual(['get', 'set:start', 'set:end', 'get']);
