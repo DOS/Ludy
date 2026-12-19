@@ -4,7 +4,13 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { bootQuickAddUi, type QuickAddViewState } from '../src/capture/ui/quick-add-ui.ts';
+import {
+  bootQuickAddUi,
+  normalizeQuickAddState,
+  sanitizeUiText,
+  scopeKeyFor,
+  type QuickAddViewState,
+} from '../src/capture/ui/quick-add-ui.ts';
 
 interface FakeEvent {
   preventDefault(): void;
@@ -123,19 +129,33 @@ function createQuickAddHarness(opts: {
   initImpl?: () => Promise<QuickAddViewState | null>;
   submitImpl?: (draft: QuickAddSubmitDraft) => Promise<{ ok: boolean; error?: string }>;
   closeImpl?: () => Promise<void>;
+  onStateImpl?: (cb: (state: QuickAddViewState) => void) => () => void;
+  omitIds?: readonly string[];
+  requestSubmitImpl?: (() => void) | null;
 } = {}) {
+  const omit = new Set(opts.omitIds ?? []);
   const byId = new Map<string, ReturnType<typeof makeEl>>();
   for (const id of QUICK_ADD_IDS) {
-    byId.set(id, makeEl());
+    if (!omit.has(id)) {
+      byId.set(id, makeEl());
+    }
   }
   for (const hiddenId of ['reconnect-warning', 'todo-fields', 'quick-error', 'quick-status'] as const) {
-    byId.get(hiddenId)!.classList.add('hidden');
+    byId.get(hiddenId)?.classList.add('hidden');
   }
   let requestSubmitCount = 0;
-  const formEl = byId.get('quick-add-form')! as ReturnType<typeof makeEl> & { requestSubmit(): void };
-  formEl.requestSubmit = () => {
-    requestSubmitCount += 1;
-  };
+  const formEl = byId.get('quick-add-form') as (ReturnType<typeof makeEl> & { requestSubmit?: () => void }) | undefined;
+  if (formEl) {
+    if (opts.requestSubmitImpl === null) {
+      delete formEl.requestSubmit;
+    } else if (opts.requestSubmitImpl) {
+      formEl.requestSubmit = opts.requestSubmitImpl;
+    } else {
+      formEl.requestSubmit = () => {
+        requestSubmitCount += 1;
+      };
+    }
+  }
 
   const windowListeners = new Map<string, Array<(ev: FakeEvent) => void>>();
   const docListeners = new Map<string, Array<(ev: FakeEvent) => void>>();
@@ -187,6 +207,9 @@ function createQuickAddHarness(opts: {
       quickAddOpenSettings: () => Promise.resolve(),
       onQuickAddState: (cb: (state: QuickAddViewState) => void) => {
         stateCb = cb;
+        if (opts.onStateImpl) {
+          return opts.onStateImpl(cb);
+        }
         return () => {
           unsubscribedCount += 1;
           stateCb = null;
@@ -206,13 +229,17 @@ function createQuickAddHarness(opts: {
     },
   };
 
-  bootQuickAddUi();
+  const dispose = bootQuickAddUi();
 
   return {
     byId,
     doc,
+    dispose,
     pushState: (state: QuickAddViewState) => {
       stateCb?.(state);
+    },
+    pushRawState: (raw: unknown) => {
+      stateCb?.(raw as QuickAddViewState);
     },
     dispatchWindow: (type: string, init: Partial<FakeEvent> = {}) => {
       let prevented = false;
@@ -982,6 +1009,478 @@ describe('quick-add-ui DOM & accessibility', () => {
     } finally {
       hUnloadTimer.cleanup();
       vi.useRealTimers();
+    }
+  });
+
+  it('validates malformed IPC state, sanitizes control/bidi metadata and errors, and isolates userId in scopeKeyFor (#10505)', async () => {
+    expect(sanitizeUiText('Acme\r\n\t\u0000\u001f\u007f\u009f\u202e\u2066Corp\u2069\uD800')).toBe('Acme Corp');
+    expect(sanitizeUiText('   \u202e\u0007\u200b  ')).toBe('');
+    expect(sanitizeUiText('🎉🎉🎉🎉🎉', 3)).toBe('🎉🎉🎉');
+    expect(sanitizeUiText(123)).toBe('');
+    expect(sanitizeUiText('hello', 0)).toBe('');
+    expect(sanitizeUiText('hello', Number.NaN)).toBe('');
+
+    expect(normalizeQuickAddState(null)).toBeNull();
+    expect(normalizeQuickAddState('corrupt')).toBeNull();
+    expect(normalizeQuickAddState([])).toBeNull();
+    expect(normalizeQuickAddState({})).toBeNull();
+    expect(normalizeQuickAddState({ orgSlug: 123, notesEnabled: true, acceleratorLabel: 'Ctrl+L' })).toBeNull();
+    expect(normalizeQuickAddState({ orgSlug: 'acme', notesEnabled: 'yes', acceleratorLabel: 'Ctrl+L' })).toBeNull();
+    expect(normalizeQuickAddState({ orgSlug: 'acme', userId: 42, notesEnabled: true, acceleratorLabel: 'Ctrl+L' })).toBeNull();
+    expect(
+      normalizeQuickAddState({
+        orgSlug: '  acme\u202e\r\n ',
+        serverHost: 'A.Ludy.VN\u0007',
+        userId: 'user-1\u2066',
+        notesEnabled: true,
+        acceleratorLabel: 'Ctrl\u202e+Shift+L',
+      }),
+    ).toEqual({
+      orgSlug: 'acme',
+      serverHost: 'a.ludy.vn',
+      userId: 'user-1',
+      notesEnabled: true,
+      acceleratorLabel: 'Ctrl+Shift+L',
+    });
+
+    expect(scopeKeyFor(null)).toBeNull();
+    expect(scopeKeyFor({ orgSlug: '   \u202e ' })).toBeNull();
+    expect(scopeKeyFor({ orgSlug: 'acme', serverHost: 'a.ludy.vn', userId: 'u1' })).not.toBe(
+      scopeKeyFor({ orgSlug: 'acme', serverHost: 'a.ludy.vn', userId: 'u2' }),
+    );
+    expect(scopeKeyFor({ orgSlug: 'a|b', serverHost: '', userId: 'c' })).not.toBe(
+      scopeKeyFor({ orgSlug: 'a', serverHost: '', userId: 'b|c' }),
+    );
+
+    // Malformed pushed state never crashes or clobbers valid init; sanitized metadata and errors are clamped.
+    const deferredInit = createDeferred<QuickAddViewState | null>();
+    let submitAttempt = 0;
+    const h = createQuickAddHarness({
+      initImpl: () => deferredInit.promise,
+      submitImpl: async () => {
+        submitAttempt += 1;
+        if (submitAttempt === 1) {
+          return {
+            ok: false,
+            error: `\u202e\u0000Ngày hạn\r\n\u2066 không hợp lệ ${'x'.repeat(400)}`,
+          };
+        }
+        return { ok: false, error: '   \u202e\u0007  ' };
+      },
+    });
+    try {
+      expect(() => h.pushRawState(null)).not.toThrow();
+      expect(() => h.pushRawState('malformed')).not.toThrow();
+      expect(() => h.pushRawState([])).not.toThrow();
+      expect(() => h.pushRawState({ orgSlug: 99, notesEnabled: true })).not.toThrow();
+
+      deferredInit.resolve({
+        orgSlug: `acme\u202e\u0007${'a'.repeat(120)}`,
+        serverHost: 'a.ludy.vn',
+        userId: 'u1',
+        notesEnabled: true,
+        acceleratorLabel: `Ctrl\u202e\u001b+Shift+${'K'.repeat(100)}`,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const contextText = h.byId.get('quick-add-context')!.textContent;
+      expect(contextText).not.toMatch(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/u);
+      expect(contextText.length).toBeLessThan(240);
+      expect(h.byId.get('quick-submit')!.disabled).toBe(false);
+
+      // Submit error strips bidi/control chars, clamps length, unlocks inputs, and focuses flagged visible field.
+      const title = h.byId.get('quick-title')!;
+      const dueOn = h.byId.get('quick-due-on')!;
+      h.byId.get('kind-todo')!.dispatch('click');
+      title.value = 'Valid title';
+      dueOn.resetFocus();
+      h.byId.get('quick-add-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const errText = h.byId.get('quick-error')!.textContent;
+      expect(errText).toContain('Ngày hạn không hợp lệ');
+      expect(errText).not.toMatch(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/u);
+      expect(Array.from(errText).length).toBeLessThanOrEqual(280);
+      expect(dueOn.disabled).toBe(false);
+      expect(dueOn.getAttribute('aria-invalid')).toBe('true');
+      expect(dueOn.focused).toBe(true);
+
+      // Control/bidi-only server error falls back to default readable Vietnamese error.
+      h.byId.get('quick-add-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(h.byId.get('quick-error')!.textContent).toBe('Không lưu được, hãy thử lại.');
+    } finally {
+      h.cleanup();
+    }
+
+    // Malformed quickAddInit payload enters initFailed with inputs and kind buttons locked.
+    const hBadInit = createQuickAddHarness({
+      initImpl: async () => 'not-an-object' as unknown as QuickAddViewState,
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hBadInit.byId.get('quick-error')!.classList.contains('hidden')).toBe(false);
+      expect(hBadInit.byId.get('reconnect-warning')!.classList.contains('hidden')).toBe(true);
+      expect(hBadInit.byId.get('quick-submit')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('quick-title')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('quick-body')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('quick-tags')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('quick-due-on')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('quick-due-time')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('kind-note')!.getAttribute('aria-disabled')).toBe('true');
+      expect(hBadInit.byId.get('kind-todo')!.getAttribute('aria-disabled')).toBe('true');
+      expect(hBadInit.byId.get('quick-cancel')!.focused).toBe(true);
+
+      // A subsequent malformed push stays failed, then a valid push clears initFailed and re-enables inputs.
+      hBadInit.pushRawState({ orgSlug: 123, notesEnabled: true });
+      expect(hBadInit.byId.get('quick-title')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('quick-submit')!.disabled).toBe(true);
+
+      hBadInit.doc.activeElement = hBadInit.byId.get('quick-cancel');
+      hBadInit.byId.get('quick-title')!.resetFocus();
+      hBadInit.pushState({
+        orgSlug: 'acme',
+        serverHost: 'a.ludy.vn',
+        userId: 'u1',
+        notesEnabled: true,
+        acceleratorLabel: 'Ctrl+Shift+L',
+      });
+      expect(hBadInit.byId.get('quick-error')!.classList.contains('hidden')).toBe(true);
+      expect(hBadInit.byId.get('quick-submit')!.disabled).toBe(false);
+      expect(hBadInit.byId.get('quick-title')!.disabled).toBe(false);
+      expect(hBadInit.byId.get('quick-body')!.disabled).toBe(false);
+      expect(hBadInit.byId.get('quick-tags')!.disabled).toBe(false);
+      expect(hBadInit.byId.get('quick-due-on')!.disabled).toBe(false);
+      expect(hBadInit.byId.get('quick-due-time')!.disabled).toBe(true);
+      expect(hBadInit.byId.get('kind-note')!.getAttribute('aria-disabled')).toBeNull();
+      expect(hBadInit.byId.get('kind-todo')!.getAttribute('aria-disabled')).toBeNull();
+      expect(hBadInit.byId.get('quick-title')!.focused).toBe(true);
+    } finally {
+      hBadInit.cleanup();
+    }
+  });
+
+  it('resets kind back to note on userId/org switch and sign-out, and locks inputs with aria-busy during submit (#10505)', async () => {
+    vi.useFakeTimers();
+    const pendingSubmit = createDeferred<{ ok: boolean; error?: string }>();
+    const h = createQuickAddHarness({
+      initImpl: async () => ({
+        orgSlug: 'acme',
+        serverHost: 'a.ludy.vn',
+        userId: 'user-a',
+        notesEnabled: true,
+        acceleratorLabel: 'Ctrl+Shift+L',
+      }),
+      submitImpl: () => pendingSubmit.promise,
+    });
+    try {
+      // Inputs start locked before init resolves.
+      expect(h.byId.get('quick-title')!.disabled).toBe(true);
+      expect(h.byId.get('quick-submit')!.disabled).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(10);
+
+      const form = h.byId.get('quick-add-form')!;
+      const kindNote = h.byId.get('kind-note')!;
+      const kindTodo = h.byId.get('kind-todo')!;
+      const noteFields = h.byId.get('note-fields')!;
+      const todoFields = h.byId.get('todo-fields')!;
+      const title = h.byId.get('quick-title')!;
+      const body = h.byId.get('quick-body')!;
+      const tags = h.byId.get('quick-tags')!;
+      const dueOn = h.byId.get('quick-due-on')!;
+      const dueTime = h.byId.get('quick-due-time')!;
+
+      expect(title.disabled).toBe(false);
+      expect(body.disabled).toBe(false);
+      expect(tags.disabled).toBe(false);
+      expect(dueOn.disabled).toBe(false);
+      expect(dueTime.disabled).toBe(true);
+
+      // Switch to todo mode and fill draft.
+      kindTodo.dispatch('click');
+      expect(kindTodo.getAttribute('aria-checked')).toBe('true');
+      expect(kindTodo.tabIndex).toBe(0);
+      expect(kindNote.getAttribute('aria-checked')).toBe('false');
+      expect(kindNote.tabIndex).toBe(-1);
+      expect(todoFields.classList.contains('hidden')).toBe(false);
+      expect(noteFields.classList.contains('hidden')).toBe(true);
+
+      title.value = 'User A todo';
+      dueOn.value = '2026-12-22';
+      dueOn.dispatch('input');
+      dueTime.value = '08:30';
+      expect(dueTime.disabled).toBe(false);
+
+      // Same org + host but different userId wipes draft AND resets kind to 'note'.
+      h.pushState({
+        orgSlug: 'acme',
+        serverHost: 'a.ludy.vn',
+        userId: 'user-b',
+        notesEnabled: true,
+        acceleratorLabel: 'Ctrl+Shift+L',
+      });
+      expect(title.value).toBe('');
+      expect(dueOn.value).toBe('');
+      expect(dueTime.value).toBe('');
+      expect(kindNote.getAttribute('aria-checked')).toBe('true');
+      expect(kindNote.tabIndex).toBe(0);
+      expect(kindTodo.getAttribute('aria-checked')).toBe('false');
+      expect(kindTodo.tabIndex).toBe(-1);
+      expect(noteFields.classList.contains('hidden')).toBe(false);
+      expect(todoFields.classList.contains('hidden')).toBe(true);
+      expect(h.byId.get('body-label')!.textContent).toBe('Nội dung (tùy chọn)');
+
+      // Switch to todo again, then sign out -> resets kind to 'note' and locks all inputs.
+      kindTodo.dispatch('click');
+      title.value = 'Will be wiped on sign-out';
+      h.pushState({
+        orgSlug: null,
+        serverHost: null,
+        userId: null,
+        notesEnabled: false,
+        acceleratorLabel: 'Ctrl+Shift+L',
+      });
+      expect(title.value).toBe('');
+      expect(kindNote.getAttribute('aria-checked')).toBe('true');
+      expect(kindTodo.getAttribute('aria-checked')).toBe('false');
+      expect(noteFields.classList.contains('hidden')).toBe(false);
+      expect(todoFields.classList.contains('hidden')).toBe(true);
+      expect(title.disabled).toBe(true);
+      expect(body.disabled).toBe(true);
+      expect(tags.disabled).toBe(true);
+      expect(dueOn.disabled).toBe(true);
+      expect(dueTime.disabled).toBe(true);
+      expect(kindNote.getAttribute('aria-disabled')).toBe('true');
+
+      // Sign back in and submit: inputs stay locked and form has aria-busy="true" while in-flight.
+      h.pushState({
+        orgSlug: 'acme',
+        serverHost: 'a.ludy.vn',
+        userId: 'user-b',
+        notesEnabled: true,
+        acceleratorLabel: 'Ctrl+Shift+L',
+      });
+      title.value = 'Locked while saving';
+      form.dispatch('submit');
+      expect(form.getAttribute('aria-busy')).toBe('true');
+      expect(title.disabled).toBe(true);
+      expect(body.disabled).toBe(true);
+      expect(tags.disabled).toBe(true);
+      expect(dueOn.disabled).toBe(true);
+      expect(dueTime.disabled).toBe(true);
+
+      // Ctrl+Enter while busy does not trigger requestSubmit.
+      expect(h.dispatchWindow('keydown', { key: 'Enter', ctrlKey: true })).toBe(true);
+      expect(h.requestSubmitCount()).toBe(0);
+
+      // Resolve submit: aria-busy clears, inputs remain locked during post-save countdown.
+      pendingSubmit.resolve({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(form.getAttribute('aria-busy')).toBeNull();
+      expect(title.disabled).toBe(true);
+      expect(body.disabled).toBe(true);
+      expect(tags.disabled).toBe(true);
+      expect(dueOn.disabled).toBe(true);
+      expect(dueTime.disabled).toBe(true);
+
+      // Reopen push cancels savedOk and unlocks inputs again.
+      h.pushState({
+        orgSlug: 'acme',
+        serverHost: 'a.ludy.vn',
+        userId: 'user-b',
+        notesEnabled: true,
+        acceleratorLabel: 'Ctrl+Shift+L',
+      });
+      expect(title.disabled).toBe(false);
+      expect(body.disabled).toBe(false);
+      expect(tags.disabled).toBe(false);
+      expect(dueOn.disabled).toBe(false);
+      expect(dueTime.disabled).toBe(true);
+    } finally {
+      h.cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('strips inactive-kind hidden fields before submit and trims whitespace-only dueOn (#10505)', async () => {
+    const h = createQuickAddHarness();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const kindNote = h.byId.get('kind-note')!;
+      const kindTodo = h.byId.get('kind-todo')!;
+      const form = h.byId.get('quick-add-form')!;
+      const title = h.byId.get('quick-title')!;
+      const tags = h.byId.get('quick-tags')!;
+      const dueOn = h.byId.get('quick-due-on')!;
+      const dueTime = h.byId.get('quick-due-time')!;
+
+      // Whitespace-only dueOn clears dueTime and disables dueTimeInput.
+      dueOn.value = '2026-12-25';
+      dueOn.dispatch('input');
+      dueTime.value = '10:30';
+      expect(dueTime.disabled).toBe(false);
+      dueOn.value = '   ';
+      dueOn.dispatch('input');
+      expect(dueTime.value).toBe('');
+      expect(dueTime.disabled).toBe(true);
+
+      // Fill dueOn/dueTime in todo mode, switch back to note mode, fill tags, submit -> dueOn/dueTime stripped.
+      kindTodo.dispatch('click');
+      dueOn.value = '2026-12-25';
+      dueOn.dispatch('input');
+      dueTime.value = '09:45';
+      kindNote.dispatch('click');
+      title.value = 'Note without leaked due date';
+      tags.value = 'sales, vip';
+      form.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(h.submittedDrafts.length).toBe(1);
+      expect(h.submittedDrafts[0]).toMatchObject({
+        kind: 'note',
+        title: 'Note without leaked due date',
+        tags: 'sales, vip',
+        dueOn: '',
+        dueTime: '',
+      });
+
+      // Reopen to clear savedOk, fill tags in note mode, switch to todo mode, submit -> tags stripped and dueOn/dueTime trimmed.
+      h.pushState({ orgSlug: 'acme', notesEnabled: true, acceleratorLabel: 'Ctrl+Shift+L' });
+      tags.value = 'secret-note-tag';
+      kindTodo.dispatch('click');
+      title.value = 'Todo without leaked tags';
+      dueOn.value = ' 2026-12-26 ';
+      dueOn.dispatch('input');
+      dueTime.value = ' 14:15 ';
+      form.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(h.submittedDrafts.length).toBe(2);
+      expect(h.submittedDrafts[1]).toMatchObject({
+        kind: 'todo',
+        title: 'Todo without leaked tags',
+        tags: '',
+        dueOn: '2026-12-26',
+        dueTime: '14:15',
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('handles incomplete DOM, throwing onQuickAddState/unsubscribeState, idempotent double-boot, and Ctrl/Cmd+Enter submit fallback (#10505)', async () => {
+    // Case 1: Missing required DOM element returns cleanly without throwing or registering listeners.
+    const hMissing = createQuickAddHarness({ omitIds: ['quick-submit'] });
+    try {
+      expect(hMissing.windowListenerCount('keydown')).toBe(0);
+      expect(hMissing.windowListenerCount('pagehide')).toBe(0);
+      expect(hMissing.docListenerCount('visibilitychange')).toBe(0);
+      expect(() => hMissing.dispose()).not.toThrow();
+    } finally {
+      hMissing.cleanup();
+    }
+
+    // Case 2: Throwing onQuickAddState does not crash boot or leak listeners on pagehide.
+    const hThrowSub = createQuickAddHarness({
+      onStateImpl: () => {
+        throw new Error('preload subscribe boom');
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hThrowSub.byId.get('quick-submit')!.disabled).toBe(false);
+      expect(hThrowSub.windowListenerCount('keydown')).toBe(1);
+      hThrowSub.dispatchWindow('pagehide');
+      expect(hThrowSub.windowListenerCount('keydown')).toBe(0);
+      expect(hThrowSub.byId.get('quick-add-form')!.listenerCount('submit')).toBe(0);
+    } finally {
+      hThrowSub.cleanup();
+    }
+
+    // Case 3: Throwing unsubscribeState still removes all window, document, and DOM listeners.
+    let throwUnsubCalls = 0;
+    const hThrowUnsub = createQuickAddHarness({
+      onStateImpl: () => () => {
+        throwUnsubCalls += 1;
+        throw new Error('unsubscribe boom');
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(() => hThrowUnsub.dispatchWindow('pagehide')).not.toThrow();
+      expect(throwUnsubCalls).toBe(1);
+      expect(hThrowUnsub.windowListenerCount('keydown')).toBe(0);
+      expect(hThrowUnsub.windowListenerCount('blur')).toBe(0);
+      expect(hThrowUnsub.windowListenerCount('pagehide')).toBe(0);
+      expect(hThrowUnsub.windowListenerCount('beforeunload')).toBe(0);
+      expect(hThrowUnsub.docListenerCount('visibilitychange')).toBe(0);
+      expect(hThrowUnsub.byId.get('quick-add-form')!.listenerCount('submit')).toBe(0);
+      expect(hThrowUnsub.byId.get('quick-title')!.listenerCount('input')).toBe(0);
+    } finally {
+      hThrowUnsub.cleanup();
+    }
+
+    // Case 4: Double-booting on the same window/document disposes the previous instance, resets stale DOM kind/label, and submits once.
+    const hDouble = createQuickAddHarness();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      hDouble.byId.get('kind-todo')!.dispatch('click');
+      hDouble.byId.get('quick-submit')!.textContent = 'Đang lưu...';
+      const disposeSecond = bootQuickAddUi();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hDouble.unsubscribedCount()).toBe(1);
+      expect(hDouble.windowListenerCount('keydown')).toBe(1);
+      expect(hDouble.byId.get('quick-add-form')!.listenerCount('submit')).toBe(1);
+      expect(hDouble.byId.get('kind-note')!.getAttribute('aria-checked')).toBe('true');
+      expect(hDouble.byId.get('kind-todo')!.getAttribute('aria-checked')).toBe('false');
+      expect(hDouble.byId.get('quick-submit')!.textContent).toBe('Lưu vào Ludy');
+
+      // Calling stale first disposer is a no-op and does not tear down the active second instance.
+      hDouble.dispose();
+      expect(hDouble.byId.get('quick-add-form')!.listenerCount('submit')).toBe(1);
+
+      hDouble.byId.get('quick-title')!.value = 'Single submit only';
+      hDouble.byId.get('quick-add-form')!.dispatch('submit');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hDouble.submittedDrafts.length).toBe(1);
+
+      disposeSecond();
+      expect(hDouble.unsubscribedCount()).toBe(2);
+      expect(hDouble.windowListenerCount('keydown')).toBe(0);
+      expect(hDouble.byId.get('quick-add-form')!.listenerCount('submit')).toBe(0);
+    } finally {
+      hDouble.cleanup();
+    }
+
+    // Case 5: Ctrl/Cmd+Enter falls back safely when form.requestSubmit is absent or throws.
+    const hNoReqSubmit = createQuickAddHarness({ requestSubmitImpl: null });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      hNoReqSubmit.byId.get('quick-title')!.value = 'Submitted without requestSubmit';
+      expect(hNoReqSubmit.dispatchWindow('keydown', { key: 'Enter', metaKey: true })).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hNoReqSubmit.submittedDrafts.length).toBe(1);
+      expect(hNoReqSubmit.submittedDrafts[0]!.title).toBe('Submitted without requestSubmit');
+    } finally {
+      hNoReqSubmit.cleanup();
+    }
+
+    const hThrowReqSubmit = createQuickAddHarness({
+      requestSubmitImpl: () => {
+        throw new Error('requestSubmit unsupported');
+      },
+    });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      hThrowReqSubmit.byId.get('quick-title')!.value = 'Submitted after requestSubmit throw';
+      expect(hThrowReqSubmit.dispatchWindow('keydown', { key: 'Enter', ctrlKey: true })).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(hThrowReqSubmit.submittedDrafts.length).toBe(1);
+      expect(hThrowReqSubmit.submittedDrafts[0]!.title).toBe('Submitted after requestSubmit throw');
+    } finally {
+      hThrowReqSubmit.cleanup();
     }
   });
 });

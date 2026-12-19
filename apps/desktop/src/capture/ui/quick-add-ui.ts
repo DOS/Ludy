@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Quick Add window DOM controller (ludy-desktop://ui/quick-add.html). Zero local offline persistence; sends only on explicit submit.
 
+// Optional serverHost and userId are forward-compatible scope fields accepted by the renderer
+// (populated by apps/desktop/src/main.ts, a protected trust-boundary file updated separately).
 export interface QuickAddViewState {
   orgSlug: string | null;
   serverHost?: string | null;
+  userId?: string | null;
   notesEnabled: boolean;
   acceleratorLabel: string;
 }
@@ -24,6 +27,59 @@ interface QuickAddBridge {
   onQuickAddState(cb: (state: QuickAddViewState) => void): () => void;
 }
 
+const MAX_ORG_SLUG_CP = 80;
+const MAX_SCOPE_PART_CP = 256;
+const MAX_ACCELERATOR_LABEL_CP = 64;
+const MAX_ERROR_TEXT_CP = 280;
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
+const CONTROL_AND_BIDI_RE = /[\p{Cc}\p{Cs}\u00AD\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/gu;
+const EDGE_ZWJ_RE = /(?:^|\s)\u200D+|\u200D+(?=\s|$)/gu;
+
+const activeDisposersByWindow = new WeakMap<object, () => void>();
+const activeDisposersByDocument = new WeakMap<object, () => void>();
+
+export function sanitizeUiText(raw: unknown, maxCodePoints = 200): string {
+  if (typeof raw !== 'string') return '';
+  const clean = raw
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_BIDI_RE, '')
+    .replace(EDGE_ZWJ_RE, ' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (clean.length === 0) return '';
+  if (typeof maxCodePoints !== 'number' || !Number.isFinite(maxCodePoints)) return '';
+  const limit = Math.floor(maxCodePoints);
+  if (limit <= 0) return '';
+  const codePoints = Array.from(clean);
+  if (codePoints.length <= limit) return clean;
+  return codePoints.slice(0, limit).join('').replace(/\u200D+$/u, '').trimEnd();
+}
+
+export function normalizeQuickAddState(raw: unknown): QuickAddViewState | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.notesEnabled !== 'boolean') return null;
+  if (obj.orgSlug !== null && obj.orgSlug !== undefined && typeof obj.orgSlug !== 'string') return null;
+  if (obj.serverHost !== null && obj.serverHost !== undefined && typeof obj.serverHost !== 'string') return null;
+  if (obj.userId !== null && obj.userId !== undefined && typeof obj.userId !== 'string') return null;
+  if (obj.acceleratorLabel !== null && obj.acceleratorLabel !== undefined && typeof obj.acceleratorLabel !== 'string') {
+    return null;
+  }
+
+  const orgSlugClean = sanitizeUiText(obj.orgSlug, MAX_ORG_SLUG_CP);
+  const serverHostClean = sanitizeUiText(obj.serverHost, MAX_SCOPE_PART_CP).toLowerCase();
+  const userIdClean = sanitizeUiText(obj.userId, MAX_SCOPE_PART_CP);
+  const acceleratorLabel = sanitizeUiText(obj.acceleratorLabel, MAX_ACCELERATOR_LABEL_CP);
+
+  return {
+    orgSlug: orgSlugClean.length > 0 ? orgSlugClean : null,
+    serverHost: serverHostClean.length > 0 ? serverHostClean : null,
+    userId: userIdClean.length > 0 ? userIdClean : null,
+    notesEnabled: obj.notesEnabled,
+    acceleratorLabel,
+  };
+}
+
 function browserTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Ho_Chi_Minh';
@@ -36,9 +92,15 @@ function isImeComposing(ev: KeyboardEvent): boolean {
   return Boolean(ev.isComposing) || ev.keyCode === 229;
 }
 
-function scopeKeyFor(state: Pick<QuickAddViewState, 'orgSlug' | 'serverHost'>): string | null {
-  if (!state.orgSlug) return null;
-  return `${state.serverHost ?? ''}|${state.orgSlug}`;
+export function scopeKeyFor(
+  state: Pick<QuickAddViewState, 'orgSlug' | 'serverHost' | 'userId'> | null | undefined,
+): string | null {
+  if (!state || typeof state !== 'object') return null;
+  const orgSlug = sanitizeUiText(state.orgSlug, MAX_ORG_SLUG_CP);
+  if (!orgSlug) return null;
+  const serverHost = sanitizeUiText(state.serverHost, MAX_SCOPE_PART_CP).toLowerCase();
+  const userId = sanitizeUiText(state.userId, MAX_SCOPE_PART_CP);
+  return JSON.stringify([serverHost, orgSlug, userId]);
 }
 
 function safeInvokeVoid(fn: () => Promise<void>): void {
@@ -49,9 +111,74 @@ function safeInvokeVoid(fn: () => Promise<void>): void {
   }
 }
 
-export function bootQuickAddUi(): void {
-  const bridge = (window as unknown as { ludyDesktopBridge?: QuickAddBridge }).ludyDesktopBridge;
-  if (!bridge) return;
+export function bootQuickAddUi(): () => void {
+  const noop = () => undefined;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return noop;
+  const win = window;
+  const doc = document;
+  const bridge = (win as unknown as { ludyDesktopBridge?: QuickAddBridge }).ludyDesktopBridge;
+  if (!bridge || typeof bridge !== 'object') return noop;
+
+  const contextEl = doc.getElementById('quick-add-context');
+  const reconnectWarning = doc.getElementById('reconnect-warning');
+  const openSettingsBtn = doc.getElementById('open-settings-btn') as HTMLButtonElement | null;
+  const form = doc.getElementById('quick-add-form') as HTMLFormElement | null;
+  const kindNoteBtn = doc.getElementById('kind-note') as HTMLButtonElement | null;
+  const kindTodoBtn = doc.getElementById('kind-todo') as HTMLButtonElement | null;
+  const titleInput = doc.getElementById('quick-title') as HTMLInputElement | null;
+  const bodyLabel = doc.getElementById('body-label');
+  const bodyInput = doc.getElementById('quick-body') as HTMLTextAreaElement | null;
+  const noteFields = doc.getElementById('note-fields');
+  const tagsInput = doc.getElementById('quick-tags') as HTMLInputElement | null;
+  const todoFields = doc.getElementById('todo-fields');
+  const dueOnInput = doc.getElementById('quick-due-on') as HTMLInputElement | null;
+  const dueTimeInput = doc.getElementById('quick-due-time') as HTMLInputElement | null;
+  const errorBox = doc.getElementById('quick-error');
+  const statusBox = doc.getElementById('quick-status');
+  const cancelBtn = doc.getElementById('quick-cancel') as HTMLButtonElement | null;
+  const submitBtn = doc.getElementById('quick-submit') as HTMLButtonElement | null;
+
+  if (
+    !contextEl ||
+    !reconnectWarning ||
+    !openSettingsBtn ||
+    !form ||
+    !kindNoteBtn ||
+    !kindTodoBtn ||
+    !titleInput ||
+    !bodyLabel ||
+    !bodyInput ||
+    !noteFields ||
+    !tagsInput ||
+    !todoFields ||
+    !dueOnInput ||
+    !dueTimeInput ||
+    !errorBox ||
+    !statusBox ||
+    !cancelBtn ||
+    !submitBtn
+  ) {
+    return noop;
+  }
+
+  const winObj = win as unknown as object;
+  const docObj = doc as unknown as object;
+  const prevWinDispose = activeDisposersByWindow.get(winObj);
+  if (prevWinDispose) {
+    try {
+      prevWinDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
+  const prevDocDispose = activeDisposersByDocument.get(docObj);
+  if (prevDocDispose && prevDocDispose !== prevWinDispose) {
+    try {
+      prevDocDispose();
+    } catch {
+      // Ignore teardown errors from any prior instance.
+    }
+  }
 
   let kind: 'note' | 'todo' = 'note';
   let busy = false;
@@ -65,6 +192,7 @@ export function bootQuickAddUi(): void {
   let lastScopeKey: string | null | undefined = undefined;
   let stateEpoch = 0;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let unsubscribeState: (() => void) | null = null;
 
   const clearPendingClose = () => {
     if (closeTimer !== null) {
@@ -73,33 +201,30 @@ export function bootQuickAddUi(): void {
     }
   };
 
-  const contextEl = document.getElementById('quick-add-context')!;
-  const reconnectWarning = document.getElementById('reconnect-warning')!;
-  const openSettingsBtn = document.getElementById('open-settings-btn') as HTMLButtonElement;
-  const form = document.getElementById('quick-add-form') as HTMLFormElement;
-  const kindNoteBtn = document.getElementById('kind-note') as HTMLButtonElement;
-  const kindTodoBtn = document.getElementById('kind-todo') as HTMLButtonElement;
-  const titleInput = document.getElementById('quick-title') as HTMLInputElement;
-  const bodyLabel = document.getElementById('body-label')!;
-  const bodyInput = document.getElementById('quick-body') as HTMLTextAreaElement;
-  const noteFields = document.getElementById('note-fields')!;
-  const tagsInput = document.getElementById('quick-tags') as HTMLInputElement;
-  const todoFields = document.getElementById('todo-fields')!;
-  const dueOnInput = document.getElementById('quick-due-on') as HTMLInputElement;
-  const dueTimeInput = document.getElementById('quick-due-time') as HTMLInputElement;
-  const errorBox = document.getElementById('quick-error')!;
-  const statusBox = document.getElementById('quick-status')!;
-  const cancelBtn = document.getElementById('quick-cancel') as HTMLButtonElement;
-  const submitBtn = document.getElementById('quick-submit') as HTMLButtonElement;
+  const isFormLocked = (): boolean => busy || savedOk || !notesEnabledState || initFailed;
 
   const syncKindLock = () => {
-    const locked = busy || savedOk;
+    const locked = isFormLocked();
     if (locked) {
       kindNoteBtn.setAttribute?.('aria-disabled', 'true');
       kindTodoBtn.setAttribute?.('aria-disabled', 'true');
     } else {
       kindNoteBtn.removeAttribute?.('aria-disabled');
       kindTodoBtn.removeAttribute?.('aria-disabled');
+    }
+  };
+
+  const syncInputLock = () => {
+    const locked = isFormLocked();
+    titleInput.disabled = locked;
+    bodyInput.disabled = locked;
+    tagsInput.disabled = locked;
+    dueOnInput.disabled = locked;
+    dueTimeInput.disabled = locked || dueOnInput.value.trim().length === 0;
+    if (busy) {
+      form.setAttribute?.('aria-busy', 'true');
+    } else {
+      form.removeAttribute?.('aria-busy');
     }
   };
 
@@ -128,16 +253,19 @@ export function bootQuickAddUi(): void {
   const flagFieldError = (msg: string) => {
     const lower = msg.toLowerCase();
     let target: HTMLElement = titleInput;
-    if (lower.includes('ngày hạn')) target = dueOnInput;
-    else if (lower.includes('giờ hạn')) target = dueTimeInput;
-    else if (lower.includes('thẻ')) target = tagsInput;
+    if (kind === 'todo' && lower.includes('ngày hạn')) target = dueOnInput;
+    else if (kind === 'todo' && lower.includes('giờ hạn')) target = dueTimeInput;
+    else if (kind === 'note' && lower.includes('thẻ')) target = tagsInput;
     else if (lower.includes('nội dung') || lower.includes('chi tiết')) target = bodyInput;
     target.setAttribute?.('aria-invalid', 'true');
-    target.focus?.();
+    if (!(target as { disabled?: boolean }).disabled) {
+      target.focus?.();
+    } else if (!titleInput.disabled) {
+      titleInput.focus?.();
+    }
   };
 
-  const setKind = (next: 'note' | 'todo') => {
-    if (disposed || busy || savedOk) return;
+  const applyKindUi = (next: 'note' | 'todo') => {
     kind = next;
     kindNoteBtn.setAttribute('aria-checked', String(next === 'note'));
     kindTodoBtn.setAttribute('aria-checked', String(next === 'todo'));
@@ -156,6 +284,11 @@ export function bootQuickAddUi(): void {
     }
   };
 
+  const setKind = (next: 'note' | 'todo') => {
+    if (disposed || isFormLocked()) return;
+    applyKindUi(next);
+  };
+
   const setError = (msg: string | null) => {
     if (msg) {
       errorBox.textContent = msg;
@@ -169,6 +302,7 @@ export function bootQuickAddUi(): void {
 
   const resetFormState = () => {
     composing = false;
+    applyKindUi('note');
     clearDraftFields();
     clearInvalid();
     setError(null);
@@ -223,8 +357,12 @@ export function bootQuickAddUi(): void {
     }
 
     notesEnabledState = nextNotesEnabled;
-    contextEl.textContent = state.orgSlug
-      ? `Tổ chức: ${state.orgSlug} · Phím tắt: ${state.acceleratorLabel} · Chỉ lưu riêng tư khi bạn bấm Lưu`
+    const safeOrgSlug = state.orgSlug ? sanitizeUiText(state.orgSlug, MAX_ORG_SLUG_CP) : '';
+    const safeAccel = sanitizeUiText(state.acceleratorLabel, MAX_ACCELERATOR_LABEL_CP);
+    contextEl.textContent = safeOrgSlug
+      ? safeAccel
+        ? `Tổ chức: ${safeOrgSlug} · Phím tắt: ${safeAccel} · Chỉ lưu riêng tư khi bạn bấm Lưu`
+        : `Tổ chức: ${safeOrgSlug} · Chỉ lưu riêng tư khi bạn bấm Lưu`
       : 'Chưa đăng nhập · Mở biểu tượng Ludy trên khay hệ thống để đăng nhập';
     if (notesEnabledState) {
       reconnectWarning.classList.add('hidden');
@@ -234,17 +372,20 @@ export function bootQuickAddUi(): void {
       submitBtn.disabled = true;
     }
     syncKindLock();
+    syncInputLock();
     return { scopeChanged, recoveredAccess: wasUnavailable && notesEnabledState };
   };
 
   const closeWindow = () => {
     if (disposed) return;
     clearPendingClose();
-    safeInvokeVoid(() => bridge.quickAddClose());
+    if (typeof bridge.quickAddClose === 'function') {
+      safeInvokeVoid(() => bridge.quickAddClose());
+    }
   };
 
   const selectByArrow = (event: KeyboardEvent) => {
-    if (disposed || busy || savedOk || event.repeat || composing || isImeComposing(event)) return;
+    if (disposed || isFormLocked() || event.repeat || composing || isImeComposing(event)) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       const next = kind === 'note' ? 'todo' : 'note';
@@ -261,8 +402,9 @@ export function bootQuickAddUi(): void {
   const onDueOnSync = () => {
     dueOnInput.removeAttribute?.('aria-invalid');
     dueTimeInput.removeAttribute?.('aria-invalid');
-    if (!dueOnInput.value) dueTimeInput.value = '';
-    dueTimeInput.disabled = !dueOnInput.value;
+    const hasDueOn = dueOnInput.value.trim().length > 0;
+    if (!hasDueOn) dueTimeInput.value = '';
+    dueTimeInput.disabled = isFormLocked() || !hasDueOn;
   };
   const onDueTimeSync = () => dueTimeInput.removeAttribute?.('aria-invalid');
   const onCompositionStart = () => {
@@ -275,7 +417,7 @@ export function bootQuickAddUi(): void {
     composing = false;
   };
   const onVisibilityChange = () => {
-    if (document.hidden) composing = false;
+    if (doc.hidden) composing = false;
   };
   const onInputEnterKeydown = (event: KeyboardEvent) => {
     if (disposed || event.key !== 'Enter' || event.metaKey || event.ctrlKey) return;
@@ -286,7 +428,137 @@ export function bootQuickAddUi(): void {
   const onCancelClick = () => closeWindow();
   const onOpenSettingsClick = () => {
     if (disposed) return;
-    safeInvokeVoid(() => bridge.quickAddOpenSettings());
+    if (typeof bridge.quickAddOpenSettings === 'function') {
+      safeInvokeVoid(() => bridge.quickAddOpenSettings());
+    }
+  };
+
+  const onFormSubmit = async (event: Event) => {
+    event.preventDefault();
+    if (disposed || composing || busy || savedOk || !notesEnabledState || initFailed) return;
+    clearInvalid();
+    setError(null);
+    clearStatus();
+
+    if (titleInput.value.trim().length === 0) {
+      const msg = 'Hãy nhập tiêu đề trước khi lưu.';
+      setError(msg);
+      titleInput.setAttribute?.('aria-invalid', 'true');
+      titleInput.focus?.();
+      return;
+    }
+    const dueOnTrimmed = dueOnInput.value.trim();
+    const dueTimeTrimmed = dueTimeInput.value.trim();
+    if (kind === 'todo' && dueTimeTrimmed.length > 0 && dueOnTrimmed.length === 0) {
+      const msg = 'Hãy chọn ngày hạn trước khi đặt giờ hạn.';
+      setError(msg);
+      dueOnInput.setAttribute?.('aria-invalid', 'true');
+      dueOnInput.focus?.();
+      return;
+    }
+
+    const submitEpoch = stateEpoch;
+    const submittedKind = kind;
+    const submittedTitle = titleInput.value;
+    const submittedBody = bodyInput.value;
+    const submittedTags = submittedKind === 'note' ? tagsInput.value : '';
+    const submittedDueOn = submittedKind === 'todo' ? dueOnTrimmed : '';
+    const submittedDueTime = submittedKind === 'todo' && submittedDueOn !== '' ? dueTimeTrimmed : '';
+    suppressAutoClose = false;
+    busy = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Đang lưu...';
+    syncKindLock();
+    syncInputLock();
+    let fieldErrorToFlag: string | null = null;
+    try {
+      if (typeof bridge.quickAddSubmit !== 'function') {
+        throw new Error('MISSING_QUICK_ADD_SUBMIT');
+      }
+      const result = await bridge.quickAddSubmit({
+        kind: submittedKind,
+        title: submittedTitle,
+        body: submittedBody,
+        tags: submittedTags,
+        dueOn: submittedDueOn,
+        dueTime: submittedDueTime,
+        timeZone: browserTimeZone(),
+      });
+      if (disposed || submitEpoch !== stateEpoch) return;
+      const ok = Boolean(result && typeof result === 'object' && result.ok === true);
+      if (!ok) {
+        const rawErr = result && typeof result === 'object' ? (result as { error?: unknown }).error : undefined;
+        const msg = sanitizeUiText(rawErr, MAX_ERROR_TEXT_CP) || 'Không lưu được, hãy thử lại.';
+        setError(msg);
+        fieldErrorToFlag = msg;
+        return;
+      }
+      clearDraftFields();
+      statusBox.textContent =
+        submittedKind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
+      statusBox.classList.remove('hidden');
+      clearPendingClose();
+      if (suppressAutoClose) {
+        savedOk = false;
+        suppressAutoClose = false;
+      } else {
+        savedOk = true;
+        closeTimer = setTimeout(() => {
+          closeTimer = null;
+          if (disposed || submitEpoch !== stateEpoch) return;
+          if (typeof bridge.quickAddClose === 'function') {
+            safeInvokeVoid(() => bridge.quickAddClose());
+          }
+        }, 1200);
+      }
+    } catch {
+      if (disposed || submitEpoch !== stateEpoch) return;
+      setError('Không lưu được, hãy thử lại.');
+    } finally {
+      if (!disposed && submitEpoch === stateEpoch) {
+        busy = false;
+        suppressAutoClose = false;
+        submitBtn.disabled = savedOk || !notesEnabledState || initFailed;
+        submitBtn.textContent = 'Lưu vào Ludy';
+        syncKindLock();
+        syncInputLock();
+        if (fieldErrorToFlag) {
+          flagFieldError(fieldErrorToFlag);
+        } else if (
+          !savedOk &&
+          notesEnabledState &&
+          !initFailed &&
+          (!doc.activeElement || doc.activeElement === doc.body)
+        ) {
+          titleInput.focus?.();
+        }
+      }
+    }
+  };
+
+  const triggerFormSubmit = () => {
+    if (typeof form.requestSubmit === 'function') {
+      try {
+        form.requestSubmit();
+        return;
+      } catch {
+        // Fall back to direct submit handler when requestSubmit throws.
+      }
+    }
+    void onFormSubmit({ preventDefault: () => undefined } as Event);
+  };
+
+  const onWindowKeydown = (event: KeyboardEvent) => {
+    if (disposed || event.repeat || composing || isImeComposing(event)) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeWindow();
+    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault();
+      if (!busy && !savedOk && notesEnabledState && !initFailed && !submitBtn.disabled) {
+        triggerFormSubmit();
+      }
+    }
   };
 
   kindNoteBtn.addEventListener('click', onKindNoteClick);
@@ -315,135 +587,50 @@ export function bootQuickAddUi(): void {
   dueTimeInput.addEventListener('input', onDueTimeSync);
   dueTimeInput.addEventListener('change', onDueTimeSync);
   dueTimeInput.addEventListener('keydown', onInputEnterKeydown);
-  dueTimeInput.disabled = !dueOnInput.value;
 
   cancelBtn.addEventListener('click', onCancelClick);
   openSettingsBtn.addEventListener('click', onOpenSettingsClick);
 
-  const onWindowKeydown = (event: KeyboardEvent) => {
-    if (disposed || event.repeat || composing || isImeComposing(event)) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeWindow();
-    } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-      event.preventDefault();
-      if (!submitBtn.disabled) form.requestSubmit();
-    }
-  };
-  window.addEventListener?.('keydown', onWindowKeydown);
-  window.addEventListener?.('blur', onWindowBlur);
-  document.addEventListener?.('visibilitychange', onVisibilityChange);
+  win.addEventListener?.('keydown', onWindowKeydown);
+  win.addEventListener?.('blur', onWindowBlur);
+  doc.addEventListener?.('visibilitychange', onVisibilityChange);
 
-  const onFormSubmit = async (event: Event) => {
-    event.preventDefault();
-    if (disposed || composing || busy || savedOk || !notesEnabledState) return;
-    clearInvalid();
-    setError(null);
-    clearStatus();
-
-    if (titleInput.value.trim().length === 0) {
-      const msg = 'Hãy nhập tiêu đề trước khi lưu.';
-      setError(msg);
-      titleInput.setAttribute?.('aria-invalid', 'true');
-      titleInput.focus?.();
-      return;
-    }
-    if (kind === 'todo' && dueTimeInput.value.trim().length > 0 && dueOnInput.value.trim().length === 0) {
-      const msg = 'Hãy chọn ngày hạn trước khi đặt giờ hạn.';
-      setError(msg);
-      dueOnInput.setAttribute?.('aria-invalid', 'true');
-      dueOnInput.focus?.();
-      return;
-    }
-
-    const submitEpoch = stateEpoch;
-    const submittedKind = kind;
-    suppressAutoClose = false;
-    busy = true;
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Đang lưu...';
-    syncKindLock();
-    try {
-      const result = await bridge.quickAddSubmit({
-        kind: submittedKind,
-        title: titleInput.value,
-        body: bodyInput.value,
-        tags: tagsInput.value,
-        dueOn: dueOnInput.value,
-        dueTime: dueTimeInput.value,
-        timeZone: browserTimeZone(),
-      });
-      if (disposed || submitEpoch !== stateEpoch) return;
-      if (!result?.ok) {
-        const msg = result?.error ?? 'Không lưu được, hãy thử lại.';
-        setError(msg);
-        flagFieldError(msg);
-        return;
-      }
-      clearDraftFields();
-      statusBox.textContent =
-        submittedKind === 'note' ? 'Đã lưu ghi chú riêng tư vào Ludy.' : 'Đã lưu việc cần làm vào Ludy.';
-      statusBox.classList.remove('hidden');
-      clearPendingClose();
-      if (suppressAutoClose) {
-        savedOk = false;
-        suppressAutoClose = false;
-      } else {
-        savedOk = true;
-        closeTimer = setTimeout(() => {
-          closeTimer = null;
-          if (disposed || submitEpoch !== stateEpoch) return;
-          safeInvokeVoid(() => bridge.quickAddClose());
-        }, 1200);
-      }
-    } catch {
-      if (disposed || submitEpoch !== stateEpoch) return;
-      setError('Không lưu được, hãy thử lại.');
-    } finally {
-      if (!disposed && submitEpoch === stateEpoch) {
-        busy = false;
-        suppressAutoClose = false;
-        submitBtn.disabled = savedOk || !notesEnabledState;
-        submitBtn.textContent = 'Lưu vào Ludy';
-        syncKindLock();
-      }
-    }
-  };
   form.addEventListener('submit', onFormSubmit);
   form.addEventListener('compositionstart', onCompositionStart);
   form.addEventListener('compositionend', onCompositionEnd);
 
-  const unsubscribeState = bridge.onQuickAddState((state) => {
-    if (disposed) return;
-    receivedPushedState = true;
-    const { scopeChanged, recoveredAccess } = applyState(state, true);
-    if (!notesEnabledState) {
-      openSettingsBtn.focus();
-    } else if (
-      scopeChanged ||
-      recoveredAccess ||
-      !document.activeElement ||
-      document.activeElement === document.body ||
-      document.activeElement === openSettingsBtn ||
-      document.activeElement === cancelBtn
-    ) {
-      titleInput.focus();
-    }
-  });
+  // Start locked with synchronized note DOM state until initial or pushed state confirms notes access.
+  applyKindUi('note');
+  submitBtn.textContent = 'Lưu vào Ludy';
+  submitBtn.disabled = true;
+  syncKindLock();
+  syncInputLock();
 
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     stateEpoch += 1;
     clearPendingClose();
-    if (typeof unsubscribeState === 'function') {
-      unsubscribeState();
+    if (activeDisposersByWindow.get(winObj) === dispose) {
+      activeDisposersByWindow.delete(winObj);
     }
-    window.removeEventListener?.('keydown', onWindowKeydown);
-    window.removeEventListener?.('blur', onWindowBlur);
-    window.removeEventListener?.('pagehide', dispose);
-    window.removeEventListener?.('beforeunload', dispose);
-    document.removeEventListener?.('visibilitychange', onVisibilityChange);
+    if (activeDisposersByDocument.get(docObj) === dispose) {
+      activeDisposersByDocument.delete(docObj);
+    }
+    if (typeof unsubscribeState === 'function') {
+      const unsub = unsubscribeState;
+      unsubscribeState = null;
+      try {
+        unsub();
+      } catch {
+        // Ensure a throwing unsubscribe never prevents DOM/window listener cleanup.
+      }
+    }
+    win.removeEventListener?.('keydown', onWindowKeydown);
+    win.removeEventListener?.('blur', onWindowBlur);
+    win.removeEventListener?.('pagehide', dispose);
+    win.removeEventListener?.('beforeunload', dispose);
+    doc.removeEventListener?.('visibilitychange', onVisibilityChange);
 
     kindNoteBtn.removeEventListener?.('click', onKindNoteClick);
     kindTodoBtn.removeEventListener?.('click', onKindTodoClick);
@@ -479,20 +666,67 @@ export function bootQuickAddUi(): void {
     form.removeEventListener?.('compositionstart', onCompositionStart);
     form.removeEventListener?.('compositionend', onCompositionEnd);
   };
-  window.addEventListener?.('pagehide', dispose);
-  window.addEventListener?.('beforeunload', dispose);
+
+  activeDisposersByWindow.set(winObj, dispose);
+  activeDisposersByDocument.set(docObj, dispose);
+  win.addEventListener?.('pagehide', dispose);
+  win.addEventListener?.('beforeunload', dispose);
+
+  if (typeof bridge.onQuickAddState === 'function') {
+    try {
+      const unsub = bridge.onQuickAddState((rawState) => {
+        if (disposed) return;
+        const state = normalizeQuickAddState(rawState);
+        if (!state) return;
+        receivedPushedState = true;
+        const { scopeChanged, recoveredAccess } = applyState(state, true);
+        if (!notesEnabledState) {
+          openSettingsBtn.focus();
+        } else if (
+          !busy &&
+          !savedOk &&
+          (scopeChanged ||
+            recoveredAccess ||
+            !doc.activeElement ||
+            doc.activeElement === doc.body ||
+            doc.activeElement === openSettingsBtn ||
+            doc.activeElement === cancelBtn)
+        ) {
+          titleInput.focus();
+        }
+      });
+      if (typeof unsub === 'function') {
+        if (disposed) {
+          try {
+            unsub();
+          } catch {
+            // Ignore teardown errors when dispose ran re-entrantly during subscription.
+          }
+        } else {
+          unsubscribeState = unsub;
+        }
+      }
+    } catch {
+      unsubscribeState = null;
+    }
+  }
 
   let initPromise: Promise<QuickAddViewState | null>;
   try {
-    initPromise = Promise.resolve(bridge.quickAddInit());
+    if (typeof bridge.quickAddInit !== 'function') {
+      initPromise = Promise.reject(new Error('MISSING_QUICK_ADD_INIT'));
+    } else {
+      initPromise = Promise.resolve(bridge.quickAddInit());
+    }
   } catch (err) {
     initPromise = Promise.reject(err);
   }
   void initPromise
-    .then((state) => {
+    .then((rawState) => {
       if (disposed || receivedPushedState) return;
+      const state = normalizeQuickAddState(rawState);
       if (!state) {
-        throw new Error('EMPTY_QUICK_ADD_STATE');
+        throw new Error('INVALID_QUICK_ADD_STATE');
       }
       applyState(state, false);
       if (notesEnabledState) {
@@ -504,11 +738,21 @@ export function bootQuickAddUi(): void {
     .catch(() => {
       if (disposed || receivedPushedState) return;
       initFailed = true;
+      busy = false;
+      savedOk = false;
+      suppressAutoClose = false;
       notesEnabledState = false;
+      clearPendingClose();
+      reconnectWarning.classList.add('hidden');
       submitBtn.disabled = true;
+      submitBtn.textContent = 'Lưu vào Ludy';
+      syncKindLock();
+      syncInputLock();
       setError('Không tải được cửa sổ Lưu nhanh. Hãy đóng và mở lại cửa sổ này.');
       cancelBtn.focus?.();
     });
+
+  return dispose;
 }
 
 if (typeof document !== 'undefined') {
