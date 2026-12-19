@@ -82,6 +82,32 @@ describe('document-request deterministic match candidates', () => {
     expect(ranked[1]!.reason).toContain('11000 VND');
   });
 
+  it('does not apply VND exact/near amount matching to foreign-currency invoices', () => {
+    const smallFeeLine: DocumentRequestBankLineFact = {
+      id: '22222222-2222-4222-8222-222222222222',
+      date: '2026-06-15',
+      amount: '-30000',
+      description: 'Phi dich vu',
+      reference: null,
+    };
+    const usdDoc: DocumentRequestCandidateDoc = {
+      id: 'doc-usd',
+      partyId: 'p-usd',
+      partyName: 'Foreign Vendor',
+      partyTaxCode: null,
+      invoiceSeries: 'INV',
+      invoiceNumber: 'USD-1',
+      invoiceDate: '2026-06-15',
+      total: '100',
+      currency: 'USD',
+      sourceFileId: 'file-usd',
+    };
+    const ranked = rankDocumentRequestCandidates(smallFeeLine, [usdDoc], new Set(['file-usd']), new Set());
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0]!.amountMatch).toBe('none');
+    expect(ranked[0]!.currency).toBe('USD');
+  });
+
   it('builds deterministic Vietnamese reminder drafts for overdue and upcoming requests', () => {
     const overdueDraft = buildDocumentRequestReminderDraft({
       openItemCount: 3,

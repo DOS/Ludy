@@ -713,6 +713,9 @@ export const documentRequestMatchCandidates = defineQuery({
           }
           return inWindow;
         })
+        .$if(uploadedIdList.length > 0, (qb) =>
+          qb.orderBy(sql`CASE WHEN d.source_file_id = ANY(${uploadedIdList}::uuid[]) THEN 0 ELSE 1 END`, 'asc'),
+        )
         .orderBy('d.invoice_date', 'desc')
         .limit(MATCH_CANDIDATE_DOCS_MAX)
         .execute();
@@ -855,7 +858,8 @@ export const documentRequestApproveMatch = defineCommand({
     }
 
     const legalEntityId = await resolveLegalEntity(ctx, item.legal_entity_id);
-    if (item.item_status !== 'pending' && item.item_status !== 'received') {
+    const openReqStatuses = new Set(['draft', 'sent', 'partially_received']);
+    if (!openReqStatuses.has(item.request_status) || (item.item_status !== 'pending' && item.item_status !== 'received')) {
       throw new DomainError('DOCUMENT_REQUEST_ITEM_CLOSED', 409, 'Dòng yêu cầu chứng từ đã được xử lý');
     }
 
@@ -864,6 +868,7 @@ export const documentRequestApproveMatch = defineCommand({
       party_id: string;
       invoice_date: string;
       total: string;
+      currency: string;
       direction: string;
     } | null = null;
     if (payload.documentId) {
@@ -872,7 +877,7 @@ export const documentRequestApproveMatch = defineCommand({
         .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
           join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
         )
-        .select(['d.id', 'd.party_id', 'd.invoice_date', 'd.total', 'd.direction'])
+        .select(['d.id', 'd.party_id', 'd.invoice_date', 'd.total', 'd.currency', 'd.direction'])
         .where('d.org_id', '=', ctx.orgId)
         .where('d.legal_entity_id', '=', legalEntityId)
         .where('d.id', '=', payload.documentId)
@@ -883,6 +888,19 @@ export const documentRequestApproveMatch = defineCommand({
       }
       doc = found;
     }
+
+    const assertVoucherMatchesDoc = async (voucherId: string): Promise<void> => {
+      if (!doc) return;
+      const voucher = await ctx.trx
+        .selectFrom('ludy_finance.cash_voucher')
+        .select('party_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', voucherId)
+        .executeTakeFirst();
+      if (voucher?.party_id && voucher.party_id !== doc.party_id) {
+        throw new DomainError('DOCUMENT_VOUCHER_MISMATCH', 422, 'Đối tượng trên chứng từ ngân hàng không khớp hóa đơn đã chọn');
+      }
+    };
 
     const checkCompleted = async (): Promise<boolean> => {
       const row = await ctx.trx
@@ -896,6 +914,7 @@ export const documentRequestApproveMatch = defineCommand({
 
     // Path 1: Link an existing posted voucher to the bank line (atomic link + auto-close inside Runtime.execute()).
     if (payload.voucherId) {
+      await assertVoucherMatchesDoc(payload.voucherId);
       const linked = await ctx.run<{ linkId: string; bankLineId: string; voucherId: string }>(
         'finance.bank.link_voucher',
         { bankLineId: item.bank_line_id, voucherId: payload.voucherId },
@@ -905,7 +924,9 @@ export const documentRequestApproveMatch = defineCommand({
           .updateTable('ludy_finance.document_request_item')
           .set({ matched_document_id: doc.id })
           .where('org_id', '=', ctx.orgId)
+          .where('request_id', '=', item.request_id)
           .where('id', '=', item.item_id)
+          .where('status', '=', 'matched')
           .execute();
       }
       const requestCompleted = await checkCompleted();
@@ -934,6 +955,7 @@ export const documentRequestApproveMatch = defineCommand({
     // Path 2 & 3: Document-based 1-click approve-and-match.
     const state = (await bankLineStates(ctx, [item.bank_line_id])).get(item.bank_line_id) ?? { status: 'open' as const };
     if (state.status === 'matched') {
+      await assertVoucherMatchesDoc(state.voucherId);
       await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [item.bank_line_id], doc?.id);
       const requestCompleted = await checkCompleted();
       ctx.audit({
@@ -980,8 +1002,11 @@ export const documentRequestApproveMatch = defineCommand({
       line.description.replace(/\s+/g, ' ').trim().slice(0, VOUCHER_DESCRIPTION_MAX).trim() ||
       (inflow ? 'Thu tiền qua ngân hàng' : 'Chi tiền qua ngân hàng');
 
+    const isControlAccount = counterAccount.slice(0, 3) === (inflow ? '131' : '331');
     const canAllocateDoc =
       doc !== null &&
+      isControlAccount &&
+      doc.currency.trim().toUpperCase() === 'VND' &&
       doc.direction === (inflow ? 'sale' : 'purchase') &&
       doc.invoice_date <= line.date &&
       money(doc.total).greaterThanOrEqualTo(lineAbs);
@@ -1003,6 +1028,19 @@ export const documentRequestApproveMatch = defineCommand({
       command: VOUCHER_COMMAND,
       input: voucherRequest,
     });
+
+    // Preserve the accountant's chosen document on the open item so approving the proposal (even for near-variance
+    // or non-131/331 counter accounts where invoiceAllocations is omitted) retains matched_document_id on auto-close.
+    if (doc && !canAllocateDoc) {
+      await ctx.trx
+        .updateTable('ludy_finance.document_request_item')
+        .set({ matched_document_id: doc.id })
+        .where('org_id', '=', ctx.orgId)
+        .where('request_id', '=', item.request_id)
+        .where('id', '=', item.item_id)
+        .where('status', 'in', ['pending', 'received'])
+        .execute();
+    }
 
     ctx.audit({
       requestId: item.request_id,
@@ -1033,6 +1071,13 @@ export const documentRequestQueueDueReminders = defineCommand({
   sideEffect: 'internal',
   access: 'system',
   async handler(ctx, payload): Promise<{ checked: number; queued: number }> {
+    const org = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('status')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    if (org?.status !== 'active') return { checked: 0, queued: 0 };
+
     const limit = payload.limit ?? 50;
     const now = new Date();
     const today = vietnamToday();
@@ -1042,6 +1087,7 @@ export const documentRequestQueueDueReminders = defineCommand({
       legal_entity_id: string;
       channel: string;
       due_date: string;
+      remind_every_days: number;
       next_remind_at: Date | string;
       open_items: string;
     }>`
@@ -1050,6 +1096,7 @@ export const documentRequestQueueDueReminders = defineCommand({
         r.legal_entity_id,
         r.channel,
         r.due_date::text AS due_date,
+        r.remind_every_days,
         r.next_remind_at,
         pg_catalog.count(i.id)::text AS open_items
       FROM ludy_finance.document_request r
@@ -1060,7 +1107,7 @@ export const documentRequestQueueDueReminders = defineCommand({
         AND r.next_remind_at IS NOT NULL
         AND r.next_remind_at <= ${now.toISOString()}::timestamptz
         AND i.status IN ('pending', 'received')
-      GROUP BY r.id, r.legal_entity_id, r.channel, r.due_date, r.next_remind_at
+      GROUP BY r.id, r.legal_entity_id, r.channel, r.due_date, r.remind_every_days, r.next_remind_at
       ORDER BY r.next_remind_at ASC, r.id ASC
       LIMIT ${limit}::int
     `.execute(ctx.trx);
@@ -1088,6 +1135,18 @@ export const documentRequestQueueDueReminders = defineCommand({
           proposalCommand: 'finance.document_request.remind',
         },
       });
+      // Advance next_remind_at by remind_every_days so un-acted cards never starve newer due requests
+      // (last_reminded_at stays untouched until a human approves/executes finance.document_request.remind).
+      const remindDays = Math.max(1, row.remind_every_days || 3);
+      const nextCycleAt = new Date(now.getTime() + remindDays * DAY_MS);
+      await ctx.trx
+        .updateTable('ludy_finance.document_request')
+        .set({ next_remind_at: nextCycleAt, updated_at: now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', row.id)
+        .where('status', 'in', ['draft', 'sent', 'partially_received'])
+        .execute();
+
       if (sent > 0) {
         queued += 1;
         await ctx.emit('finance.document_request.reminder_proposed', {
@@ -1153,7 +1212,11 @@ export async function autoCloseDocumentRequestsForBankLines(trx: QueryContext['t
   const now = new Date();
   const items = await trx
     .updateTable('ludy_finance.document_request_item')
-    .set({ status: 'matched', resolved_at: now, matched_document_id: matchedDocumentId ?? null })
+    .set({
+      status: 'matched',
+      resolved_at: now,
+      matched_document_id: sql<string | null>`COALESCE(${matchedDocumentId ?? null}::uuid, matched_document_id)`,
+    })
     .where('org_id', '=', orgId)
     .where('bank_line_id', 'in', bankLineIds)
     .where('status', 'in', ['pending', 'received'])

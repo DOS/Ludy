@@ -635,13 +635,15 @@ export async function recordVoucherPayload(
           accountCode: onlyLine.account,
         })
       : null;
-  const matchedBankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
-  if (matchedBankLineIds.length > 0) {
-    const matchedDocumentId =
-      payload.invoiceAllocations && payload.invoiceAllocations.length === 1
-        ? payload.invoiceAllocations[0]!.documentId
-        : undefined;
-    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, matchedBankLineIds, matchedDocumentId);
+  const matchedDocumentId =
+    payload.invoiceAllocations && payload.invoiceAllocations.length === 1
+      ? payload.invoiceAllocations[0]!.documentId
+      : undefined;
+  if (payload.bankLineId) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payload.bankLineId], matchedDocumentId);
+  }
+  if (payload.counterBankLineId) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payload.counterBankLineId]);
   }
 
   ctx.audit({

@@ -8,7 +8,6 @@ import { DomainError, type Actor, type Runtime } from '@ludy/kernel-runtime';
 
 export const DOCUMENT_REQUEST_REMINDER_SWEEP_MS = 60 * 60 * 1000;
 const SWEEP_ORG_PAGE_SIZE = 100;
-const SWEEP_MAX_PAGES = 20;
 const SYSTEM_ACTOR: Actor = { type: 'system', component: 'worker:finance-document-request-reminders' };
 
 /**
@@ -25,7 +24,7 @@ export async function sweepFinanceDocumentRequestReminders(deps: {
   let orgs = 0;
   let queued = 0;
 
-  for (let page = 0; page < SWEEP_MAX_PAGES; page += 1) {
+  for (;;) {
     const { rows }: { rows: Array<{ org_id: string }> } = await sql<{ org_id: string }>`
       SELECT org_id
         FROM ludy_finance.period_close_due(${after}::uuid, ${pageSize}::int)

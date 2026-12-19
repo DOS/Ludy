@@ -123,7 +123,8 @@ export function rankDocumentRequestCandidates(
           : 'extracted_books';
 
     const docTotal = money(doc.total).abs();
-    const diff = lineAbs.minus(docTotal).abs();
+    const isVnd = doc.currency.trim().toUpperCase() === 'VND';
+    const diff = isVnd ? lineAbs.minus(docTotal).abs() : lineAbs;
     const pctThreshold = lineAbs.times(nearPctMultiplier);
 
     let amountMatch: DocumentRequestMatchCandidate['amountMatch'] = 'none';
@@ -132,10 +133,10 @@ export function rankDocumentRequestCandidates(
     if (fileSource === 'item_upload') score += 25;
     else if (fileSource === 'general_upload') score += 15;
 
-    if (diff.isZero() && !lineAbs.isZero()) {
+    if (isVnd && diff.isZero() && !lineAbs.isZero()) {
       amountMatch = 'exact';
       score += 45;
-    } else if (!lineAbs.isZero() && (diff.lessThanOrEqualTo(nearAbsThreshold) || diff.lessThanOrEqualTo(pctThreshold))) {
+    } else if (isVnd && !lineAbs.isZero() && (diff.lessThanOrEqualTo(nearAbsThreshold) || diff.lessThanOrEqualTo(pctThreshold))) {
       amountMatch = 'near';
       score += 25;
     }
