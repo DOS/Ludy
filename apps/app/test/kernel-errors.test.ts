@@ -467,6 +467,7 @@ describe('kernel error codes', () => {
       'PROCEDURE_RESULT_INVALID',
       'PROCEDURE_STALE',
       'PROCEDURE_STEP_REFUSED',
+      'PROCEDURE_TOO_LONG',
       'PROJECT_LINK_UNAVAILABLE',
       'SERIES_CONFLICT',
       'SERIES_ORDER',
