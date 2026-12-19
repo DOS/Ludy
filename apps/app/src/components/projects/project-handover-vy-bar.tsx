@@ -19,7 +19,6 @@ import { Button } from '@ludy/ui/components/button';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { errorMessage, orpc } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
-import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
@@ -89,7 +88,6 @@ export function ProjectHandoverVyBar(props: ProjectHandoverVyBarProps) {
   const t = useTranslations('projects.handoverPackVy');
   const locale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const queryClient = useQueryClient();
-  const { gm } = useCoworkerNames();
 
   const [clientResult, setClientResult] =
     useState<ProjectHandoverPackVyDraftClientSummaryResult | null>(null);
@@ -206,9 +204,8 @@ export function ProjectHandoverVyBar(props: ProjectHandoverVyBarProps) {
   const fallbackNotice = useMemo(() => {
     if (!activeResult || activeResult.source !== 'deterministic') return null;
     const key = resolveFallbackNoticeKey(activeResult.aiState);
-    if (!key) return null;
-    return key === 'fallbackUnavailable' ? t(key, { gm }) : t(key);
-  }, [activeResult, gm, t]);
+    return key ? t(key) : null;
+  }, [activeResult, t]);
 
   const handleTrigger = () => {
     setActionError(null);
@@ -296,14 +293,10 @@ export function ProjectHandoverVyBar(props: ProjectHandoverVyBarProps) {
         >
           <CoworkerAttribution
             coworker="gm"
-            title={
-              mode === 'client'
-                ? t('clientProposalTitle', { gm })
-                : t('retroProposalTitle', { gm })
-            }
+            title={mode === 'client' ? t('clientProposalTitle') : t('retroProposalTitle')}
             titleAs="h3"
             badgeLabel={
-              activeResult.source === 'ai' ? t('badgeAi', { gm }) : t('badgeDeterministic')
+              activeResult.source === 'ai' ? t('badgeAi') : t('badgeDeterministic')
             }
             badgeVariant={activeResult.source === 'ai' ? 'proposal' : 'secondary'}
             badgeTestId={`project-handover-vy-badge-${mode}`}
@@ -373,7 +366,7 @@ export function ProjectHandoverVyBar(props: ProjectHandoverVyBarProps) {
                       <li key={idx}>
                         <span>{item.title}</span>
                         {item.createSop && (
-                          <span className="ml-1.5 inline-block rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                          <span className="ml-1.5 inline-block rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                             {t('retroSopTag')}
                           </span>
                         )}

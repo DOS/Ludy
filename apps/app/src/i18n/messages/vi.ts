@@ -32297,9 +32297,9 @@ export const vi = {
       emptyAllHealthy: 'Tất cả dự án gói định kỳ bạn quản lý đều đang ở mức an toàn dưới trần giờ và chưa đến lịch gia hạn.',
     },
     handoverPackVy: {
-      clientTriggerBtn: '@Vy soạn tóm tắt bàn giao',
-      retroTriggerBtn: '@Vy gợi ý đúc kết nội bộ',
-      loadingBtn: 'Vy đang soạn bản nháp...',
+      clientTriggerBtn: '@{gm} soạn tóm tắt bàn giao',
+      retroTriggerBtn: '@{gm} gợi ý đúc kết nội bộ',
+      loadingBtn: '{gm} đang soạn bản nháp...',
       clientBoundaryHint: 'Chỉ dùng dữ liệu an toàn cho khách hàng (mốc, hạng mục, giờ làm, hóa đơn); không đưa chi phí, biên lợi nhuận hay ghi chú nội bộ.',
       retroBoundaryHint: 'Tổng hợp từ chỉ số giao hàng dự án; chỉ quản lý mới thấy biên lợi nhuận nội bộ và không bao giờ đọc ghi chú riêng tư.',
       clientProposalTitle: 'Bản nháp tóm tắt bàn giao từ {gm}',
@@ -43363,8 +43363,8 @@ export const vi = {
         publish_to_portal: 'Xuất bản gói bàn giao lên cổng khách hàng',
         save_retro_to_wiki: 'Lưu bài học kinh nghiệm dự án vào Wiki công ty',
         update: 'Cập nhật nội dung bàn giao và tổng kết dự án',
-        vy_client_summary_source: 'Đọc dữ liệu bàn giao an toàn cho khách hàng để Vy soạn bản nháp',
-        vy_retrospective_source: 'Đọc chỉ số giao hàng dự án để Vy gợi ý đúc kết nội bộ',
+        vy_client_summary_source: 'Đọc dữ liệu bàn giao an toàn cho khách hàng để {gm} soạn bản nháp',
+        vy_retrospective_source: 'Đọc chỉ số giao hàng dự án để {gm} gợi ý đúc kết nội bộ',
       },
       intake_form: {
         create: 'Tạo liên kết biểu mẫu tiếp nhận công khai cho dự án',
