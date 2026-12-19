@@ -336,4 +336,130 @@ suite('tax risk audit Pair 7 CIT deductibility, 80% provisional CIT, and RLS iso
       findings: [],
     });
   });
+
+  it('attributes on-time January 3334 payments to the prior tax year without double-counting across years (#8688)', async () => {
+    const companyJan3334 = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Cong ty Tam nop Thang 1', 'company', $3)`,
+        [orgId, companyJan3334, owner],
+      );
+    });
+
+    // 2026 profit = 500M -> 20% CIT = 100M -> 80% provisional threshold = 80M.
+    await postEntry(companyJan3334, '2026-06-15', 'Doanh thu ban hang 2026', [
+      ['112', '500000000', '0'],
+      ['511', '0', '500000000'],
+    ]);
+    await postEntry(companyJan3334, '2026-12-10', 'Tam nop thue TNDN', [
+      ['3334', '50000000', '0'],
+      ['112', '0', '50000000'],
+    ]);
+    // Unattributed Jan payment (must NOT clear 2026; counts for 2027) and late Feb payment for 2026 (must NOT clear 2026 or count for 2027).
+    await postEntry(companyJan3334, '2027-01-15', 'Tam nop thue TNDN', [
+      ['3334', '10000000', '0'],
+      ['112', '0', '10000000'],
+    ]);
+    await postEntry(companyJan3334, '2027-02-05', 'Tam nop thue TNDN nam 2026', [
+      ['3334', '20000000', '0'],
+      ['112', '0', '20000000'],
+    ]);
+
+    const beforeOnTimeJan = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-12', legalEntityId: companyJan3334 },
+      { actor: asUser(owner), orgId },
+    );
+    const beforeFinding = beforeOnTimeJan.pairs
+      .find((p) => p.key === 'cit_deductibility_provisional')
+      ?.findings.find((f) => f.code === 'cit_provisional_under_80pct');
+    expect(beforeFinding).toMatchObject({ amount: '30000000' });
+
+    // On-time Jan 20 payment explicitly attributed to 2026 clears the 2026 shortfall.
+    await postEntry(companyJan3334, '2027-01-20', 'Tam nop thue TNDN Q4/2026', [
+      ['3334', '30000000', '0'],
+      ['112', '0', '30000000'],
+    ]);
+
+    const afterOnTimeJan = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-12', legalEntityId: companyJan3334 },
+      { actor: asUser(owner), orgId },
+    );
+    expect(
+      afterOnTimeJan.pairs
+        .find((p) => p.key === 'cit_deductibility_provisional')
+        ?.findings.find((f) => f.code === 'cit_provisional_under_80pct'),
+    ).toBeUndefined();
+
+    // 2027 profit = 500M -> 20% CIT = 100M (booksStart is 2026-06-15, not full prior year) -> 80% threshold = 80M.
+    // Only the unattributed 2027-01-15 payment (10M) counts for 2027; the 2026-attributed Jan/Feb payments are excluded -> shortfall = 70M.
+    await postEntry(companyJan3334, '2027-06-15', 'Doanh thu ban hang 2027', [
+      ['112', '500000000', '0'],
+      ['511', '0', '500000000'],
+    ]);
+
+    const report2027 = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2027-12', legalEntityId: companyJan3334 },
+      { actor: asUser(owner), orgId },
+    );
+    const finding2027 = report2027.pairs
+      .find((p) => p.key === 'cit_deductibility_provisional')
+      ?.findings.find((f) => f.code === 'cit_provisional_under_80pct');
+    expect(finding2027).toMatchObject({ amount: '70000000' });
+  });
+
+  it('marks the 80% provisional CIT check unavailable for non-calendar fiscal years (#8688)', async () => {
+    const nonCal = await createOrg(rt, asUser(owner), 'June FY Co', randomUUID());
+    const nonCalEntity = await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tax_profile (org_id, fiscal_year_end_month, updated_by)
+         VALUES ($1, 6, $2)`,
+        [nonCal.orgId, owner],
+      );
+      return (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+          [nonCal.orgId],
+        )
+      ).rows[0]?.id as string;
+    });
+
+    // Seed 2026 profit with zero 3334 payment plus a TK 811 penalty entry.
+    await postEntry(
+      nonCalEntity,
+      '2026-06-15',
+      'Doanh thu ban hang',
+      [
+        ['112', '500000000', '0'],
+        ['511', '0', '500000000'],
+      ],
+      nonCal.orgId,
+    );
+    await postEntry(
+      nonCalEntity,
+      '2026-11-10',
+      'Nộp phạt vi phạm hành chính thuế',
+      [
+        ['811', '5000000', '0'],
+        ['112', '0', '5000000'],
+      ],
+      nonCal.orgId,
+    );
+
+    const report = await rt.query<TaxRiskAuditReport>(
+      'finance.tax_risk_audit.period',
+      { month: '2026-12', legalEntityId: nonCalEntity },
+      { actor: asUser(owner), orgId: nonCal.orgId },
+    );
+    const p7 = report.pairs.find((p) => p.key === 'cit_deductibility_provisional');
+    expect(p7?.findings.find((f) => f.code === 'cit_provisional_under_80pct')).toBeUndefined();
+    expect(p7?.findings.find((f) => f.code === 'cit_tt96_tk811_penalties')).toMatchObject({
+      severity: 'high',
+      count: 1,
+      amount: '5000000',
+    });
+  });
 });
