@@ -170,8 +170,16 @@ export const periodLock = defineCommand({
     } catch (error) {
       lockRefusal(error, input.month);
     }
-    // Snapshot bounded open items (cap 200) into period_carry_forward for the next month (#8732, BRIEF-1).
-    await snapshotPeriodCarryForward(ctx, entity, input.month);
+    // Snapshot bounded open items (cap 200) into period_carry_forward for the next month (#8732, #8817).
+    const snapshot = await snapshotPeriodCarryForward(ctx, entity, input.month);
+    if (snapshot.incomplete) {
+      ctx.audit({
+        month: input.month,
+        legalEntityId: entity,
+        carry_forward_incomplete: true,
+        carry_forward_incomplete_stages: snapshot.incompleteStages,
+      });
+    }
     // The month is the entity's: its row is read only where that entity is (#1725).
     await ctx.activity('finance.period', ctx.orgId, 'period.locked', `Khóa sổ tháng ${monthLabel(input.month)}`, { legalEntityId: entity });
     return periodLockState(ctx, entity);

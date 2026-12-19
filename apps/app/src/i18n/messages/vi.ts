@@ -38557,6 +38557,7 @@ export const vi = {
       CIT_TT58_PERCENTAGE_METHOD: 'Doanh nghiệp siêu nhỏ theo Thông tư 58 nộp thuế TNDN theo % doanh thu; không áp dụng ước tính theo lợi nhuận.',
       TAX_BRIEF_STALE: 'Sổ kế toán đã thay đổi sau khi tạo tờ trình thuế; hãy tải lại tờ trình trước khi xác nhận.',
       CARRY_FORWARD_ALREADY_CLOSED: 'Mục chuyển tiếp này đã được xử lý trước đó.',
+      CARRY_FORWARD_CURSOR_NOT_FOUND: 'Không đọc tiếp được danh sách chuyển tiếp kỳ sau vì mục mốc không còn tồn tại; hãy tải lại trang.',
       CIT_YEAR_UNSUPPORTED: 'Bảng thuế suất thu nhập doanh nghiệp bắt đầu từ năm tính thuế 2025. Hãy chọn một quý từ năm 2025 trở đi.',
       CIT_QUARTER_NOT_STARTED: 'Quý này chưa bắt đầu. Hãy chọn quý hiện tại hoặc một quý đã qua.',
       CIT_FISCAL_YEAR: 'Năm tài chính của pháp nhân này không kết thúc vào 31/12. Bảng ước tính thuế thu nhập doanh nghiệp đọc theo năm dương lịch nên chưa đề xuất được bút toán của cả năm.',
@@ -40739,6 +40740,7 @@ export const vi = {
       carry_forward: {
         list: 'Xem danh sách các mục còn mở được chuyển tiếp sang kỳ sau',
         resolve: 'Đánh dấu mục chuyển tiếp kỳ sau là đã xử lý hoặc bỏ qua',
+        retry: 'Chạy lại tổng hợp các mục chuyển tiếp sang kỳ sau cho một tháng đã khóa sổ',
       },
       fct: {
         period: 'Xem bảng tính thuế nhà thầu nước ngoài (TT 103/2014) và chứng từ ngoại tệ chưa kê khai trong kỳ',
