@@ -3,7 +3,7 @@
 // per month. Each line shows its voucher (stage 2a): none yet, a báo Có or báo Nợ waiting for approval, or the posted
 // one; "Enter voucher" opens the voucher form prefilled from the line, with the party Ludy suggests.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
-import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -56,6 +56,7 @@ import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfid
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { DocumentRequestDrawer } from '../components/document-request-drawer.tsx';
+import { DocumentRequestListPanel } from '../components/document-request-list-panel.tsx';
 import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
 import { toast } from '../lib/toast.ts';
 import { VoucherFormPanel } from './vouchers.tsx';
@@ -662,7 +663,8 @@ export function BankPage() {
   const t = useTranslations('bank');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const search: { account?: string; month?: string } = useSearch({ strict: false });
+  const navigate = useNavigate();
+  const search: { account?: string; month?: string; docRequests?: 'open' } = useSearch({ strict: false });
   const org = useQuery(orpc.org.get.queryOptions());
   const accounts = useQuery(orpc.accounts.list.queryOptions());
   // The org's bank accounts: TT133 accounts under 112 and its sub-accounts rolling up to one (the 112 group itself
@@ -822,6 +824,23 @@ export function BankPage() {
   } | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
   const [documentRequestDrawerOpen, setDocumentRequestDrawerOpen] = useState(false);
+  const [docRequestsPanelOpen, setDocRequestsPanelOpen] = useState(() => search.docRequests === 'open');
+  const docRequestsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const booksHealth = useQuery({
+    ...orpc.financeBooksHealth.summary.queryOptions({
+      input: {
+        month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: entity.ready && /^\d{4}-(0[1-9]|1[0-2])$/.test(month),
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const docRequestAlertCount =
+    (booksHealth.data?.receivedPendingReview ?? 0) + (booksHealth.data?.overdueCount ?? 0);
+  useEffect(() => {
+    if (search.docRequests === 'open') setDocRequestsPanelOpen(true);
+  }, [search.docRequests]);
   const [rotatedLink, setRotatedLink] = useState<{
     requestId: string;
     recipientName: string;
@@ -962,7 +981,22 @@ export function BankPage() {
         subtitle={t('subtitle')}
         info={t('subtitleInfo')}
         actions={
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            {entity.legalEntityId && (
+              <Button
+                ref={docRequestsTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11"
+                data-testid="bank-open-doc-requests-panel"
+                onClick={() => setDocRequestsPanelOpen(true)}
+              >
+                {docRequestAlertCount > 0
+                  ? t('doc_req_panel_open_with_count', { count: String(docRequestAlertCount) })
+                  : t('doc_req_panel_open')}
+              </Button>
+            )}
             <Link to="/$slug/bank/matched" params={{ slug }} className="inline-flex items-center text-link hover:underline max-md:min-h-11 pointer-coarse:min-h-11">
               {t('matchedLink')}
             </Link>
@@ -1548,6 +1582,30 @@ export function BankPage() {
           </>
         );
       })()}
+      {entity.legalEntityId && (
+        <DocumentRequestListPanel
+          key={entity.legalEntityId}
+          slug={slug}
+          legalEntityId={entity.legalEntityId}
+          open={docRequestsPanelOpen}
+          onOpenChange={(next) => {
+            setDocRequestsPanelOpen(next);
+            if (!next && search.docRequests === 'open') {
+              void navigate({
+                to: '/$slug/bank',
+                params: { slug },
+                search: (prev: { account?: string; month?: string; docRequests?: 'open' }) => {
+                  const { docRequests: _omit, ...rest } = prev;
+                  return rest;
+                },
+                replace: true,
+              });
+            }
+          }}
+          canManage={canImport}
+          triggerRef={docRequestsTriggerRef}
+        />
+      )}
       <ConfirmDialog
         open={confirmRotateRequest !== null}
         onOpenChange={(next) => {

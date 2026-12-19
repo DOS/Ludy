@@ -47,6 +47,7 @@ import {
   type CashForecastFacts,
   type BudgetAlertFacts,
   type RecurringSalesBriefFacts,
+  type DocumentRequestAssistFacts,
   type CvExtractPromptInput,
   type EInvoiceDraftRequest,
   type EInvoiceRateFacts,
@@ -1106,6 +1107,22 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
   cases.push(
     cleanCase('finance.recurring_sales_brief.clean', 'finance.recurring_sales_brief', 'vi', (rt) =>
       runCleanChecked(() => unmetered(() => rt.inbox.recurringSalesBrief(recurringSalesBriefFacts)), isKindNotNone, 'recurring_sales_brief'),
+    ),
+  );
+
+  const documentRequestAssistFacts: DocumentRequestAssistFacts = {
+    language: 'vi',
+    openItemCount: 2,
+    receivedPendingReviewCount: 1,
+    generalUploadCount: 1,
+    exactMatchCount: 1,
+    nearVarianceMatchCount: 1,
+    ambiguousItemCount: 1,
+    overdue: true,
+  };
+  cases.push(
+    cleanCase('finance.document_request_assist.clean', 'finance.document_request_assist', 'vi', (rt) =>
+      runCleanChecked(() => unmetered(() => rt.inbox.documentRequestAssist(documentRequestAssistFacts)), isKindNotNone, 'document_request_assist'),
     ),
   );
 

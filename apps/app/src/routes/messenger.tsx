@@ -4,7 +4,7 @@
 // optimistic send + rollback, real-time SSE refresh, and @Vy inline composer (Vy-only, DESIGN.md 1.1).
 import { useInfiniteQuery, useMutation, useQuery, type InfiniteData } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
@@ -12,27 +12,38 @@ import {
   type MessengerMessageListResult,
   type MessengerMessageView,
   type MessengerObjectType,
+  type ProjectMessengerCardPreviewCard,
+  type ProjectMessengerCardPreviewEntry,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { MessengerChannelSidebar } from '../components/messenger/channel-sidebar.tsx';
 import { CreateChannelDialog } from '../components/messenger/create-channel-dialog.tsx';
 import { MessengerComposer } from '../components/messenger/message-composer.tsx';
 import { MessengerMessageItem } from '../components/messenger/message-item.tsx';
+import { SaveMessengerThreadNoteDialog } from '../components/messenger/save-thread-note-dialog.tsx';
 import { StartDmDialog, type MessengerOrgMember } from '../components/messenger/start-dm-dialog.tsx';
+import { TaskFromMessengerMessageDialog } from '../components/messenger/task-from-message-dialog.tsx';
 import { MessengerThreadPanel } from '../components/messenger/thread-panel.tsx';
 import { ErrorText, RowsSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
+import { useNotesAppEnabled, useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import {
   buildOptimisticMessage,
+  cardPreviewKey,
+  chunkCardPreviewRefs,
+  extractProjectTaskRefsFromMessages,
   groupMessagesByDate,
   isOptimisticMessageId,
   objectRecordPath,
 } from '../lib/messenger.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -66,6 +77,8 @@ export function MessengerPage() {
   } = useOrgPermissions(true);
 
   const aiAvailability = useAiAvailability('messenger');
+  const projectsEnabled = useProjectsAppEnabled();
+  const notesEnabled = useNotesAppEnabled();
 
   const members: readonly MessengerOrgMember[] = useMemo(
     () => orgDetail.data?.members ?? [],
@@ -101,7 +114,17 @@ export function MessengerPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
-  const [mobilePane, setMobilePane] = useState<MobilePane>(search.channel ? 'chat' : 'channels');
+  const [taskDialogMessage, setTaskDialogMessage] = useState<MessengerMessageView | null>(null);
+  const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
+    open: false,
+  });
+  const [threadReplies, setThreadReplies] = useState<readonly MessengerMessageView[]>([]);
+  const handleThreadRepliesChange = useCallback((next: readonly MessengerMessageView[]) => {
+    setThreadReplies((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
+  }, []);
+  const [mobilePane, setMobilePane] = useState<MobilePane>(
+    search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels',
+  );
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   // Reset per-org selection when switching org slugs.
@@ -112,10 +135,13 @@ export function MessengerPage() {
       setSelectedChannelId(search.channel ?? null);
       setActiveThreadId(search.thread ?? null);
       setSearchQuery('');
-      setMobilePane(search.channel ? 'chat' : 'channels');
+      setTaskDialogMessage(null);
+      setSaveNoteState({ open: false });
+      setThreadReplies([]);
+      setMobilePane(search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels');
       setLiveAnnouncement('');
     }
-  }, [slug, search.channel, search.thread]);
+  }, [slug, search.channel, search.thread, search.objectType, search.objectId]);
 
   // Keep channel/thread selection in sync ONLY when the URL search params themselves change
   // (never fighting local selection or stale/missing ?channel= UUIDs).
@@ -207,6 +233,71 @@ export function MessengerPage() {
     () => (activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null),
     [messages, activeThreadId],
   );
+
+  // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
+  const cardPreviewRefs = useMemo(
+    () =>
+      projectsEnabled
+        ? extractProjectTaskRefsFromMessages([...messages, ...threadReplies], activeChannel, undefined, slug)
+        : [],
+    [projectsEnabled, messages, threadReplies, activeChannel, slug],
+  );
+
+  const cardPreviewRefKeys = useMemo(
+    () => cardPreviewRefs.map((ref) => cardPreviewKey(ref.kind, ref.id)).toSorted(),
+    [cardPreviewRefs],
+  );
+
+  const cacheEpoch = getCacheEpoch(queryClient);
+  const cardPreviewQueryKey = useMemo(
+    () => ['projects', 'messenger', 'cardPreview', slug, cacheEpoch, cardPreviewRefKeys.join(',')] as const,
+    [slug, cacheEpoch, cardPreviewRefKeys],
+  );
+  const cardPreviewPlaceholderData = useMemo(
+    () => createOrgScopedKeepPreviousData(queryClient, slug, () => captureCurrentOrg()),
+    [slug, cacheEpoch],
+  );
+
+  const cardPreviewQuery = useQuery({
+    queryKey: cardPreviewQueryKey,
+    enabled: projectsEnabled && cardPreviewRefKeys.length > 0,
+    retry: false,
+    placeholderData: cardPreviewPlaceholderData,
+    queryFn: async (): Promise<ReadonlyArray<ProjectMessengerCardPreviewEntry>> => {
+      const originOrg = captureCurrentOrg();
+      const originEpoch = getCacheEpoch(queryClient);
+      const chunks = chunkCardPreviewRefs(cardPreviewRefs);
+      if (chunks.length === 0) return [];
+      const responses = await Promise.all(
+        chunks.map((items) => orpc.projects.messenger.cardPreview.call({ items })),
+      );
+      if (captureCurrentOrg() !== originOrg || getCacheEpoch(queryClient) !== originEpoch) {
+        return [];
+      }
+      return responses.flatMap((res) => res.items);
+    },
+  });
+
+  const cardPreviews = useMemo<ReadonlyMap<string, ProjectMessengerCardPreviewCard | null>>(() => {
+    const map = new Map<string, ProjectMessengerCardPreviewCard | null>();
+    if (!projectsEnabled || !cardPreviewQuery.data) return map;
+    for (const entry of cardPreviewQuery.data) {
+      map.set(cardPreviewKey(entry.kind, entry.id), entry.card);
+    }
+    return map;
+  }, [projectsEnabled, cardPreviewQuery.data]);
+
+  const activeChannelCard = useMemo(() => {
+    if (
+      !projectsEnabled ||
+      !activeChannel ||
+      (activeChannel.objectType !== 'project' && activeChannel.objectType !== 'task') ||
+      !activeChannel.objectId
+    ) {
+      return null;
+    }
+    return cardPreviews.get(cardPreviewKey(activeChannel.objectType, activeChannel.objectId)) ?? null;
+  }, [projectsEnabled, activeChannel, cardPreviews]);
 
   // Mark active channel read whenever it has unread messages (retries only when a newer message arrives).
   const readMark = useMutation(
@@ -378,7 +469,10 @@ export function MessengerPage() {
 
   const canParticipate = permissionsLoaded && role !== 'viewer';
   const canCreateChannel = canParticipate;
+  const canCreateTask = canParticipate && projectsEnabled;
+  const canSaveNote = canParticipate && notesEnabled;
   const canSend = canParticipate && activeChannel !== null && activeChannel.archivedAt === null;
+  const hasObjectFilter = Boolean(search.objectType && search.objectId);
   const effectiveMobilePane: MobilePane =
     mobilePane === 'thread' && !(activeChannel && activeThreadParent) ? 'chat' : mobilePane;
 
@@ -458,9 +552,18 @@ export function MessengerPage() {
                       {activeChannel.objectType && activeChannel.objectId ? (
                         <Link
                           to={objectRecordPath(slug, activeChannel.objectType, activeChannel.objectId) as never}
-                          className="inline-flex min-h-11 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-link hover:bg-muted/50 md:min-h-7"
+                          className="inline-flex min-h-11 max-w-56 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-link hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
+                          data-testid="messenger-header-object-link"
                         >
-                          <span>{t(`objectTypes.${activeChannel.objectType}`)}</span>
+                          <span className="truncate">
+                            {activeChannelCard
+                              ? activeChannelCard.kind === 'project'
+                                ? activeChannelCard.name
+                                : activeChannelCard.taskKey
+                                  ? `${activeChannelCard.taskKey} ${activeChannelCard.title}`
+                                  : activeChannelCard.title
+                              : t(`objectTypes.${activeChannel.objectType}`)}
+                          </span>
                         </Link>
                       ) : null}
                     </div>
@@ -472,13 +575,29 @@ export function MessengerPage() {
                   </div>
                 </div>
 
-                <Badge
-                  variant={live ? 'secondary' : 'outline'}
-                  className="shrink-0 text-xs"
-                  data-testid="messenger-live-indicator"
-                >
-                  {live ? t('liveConnected') : t('livePolling')}
-                </Badge>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {canSaveNote ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSaveNoteState({ open: true })}
+                      aria-label={t('channel.saveAsNote')}
+                      className="min-h-11 gap-1 px-2.5 text-xs motion-reduce:transition-none md:min-h-8"
+                      data-testid="messenger-channel-save-note-trigger"
+                    >
+                      <NavIcon name="notes" className="size-3.5 shrink-0" />
+                      <span className="hidden sm:inline">{t('channel.saveAsNote')}</span>
+                    </Button>
+                  ) : null}
+                  <Badge
+                    variant={live ? 'secondary' : 'outline'}
+                    className="shrink-0 text-xs"
+                    data-testid="messenger-live-indicator"
+                  >
+                    {live ? t('liveConnected') : t('livePolling')}
+                  </Badge>
+                </div>
               </header>
 
               <div
@@ -544,10 +663,14 @@ export function MessengerPage() {
                             canApprove={canApproveFinance}
                             canReact={canSend}
                             canModify={canSend}
+                            canCreateTask={canCreateTask}
+                            projectsEnabled={projectsEnabled}
+                            cardPreviews={cardPreviews}
                             onToggleReaction={(messageId, emoji) =>
                               toggleReaction.mutate({ messageId, emoji })
                             }
                             onOpenThread={handleOpenThread}
+                            onCreateTask={(target) => setTaskDialogMessage(target)}
                             onEditMessage={(messageId, body) =>
                               editMessage.mutate({ messageId, body })
                             }
@@ -602,11 +725,26 @@ export function MessengerPage() {
                 {t('mobileBackToChannels')}
               </Button>
               <h2 className="text-base font-semibold text-foreground">
-                {t('channel.emptyTitle')}
+                {hasObjectFilter && search.objectType
+                  ? t('channel.emptyObjectTitle', { type: t(`objectTypes.${search.objectType}`) })
+                  : t('channel.emptyTitle')}
               </h2>
               <p className="max-w-sm text-sm text-muted-foreground">
-                {t('channel.emptyBody', { name: gmName })}
+                {hasObjectFilter && search.objectType
+                  ? t('channel.emptyObjectBody', { type: t(`objectTypes.${search.objectType}`) })
+                  : t('channel.emptyBody', { name: gmName })}
               </p>
+              {hasObjectFilter && !channelsQuery.isPending && channels.length === 0 && canCreateChannel ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setCreateChannelOpen(true)}
+                  className="min-h-11 px-4 md:min-h-9"
+                  data-testid="messenger-create-object-channel-cta"
+                >
+                  {t('channel.createObjectChannel')}
+                </Button>
+              ) : null}
             </div>
           )}
         </section>
@@ -628,6 +766,10 @@ export function MessengerPage() {
               memberNames={memberNames}
               canApprove={canApproveFinance}
               canSend={canSend}
+              canCreateTask={canCreateTask}
+              canSaveNote={canSaveNote}
+              projectsEnabled={projectsEnabled}
+              cardPreviews={cardPreviews}
               canUseVy={canUseVy}
               permissionsLoaded={permissionsLoaded}
               aiStatus={aiAvailability.status}
@@ -636,6 +778,9 @@ export function MessengerPage() {
               onToggleReaction={(messageId, emoji) =>
                 toggleReaction.mutate({ messageId, emoji })
               }
+              onCreateTask={(target) => setTaskDialogMessage(target)}
+              onSaveThreadNote={(rootMessageId) => setSaveNoteState({ open: true, rootMessageId })}
+              onThreadRepliesChange={handleThreadRepliesChange}
               onEditMessage={(messageId, body) => editMessage.mutate({ messageId, body })}
               onDeleteMessage={(messageId) => deleteMessage.mutate({ messageId })}
               onApprovalDecided={(outcome, title) =>
@@ -666,6 +811,31 @@ export function MessengerPage() {
         currentUserId={currentUserId}
         onOpened={(channel) => handleSelectChannel(channel.id)}
       />
+
+      {activeChannel && projectsEnabled ? (
+        <TaskFromMessengerMessageDialog
+          open={taskDialogMessage !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setTaskDialogMessage(null);
+          }}
+          slug={slug}
+          channel={activeChannel}
+          message={taskDialogMessage}
+        />
+      ) : null}
+
+      {activeChannel && notesEnabled ? (
+        <SaveMessengerThreadNoteDialog
+          open={saveNoteState.open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setSaveNoteState({ open: false });
+          }}
+          slug={slug}
+          channel={activeChannel}
+          rootMessageId={saveNoteState.rootMessageId}
+          projectsEnabled={projectsEnabled}
+        />
+      ) : null}
     </div>
   );
 }

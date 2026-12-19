@@ -17,13 +17,15 @@ import {
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import {
   TASK_STATUSES,
@@ -31,6 +33,7 @@ import {
   fromTodo,
   meetingItemOf,
   meetingSourceOf,
+  messengerMessageOf,
   socialPostOf,
   taskDueDay,
   taskDueFromDay,
@@ -39,6 +42,8 @@ import {
 } from '../../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { useMessengerAppEnabled } from '../../lib/cross-app-modules.ts';
+import { messengerMessageThreadPath, messengerObjectThreadPath } from '../../lib/messenger.ts';
 import { browserTimeZone } from '../../lib/my-work.ts';
 import {
   findQueryCacheEntry,
@@ -253,6 +258,7 @@ export function TaskDetailWorkspace({
   const tn = useTranslations('notes');
   const tp = useTranslations('projects');
   const rootAssignee = useRootAssigneeLabel();
+  const messengerEnabled = useMessengerAppEnabled();
   const f = useFormat();
   const tz = browserTimeZone();
 
@@ -971,8 +977,9 @@ export function TaskDetailWorkspace({
   const meetingItemId = meetingItemOf(task.sourceRef);
   const directMeetingId = meetingSourceOf(task.sourceRef);
   const conversationId = conversationOf(task.sourceRef);
+  const messengerSource = messengerMessageOf(task.sourceRef);
   const hasProvenance = Boolean(
-    proposal || fromTodo(task.sourceRef) || postId || meetingItemId || directMeetingId || conversationId,
+    proposal || fromTodo(task.sourceRef) || postId || meetingItemId || directMeetingId || conversationId || messengerSource,
   );
 
   const members = org?.members ?? EMPTY_MEMBERS;
@@ -1056,6 +1063,19 @@ export function TaskDetailWorkspace({
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {messengerEnabled && (
+            <Link
+              to={messengerObjectThreadPath(slug, 'task', task.id) as never}
+              data-testid="task-detail-discuss-messenger-link"
+              className={cn(
+                buttonVariants({ variant: 'outline', size: 'sm' }),
+                'h-8 gap-1.5 px-2.5 text-xs max-md:min-h-11',
+              )}
+            >
+              <NavIcon name="messenger" className="size-3.5 shrink-0" />
+              <span>{t('detail.discussInMessenger')}</span>
+            </Link>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -1243,6 +1263,22 @@ export function TaskDetailWorkspace({
               {meetingItemId && <MeetingLink itemId={meetingItemId} slug={slug} />}
               {directMeetingId && <DirectMeetingLink meetingId={directMeetingId} slug={slug} />}
               {conversationId && <TaskConversationLink conversationId={conversationId} slug={slug} />}
+              {messengerSource && (
+                <p className="text-sm" data-testid="task-provenance-messenger">
+                  {messengerEnabled ? (
+                    <Link
+                      to={messengerMessageThreadPath(slug, messengerSource.channelId, messengerSource.id) as never}
+                      className="inline-flex max-md:min-h-11 items-center gap-1 text-link underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      data-testid="task-provenance-messenger-link"
+                    >
+                      <NavIcon name="messenger" className="size-3.5 shrink-0" />
+                      <span>{t('openMessengerThread')}</span>
+                    </Link>
+                  ) : (
+                    <span className="text-muted-foreground">{t('fromMessenger')}</span>
+                  )}
+                </p>
+              )}
             </div>
           )}
 

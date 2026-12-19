@@ -96,6 +96,8 @@ describe('BooksHealthCard (#9672)', () => {
         { key: 'pending_proposals', count: 0, amountVnd: null, severity: 'ok', weightDeducted: 0 },
       ],
       priorityHint: { kind: 'deterministic', text: '', topKey: 'missing_purchase_invoices' },
+      receivedPendingReview: 0,
+      overdueCount: 0,
     });
 
     const portalLink = capturedLinks.find((l) => l.to === '/$slug/portal-invoices');
@@ -126,9 +128,33 @@ describe('BooksHealthCard (#9672)', () => {
         { key: 'missing_purchase_invoices', count: 0, amountVnd: null, severity: 'ok', weightDeducted: 0 },
       ],
       priorityHint: { kind: 'deterministic', text: '', topKey: null },
+      receivedPendingReview: 0,
+      overdueCount: 0,
     });
 
     const portalLink = capturedLinks.find((l) => l.to === '/$slug/portal-invoices');
     expect(portalLink?.search).toEqual({ period: '2026-11' });
+  });
+
+  it('renders document-request received and overdue badges with deep-link search param when counts are positive', () => {
+    const html = renderCard({
+      month: '2026-12',
+      legalEntityId: '00000000-0000-4000-8000-0000000000e1',
+      purchasePeriod: '2026-12',
+      score: 70,
+      band: 'attention',
+      items: [
+        { key: 'unmatched_bank_lines', count: 1, amountVnd: null, severity: 'warning', weightDeducted: 20 },
+      ],
+      priorityHint: { kind: 'deterministic', text: '', topKey: 'unmatched_bank_lines' },
+      receivedPendingReview: 3,
+      overdueCount: 2,
+    });
+
+    expect(html).toContain('Đã nhận chứng từ chờ duyệt');
+    expect(html).toContain('Quá hạn bổ sung');
+    const docReqLinks = capturedLinks.filter((l) => l.to === '/$slug/bank' && l.search?.docRequests === 'open');
+    expect(docReqLinks).toHaveLength(2);
+    expect(docReqLinks[0]?.search).toEqual({ month: '2026-12', docRequests: 'open' });
   });
 });

@@ -110,6 +110,28 @@ import {
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
 import {
+  projectChangeOrderApply,
+  projectChangeOrderCancel,
+  projectChangeOrderCommands,
+  projectChangeOrderCreate,
+  projectChangeOrderGet,
+  projectChangeOrderList,
+  projectChangeOrderQueries,
+  projectChangeOrderRecordInternalDecision,
+  projectChangeOrderSendToPortal,
+  projectChangeOrderUpdate,
+} from './change-orders.ts';
+export {
+  projectChangeOrderApply,
+  projectChangeOrderCancel,
+  projectChangeOrderCreate,
+  projectChangeOrderGet,
+  projectChangeOrderList,
+  projectChangeOrderRecordInternalDecision,
+  projectChangeOrderSendToPortal,
+  projectChangeOrderUpdate,
+};
+import {
   projectHandoverPackApprove,
   projectHandoverPackCommands,
   projectHandoverPackGenerateDraft,
@@ -1006,6 +1028,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
   ...projectMessengerBridgeCommands,
+  ...projectChangeOrderCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -1077,4 +1100,5 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCrmKickoffAdvisorQueries,
   ...projectMessengerBridgeQueries,
   ...projectPartySummaryQueries,
+  ...projectChangeOrderQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

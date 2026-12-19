@@ -2953,10 +2953,30 @@ export const HR_RECURRING_ALLOWANCE_CODES = [
   'other',
 ] as const;
 export type HrRecurringAllowanceCode = (typeof HR_RECURRING_ALLOWANCE_CODES)[number];
+export const HR_RECURRING_ALLOWANCE_CALC_BASES = ['flat_monthly', 'per_worked_day'] as const;
+export type HrRecurringAllowanceCalcBasis = (typeof HR_RECURRING_ALLOWANCE_CALC_BASES)[number];
 export type HrRecurringAllowanceTable = Refine<
   G.HrRecurringAllowanceTable,
   {
     code: ColumnType<HrRecurringAllowanceCode, HrRecurringAllowanceCode, never>;
+    calc_basis: Generated<HrRecurringAllowanceCalcBasis>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrAttendanceBonusPolicyTable = Refine<
+  G.HrAttendanceBonusPolicyTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export const HR_BRANCH_ALLOCATION_METHODS = ['hours_weighted', 'home_location'] as const;
+export type HrBranchAllocationMethod = (typeof HR_BRANCH_ALLOCATION_METHODS)[number];
+export type HrPayrollBranchAllocationTable = Refine<
+  G.HrPayrollBranchAllocationTable,
+  {
+    allocation_method: Generated<HrBranchAllocationMethod>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
@@ -3508,6 +3528,27 @@ export type ProjectsPortalDocumentRequestTable = Refine<
   G.ProjectsPortalDocumentRequestTable,
   {
     status: Generated<PortalDocumentRequestStatus>;
+  }
+>;
+
+export const PROJECT_CHANGE_ORDER_STATUSES = [
+  'draft',
+  'sent',
+  'approved',
+  'declined',
+  'applied',
+  'cancelled',
+] as const;
+export type ProjectChangeOrderStatus = (typeof PROJECT_CHANGE_ORDER_STATUSES)[number];
+
+export const PROJECT_CHANGE_ORDER_APPROVED_VIAS = ['portal', 'esign', 'internal'] as const;
+export type ProjectChangeOrderApprovedVia = (typeof PROJECT_CHANGE_ORDER_APPROVED_VIAS)[number];
+
+export type ProjectsProjectChangeOrderTable = Refine<
+  G.ProjectsProjectChangeOrderTable,
+  {
+    status: Generated<ProjectChangeOrderStatus>;
+    approved_via: ProjectChangeOrderApprovedVia | null;
   }
 >;
 
@@ -4318,6 +4359,7 @@ type Refined = Tables<{
   'ludy_crm.whatsapp_template_config': CrmWhatsappTemplateConfigTable;
   'ludy_crm.whatsapp_template_send': CrmWhatsappTemplateSendTable;
   'ludy_hr.approval_delegation': HrApprovalDelegationTable;
+  'ludy_hr.attendance_bonus_policy': HrAttendanceBonusPolicyTable;
   'ludy_hr.attendance_correction_request': HrAttendanceCorrectionRequestTable;
   'ludy_hr.attendance_import_batch': HrAttendanceImportBatchTable;
   'ludy_hr.attendance_log': HrAttendanceLogTable;
@@ -4362,6 +4404,7 @@ type Refined = Tables<{
   'ludy_hr.overtime_request': HrOvertimeRequestTable;
   'ludy_hr.payroll_adjustment_item': HrPayrollAdjustmentItemTable;
   'ludy_hr.payroll_bank_template': HrPayrollBankTemplateTable;
+  'ludy_hr.payroll_branch_allocation': HrPayrollBranchAllocationTable;
   'ludy_hr.payroll_employee': HrPayrollEmployeeTable;
   'ludy_hr.payroll_employment': HrPayrollEmploymentTable;
   'ludy_hr.payroll_leave_entry': HrPayrollLeaveEntryTable;
@@ -4424,6 +4467,7 @@ type Refined = Tables<{
   'ludy_projects.project_automation_rule': ProjectsProjectAutomationRuleTable;
   'ludy_projects.project_automation_run': ProjectsProjectAutomationRunTable;
   'ludy_projects.project_calendar_feed': G.ProjectsProjectCalendarFeedTable;
+  'ludy_projects.project_change_order': ProjectsProjectChangeOrderTable;
   'ludy_projects.project_column': ProjectsProjectColumnTable;
   'ludy_projects.project_comms_attachment': G.ProjectsProjectCommsAttachmentTable;
   'ludy_projects.project_comms_bookmark': G.ProjectsProjectCommsBookmarkTable;

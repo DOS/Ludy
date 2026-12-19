@@ -31,6 +31,7 @@ import { DomainError, defineCommand, type CommandContext, type QueryContext } fr
 import { journalIsBalanced } from '@ludy/l10n-vn';
 import { refuseChangedBooks, refuseChangedBooksFirst, stampBooks } from './books-stamp.ts';
 import { assertUsableAccounts } from './accounts.ts';
+import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { lockBooks } from './books.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
@@ -271,6 +272,9 @@ export async function postJournalVoucher(
       memo: j.memo,
     })),
   });
+  if (payout?.bankLineId) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payout.bankLineId]);
+  }
   ctx.audit({ number: voucher.number, total, lines: payload.lines.length, legal_entity_id: legalEntityId, ...(closingYear ? { closingYear } : {}), ...(stockClosingMonth ? { stockClosingMonth } : {}), ...(stockCountId ? { stockCountId } : {}), ...(payrollRunId ? { payrollRunId } : {}), ...(settlementId ? { settlementId } : {}), ...(payout ? { payoutSettlementId: payout.settlementId, bankLineId: payout.bankLineId } : {}), ...(feeDocumentId ? { feeDocumentId } : {}) });
   await ctx.activity('finance.journal_voucher', voucher.id, 'journal_voucher.recorded', `Ghi sổ ${JOURNAL_VOUCHER_LABEL.toLowerCase()} ${code}`);
   await ctx.emit('finance.journal_voucher.recorded', { voucherId: voucher.id, journalEntryId, number: voucher.number });

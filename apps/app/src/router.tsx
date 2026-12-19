@@ -1137,11 +1137,12 @@ const bankRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'bank',
   // The router reads a digits-only value (a hand-typed ?account=1121) as a number, so a whole number counts as its code.
-  validateSearch: (search: Record<string, unknown>): { account?: string; month?: string } => {
+  validateSearch: (search: Record<string, unknown>): { account?: string; month?: string; docRequests?: 'open' } => {
     const account = typeof search.account === 'number' && Number.isSafeInteger(search.account) ? String(search.account) : search.account;
     return {
       ...(typeof account === 'string' && /^[0-9A-Za-z._-]{3,50}$/.test(account) ? { account } : {}),
       ...(typeof search.month === 'string' && /^\d{4}-\d{2}$/.test(search.month) ? { month: search.month } : {}),
+      ...(search.docRequests === 'open' ? { docRequests: 'open' as const } : {}),
     };
   },
   component: BankPage,
