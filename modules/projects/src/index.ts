@@ -24,11 +24,23 @@ import {
   projectsMessengerCardPreview,
   projectsTaskFromMessengerMessage,
 } from './messenger-bridge.ts';
+import {
+  PROJECTS_MESSENGER_THREAD_ACTIONS_MESSAGE_BODY_MAX,
+  projectMessengerThreadActionsQueries,
+  projectsMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSourceMessage,
+} from './messenger-thread-actions.ts';
 export {
+  PROJECTS_MESSENGER_THREAD_ACTIONS_MESSAGE_BODY_MAX,
   projectMessengerBridgeCommands,
   projectMessengerBridgeQueries,
+  projectMessengerThreadActionsQueries,
   projectsMessengerCardPreview,
+  projectsMessengerThreadActionsSource,
   projectsTaskFromMessengerMessage,
+  type ProjectMessengerThreadActionsSource,
+  type ProjectMessengerThreadActionsSourceMessage,
 };
 import {
   projectsCashGapBriefInputs,
@@ -1099,6 +1111,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCrmKickoffQueries,
   ...projectCrmKickoffAdvisorQueries,
   ...projectMessengerBridgeQueries,
+  ...projectMessengerThreadActionsQueries,
   ...projectPartySummaryQueries,
   ...projectChangeOrderQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

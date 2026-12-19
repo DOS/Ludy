@@ -7,6 +7,8 @@ import {
 import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
+  zProjectMessengerThreadActionsInput,
+  zProjectMessengerThreadActionsResult,
   zProjectTaskFromMessengerMessageInput,
   zProjectTaskFromMessengerMessageResult,
 } from './projects-messenger.ts';
@@ -1849,6 +1851,9 @@ export const projectsContract = {
     cardPreview: oc
       .input(zProjectMessengerCardPreviewInput)
       .output(zProjectMessengerCardPreviewResult),
+    threadActions: oc
+      .input(zProjectMessengerThreadActionsInput)
+      .output(zProjectMessengerThreadActionsResult),
   },
   changeOrders: {
     list: oc.input(zProjectChangeOrderListInput).output(zProjectChangeOrderListResult),

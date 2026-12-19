@@ -142,10 +142,10 @@ export function SaveMessengerThreadNoteDialog({
     projectsEnabled &&
     channel.objectType === 'project' &&
     Boolean(channel.objectId) &&
-    projectsQuery.isPending;
+    (projectsQuery.isPending || projectsQuery.isError);
   const isPrivateProject =
     selectedProject?.visibility === 'private' ||
-    (selectedProjectId !== '' && selectedProject === null) ||
+    (selectedProjectId !== '' && (selectedProject === null || projectsQuery.isError)) ||
     pendingChannelProjectCheck;
   const visibilityLockedPrivate = isPrivateChannel || isPrivateProject;
   const effectiveVisibility: 'private' | 'org' = visibilityLockedPrivate ? 'private' : visibility;

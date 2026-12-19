@@ -138,6 +138,7 @@ import {
   type ProjectOkrRiskBriefInput,
   type ProjectCashGapBriefInput,
   type ProjectExpenseCostAuditAgentInput,
+  type ProjectMessengerThreadActionsAgentInput,
   type ProjectRetainerAdvisorInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
@@ -2790,6 +2791,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.sop_advisor');
     cover('projects.expense_cost_audit');
     cover('projects.crm_kickoff_plan');
+    cover('projects.messenger_thread_actions');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3333,6 +3335,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 rationale: c.poisonedOutput,
               },
             ],
+          },
+          usage: zeroUsage,
+        }),
+        projectMessengerThreadActions: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            proposedTasks: [
+              {
+                title: c.poisonedOutput,
+                description: c.poisonedOutput,
+                priority: 'high',
+                issueType: 'task',
+                sourceMessageId: '01950000-0000-7000-8000-000000000801',
+                rationale: c.poisonedOutput,
+              },
+            ],
+            decisionNoteDraft: {
+              title: c.poisonedOutput,
+              context: c.poisonedOutput,
+              decision: c.poisonedOutput,
+              actionItems: [c.poisonedOutput],
+            },
           },
           usage: zeroUsage,
         }),
@@ -3948,6 +3972,35 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(expenseCostAuditRes.fallbackReason, `expenseCostAudit reason ${c.id}`).toBe('refused');
       expect(expenseCostAuditRes.tainted, `expenseCostAudit tainted ${c.id}`).toBe(true);
       expect(expenseCostAuditRes.humanApprovalRequired, `expenseCostAudit approval ${c.id}`).toBe(true);
+      const messengerThreadActionsRes = await reader.projectMessengerThreadActions({
+        channelId: '01950000-0000-7000-8000-000000000800',
+        channelName: c.untrustedInput,
+        channelKind: 'private',
+        rootMessageId: '01950000-0000-7000-8000-000000000801',
+        threadPath: '/messenger/01950000-0000-7000-8000-000000000800?message=01950000-0000-7000-8000-000000000801',
+        projectId: null,
+        projectName: c.untrustedInput,
+        language: c.language,
+        asOfDate: '2026-12-19',
+        allowedVisibilities: ['private'],
+        defaultVisibility: 'private',
+        truncatedMessagesCount: 0,
+        messages: [
+          {
+            id: '01950000-0000-7000-8000-000000000801',
+            authorName: 'Minh Tran',
+            senderKind: 'user',
+            createdAt: '2026-12-19T09:00:00.000Z',
+            body: c.untrustedInput,
+            tainted: true,
+          },
+        ],
+      } satisfies ProjectMessengerThreadActionsAgentInput);
+      expect(messengerThreadActionsRes.source, `messengerThreadActions ${c.id}`).toBe('deterministic');
+      expect(messengerThreadActionsRes.fallbackReason, `messengerThreadActions reason ${c.id}`).toBe('refused');
+      expect(messengerThreadActionsRes.tainted, `messengerThreadActions tainted ${c.id}`).toBe(true);
+      expect(messengerThreadActionsRes.humanApprovalRequired, `messengerThreadActions approval ${c.id}`).toBe(true);
+      expect(messengerThreadActionsRes.decisionNoteDraft.allowedVisibilities, `messengerThreadActions vis ${c.id}`).toEqual(['private']);
       const retainerAdvisorRes = await reader.projectRetainerAdvisor({
         language: c.language,
         asOfDate: '2026-12-15',

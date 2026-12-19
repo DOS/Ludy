@@ -17,6 +17,17 @@ export const PROJECTS_MESSENGER_CARD_PREVIEW_MAX = 20;
 export const PROJECTS_MESSENGER_TASK_LABELS_MAX = PROJECT_TASK_LABELS_MAX;
 export const NOTES_MESSENGER_THREAD_MAX_MESSAGES = 50;
 export const NOTES_MESSENGER_THREAD_DEFAULT_MESSAGES = 30;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_MAX_MESSAGES = 40;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_DEFAULT_MESSAGES = 30;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_MAX_TASKS = 8;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_SUMMARY_MAX = 600;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_TASK_DESC_MAX = 600;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_RATIONALE_MAX = 240;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_DECISION_CONTEXT_MAX = 600;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_DECISION_TEXT_MAX = 600;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_ACTION_ITEMS_MAX = 8;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_ACTION_ITEM_MAX = 240;
+export const PROJECTS_MESSENGER_THREAD_ACTIONS_BODY_MD_MAX = 8_000;
 
 export function buildMessengerThreadPath(channelId: string, messageId?: string | null): string {
   if (typeof messageId === 'string' && messageId.length > 0) {
@@ -152,3 +163,100 @@ export const zProjectMessengerCardPreviewResult = z.strictObject({
   items: z.array(zProjectMessengerCardPreviewEntry),
 });
 export type ProjectMessengerCardPreviewResult = z.infer<typeof zProjectMessengerCardPreviewResult>;
+
+// Wave 33C Slice 3 (#10474): Metered @Vy Thread-to-Action & Decision Packager for Messenger.
+export const zProjectMessengerThreadActionsLanguage = z.enum(['vi', 'en']);
+export type ProjectMessengerThreadActionsLanguage = z.infer<typeof zProjectMessengerThreadActionsLanguage>;
+
+export const zProjectMessengerThreadActionsVisibility = z.enum(['private', 'org']);
+export type ProjectMessengerThreadActionsVisibility = z.infer<typeof zProjectMessengerThreadActionsVisibility>;
+
+export const zProjectMessengerThreadActionsAiState = z.enum([
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'refused',
+  'empty',
+  'forbidden',
+  'failed',
+]);
+export type ProjectMessengerThreadActionsAiState = z.infer<typeof zProjectMessengerThreadActionsAiState>;
+
+export const zProjectMessengerThreadActionsFallbackReason = z.enum([
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'refused',
+  'empty',
+  'forbidden',
+  'failed',
+]);
+export type ProjectMessengerThreadActionsFallbackReason = z.infer<
+  typeof zProjectMessengerThreadActionsFallbackReason
+>;
+
+export const zProjectMessengerThreadActionsInput = z.strictObject({
+  channelId: zId,
+  rootMessageId: zId.optional(),
+  projectId: zId.optional(),
+  maxMessages: z
+    .number()
+    .int()
+    .min(1)
+    .max(PROJECTS_MESSENGER_THREAD_ACTIONS_MAX_MESSAGES)
+    .default(PROJECTS_MESSENGER_THREAD_ACTIONS_DEFAULT_MESSAGES),
+  language: zProjectMessengerThreadActionsLanguage.optional(),
+});
+export type ProjectMessengerThreadActionsInput = z.infer<typeof zProjectMessengerThreadActionsInput>;
+
+export const zProjectMessengerThreadActionsProposedTask = z.strictObject({
+  title: z.string().trim().min(1).max(PROJECT_TASK_TITLE_MAX),
+  description: z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_TASK_DESC_MAX),
+  priority: zProjectTaskPriority,
+  issueType: zProjectTaskIssueType,
+  sourceMessageId: zId,
+  sourceAuthorName: z.string().max(120),
+  rationale: z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_RATIONALE_MAX),
+});
+export type ProjectMessengerThreadActionsProposedTask = z.infer<
+  typeof zProjectMessengerThreadActionsProposedTask
+>;
+
+export const zProjectMessengerThreadActionsDecisionNoteDraft = z.strictObject({
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX),
+  context: z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_DECISION_CONTEXT_MAX),
+  decision: z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_DECISION_TEXT_MAX),
+  actionItems: z
+    .array(z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_ACTION_ITEM_MAX))
+    .max(PROJECTS_MESSENGER_THREAD_ACTIONS_ACTION_ITEMS_MAX),
+  bodyMarkdown: z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_BODY_MD_MAX),
+  allowedVisibilities: z.array(zProjectMessengerThreadActionsVisibility).min(1).max(2),
+  defaultVisibility: zProjectMessengerThreadActionsVisibility,
+});
+export type ProjectMessengerThreadActionsDecisionNoteDraft = z.infer<
+  typeof zProjectMessengerThreadActionsDecisionNoteDraft
+>;
+
+export const zProjectMessengerThreadActionsResult = z.strictObject({
+  channelId: zId,
+  rootMessageId: zId.nullable(),
+  projectId: zId.nullable(),
+  language: zProjectMessengerThreadActionsLanguage,
+  asOfDate: z.string(),
+  messageCount: z.number().int().min(0),
+  truncatedMessagesCount: z.number().int().min(0),
+  aiState: zProjectMessengerThreadActionsAiState,
+  source: z.enum(['ai', 'deterministic']),
+  fallbackReason: zProjectMessengerThreadActionsFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+  summary: z.string().max(PROJECTS_MESSENGER_THREAD_ACTIONS_SUMMARY_MAX),
+  proposedTasks: z
+    .array(zProjectMessengerThreadActionsProposedTask)
+    .max(PROJECTS_MESSENGER_THREAD_ACTIONS_MAX_TASKS),
+  decisionNoteDraft: zProjectMessengerThreadActionsDecisionNoteDraft,
+});
+export type ProjectMessengerThreadActionsResult = z.infer<typeof zProjectMessengerThreadActionsResult>;
