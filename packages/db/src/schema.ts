@@ -3400,6 +3400,16 @@ export type ProjectsProjectExpenseTable = Refine<
   }
 >;
 
+export const PROJECT_TIME_APPROVAL_STATUSES = ['draft', 'submitted', 'approved'] as const;
+export type ProjectTimeApprovalStatus = (typeof PROJECT_TIME_APPROVAL_STATUSES)[number];
+
+export type ProjectsTimeEntryTable = Refine<
+  G.ProjectsTimeEntryTable,
+  {
+    approval_status: Generated<ProjectTimeApprovalStatus>;
+  }
+>;
+
 export const PROJECT_AUTOMATION_TRIGGER_EVENTS = [
   'task.created',
   'task.status_changed',
@@ -4465,6 +4475,7 @@ type Refined = Tables<{
   'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
   'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': G.ProjectsTaskAttachmentTable;
+  'ludy_projects.time_entry': ProjectsTimeEntryTable;
   'ludy_sign.ai_analysis': SignAiAnalysisTable;
   'ludy_sign.brand_settings': G.SignBrandSettingsTable;
   'ludy_sign.bulk_send': SignBulkSendTable;

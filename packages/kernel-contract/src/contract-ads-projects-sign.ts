@@ -219,6 +219,22 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  PROJECT_TIME_BATCH_SUBMIT_ISSUE,
+  validProjectTimeBatchSubmitInput,
+  zProjectTimeBatchApproveInput,
+  zProjectTimeBatchApproveResult,
+  zProjectTimeBatchSubmitFields,
+  zProjectTimeBatchSubmitResult,
+  zProjectTimeCreateFinanceInvoiceDraftInput,
+  zProjectTimeCreateFinanceInvoiceDraftResult,
+  zProjectTimeHandoffHrContractorPayoutInput,
+  zProjectTimeHandoffHrContractorPayoutResult,
+  zProjectTimeUnmarkFinanceDraftInput,
+  zProjectTimeUnmarkFinanceDraftResult,
+  zProjectTimeUnmarkHrPayoutInput,
+  zProjectTimeUnmarkHrPayoutResult,
+  zProjectTimeWeeklyGridInput,
+  zProjectTimeWeeklyGridResult,
   zProjectExpenseCostAuditInput,
   zProjectExpenseCostAuditResult,
   zProjectExpenseCreateInput,
@@ -1565,6 +1581,31 @@ export const projectsContract = {
     vyCostAudit: oc
       .input(zProjectExpenseCostAuditInput)
       .output(zProjectExpenseCostAuditResult),
+  },
+  timesheet: {
+    weeklyGrid: oc.input(zProjectTimeWeeklyGridInput).output(zProjectTimeWeeklyGridResult),
+    batchSubmit: oc
+      .input(
+        zProjectTimeBatchSubmitFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectTimeBatchSubmitInput, PROJECT_TIME_BATCH_SUBMIT_ISSUE),
+      )
+      .output(zProjectTimeBatchSubmitResult),
+    batchApprove: oc
+      .input(zProjectTimeBatchApproveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTimeBatchApproveResult),
+    createFinanceInvoiceDraft: oc
+      .input(zProjectTimeCreateFinanceInvoiceDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTimeCreateFinanceInvoiceDraftResult),
+    unmarkFinanceDraft: oc
+      .input(zProjectTimeUnmarkFinanceDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTimeUnmarkFinanceDraftResult),
+    handoffHrContractorPayout: oc
+      .input(zProjectTimeHandoffHrContractorPayoutInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTimeHandoffHrContractorPayoutResult),
+    unmarkHrPayout: oc
+      .input(zProjectTimeUnmarkHrPayoutInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTimeUnmarkHrPayoutResult),
   },
   handoverPack: {
     generateDraft: oc

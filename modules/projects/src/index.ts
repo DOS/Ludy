@@ -901,6 +901,29 @@ export {
   type ProjectBudgetHealthInputsSource,
 };
 export {
+  assertMondayDate,
+  buildContractorPayoutDescription,
+  buildTimesheetInvoiceLineDescription,
+  buildTimesheetWeekDays,
+  computeContractorPayoutGrossVnd,
+  computeEntryLaborCost,
+  computeTimesheetInvoiceLineVnd,
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
+  projectTimeBatchApprove,
+  projectTimeBatchSubmit,
+  projectTimeCreateFinanceInvoiceDraft,
+  projectTimeHandoffHrContractorPayout,
+  projectTimeUnmarkFinanceDraft,
+  projectTimeUnmarkHrPayout,
+  projectTimeWeeklyGrid,
+  resolveContractorHourlyRate,
+} from './timesheet-bridge.ts';
+import {
+  projectTimesheetBridgeCommands,
+  projectTimesheetBridgeQueries,
+} from './timesheet-bridge.ts';
+export {
   projectArchive,
   projectBoard,
   projectBoardSnapshots,
@@ -970,6 +993,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTimeDelete,
   projectTimeMarkBilled,
   projectTimeUnmarkBilled,
+  ...projectTimesheetBridgeCommands,
   ...projectsWorkloadCommands,
   ...projectPortalCommands,
   ...projectIntakeFormCommands,
@@ -1034,6 +1058,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectTimeSummary,
   projectTimeExportCsv,
   projectTimeInvoiceHandoff,
+  ...projectTimesheetBridgeQueries,
   projectBudgetRetainerRollover,
   projectBudgetHealthInputs,
   ...projectsWorkloadQueries,
