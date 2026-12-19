@@ -8406,6 +8406,9 @@ export interface ProjectsProjectExpenseTable {
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  voucher_handoff_status: Generated<string>;
+  finance_voucher_proposal_id: string | null;
+  finance_invoice_draft_id: string | null;
 }
 
 /** ludy_projects.project_goal_link */

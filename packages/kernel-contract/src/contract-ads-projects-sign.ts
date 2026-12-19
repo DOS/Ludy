@@ -208,11 +208,23 @@ import {
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
   zProjectExpenseCreateInput,
+  zProjectExpenseCreatePassthroughInvoiceDraftInput,
+  zProjectExpenseCreatePassthroughInvoiceDraftResult,
   zProjectExpenseDeleteInput,
   zProjectExpenseDeleteResult,
   zProjectExpenseListInput,
   zProjectExpenseListResult,
+  zProjectExpenseLiveFinanceStatusInput,
+  zProjectExpenseLiveFinanceStatusResult,
   zProjectExpenseMutateResult,
+  zProjectExpensePassthroughHandoffInput,
+  zProjectExpensePassthroughHandoffResult,
+  zProjectExpenseProposeFinanceVoucherInput,
+  zProjectExpenseProposeFinanceVoucherResult,
+  zProjectExpenseResetRejectedProposalInput,
+  zProjectExpenseResetRejectedProposalResult,
+  zProjectExpenseUnmarkBilledInput,
+  zProjectExpenseUnmarkBilledResult,
   zProjectExpenseUpdateFields,
   validProjectExpenseUpdateInput,
   PROJECT_EXPENSE_UPDATE_ISSUE,
@@ -1469,6 +1481,24 @@ export const projectsContract = {
     delete: oc
       .input(zProjectExpenseDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectExpenseDeleteResult),
+    proposeFinanceVoucher: oc
+      .input(zProjectExpenseProposeFinanceVoucherInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseProposeFinanceVoucherResult),
+    resetRejectedProposal: oc
+      .input(zProjectExpenseResetRejectedProposalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseResetRejectedProposalResult),
+    passthroughHandoff: oc
+      .input(zProjectExpensePassthroughHandoffInput)
+      .output(zProjectExpensePassthroughHandoffResult),
+    createPassthroughInvoiceDraft: oc
+      .input(zProjectExpenseCreatePassthroughInvoiceDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseCreatePassthroughInvoiceDraftResult),
+    unmarkBilled: oc
+      .input(zProjectExpenseUnmarkBilledInput.extend({ idempotencyKey: zId }))
+      .output(zProjectExpenseUnmarkBilledResult),
+    liveFinanceStatus: oc
+      .input(zProjectExpenseLiveFinanceStatusInput)
+      .output(zProjectExpenseLiveFinanceStatusResult),
   },
   handoverPack: {
     generateDraft: oc
