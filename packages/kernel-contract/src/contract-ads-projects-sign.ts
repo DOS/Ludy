@@ -216,6 +216,19 @@ import {
   zProjectExpenseUpdateFields,
   validProjectExpenseUpdateInput,
   PROJECT_EXPENSE_UPDATE_ISSUE,
+  PROJECT_HANDOVER_PACK_UPDATE_ISSUE,
+  validProjectHandoverPackUpdateInput,
+  zProjectHandoverPackApproveInput,
+  zProjectHandoverPackGenerateDraftInput,
+  zProjectHandoverPackGetInput,
+  zProjectHandoverPackListInput,
+  zProjectHandoverPackListResult,
+  zProjectHandoverPackMutateResult,
+  zProjectHandoverPackPublishToPortalInput,
+  zProjectHandoverPackPublishToPortalResult,
+  zProjectHandoverPackSaveRetroToWikiInput,
+  zProjectHandoverPackSaveRetroToWikiResult,
+  zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
   zTeamworkMobileDailyBriefInput,
@@ -1397,6 +1410,29 @@ export const projectsContract = {
     delete: oc
       .input(zProjectExpenseDeleteInput.extend({ idempotencyKey: zId }))
       .output(zProjectExpenseDeleteResult),
+  },
+  handoverPack: {
+    generateDraft: oc
+      .input(zProjectHandoverPackGenerateDraftInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackMutateResult),
+    list: oc.input(zProjectHandoverPackListInput).output(zProjectHandoverPackListResult),
+    get: oc.input(zProjectHandoverPackGetInput).output(zProjectHandoverPackMutateResult),
+    update: oc
+      .input(
+        zProjectHandoverPackUpdateFields
+          .extend({ idempotencyKey: zId })
+          .refine(validProjectHandoverPackUpdateInput, PROJECT_HANDOVER_PACK_UPDATE_ISSUE),
+      )
+      .output(zProjectHandoverPackMutateResult),
+    approve: oc
+      .input(zProjectHandoverPackApproveInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackMutateResult),
+    publishToPortal: oc
+      .input(zProjectHandoverPackPublishToPortalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackPublishToPortalResult),
+    saveRetroToWiki: oc
+      .input(zProjectHandoverPackSaveRetroToWikiInput.extend({ idempotencyKey: zId }))
+      .output(zProjectHandoverPackSaveRetroToWikiResult),
   },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),

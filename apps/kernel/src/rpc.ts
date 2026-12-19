@@ -6490,6 +6490,7 @@ export function createRpcHandler(
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
+          trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
           triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
             inSocial(context, async (orgId, actor) => {
@@ -12284,6 +12285,21 @@ export function createRpcHandler(
         create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
         update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
         delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+      },
+      handoverPack: {
+        generateDraft: os.projects.handoverPack.generateDraft.handler(
+          projectsCommand('projects.handover_pack.generate_draft'),
+        ),
+        list: os.projects.handoverPack.list.handler(projectsQuery('projects.handover_pack.list')),
+        get: os.projects.handoverPack.get.handler(projectsQuery('projects.handover_pack.get')),
+        update: os.projects.handoverPack.update.handler(projectsCommand('projects.handover_pack.update')),
+        approve: os.projects.handoverPack.approve.handler(projectsCommand('projects.handover_pack.approve')),
+        publishToPortal: os.projects.handoverPack.publishToPortal.handler(
+          projectsCommand('projects.handover_pack.publish_to_portal'),
+        ),
+        saveRetroToWiki: os.projects.handoverPack.saveRetroToWiki.handler(
+          projectsCommand('projects.handover_pack.save_retro_to_wiki'),
+        ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
