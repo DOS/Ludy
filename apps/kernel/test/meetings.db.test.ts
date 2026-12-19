@@ -1965,7 +1965,8 @@ suite('meetings module database integration tests (#2576)', () => {
           [orgId, recId, connection, userIds.get('recorder'), randomUUID()],
         );
       }
-      // The empty meeting gets the largest id, so it sorts after every kept one: before the fix the 50 kept meetings filled the batch on every call.
+      // The empty meeting and its recording get the largest ids, so they sort after every kept one: before the fix the 50 kept meetings filled the batch on every call.
+      recIds.sort();
       const ids = recIds.map(() => randomUUID()).sort();
       for (const [i, recId] of recIds.entries()) {
         const mId = ids[i]!;
