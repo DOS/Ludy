@@ -8,7 +8,7 @@
 //   reason dialog) and inline edit form, Customer & Dossier panel, and Settlement / Project / Roadmap links.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   DEAL_LOST_REASON_MAX,
@@ -381,6 +381,7 @@ export function DealDetailPage() {
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
   const [kickoffOpen, setKickoffOpen] = useState(false);
   const [composerRequest, setComposerRequest] = useState<{ kind: CrmActivityKind; seq: number } | null>(null);
+  const composerSeqRef = useRef(0);
 
   useEffect(() => {
     setTab(search?.tab ?? (search?.quote ? 'quotes' : 'overview'));
@@ -439,7 +440,8 @@ export function DealDetailPage() {
 
   const handleQuickNote = () => {
     setTab('activity');
-    setComposerRequest((prev) => ({ kind: 'note', seq: (prev?.seq ?? 0) + 1 }));
+    composerSeqRef.current += 1;
+    setComposerRequest({ kind: 'note', seq: composerSeqRef.current });
   };
 
   if (!validDealId) {
@@ -790,6 +792,7 @@ export function DealDetailPage() {
             {editing && canEdit ? (
               <DealInlineEditForm key={deal.id} deal={deal} members={members} onDone={() => setEditing(false)} />
             ) : (
+              <>
               <dl className="divide-y divide-border/60 text-sm" data-testid="deal-detail-kv">
                 <div className="flex items-baseline justify-between gap-3 py-2 first:pt-0">
                   <dt className="shrink-0 text-muted-foreground">{t('form.amount')}</dt>
@@ -817,15 +820,12 @@ export function DealDetailPage() {
                   <dd className="min-w-0 truncate text-right text-foreground">{ownerLabel}</dd>
                 </div>
 
-                <div className="py-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <dt className="shrink-0 text-muted-foreground">{t('form.party')}</dt>
-                    <dd className="inline-flex min-w-0 items-center gap-1.5 text-right font-medium text-foreground">
-                      <CompanyAvatar name={deal.partyName} size="xs" />
-                      <span className="truncate">{deal.partyName}</span>
-                    </dd>
-                  </div>
-                  <DealPartyDuplicate deal={deal} canEdit={canEdit} />
+                <div className="flex items-center justify-between gap-3 py-2">
+                  <dt className="shrink-0 text-muted-foreground">{t('form.party')}</dt>
+                  <dd className="inline-flex min-w-0 items-center gap-1.5 text-right font-medium text-foreground">
+                    <CompanyAvatar name={deal.partyName} size="xs" />
+                    <span className="truncate">{deal.partyName}</span>
+                  </dd>
                 </div>
 
                 {currentStage && (
@@ -852,6 +852,8 @@ export function DealDetailPage() {
                   </div>
                 )}
               </dl>
+              <DealPartyDuplicate deal={deal} canEdit={canEdit} />
+              </>
             )}
           </Card>
 

@@ -522,7 +522,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(inlineAddBtn!.textContent).toContain('+ Thêm "ABC"');
 
     // Select existing match Công ty ABC.
-    const matchBtn = container.querySelectorAll('ul button').find((b) => b.textContent.includes('Công ty ABC'));
+    const matchBtn = container.querySelector('ul')?.querySelectorAll('button').find((b) => b.textContent.includes('Công ty ABC'));
     expect(matchBtn).toBeDefined();
     await act(async () => {
       matchBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -668,7 +668,7 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     await act(async () => {
       setControlValue(reasonInput, 'Khách chọn đối thủ');
     });
-    const lostForm = container.querySelector('[data-testid="deal-lost-dialog"] form')!;
+    const lostForm = container.querySelector('[data-testid="deal-lost-dialog"]')!.querySelector('form')!;
     await act(async () => {
       lostForm.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
