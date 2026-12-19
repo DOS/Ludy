@@ -17,7 +17,7 @@ import { runHrChatRemindersSweep, runHrChatSweep } from './hr-chat-sweep.ts';
 import { HR_NOTIFICATION_REMINDERS_SWEEP_MS, runHrNotificationRemindersSweep } from './hr-notification-sweep.ts';
 import { resealSubjectKeys, unopenableSubjectKeysLog } from './subject-key-reseal.ts';
 import type { ExtractClient } from '@ludy/extract-contract';
-import { EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepPeriodClosing } from '@ludy/mod-finance';
+import { DOCUMENT_REQUEST_REMINDER_SWEEP_MS, EINVOICE_DUE_PAGE, FINANCE_NOTIFYING_EVENTS, isMisaChannelProvider, MARKETPLACE_POLL_DUE_PAGE, PERIOD_CLOSING_SWEEP_MS, einvoiceDue, marketplacePollDue, type MarketplaceProvider, type MarketplaceStockWriter, extractAndPropose, readMarketplaceFile, readMarketplaceIncomeFile, importPortalList, readStatementFile, recordExtractionFailure, recordStatementReadFailure, recordPortalListFailure, sweepFinanceDocumentRequestReminders, sweepPeriodClosing } from '@ludy/mod-finance';
 import { SIGN_NOTIFYING_EVENTS } from '@ludy/mod-sign';
 import { ACCOUNT_SWEEP_MS, CHANNEL_AVATAR_SYNC_BATCH_MAX, CHAT_ALERT_TEST_EVENT, CHAT_ALERTING_EVENTS, DIGEST_SWEEP_MS, EVERGREEN_SWEEP_MS, EXTERNAL_SWEEP_MS, FEED_SWEEP_MS, LATE_ID_SWEEP_MS, LISTENING_SWEEP_MS, MAX_EDIT_AUTO_ATTEMPTS, METRICS_SWEEP_MS, NOTIFYING_EVENTS, NOTIFY_WHEN_OFF_EVENT, PUBLISH_STALE_SECONDS, QUEUE_LOW_SWEEP_MS, RECURRING_SWEEP_MS, REMINDER_SWEEP_MS, REPORT_SCHEDULE_SWEEP_MS, runChannelOptionJob, runCommentJob, runPublishJob, runEditJob, runRemoveJob, runThreadJob, sweepAccounts, sweepDigests, sweepEvergreen, sweepExternalPosts, sweepLateIds, sweepMetrics, sweepQueueLow, sweepRecurring, sweepReminders, sweepAssignmentReminders, sweepReportSchedules, REMOVE_READY, REMOVE_SWEEP_MS, REMOVE_WATCH_AFTER_MS, isProvider, runRemoveWatch, sweepRemovals } from '@ludy/mod-social';
 import { runChannelAvatarSyncJob } from './channel-avatar-sync.ts';
@@ -4652,6 +4652,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const closingTimer = deps.runtime.installed('finance') ? setInterval(() => void closingSweep(), PERIOD_CLOSING_SWEEP_MS) : null;
   if (closingTimer) void closingSweep();
 
+  // Document-request 3-day reminder proposals (Wave 6A-1; Refs #10430): hourly internal sweep (zero egress)
+  // queueing human-approved reminder cards for due next_remind_at requests without sending outbound email.
+  let remindingDocRequests = false;
+  const documentRequestReminderSweep = async () => {
+    if (remindingDocRequests) return;
+    remindingDocRequests = true;
+    try {
+      const done = await sweepFinanceDocumentRequestReminders({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (done.queued > 0) console.log(`[finance-document-request-reminders] queued ${done.queued} reminder(s) across ${done.orgs} org(s)`);
+    } catch (error) {
+      console.error('[finance-document-request-reminders] sweep', error instanceof Error ? error.name : 'error');
+    } finally {
+      remindingDocRequests = false;
+    }
+  };
+  const documentRequestReminderTimer = deps.runtime.installed('finance')
+    ? setInterval(() => void documentRequestReminderSweep(), DOCUMENT_REQUEST_REMINDER_SWEEP_MS)
+    : null;
+  if (documentRequestReminderTimer) void documentRequestReminderSweep();
+
   // Scheduled client report mail (#704): every 5 minutes, the schedules due queue their mails (sent by the mail queue).
   let reporting = false;
   const reportSweep = async () => {
@@ -7041,6 +7061,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     clearInterval(mcpEngageReadsNoticeTimer);
     clearInterval(securityTimer);
     if (closingTimer) clearInterval(closingTimer);
+    if (documentRequestReminderTimer) clearInterval(documentRequestReminderTimer);
     if (reportTimer) clearInterval(reportTimer);
     if (feedTimer) clearInterval(feedTimer);
     if (listeningTimer) clearInterval(listeningTimer);

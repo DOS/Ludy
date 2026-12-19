@@ -1,5 +1,5 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
-import { type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
+import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResult, type MessengerMessageSendResult } from '@ludy/kernel-contract';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
@@ -513,6 +513,7 @@ import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
 import { explainRecurringSalesBrief, recurringSalesBriefAi } from './finance-recurring-sales-ai.ts';
+import { documentRequestAssistAi, explainDocumentRequestAssist } from './finance-document-request-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
 import { MonthEndReportCache } from './finance-month-end-cache.ts';
@@ -1366,6 +1367,12 @@ export function createRpcHandler(
   );
   const financeRecurringSalesBriefAi = recurringSalesBriefAi(
     conversationReader?.recurringSalesBrief ? { recurringSalesBrief: conversationReader.recurringSalesBrief.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const financeDocumentRequestAssistAi = documentRequestAssistAi(
+    conversationReader?.documentRequestAssist
+      ? { documentRequestAssist: conversationReader.documentRequestAssist.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
@@ -8159,6 +8166,21 @@ export function createRpcHandler(
       ),
       byBankLines: os.financeDocumentRequests.byBankLines.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.document_request.by_bank_lines', input, { actor, orgId })),
+      ),
+      matchCandidates: os.financeDocumentRequests.matchCandidates.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<DocumentRequestMatchCandidatesResult>(
+            'finance.document_request.match_candidates',
+            input,
+            { actor, orgId },
+          );
+          const assistAi = await withKillSwitchOff(runtime, { actor, orgId }, financeDocumentRequestAssistAi);
+          const lyAssist = await explainDocumentRequestAssist(assistAi, orgId, actor.userId, result, input.language ?? 'vi');
+          return { ...result, lyAssist };
+        }),
+      ),
+      approveMatch: os.financeDocumentRequests.approveMatch.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.document_request.approve_match', input, { actor, orgId })),
       ),
     },
     financeBalanceConfirmations: {

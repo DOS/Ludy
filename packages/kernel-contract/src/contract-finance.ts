@@ -656,6 +656,7 @@ import {
   zDocumentRequestCreateResult,
   zDocumentRequestCancelInput,
   zDocumentRequestRemindInput,
+  zDocumentRequestRemindResult,
   zDocumentRequestLinkRotateInput,
   zDocumentRequestLinkRotateResult,
   zDocumentRequestLinkRevokeInput,
@@ -664,6 +665,10 @@ import {
   zDocumentRequestRow,
   zDocumentRequestByBankLinesInput,
   zDocumentRequestByBankLineRow,
+  zDocumentRequestMatchCandidatesInput,
+  zDocumentRequestMatchCandidatesResult,
+  zDocumentRequestApproveMatchInput,
+  zDocumentRequestApproveMatchResult,
 } from './finance-document-request.ts';
 import {
   zBalanceConfirmationCancelInput,
@@ -685,11 +690,13 @@ export const financeContractParts = {
   documentRequests: {
     create: oc.input(zDocumentRequestCreateInput).output(zDocumentRequestCreateResult),
     cancel: oc.input(zDocumentRequestCancelInput).output(z.object({ success: z.boolean() })),
-    remind: oc.input(zDocumentRequestRemindInput).output(z.object({ success: z.boolean() })),
+    remind: oc.input(zDocumentRequestRemindInput).output(zDocumentRequestRemindResult),
     linkRotate: oc.input(zDocumentRequestLinkRotateInput).output(zDocumentRequestLinkRotateResult),
     linkRevoke: oc.input(zDocumentRequestLinkRevokeInput).output(zDocumentRequestLinkRevokeResult),
     list: oc.input(zDocumentRequestListInput).output(z.array(zDocumentRequestRow)),
     byBankLines: oc.input(zDocumentRequestByBankLinesInput).output(z.array(zDocumentRequestByBankLineRow)),
+    matchCandidates: oc.input(zDocumentRequestMatchCandidatesInput).output(zDocumentRequestMatchCandidatesResult),
+    approveMatch: oc.input(zDocumentRequestApproveMatchInput).output(zDocumentRequestApproveMatchResult),
   },
   balanceConfirmations: {
     create: oc.input(zBalanceConfirmationCreateInput).output(zBalanceConfirmationCreateResult),

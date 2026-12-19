@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { sql } from 'kysely';
 import { defineQuery } from '@ludy/kernel-runtime';
-import { type FinanceBooksHealthResult, vietnamMonth, zFinanceBooksHealthInput } from '@ludy/kernel-contract';
+import { type FinanceBooksHealthResult, vietnamMonth, vietnamToday, zFinanceBooksHealthInput } from '@ludy/kernel-contract';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { financeMonthClose } from './month-close.ts';
@@ -15,6 +16,8 @@ export interface BooksHealthSignals {
   pendingProposals: number;
   taxRiskBlockers: number;
   monthCloseReadiness: number;
+  receivedPendingReview?: number;
+  overdueCount?: number;
 }
 
 export function computeBooksHealth(signals: BooksHealthSignals, locale: 'en' | 'vi' = 'vi'): FinanceBooksHealthResult {
@@ -90,6 +93,8 @@ export function computeBooksHealth(signals: BooksHealthSignals, locale: 'en' | '
       text,
       topKey,
     },
+    receivedPendingReview: signals.receivedPendingReview ?? 0,
+    overdueCount: signals.overdueCount ?? 0,
   };
 }
 
@@ -131,12 +136,41 @@ export const financeBooksHealthSummary = defineQuery({
       ? purchaseSummary.missing + purchaseSummary.amountMismatch
       : 0;
 
+    // Active missing-document request counts (Wave 6A-1; Refs #10430): strictly scoped by org_id + legal_entity_id.
+    const today = vietnamToday();
+    const { rows: docReqRows } = await sql<{ received_pending_review: string; overdue_count: string }>`
+      SELECT
+        COALESCE((
+          SELECT pg_catalog.count(*)
+          FROM ludy_finance.document_request_item i
+          JOIN ludy_finance.document_request r
+            ON r.org_id = i.org_id AND r.id = i.request_id
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.legal_entity_id = ${legalEntityId}::uuid
+            AND r.status IN ('draft', 'sent', 'partially_received')
+            AND i.status IN ('pending', 'received')
+            AND (pg_catalog.cardinality(i.received_file_ids) > 0 OR pg_catalog.cardinality(r.general_file_ids) > 0)
+        ), 0)::text AS received_pending_review,
+        COALESCE((
+          SELECT pg_catalog.count(*)
+          FROM ludy_finance.document_request r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.legal_entity_id = ${legalEntityId}::uuid
+            AND r.status IN ('draft', 'sent', 'partially_received')
+            AND r.due_date < ${today}::date
+        ), 0)::text AS overdue_count
+    `.execute(ctx.trx);
+    const receivedPendingReview = Number.parseInt(docReqRows[0]?.received_pending_review ?? '0', 10) || 0;
+    const overdueCount = Number.parseInt(docReqRows[0]?.overdue_count ?? '0', 10) || 0;
+
     const result = computeBooksHealth({
       unmatchedBankLines,
       missingPurchaseInvoices,
       pendingProposals,
       taxRiskBlockers,
       monthCloseReadiness,
+      receivedPendingReview,
+      overdueCount,
     });
 
     result.month = currentMonth;
