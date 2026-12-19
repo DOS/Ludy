@@ -27489,6 +27489,7 @@ export const en = {
       projects_okr_delivery_brief: 'Summarizing company OKR delivery risks from linked projects with {gm}',
       projects_cash_gap_brief: 'Analyzing milestone cash gaps and revenue-at-risk alerts with {gm}',
       projects_retainer_advisor: 'Evaluating retainer hours burn and renewal readiness with {gm}',
+      projects_mobile_daily_brief: 'Summarizing daily Teamwork priorities and risk alerts on mobile with {gm}',
       projects_cycle_summary: 'Summarizing a project cycle from counts, story points, and velocity',
       projects_tasks_from_note: 'Proposing project tasks from a note',
       projects_tasks_from_source: 'Proposing project tasks from a note, meeting, or conversation',
