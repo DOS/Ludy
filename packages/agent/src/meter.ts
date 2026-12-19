@@ -271,6 +271,8 @@ export const AI_FEATURES = {
   'projects.handover_retro_draft': 'projects',
   // Vy's on-demand SOP Playbook Bottleneck & Improvement Advisor (#10201, Wave 31B Slice 3): proposal-only, caller-RLS Wiki SOP gating (ADR-0037), <<< >>> fenced SOP markdown and step titles, link/injection guards, 100% deterministic AI-off fallback.
   'projects.sop_advisor': 'projects',
+  // Vy's on-demand Project Expense Cost & Receipt Auditor (#10308, Wave 32C Slice 3): read-only, manager-gated, <<< >>> fenced expense titles/vendors/notes, deterministic decimal.js metrics & flags, fail-closed verifier + 100% deterministic AI-off fallback.
+  'projects.expense_cost_audit': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.

@@ -693,6 +693,27 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectExpenseCostAudit: async () => ({
+      output: {
+        summary:
+          'Du an Cong thanh toan SME co 2 khoan chi phi tong 15.000.000 VND, trong do 1 khoan 5.000.000 VND qua 7 ngay chua gui phieu chi.',
+        highlights: [
+          'Khoan Phi server thang 12 tri gia 5.000.000 VND da 14 ngay chua gui de xuat phieu chi.',
+          'Co 1 khoan thu ho 5.000.000 VND chua lap hoa don nhap cho khach hang.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'propose_finance_voucher',
+            priority: 'high',
+            flagCode: 'OVERDUE_UNBOOKED_VOUCHER',
+            citedExpenseIds: ['01900000-0000-7000-8000-000000000991'],
+            label: 'Gui de xuat phieu chi cho khoan qua han',
+            rationale: 'Ra soat chung tu khoan 5.000.000 VND da qua 7 ngay de gui duyet.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [

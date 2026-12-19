@@ -79,6 +79,19 @@ import {
   projectExpenseResetRejectedProposal,
 } from './expense-finance-handoff.ts';
 import {
+  EXPENSE_AUDIT_OVERDUE_DAYS,
+  daysBetweenIsoDates,
+  projectExpenseCostAuditQueries,
+  projectExpenseCostAuditSource,
+  type ProjectExpenseCostAuditSource,
+} from './expense-cost-audit.ts';
+export {
+  EXPENSE_AUDIT_OVERDUE_DAYS,
+  daysBetweenIsoDates,
+  projectExpenseCostAuditSource,
+  type ProjectExpenseCostAuditSource,
+};
+import {
   projectRetainerAdvisorInputs,
   projectRetainerCommands,
   projectRetainerQueries,
@@ -982,6 +995,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
   ...projectExpenseFinanceHandoffQueries,
+  ...projectExpenseCostAuditQueries,
   ...projectRetainerQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,

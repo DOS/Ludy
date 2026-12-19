@@ -207,6 +207,8 @@ import {
   zProjectTimeSummaryResult,
   zProjectTimeUnmarkBilledInput,
   zProjectTimeUnmarkBilledResult,
+  zProjectExpenseCostAuditInput,
+  zProjectExpenseCostAuditResult,
   zProjectExpenseCreateInput,
   zProjectExpenseCreatePassthroughInvoiceDraftInput,
   zProjectExpenseCreatePassthroughInvoiceDraftResult,
@@ -1504,6 +1506,9 @@ export const projectsContract = {
     liveFinanceStatus: oc
       .input(zProjectExpenseLiveFinanceStatusInput)
       .output(zProjectExpenseLiveFinanceStatusResult),
+    vyCostAudit: oc
+      .input(zProjectExpenseCostAuditInput)
+      .output(zProjectExpenseCostAuditResult),
   },
   handoverPack: {
     generateDraft: oc
