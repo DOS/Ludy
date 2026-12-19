@@ -39232,6 +39232,7 @@ export const en = {
       PROCEDURE_RESULT_GONE: 'This procedure is gone or was not finished. Ask Vy to write it again.',
       PROCEDURE_RESULT_INVALID: 'This procedure cannot be read. Ask Vy to write it again.',
       PROCEDURE_ALREADY_SAVED: 'This procedure is already saved as a note.',
+      PROCEDURE_TOO_LONG: 'The transcript is too long for Vy to read in one go.',
       CATCH_UP_OFF: 'Vy catch-up for missed meetings is not turned on on this system.',
       CATCH_UP_BUSY: 'Vy is busy writing a catch-up. Try again in a few minutes.',
       CATCH_UP_NOT_PUBLISHED: 'The meeting minutes are not shared yet.',

@@ -39254,6 +39254,7 @@ export const vi = {
       PROCEDURE_RESULT_GONE: 'Quy trình này không còn nữa hoặc chưa viết xong. Hãy nhờ Vy viết lại.',
       PROCEDURE_RESULT_INVALID: 'Không đọc được quy trình này. Hãy nhờ Vy viết lại.',
       PROCEDURE_ALREADY_SAVED: 'Quy trình này đã được lưu thành ghi chú rồi.',
+      PROCEDURE_TOO_LONG: 'Bản ghi lời nói quá dài để Vy đọc một lần.',
       CATCH_UP_OFF: 'Hệ thống này chưa bật tính năng cập nhật nhanh bằng Vy.',
       CATCH_UP_BUSY: 'Vy đang bận tóm tắt nhanh cuộc họp khác. Hãy thử lại sau vài phút.',
       CATCH_UP_NOT_PUBLISHED: 'Biên bản cuộc họp chưa được chia sẻ.',
