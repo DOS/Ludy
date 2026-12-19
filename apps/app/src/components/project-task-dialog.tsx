@@ -88,6 +88,8 @@ import { taskDueDay, taskDueFromDay } from '../lib/agents.ts';
 import * as apiModule from '../lib/api.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
+import { useMessengerAppEnabled } from '../lib/cross-app-modules.ts';
+import { messengerObjectThreadPath } from '../lib/messenger.ts';
 import { isSameOrgContext, readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import {
   draftFromProjectMetaFieldValue,
@@ -566,6 +568,7 @@ export function EditProjectTaskPanel({
   const tt = useTranslations('tasks');
   const tc = useTranslations('common');
   const rootAssignee = useRootAssigneeLabel();
+  const messengerEnabled = useMessengerAppEnabled();
   const tz = browserTimeZone();
   const formId = useId();
 
@@ -1043,6 +1046,17 @@ export function EditProjectTaskPanel({
           >
             {t('modals.openFullPage')}
           </Link>
+          {messengerEnabled && (
+            <Link
+              to={messengerObjectThreadPath(slug, 'task', task.id) as never}
+              aria-label={t('messenger.discussTaskAria')}
+              data-testid="edit-task-discuss-messenger-link"
+              className="inline-flex max-md:min-h-11 items-center gap-1 rounded text-xs text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <NavIcon name="messenger" className="size-3.5 shrink-0" />
+              <span>{t('messenger.discuss')}</span>
+            </Link>
+          )}
         </span>
       }
       wide

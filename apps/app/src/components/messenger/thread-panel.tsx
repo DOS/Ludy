@@ -2,10 +2,16 @@
 // Thread side panel and object-linked thread view for Ludy Messenger (#9639, Refs #9274).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { useEffect, useMemo } from 'react';
 import { useTranslations } from 'use-intl';
-import type { MessengerMessageListResult, MessengerMessageView } from '@ludy/kernel-contract';
+import type {
+  MessengerMessageListResult,
+  MessengerMessageView,
+  ProjectMessengerCardPreviewCard,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
@@ -25,12 +31,19 @@ export interface MessengerThreadPanelProps {
   memberNames: ReadonlyMap<string, string>;
   canApprove: boolean;
   canSend: boolean;
+  canCreateTask?: boolean;
+  canSaveNote?: boolean;
+  projectsEnabled?: boolean;
+  cardPreviews?: ReadonlyMap<string, ProjectMessengerCardPreviewCard | null>;
   canUseVy: boolean;
   permissionsLoaded: boolean;
   aiStatus: AiAvailabilityStatus;
   live: boolean;
   onClose: () => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
+  onCreateTask?: (message: MessengerMessageView) => void;
+  onSaveThreadNote?: (rootMessageId: string) => void;
+  onThreadRepliesChange?: (replies: readonly MessengerMessageView[]) => void;
   onEditMessage: (messageId: string, body: string) => void;
   onDeleteMessage: (messageId: string) => void;
   onApprovalDecided: (outcome: 'approved' | 'rejected', title: string) => void;
@@ -47,12 +60,19 @@ export function MessengerThreadPanel({
   memberNames,
   canApprove,
   canSend,
+  canCreateTask = false,
+  canSaveNote = false,
+  projectsEnabled = false,
+  cardPreviews,
   canUseVy,
   permissionsLoaded,
   aiStatus,
   live,
   onClose,
   onToggleReaction,
+  onCreateTask,
+  onSaveThreadNote,
+  onThreadRepliesChange,
   onEditMessage,
   onDeleteMessage,
   onApprovalDecided,
@@ -110,9 +130,17 @@ export function MessengerThreadPanel({
     }),
   );
 
-  const replies = (repliesQuery.data?.items ?? []).toSorted((a, b) =>
-    a.createdAt.localeCompare(b.createdAt),
+  const replies = useMemo(
+    () => (repliesQuery.data?.items ?? []).toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    [repliesQuery.data?.items],
   );
+
+  useEffect(() => {
+    onThreadRepliesChange?.(replies);
+    return () => {
+      onThreadRepliesChange?.([]);
+    };
+  }, [replies, onThreadRepliesChange]);
 
   return (
     <aside
@@ -137,17 +165,33 @@ export function MessengerThreadPanel({
             </div>
           ) : null}
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onClose}
-          aria-label={t('close')}
-          className="min-h-11 min-w-11 px-2.5 text-xs motion-reduce:transition-none md:min-h-8 md:min-w-8"
-          data-testid="messenger-thread-close"
-        >
-          ✕
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {canSaveNote && onSaveThreadNote ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onSaveThreadNote(parentMessage.id)}
+              aria-label={t('saveAsNote')}
+              className="min-h-11 gap-1 px-2 text-xs motion-reduce:transition-none md:min-h-8"
+              data-testid="messenger-thread-save-note-trigger"
+            >
+              <NavIcon name="notes" className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('saveAsNote')}</span>
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onClose}
+            aria-label={t('close')}
+            className="min-h-11 min-w-11 px-2.5 text-xs motion-reduce:transition-none md:min-h-8 md:min-w-8"
+            data-testid="messenger-thread-close"
+          >
+            ✕
+          </Button>
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -161,8 +205,12 @@ export function MessengerThreadPanel({
             canApprove={canApprove}
             canReact={canSend}
             canModify={canSend}
+            canCreateTask={canCreateTask}
+            projectsEnabled={projectsEnabled}
+            cardPreviews={cardPreviews}
             hideThreadButton
             onToggleReaction={onToggleReaction}
+            onCreateTask={onCreateTask}
             onEditMessage={onEditMessage}
             onDeleteMessage={onDeleteMessage}
             onApprovalDecided={onApprovalDecided}
@@ -188,8 +236,12 @@ export function MessengerThreadPanel({
                 canApprove={canApprove}
                 canReact={canSend}
                 canModify={canSend}
+                canCreateTask={canCreateTask}
+                projectsEnabled={projectsEnabled}
+                cardPreviews={cardPreviews}
                 hideThreadButton
                 onToggleReaction={onToggleReaction}
+                onCreateTask={onCreateTask}
                 onEditMessage={onEditMessage}
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}

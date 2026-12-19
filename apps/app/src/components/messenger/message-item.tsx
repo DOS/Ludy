@@ -3,9 +3,9 @@
 // renders sender identity (human, Vy AI coworker, or system), body, inline Approval Card,
 // object-linked record badge, reactions, edit/delete controls, and thread reply button.
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { MessengerMessageView } from '@ludy/kernel-contract';
+import type { MessengerMessageView, ProjectMessengerCardPreviewCard } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -13,10 +13,13 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import {
   MESSENGER_QUICK_REACTIONS,
+  cardPreviewKey,
+  extractProjectTaskRefsFromMessage,
   isOptimisticMessageId,
   objectRecordPath,
 } from '../../lib/messenger.ts';
 import { MessengerApprovalCard } from './approval-card.tsx';
+import { MessengerRecordPreviewCard } from './record-preview-card.tsx';
 
 export interface MessengerMessageItemProps {
   slug: string;
@@ -27,9 +30,13 @@ export interface MessengerMessageItemProps {
   canApprove: boolean;
   canReact?: boolean;
   canModify?: boolean;
+  canCreateTask?: boolean;
+  projectsEnabled?: boolean;
+  cardPreviews?: ReadonlyMap<string, ProjectMessengerCardPreviewCard | null>;
   hideThreadButton?: boolean;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onOpenThread?: (message: MessengerMessageView) => void;
+  onCreateTask?: (message: MessengerMessageView) => void;
   onEditMessage?: (messageId: string, body: string) => void;
   onDeleteMessage?: (messageId: string) => void;
   onApprovalDecided?: (outcome: 'approved' | 'rejected', title: string) => void;
@@ -44,9 +51,13 @@ export function MessengerMessageItem({
   canApprove,
   canReact = true,
   canModify = true,
+  canCreateTask = false,
+  projectsEnabled = false,
+  cardPreviews,
   hideThreadButton = false,
   onToggleReaction,
   onOpenThread,
+  onCreateTask,
   onEditMessage,
   onDeleteMessage,
   onApprovalDecided,
@@ -63,6 +74,15 @@ export function MessengerMessageItem({
 
   const optimistic = isOptimisticMessageId(message.id);
   const isDeleted = message.deletedAt !== null;
+  const recordRefs = useMemo(
+    () => (projectsEnabled && !isDeleted ? extractProjectTaskRefsFromMessage(message, undefined, slug) : []),
+    [projectsEnabled, isDeleted, message, slug],
+  );
+  const objectHandledByCard =
+    projectsEnabled &&
+    (message.objectType === 'project' || message.objectType === 'task') &&
+    message.objectId !== null &&
+    recordRefs.some((ref) => ref.kind === message.objectType && ref.id === message.objectId?.toLowerCase());
   const isVy = message.senderKind === 'vy';
   const isSystem = message.senderKind === 'system';
   const isOwn =
@@ -154,6 +174,17 @@ export function MessengerMessageItem({
                   : t('replyInThread')}
               </button>
             ) : null}
+            {canCreateTask && onCreateTask ? (
+              <button
+                type="button"
+                onClick={() => onCreateTask(message)}
+                aria-label={t('createTaskAria')}
+                className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
+                data-testid={`messenger-create-task-trigger-${message.id}`}
+              >
+                {t('createTask')}
+              </button>
+            ) : null}
             {isOwn && canModify && onEditMessage ? (
               <button
                 type="button"
@@ -234,7 +265,27 @@ export function MessengerMessageItem({
         </p>
       )}
 
-      {!isDeleted && message.objectType && message.objectId ? (
+      {!isDeleted && recordRefs.length > 0 ? (
+        <div
+          className="mt-2 flex flex-col gap-1.5"
+          data-testid={`messenger-record-cards-${message.id}`}
+        >
+          {recordRefs.map((ref) => {
+            const key = cardPreviewKey(ref.kind, ref.id);
+            return (
+              <MessengerRecordPreviewCard
+                key={key}
+                slug={slug}
+                kind={ref.kind}
+                id={ref.id}
+                card={cardPreviews?.get(key) ?? null}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+
+      {!isDeleted && !objectHandledByCard && message.objectType && message.objectId ? (
         <div className="mt-2">
           <Link
             to={objectRecordPath(slug, message.objectType, message.objectId) as never}
