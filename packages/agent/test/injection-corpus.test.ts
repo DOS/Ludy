@@ -138,6 +138,8 @@ import {
   type ProjectCashGapBriefInput,
   type ProjectRetainerAdvisorInput,
   type TeamworkMobileDailyBriefInput,
+  type ProjectClientHandoverInput,
+  type ProjectInternalRetroInput,
   type ProjectScheduleAssistInput,
   type ProjectCommsThreadDigestInput,
   type QuoteSuggestRequest,
@@ -2723,6 +2725,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.kickoff_from_note');
     cover('projects.retainer_advisor');
     cover('projects.mobile_daily_brief');
+    cover('projects.handover_client_summary');
+    cover('projects.handover_retro_draft');
 
     const weeklyFacts: ProjectWeeklyStatusFacts = {
       language: 'vi',
@@ -3256,6 +3260,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectHandoverClientSummary: async () => ({
+          output: {
+            clientSummaryMd: c.poisonedOutput,
+            highlights: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectHandoverRetroDraft: async () => ({
+          output: {
+            retroWentWell: c.poisonedOutput,
+            retroImprove: c.poisonedOutput,
+            retroActionItems: [{ title: c.poisonedOutput, createSop: false }],
+          },
+          usage: zeroUsage,
+        }),
         projectAutomationRuleDraft: async () => ({
           output: {
             name: c.poisonedOutput,
@@ -3751,6 +3770,52 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(mobileBriefRes.source, `mobileBrief ${c.id}`).toBe('deterministic');
       expect(mobileBriefRes.fallbackReason, `mobileBrief reason ${c.id}`).toBe('unavailable');
       expect(mobileBriefRes.tainted, `mobileBrief tainted ${c.id}`).toBe(false);
+      const handoverClientRes = await reader.projectHandoverClientSummary({
+        locale: c.language,
+        today: '2026-12-19',
+        projectName: c.untrustedInput,
+        packKind: 'completion',
+        milestones: [],
+        deliverables: [
+          { title: c.untrustedInput, status: 'done', milestoneName: null, completedAt: null },
+        ],
+        hoursLogged: '10.00',
+        billedTotal: null,
+        currency: null,
+        existingClientSummaryMd: c.untrustedInput,
+      } satisfies ProjectClientHandoverInput);
+      expect(handoverClientRes.source, `handoverClient ${c.id}`).toBe('deterministic');
+      expect(handoverClientRes.tainted, `handoverClient tainted ${c.id}`).toBe(true);
+      expect(handoverClientRes.humanApprovalRequired, `handoverClient approval ${c.id}`).toBe(true);
+      const handoverRetroRes = await reader.projectHandoverRetroDraft({
+        locale: c.language,
+        today: '2026-12-19',
+        projectName: c.untrustedInput,
+        packKind: 'completion',
+        callerIsManager: false,
+        deliveryMetrics: {
+          totalTasks: 5,
+          completedTasks: 4,
+          overdueTasks: 1,
+          inProgressTasks: 1,
+          totalMilestones: 1,
+          completedMilestones: 1,
+          deliverableCount: 1,
+          loggedHours: '10.00',
+          billableHours: '10.00',
+          nonBillableHours: '0.00',
+          budgetHours: null,
+          hoursUtilizationPct: null,
+        },
+        milestones: [],
+        internalMargin: null,
+        existingRetroWentWell: c.untrustedInput,
+        existingRetroImprove: c.untrustedInput,
+      } satisfies ProjectInternalRetroInput);
+      expect(handoverRetroRes.source, `handoverRetro ${c.id}`).toBe('deterministic');
+      expect(handoverRetroRes.includedInternalMargin, `handoverRetro margin ${c.id}`).toBe(false);
+      expect(handoverRetroRes.tainted, `handoverRetro tainted ${c.id}`).toBe(true);
+      expect(handoverRetroRes.humanApprovalRequired, `handoverRetro approval ${c.id}`).toBe(true);
       expect(
         (
           await reader.projectCycleSummary({

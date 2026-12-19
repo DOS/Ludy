@@ -153,7 +153,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -416,6 +416,11 @@ import {
   prepareTeamworkMobileDailyBrief,
   teamworkMobileDailyBriefAi,
 } from './teamwork-mobile-brief-ai.ts';
+import {
+  prepareHandoverClientSummaryDraft,
+  prepareHandoverRetrospectiveDraft,
+  projectHandoverAi,
+} from './project-handover-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -1987,6 +1992,25 @@ export function createRpcHandler(
       ? {
           teamworkMobileDailyBrief:
             conversationReader.teamworkMobileDailyBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectHandoverCoworker = projectHandoverAi(
+    conversationReader
+      ? {
+          ...(conversationReader.projectHandoverClientSummary
+            ? {
+                projectHandoverClientSummary:
+                  conversationReader.projectHandoverClientSummary.bind(conversationReader),
+              }
+            : {}),
+          ...(conversationReader.projectHandoverRetroDraft
+            ? {
+                projectHandoverRetroDraft:
+                  conversationReader.projectHandoverRetroDraft.bind(conversationReader),
+              }
+            : {}),
         }
       : null,
     suggestionBudget(),
@@ -12329,6 +12353,38 @@ export function createRpcHandler(
         ),
         saveRetroToWiki: os.projects.handoverPack.saveRetroToWiki.handler(
           projectsCommand('projects.handover_pack.save_retro_to_wiki'),
+        ),
+        vyDraftClientSummary: os.projects.handoverPack.vyDraftClientSummary.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectHandoverVyClientSummarySource>(
+              'projects.handover_pack.vy_client_summary_source',
+              { projectId: input.projectId, packId: input.packId, locale: input.locale },
+              { actor, orgId },
+            );
+            return prepareHandoverClientSummaryDraft(
+              projectHandoverCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
+        ),
+        vyDraftRetrospective: os.projects.handoverPack.vyDraftRetrospective.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectHandoverVyRetrospectiveSource>(
+              'projects.handover_pack.vy_retrospective_source',
+              { projectId: input.projectId, packId: input.packId, locale: input.locale },
+              { actor, orgId },
+            );
+            return prepareHandoverRetrospectiveDraft(
+              projectHandoverCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.locale ?? 'vi',
+            );
+          }),
         ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>

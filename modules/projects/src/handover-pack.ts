@@ -21,6 +21,8 @@ import {
   zProjectHandoverPackSaveRetroToWikiInput,
   zProjectHandoverPackSnapshot,
   zProjectHandoverPackUpdateInput,
+  zProjectHandoverPackVyDraftClientSummaryInput,
+  zProjectHandoverPackVyDraftRetrospectiveInput,
   type ProjectHandoverPack,
   type ProjectHandoverPackKind,
   type ProjectHandoverPackListResult,
@@ -41,6 +43,7 @@ import { Decimal, money } from '@ludy/l10n-vn';
 import { projectsManifest } from './manifest.ts';
 import { loadProjectMilestones } from './milestones.ts';
 import { buildProjectRetainerStatus } from './retainer.ts';
+import { loadProjectsAiMeta } from './roadmap.ts';
 import {
   READERS,
   WRITERS,
@@ -1391,6 +1394,377 @@ export const projectHandoverPackSaveRetroToWiki = defineCommand({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Wave 31C Slice 3 (#10195): Read-only @Vy source queries (strict dual isolation)
+// ---------------------------------------------------------------------------
+
+export interface ProjectHandoverVyClientMilestoneFact {
+  name: string;
+  status: string;
+  targetDate: string | null;
+  completedAt: string | null;
+  progressPct: number;
+}
+
+export interface ProjectHandoverVyClientDeliverableFact {
+  title: string;
+  status: string;
+  milestoneName: string | null;
+  completedAt: string | null;
+}
+
+/** Strictly client-safe source payload: zero internalMargin, budget caps, expenses, retro, or private notes. */
+export interface ProjectHandoverVyClientSummarySource {
+  projectId: string;
+  packId: string;
+  packKind: ProjectHandoverPackKind;
+  projectName: string;
+  milestones: ProjectHandoverVyClientMilestoneFact[];
+  deliverables: ProjectHandoverVyClientDeliverableFact[];
+  hoursLogged: string;
+  billableHours: string;
+  billedTotal: string | null;
+  currency: string | null;
+  existingClientSummaryMd: string;
+  todayVn: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export interface ProjectHandoverVyRetroMilestoneMetric {
+  name: string;
+  status: string;
+  targetDate: string | null;
+  completedAt: string | null;
+  totalTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  varianceDays: number | null;
+}
+
+export interface ProjectHandoverVyRetroMarginFact {
+  revenueAmount: string | null;
+  laborCostAmount: string;
+  expenseAmount: string;
+  totalCostAmount: string;
+  marginAmount: string | null;
+  marginPct: string | null;
+  currency: string;
+}
+
+/** Internal-only source payload: delivery metrics + manager-gated internalMargin; zero private notes (ADR-0037). */
+export interface ProjectHandoverVyRetrospectiveSource {
+  projectId: string;
+  packId: string;
+  packKind: ProjectHandoverPackKind;
+  projectName: string;
+  callerIsManager: boolean;
+  deliveryMetrics: {
+    totalTasks: number;
+    completedTasks: number;
+    overdueTasks: number;
+    inProgressTasks: number;
+    totalMilestones: number;
+    completedMilestones: number;
+    deliverableCount: number;
+    loggedHours: string;
+    billableHours: string;
+    nonBillableHours: string;
+    budgetHours: string | null;
+    hoursUtilizationPct: string | null;
+  };
+  milestones: ProjectHandoverVyRetroMilestoneMetric[];
+  internalMargin: ProjectHandoverVyRetroMarginFact | null;
+  existingRetroWentWell: string;
+  existingRetroImprove: string;
+  todayVn: string;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+function calendarDayDiff(fromIso: string, toIsoDay: string): number | null {
+  const fromMs = Date.parse(`${fromIso.slice(0, 10)}T00:00:00Z`);
+  const toMs = Date.parse(`${toIsoDay.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return null;
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+/**
+ * Strictly client-safe read-only source query for Flow 1 (@Vy client handover narrative).
+ * Never selects retro columns, never reads expenses/cost rates/private notes, always redacts internalMargin,
+ * and re-verifies deliverables against from_meeting exclusion.
+ */
+export const projectHandoverPackVyClientSummarySource = defineQuery({
+  name: 'projects.handover_pack.vy_client_summary_source',
+  input: zProjectHandoverPackVyDraftClientSummaryInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectHandoverVyClientSummarySource> => {
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId);
+    const [row, aiMeta] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project_handover_pack')
+        .select(['id', 'project_id', 'kind', 'snapshot_json', 'client_summary_md', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.packId)
+        .executeTakeFirst(),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+    if (!row) throw packNotFound();
+
+    // Always pass isManager = false so internalMargin is structurally redacted on client summary reads.
+    const snapshot = parseSnapshot(row.snapshot_json, row, false);
+
+    // Defense-in-depth: re-verify every snapshot deliverable against live from_meeting flags and client_title.
+    const portalTaskIds = snapshot.portal.deliverables.map((d) => d.portalTaskId);
+    const safeTitleByPortalTaskId = new Map<string, { allowed: boolean; title: string | null }>();
+    if (portalTaskIds.length > 0) {
+      const { rows: liveRows } = await sql<{
+        id: string;
+        client_title: string | null;
+        from_meeting: boolean;
+      }>`
+        SELECT
+          pt.id,
+          pt.client_title,
+          COALESCE((
+            pg_catalog.jsonb_typeof(t.source_ref) = 'object'
+            AND (
+              pg_catalog.left(t.source_ref ->> 'type', 9) = 'meetings.'
+              OR pg_catalog.left(t.source_ref ->> 'via', 9) = 'meetings.'
+              OR (
+                t.source_ref ->> 'type' = 'projects.roadmap_item'
+                AND EXISTS (
+                  SELECT 1
+                  FROM ludy_projects.roadmap_signal rs
+                  WHERE rs.org_id = t.org_id
+                    AND rs.roadmap_item_id = CASE
+                      WHEN t.source_ref ->> 'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (t.source_ref ->> 'id')::uuid
+                    END
+                    AND rs.source_type = 'meetings.meeting'
+                )
+              )
+            )
+          ), false) AS from_meeting
+        FROM ludy_projects.portal_task pt
+        LEFT JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND pt.project_id = ${project.id}::uuid
+          AND pt.id = ANY(${portalTaskIds}::uuid[])`.execute(ctx.trx);
+      for (const live of liveRows) {
+        const cleanClientTitle = live.client_title?.trim() ?? null;
+        safeTitleByPortalTaskId.set(live.id, {
+          allowed: cleanClientTitle !== null || !live.from_meeting,
+          title: cleanClientTitle,
+        });
+      }
+    }
+
+    const milestones: ProjectHandoverVyClientMilestoneFact[] = snapshot.milestones.map((m) => ({
+      name: m.name,
+      status: m.status,
+      targetDate: m.dueOn,
+      completedAt: m.acceptedAt ? m.acceptedAt.slice(0, 10) : null,
+      progressPct: m.taskCount > 0 ? Math.round((m.doneTaskCount / m.taskCount) * 100) : m.status === 'completed' ? 100 : 0,
+    }));
+
+    const deliverables: ProjectHandoverVyClientDeliverableFact[] = [];
+    for (const d of snapshot.portal.deliverables) {
+      const check = safeTitleByPortalTaskId.get(d.portalTaskId);
+      if (check && !check.allowed) continue;
+      const title = check?.title ?? d.title;
+      deliverables.push({
+        title,
+        status: d.taskStatus ?? 'done',
+        milestoneName: null,
+        completedAt: null,
+      });
+    }
+
+    return {
+      projectId: project.id,
+      packId: row.id,
+      packKind: row.kind,
+      projectName: snapshot.project.name || project.name,
+      milestones,
+      deliverables,
+      hoursLogged: snapshot.hours.totalLoggedHours,
+      billableHours: snapshot.hours.billableHours,
+      billedTotal:
+        snapshot.budget && new Decimal(snapshot.budget.invoicedAmount).gt(0)
+          ? snapshot.budget.invoicedAmount
+          : null,
+      currency:
+        snapshot.budget && new Decimal(snapshot.budget.invoicedAmount).gt(0)
+          ? snapshot.budget.currency
+          : null,
+      existingClientSummaryMd: row.client_summary_md,
+      todayVn: aiMeta.todayVn,
+      aiAllowed: ctx.role !== null && ctx.role !== 'viewer',
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
+/**
+ * Internal-only read-only source query for Flow 2 (@Vy internal retrospective).
+ * Aggregates delivery metrics under caller RLS, gates internalMargin strictly to managers,
+ * and NEVER reads private notes (ADR-0037).
+ */
+export const projectHandoverPackVyRetrospectiveSource = defineQuery({
+  name: 'projects.handover_pack.vy_retrospective_source',
+  input: zProjectHandoverPackVyDraftRetrospectiveInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectHandoverVyRetrospectiveSource> => {
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId);
+    const isManager = canManageProject(ctx.role, userOf(ctx.actor), project.owner_user_id);
+
+    const [row, aiMeta] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project_handover_pack')
+        .select([
+          'id',
+          'project_id',
+          'kind',
+          'snapshot_json',
+          'retro_what_went_well',
+          'retro_what_to_improve',
+          'created_at',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('id', '=', input.packId)
+        .executeTakeFirst(),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+    if (!row) throw packNotFound();
+
+    const snapshot = parseSnapshot(row.snapshot_json, row, isManager);
+
+    const [{ rows: overallRows }, { rows: milestoneStatRows }] = await Promise.all([
+      sql<{
+        total_tasks: number;
+        completed_tasks: number;
+        in_progress_tasks: number;
+        overdue_tasks: number;
+      }>`
+        SELECT
+          pg_catalog.count(t.id)::int AS total_tasks,
+          pg_catalog.count(t.id) FILTER (WHERE t.status = 'done')::int AS completed_tasks,
+          pg_catalog.count(t.id) FILTER (WHERE t.status = 'in_progress')::int AS in_progress_tasks,
+          pg_catalog.count(t.id) FILTER (
+            WHERE t.status NOT IN ('done', 'cancelled')
+              AND t.due IS NOT NULL
+              AND (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ${aiMeta.todayVn}::date
+          )::int AS overdue_tasks
+        FROM ludy_projects.project_task pt
+        JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND pt.project_id = ${project.id}::uuid`.execute(ctx.trx),
+      sql<{
+        milestone_id: string;
+        total_tasks: number;
+        completed_tasks: number;
+        overdue_tasks: number;
+      }>`
+        SELECT
+          pt.milestone_id,
+          pg_catalog.count(t.id)::int AS total_tasks,
+          pg_catalog.count(t.id) FILTER (WHERE t.status = 'done')::int AS completed_tasks,
+          pg_catalog.count(t.id) FILTER (
+            WHERE t.status NOT IN ('done', 'cancelled')
+              AND t.due IS NOT NULL
+              AND (t.due AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ${aiMeta.todayVn}::date
+          )::int AS overdue_tasks
+        FROM ludy_projects.project_task pt
+        JOIN ludy_kernel.task t
+          ON t.org_id = pt.org_id
+         AND t.id = pt.task_id
+        WHERE pt.org_id = ${ctx.orgId}::uuid
+          AND pt.project_id = ${project.id}::uuid
+          AND pt.milestone_id IS NOT NULL
+        GROUP BY pt.milestone_id`.execute(ctx.trx),
+    ]);
+
+    const overall = overallRows[0];
+    const statsByMilestone = new Map(milestoneStatRows.map((s) => [s.milestone_id, s]));
+
+    const milestones: ProjectHandoverVyRetroMilestoneMetric[] = snapshot.milestones.map((m) => {
+      const stats = statsByMilestone.get(m.id);
+      const completedDay = m.acceptedAt ? m.acceptedAt.slice(0, 10) : null;
+      let varianceDays: number | null = null;
+      if (m.dueOn) {
+        if (completedDay) {
+          varianceDays = calendarDayDiff(m.dueOn, completedDay);
+        } else if (m.status !== 'completed' && m.dueOn < aiMeta.todayVn) {
+          varianceDays = calendarDayDiff(m.dueOn, aiMeta.todayVn);
+        }
+      }
+      return {
+        name: m.name,
+        status: m.status,
+        targetDate: m.dueOn,
+        completedAt: completedDay,
+        totalTasks: stats ? Number(stats.total_tasks) : m.taskCount,
+        completedTasks: stats ? Number(stats.completed_tasks) : m.doneTaskCount,
+        overdueTasks: stats ? Number(stats.overdue_tasks) : 0,
+        varianceDays,
+      };
+    });
+
+    const completedMilestones = snapshot.milestones.filter((m) => m.status === 'completed').length;
+    const rawMargin = isManager ? snapshot.internalMargin : null;
+    const internalMargin: ProjectHandoverVyRetroMarginFact | null = rawMargin
+      ? {
+          revenueAmount: rawMargin.budgetAmount,
+          laborCostAmount: rawMargin.laborCostAmount,
+          expenseAmount: rawMargin.expenseTotalAmount,
+          totalCostAmount: rawMargin.totalActualCostAmount,
+          marginAmount: rawMargin.grossMarginAmount,
+          marginPct: rawMargin.grossMarginPct,
+          currency: rawMargin.currency,
+        }
+      : null;
+
+    return {
+      projectId: project.id,
+      packId: row.id,
+      packKind: row.kind,
+      projectName: snapshot.project.name || project.name,
+      callerIsManager: isManager,
+      deliveryMetrics: {
+        totalTasks: Number(overall?.total_tasks ?? 0),
+        completedTasks: Number(overall?.completed_tasks ?? 0),
+        overdueTasks: Number(overall?.overdue_tasks ?? 0),
+        inProgressTasks: Number(overall?.in_progress_tasks ?? 0),
+        totalMilestones: snapshot.milestones.length,
+        completedMilestones,
+        deliverableCount: snapshot.portal.deliverableCount,
+        loggedHours: snapshot.hours.totalLoggedHours,
+        billableHours: snapshot.hours.billableHours,
+        nonBillableHours: snapshot.hours.nonBillableHours,
+        budgetHours: snapshot.hours.budgetHours,
+        hoursUtilizationPct: snapshot.hours.hoursUtilizationPct,
+      },
+      milestones,
+      internalMargin,
+      existingRetroWentWell: row.retro_what_went_well,
+      existingRetroImprove: row.retro_what_to_improve,
+      todayVn: aiMeta.todayVn,
+      aiAllowed: ctx.role !== null && ctx.role !== 'viewer',
+      aiStopped: aiMeta.aiStopped,
+      aiBudgetSpent: aiMeta.aiBudgetSpent,
+    };
+  },
+});
+
 export const projectHandoverPackCommands = [
   projectHandoverPackGenerateDraft,
   projectHandoverPackUpdate,
@@ -1402,4 +1776,6 @@ export const projectHandoverPackCommands = [
 export const projectHandoverPackQueries = [
   projectHandoverPackList,
   projectHandoverPackGet,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
 ] as const;

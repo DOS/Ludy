@@ -466,6 +466,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.list',
       'projects.handover_pack.get',
       'projects.handover_pack.list',
+      'projects.handover_pack.vy_client_summary_source',
+      'projects.handover_pack.vy_retrospective_source',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',

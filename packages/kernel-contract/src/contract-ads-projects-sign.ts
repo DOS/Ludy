@@ -228,6 +228,10 @@ import {
   zProjectHandoverPackPublishToPortalResult,
   zProjectHandoverPackSaveRetroToWikiInput,
   zProjectHandoverPackSaveRetroToWikiResult,
+  zProjectHandoverPackVyDraftClientSummaryInput,
+  zProjectHandoverPackVyDraftClientSummaryResult,
+  zProjectHandoverPackVyDraftRetrospectiveInput,
+  zProjectHandoverPackVyDraftRetrospectiveResult,
   zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
@@ -1478,6 +1482,12 @@ export const projectsContract = {
     saveRetroToWiki: oc
       .input(zProjectHandoverPackSaveRetroToWikiInput.extend({ idempotencyKey: zId }))
       .output(zProjectHandoverPackSaveRetroToWikiResult),
+    vyDraftClientSummary: oc
+      .input(zProjectHandoverPackVyDraftClientSummaryInput)
+      .output(zProjectHandoverPackVyDraftClientSummaryResult),
+    vyDraftRetrospective: oc
+      .input(zProjectHandoverPackVyDraftRetrospectiveInput)
+      .output(zProjectHandoverPackVyDraftRetrospectiveResult),
   },
   triageAssist: oc.input(zProjectTriageIntakeAssistInput).output(zProjectTriageIntakeAssistResult),
   intakeReplyDraft: oc.input(zProjectIntakeReplyDraftInput).output(zProjectIntakeReplyDraftResult),

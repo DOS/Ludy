@@ -265,6 +265,10 @@ export const AI_FEATURES = {
   'projects.retainer_advisor': 'projects',
   // Vy's on-demand Mobile Daily Teamwork Brief (#10137, Wave 31A Slice 3): read-only, caller-scoped My Work + manager-gated Today risk counts, <<< >>> fenced titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
   'projects.mobile_daily_brief': 'projects',
+  // Vy's client-safe handover narrative drafter (#10195, Wave 31C Slice 3): strictly client-safe snapshot only (structurally excludes internal margin, expenses, retro, private notes, from_meeting titles), <<< >>> fenced text, leak refusal + deterministic AI-off fallback; draft-only, zero DB writes.
+  'projects.handover_client_summary': 'projects',
+  // Vy's internal project retrospective drafter (#10195, Wave 31C Slice 3): delivery metrics + manager-gated internal margin only (strictly excludes other users' private notes per ADR-0037), <<< >>> fenced text, deterministic AI-off fallback; draft-only, zero DB writes.
+  'projects.handover_retro_draft': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.

@@ -81,6 +81,10 @@ import {
   projectHandoverPackQueries,
   projectHandoverPackSaveRetroToWiki,
   projectHandoverPackUpdate,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
+  type ProjectHandoverVyClientSummarySource,
+  type ProjectHandoverVyRetrospectiveSource,
 } from './handover-pack.ts';
 export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
 import {
@@ -782,6 +786,10 @@ export {
   projectHandoverPackPublishToPortal,
   projectHandoverPackSaveRetroToWiki,
   projectHandoverPackUpdate,
+  projectHandoverPackVyClientSummarySource,
+  projectHandoverPackVyRetrospectiveSource,
+  type ProjectHandoverVyClientSummarySource,
+  type ProjectHandoverVyRetrospectiveSource,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };

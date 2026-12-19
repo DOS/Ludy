@@ -4876,3 +4876,76 @@ export type ProjectHandoverPackSaveRetroToWikiResult = z.infer<typeof zProjectHa
 
 // Wave 31B Slice 1 (#10092): SOP Playbooks re-export.
 export * from './projects-sop-playbooks.ts';
+
+// Wave 31C Slice 3 (#10195): Metered @Vy Client Handover & Retrospective Drafter contracts.
+export const zProjectHandoverVyFallbackReason = z.enum([
+  'ai_off',
+  'budget_exceeded',
+  'unavailable',
+  'leak_refused',
+]);
+export type ProjectHandoverVyFallbackReason = z.infer<typeof zProjectHandoverVyFallbackReason>;
+
+export const zProjectHandoverVyAiState = z.enum([
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'failed',
+  'leak_refused',
+]);
+export type ProjectHandoverVyAiState = z.infer<typeof zProjectHandoverVyAiState>;
+
+export const zProjectHandoverPackVyDraftClientSummaryInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectHandoverPackVyDraftClientSummaryInput = z.input<typeof zProjectHandoverPackVyDraftClientSummaryInput>;
+
+export const zProjectHandoverPackVyDraftClientSummaryResult = z.object({
+  projectId: zId,
+  packId: zId,
+  locale: z.enum(['vi', 'en']),
+  clientSummaryMd: z.string(),
+  highlights: z.array(z.string()),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectHandoverVyAiState,
+  fallbackReason: zProjectHandoverVyFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectHandoverPackVyDraftClientSummaryResult = z.infer<typeof zProjectHandoverPackVyDraftClientSummaryResult>;
+
+export const zProjectHandoverPackVyDraftRetrospectiveInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectHandoverPackVyDraftRetrospectiveInput = z.input<typeof zProjectHandoverPackVyDraftRetrospectiveInput>;
+
+export const zProjectHandoverPackVyRetroActionItemDraft = z.object({
+  title: z.string(),
+  owner: z.string().nullable(),
+  dueDate: zLocalDate.nullable(),
+  createSop: z.boolean(),
+});
+export type ProjectHandoverPackVyRetroActionItemDraft = z.infer<typeof zProjectHandoverPackVyRetroActionItemDraft>;
+
+export const zProjectHandoverPackVyDraftRetrospectiveResult = z.object({
+  projectId: zId,
+  packId: zId,
+  locale: z.enum(['vi', 'en']),
+  retroWentWell: z.string(),
+  retroImprove: z.string(),
+  retroActionItems: z.array(zProjectHandoverPackVyRetroActionItemDraft),
+  includedInternalMargin: z.boolean(),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectHandoverVyAiState,
+  fallbackReason: zProjectHandoverVyFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectHandoverPackVyDraftRetrospectiveResult = z.infer<typeof zProjectHandoverPackVyDraftRetrospectiveResult>;
