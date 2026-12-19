@@ -3,6 +3,7 @@
 // created, the tokens are handed to auth-js, a failure leaves one notice, a deployment without the feature keeps nothing, auth-js
 // refreshes through the OAuth token endpoint, and a second-factor verification is followed by such a refresh.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { rememberOAuthAttempt, takeOAuthAttempt, takeOAuthAttemptDetails } from '../src/lib/oauth.ts';
 import { OAUTH_CALLBACK_PATH, OAUTH_STORAGE_KEY, startOauthLogin, type OauthSignInConfig } from '../src/lib/oauth-login.ts';
 
 const ORIGIN = 'https://app.example.test';
@@ -314,5 +315,64 @@ describe('third-party integration OAuth callbacks', () => {
     expect(params.has('code')).toBe(false);
     expect(params.has('error')).toBe(false);
     expect(params.get('keep')).toBe('1');
+  });
+});
+
+describe('channel OAuth attempt origin tracking (#10142)', () => {
+  function stubSessionStorage() {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    vi.stubGlobal('sessionStorage', storage);
+    return store;
+  }
+
+  it('stores and consumes slug without origin by default and clears entry on first read', () => {
+    const store = stubSessionStorage();
+    rememberOAuthAttempt('st-plain', 'hoa-mai');
+    expect(takeOAuthAttemptDetails('st-plain')).toEqual({ slug: 'hoa-mai' });
+    expect(takeOAuthAttemptDetails('st-plain')).toBeNull();
+    expect(store.size).toBe(0);
+  });
+
+  it('preserves facebook_page origin in takeOAuthAttemptDetails while keeping takeOAuthAttempt backwards-compatible', () => {
+    const store = stubSessionStorage();
+    rememberOAuthAttempt('st-guided-1', 'hoa-mai', { origin: 'facebook_page' });
+    expect(takeOAuthAttemptDetails('st-guided-1')).toEqual({ slug: 'hoa-mai', origin: 'facebook_page' });
+    expect(takeOAuthAttemptDetails('st-guided-1')).toBeNull();
+
+    rememberOAuthAttempt('st-guided-2', 'hoa-mai', { origin: 'facebook_page' });
+    expect(takeOAuthAttempt('st-guided-2')).toBe('hoa-mai');
+    expect(takeOAuthAttempt('st-guided-2')).toBeNull();
+    expect(store.size).toBe(0);
+  });
+
+  it('ignores unrecognized origin values and rejects expired or malformed entries', () => {
+    const store = stubSessionStorage();
+    const now = Date.now();
+    store.set('ludy.oauth.st-bad-origin', JSON.stringify({ slug: 'hoa-mai', at: now, origin: 'google_ads' }));
+    expect(takeOAuthAttemptDetails('st-bad-origin')).toEqual({ slug: 'hoa-mai' });
+
+    store.set('ludy.oauth.st-num-origin', JSON.stringify({ slug: 'hoa-mai', at: now, origin: 42 }));
+    expect(takeOAuthAttemptDetails('st-num-origin')).toEqual({ slug: 'hoa-mai' });
+
+    store.set('ludy.oauth.st-expired', JSON.stringify({ slug: 'hoa-mai', at: now - 16 * 60 * 1000, origin: 'facebook_page' }));
+    expect(takeOAuthAttemptDetails('st-expired')).toBeNull();
+
+    store.set('ludy.oauth.st-nan', JSON.stringify({ slug: 'hoa-mai', at: null, origin: 'facebook_page' }));
+    expect(takeOAuthAttemptDetails('st-nan')).toBeNull();
+
+    store.set('ludy.oauth.st-corrupt', '{not-json');
+    expect(takeOAuthAttemptDetails('st-corrupt')).toBeNull();
+  });
+
+  it('reads legacy crove.oauth keys through takeOAuthAttemptDetails', () => {
+    const store = stubSessionStorage();
+    store.set('crove.oauth.st-legacy', JSON.stringify({ slug: 'hoa-mai', at: Date.now(), origin: 'facebook_page' }));
+    expect(takeOAuthAttemptDetails('st-legacy')).toEqual({ slug: 'hoa-mai', origin: 'facebook_page' });
+    expect(store.size).toBe(0);
   });
 });

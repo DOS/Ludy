@@ -36335,6 +36335,12 @@ export const vi = {
     guidedMetaAdsHint: 'Bước tùy chọn chỉ xin quyền đọc báo cáo quảng cáo, tách biệt hoàn toàn với quyền đăng bài của Trang.',
     guidedMetaAdsAction: 'Kết nối luôn tài khoản quảng cáo Meta',
     guidedMetaAdsSkip: 'Bỏ qua, để sau',
+    guidedMetaAdsStepOne: 'Bước 1/2',
+    guidedMetaAdsStepTwo: 'Bước 2/2',
+    guidedMetaAdsNoAccountsTitle: 'Chưa tìm thấy tài khoản quảng cáo Meta',
+    guidedMetaAdsNoAccountsBody: 'Trang Facebook của bạn đã kết nối thành công. Khi nào có tài khoản quảng cáo, bạn có thể kết nối sau từ trang Quảng cáo.',
+    guidedMetaAdsCancelledTitle: 'Bạn đã bỏ qua bước kết nối tài khoản quảng cáo',
+    guidedMetaAdsCancelledBody: 'Trang Facebook của bạn vẫn đã kết nối thành công và chưa có gì thay đổi. Bạn có thể kết nối tài khoản quảng cáo sau từ trang Quảng cáo.',
     bulkDisconnect: {
       searchLabel: 'Tìm kênh đã kết nối',
       searchPlaceholder: 'Tìm kênh theo tên hoặc nền tảng...',
