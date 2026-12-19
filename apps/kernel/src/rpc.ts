@@ -4548,6 +4548,9 @@ export function createRpcHandler(
       panel: os.notes.panel.handler(notesQuery('notes.record.panel')),
       create: os.notes.create.handler(notesOptionalKeyCommand('notes.note.create')),
       clip: os.notes.clip.handler(notesCommand('notes.note.clip')),
+      fromMessengerThread: os.notes.fromMessengerThread.handler(
+        notesOptionalKeyCommand('notes.note.from_messenger_thread'),
+      ),
       fromMeetingSummary: os.notes.fromMeetingSummary.handler(({ context, input }) =>
         inNotes(context, (orgId, actor) => saveMeetingSummaryAsNote(runtime, orgId, actor, input)),
       ),
@@ -13869,6 +13872,12 @@ export function createRpcHandler(
           }),
         ),
       },
+      messenger: {
+        taskFromMessage: os.projects.messenger.taskFromMessage.handler(
+          projectsCommand('projects.task.from_messenger_message'),
+        ),
+        cardPreview: os.projects.messenger.cardPreview.handler(projectsQuery('projects.messenger.card_preview')),
+      },
     },
     sign: {
       envelope: {
@@ -15336,6 +15345,7 @@ export function createRpcHandler(
       memberAdd: os.messenger.memberAdd.handler(messengerCommand('messenger.member.add')),
       memberRemove: os.messenger.memberRemove.handler(messengerCommand('messenger.member.remove')),
       messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
+      messageGet: os.messenger.messageGet.handler(messengerQuery('messenger.message.get')),
       messageSend: os.messenger.messageSend.handler(({ context, input }) =>
         inMessenger(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

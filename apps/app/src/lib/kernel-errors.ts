@@ -3139,6 +3139,11 @@ export const KERNEL_ERROR_CODES = [
   'CONVERSATION_MISMATCH',
   'DEAL_PARTY_CHANGED',
   'UNVERIFIED_SENDER',
+  // Ludy Messenger <-> Projects & Notes 2-way deep link bridge (#10400).
+  'MESSENGER_MESSAGE_DELETED',
+  'MESSENGER_PRIVATE_THREAD_NOTE_VISIBILITY',
+  'MESSENGER_THREAD_EMPTY',
+  'NOTE_PRIVATE_PROJECT_VISIBILITY',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];
