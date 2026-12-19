@@ -4,6 +4,7 @@ import {
   SOCIAL_LISTENING_ITEM_STATUSES,
   SOCIAL_LISTENING_MAX_KEYWORDS,
   SOCIAL_LISTENING_SENTIMENTS,
+  type SocialListeningItemKind,
   type SocialListeningItemStatus,
   type SocialListeningSentiment,
   type SocialListeningWeeklyDigest,
@@ -39,6 +40,140 @@ export function parseSocialListeningSearch(raw: Record<string, unknown>): Social
     ...(sourceId ? { sourceId } : {}),
     ...(tab ? { tab } : {}),
   };
+}
+
+// True when a listening item needs urgent or negative attention (1-click response draft entry on feed cards, #10225).
+export function isUrgentOrNegativeListeningItem(item: {
+  sentiment: SocialListeningSentiment;
+  rating: number | null;
+}): boolean {
+  return (
+    item.sentiment === 'urgent_complaint' ||
+    item.sentiment === 'negative' ||
+    (item.rating !== null && item.rating <= 2)
+  );
+}
+
+export interface ListeningResponseTemplateInput {
+  authorName?: string | null | undefined;
+  platform?: string | null | undefined;
+  itemKind?: SocialListeningItemKind | undefined;
+  sentiment?: SocialListeningSentiment | undefined;
+  rating?: number | null | undefined;
+}
+
+const UNSAFE_AUTHOR_CHARS = /[@<>\\/:;"{}[\]|~^$*=?#`\r\n]/;
+const DOMAIN_LIKE_RE = /(?:https?:\/\/|www\.|\b[a-z0-9-]+\.[a-z]{2,}\b)/i;
+const BIDI_OR_CONTROL_RE = /[\p{Cc}\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu;
+
+// Strict public-safe author name sanitizer so untrusted external inputs never leak URLs, emails, handles,
+// phone numbers, or HTML/control characters into a drafted public social response (#10225).
+export function sanitizePublicAuthorName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (UNSAFE_AUTHOR_CHARS.test(raw)) return null;
+  const cleaned = raw.replace(BIDI_OR_CONTROL_RE, '').replace(/\s+/g, ' ').trim();
+  if (cleaned.length === 0 || cleaned.length > 40) return null;
+  if (DOMAIN_LIKE_RE.test(cleaned)) return null;
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length >= 6) return null;
+  if (!/\p{L}/u.test(cleaned)) return null;
+  return cleaned;
+}
+
+// Deterministic, AI-off public response template for a listening item (#10225).
+// Never copies untrusted item body, title, external URLs, handles, emails, or phone numbers into the draft.
+export function buildListeningResponseTemplate(
+  item: ListeningResponseTemplateInput,
+  locale: string = 'vi',
+): string {
+  const isEn = locale.toLowerCase().startsWith('en');
+  const safeAuthor = sanitizePublicAuthorName(item.authorName);
+  const greeting = isEn
+    ? safeAuthor
+      ? `Hi ${safeAuthor},`
+      : 'Hello,'
+    : safeAuthor
+      ? `Chào ${safeAuthor},`
+      : 'Chào Quý khách,';
+
+  const isUrgent = item.sentiment === 'urgent_complaint';
+  const isLowRating = item.rating !== null && item.rating !== undefined && item.rating <= 2;
+  const isNegative = item.sentiment === 'negative' || isLowRating;
+  const isReview = item.itemKind === 'review';
+
+  if (isUrgent) {
+    if (isEn) {
+      return [
+        greeting,
+        '',
+        'We are truly sorry for the frustrating experience you had and apologize for the inconvenience. Our team has noted your feedback and is reviewing it as a priority.',
+        '',
+        'Please send us a direct message with your order reference (if applicable) so we can resolve this for you as quickly as possible. Thank you for bringing this to our attention.',
+      ].join('\n');
+    }
+    return [
+      greeting,
+      '',
+      'Chúng tôi rất tiếc về trải nghiệm chưa tốt mà bạn vừa gặp phải và xin chân thành xin lỗi vì sự bất tiện này. Đội ngũ của chúng tôi đã tiếp nhận thông tin và đang ưu tiên kiểm tra ngay.',
+      '',
+      'Xin vui lòng nhắn tin trực tiếp cho trang kèm mã đơn hàng (nếu có) để chúng tôi hỗ trợ xử lý nhanh nhất cho bạn. Cảm ơn bạn đã phản hồi.',
+    ].join('\n');
+  }
+
+  if (isReview && isNegative) {
+    if (isEn) {
+      return [
+        greeting,
+        '',
+        'Thank you for sharing your review, and we are sorry that your experience fell short of expectations. We take this feedback seriously and are looking into it right away.',
+        '',
+        'Please send us a direct message so our team can look into the details and make things right for you.',
+      ].join('\n');
+    }
+    return [
+      greeting,
+      '',
+      'Cảm ơn bạn đã chia sẻ đánh giá và rất xin lỗi vì trải nghiệm lần này chưa đáp ứng kỳ vọng của bạn. Chúng tôi ghi nhận góp ý này để kiểm tra và cải thiện dịch vụ ngay.',
+      '',
+      'Bạn vui lòng nhắn tin trực tiếp cho chúng tôi để đội ngũ hỗ trợ kiểm tra cụ thể và khắc phục kịp thời nhé.',
+    ].join('\n');
+  }
+
+  if (isNegative) {
+    if (isEn) {
+      return [
+        greeting,
+        '',
+        'Thank you for your feedback, and we apologize for the less-than-ideal experience. We have noted your concern and are reviewing it promptly.',
+        '',
+        'Please send us a direct message so our team can assist you directly.',
+      ].join('\n');
+    }
+    return [
+      greeting,
+      '',
+      'Cảm ơn bạn đã phản hồi và rất xin lỗi vì trải nghiệm chưa trọn vẹn vừa qua. Chúng tôi đã ghi nhận ý kiến của bạn và đang kiểm tra lại quy trình để xử lý sớm nhất.',
+      '',
+      'Xin vui lòng nhắn tin trực tiếp cho trang để chúng tôi hỗ trợ bạn nhanh chóng hơn.',
+    ].join('\n');
+  }
+
+  if (isEn) {
+    return [
+      greeting,
+      '',
+      'Thank you for taking the time to share your feedback with us. We appreciate every comment and use it to keep improving our service.',
+      '',
+      'If there is anything else we can help with, please feel free to send us a direct message.',
+    ].join('\n');
+  }
+  return [
+    greeting,
+    '',
+    'Cảm ơn bạn đã dành thời gian chia sẻ ý kiến cùng chúng tôi. Chúng tôi luôn trân trọng mọi phản hồi từ khách hàng để phục vụ ngày càng tốt hơn.',
+    '',
+    'Nếu bạn cần hỗ trợ thêm thông tin, đừng ngần ngại nhắn tin trực tiếp cho chúng tôi nhé.',
+  ].join('\n');
 }
 
 // Defense-in-depth URL guard so javascript: or data: URLs can never render in an external anchor.
