@@ -1114,6 +1114,87 @@ function scheduleShaped(chain: readonly string[]): boolean {
   }
   return true;
 }
+// (#9346, item 10) Times of day written in a row next to a link ("zalo.me 7:09, 2:37, 2:35", "9h08, 15h55, 16h51 zalo.me", "9 giờ 08 phút, 15 giờ 55 phút, 16 giờ 51 phút") carry the digits of a number as well as a number written
+// in groups does: the window does not read them (a time of day is no group of a number, a unit or a long word ends a run). Their digits are joined here, in order, and the run is held when they form an assigned mobile number: with its 0
+// (9 or 10 digits after it), without it (9 digits), or with 84 in front, from the first time or without it (one time of junk in front, as in #9319); a run of time stamps only is read from any time to any later one. Only a run that has a time stamp
+// ("7:09", "9h08") or a word of time ("giờ", "phút") in it is read; it only adds holds, and a range that dev holds already is left to dev.
+const TIME_STAMP = /^(\d{1,2})(?::|[hg])(\d{2})$/iu;
+const SMALL_NUMBER = /^\d{1,2}$/u;
+const TIME_MARK_WORDS: ReadonlySet<string> = new Set(['giờ', 'gio', 'h', 'g', 'phút', 'phut', 'p', 'ph']);
+const TIME_OTHER_WORDS: ReadonlySet<string> = new Set(['lúc', 'luc', 'và', 'va', 'đến', 'den', 'tới', 'toi', 'sáng', 'sang', 'chiều', 'chieu', 'tối', 'trưa', 'trua', 'đêm', 'dem', 'to', 'and', 'or', 'hoặc', 'hoac', 'rồi', 'roi', 'then', 'am', 'pm']);
+function assignedMobileShape(digits: string): boolean {
+  // The size of a number, not the start of a longer run: a list of times written with two digits each ("08:30 - 09:30 - 14:00 - 15:00") starts with a 0 and an assigned prefix all the time.
+  if (/^0\d{9,10}$/u.test(digits)) return ASSIGNED_MOBILE.test(digits);
+  if (/^[35789]\d{8}$/u.test(digits)) return ASSIGNED_MOBILE.test(`0${digits}`);
+  if (/^84\d{9,10}$/u.test(digits)) return ASSIGNED_MOBILE.test(`0${digits.slice(2)}`);
+  return false;
+}
+function timeListNumber(tokens: readonly string[], removed: readonly boolean[], at: number, step: 1 | -1): { first: number; last: number } | null {
+  const parts: string[] = [];
+  const spans: number[] = [];
+  let glued = true;
+  let marked = false;
+  let hops = 0;
+  for (let i = at + step; i >= 0 && i < tokens.length && hops < 4 * TOKENS_IN_WINDOW && parts.length < 3 * TOKENS_IN_WINDOW; i += step) {
+    hops += 1;
+    if (removed[i]) break;
+    const token = tokens[i] as string;
+    if (token === '') continue;
+    const core = trimEdges(token, '(["\'“', ')]"\'”:;,.');
+    if (core === '' || !/[\p{L}\p{N}]/u.test(core)) continue;
+    // Times glued by a comma or a dash ("2:37,2:35", "-2:37") are read one after the other, in the order of the walk.
+    const pieces = core.split(/[,;\u2013\u2014-]+/u).filter((piece) => piece !== '');
+    if (step === -1) pieces.reverse();
+    let stop = false;
+    for (const piece of pieces) {
+      // A token of many times glued by commas ('10h00,10h00,...') is read as far as the cap only: the pieces are bounded like the tokens.
+      if (parts.length >= 3 * TOKENS_IN_WINDOW) {
+        stop = true;
+        break;
+      }
+      const stamp = TIME_STAMP.exec(piece);
+      if (stamp !== null) {
+        if (Number(stamp[1]) > 23 || Number(stamp[2]) > 59) stop = true;
+        else {
+          parts.push(`${stamp[1]}${stamp[2]}`);
+          spans.push(i);
+          marked = true;
+        }
+      } else if (SMALL_NUMBER.test(piece)) {
+        parts.push(piece);
+        spans.push(i);
+        glued = false;
+      } else if (/[0-9\uff10-\uff19]/u.test(piece)) {
+        stop = true;
+      } else {
+        const word = piece.toLowerCase();
+        if (TIME_MARK_WORDS.has(word)) marked = marked || parts.length > 0;
+        else if (!TIME_OTHER_WORDS.has(word) && parts.length > 0) stop = true;
+      }
+      if (stop) break;
+    }
+    if (stop) break;
+  }
+  if (!marked || parts.length < 3) return null;
+  if (step === -1) {
+    parts.reverse();
+    spans.reverse();
+  }
+  // A run made only of time stamps ("7:09", "9h08") is read from any time to any later one: a time in front or behind does not hide the number. A run with words of time ("giờ", "phút") is read whole, or without its first part (one
+  // junk hour in front, as in #9319): a pad of words costs ordinary schedules too much (#9346, item 12). The end of the number is the end of the slice, as in the wordy reading of dev.
+  // Slices are checked as they are made: a number has 12 digits at most, so a slice is not extended past that.
+  const starts = glued ? parts.length : Math.min(2, parts.length);
+  for (let from = 0; from < starts; from += 1) {
+    let digits = 0;
+    for (let to = from + 1; to <= parts.length; to += 1) {
+      digits += (parts[to - 1] as string).length;
+      if (digits > WORDY_DIGITS_MAX) break;
+      if ((!glued && to !== parts.length) || to - from < 3 || digits < 9) continue;
+      if (assignedMobileShape(parts.slice(from, to).join(''))) return { first: spans[from] as number, last: spans[to - 1] as number };
+    }
+  }
+  return null;
+}
 const PURE_PHONE_TOKEN = /^[0-9\uff10-\uff19+()\-.\uff0b\uff08\uff09\uff0d\uff0e]+$/u;
 // The tokens that make up the number next to the token at `at`, on one side (step 1: after it, -1: before it): their indexes and how many digits they hold. Small figures that are no number of their own ("4.204", "01-68",
 // "9:30", "3/4") and stand among the tokens of digits are a group of the number: a number is not cut short by a group that happens to look like a date, an amount or a figure with a unit. At the ends they are left out.
@@ -1354,6 +1435,17 @@ export function scrubContactDetails(raw: string, maxCodePoints: number): string 
           numbers.push(found);
         }
       });
+      // (#9346) Times of day in a row that join to an assigned mobile number, next to each removed link: only where dev read no number there already.
+      if (placed === 'wordy') {
+        const dev = numbers.slice();
+        tokens.forEach((token, at) => {
+          if (!removedAt[at]) return;
+          for (const step of [1, -1] as const) {
+            const times = timeListNumber(tokens, removedAt, at, step);
+            if (times !== null && !dev.some((number) => number.first <= times.last && times.first <= number.last)) numbers.push(times);
+          }
+        });
+      }
       const starts = new Map<number, number>();
       let reach = -1;
       for (const number of numbers.sort((a, b) => a.first - b.first)) {
