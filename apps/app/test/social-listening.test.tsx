@@ -389,11 +389,17 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
 
     // Extract and validate JSON payloads embedded in Zapier/Make and External Reviews presets against the real webhook Zod schema.
     const zapierSnippet = buildWebhookPresetSnippet('zapier_make');
-    const zapierJson = zapierSnippet.slice(zapierSnippet.indexOf('{'));
+    const zapierMarker = 'JSON body:\n';
+    const zapierIdx = zapierSnippet.indexOf(zapierMarker);
+    expect(zapierIdx).toBeGreaterThan(-1);
+    const zapierJson = zapierSnippet.slice(zapierIdx + zapierMarker.length);
     expect(zSocialListeningWebhookPayload.safeParse(JSON.parse(zapierJson)).success).toBe(true);
 
     const reviewsSnippet = buildWebhookPresetSnippet('external_reviews');
-    const reviewsJson = reviewsSnippet.slice(reviewsSnippet.indexOf('{'));
+    const reviewsMarker = '\n{\n  "items":';
+    const reviewsIdx = reviewsSnippet.indexOf(reviewsMarker);
+    expect(reviewsIdx).toBeGreaterThan(-1);
+    const reviewsJson = reviewsSnippet.slice(reviewsIdx + 1);
     expect(zSocialListeningWebhookPayload.safeParse(JSON.parse(reviewsJson)).success).toBe(true);
 
     expect(notificationTarget({ kind: 'listening_urgent', postId: null, connectionId: null })).toEqual({ to: 'listening' });
