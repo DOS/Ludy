@@ -504,36 +504,7 @@ BEGIN
       IF v_existing.request_sha256 IS DISTINCT FROM p_request_hash THEN
         RETURN pg_catalog.jsonb_build_object('status', 'idempotency_conflict');
       END IF;
-      v_replay_party_id := NULLIF(v_existing.response ->> 'partyId', '')::uuid;
-      v_replay_cp_id := NULLIF(v_existing.response ->> 'contactPointId', '')::uuid;
-      SELECT p.name, p.kind, p.phone
-      INTO v_final_name, v_final_kind, v_final_phone
-      FROM ludy_kernel.party p
-      WHERE p.org_id = v_ak.org_id
-        AND p.id = v_replay_party_id
-        AND p.erased_at IS NULL;
-
-      SELECT cp.value_norm
-      INTO v_replay_email
-      FROM ludy_kernel.contact_point cp
-      WHERE cp.org_id = v_ak.org_id
-        AND cp.id = v_replay_cp_id
-        AND cp.erased_at IS NULL;
-
-      RETURN pg_catalog.jsonb_build_object(
-        'status', 'ok',
-        'replayed', true,
-        'response', pg_catalog.jsonb_build_object(
-          'partyId', v_replay_party_id,
-          'contactPointId', v_replay_cp_id,
-          'email', v_replay_email,
-          'name', v_final_name,
-          'partyKind', v_final_kind,
-          'phone', v_final_phone,
-          'created', COALESCE((v_existing.response ->> 'created')::boolean, false),
-          'contactPointCreated', COALESCE((v_existing.response ->> 'contactPointCreated')::boolean, false)
-        )
-      );
+      RETURN pg_catalog.jsonb_build_object('status', 'ok', 'replayed', true, 'response', v_existing.response);
     END IF;
   END IF;
 
@@ -1291,36 +1262,7 @@ BEGIN
       IF v_existing.request_sha256 IS DISTINCT FROM p_request_hash THEN
         RETURN pg_catalog.jsonb_build_object('status', 'idempotency_conflict');
       END IF;
-      v_replay_party_id := NULLIF(v_existing.response ->> 'partyId', '')::uuid;
-      v_replay_cp_id := NULLIF(v_existing.response ->> 'contactPointId', '')::uuid;
-      SELECT p.name, p.kind, p.phone
-      INTO v_final_name, v_final_kind, v_final_phone
-      FROM ludy_kernel.party p
-      WHERE p.org_id = v_ak.org_id
-        AND p.id = v_replay_party_id
-        AND p.erased_at IS NULL;
-
-      SELECT cp.value_norm
-      INTO v_replay_email
-      FROM ludy_kernel.contact_point cp
-      WHERE cp.org_id = v_ak.org_id
-        AND cp.id = v_replay_cp_id
-        AND cp.erased_at IS NULL;
-
-      RETURN pg_catalog.jsonb_build_object(
-        'status', 'ok',
-        'replayed', true,
-        'response', pg_catalog.jsonb_build_object(
-          'partyId', v_replay_party_id,
-          'contactPointId', v_replay_cp_id,
-          'email', v_replay_email,
-          'name', v_final_name,
-          'partyKind', v_final_kind,
-          'phone', v_final_phone,
-          'created', COALESCE((v_existing.response ->> 'created')::boolean, false),
-          'contactPointCreated', COALESCE((v_existing.response ->> 'contactPointCreated')::boolean, false)
-        )
-      );
+      RETURN pg_catalog.jsonb_build_object('status', 'ok', 'replayed', true, 'response', v_existing.response);
     END IF;
   END IF;
 
