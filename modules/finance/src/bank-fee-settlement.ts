@@ -126,13 +126,26 @@ async function refusePendingFeeProposalForDocument(
   documentId: string,
   excludeProposalId?: string | null,
 ): Promise<void> {
+  const lowerId = documentId.toLowerCase();
   let query = ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('command', '=', VOUCHER_COMMAND)
     .where('status', '=', 'pending')
-    .where(sql<string>`pg_catalog.lower(payload #>> '{feeSettlement,documentId}')`, '=', documentId.toLowerCase());
+    .where(
+      sql<boolean>`(
+        pg_catalog.lower(payload #>> '{feeSettlement,documentId}') = ${lowerId}
+        OR (
+          pg_catalog.jsonb_typeof(payload -> 'invoiceAllocations') = 'array'
+          AND EXISTS (
+            SELECT 1
+              FROM pg_catalog.jsonb_array_elements(payload -> 'invoiceAllocations') AS elem
+             WHERE pg_catalog.lower(elem ->> 'documentId') = ${lowerId}
+          )
+        )
+      )`,
+    );
   if (excludeProposalId) {
     query = query.where('id', '!=', excludeProposalId);
   }
@@ -141,18 +154,19 @@ async function refusePendingFeeProposalForDocument(
     throw new DomainError(
       'INVOICE_FEE_SETTLEMENT_PENDING',
       409,
-      'Hóa đơn này đã có đề xuất tất toán kèm phí ngân hàng đang chờ duyệt',
+      'Hóa đơn này đã có đề xuất tất toán đang chờ duyệt',
       { proposalId: existing.id },
     );
   }
 }
 
 async function refuseSupplierPaymentConflict(ctx: QueryContext, documentId: string): Promise<void> {
+  const lowerId = documentId.toLowerCase();
   const activePayment = await ctx.trx
     .selectFrom('ludy_finance.supplier_payment')
     .select('id')
     .where('org_id', '=', ctx.orgId)
-    .where('purchase_document_id', '=', documentId.toLowerCase())
+    .where('purchase_document_id', '=', lowerId)
     .where('status', 'in', ['approved', 'paid'])
     .executeTakeFirst();
   if (activePayment) {
@@ -164,12 +178,23 @@ async function refuseSupplierPaymentConflict(ctx: QueryContext, documentId: stri
     .where('org_id', '=', ctx.orgId)
     .where('command', '=', SUPPLIER_PAYMENT_COMMAND)
     .where('status', '=', 'pending')
-    .where(sql<string>`pg_catalog.lower(payload->>'purchaseDocumentId')`, '=', documentId.toLowerCase())
+    .where(sql<string>`pg_catalog.lower(payload->>'purchaseDocumentId')`, '=', lowerId)
     .executeTakeFirst();
   if (pendingPaymentProposal) {
     throw new DomainError('SUPPLIER_PAYMENT_PENDING', 409, 'Hóa đơn mua vào này đang có đề xuất chi chờ duyệt', {
       proposalId: pendingPaymentProposal.id,
     });
+  }
+  const claimed = await ctx.trx
+    .selectFrom('ludy_finance.expense_claim_line as ecl')
+    .innerJoin('ludy_finance.expense_claim as ec', (join) => join.onRef('ec.org_id', '=', 'ecl.org_id').onRef('ec.id', '=', 'ecl.claim_id'))
+    .select('ec.id')
+    .where('ecl.org_id', '=', ctx.orgId)
+    .where('ecl.purchase_document_id', '=', lowerId)
+    .where('ec.status', 'not in', ['cancelled', 'rejected'])
+    .executeTakeFirst();
+  if (claimed) {
+    throw new DomainError('SUPPLIER_PAYMENT_EXISTS', 409, 'Hóa đơn mua vào này đã được gắn với đề nghị quyết toán / hoàn chi nhân viên');
   }
 }
 
