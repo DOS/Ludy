@@ -97,8 +97,8 @@ export function SocialListeningDigestCard({
   isFetching: boolean;
   onRetry: () => void;
   onInspectItem: (itemId: string) => void;
-  onSelectKeyword?: (keyword: string) => void;
-  activeKeyword?: string;
+  onSelectKeyword?: ((keyword: string) => void) | undefined;
+  activeKeyword?: string | undefined;
 }) {
   const t = useTranslations('social.listening');
   const localeRaw = useLocale();

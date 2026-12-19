@@ -544,11 +544,24 @@ suite('social weekly digest on PostgreSQL (#1104)', () => {
         await c.query(
           `INSERT INTO ludy_social.listening_item
              (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
-              author_name, body, rating, published_at, sentiment, matched_keywords, status, tainted, actor_origin)
+              author_name, body, rating, published_at, sentiment, matched_keywords, status, decided_at, tainted, actor_origin)
            VALUES
              ($1, $2, NULL, 'manual', 'Weekly Digest Seed', $3, $4, 'review',
-              $5, $6, $7, $8, $9, $10, $11, true, 'user')`,
-          [oWithListening.orgId, randomUUID(), `wd-seed-${i}`, r.platform, r.author, r.body, r.rating, r.at, r.sentiment, r.keywords, r.status],
+              $5, $6, $7, $8, $9, $10, $11, $12, true, 'user')`,
+          [
+            oWithListening.orgId,
+            randomUUID(),
+            `wd-seed-${i}`,
+            r.platform,
+            r.author,
+            r.body,
+            r.rating,
+            r.at,
+            r.sentiment,
+            r.keywords,
+            r.status,
+            r.status === 'open' ? null : r.at,
+          ],
         );
       }
     });
@@ -613,7 +626,7 @@ suite('social weekly digest on PostgreSQL (#1104)', () => {
       },
     });
     expect(rendered?.text).toContain('Lắng nghe & Đánh giá tuần qua');
-    expect(rendered?.text).toContain('Tổng phản hồi & đánh giá: 2 (+1 so với tuần trước)');
+    expect(rendered?.text).toContain('Tổng đề cập & đánh giá: 2 (+1 so với tuần trước)');
     expect(rendered?.text).toContain('Điểm đánh giá trung bình: 3,0/5 (2 lượt đánh giá, -1,0 so với tuần trước)');
     expect(rendered?.html).not.toContain('<script>alert(1)</script>');
     expect(rendered?.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');

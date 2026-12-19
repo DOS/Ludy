@@ -330,16 +330,18 @@ export function formatWeeklyListeningDigestText(
 
   if (digest.topKeywords.length > 0) {
     const kws = digest.topKeywords
-      .map((k) => `${cleanPlainLine(k.keyword, 80)} (${k.count})`)
-      .filter((s) => s.length > 0)
+      .map((k) => ({ label: cleanPlainLine(k.keyword, 80), count: k.count }))
+      .filter((k) => k.label.length > 0)
+      .map((k) => `${k.label} (${k.count})`)
       .join(', ');
     if (kws) lines.push(`${isVi ? '- Từ khóa nổi bật' : '- Top keywords'}: ${kws}`);
   }
 
   if (digest.topPlatforms.length > 0) {
     const plats = digest.topPlatforms
-      .map((p) => `${cleanPlainLine(p.platform, 64)} (${p.count})`)
-      .filter((s) => s.length > 0)
+      .map((p) => ({ label: cleanPlainLine(p.platform, 64), count: p.count }))
+      .filter((p) => p.label.length > 0)
+      .map((p) => `${p.label} (${p.count})`)
       .join(', ');
     if (plats) lines.push(`${isVi ? '- Nền tảng chính' : '- Top platforms'}: ${plats}`);
   }

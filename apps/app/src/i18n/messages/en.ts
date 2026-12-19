@@ -33839,7 +33839,7 @@ export const en = {
         emptyTitle: 'No mentions or reviews in the last 7 days',
         emptyHint: 'Connect a webhook, RSS feed, or channel monitor to see weekly digests here and in the Monday email.',
         takeaways: {
-          urgent: 'There are {unresolved, number} unresolved urgent or negative items across {total, number} mentions this week.',
+          urgent: 'There are {unresolved, number} unresolved urgent or negative items awaiting review.',
           negativeUp: 'Negative & urgent items rose by {negativeDelta, number} compared to the prior 7 days. Review the main drivers below.',
           ratingDown: 'Average review rating dipped compared to the prior 7 days. Check the newest low-star reviews below.',
           positive: 'Sentiment is mostly positive across {total, number} items this week with no unresolved urgent items.',

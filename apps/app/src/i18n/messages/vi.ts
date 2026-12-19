@@ -33863,7 +33863,7 @@ export const vi = {
         emptyTitle: 'Chưa có phản hồi hoặc đánh giá trong 7 ngày qua',
         emptyHint: 'Kết nối nguồn webhook, RSS hoặc bình luận kênh để nhận tóm tắt hàng tuần tại đây và qua email thứ Hai.',
         takeaways: {
-          urgent: 'Hiện có {unresolved, number} phản hồi khẩn cấp hoặc tiêu cực đang chờ xử lý trong tổng {total, number} mục tuần này.',
+          urgent: 'Hiện có {unresolved, number} phản hồi khẩn cấp hoặc tiêu cực đang chờ xử lý.',
           negativeUp: 'Phản hồi tiêu cực & khẩn cấp tăng {negativeDelta, number} mục so với 7 ngày trước đó. Nên rà soát các nguyên nhân chính.',
           ratingDown: 'Điểm đánh giá trung bình giảm so với 7 ngày trước đó. Nên kiểm tra lại các đánh giá sao thấp mới nhất.',
           positive: 'Cảm xúc tuần này nhìn chung tích cực với {total, number} mục và không có khiếu nại khẩn cấp tồn đọng.',

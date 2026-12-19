@@ -42,17 +42,17 @@ const zListeningDigest = z.object({
   topUrgentItems: z
     .array(
       z.object({
-        platform: z.string().max(64),
+        platform: z.string().max(128),
         itemKind: z.enum(['mention', 'review', 'news', 'owned_comment']),
-        authorName: z.string().max(160).nullable(),
+        authorName: z.string().max(320).nullable(),
         snippet: zText,
         rating: z.number().int().min(1).max(5).nullable(),
         sentiment: z.enum(['unclassified', 'positive', 'neutral', 'negative', 'urgent_complaint']),
       }),
     )
     .max(3),
-  topKeywords: z.array(z.object({ keyword: z.string().max(80), count: zCount })).max(5),
-  topPlatforms: z.array(z.object({ platform: z.string().max(64), count: zCount, negativeCount: zCount })).max(5),
+  topKeywords: z.array(z.object({ keyword: z.string().max(160), count: zCount })).max(5),
+  topPlatforms: z.array(z.object({ platform: z.string().max(128), count: zCount, negativeCount: zCount })).max(5),
   path: zListeningPath,
   urgentPath: zListeningUrgentPath,
 });
@@ -230,23 +230,26 @@ export async function renderDigestMail(input: MailTemplateInput): Promise<{ subj
     }
     if (l.topKeywords.length > 0) {
       const kwItems = l.topKeywords
-        .map((k) => `${oneLine(k.keyword)} (${number(k.count)})`)
-        .filter((s) => s.length > 0)
+        .map((k) => ({ label: oneLine(k.keyword), count: k.count }))
+        .filter((k) => k.label.length > 0)
+        .map((k) => `${k.label} (${number(k.count)})`)
         .join(', ');
       if (kwItems) listeningLines.push({ text: t('listeningKeywords', { items: kwItems }) });
     }
     if (l.topPlatforms.length > 0) {
       const platItems = l.topPlatforms
-        .map((p) => `${oneLine(p.platform)} (${number(p.count)})`)
-        .filter((s) => s.length > 0)
+        .map((p) => ({ label: oneLine(p.platform), count: p.count }))
+        .filter((p) => p.label.length > 0)
+        .map((p) => `${p.label} (${number(p.count)})`)
         .join(', ');
       if (platItems) listeningLines.push({ text: t('listeningPlatforms', { items: platItems }) });
     }
     if (l.unresolvedUrgentCount > 0) {
+      const hasUrgentComplaint = l.topUrgentItems.some((item) => item.sentiment === 'urgent_complaint');
       listeningLines.push({
         text: t('listeningUnresolved', { n: number(l.unresolvedUrgentCount) }),
-        path: l.urgentPath,
-        linkLabel: TEXT.listeningOpenUrgent,
+        path: hasUrgentComplaint ? l.urgentPath : l.path,
+        linkLabel: hasUrgentComplaint ? TEXT.listeningOpenUrgent : TEXT.listeningOpen,
       });
       for (const item of l.topUrgentItems) {
         const tag = item.sentiment === 'urgent_complaint' ? TEXT.listeningUrgentTag : TEXT.listeningNegativeTag;

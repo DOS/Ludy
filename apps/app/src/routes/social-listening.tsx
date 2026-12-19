@@ -638,7 +638,15 @@ export function SocialListeningPage() {
   const activeSourceCount = sources.filter((s) => s.enabled && !s.paused).length;
   const items = itemsQuery.data?.items ?? [];
 
+  const inspectSeqRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      inspectSeqRef.current += 1;
+    };
+  }, []);
+
   const handleInspectUrgentItem = async (itemId: string) => {
+    const seq = ++inspectSeqRef.current;
     setInspectError(null);
     const loaded = items.find((entry) => entry.id === itemId);
     if (loaded) {
@@ -647,8 +655,10 @@ export function SocialListeningPage() {
     }
     try {
       const res = await client.social.listening.items.get({ id: itemId });
+      if (inspectSeqRef.current !== seq) return;
       setSelectedItem(res.item);
     } catch (err) {
+      if (inspectSeqRef.current !== seq) return;
       setInspectError(err);
     }
   };
@@ -941,7 +951,10 @@ export function SocialListeningPage() {
         item={selectedItem}
         canWrite={canWrite}
         aiEnabled={aiEnabled}
-        onClose={() => setSelectedItem(null)}
+        onClose={() => {
+          inspectSeqRef.current += 1;
+          setSelectedItem(null);
+        }}
         onUpdated={(next) => setSelectedItem(next)}
       />
     </PageCanvas>

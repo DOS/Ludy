@@ -786,10 +786,10 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
         await c.query(
           `INSERT INTO ludy_social.listening_item
              (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
-              author_name, title, body, rating, published_at, sentiment, matched_keywords, status, tainted, actor_origin)
+              author_name, title, body, rating, published_at, sentiment, matched_keywords, status, decided_at, tainted, actor_origin)
            VALUES
              ($1, $2, $3, 'manual', 'Digest Seed', $4, $5, 'review',
-              $6, $7, $8, $9, $10, $11, $12, $13, true, 'user')`,
+              $6, $7, $8, $9, $10, $11, $12, $13, $14, true, 'user')`,
           [
             r.orgId,
             r.id,
@@ -804,6 +804,7 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
             r.sentiment,
             r.keywords,
             r.status,
+            r.status === 'open' ? null : r.publishedAt,
           ],
         );
       }

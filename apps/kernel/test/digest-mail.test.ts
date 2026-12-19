@@ -136,13 +136,13 @@ describe('weekly digest mail (#1104)', () => {
     const html = mail?.html ?? '';
 
     expect(text).toContain('Lắng nghe & Đánh giá tuần qua');
-    expect(text).toContain('Tổng phản hồi & đánh giá: 12 (+4 so với tuần trước): https://ludy.example/cua-hang-a/social/listening');
+    expect(text).toContain('Tổng đề cập & đánh giá: 12 (+4 so với tuần trước): https://ludy.example/cua-hang-a/social/listening');
     expect(text).toContain('Cảm xúc: 6 tích cực, 2 trung lập, 2 tiêu cực, 1 khẩn cấp, 1 chưa phân loại');
     expect(text).toContain('Tiêu cực & khẩn cấp: 3 (-2 so với tuần trước)');
     expect(text).toContain('Điểm đánh giá trung bình: 4,2/5 (5 lượt đánh giá, +0,3 so với tuần trước)');
     expect(text).toContain('Từ khóa nổi bật: <b>giao chậm</b> (3)');
-    expect(text).toContain('Nền tảng nổi bật: google_reviews (7)');
-    expect(text).toContain('Phản hồi khẩn cấp chưa xử lý: 2: https://ludy.example/cua-hang-a/social/listening?sentiment=urgent_complaint');
+    expect(text).toContain('Nền tảng chính: google_reviews (7)');
+    expect(text).toContain('Phản hồi tiêu cực/khẩn cấp chưa xử lý: 2: https://ludy.example/cua-hang-a/social/listening?sentiment=urgent_complaint');
     // Control chars / CRLF injection flattened to single spaces in text.
     expect(text).not.toContain('\r');
     expect(text).toContain('[Khẩn cấp] google_reviews Bcc:evil@example.com - <script>alert(1)</script> Khách hàng (1/5): <img src=x onerror=alert(1)> Giao hàng trễ và hộp móp');
