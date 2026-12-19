@@ -4532,3 +4532,99 @@ export const zProjectRetainerAdvisorResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectRetainerAdvisorResult = z.infer<typeof zProjectRetainerAdvisorResult>;
+
+// Wave 31A Slice 3 (#10137): Metered @Vy Mobile Daily Brief for Teamwork with deterministic AI-off fallback.
+export const TEAMWORK_MOBILE_DAILY_BRIEF_PRIORITIES_MAX = 3;
+export const TEAMWORK_MOBILE_DAILY_BRIEF_RISKS_MAX = 6;
+
+const TEAMWORK_MOBILE_DAILY_BRIEF_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+] as const;
+const zTeamworkMobileDailyBriefState = z.enum(TEAMWORK_MOBILE_DAILY_BRIEF_STATES);
+export type TeamworkMobileDailyBriefState = z.infer<typeof zTeamworkMobileDailyBriefState>;
+
+const TEAMWORK_MOBILE_DAILY_BRIEF_PRIORITY_KINDS = ['todo', 'task'] as const;
+const zTeamworkMobileDailyBriefPriorityKind = z.enum(TEAMWORK_MOBILE_DAILY_BRIEF_PRIORITY_KINDS);
+export type TeamworkMobileDailyBriefPriorityKind = z.infer<typeof zTeamworkMobileDailyBriefPriorityKind>;
+
+const TEAMWORK_MOBILE_DAILY_BRIEF_DUE_GROUPS = ['overdue', 'today', 'next7', 'later', 'none'] as const;
+const zTeamworkMobileDailyBriefDueGroup = z.enum(TEAMWORK_MOBILE_DAILY_BRIEF_DUE_GROUPS);
+export type TeamworkMobileDailyBriefDueGroup = z.infer<typeof zTeamworkMobileDailyBriefDueGroup>;
+
+const TEAMWORK_MOBILE_DAILY_BRIEF_RISK_KINDS = [
+  'overdue_work',
+  'bottleneck',
+  'waiting_stuck',
+  'vacant_seat',
+  'budget_alert',
+  'cost_margin_alert',
+  'retainer_alert',
+  'milestone_billing',
+  'okr_slip',
+] as const;
+const zTeamworkMobileDailyBriefRiskKind = z.enum(TEAMWORK_MOBILE_DAILY_BRIEF_RISK_KINDS);
+export type TeamworkMobileDailyBriefRiskKind = z.infer<typeof zTeamworkMobileDailyBriefRiskKind>;
+
+const TEAMWORK_MOBILE_DAILY_BRIEF_RISK_SEVERITIES = ['warn', 'block'] as const;
+const zTeamworkMobileDailyBriefRiskSeverity = z.enum(TEAMWORK_MOBILE_DAILY_BRIEF_RISK_SEVERITIES);
+export type TeamworkMobileDailyBriefRiskSeverity = z.infer<typeof zTeamworkMobileDailyBriefRiskSeverity>;
+
+export const zTeamworkMobileDailyBriefPriorityItem = z.object({
+  id: z.string(),
+  kind: zTeamworkMobileDailyBriefPriorityKind,
+  title: z.string(),
+  group: zTeamworkMobileDailyBriefDueGroup,
+  overdue: z.boolean(),
+  dueOn: zLocalDate.nullable(),
+  projectName: z.string().nullable(),
+});
+export type TeamworkMobileDailyBriefPriorityItem = z.infer<typeof zTeamworkMobileDailyBriefPriorityItem>;
+
+export const zTeamworkMobileDailyBriefRiskBadge = z.object({
+  kind: zTeamworkMobileDailyBriefRiskKind,
+  severity: zTeamworkMobileDailyBriefRiskSeverity,
+  count: z.number().int().positive(),
+});
+export type TeamworkMobileDailyBriefRiskBadge = z.infer<typeof zTeamworkMobileDailyBriefRiskBadge>;
+
+export const zTeamworkMobileDailyBriefCounts = z.object({
+  overdueCount: z.number().int().nonnegative(),
+  todayCount: z.number().int().nonnegative(),
+  next7Count: z.number().int().nonnegative(),
+  openTodoCount: z.number().int().nonnegative(),
+  openTaskCount: z.number().int().nonnegative(),
+  riskAlertCount: z.number().int().nonnegative(),
+  blockingAlertCount: z.number().int().nonnegative(),
+});
+export type TeamworkMobileDailyBriefCounts = z.infer<typeof zTeamworkMobileDailyBriefCounts>;
+
+export const zTeamworkMobileDailyBriefInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+  timeZone: zTimeZone.optional(),
+});
+export type TeamworkMobileDailyBriefInput = z.infer<typeof zTeamworkMobileDailyBriefInput>;
+
+export const zTeamworkMobileDailyBriefResult = z.object({
+  asOfDate: zLocalDate,
+  timeZone: z.string(),
+  language: z.enum(['vi', 'en']),
+  aiState: zTeamworkMobileDailyBriefState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  title: z.string(),
+  bullets: z.array(z.string()),
+  markdown: z.string(),
+  counts: zTeamworkMobileDailyBriefCounts,
+  topPriorities: z.array(zTeamworkMobileDailyBriefPriorityItem),
+  riskBadges: z.array(zTeamworkMobileDailyBriefRiskBadge),
+  notesAvailable: z.boolean(),
+  truncated: z.boolean(),
+});
+export type TeamworkMobileDailyBriefResult = z.infer<typeof zTeamworkMobileDailyBriefResult>;

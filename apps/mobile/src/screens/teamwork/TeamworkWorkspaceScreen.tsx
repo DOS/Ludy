@@ -58,6 +58,7 @@ import {
   type TeamworkQueueScope,
 } from './offline-queue.ts';
 import { QuickCaptureSheet, type QuickCaptureSubmitDraft } from './QuickCaptureSheet.tsx';
+import { VyDailyBriefCard } from './VyDailyBriefCard.tsx';
 
 export interface TeamworkWorkspaceScreenProps {
   serverUrl: string;
@@ -757,13 +758,63 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     onAlertCountChange?.(alertCount);
   }, [alertCount, onAlertCountChange]);
 
-  const resolvedDailyBriefSlot = useMemo(
-    () =>
-      renderDailyBriefSlot
-        ? renderDailyBriefSlot({ alertCount, pendingSyncCount: queuedItems.length })
-        : dailyBriefSlot,
-    [renderDailyBriefSlot, dailyBriefSlot, alertCount, queuedItems.length],
-  );
+  const handleFocusToday = useCallback(() => {
+    setSubTab('my-work');
+    setActiveProjectFilterId(null);
+    setTodayIso(todayIsoInTimeZone(timeZone));
+    if (!isReadOnly) {
+      void myWorkQuery.refetch();
+    }
+  }, [timeZone, isReadOnly, myWorkQuery]);
+
+  const handleOpenAlerts = useCallback(() => {
+    setSubTab('alerts');
+  }, []);
+
+  const resolvedDailyBriefSlot = useMemo(() => {
+    if (renderDailyBriefSlot) {
+      return renderDailyBriefSlot({ alertCount, pendingSyncCount: queuedItems.length });
+    }
+    if (dailyBriefSlot !== undefined) {
+      return dailyBriefSlot;
+    }
+    if (!allowed) return null;
+    return (
+      <VyDailyBriefCard
+        serverUrl={serverUrl}
+        orgId={effectiveOrgId}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        timeZone={timeZone}
+        isActiveTab={isActiveTab && (subTab === 'my-work' || subTab === 'alerts')}
+        isOfflineOrReadOnly={isOfflineOrReadOnly}
+        onFocusToday={handleFocusToday}
+        onOpenAlerts={handleOpenAlerts}
+        onOpenApprovals={onOpenApprovals}
+      />
+    );
+  }, [
+    renderDailyBriefSlot,
+    dailyBriefSlot,
+    alertCount,
+    queuedItems.length,
+    allowed,
+    serverUrl,
+    effectiveOrgId,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    timeZone,
+    isActiveTab,
+    subTab,
+    isOfflineOrReadOnly,
+    handleFocusToday,
+    handleOpenAlerts,
+    onOpenApprovals,
+  ]);
 
   const grouped = useMemo(
     () =>

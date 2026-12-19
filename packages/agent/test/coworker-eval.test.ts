@@ -621,6 +621,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    teamworkMobileDailyBrief: async () => ({
+      output: {
+        bullets: [
+          'Ngay 15/12/2026 ban co 1 viec qua han, 2 viec hom nay va 3 viec trong 7 ngay toi.',
+          'Uu tien hang dau la Xac nhan don hang SME va theo doi 1 canh bao viec qua han.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCycleSummary: async () => ({
       output: {
         sentences: [
