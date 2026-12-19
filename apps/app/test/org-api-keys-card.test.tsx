@@ -140,6 +140,8 @@ describe('OrgApiKeysView (Settings > Connections, #10368)', () => {
       expect(html).toContain('data-testid="org-api-key-scope-email-send"');
       expect(html).toContain('data-testid="org-api-key-scope-email-read"');
       expect(html).toContain('data-testid="org-api-key-scope-email-contacts"');
+      const contactsCheckboxTag = html.match(/<[^>]+data-testid="org-api-key-scope-email-contacts"[^>]*>/)?.[0] ?? '';
+      expect(contactsCheckboxTag).toContain('aria-checked="false"');
       expect(html).toContain('ludy_ak_aaaaaaaa...');
       expect(html).toContain('email:send');
       expect(html).toContain('email:read');

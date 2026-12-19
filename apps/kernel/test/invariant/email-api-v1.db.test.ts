@@ -41,6 +41,7 @@ import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { createAuthenticator } from '../../src/auth.ts';
 import { loadConfig } from '../../src/config.ts';
 import { EMAIL_API_V1_TEMPLATE, emailApiV1MailTemplate } from '../../src/email-api-v1-mail.ts';
+import { emailConfirmMailTemplate } from '../../src/email-confirm-mail.ts';
 import { createHttpApp } from '../../src/http.ts';
 import { orgPurgeCommand, runOrgPurge } from '../../src/org-purge.ts';
 import { RateLimiter } from '../../src/rate-limit.ts';
@@ -1121,7 +1122,23 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(aliceConflict.status).toBe(409);
     expect(await aliceConflict.json()).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
 
-    // Upsert existing email updates name without duplicating party or contact_point.
+    // Verify idempotency_key.response stores zero PII at rest (IDs and flags only).
+    const idemPiiCheck = await admin(async (c) =>
+      (
+        await c.query<{ response: Record<string, unknown> }>(
+          `SELECT response FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND key = 'idem-c1'`,
+          [orgA.orgId],
+        )
+      ).rows[0]?.response,
+    );
+    expect(idemPiiCheck).toEqual({
+      partyId: aliceBody.partyId,
+      contactPointId: aliceBody.contactPointId,
+      created: true,
+      contactPointCreated: true,
+    });
+
+    // Upsert existing external-trust email updates name without duplicating party or contact_point, and bumps version.
     const aliceUpdate = await apiPost(
       '/api/v1/email/contacts/upsert',
       { email: 'ALICE.API@example.com', name: 'Alice Tran' },
@@ -1134,6 +1151,30 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
       name: 'Alice Tran',
       created: false,
       contactPointCreated: false,
+    });
+
+    const aliceVersion = await admin(async (c) =>
+      (await c.query<{ version: number }>('SELECT version FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [orgA.orgId, aliceBody.partyId])).rows[0]?.version,
+    );
+    expect(aliceVersion).toBe(2);
+
+    // Trusted (human-entered) party must NOT have existing name or phone overwritten by external API upsert.
+    const trustedParty = await runtime.execute<{ id: string }>(
+      'kernel.party.create',
+      { kind: 'person', name: 'Trusted VIP', email: 'trusted.vip@example.com', phone: '+1 555 010 0101' },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    const trustedUpsert = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'trusted.vip@example.com', name: 'Attacker Overwrite', phone: '+1 555 010 0199' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(trustedUpsert.status).toBe(200);
+    expect(await trustedUpsert.json()).toMatchObject({
+      partyId: trustedParty.id,
+      name: 'Trusted VIP',
+      phone: '+1 555 010 0101',
+      created: false,
     });
 
     // Cross-org upsert creates a separate org B contact_point.
@@ -1282,17 +1323,82 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
 
     const doiMailRow = await admin(async (c) =>
       (
-        await c.query<{ source: string; template_key: string; status: string }>(
-          'SELECT source, template_key, status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+        await c.query<{ id: string; source: string; template_key: string; status: string; subject: string; payload: Record<string, unknown> }>(
+          'SELECT id, source, template_key, status, subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
           [orgA.orgId, bobDoiBody.confirmationMessageId],
         )
       ).rows[0],
     );
-    expect(doiMailRow).toEqual({
+    expect(doiMailRow).toMatchObject({
       source: 'email.api_v1.doi',
       template_key: 'email.signup_confirm',
       status: 'queued',
     });
+
+    // Verify worker emailConfirmMailTemplate renders email.api_v1.doi via email.opt_in_token.issue.
+    const doiRendered = await emailConfirmMailTemplate.render({
+      orgId: orgA.orgId,
+      messageId: doiMailRow!.id,
+      subject: doiMailRow!.subject,
+      payload: doiMailRow!.payload,
+      publicUrl: 'http://localhost:8080',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: (cmd, inp) => workerRuntime.execute(cmd, inp, { actor: { type: 'system', component: 'email' }, orgId: orgA.orgId }),
+    });
+    expect(doiRendered).not.toBeNull();
+    expect(doiRendered!.text).toMatch(/\/-\/f\/confirm\/[A-Za-z0-9_-]+/);
+
+    // Verify 5/hour DOI rate limit per (org, contact_point, topic) returns 429 RATE_LIMITED on the 6th request.
+    for (let i = 0; i < 4; i++) {
+      const nextDoi = await apiPost(
+        '/api/v1/email/subscriptions',
+        { email: 'bob.doi@example.com', action: 'opt_in', basis: 'double_opt_in' },
+        { bearer: `Bearer ${contactsSecret}` },
+      );
+      expect(nextDoi.status).toBe(202);
+    }
+    const sixthDoi = await apiPost(
+      '/api/v1/email/subscriptions',
+      { email: 'bob.doi@example.com', action: 'opt_in', basis: 'double_opt_in' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(sixthDoi.status).toBe(429);
+    expect(await sixthDoi.json()).toMatchObject({ code: 'RATE_LIMITED' });
+
+    // Verify DOI confirmations count against api_daily_send_cap (429 DAILY_CAP_EXCEEDED).
+    const capContactRes = await apiPost(
+      '/api/v1/email/contacts/upsert',
+      { email: 'doi.cap@example.com', name: 'DOI Cap' },
+      { bearer: `Bearer ${contactsSecret}` },
+    );
+    expect(capContactRes.status).toBe(201);
+    const prevCapRow = await admin(async (c) =>
+      (await c.query<{ api_daily_send_cap: number }>('SELECT api_daily_send_cap FROM ludy_email.marketing_setting WHERE org_id = $1', [orgA.orgId])).rows[0],
+    );
+    const todaySent = await admin(async (c) =>
+      (await c.query<{ sent_count: number }>(`SELECT sent_count FROM ludy_email.api_daily_usage WHERE org_id = $1 AND day = (now() AT TIME ZONE 'UTC')::date`, [orgA.orgId])).rows[0]?.sent_count ?? 0,
+    );
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, api_daily_send_cap) VALUES ($1, $2)
+         ON CONFLICT (org_id) DO UPDATE SET api_daily_send_cap = EXCLUDED.api_daily_send_cap`,
+        [orgA.orgId, Math.max(1, todaySent)],
+      );
+    });
+    try {
+      const doiCapHit = await apiPost(
+        '/api/v1/email/subscriptions',
+        { email: 'doi.cap@example.com', action: 'opt_in', basis: 'double_opt_in' },
+        { bearer: `Bearer ${contactsSecret}` },
+      );
+      expect(doiCapHit.status).toBe(429);
+      expect(await doiCapHit.json()).toMatchObject({ code: 'DAILY_CAP_EXCEEDED' });
+    } finally {
+      await admin(async (c) => {
+        await c.query('UPDATE ludy_email.marketing_setting SET api_daily_send_cap = $2 WHERE org_id = $1', [orgA.orgId, prevCapRow?.api_daily_send_cap ?? 1000]);
+      });
+    }
 
     // opt_out transitions Alice to unsubscribed and stops her active enrollment in autoSeq.
     const aliceOptOut = await apiPost(

@@ -48,7 +48,7 @@ describe('the Email reads in the tool list (#6441)', () => {
 
   it('runs the query it is named for, as the grant, and answers what the query answered', async () => {
     const queried: string[] = [];
-    const rt = { query: async (name: string) => (queried.push(name), { senders: [], templates: [], topics: [], audiences: [], presets: [], campaigns: [], sequences: [], messages: [], counts: { total: 0, queued: 0, sending: 0, sent: 0, failed: 0, suppressed: 0 }, total: 0, truncated: false }) } as unknown as Runtime;
+    const rt = { query: async (name: string) => (queried.push(name), { senders: [], templates: [], topics: [], audiences: [], presets: [], campaigns: [], sequences: [], messages: [], counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 }, total: 0, truncated: false }) } as unknown as Runtime;
     const tools = listed(company, rt);
     for (const [tool, query] of Object.entries(EMAIL)) {
       const descriptor = tools.find((t) => t.name === tool)!;
@@ -80,7 +80,7 @@ describe('the Email reads in the tool list (#6441)', () => {
     expect(args('ludy_email_api_messages').safeParse({ limit: 0 }).success).toBe(false);
     expect(args('ludy_email_api_messages').safeParse({ status: 'bogus' }).success).toBe(false);
     expect(args('ludy_email_api_messages').safeParse({}).data).toMatchObject({ limit: 20 });
-    for (const status of ['queued', 'sending', 'sent', 'failed', 'suppressed']) expect(args('ludy_email_api_messages').safeParse({ status }).success, status).toBe(true);
+    for (const status of ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'failed', 'suppressed', 'ambiguous']) expect(args('ludy_email_api_messages').safeParse({ status }).success, status).toBe(true);
   });
 
   it('charges the daily row budget for what an answer carries', () => {

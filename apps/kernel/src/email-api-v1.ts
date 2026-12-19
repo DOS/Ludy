@@ -116,9 +116,9 @@ interface RawMutationResult<T> {
 export interface EmailApiV1ContactUpsertResult {
   partyId: string;
   contactPointId: string;
-  email: string;
-  name: string;
-  partyKind: 'person' | 'organization';
+  email: string | null;
+  name: string | null;
+  partyKind: 'person' | 'organization' | null;
   phone: string | null;
   created: boolean;
   contactPointCreated: boolean;
@@ -753,8 +753,10 @@ export async function runEmailApiV1MessageGet(
   };
 }
 
+const zTrimmedEmail = z.string().trim().pipe(z.email().max(254));
+
 const zContactUpsertPayload = z.strictObject({
-  email: z.email().max(254),
+  email: zTrimmedEmail,
   name: z
     .string()
     .trim()
@@ -794,7 +796,7 @@ const zSubscriptionEvidence = z.strictObject({
 const zSubscriptionPayload = z
   .strictObject({
     contactPointId: zId.optional(),
-    email: z.email().max(254).optional(),
+    email: zTrimmedEmail.optional(),
     topicId: zId.optional(),
     action: z.enum(['opt_in', 'opt_out']),
     basis: z.enum(['api', 'double_opt_in']).optional(),
@@ -841,7 +843,7 @@ const zAudienceMembersPayload = z.strictObject({
 const zSequenceEnrollPayload = z
   .strictObject({
     contactPointId: zId.optional(),
-    email: z.email().max(254).optional(),
+    email: zTrimmedEmail.optional(),
   })
   .refine((v) => Boolean(v.contactPointId) !== Boolean(v.email), {
     message: 'Provide exactly one of contactPointId or email',

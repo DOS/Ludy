@@ -49,7 +49,16 @@ DECLARE
   v_final_name text;
   v_final_kind text;
   v_final_phone text;
+  v_party_email text;
+  v_party_source_trust text;
+  v_next_name text;
+  v_next_phone text;
+  v_next_email text;
+  v_replay_party_id uuid;
+  v_replay_cp_id uuid;
+  v_replay_email text;
   v_audit_hash text;
+  v_idem_response jsonb;
   v_response jsonb;
 BEGIN
   IF p_key_sha256 IS NULL OR p_key_sha256 !~ '^[0-9a-f]{64}$' THEN
@@ -136,7 +145,36 @@ BEGIN
       IF v_existing.request_sha256 IS DISTINCT FROM p_request_hash THEN
         RETURN pg_catalog.jsonb_build_object('status', 'idempotency_conflict');
       END IF;
-      RETURN pg_catalog.jsonb_build_object('status', 'ok', 'replayed', true, 'response', v_existing.response);
+      v_replay_party_id := NULLIF(v_existing.response ->> 'partyId', '')::uuid;
+      v_replay_cp_id := NULLIF(v_existing.response ->> 'contactPointId', '')::uuid;
+      SELECT p.name, p.kind, p.phone
+      INTO v_final_name, v_final_kind, v_final_phone
+      FROM ludy_kernel.party p
+      WHERE p.org_id = v_ak.org_id
+        AND p.id = v_replay_party_id
+        AND p.erased_at IS NULL;
+
+      SELECT cp.value_norm
+      INTO v_replay_email
+      FROM ludy_kernel.contact_point cp
+      WHERE cp.org_id = v_ak.org_id
+        AND cp.id = v_replay_cp_id
+        AND cp.erased_at IS NULL;
+
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'ok',
+        'replayed', true,
+        'response', pg_catalog.jsonb_build_object(
+          'partyId', v_replay_party_id,
+          'contactPointId', v_replay_cp_id,
+          'email', v_replay_email,
+          'name', v_final_name,
+          'partyKind', v_final_kind,
+          'phone', v_final_phone,
+          'created', COALESCE((v_existing.response ->> 'created')::boolean, false),
+          'contactPointCreated', COALESCE((v_existing.response ->> 'contactPointCreated')::boolean, false)
+        )
+      );
     END IF;
   END IF;
 
@@ -172,8 +210,8 @@ BEGIN
   END IF;
 
   IF v_party_id IS NOT NULL THEN
-    SELECT p.name, p.kind, p.phone
-    INTO v_final_name, v_final_kind, v_final_phone
+    SELECT p.name, p.kind, p.phone, p.email, p.source_trust
+    INTO v_final_name, v_final_kind, v_final_phone, v_party_email, v_party_source_trust
     FROM ludy_kernel.party p
     WHERE p.org_id = v_ak.org_id
       AND p.id = v_party_id
@@ -214,11 +252,23 @@ BEGIN
     INSERT INTO ludy_kernel.party (org_id, id, kind, name, email, phone, source_trust, created_at, updated_at)
     VALUES (v_ak.org_id, v_party_id, v_final_kind, v_final_name, v_email, v_final_phone, 'external', v_now, v_now);
   ELSE
-    IF v_name IS NOT NULL OR v_phone IS NOT NULL THEN
+    -- External API keys may update external-trust parties freely, but only fill NULL fields on trusted parties.
+    v_next_name := CASE WHEN v_party_source_trust = 'external' THEN COALESCE(v_name, v_final_name) ELSE COALESCE(v_final_name, v_name) END;
+    v_next_phone := CASE WHEN v_party_source_trust = 'external' THEN COALESCE(v_phone, v_final_phone) ELSE COALESCE(v_final_phone, v_phone) END;
+    v_next_email := COALESCE(v_party_email, v_email);
+
+    IF v_next_name IS DISTINCT FROM v_final_name
+       OR v_next_phone IS DISTINCT FROM v_final_phone
+       OR v_next_email IS DISTINCT FROM v_party_email THEN
       UPDATE ludy_kernel.party p
-      SET name = COALESCE(v_name, p.name),
-          phone = COALESCE(v_phone, p.phone),
-          email = COALESCE(p.email, v_email),
+      SET name = v_next_name,
+          phone = v_next_phone,
+          email = v_next_email,
+          phone_trust = CASE WHEN v_next_phone IS DISTINCT FROM p.phone THEN NULL ELSE p.phone_trust END,
+          phone_source_conversation_id = CASE WHEN v_next_phone IS DISTINCT FROM p.phone THEN NULL ELSE p.phone_source_conversation_id END,
+          email_trust = CASE WHEN v_next_email IS DISTINCT FROM p.email THEN NULL ELSE p.email_trust END,
+          email_source_conversation_id = CASE WHEN v_next_email IS DISTINCT FROM p.email THEN NULL ELSE p.email_source_conversation_id END,
+          version = p.version + 1,
           updated_at = v_now
       WHERE p.org_id = v_ak.org_id
         AND p.id = v_party_id
@@ -235,7 +285,7 @@ BEGIN
     VALUES (v_ak.org_id, v_cp_id, v_party_id, 'email', v_email, 'external', v_now, v_now);
   END IF;
 
-  IF v_phone_norm IS NOT NULL AND NOT EXISTS (
+  IF v_phone_norm IS NOT NULL AND v_final_phone IS NOT DISTINCT FROM v_phone AND NOT EXISTS (
     SELECT 1
     FROM ludy_kernel.contact_point cp_phone
     WHERE cp_phone.org_id = v_ak.org_id
@@ -277,6 +327,13 @@ BEGIN
     )
   );
 
+  v_idem_response := pg_catalog.jsonb_build_object(
+    'partyId', v_party_id,
+    'contactPointId', v_cp_id,
+    'created', v_party_created,
+    'contactPointCreated', v_cp_created
+  );
+
   v_response := pg_catalog.jsonb_build_object(
     'partyId', v_party_id,
     'contactPointId', v_cp_id,
@@ -290,7 +347,7 @@ BEGIN
 
   IF v_idem_key IS NOT NULL THEN
     INSERT INTO ludy_kernel.idempotency_key (org_id, actor_key, key, command, request_sha256, response, created_at)
-    VALUES (v_ak.org_id, v_idem_actor, v_idem_key, 'email.api_v1.contacts.upsert', p_request_hash, v_response, v_now)
+    VALUES (v_ak.org_id, v_idem_actor, v_idem_key, 'email.api_v1.contacts.upsert', p_request_hash, v_idem_response, v_now)
     ON CONFLICT (org_id, actor_key, key) DO NOTHING;
   END IF;
 
@@ -361,6 +418,9 @@ DECLARE
   v_cur_sub record;
   v_doi_recent integer := 0;
   v_token_recent integer := 0;
+  v_today date := (pg_catalog.now() AT TIME ZONE 'UTC')::date;
+  v_daily_cap integer := 1000;
+  v_sent_today integer := 0;
   v_msg_id uuid := NULL;
   v_msg_hdr text;
   v_clean_org text;
@@ -444,7 +504,36 @@ BEGIN
       IF v_existing.request_sha256 IS DISTINCT FROM p_request_hash THEN
         RETURN pg_catalog.jsonb_build_object('status', 'idempotency_conflict');
       END IF;
-      RETURN pg_catalog.jsonb_build_object('status', 'ok', 'replayed', true, 'response', v_existing.response);
+      v_replay_party_id := NULLIF(v_existing.response ->> 'partyId', '')::uuid;
+      v_replay_cp_id := NULLIF(v_existing.response ->> 'contactPointId', '')::uuid;
+      SELECT p.name, p.kind, p.phone
+      INTO v_final_name, v_final_kind, v_final_phone
+      FROM ludy_kernel.party p
+      WHERE p.org_id = v_ak.org_id
+        AND p.id = v_replay_party_id
+        AND p.erased_at IS NULL;
+
+      SELECT cp.value_norm
+      INTO v_replay_email
+      FROM ludy_kernel.contact_point cp
+      WHERE cp.org_id = v_ak.org_id
+        AND cp.id = v_replay_cp_id
+        AND cp.erased_at IS NULL;
+
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'ok',
+        'replayed', true,
+        'response', pg_catalog.jsonb_build_object(
+          'partyId', v_replay_party_id,
+          'contactPointId', v_replay_cp_id,
+          'email', v_replay_email,
+          'name', v_final_name,
+          'partyKind', v_final_kind,
+          'phone', v_final_phone,
+          'created', COALESCE((v_existing.response ->> 'created')::boolean, false),
+          'contactPointCreated', COALESCE((v_existing.response ->> 'contactPointCreated')::boolean, false)
+        )
+      );
     END IF;
   END IF;
 
@@ -670,6 +759,34 @@ BEGIN
           RETURN pg_catalog.jsonb_build_object('status', 'error', 'code', 'RATE_LIMITED', 'httpStatus', 429, 'message', 'Too many double opt-in confirmation requests for this contact and topic');
         END IF;
 
+        -- Count double opt-in confirmation mails against the org's atomic UTC-day API send cap.
+        SELECT COALESCE(ms.api_daily_send_cap, 1000)
+        INTO v_daily_cap
+        FROM ludy_email.marketing_setting ms
+        WHERE ms.org_id = v_ak.org_id;
+        v_daily_cap := COALESCE(v_daily_cap, 1000);
+
+        INSERT INTO ludy_email.api_daily_usage (org_id, day, sent_count, updated_at)
+        VALUES (v_ak.org_id, v_today, 0, v_now)
+        ON CONFLICT (org_id, day) DO NOTHING;
+
+        UPDATE ludy_email.api_daily_usage u
+        SET sent_count = u.sent_count + 1,
+            updated_at = v_now
+        WHERE u.org_id = v_ak.org_id
+          AND u.day = v_today
+          AND u.sent_count < v_daily_cap
+        RETURNING u.sent_count INTO v_sent_today;
+
+        IF NOT FOUND THEN
+          RETURN pg_catalog.jsonb_build_object(
+            'status', 'error',
+            'code', 'DAILY_CAP_EXCEEDED',
+            'httpStatus', 429,
+            'message', 'Organization daily email API send cap (' || v_daily_cap::text || ') reached'
+          );
+        END IF;
+
         v_evidence := pg_catalog.jsonb_build_object(
           'channel', 'api',
           'consentTextVersion', v_version
@@ -854,6 +971,7 @@ DECLARE
   v_ak record;
   v_op text := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_op, '')));
   v_ids uuid[];
+  v_party_ids uuid[];
   v_requested integer := 0;
   v_valid_count integer := 0;
   v_changed integer := 0;
@@ -935,6 +1053,31 @@ BEGIN
   END IF;
 
   IF v_op = 'add' THEN
+    -- Lock target party -> contact_point rows in canonical ID order to prevent TOCTOU races with PDPL erasure.
+    SELECT pg_catalog.array_agg(DISTINCT cp.party_id ORDER BY cp.party_id)
+    INTO v_party_ids
+    FROM ludy_kernel.contact_point cp
+    WHERE cp.org_id = v_ak.org_id
+      AND cp.id = ANY (v_ids)
+      AND cp.kind = 'email'
+      AND cp.erased_at IS NULL;
+
+    IF v_party_ids IS NOT NULL THEN
+      PERFORM p.id
+      FROM ludy_kernel.party p
+      WHERE p.org_id = v_ak.org_id
+        AND p.id = ANY (v_party_ids)
+      ORDER BY p.id
+      FOR SHARE;
+    END IF;
+
+    PERFORM cp.id
+    FROM ludy_kernel.contact_point cp
+    WHERE cp.org_id = v_ak.org_id
+      AND cp.id = ANY (v_ids)
+    ORDER BY cp.id
+    FOR SHARE;
+
     SELECT pg_catalog.count(*)::integer
     INTO v_valid_count
     FROM ludy_kernel.contact_point cp
@@ -1076,6 +1219,8 @@ DECLARE
   v_sub_status text := NULL;
   v_enr record;
   v_already_enrolled boolean := false;
+  v_found_enr boolean := false;
+  v_attempt integer := 0;
   v_next_send_at timestamptz;
   v_audit_hash text;
   v_response jsonb;
@@ -1146,7 +1291,36 @@ BEGIN
       IF v_existing.request_sha256 IS DISTINCT FROM p_request_hash THEN
         RETURN pg_catalog.jsonb_build_object('status', 'idempotency_conflict');
       END IF;
-      RETURN pg_catalog.jsonb_build_object('status', 'ok', 'replayed', true, 'response', v_existing.response);
+      v_replay_party_id := NULLIF(v_existing.response ->> 'partyId', '')::uuid;
+      v_replay_cp_id := NULLIF(v_existing.response ->> 'contactPointId', '')::uuid;
+      SELECT p.name, p.kind, p.phone
+      INTO v_final_name, v_final_kind, v_final_phone
+      FROM ludy_kernel.party p
+      WHERE p.org_id = v_ak.org_id
+        AND p.id = v_replay_party_id
+        AND p.erased_at IS NULL;
+
+      SELECT cp.value_norm
+      INTO v_replay_email
+      FROM ludy_kernel.contact_point cp
+      WHERE cp.org_id = v_ak.org_id
+        AND cp.id = v_replay_cp_id
+        AND cp.erased_at IS NULL;
+
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'ok',
+        'replayed', true,
+        'response', pg_catalog.jsonb_build_object(
+          'partyId', v_replay_party_id,
+          'contactPointId', v_replay_cp_id,
+          'email', v_replay_email,
+          'name', v_final_name,
+          'partyKind', v_final_kind,
+          'phone', v_final_phone,
+          'created', COALESCE((v_existing.response ->> 'created')::boolean, false),
+          'contactPointCreated', COALESCE((v_existing.response ->> 'contactPointCreated')::boolean, false)
+        )
+      );
     END IF;
   END IF;
 
@@ -1294,17 +1468,22 @@ BEGIN
 
   v_next_send_at := v_now + pg_catalog.make_interval(hours => v_first_delay_hours);
 
-  INSERT INTO ludy_email.sequence_enrollment (
-    org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
-  )
-  VALUES (
-    v_ak.org_id, v_seq.id, v_cp_id, 'active', 0, v_next_send_at, v_now, NULL, NULL, v_now
-  )
-  ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
-  RETURNING id, status, current_step, next_send_at, enrolled_at INTO v_enr;
+  FOR v_attempt IN 1..2 LOOP
+    INSERT INTO ludy_email.sequence_enrollment (
+      org_id, sequence_id, contact_point_id, status, current_step, next_send_at, enrolled_at, completed_at, stopped_at, updated_at
+    )
+    VALUES (
+      v_ak.org_id, v_seq.id, v_cp_id, 'active', 0, v_next_send_at, v_now, NULL, NULL, v_now
+    )
+    ON CONFLICT (org_id, sequence_id, contact_point_id) WHERE status = 'active' DO NOTHING
+    RETURNING id, status, current_step, next_send_at, enrolled_at INTO v_enr;
 
-  IF NOT FOUND THEN
-    v_already_enrolled := true;
+    IF FOUND THEN
+      v_already_enrolled := false;
+      v_found_enr := true;
+      EXIT;
+    END IF;
+
     SELECT e.id, e.status, e.current_step, e.next_send_at, e.enrolled_at
     INTO v_enr
     FROM ludy_email.sequence_enrollment e
@@ -1312,7 +1491,23 @@ BEGIN
       AND e.sequence_id = v_seq.id
       AND e.contact_point_id = v_cp_id
       AND e.status = 'active'
-    LIMIT 1;
+    LIMIT 1
+    FOR SHARE;
+
+    IF FOUND THEN
+      v_already_enrolled := true;
+      v_found_enr := true;
+      EXIT;
+    END IF;
+  END LOOP;
+
+  IF NOT v_found_enr THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'error',
+      'code', 'SEQUENCE_ENROLLMENT_CONFLICT',
+      'httpStatus', 409,
+      'message', 'Concurrent sequence enrollment update; please retry'
+    );
   END IF;
 
   v_audit_hash := COALESCE(
@@ -1384,6 +1579,11 @@ GRANT EXECUTE ON FUNCTION ludy_email.api_v1_sequence_enroll(text, text, text, uu
 -- ---------------------------------------------------------------------------
 -- 5. ludy_email.mcp_api_v1_messages (sealed company MCP read definer, ludy_tenant)
 -- ---------------------------------------------------------------------------
+-- migration-lint: cross-module partial index on ludy_kernel.mail_message for ludy_email.mcp_api_v1_messages 30-day counts
+CREATE INDEX IF NOT EXISTS mail_message_api_v1_created_idx
+  ON ludy_kernel.mail_message (org_id, created_at DESC, id DESC)
+  WHERE source = 'email.api_v1';
+
 CREATE OR REPLACE FUNCTION ludy_email.mcp_api_v1_messages(
   p_limit integer DEFAULT 20,
   p_status text DEFAULT NULL
@@ -1401,6 +1601,7 @@ DECLARE
   v_grantor uuid;
   v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 20), 1), 50);
   v_status text := NULLIF(pg_catalog.lower(pg_catalog.btrim(COALESCE(p_status, ''))), '');
+  v_window_start timestamptz := pg_catalog.clock_timestamp() - interval '30 days';
   v_counts jsonb;
   v_messages jsonb;
   v_empty constant jsonb := pg_catalog.jsonb_build_object(
@@ -1409,8 +1610,12 @@ DECLARE
       'queued', 0,
       'sending', 0,
       'sent', 0,
+      'delivered', 0,
+      'bounced', 0,
+      'complained', 0,
       'failed', 0,
-      'suppressed', 0
+      'suppressed', 0,
+      'ambiguous', 0
     ),
     'messages', '[]'::jsonb
   );
@@ -1454,7 +1659,7 @@ BEGIN
     RETURN v_empty;
   END IF;
 
-  IF v_status IS NOT NULL AND v_status NOT IN ('queued', 'sending', 'sent', 'failed', 'suppressed') THEN
+  IF v_status IS NOT NULL AND v_status NOT IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'failed', 'suppressed', 'ambiguous') THEN
     RETURN v_empty;
   END IF;
 
@@ -1463,13 +1668,18 @@ BEGIN
     'queued', pg_catalog.count(*) FILTER (WHERE mm.status = 'queued')::integer,
     'sending', pg_catalog.count(*) FILTER (WHERE mm.status = 'sending')::integer,
     'sent', pg_catalog.count(*) FILTER (WHERE mm.status = 'sent')::integer,
+    'delivered', pg_catalog.count(*) FILTER (WHERE mm.status = 'delivered')::integer,
+    'bounced', pg_catalog.count(*) FILTER (WHERE mm.status = 'bounced')::integer,
+    'complained', pg_catalog.count(*) FILTER (WHERE mm.status = 'complained')::integer,
     'failed', pg_catalog.count(*) FILTER (WHERE mm.status = 'failed')::integer,
-    'suppressed', pg_catalog.count(*) FILTER (WHERE mm.status = 'suppressed')::integer
+    'suppressed', pg_catalog.count(*) FILTER (WHERE mm.status = 'suppressed')::integer,
+    'ambiguous', pg_catalog.count(*) FILTER (WHERE mm.status = 'ambiguous')::integer
   )
   INTO v_counts
   FROM ludy_kernel.mail_message mm
   WHERE mm.org_id = v_org
-    AND mm.source = 'email.api_v1';
+    AND mm.source = 'email.api_v1'
+    AND mm.created_at >= v_window_start;
 
   SELECT COALESCE(
     pg_catalog.jsonb_agg(

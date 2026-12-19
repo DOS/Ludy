@@ -90,6 +90,7 @@ export function OrgApiKeysView({
   useEffect(() => {
     if (createdSecret) {
       setKeyName('');
+      setScopeEmailContacts(false);
     }
   }, [createdSecret]);
 

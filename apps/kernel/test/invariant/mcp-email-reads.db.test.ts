@@ -64,7 +64,7 @@ const CAMPAIGNS_TOP_KEYS = ['campaigns', 'clickTrackingEnabled', 'guard', 'total
 const RESULTS_KEYS = ['campaignId', 'clickTrackingEnabled', 'name', 'recipients', 'skippedByReason', 'status', 'totalClicks', 'unsubscribed'];
 const RECIPIENT_KEYS = ['ambiguous', 'bounced', 'complained', 'delivered', 'failed', 'sent', 'skipped', 'total'];
 const SEQUENCE_KEYS = ['activeEnrollmentCount', 'id', 'name', 'status', 'stepCount', 'topicId', 'triggerKind', 'updatedAt'];
-const API_MSG_COUNTS_KEYS = ['failed', 'queued', 'sending', 'sent', 'suppressed', 'total'];
+const API_MSG_COUNTS_KEYS = ['ambiguous', 'bounced', 'complained', 'delivered', 'failed', 'queued', 'sending', 'sent', 'suppressed', 'total'];
 const API_MSG_ITEM_KEYS = ['createdAt', 'errorCode', 'id', 'sentAt', 'status', 'templateKey', 'updatedAt'];
 
 type Row = Record<string, unknown>;
@@ -463,7 +463,18 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     const apiOut = await read<{ counts: Row; messages: Row[] }>('email.mcp.api_messages');
     expect(sorted(apiOut)).toEqual(['counts', 'messages']);
     expect(sorted(apiOut.counts)).toEqual(API_MSG_COUNTS_KEYS);
-    expect(apiOut.counts).toEqual({ total: 2, queued: 1, sending: 0, sent: 1, failed: 0, suppressed: 0 });
+    expect(apiOut.counts).toEqual({
+      total: 2,
+      queued: 1,
+      sending: 0,
+      sent: 1,
+      delivered: 0,
+      bounced: 0,
+      complained: 0,
+      failed: 0,
+      suppressed: 0,
+      ambiguous: 0,
+    });
     expect(apiOut.messages).toHaveLength(2);
     for (const m of apiOut.messages) expect(sorted(m)).toEqual(API_MSG_ITEM_KEYS);
     const returnedIds = new Set(apiOut.messages.map((m) => m.id));
@@ -479,7 +490,18 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
     }
 
     const sentOnly = await read<{ counts: Row; messages: Row[] }>('email.mcp.api_messages', { status: 'sent' });
-    expect(sentOnly.counts).toEqual({ total: 2, queued: 1, sending: 0, sent: 1, failed: 0, suppressed: 0 });
+    expect(sentOnly.counts).toEqual({
+      total: 2,
+      queued: 1,
+      sending: 0,
+      sent: 1,
+      delivered: 0,
+      bounced: 0,
+      complained: 0,
+      failed: 0,
+      suppressed: 0,
+      ambiguous: 0,
+    });
     expect(sentOnly.messages.map((m) => m.id)).toEqual([ids.apiMsgSent]);
 
     // Org B sees only its own 1 email.api_v1 row and 1 sequence.
@@ -496,7 +518,7 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       'SELECT ludy_email.mcp_api_v1_messages(20, NULL) AS res',
     );
     expect(unsealed.rows[0]!.res).toEqual({
-      counts: { total: 0, queued: 0, sending: 0, sent: 0, failed: 0, suppressed: 0 },
+      counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },
       messages: [],
     });
   });

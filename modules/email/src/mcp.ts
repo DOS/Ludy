@@ -55,11 +55,12 @@ export const MCP_EMAIL_TOPICS_MAX = 50;
 export const MCP_EMAIL_AUDIENCES_MAX = 50;
 export const MCP_EMAIL_CAMPAIGNS_DEFAULT = 25;
 export const MCP_EMAIL_CAMPAIGNS_MAX = 50;
+export const MCP_EMAIL_SEQUENCES_DEFAULT = 25;
 export const MCP_EMAIL_SEQUENCES_MAX = 50;
 export const MCP_EMAIL_API_MESSAGES_DEFAULT = 20;
 export const MCP_EMAIL_API_MESSAGES_MAX = 50;
 const MCP_EMAIL_SEQUENCE_STATUSES = ['draft', 'pending_approval', 'active', 'paused', 'archived'] as const;
-const MCP_EMAIL_API_MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'failed', 'suppressed'] as const;
+const MCP_EMAIL_API_MESSAGE_STATUSES = ['queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'failed', 'suppressed', 'ambiguous'] as const;
 const NAME_MAX = 200;
 const SUBJECT_MAX = 240;
 const DESCRIPTION_MAX = 500;
@@ -102,14 +103,14 @@ export const zMcpEmailSequencesInput = z.strictObject({
     .int()
     .min(1)
     .max(MCP_EMAIL_SEQUENCES_MAX)
-    .default(MCP_EMAIL_SEQUENCES_MAX)
-    .describe(`How many drip sequences to return, latest updated first (1 to ${MCP_EMAIL_SEQUENCES_MAX}, default ${MCP_EMAIL_SEQUENCES_MAX}).`),
+    .default(MCP_EMAIL_SEQUENCES_DEFAULT)
+    .describe(`How many drip sequences to return, latest updated first (1 to ${MCP_EMAIL_SEQUENCES_MAX}, default ${MCP_EMAIL_SEQUENCES_DEFAULT}).`),
 });
 export const zMcpEmailApiMessagesInput = z.strictObject({
   status: z
     .enum(MCP_EMAIL_API_MESSAGE_STATUSES)
     .optional()
-    .describe('Only External Email API v1 messages in this state: queued, sending, sent, failed or suppressed. Leave out for all.'),
+    .describe('Only External Email API v1 messages in this state: queued, sending, sent, delivered, bounced, complained, failed, suppressed or ambiguous. Leave out for all.'),
   limit: z
     .number()
     .int()
@@ -818,8 +819,12 @@ export interface McpEmailApiMessageCounts {
   queued: number;
   sending: number;
   sent: number;
+  delivered: number;
+  bounced: number;
+  complained: number;
   failed: number;
   suppressed: number;
+  ambiguous: number;
 }
 
 export interface McpEmailApiMessageItem {
@@ -854,7 +859,7 @@ export const mcpEmailApiMessages = defineQuery({
     const res = rows[0]?.res;
     if (!res) {
       return {
-        counts: { total: 0, queued: 0, sending: 0, sent: 0, failed: 0, suppressed: 0 },
+        counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },
         messages: [],
       };
     }
@@ -864,8 +869,12 @@ export const mcpEmailApiMessages = defineQuery({
         queued: Number(res.counts?.queued ?? 0),
         sending: Number(res.counts?.sending ?? 0),
         sent: Number(res.counts?.sent ?? 0),
+        delivered: Number(res.counts?.delivered ?? 0),
+        bounced: Number(res.counts?.bounced ?? 0),
+        complained: Number(res.counts?.complained ?? 0),
         failed: Number(res.counts?.failed ?? 0),
         suppressed: Number(res.counts?.suppressed ?? 0),
+        ambiguous: Number(res.counts?.ambiguous ?? 0),
       },
       messages: Array.isArray(res.messages)
         ? res.messages.map((m) => ({
