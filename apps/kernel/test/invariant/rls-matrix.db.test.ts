@@ -196,6 +196,13 @@ const PENDING_TABLES = new Set<string>([
   // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone TK 141 employee advance and multi-line expense claim tables. Land before their tables.
+  'ludy_finance.employee_advance',
+  'ludy_finance.expense_claim',
+  'ludy_finance.expense_claim_line',
+  // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule and idempotent run tables. Land before their tables.
+  'ludy_finance.recurring_sales_invoice',
+  'ludy_finance.recurring_sales_invoice_run',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -3898,6 +3905,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'is_default = is_default' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), provider: 'sandbox', template_no: '1', symbol: einvoiceSymbol() } }),
   },
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone TK 141 employee/founder cash advance per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its person party. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.employee_advance': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'person', name: `RLS matrix employee ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          advance_date: '2026-10-01',
+          due_date: '2026-10-31',
+          amount: '5000000',
+          settled_amount: '0',
+          currency: 'VND',
+          payout_account: '1111',
+          purpose: 'RLS matrix employee advance',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // The register of fixed assets and prepaid costs (#919): one row per asset, never deleted. Tenant roles update only
   // the end of its schedule (a column grant), so the update probes assign end_reason to itself.
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at: one row per (entry, rule), append-only, its entity filled from its entry by the legal-entity trigger. A mark points at a
@@ -3924,6 +3956,88 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone expense claim / advance settlement header per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its person party. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.expense_claim': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'person', name: `RLS matrix employee ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          kind: 'direct_reimbursement',
+          claim_date: '2026-10-15',
+          title: 'RLS matrix expense claim',
+          total_net: '1000000',
+          total_vat: '100000',
+          total_amount: '1100000',
+          delta_amount: '0',
+          delta_mode: 'none',
+          payout_account: '1111',
+          has_vat_non_cash_risk: 'false',
+          has_missing_invoice: 'false',
+          ly_flags: '[]',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): line item of a standalone expense claim / advance settlement.
+  // Takes its claim's legal entity via b_legal_entity and seeds its parent expense_claim and person party. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.expense_claim_line': {
+    update: { set: 'description = description', blindSet: "description = 'RLS matrix expense line'" },
+    make: (o) => {
+      const party = randomUUID();
+      const claim = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'person', name: `RLS matrix employee ${tag()}` } },
+          {
+            table: 'ludy_finance.expense_claim',
+            values: {
+              org_id: o.id,
+              id: claim,
+              party_id: party,
+              kind: 'direct_reimbursement',
+              claim_date: '2026-10-15',
+              title: 'RLS matrix expense claim',
+              total_net: '1000000',
+              total_vat: '100000',
+              total_amount: '1100000',
+              delta_amount: '0',
+              delta_mode: 'none',
+              payout_account: '1111',
+              has_vat_non_cash_risk: 'false',
+              has_missing_invoice: 'false',
+              ly_flags: '[]',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          claim_id: claim,
+          line_no: 1,
+          expense_date: '2026-10-15',
+          description: 'RLS matrix expense line',
+          expense_account: '6422',
+          amount_net: '1000000',
+          vat_amount: '100000',
+          vat_deductible: 'true',
+          total: '1100000',
+          payment_method: 'cash',
+          vat_non_cash_risk: 'false',
+          missing_vat_invoice: 'false',
+        },
+      };
+    },
   },
   // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export template (Fast, Bravo, or user profile).
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (sheet_name, etc.), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
@@ -4743,6 +4857,68 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_sales_invoice': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix recurring sales ${tag()}`,
+        status: 'active',
+        cadence: 'monthly',
+        day_of_month: 5,
+        start_date: '2026-10-01',
+        next_run_on: '2026-10-05',
+        currency: 'VND',
+        buyer_kind: 'consumer',
+        buyer_name: 'RLS Matrix Buyer',
+        lines: JSON.stringify([{ description: 'Monthly retainer', quantity: '1', unit_price: '1000000', vat_rate: '10%' }]),
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #10100 (Wave 5C-A1, Step 0; Refs #10099): idempotent execution log of a recurring sales invoice schedule per billing period.
+  // Takes its schedule's legal entity via b_legal_entity and seeds its parent recurring_sales_invoice. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_sales_invoice_run': {
+    update: { set: 'status = status', blindSet: "status = 'generated'" },
+    make: (o) => {
+      const schedule = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.recurring_sales_invoice',
+            values: {
+              org_id: o.id,
+              id: schedule,
+              name: `RLS matrix recurring sales ${tag()}`,
+              status: 'active',
+              cadence: 'monthly',
+              day_of_month: 5,
+              start_date: '2026-10-01',
+              next_run_on: '2026-10-05',
+              currency: 'VND',
+              buyer_kind: 'consumer',
+              buyer_name: 'RLS Matrix Buyer',
+              lines: JSON.stringify([{ description: 'Monthly retainer', quantity: '1', unit_price: '1000000', vat_rate: '10%' }]),
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          schedule_id: schedule,
+          billing_period: '2026-10',
+          run_date: '2026-10-05',
+          trigger_kind: 'manual',
+          status: 'generated',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #2512: a name a source uses for an item (a purchase line's description, a marketplace SKU); it takes its item's entity, and the item is seeded with it.
   'ludy_finance.stock_alias': {
