@@ -145,7 +145,7 @@ interface DocRequestRow {
 
 function toDocRequestItem(
   row: DocRequestRow,
-  profiles: Map<string, { displayName: string; email: string }>,
+  profiles: Map<string, { displayName: string | null; email: string }>,
 ): ProjectPortalDocumentRequestItem {
   return {
     id: row.id,
@@ -212,12 +212,7 @@ export const projectPortalDocRequestList = defineQuery({
       .limit(PROJECT_PORTAL_DOC_REQUESTS_MAX)
       .execute();
 
-    const userIds = new Set<string>();
-    for (const r of rows) {
-      if (r.created_by) userIds.add(r.created_by);
-      if (r.reviewed_by) userIds.add(r.reviewed_by);
-    }
-    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId, [...userIds]);
+    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId);
     const hasMembership = await hasProjectWriteMembership(ctx.trx, ctx.orgId, project, ctx.role, userId);
     const canManage = linkCreatedBy
       ? canManageDocRequestLink(ctx.role, project, userId, hasMembership, linkCreatedBy)
@@ -235,8 +230,8 @@ export const projectPortalDocRequestList = defineQuery({
 export const projectPortalDocRequestCreate = defineCommand({
   name: 'projects.portal.doc_request.create',
   input: zProjectPortalDocRequestCreateInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'portal_document_request', [
@@ -304,6 +299,7 @@ export const projectPortalDocRequestCreate = defineCommand({
       .selectFrom('ludy_projects.portal_document_request')
       .select(({ fn }) => fn.countAll<string>().as('n'))
       .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
       .where('portal_link_id', '=', link.id)
       .executeTakeFirst();
     if (Number(existingCount?.n ?? 0) >= PROJECT_PORTAL_DOC_REQUESTS_MAX) {
@@ -338,7 +334,7 @@ export const projectPortalDocRequestCreate = defineCommand({
       .returning(DOC_REQUEST_SELECT)
       .executeTakeFirstOrThrow();
 
-    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId, [userId]);
+    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId);
 
     ctx.audit({
       projectId: project.id,
@@ -361,8 +357,8 @@ export const projectPortalDocRequestCreate = defineCommand({
 export const projectPortalDocRequestReview = defineCommand({
   name: 'projects.portal.doc_request.review',
   input: zProjectPortalDocRequestReviewInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'portal_document_request', [
@@ -446,8 +442,7 @@ export const projectPortalDocRequestReview = defineCommand({
       .returning(DOC_REQUEST_SELECT)
       .executeTakeFirstOrThrow();
 
-    const ids = [userId, ...(updated.created_by ? [updated.created_by] : [])];
-    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId, ids);
+    const profiles = await memberProfilesMap(ctx.trx, ctx.orgId);
 
     ctx.audit({
       projectId: project.id,
@@ -472,8 +467,8 @@ export const projectPortalDocRequestReview = defineCommand({
 export const projectPortalDocRequestDelete = defineCommand({
   name: 'projects.portal.doc_request.delete',
   input: zProjectPortalDocRequestDeleteInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'portal_document_request', ['org_id', 'project_id', 'id']),

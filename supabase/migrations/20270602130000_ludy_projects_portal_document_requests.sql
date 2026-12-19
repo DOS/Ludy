@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS ludy_projects.portal_document_request (
 );
 
 CREATE INDEX IF NOT EXISTS portal_document_request_link_idx
-  ON ludy_projects.portal_document_request (org_id, portal_link_id, created_at, id);
+  ON ludy_projects.portal_document_request (org_id, project_id, portal_link_id, created_at, id);
 
 CREATE INDEX IF NOT EXISTS portal_document_request_project_idx
   ON ludy_projects.portal_document_request (org_id, project_id, status, created_at);

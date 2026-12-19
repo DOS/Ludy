@@ -21,7 +21,7 @@ import {
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
   type ProjectPortalDocRequestListResult,
   type ProjectPortalDocRequestMutateResult,
-  type ProjectPortalLinkCreateResult,
+  type ProjectPortalLinkMutateResult,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
 import { contentGeneration, DomainError, Runtime, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
@@ -168,16 +168,18 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
     label: string;
     allowedEmails?: string[];
   }) {
-    const created = await rt.execute<ProjectPortalLinkCreateResult>(
+    const token = randomBytes(32).toString('base64url');
+    const created = await rt.execute<ProjectPortalLinkMutateResult>(
       'projects.portal.link.create',
       {
         projectId: input.projectId,
         label: input.label,
+        tokenHash: tokenSha256(token),
         ...(input.allowedEmails ? { allowedEmails: input.allowedEmails } : {}),
       },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    return { link: created.link, token: created.token };
+    return { link: created.link, token };
   }
 
   async function uploadDoc(
@@ -1112,13 +1114,13 @@ suite('Wave 32B Slice 1: Client Portal Document Requests & Safe Tainted Upload E
         { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
       )
     ).projectId;
-    const purgeLinkCreated = await rt.execute<ProjectPortalLinkCreateResult>(
+    const purgeTok = randomBytes(32).toString('base64url');
+    const purgeLinkCreated = await rt.execute<ProjectPortalLinkMutateResult>(
       'projects.portal.link.create',
-      { projectId: purgeProj, label: 'Cong Purge' },
+      { projectId: purgeProj, label: 'Cong Purge', tokenHash: tokenSha256(purgeTok) },
       { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
     );
     const purgeLink = purgeLinkCreated.link;
-    const purgeTok = purgeLinkCreated.token;
     const purgeDocReq = (
       await rt.execute<ProjectPortalDocRequestMutateResult>(
         'projects.portal.doc_request.create',
