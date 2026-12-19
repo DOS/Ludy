@@ -1,15 +1,19 @@
 import { z } from 'zod';
 import { sql } from 'kysely';
 import {
+  ADVANCE_REQUEST_KIND,
   ANOMALY_CHECK_PREFIX,
   DEPRECIATION_COMMAND,
+  EXPENSE_CLAIM_KIND,
   JOURNAL_VOUCHER_KIND,
   MARKETPLACE_SETTLEMENT_COMMAND,
   NAMED_COWORKER_KEYS,
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
+  zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
   zDepreciationProposal,
+  zExpenseClaimProposalPayload,
   zJournalVoucherProposal,
   zMarketplaceSettlementProposal,
   zSupplierPaymentPayload,
@@ -27,7 +31,9 @@ import {
   zPurchaseProposal,
   zSignatureStatus,
   zVoucherCode,
+  type AdvanceRequestProposalPayload,
   type CashVoucherProposal,
+  type ExpenseClaimProposalPayload,
   type FileStatus,
   type InboxJournalVoucherProposal,
   type JournalReversal,
@@ -210,6 +216,18 @@ function parseSupplierPayment(kind: string, raw: unknown): SupplierPaymentPayloa
   return result.success ? result.data : null;
 }
 
+function parseAdvanceRequest(kind: string, raw: unknown): AdvanceRequestProposalPayload | null {
+  if (kind !== ADVANCE_REQUEST_KIND) return null;
+  const result = zAdvanceRequestProposalPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
+function parseExpenseClaim(kind: string, raw: unknown): ExpenseClaimProposalPayload | null {
+  if (kind !== EXPENSE_CLAIM_KIND) return null;
+  const result = zExpenseClaimProposalPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
 // The stored signature status of an invoice proposal (#674), or null when it has none or holds anything else.
 function signatureStatusOf(value: string | null): SignatureStatus | null {
   const parsed = zSignatureStatus.safeParse(value);
@@ -253,9 +271,15 @@ function parseJournalVoucher(kind: string, command: string | null, raw: unknown)
   return result.success ? result.data : null;
 }
 
-// The kinds whose revision names the legal entity it posts to (#1543): an invoice, a cash voucher and a general journal
-// voucher. No other kind's payload is read for it.
-const ENTITY_NAMING_KINDS: ReadonlySet<string> = new Set([PURCHASE_KIND, VOUCHER_KIND, JOURNAL_VOUCHER_KIND]);
+// The kinds whose revision names the legal entity it posts to (#1543): an invoice, a cash voucher, a general journal
+// voucher, an employee advance request, and an expense claim. No other kind's payload is read for it.
+const ENTITY_NAMING_KINDS: ReadonlySet<string> = new Set([
+  PURCHASE_KIND,
+  VOUCHER_KIND,
+  JOURNAL_VOUCHER_KIND,
+  ADVANCE_REQUEST_KIND,
+  EXPENSE_CLAIM_KIND,
+]);
 
 // The legal entity a proposal shows, the same in kernel.inbox.list and kernel.inbox.get (#1625): the one its revision
 // names (`named`, the payload's legalEntityId) when its kind names one and the value is an id, else the proposal's own
@@ -298,6 +322,8 @@ function toInboxItem(row: {
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
+  const advanceRequest = parseAdvanceRequest(row.kind, row.payload);
+  const expenseClaim = parseExpenseClaim(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
   const checks = payload?.checks ?? cashVoucher?.checks ?? [];
@@ -312,8 +338,8 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? null,
-    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? expenseClaim?.total ?? null,
+    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? expenseClaim?.date ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
@@ -500,9 +526,9 @@ export const inboxList = defineQuery({
         // Cut at 64 characters, which no longer value can make a uuid of.
         sql<string | null>`left(payload ->> 'legalEntityId', 64)`.as('named_entity'),
         'legal_entity_id',
-        // A voucher (#327) and a general journal voucher (#888) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
-        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
+        // A voucher (#327), general journal voucher (#888), employee advance request, and expense claim (#10103) keep their total and date at the top of their payload; a supplier payment keeps its amount at the top too (#5121).
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'total' WHEN kind = ${SUPPLIER_PAYMENT_KIND} THEN payload ->> 'amount' ELSE payload #>> '{invoice,total}' END, 30)`.as('total'),
+        sql<string | null>`left(CASE WHEN kind IN (${VOUCHER_KIND}, ${JOURNAL_VOUCHER_KIND}, ${ADVANCE_REQUEST_KIND}, ${EXPENSE_CLAIM_KIND}) THEN payload ->> 'date' ELSE payload #>> '{invoice,issueDate}' END, 10)`.as('issue_date'),
         // The requesting agent's name, read in the same org under the agent table's own row security (no cross-org read).
         sql<string | null>`(SELECT a.display_name FROM ludy_kernel.agent a WHERE a.org_id = ludy_kernel.proposal.org_id AND a.id = ludy_kernel.proposal.requested_by_agent)`.as('agent_name'),
         countChecksSql('fail').as('failed_checks'),
@@ -814,6 +840,8 @@ export const inboxGet = defineQuery({
             currency: parsedSupplierPayment.currency,
           }
         : null,
+      advanceRequest: parseAdvanceRequest(row.kind, row.payload),
+      expenseClaim: parseExpenseClaim(row.kind, row.payload),
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,
       error: null,

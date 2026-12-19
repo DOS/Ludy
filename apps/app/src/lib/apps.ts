@@ -180,8 +180,8 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
   // Bài đăng (lean nav F5, #4795): the posts, then their updates.
   { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
-  // Chứng từ (lean nav F3, #4793): the proposals waiting, every document, the cash and bank vouchers.
-  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }] },
+  // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103): the proposals waiting, every document, the cash and bank vouchers, and standalone TK 141 advances & expense claims.
+  { menu: 'inbox', tabs: [{ path: 'inbox', label: 'inbox' }, { path: 'documents', label: 'documentsAll' }, { path: 'vouchers', label: 'vouchers' }, { path: 'accounting/advances', label: 'staffAdvances' }] },
   // Bán hàng (lean nav F2, #4792): the sales invoices first, then who owes, then the reminders.
   { menu: 'sales-invoices', tabs: [{ path: 'sales-invoices', label: 'salesInvoices' }, { path: 'customers', label: 'customers' }, { path: 'payment-reminders', label: 'paymentReminders' }] },
   // Sổ sách, in "Thêm" (lean nav F2, #4792): the entries, the ledger, the fixed assets.
@@ -275,6 +275,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   riskControl: 'kiem soat rui ro hoa don trung thieu mst de xuat treo doi chieu thue risk control',
   voucherRecovery: 'phuc hoi chung tu da huy but toan dao recovery voided reversed',
   financeCosting: 'gia thanh bien lai gop loi nhuan mat hang sku khach hang kenh ban costing profitability margin',
+  staffAdvances: 'tam ung hoan ung quyet toan chi phi 141 advances expense claims reimbursement',
   // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
   settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
