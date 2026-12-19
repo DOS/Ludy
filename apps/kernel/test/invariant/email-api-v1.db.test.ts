@@ -1159,7 +1159,7 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(aliceVersion).toBe(2);
 
     // Trusted (human-entered) party must NOT have existing name/phone overwritten OR leaked back by external API upsert.
-    const trustedParty = await runtime.execute<{ id: string }>(
+    const trustedParty = await runtime.execute<{ partyId: string }>(
       'kernel.party.create',
       { kind: 'person', name: 'Trusted VIP', email: 'trusted.vip@example.com', phone: '+1 555 010 0101' },
       { actor: asUser(owner), orgId: orgA.orgId },
@@ -1171,13 +1171,13 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     );
     expect(trustedUpsert.status).toBe(200);
     expect(await trustedUpsert.json()).toMatchObject({
-      partyId: trustedParty.id,
+      partyId: trustedParty.partyId,
       name: null,
       phone: null,
       created: false,
     });
     const trustedDbRow = await admin(async (c) =>
-      (await c.query<{ name: string; phone: string }>('SELECT name, phone FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [orgA.orgId, trustedParty.id])).rows[0],
+      (await c.query<{ name: string; phone: string }>('SELECT name, phone FROM ludy_kernel.party WHERE org_id = $1 AND id = $2', [orgA.orgId, trustedParty.partyId])).rows[0],
     );
     expect(trustedDbRow).toEqual({ name: 'Trusted VIP', phone: '+1 555 010 0101' });
 

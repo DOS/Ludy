@@ -542,7 +542,7 @@ suite('the Email MCP reads: projections and gates (#6441)', () => {
       { actor: mcpActor(users.owner!, revokedGrantId, 'company'), orgId: orgA },
     ).catch((err) => err);
     if (revokedRes instanceof DomainError) {
-      expect(['FORBIDDEN', 'UNAUTHENTICATED']).toContain(revokedRes.code);
+      expect(['FORBIDDEN', 'UNAUTHENTICATED', 'MCP_GRANT_INVALID', 'MCP_GRANT_REVOKED']).toContain(revokedRes.code);
     } else {
       expect(revokedRes).toEqual({
         counts: { total: 0, queued: 0, sending: 0, sent: 0, delivered: 0, bounced: 0, complained: 0, failed: 0, suppressed: 0, ambiguous: 0 },

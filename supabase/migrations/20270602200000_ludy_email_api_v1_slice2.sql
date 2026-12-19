@@ -1559,7 +1559,9 @@ DECLARE
 BEGIN
   IF v_ctx IS NULL
      OR v_ctx ->> 'actor' IS DISTINCT FROM 'agent'
-     OR v_ctx ->> 'kind' IS DISTINCT FROM 'mcp_company'
+     OR v_ctx ->> 'user' IS NOT NULL
+     OR v_ctx ->> 'max_risk' IS DISTINCT FROM 'R0'
+     OR pg_catalog.left(COALESCE(v_ctx ->> 'kind', ''), 4) IS DISTINCT FROM 'mcp_'
      OR v_ctx ->> 'org' IS NULL
      OR v_ctx ->> 'agent' IS NULL
      OR v_ctx ->> 'grantor' IS NULL THEN
@@ -1590,6 +1592,7 @@ BEGIN
      AND g.revoked_at IS NULL
      AND g.expires_at > pg_catalog.clock_timestamp()
      AND ('ludy.read' = ANY (g.scopes))
+     AND ludy_kernel.mcp_grant_standing(g.id, g.org_id, g.user_id)
     WHERE t.org_id = v_org
       AND t.status = 'active'
   ) THEN
