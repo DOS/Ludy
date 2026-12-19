@@ -123,6 +123,16 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
     }
   };
 
+  // Waits until some backend of the test database waits for a lock (a start, apply, or edit behind an open transaction).
+  const waitForLockWait = async (): Promise<number> => {
+    let waiting = 0;
+    for (let i = 0; i < 100 && waiting === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      waiting = Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).rows[0]?.n ?? 0);
+    }
+    return waiting;
+  };
+
   const seedUnrecordedMeeting = async (
     opts: { noteBody?: string | null; withTranscript?: boolean; expired?: boolean; language?: 'vi' | 'en' } = {},
   ): Promise<string> => {
@@ -520,15 +530,6 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
         return e as { code?: string; status?: number; details?: { draftVersion?: string } };
       }
     };
-    // Waits until some backend of the test database waits for a lock (an apply or an edit behind an open transaction).
-    const waitForLockWait = async (): Promise<number> => {
-      let waiting = 0;
-      for (let i = 0; i < 100 && waiting === 0; i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        waiting = Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).rows[0]?.n ?? 0);
-      }
-      return waiting;
-    };
 
     it('copies the run\'s stored proposal as tainted drafts that name the run, so the publish gate fires until the recorder reads them, and the audit row holds counts only', async () => {
       const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4\nGửi báo giá cho khách' });
@@ -896,6 +897,175 @@ suite('meetings.notesMinutes route (#5129, L32)', () => {
       expect(await refuses(apply(meetingId, { runId }, 'stranger'))).not.toBeNull();
       expect(await refuses(apply(meetingId, { proposal: { summary: '', decisions: [], items: [] } }))).toMatchObject({ code: 'NOTES_MINUTES_EMPTY' });
       expect(await draftRows(meetingId)).toEqual({ result: [], items: [] });
+    });
+  });
+
+  describe('hardening (#10333)', () => {
+    const recorder = () => ({ actor: asUser('recorder'), orgId });
+
+    it('gates notes_minutes.facts with vyReason across AI-off, vy.use revoked, kill switch, and exhausted budget', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4.' });
+
+      // AI off
+      setSummaryEnabled(false);
+      try {
+        expect(await refuses(runtime.query('meetings.notes_minutes.facts', { meetingId }, recorder()))).toMatchObject({
+          code: 'NOTES_MINUTES_OFF',
+          status: 422,
+        });
+      } finally {
+        setSummaryEnabled(true);
+      }
+
+      // vy.use revoked
+      await runtime.execute(
+        'kernel.member.permission.set',
+        { userId: users.recorder, permission: 'vy.use', allowed: false },
+        { actor: asMfa('owner'), orgId },
+      );
+      try {
+        expect(await refuses(runtime.query('meetings.notes_minutes.facts', { meetingId }, recorder()))).toMatchObject({
+          code: 'VY_NOT_ALLOWED',
+          status: 403,
+        });
+      } finally {
+        await runtime.execute(
+          'kernel.member.permission.set',
+          { userId: users.recorder, permission: 'vy.use', allowed: null },
+          { actor: asMfa('owner'), orgId },
+        );
+      }
+
+      // Kill switch engaged
+      const killed = await runtime.execute<{ killSwitchId: string }>(
+        'kernel.agent.kill_switch.engage',
+        { scope: 'module', target: 'meetings' },
+        { actor: asMfa('owner'), orgId },
+      );
+      try {
+        expect(await refuses(runtime.query('meetings.notes_minutes.facts', { meetingId }, recorder()))).toMatchObject({
+          code: 'AI_BUDGET_EXHAUSTED',
+          status: 422,
+        });
+      } finally {
+        await runtime.execute('kernel.agent.kill_switch.release', { id: killed.killSwitchId }, { actor: asMfa('owner'), orgId });
+      }
+
+      // Budget exhausted
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by)
+         VALUES ($1, 'org', '*', '0', 80, true, $2)`,
+        [orgId, users.owner],
+      );
+      try {
+        expect(await refuses(runtime.query('meetings.notes_minutes.facts', { meetingId }, recorder()))).toMatchObject({
+          code: 'AI_BUDGET_EXHAUSTED',
+          status: 422,
+        });
+      } finally {
+        await sqlAdmin('DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1', [orgId]);
+      }
+
+      // Allowed again when Vy is enabled and unblocked
+      const facts = await runtime.query<{ noteLines: string[]; attendees: string[] }>('meetings.notes_minutes.facts', { meetingId }, recorder());
+      expect(facts.noteLines).toEqual(['Chốt kế hoạch quý 4.']);
+    });
+
+    it('blocks NFD/uppercase redaction markers, invisible/bidi-only notes, splits CR/Unicode line breaks, and deduplicates/sanitizes attendees', async () => {
+      const nfdErasedId = await seedUnrecordedMeeting({ noteBody: `Ghi chú: ${'[đã xóa]'.normalize('NFD')}` });
+      const upperErasedId = await seedUnrecordedMeeting({ noteBody: 'Ghi chú: [ĐÃ XÓA]' });
+      const nfdRedactedId = await seedUnrecordedMeeting({ noteBody: `Gọi qua ${REDACTION_MARK_BY_KIND.phone.normalize('NFD')}` });
+      const invisibleOnlyId = await seedUnrecordedMeeting({ noteBody: '\u200B\u202E\u200C \r \u2028 ' });
+      const unicodeLinesId = await seedUnrecordedMeeting({ noteBody: 'Dòng 1\rDòng 2\u2028Dòng 3\u2029\u200B\u202E' });
+
+      expect(await runtime.query('meetings.notes_minutes.status', { meetingId: nfdErasedId }, recorder())).toMatchObject({ available: false, reason: 'redacted' });
+      expect(await refuses(runtime.execute('meetings.notes_minutes.start', { meetingId: nfdErasedId }, recorder()))).toMatchObject({ code: 'NOTES_MINUTES_REDACTED', status: 422 });
+      expect(await refuses(runtime.query('meetings.notes_minutes.facts', { meetingId: upperErasedId }, recorder()))).toMatchObject({ code: 'NOTES_MINUTES_REDACTED', status: 422 });
+      expect(await refuses(runtime.execute('meetings.notes_minutes.start', { meetingId: nfdRedactedId }, recorder()))).toMatchObject({ code: 'NOTES_MINUTES_REDACTED', status: 422 });
+
+      expect(await runtime.query('meetings.notes_minutes.status', { meetingId: invisibleOnlyId }, recorder())).toMatchObject({ available: false, reason: 'no_notes' });
+      expect(await refuses(runtime.execute('meetings.notes_minutes.start', { meetingId: invisibleOnlyId }, recorder()))).toMatchObject({ code: 'NOTES_MINUTES_NO_NOTES', status: 422 });
+      expect(await refuses(runtime.query('meetings.notes_minutes.facts', { meetingId: invisibleOnlyId }, recorder()))).toMatchObject({ code: 'NOTES_MINUTES_NO_NOTES', status: 422 });
+
+      // Seed duplicate-case, NFD-duplicate, and bidi+emoji readers to confirm deduplication and sanitization in facts.attendees
+      const dupCaseUser = await upsertIdentity(db, {
+        issuer: 'notes-minutes',
+        subject: `dup-case-${randomUUID()}`,
+        email: `dup-case-${randomUUID()}@notes-minutes.test`,
+        name: 'THU LAN',
+      });
+      const dupNfdUser = await upsertIdentity(db, {
+        issuer: 'notes-minutes',
+        subject: `dup-nfd-${randomUUID()}`,
+        email: `dup-nfd-${randomUUID()}@notes-minutes.test`,
+        name: 'Va\u0306n Hu\u0300ng',
+      });
+      const emojiUser = await upsertIdentity(db, {
+        issuer: 'notes-minutes',
+        subject: `emoji-${randomUUID()}`,
+        email: `emoji-${randomUUID()}@notes-minutes.test`,
+        name: '\u202E Minh \u200B Anh 🚀\u202C',
+      });
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member')`,
+        [orgId, dupCaseUser, dupNfdUser, emojiUser],
+      );
+      await sqlAdmin(
+        `INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4), ($1, $5, $3, $6), ($1, $7, $3, $8)`,
+        [orgId, randomUUID(), unicodeLinesId, dupCaseUser, randomUUID(), dupNfdUser, randomUUID(), emojiUser],
+      );
+
+      const facts = await runtime.query<{ noteLines: string[]; attendees: string[] }>(
+        'meetings.notes_minutes.facts',
+        { meetingId: unicodeLinesId },
+        recorder(),
+      );
+      expect(facts.noteLines).toEqual(['Dòng 1', 'Dòng 2', 'Dòng 3']);
+      // Recorder ('Thu Lan') is always first; reader order is unspecified by SQL, while duplicate-case/NFD readers collapse.
+      expect(facts.attendees[0]).toBe('Thu Lan');
+      expect(facts.attendees).toHaveLength(3);
+      expect(new Set(facts.attendees)).toEqual(new Set(['Thu Lan', 'Văn Hùng', 'Minh Anh 🚀']));
+      expect(modelCalls).toBe(0);
+    });
+
+    it('serializes notes_minutes.start with lockMeeting against a concurrent publish so no Vy run is created', async () => {
+      const meetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4.' });
+      const publisher = new pg.Client({ connectionString: adminUrl });
+      await publisher.connect();
+      try {
+        await publisher.query('BEGIN');
+        await publisher.query(`SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE`, [orgId, meetingId]);
+        await publisher.query(
+          `INSERT INTO ludy_meetings.meeting_result (org_id, id, meeting_id, summary, decisions, feature, stage, tainted)
+           VALUES ($1, $2, $3, 'Biên bản đã công bố', '[]'::jsonb, 'manual', 'published', false)`,
+          [orgId, randomUUID(), meetingId],
+        );
+
+        const starting = refuses(runtime.execute('meetings.notes_minutes.start', { meetingId }, recorder()));
+        // notes_minutes.start waits on lockMeeting behind the concurrent publish transaction.
+        expect(await waitForLockWait()).toBeGreaterThan(0);
+
+        await publisher.query('COMMIT');
+        expect(await starting).toMatchObject({ code: 'NOTES_MINUTES_PUBLISHED', status: 409 });
+      } finally {
+        await publisher.end();
+      }
+
+      const runs = await sqlAdmin<{ n: string }>(
+        `SELECT count(*)::text AS n
+         FROM ludy_kernel.member_vy_result r
+         JOIN ludy_kernel.ai_run a ON a.org_id = r.org_id AND a.id = r.run_id
+         WHERE r.org_id = $1 AND a.feature = 'meetings.notes_minutes' AND r.subject_type = 'meeting' AND r.subject_id = $2`,
+        [orgId, meetingId],
+      );
+      expect(Number(runs.rows[0]?.n ?? 0)).toBe(0);
+
+      // Direct non-recorder start still fails with 403 FORBIDDEN rather than 404 under RLS FOR NO KEY UPDATE.
+      const openMeetingId = await seedUnrecordedMeeting({ noteBody: 'Chốt kế hoạch quý 4.' });
+      expect(await refuses(runtime.execute('meetings.notes_minutes.start', { meetingId: openMeetingId }, { actor: asUser('reader'), orgId }))).toMatchObject({
+        code: 'FORBIDDEN',
+        status: 403,
+      });
     });
   });
 });
