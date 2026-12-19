@@ -7,15 +7,55 @@ import { z } from 'zod';
 import type { MailTemplate, MailTemplateInput } from './mail-queue.ts';
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
-const oneLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ').trim();
+const oneLine = (text: string) => text.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim();
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const SLUG = '[a-z0-9][a-z0-9-]{0,62}';
 const zDate = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
 const zText = z.string().max(400);
 const zCount = z.number().int().min(0).max(1_000_000_000_000);
+const zSignedInt = z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000);
 const zPostPath = z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/social/${UUID}$`));
+const zListeningPath = z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/social/listening$`));
+const zListeningUrgentPath = z.string().regex(new RegExp(`^(?:/o)?/${SLUG}/social/listening\\?sentiment=urgent_complaint$`));
 const zLine = z.object({ text: zText, channel: zText, path: zPostPath });
+
+const zListeningDigest = z.object({
+  total: zCount,
+  prevTotal: zCount,
+  totalDelta: zSignedInt,
+  sentiment: z.object({
+    positive: zCount,
+    neutral: zCount,
+    negative: zCount,
+    urgent_complaint: zCount,
+    unclassified: zCount,
+  }),
+  negativeAndUrgent: zCount,
+  prevNegativeAndUrgent: zCount,
+  negativeDelta: zSignedInt,
+  reviewCount: zCount,
+  avgRating: z.number().min(1).max(5).nullable(),
+  prevAvgRating: z.number().min(1).max(5).nullable(),
+  ratingDelta: z.number().min(-5).max(5).nullable(),
+  unresolvedUrgentCount: zCount,
+  topUrgentItems: z
+    .array(
+      z.object({
+        platform: z.string().max(64),
+        itemKind: z.enum(['mention', 'review', 'news', 'owned_comment']),
+        authorName: z.string().max(160).nullable(),
+        snippet: zText,
+        rating: z.number().int().min(1).max(5).nullable(),
+        sentiment: z.enum(['unclassified', 'positive', 'neutral', 'negative', 'urgent_complaint']),
+      }),
+    )
+    .max(3),
+  topKeywords: z.array(z.object({ keyword: z.string().max(80), count: zCount })).max(5),
+  topPlatforms: z.array(z.object({ platform: z.string().max(64), count: zCount, negativeCount: zCount })).max(5),
+  path: zListeningPath,
+  urgentPath: zListeningUrgentPath,
+});
 
 const zDigest = z.object({
   org: zText,
@@ -35,6 +75,7 @@ const zDigest = z.object({
     emptyQueueDays: z.array(z.object({ channel: zText, dates: z.array(zDate).max(8) })).max(20),
   }),
   review: z.object({ total: zCount, items: z.array(z.object({ text: zText, path: zPostPath })).max(5) }).nullable(),
+  listening: zListeningDigest.nullable().optional(),
 });
 
 // ISO weekday of a calendar date (1 = Monday).
@@ -42,6 +83,9 @@ const WEEKDAYS = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sá
 const weekdayOf = (date: string) => WEEKDAYS[(new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7] ?? '';
 const dayMonth = (date: string) => `${date.slice(8, 10)}/${date.slice(5, 7)}`;
 const number = (n: number) => new Intl.NumberFormat('vi-VN').format(n);
+const decimal1 = (n: number) => new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n);
+const signedInt = (n: number) => (n > 0 ? `+${number(n)}` : n < 0 ? number(n) : '0');
+const signedDecimal1 = (n: number) => (n > 0 ? `+${decimal1(n)}` : n < 0 ? decimal1(n) : '0,0');
 const posts = (n: number) => `${number(n)} bài`;
 
 // The texts, with {brand} for the product name.
@@ -62,6 +106,20 @@ const TEXT = {
   dayEmpty: '{weekday} {date}: chưa có bài',
   emptyDays: 'Ngày đăng còn trống trong hàng đợi',
   review: 'Bài đang chờ bạn duyệt: {n}',
+  listeningHeading: 'Lắng nghe & Đánh giá tuần qua',
+  listeningTotal: 'Tổng đề cập & đánh giá: {n} ({delta} so với tuần trước)',
+  listeningSentiment: 'Cảm xúc: {positive} tích cực, {neutral} trung lập, {negative} tiêu cực, {urgent} khẩn cấp',
+  listeningSentimentWithUnclassified: 'Cảm xúc: {positive} tích cực, {neutral} trung lập, {negative} tiêu cực, {urgent} khẩn cấp, {unclassified} chưa phân loại',
+  listeningNegative: 'Tiêu cực & khẩn cấp: {n} ({delta} so với tuần trước)',
+  listeningRating: 'Điểm đánh giá trung bình: {avg}/5 ({count} lượt đánh giá)',
+  listeningRatingDelta: 'Điểm đánh giá trung bình: {avg}/5 ({count} lượt đánh giá, {delta} so với tuần trước)',
+  listeningKeywords: 'Từ khóa nổi bật: {items}',
+  listeningPlatforms: 'Nền tảng chính: {items}',
+  listeningUnresolved: 'Phản hồi tiêu cực/khẩn cấp chưa xử lý: {n}',
+  listeningOpen: 'Mở Lắng nghe',
+  listeningOpenUrgent: 'Xem phản hồi khẩn cấp',
+  listeningUrgentTag: 'Khẩn cấp',
+  listeningNegativeTag: 'Tiêu cực',
   open: 'Mở {brand}',
   openPost: 'Mở bài',
   footer: 'Thư này được gửi từ {brand} cho {org}, mỗi sáng thứ Hai. Bạn có thể tắt bản tin hằng tuần trong mục Cập nhật bài đăng của Engage.',
@@ -74,14 +132,20 @@ export async function renderDigestMail(input: MailTemplateInput): Promise<{ subj
   const parsed = zDigest.safeParse(input.payload);
   if (!parsed.success) return null;
   const d = parsed.data;
+  if (
+    d.listening &&
+    (d.listening.path !== `${d.home}/listening` || d.listening.urgentPath !== `${d.home}/listening?sentiment=urgent_complaint`)
+  ) {
+    return null;
+  }
   const root = input.publicUrl.replace(/\/+$/, '');
   const url = (path: string) => `${root}${path}`;
   const org = oneLine(d.org);
   const t = (key: keyof typeof TEXT, values: Readonly<Record<string, string>> = {}) => fill(TEXT[key], { brand: input.brand, org, ...values });
   const range = (w: { from: string; to: string }) => ({ from: dayMonth(w.from), to: dayMonth(w.to) });
 
-  // Each part as a heading and lines; a line may link to a post.
-  type Line = { text: string; path?: string };
+  // Each part as a heading and lines; a line may link to an app route.
+  type Line = { text: string; path?: string; linkLabel?: string };
   const sections: { heading: string; lines: Line[] }[] = [];
   const last: Line[] = [];
   if (d.last.published === 0) last.push({ text: t('noneThere') });
@@ -120,6 +184,89 @@ export async function renderDigestMail(input: MailTemplateInput): Promise<{ subj
       lines: [...d.review.items.map((r) => ({ text: oneLine(r.text) || '...', path: r.path })), ...(rest > 0 ? [{ text: t('more', { n: number(rest) }) }] : [])],
     });
   }
+  if (d.listening && (d.listening.total > 0 || d.listening.unresolvedUrgentCount > 0)) {
+    const l = d.listening;
+    const listeningLines: Line[] = [
+      {
+        text: t('listeningTotal', { n: number(l.total), delta: signedInt(l.totalDelta) }),
+        path: l.path,
+        linkLabel: TEXT.listeningOpen,
+      },
+      {
+        text:
+          l.sentiment.unclassified > 0
+            ? t('listeningSentimentWithUnclassified', {
+                positive: number(l.sentiment.positive),
+                neutral: number(l.sentiment.neutral),
+                negative: number(l.sentiment.negative),
+                urgent: number(l.sentiment.urgent_complaint),
+                unclassified: number(l.sentiment.unclassified),
+              })
+            : t('listeningSentiment', {
+                positive: number(l.sentiment.positive),
+                neutral: number(l.sentiment.neutral),
+                negative: number(l.sentiment.negative),
+                urgent: number(l.sentiment.urgent_complaint),
+              }),
+      },
+      {
+        text: t('listeningNegative', { n: number(l.negativeAndUrgent), delta: signedInt(l.negativeDelta) }),
+      },
+    ];
+    if (l.reviewCount > 0 && l.avgRating !== null) {
+      listeningLines.push({
+        text:
+          l.ratingDelta !== null
+            ? t('listeningRatingDelta', {
+                avg: decimal1(l.avgRating),
+                count: number(l.reviewCount),
+                delta: signedDecimal1(l.ratingDelta),
+              })
+            : t('listeningRating', {
+                avg: decimal1(l.avgRating),
+                count: number(l.reviewCount),
+              }),
+      });
+    }
+    if (l.topKeywords.length > 0) {
+      const kwItems = l.topKeywords
+        .map((k) => `${oneLine(k.keyword)} (${number(k.count)})`)
+        .filter((s) => s.length > 0)
+        .join(', ');
+      if (kwItems) listeningLines.push({ text: t('listeningKeywords', { items: kwItems }) });
+    }
+    if (l.topPlatforms.length > 0) {
+      const platItems = l.topPlatforms
+        .map((p) => `${oneLine(p.platform)} (${number(p.count)})`)
+        .filter((s) => s.length > 0)
+        .join(', ');
+      if (platItems) listeningLines.push({ text: t('listeningPlatforms', { items: platItems }) });
+    }
+    if (l.unresolvedUrgentCount > 0) {
+      listeningLines.push({
+        text: t('listeningUnresolved', { n: number(l.unresolvedUrgentCount) }),
+        path: l.urgentPath,
+        linkLabel: TEXT.listeningOpenUrgent,
+      });
+      for (const item of l.topUrgentItems) {
+        const tag = item.sentiment === 'urgent_complaint' ? TEXT.listeningUrgentTag : TEXT.listeningNegativeTag;
+        const platform = oneLine(item.platform) || '...';
+        const author = item.authorName ? oneLine(item.authorName) : '';
+        const rating = item.rating !== null ? ` (${item.rating}/5)` : '';
+        const snippet = oneLine(item.snippet) || '...';
+        const who = author ? `${platform} - ${author}${rating}` : `${platform}${rating}`;
+        listeningLines.push({
+          text: `[${tag}] ${who}: ${snippet}`,
+          path: item.sentiment === 'urgent_complaint' ? l.urgentPath : l.path,
+          linkLabel: item.sentiment === 'urgent_complaint' ? TEXT.listeningOpenUrgent : TEXT.listeningOpen,
+        });
+      }
+    }
+    sections.push({
+      heading: t('listeningHeading'),
+      lines: listeningLines,
+    });
+  }
 
   const text = [
     t('title'),
@@ -138,7 +285,7 @@ export async function renderDigestMail(input: MailTemplateInput): Promise<{ subj
 ${sections
   .map(
     (s) => `<h2 style="font-size:15px;margin:16px 0 4px">${escapeHtml(s.heading)}</h2>
-<ul style="margin:0;padding-left:20px">${s.lines.map((l) => `<li>${escapeHtml(l.text)}${l.path ? ` <a href="${escapeHtml(url(l.path))}" style="color:#b91c1c">${escapeHtml(TEXT.openPost)}</a>` : ''}</li>`).join('')}</ul>`,
+<ul style="margin:0;padding-left:20px">${s.lines.map((l) => `<li>${escapeHtml(l.text)}${l.path ? ` <a href="${escapeHtml(url(l.path))}" style="color:#b91c1c">${escapeHtml(l.linkLabel ?? TEXT.openPost)}</a>` : ''}</li>`).join('')}</ul>`,
   )
   .join('\n')}
 <p style="margin:20px 0"><a href="${escapeHtml(url(d.home))}" style="color:#b91c1c">${escapeHtml(t('open'))}</a></p>

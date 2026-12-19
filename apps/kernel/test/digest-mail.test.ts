@@ -99,4 +99,145 @@ describe('weekly digest mail (#1104)', () => {
     ];
     for (const payload of bad) expect(await render(payload)).toBeNull();
   });
+
+  it('renders the listening & review digest section with escaped HTML, stripped control chars, and safe app paths (#10226)', async () => {
+    const listening = {
+      total: 12,
+      prevTotal: 8,
+      totalDelta: 4,
+      sentiment: { positive: 6, neutral: 2, negative: 2, urgent_complaint: 1, unclassified: 1 },
+      negativeAndUrgent: 3,
+      prevNegativeAndUrgent: 5,
+      negativeDelta: -2,
+      reviewCount: 5,
+      avgRating: 4.2,
+      prevAvgRating: 3.9,
+      ratingDelta: 0.3,
+      unresolvedUrgentCount: 2,
+      topUrgentItems: [
+        {
+          platform: 'google_reviews\r\nBcc:evil@example.com',
+          itemKind: 'review' as const,
+          authorName: '<script>alert(1)</script>\nKhách hàng',
+          snippet: '<img src=x onerror=alert(1)> Giao hàng trễ\r\nvà hộp móp',
+          rating: 1,
+          sentiment: 'urgent_complaint' as const,
+        },
+      ],
+      topKeywords: [{ keyword: '<b>giao chậm</b>', count: 3 }],
+      topPlatforms: [{ platform: 'google_reviews', count: 7, negativeCount: 2 }],
+      path: '/cua-hang-a/social/listening',
+      urgentPath: '/cua-hang-a/social/listening?sentiment=urgent_complaint',
+    };
+
+    const mail = await render({ ...base, listening });
+    expect(mail).not.toBeNull();
+    const text = mail?.text ?? '';
+    const html = mail?.html ?? '';
+
+    expect(text).toContain('Lắng nghe & Đánh giá tuần qua');
+    expect(text).toContain('Tổng phản hồi & đánh giá: 12 (+4 so với tuần trước): https://ludy.example/cua-hang-a/social/listening');
+    expect(text).toContain('Cảm xúc: 6 tích cực, 2 trung lập, 2 tiêu cực, 1 khẩn cấp, 1 chưa phân loại');
+    expect(text).toContain('Tiêu cực & khẩn cấp: 3 (-2 so với tuần trước)');
+    expect(text).toContain('Điểm đánh giá trung bình: 4,2/5 (5 lượt đánh giá, +0,3 so với tuần trước)');
+    expect(text).toContain('Từ khóa nổi bật: <b>giao chậm</b> (3)');
+    expect(text).toContain('Nền tảng nổi bật: google_reviews (7)');
+    expect(text).toContain('Phản hồi khẩn cấp chưa xử lý: 2: https://ludy.example/cua-hang-a/social/listening?sentiment=urgent_complaint');
+    // Control chars / CRLF injection flattened to single spaces in text.
+    expect(text).not.toContain('\r');
+    expect(text).toContain('[Khẩn cấp] google_reviews Bcc:evil@example.com - <script>alert(1)</script> Khách hàng (1/5): <img src=x onerror=alert(1)> Giao hàng trễ và hộp móp');
+
+    // Every untrusted value is escaped in HTML and only safe Ludy app URLs appear in href.
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).not.toContain('<img src=x onerror=alert(1)>');
+    expect(html).not.toContain('<b>giao chậm</b>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('&lt;b&gt;giao chậm&lt;/b&gt;');
+    expect(html).toContain('href="https://ludy.example/cua-hang-a/social/listening"');
+    expect(html).toContain('href="https://ludy.example/cua-hang-a/social/listening?sentiment=urgent_complaint"');
+    expect(text).not.toContain('\u2014');
+    expect(html).not.toContain('\u2014');
+  });
+
+  it('omits the listening section when null or empty, and refuses tampered listening paths (#10226)', async () => {
+    const withoutListening = await render(base);
+    expect(withoutListening?.text).not.toContain('Lắng nghe & Đánh giá tuần qua');
+
+    const emptyListening = await render({
+      ...base,
+      listening: {
+        total: 0,
+        prevTotal: 0,
+        totalDelta: 0,
+        sentiment: { positive: 0, neutral: 0, negative: 0, urgent_complaint: 0, unclassified: 0 },
+        negativeAndUrgent: 0,
+        prevNegativeAndUrgent: 0,
+        negativeDelta: 0,
+        reviewCount: 0,
+        avgRating: null,
+        prevAvgRating: null,
+        ratingDelta: null,
+        unresolvedUrgentCount: 0,
+        topUrgentItems: [],
+        topKeywords: [],
+        topPlatforms: [],
+        path: '/cua-hang-a/social/listening',
+        urgentPath: '/cua-hang-a/social/listening?sentiment=urgent_complaint',
+      },
+    });
+    expect(emptyListening?.text).not.toContain('Lắng nghe & Đánh giá tuần qua');
+
+    const badListeningPayloads = [
+      // External URL instead of safe app path
+      {
+        ...base,
+        listening: {
+          total: 1,
+          prevTotal: 0,
+          totalDelta: 1,
+          sentiment: { positive: 1, neutral: 0, negative: 0, urgent_complaint: 0, unclassified: 0 },
+          negativeAndUrgent: 0,
+          prevNegativeAndUrgent: 0,
+          negativeDelta: 0,
+          reviewCount: 0,
+          avgRating: null,
+          prevAvgRating: null,
+          ratingDelta: null,
+          unresolvedUrgentCount: 0,
+          topUrgentItems: [],
+          topKeywords: [],
+          topPlatforms: [],
+          path: 'https://evil.example/phish',
+          urgentPath: '/cua-hang-a/social/listening?sentiment=urgent_complaint',
+        },
+      },
+      // Cross-org slug mismatch
+      {
+        ...base,
+        listening: {
+          total: 1,
+          prevTotal: 0,
+          totalDelta: 1,
+          sentiment: { positive: 1, neutral: 0, negative: 0, urgent_complaint: 0, unclassified: 0 },
+          negativeAndUrgent: 0,
+          prevNegativeAndUrgent: 0,
+          negativeDelta: 0,
+          reviewCount: 0,
+          avgRating: null,
+          prevAvgRating: null,
+          ratingDelta: null,
+          unresolvedUrgentCount: 0,
+          topUrgentItems: [],
+          topKeywords: [],
+          topPlatforms: [],
+          path: '/other-org/social/listening',
+          urgentPath: '/other-org/social/listening?sentiment=urgent_complaint',
+        },
+      },
+    ];
+    for (const payload of badListeningPayloads) {
+      expect(await render(payload)).toBeNull();
+    }
+  });
 });

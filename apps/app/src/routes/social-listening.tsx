@@ -27,6 +27,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
+import { SocialListeningDigestCard } from '../components/social-listening-digest-card.tsx';
 import { SocialListeningSourcesPanel } from '../components/social-listening-sources-panel.tsx';
 import { SocialListeningTrends } from '../components/social-listening-trends.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, Notice, PageCanvas, PageHeader } from '../components/ui.tsx';
@@ -570,6 +571,7 @@ export function SocialListeningPage() {
   const [queryText, setQueryText] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedItem, setSelectedItem] = useState<SocialListeningItem | null>(null);
+  const [inspectError, setInspectError] = useState<unknown>(null);
 
   useEffect(() => {
     const trimmed = queryText.trim();
@@ -604,6 +606,12 @@ export function SocialListeningPage() {
 
   const summaryQuery = useQuery(orpc.social.listening.items.summary.queryOptions({ input: {} }));
   const sourcesQuery = useQuery(orpc.social.listening.sources.list.queryOptions({ input: {} }));
+  const digestQuery = useQuery({
+    ...orpc.social.listening.digest.weekly.queryOptions({
+      input: search.sourceId ? { sourceId: search.sourceId } : {},
+    }),
+    enabled: activeTab === 'items',
+  });
   const trendsQuery = useQuery({
     ...orpc.social.listening.items.trends.queryOptions({
       input: {
@@ -629,6 +637,21 @@ export function SocialListeningPage() {
   const sources = sourcesQuery.data?.sources ?? [];
   const activeSourceCount = sources.filter((s) => s.enabled && !s.paused).length;
   const items = itemsQuery.data?.items ?? [];
+
+  const handleInspectUrgentItem = async (itemId: string) => {
+    setInspectError(null);
+    const loaded = items.find((entry) => entry.id === itemId);
+    if (loaded) {
+      setSelectedItem(loaded);
+      return;
+    }
+    try {
+      const res = await client.social.listening.items.get({ id: itemId });
+      setSelectedItem(res.item);
+    } catch (err) {
+      setInspectError(err);
+    }
+  };
 
   return (
     <PageCanvas>
@@ -709,6 +732,24 @@ export function SocialListeningPage() {
         )
       ) : (
         <div className="space-y-4">
+          {/* Weekly sentiment & review digest card (100% deterministic, 1-click copy, Monday email settings link) */}
+          <SocialListeningDigestCard
+            slug={slug}
+            digest={digestQuery.data}
+            isLoading={digestQuery.isLoading}
+            error={digestQuery.error}
+            isFetching={digestQuery.isFetching}
+            onRetry={() => {
+              void digestQuery.refetch();
+            }}
+            onInspectItem={(itemId) => {
+              void handleInspectUrgentItem(itemId);
+            }}
+            onSelectKeyword={handleSelectKeyword}
+            activeKeyword={debouncedQuery}
+          />
+          {inspectError ? <ErrorText>{errorMessage(inspectError)}</ErrorText> : null}
+
           {/* Sentiment trends, average star rating, clickable top keywords & platform breakdown */}
           <SocialListeningTrends
             range={trendRange}

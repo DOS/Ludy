@@ -6,6 +6,7 @@ import {
   SOCIAL_LISTENING_SENTIMENTS,
   type SocialListeningItemStatus,
   type SocialListeningSentiment,
+  type SocialListeningWeeklyDigest,
 } from '@ludy/kernel-contract';
 
 export type SocialListeningTab = 'items' | 'sources';
@@ -219,4 +220,149 @@ export function buildWebhookPresetSnippet(
     '',
     reviewBatch,
   ].join('\n');
+}
+
+export type WeeklyDigestTakeawayKey = 'empty' | 'urgent' | 'negativeUp' | 'ratingDown' | 'positive' | 'steady';
+
+export function getWeeklyDigestTakeawayKey(digest: SocialListeningWeeklyDigest): WeeklyDigestTakeawayKey {
+  if (digest.total === 0 && digest.unresolvedUrgentCount === 0) return 'empty';
+  if (digest.unresolvedUrgentCount > 0) return 'urgent';
+  if (digest.negativeDelta > 0) return 'negativeUp';
+  if (digest.ratingDelta !== null && digest.ratingDelta < 0) return 'ratingDown';
+  if (digest.total > 0 && digest.negativeAndUrgent === 0) return 'positive';
+  return 'steady';
+}
+
+function cleanPlainLine(value: string, maxChars = 160): string {
+  const flat = value.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const chars = [...flat];
+  return chars.length > maxChars ? `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…` : flat;
+}
+
+function formatDayMonthShort(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso.slice(0, 10);
+  const d = new Date(ms);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
+}
+
+function formatSignedInt(value: number): string {
+  return value > 0 ? `+${value}` : String(value);
+}
+
+function formatSignedDecimal(value: number): string {
+  const fixed = Math.abs(value).toFixed(1);
+  if (value > 0) return `+${fixed}`;
+  if (value < 0) return `-${fixed}`;
+  return '0.0';
+}
+
+// Deterministic plain-text weekly listening summary for 1-click clipboard sharing (#10226).
+export function formatWeeklyListeningDigestText(
+  digest: SocialListeningWeeklyDigest,
+  locale: 'vi' | 'en',
+): string {
+  const isVi = locale === 'vi';
+  const range = `${formatDayMonthShort(digest.windowStart)} - ${formatDayMonthShort(digest.windowEnd)}`;
+  const lines: string[] = [
+    isVi ? `Tóm tắt Lắng nghe & Đánh giá tuần (${range})` : `Weekly Social Listening & Reviews Digest (${range})`,
+  ];
+
+  if (digest.total === 0 && digest.unresolvedUrgentCount === 0) {
+    lines.push(
+      isVi
+        ? 'Chưa ghi nhận đề cập hoặc đánh giá nào trong 7 ngày qua và không có phản hồi khẩn cấp đang mở.'
+        : 'No mentions or reviews recorded in the last 7 days, and no unresolved urgent items.',
+    );
+    return lines.join('\n');
+  }
+
+  lines.push(
+    isVi
+      ? `- Tổng đề cập & đánh giá: ${digest.total} (${formatSignedInt(digest.totalDelta)} so với 7 ngày trước)`
+      : `- Total mentions & reviews: ${digest.total} (${formatSignedInt(digest.totalDelta)} vs prior 7d)`,
+  );
+
+  const sentimentParts = isVi
+    ? [
+        `${digest.sentiment.positive} tích cực`,
+        `${digest.sentiment.neutral} trung lập`,
+        `${digest.sentiment.negative} tiêu cực`,
+        `${digest.sentiment.urgent_complaint} khẩn cấp`,
+        ...(digest.sentiment.unclassified > 0 ? [`${digest.sentiment.unclassified} chưa phân loại`] : []),
+      ]
+    : [
+        `${digest.sentiment.positive} positive`,
+        `${digest.sentiment.neutral} neutral`,
+        `${digest.sentiment.negative} negative`,
+        `${digest.sentiment.urgent_complaint} urgent`,
+        ...(digest.sentiment.unclassified > 0 ? [`${digest.sentiment.unclassified} unclassified`] : []),
+      ];
+  lines.push(`${isVi ? '- Cảm xúc' : '- Sentiment'}: ${sentimentParts.join(', ')}`);
+
+  lines.push(
+    isVi
+      ? `- Tiêu cực & khẩn cấp: ${digest.negativeAndUrgent} (${formatSignedInt(digest.negativeDelta)} so với 7 ngày trước)`
+      : `- Negative & urgent: ${digest.negativeAndUrgent} (${formatSignedInt(digest.negativeDelta)} vs prior 7d)`,
+  );
+
+  if (digest.reviewCount > 0 && digest.avgRating !== null) {
+    const ratingDeltaText =
+      digest.ratingDelta !== null
+        ? isVi
+          ? `, ${formatSignedDecimal(digest.ratingDelta)} so với 7 ngày trước`
+          : `, ${formatSignedDecimal(digest.ratingDelta)} vs prior 7d`
+        : '';
+    lines.push(
+      isVi
+        ? `- Điểm đánh giá TB: ${digest.avgRating.toFixed(1)}/5 (${digest.reviewCount} lượt đánh giá${ratingDeltaText})`
+        : `- Avg rating: ${digest.avgRating.toFixed(1)}/5 (${digest.reviewCount} ratings${ratingDeltaText})`,
+    );
+  }
+
+  lines.push(
+    isVi
+      ? `- Phản hồi tiêu cực/khẩn cấp chưa xử lý: ${digest.unresolvedUrgentCount}`
+      : `- Unresolved urgent/negative items: ${digest.unresolvedUrgentCount}`,
+  );
+
+  if (digest.topKeywords.length > 0) {
+    const kws = digest.topKeywords
+      .map((k) => `${cleanPlainLine(k.keyword, 80)} (${k.count})`)
+      .filter((s) => s.length > 0)
+      .join(', ');
+    if (kws) lines.push(`${isVi ? '- Từ khóa nổi bật' : '- Top keywords'}: ${kws}`);
+  }
+
+  if (digest.topPlatforms.length > 0) {
+    const plats = digest.topPlatforms
+      .map((p) => `${cleanPlainLine(p.platform, 64)} (${p.count})`)
+      .filter((s) => s.length > 0)
+      .join(', ');
+    if (plats) lines.push(`${isVi ? '- Nền tảng chính' : '- Top platforms'}: ${plats}`);
+  }
+
+  if (digest.topUrgentItems.length > 0) {
+    lines.push(isVi ? 'Phản hồi cần ưu tiên xử lý:' : 'Top unresolved urgent/negative items:');
+    for (const item of digest.topUrgentItems) {
+      const tag =
+        item.sentiment === 'urgent_complaint'
+          ? isVi
+            ? 'Khẩn cấp'
+            : 'Urgent'
+          : isVi
+            ? 'Tiêu cực'
+            : 'Negative';
+      const platform = cleanPlainLine(item.platform, 64) || 'unknown';
+      const author = item.authorName ? cleanPlainLine(item.authorName, 120) : '';
+      const rating = item.rating !== null ? ` (${item.rating}/5)` : '';
+      const snippet = cleanPlainLine(item.snippet, 140) || '...';
+      const header = author ? `${platform} - ${author}${rating}` : `${platform}${rating}`;
+      lines.push(`  * [${tag}] ${header}: ${snippet}`);
+    }
+  }
+
+  return lines.join('\n');
 }

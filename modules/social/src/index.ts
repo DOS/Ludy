@@ -55,6 +55,7 @@ export * from './ideas.ts';
 export * from './bio-page.ts';
 export * from './feeds.ts';
 export * from './domain/listening.ts';
+export * from './domain/listening-digest.ts';
 export * from './listening.ts';
 export * from './listening-monitors.ts';
 export * from './report-schedules.ts';

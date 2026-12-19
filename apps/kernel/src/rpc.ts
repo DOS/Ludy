@@ -6520,6 +6520,7 @@ export function createRpcHandler(
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
           trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
+          get: os.social.listening.items.get.handler(socialQuery('social.listening.item.get')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
           triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
             inSocial(context, async (orgId, actor) => {
@@ -6539,6 +6540,9 @@ export function createRpcHandler(
           ),
           linkParty: os.social.listening.items.linkParty.handler(socialCommand('social.listening.item.link_party')),
           createFollowupTask: os.social.listening.items.createFollowupTask.handler(socialCommand('social.listening.item.create_followup_task')),
+        },
+        digest: {
+          weekly: os.social.listening.digest.weekly.handler(socialQuery('social.listening.digest.weekly')),
         },
       },
       savedViews: {

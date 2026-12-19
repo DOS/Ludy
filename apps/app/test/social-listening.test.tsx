@@ -10,6 +10,7 @@ import type {
   SocialListeningItemsSummary,
   SocialListeningItemsTrends,
   SocialListeningSource,
+  SocialListeningWeeklyDigest,
 } from '@ludy/kernel-contract';
 import { zSocialListeningWebhookPayload } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -89,6 +90,48 @@ const state = vi.hoisted(() => ({
       { platform: 'facebook', count: 2, negativeCount: 1 },
     ],
   } satisfies SocialListeningItemsTrends,
+  digest: {
+    windowStart: '2026-12-12T00:00:00.000Z',
+    windowEnd: '2026-12-19T00:00:00.000Z',
+    total: 5,
+    prevTotal: 3,
+    totalDelta: 2,
+    sentiment: {
+      positive: 2,
+      neutral: 1,
+      negative: 1,
+      urgent_complaint: 1,
+      unclassified: 0,
+    },
+    negativeAndUrgent: 2,
+    prevNegativeAndUrgent: 1,
+    negativeDelta: 1,
+    reviewCount: 4,
+    avgRating: 3.5,
+    prevAvgRating: 4.0,
+    ratingDelta: -0.5,
+    unresolvedUrgentCount: 2,
+    topUrgentItems: [
+      {
+        id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        platform: 'facebook',
+        itemKind: 'owned_comment',
+        authorName: 'Minh Khôi',
+        snippet: 'Giao hàng quá chậm và bị hỏng!',
+        rating: 1,
+        sentiment: 'urgent_complaint',
+        publishedAt: '2026-12-19T00:05:00.000Z',
+      },
+    ],
+    topKeywords: [
+      { keyword: 'hỏng', count: 3 },
+      { keyword: 'giao chậm', count: 2 },
+    ],
+    topPlatforms: [
+      { platform: 'google_reviews', count: 3, negativeCount: 1 },
+      { platform: 'facebook', count: 2, negativeCount: 1 },
+    ],
+  } satisfies SocialListeningWeeklyDigest,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -263,6 +306,7 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
     });
     state.qc.setQueryData(['social', 'listening', 'items', 'summary'], state.summary);
     state.qc.setQueryData(['social', 'listening', 'items', 'trends'], state.trends);
+    state.qc.setQueryData(['social', 'listening', 'digest', 'weekly'], state.digest);
     state.qc.setQueryData(['social', 'listening', 'sources', 'list'], { sources: state.sources });
     state.qc.setQueryData(['social', 'listening', 'items', 'list'], { items: state.items, nextCursor: null });
   });
@@ -271,6 +315,8 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
     const html = renderWithProviders(<SocialListeningPage />);
 
     expect(html).toContain('data-testid="listening-kpi-strip"');
+    expect(html).toContain('data-testid="listening-digest-card"');
+    expect(html).toContain('href="/acme/social/notifications"');
     expect(html).toContain('data-testid="listening-trends-card"');
     expect(html).toContain('data-testid="listening-trends-chart"');
     expect(html).toContain('3.5 / 5');
@@ -297,6 +343,7 @@ describe('Social Listening UI & Hộp thư urgent alert strip (#9894 Slice 2)', 
     state.aiEnabled = false;
     const html = renderWithProviders(<SocialListeningPage />);
     expect(html).toContain('Lắng nghe và Đánh giá');
+    expect(html).toContain('data-testid="listening-digest-card"');
     expect(html).toContain('data-testid="listening-trends-card"');
     expect(html).toContain('data-testid="listening-items-list"');
     expect(html).not.toContain('listening-triage-ai-button');

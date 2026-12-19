@@ -17,6 +17,7 @@ import {
   zSocialListeningItemsListInput,
   zSocialListeningItemsTrendsInput,
   zSocialListeningSourceUpdateInput,
+  zSocialListeningWeeklyDigestInput,
   zSocialMcpListeningIngestInput,
   type SocialListeningItem,
   type SocialListeningItemsSummary,
@@ -25,6 +26,7 @@ import {
   type SocialListeningTrendBucket,
   type SocialListeningTrendCounts,
   type SocialListeningTrendRange,
+  type SocialListeningWeeklyDigest,
   type SocialMcpListeningIngestOutput,
 } from '@ludy/kernel-contract';
 import type {
@@ -39,6 +41,12 @@ import type {
 } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, requireMcpGrant, type CommandContext } from '@ludy/kernel-runtime';
 import { classifyListeningItem, isListeningSpike, sanitizeListeningUrl } from './domain/listening.ts';
+import {
+  LISTENING_DIGEST_TOP_KEYWORDS,
+  LISTENING_DIGEST_TOP_PLATFORMS,
+  LISTENING_DIGEST_TOP_URGENT,
+  computeListeningWeeklyDigest,
+} from './domain/listening-digest.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -881,6 +889,196 @@ export const listeningItemsTrends = defineQuery({
   },
 });
 
+// Shared bounded, index-backed weekly listening digest query used by both social.listening.digest.weekly
+// and the Monday 08:00 social.digest email command (#10226).
+export async function queryListeningDigestWindow(
+  trx: CommandContext['trx'],
+  orgId: string,
+  opts: {
+    prevStart: Date;
+    windowStart: Date;
+    windowEnd: Date;
+    sourceId?: string;
+  },
+): Promise<SocialListeningWeeklyDigest> {
+  const { prevStart, windowStart, windowEnd, sourceId } = opts;
+  const sourceFilter = sourceId ? sql`AND source_id = ${sourceId}::uuid` : sql.raw('');
+
+  const { rows: aggRows } = await sql<{
+    total: number;
+    prev_total: number;
+    positive: number;
+    neutral: number;
+    negative: number;
+    urgent_complaint: number;
+    unclassified: number;
+    prev_negative_and_urgent: number;
+    review_count: number;
+    rating_sum: number;
+    prev_review_count: number;
+    prev_rating_sum: number;
+  }>`
+    SELECT
+      count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz)::int AS total,
+      count(*) FILTER (WHERE published_at < ${windowStart}::timestamptz)::int AS prev_total,
+      count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz AND sentiment = 'positive')::int AS positive,
+      count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz AND sentiment = 'neutral')::int AS neutral,
+      count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz AND sentiment = 'negative')::int AS negative,
+      count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz AND sentiment = 'urgent_complaint')::int AS urgent_complaint,
+      count(*) FILTER (WHERE published_at >= ${windowStart}::timestamptz AND sentiment = 'unclassified')::int AS unclassified,
+      count(*) FILTER (WHERE published_at < ${windowStart}::timestamptz AND sentiment IN ('negative', 'urgent_complaint'))::int AS prev_negative_and_urgent,
+      count(rating) FILTER (WHERE published_at >= ${windowStart}::timestamptz)::int AS review_count,
+      coalesce(sum(rating) FILTER (WHERE published_at >= ${windowStart}::timestamptz), 0)::int AS rating_sum,
+      count(rating) FILTER (WHERE published_at < ${windowStart}::timestamptz)::int AS prev_review_count,
+      coalesce(sum(rating) FILTER (WHERE published_at < ${windowStart}::timestamptz), 0)::int AS prev_rating_sum
+    FROM ludy_social.listening_item
+    WHERE org_id = ${orgId}::uuid
+      AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
+      AND published_at >= ${prevStart}::timestamptz
+      AND published_at < ${windowEnd}::timestamptz
+      ${sourceFilter}`.execute(trx);
+
+  const agg = aggRows[0];
+  const total = agg?.total ?? 0;
+
+  const { rows: unresolvedCountRows } = await sql<{ n: number }>`
+    SELECT count(*)::int AS n
+    FROM ludy_social.listening_item
+    WHERE org_id = ${orgId}::uuid
+      AND status = ANY(ARRAY['open', 'acknowledged']::text[])
+      AND sentiment IN ('urgent_complaint', 'negative')
+      ${sourceFilter}`.execute(trx);
+  const unresolvedUrgentCount = unresolvedCountRows[0]?.n ?? 0;
+
+  let topUrgentRows: Array<{
+    id: string;
+    platform: string;
+    item_kind: SocialListeningItemKind;
+    author_name: string | null;
+    title: string | null;
+    body: string;
+    rating: number | null;
+    sentiment: SocialListeningSentiment;
+    published_at: Date;
+  }> = [];
+
+  if (unresolvedUrgentCount > 0) {
+    const res = await sql<{
+      id: string;
+      platform: string;
+      item_kind: SocialListeningItemKind;
+      author_name: string | null;
+      title: string | null;
+      body: string;
+      rating: number | null;
+      sentiment: SocialListeningSentiment;
+      published_at: Date;
+    }>`
+      SELECT id, platform, item_kind, author_name, title, body, rating, sentiment, published_at
+      FROM ludy_social.listening_item
+      WHERE org_id = ${orgId}::uuid
+        AND status = ANY(ARRAY['open', 'acknowledged']::text[])
+        AND sentiment IN ('urgent_complaint', 'negative')
+        ${sourceFilter}
+      ORDER BY (CASE WHEN sentiment = 'urgent_complaint' THEN 0 ELSE 1 END) ASC, published_at DESC, id DESC
+      LIMIT ${LISTENING_DIGEST_TOP_URGENT}::int`.execute(trx);
+    topUrgentRows = res.rows;
+  }
+
+  let keywordRows: Array<{ keyword: string; count: number }> = [];
+  let platformRows: Array<{ platform: string; count: number; negative_count: number }> = [];
+
+  if (total > 0) {
+    const kwRes = await sql<{ keyword: string; count: number }>`
+      SELECT
+        kw AS keyword,
+        count(*)::int AS count
+      FROM ludy_social.listening_item
+      CROSS JOIN LATERAL pg_catalog.unnest(matched_keywords) AS kw
+      WHERE org_id = ${orgId}::uuid
+        AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
+        AND published_at >= ${windowStart}::timestamptz
+        AND published_at < ${windowEnd}::timestamptz
+        ${sourceFilter}
+        AND pg_catalog.btrim(kw) <> ''
+      GROUP BY kw
+      ORDER BY count DESC, kw ASC
+      LIMIT ${LISTENING_DIGEST_TOP_KEYWORDS}::int`.execute(trx);
+    keywordRows = kwRes.rows;
+
+    const platRes = await sql<{ platform: string; count: number; negative_count: number }>`
+      SELECT
+        platform,
+        count(*)::int AS count,
+        count(*) FILTER (WHERE sentiment IN ('negative', 'urgent_complaint'))::int AS negative_count
+      FROM ludy_social.listening_item
+      WHERE org_id = ${orgId}::uuid
+        AND status = ANY(ARRAY['open', 'acknowledged', 'resolved', 'dismissed']::text[])
+        AND published_at >= ${windowStart}::timestamptz
+        AND published_at < ${windowEnd}::timestamptz
+        ${sourceFilter}
+      GROUP BY platform
+      ORDER BY count DESC, platform ASC
+      LIMIT ${LISTENING_DIGEST_TOP_PLATFORMS}::int`.execute(trx);
+    platformRows = platRes.rows;
+  }
+
+  return computeListeningWeeklyDigest({
+    windowStart: windowStart.toISOString(),
+    windowEnd: windowEnd.toISOString(),
+    total,
+    prevTotal: agg?.prev_total ?? 0,
+    sentiment: {
+      positive: agg?.positive ?? 0,
+      neutral: agg?.neutral ?? 0,
+      negative: agg?.negative ?? 0,
+      urgent_complaint: agg?.urgent_complaint ?? 0,
+      unclassified: agg?.unclassified ?? 0,
+    },
+    prevNegativeAndUrgent: agg?.prev_negative_and_urgent ?? 0,
+    reviewCount: agg?.review_count ?? 0,
+    ratingSum: agg?.rating_sum ?? 0,
+    prevReviewCount: agg?.prev_review_count ?? 0,
+    prevRatingSum: agg?.prev_rating_sum ?? 0,
+    unresolvedUrgentCount,
+    topUrgentItems: topUrgentRows.map((r) => ({
+      id: r.id,
+      platform: r.platform,
+      itemKind: r.item_kind,
+      authorName: r.author_name,
+      title: r.title,
+      body: r.body,
+      rating: r.rating,
+      sentiment: r.sentiment,
+      publishedAt: r.published_at instanceof Date ? r.published_at.toISOString() : new Date(r.published_at).toISOString(),
+    })),
+    topKeywords: keywordRows.map((r) => ({ keyword: r.keyword, count: r.count })),
+    topPlatforms: platformRows.map((r) => ({
+      platform: r.platform,
+      count: r.count,
+      negativeCount: r.negative_count,
+    })),
+  });
+}
+
+export const listeningDigestWeekly = defineQuery({
+  name: 'social.listening.digest.weekly',
+  input: zSocialListeningWeeklyDigestInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<SocialListeningWeeklyDigest> => {
+    requireUser(ctx);
+    const windowEnd = new Date();
+    const windowStart = new Date(windowEnd.getTime() - WEEK_MS);
+    const prevStart = new Date(windowEnd.getTime() - 2 * WEEK_MS);
+    return queryListeningDigestWindow(ctx.trx, ctx.orgId, {
+      prevStart,
+      windowStart,
+      windowEnd,
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
+    });
+  },
+});
+
 export const listeningItemGet = defineQuery({
   name: 'social.listening.item.get',
   input: z.strictObject({ id: zId }),
@@ -1189,7 +1387,14 @@ export const listeningCommands = [
   mcpListeningIngest,
 ];
 
-export const listeningQueries = [listeningSourceList, listeningItemsList, listeningItemsSummary, listeningItemsTrends, listeningItemGet];
+export const listeningQueries = [
+  listeningSourceList,
+  listeningItemsList,
+  listeningItemsSummary,
+  listeningItemsTrends,
+  listeningDigestWeekly,
+  listeningItemGet,
+];
 
 export {
   SOCIAL_LISTENING_INGEST_CHANNELS,
