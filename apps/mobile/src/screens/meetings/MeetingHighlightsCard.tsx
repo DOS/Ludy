@@ -55,6 +55,21 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
 };
 
+interface LatestMeetingHighlightsContext {
+  role: OrgRole;
+  isRecorder: boolean;
+  isReadOnly: boolean;
+  canView: boolean;
+  hasLiveDetail: boolean;
+  hasTranscript: boolean;
+  isSameTenantEpoch: (activeScope: string, startEpoch: number) => boolean;
+  handleExecuteRemove: (
+    item: MeetingHighlight,
+    expectedScope: string,
+    expectedEpoch: number,
+  ) => Promise<void>;
+}
+
 export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   const {
     meetingId,
@@ -79,43 +94,90 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   const client = useMemo(() => clientFor(serverUrl), [serverUrl]);
 
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const [copyingId, setCopyingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
 
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const copyingRef = useRef(false);
+  const alertOpenRef = useRef(false);
+  const removeSeqRef = useRef(0);
+  const copySeqRef = useRef(0);
+  const alertSeqRef = useRef(0);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  onScopeRevokedRef.current = onScopeRevoked;
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  onMeetingNotFoundRef.current = onMeetingNotFound;
+  const latestRef = useRef<LatestMeetingHighlightsContext | null>(null);
+
+  const canView = canViewMeetingHighlights({ role });
+
+  function resetInteractiveState() {
+    removeSeqRef.current += 1;
+    copySeqRef.current += 1;
+    alertSeqRef.current += 1;
+    actingRef.current = false;
+    copyingRef.current = false;
+    alertOpenRef.current = false;
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    if (!mountedRef.current) return;
+    setRemovingId(null);
+    setCopyingId(null);
+    setCopiedId(null);
+    setFeedback(null);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copiedTimerRef.current !== null) {
-        clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = null;
-      }
+      resetInteractiveState();
     };
   }, []);
 
   useEffect(() => {
     scopeRef.current = currentScope;
-    actingRef.current = false;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
-    if (copiedTimerRef.current !== null) {
-      clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = null;
-    }
-    setRemovingId(null);
-    setCopiedId(null);
-    setFeedback(null);
+    resetInteractiveState();
   }, [currentScope]);
 
-  const canView = canViewMeetingHighlights({ role });
+  useEffect(() => {
+    if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript) {
+      resetInteractiveState();
+    }
+  }, [canView, isReadOnly, hasLiveDetail, hasTranscript]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid) {
+        resetInteractiveState();
+      }
+    });
+  }, [serverUrl, orgSlug, userId, meetingId]);
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -192,7 +254,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
       if (err !== revokedErrRef.current) {
         revokedErrRef.current = err;
-        onScopeRevoked();
+        onScopeRevokedRef.current();
       }
     } else {
       revokedErrRef.current = null;
@@ -200,12 +262,12 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     if (err && err.reason === 'not-found') {
       if (err !== notFoundErrRef.current) {
         notFoundErrRef.current = err;
-        onMeetingNotFound();
+        onMeetingNotFoundRef.current();
       }
     } else {
       notFoundErrRef.current = null;
     }
-  }, [highlightsQuery.error, onScopeRevoked, onMeetingNotFound]);
+  }, [highlightsQuery.error]);
 
   const highlights = useMemo(
     () => highlightsQuery.data?.highlights ?? [],
@@ -217,57 +279,103 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
   );
   const ownCount = useMemo(() => countOwnHighlights(highlights), [highlights]);
 
-  if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript) {
-    return null;
-  }
-
-  const errorReason = highlightsQuery.isError ? (highlightsQuery.error.reason ?? null) : null;
-  if (errorReason === 'module-disabled' || errorReason === 'auth' || errorReason === 'not-found') {
-    return null;
-  }
-
-  if (highlightsQuery.isPending) {
-    return null;
-  }
-
-  if (!highlightsQuery.isError && highlights.length === 0) {
-    return null;
-  }
-
-  async function handleCopyHighlight(item: MeetingHighlight, lines: readonly MeetingTranscriptSegment[]) {
-    if (!mountedRef.current || lines.length === 0) return;
+  async function handleCopyHighlight(
+    item: MeetingHighlight,
+    lines: readonly MeetingTranscriptSegment[],
+  ) {
+    if (
+      !mountedRef.current ||
+      copyingRef.current ||
+      actingRef.current ||
+      alertOpenRef.current ||
+      isReadOnly ||
+      !canView ||
+      !hasLiveDetail ||
+      !hasTranscript ||
+      lines.length === 0
+    ) {
+      return;
+    }
     const text = copyHighlightText(lines);
     if (!text) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = currentScope;
-    const result = await copyOrShareQuoteText(text, sharePort, meetingTitle);
-    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
-    if (result === 'copied') {
-      setCopiedId(item.id);
-      setFeedback({ tone: 'info', text: t('meetings.detail.highlights.copiedSuccess') });
-      if (copiedTimerRef.current !== null) {
-        clearTimeout(copiedTimerRef.current);
+    const activeScope = scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const seq = ++copySeqRef.current;
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    copyingRef.current = true;
+    setCopyingId(item.id);
+    setCopiedId(null);
+
+    try {
+      let result: 'copied' | 'shared' | 'dismissed' | 'unavailable';
+      try {
+        result = await copyOrShareQuoteText(text, sharePort, meetingTitle);
+      } catch {
+        result = 'unavailable';
       }
-      copiedTimerRef.current = setTimeout(() => {
-        copiedTimerRef.current = null;
-        if (mountedRef.current && scopeRef.current === activeScope) {
-          setCopiedId((prev) => (prev === item.id ? null : prev));
+      if (copySeqRef.current !== seq || !isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      if (result === 'copied') {
+        setCopiedId(item.id);
+        setFeedback({ tone: 'info', text: t('meetings.detail.highlights.copiedSuccess') });
+        if (copiedTimerRef.current !== null) {
+          clearTimeout(copiedTimerRef.current);
+          copiedTimerRef.current = null;
         }
-      }, 2000);
-    } else if (result === 'shared') {
-      setFeedback({ tone: 'info', text: t('meetings.detail.highlights.sharedSuccess') });
-    } else if (result === 'dismissed') {
-      setFeedback(null);
-    } else {
-      setFeedback({ tone: 'danger', text: t('meetings.detail.transcript.quoteCopyFailed') });
+        copiedTimerRef.current = setTimeout(() => {
+          if (copySeqRef.current !== seq) return;
+          copiedTimerRef.current = null;
+          if (mountedRef.current && scopeRef.current === activeScope) {
+            setCopiedId((prev) => (prev === item.id ? null : prev));
+          }
+        }, 2000);
+      } else if (result === 'shared') {
+        setFeedback({ tone: 'info', text: t('meetings.detail.highlights.sharedSuccess') });
+      } else if (result === 'dismissed') {
+        setFeedback(null);
+      } else {
+        setFeedback({ tone: 'danger', text: t('meetings.detail.transcript.quoteCopyFailed') });
+      }
+    } finally {
+      if (copySeqRef.current === seq && scopeRef.current === activeScope) {
+        copyingRef.current = false;
+        if (mountedRef.current) {
+          setCopyingId(null);
+        }
+      }
     }
   }
 
-  async function handleExecuteRemove(item: MeetingHighlight) {
-    if (!mountedRef.current || actingRef.current || isReadOnly) return;
+  async function handleExecuteRemove(
+    item: MeetingHighlight,
+    expectedScope?: string,
+    expectedEpoch?: number,
+  ) {
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      copyingRef.current ||
+      isReadOnly ||
+      !canView ||
+      !hasLiveDetail ||
+      !hasTranscript
+    ) {
+      return;
+    }
     if (!canRemoveMeetingHighlight({ role, isRecorder, mine: item.mine, isReadOnly })) return;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = currentScope;
+    const startEpoch = expectedEpoch ?? meetingsCache.epoch();
+    const activeScope = expectedScope ?? scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const reqSeq = ++removeSeqRef.current;
     actingRef.current = true;
     setRemovingId(item.id);
     setFeedback(null);
@@ -288,7 +396,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
         },
       );
 
-      if (!isSameTenantSessionEpoch(startEpoch)) {
+      if (removeSeqRef.current !== reqSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
@@ -302,17 +410,19 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                 }
               : prev,
           );
-          await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
+          await qc
+            .invalidateQueries({ queryKey: highlightsQueryKey, exact: true })
+            .catch(() => undefined);
         }
-        if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        if (removeSeqRef.current !== reqSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
           return;
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         setFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
@@ -327,13 +437,15 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
             }
           : prev,
       );
-      await qc.invalidateQueries({ queryKey: highlightsQueryKey, exact: true });
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      await qc
+        .invalidateQueries({ queryKey: highlightsQueryKey, exact: true })
+        .catch(() => undefined);
+      if (removeSeqRef.current !== reqSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
       setFeedback({ tone: 'info', text: t('meetings.detail.highlights.removedSuccess') });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (removeSeqRef.current === reqSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setRemovingId(null);
@@ -342,35 +454,133 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
     }
   }
 
+  latestRef.current = {
+    role,
+    isRecorder,
+    isReadOnly,
+    canView,
+    hasLiveDetail,
+    hasTranscript,
+    isSameTenantEpoch,
+    handleExecuteRemove,
+  };
+
   function handleConfirmRemove(item: MeetingHighlight) {
-    if (!mountedRef.current || actingRef.current || isReadOnly) return;
-    if (!canRemoveMeetingHighlight({ role, isRecorder, mine: item.mine, isReadOnly })) return;
+    const current = latestRef.current;
+    if (
+      !mountedRef.current ||
+      !current ||
+      actingRef.current ||
+      copyingRef.current ||
+      alertOpenRef.current ||
+      current.isReadOnly ||
+      !current.canView ||
+      !current.hasLiveDetail ||
+      !current.hasTranscript
+    ) {
+      return;
+    }
+    if (
+      !canRemoveMeetingHighlight({
+        role: current.role,
+        isRecorder: current.isRecorder,
+        mine: item.mine,
+        isReadOnly: current.isReadOnly,
+      })
+    ) {
+      return;
+    }
     const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
+    if (!current.isSameTenantEpoch(targetScope, startEpoch)) {
+      return;
+    }
     const timeLabel = formatHighlightRangeLabel(item);
     const who = item.mine
       ? t('meetings.detail.highlights.you')
       : (item.markedBy ?? t('meetings.detail.highlights.aMember'));
+    const alertSeq = ++alertSeqRef.current;
+    alertOpenRef.current = true;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (alertSeqRef.current === alertSeq) {
+        alertOpenRef.current = false;
+      }
+    };
 
-    Alert.alert(
-      t('meetings.detail.highlights.removeConfirmTitle'),
-      item.mine
-        ? t('meetings.detail.highlights.removeConfirmBody', { time: timeLabel })
-        : t('meetings.detail.highlights.removeConfirmOtherBody', { time: timeLabel, who }),
-      [
-        { text: t('meetings.detail.highlights.removeCancel'), style: 'cancel' },
+    try {
+      Alert.alert(
+        t('meetings.detail.highlights.removeConfirmTitle'),
+        item.mine
+          ? t('meetings.detail.highlights.removeConfirmBody', { time: timeLabel })
+          : t('meetings.detail.highlights.removeConfirmOtherBody', { time: timeLabel, who }),
+        [
+          {
+            text: t('meetings.detail.highlights.removeCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.highlights.removeConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = alertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              const latest = latestRef.current;
+              if (
+                !stillCurrentAlert ||
+                !latest ||
+                latest.isReadOnly ||
+                !latest.canView ||
+                !latest.hasLiveDetail ||
+                !latest.hasTranscript ||
+                !canRemoveMeetingHighlight({
+                  role: latest.role,
+                  isRecorder: latest.isRecorder,
+                  mine: item.mine,
+                  isReadOnly: latest.isReadOnly,
+                }) ||
+                !latest.isSameTenantEpoch(targetScope, startEpoch)
+              ) {
+                return;
+              }
+              void latest.handleExecuteRemove(item, targetScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.highlights.removeConfirmAction'),
-          style: 'destructive',
-          onPress: () => {
-            if (!isSameTenantEpoch(targetScope, startEpoch)) {
-              return;
-            }
-            void handleExecuteRemove(item);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
+  }
+
+  if (!canView || isReadOnly || !hasLiveDetail || !hasTranscript) {
+    return null;
+  }
+
+  const errorReason = highlightsQuery.isError ? (highlightsQuery.error.reason ?? null) : null;
+  if (errorReason === 'module-disabled' || errorReason === 'auth' || errorReason === 'not-found') {
+    return null;
+  }
+
+  if (highlightsQuery.isPending) {
+    return null;
+  }
+
+  if (!highlightsQuery.isError && highlights.length === 0) {
+    return null;
   }
 
   return (
@@ -400,7 +610,12 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
           </Banner>
           <SecondaryButton
             label={t('meetings.prep.retry')}
-            onPress={() => void highlightsQuery.refetch()}
+            busy={highlightsQuery.isFetching}
+            disabled={highlightsQuery.isFetching}
+            onPress={() => {
+              if (highlightsQuery.isFetching) return;
+              void highlightsQuery.refetch();
+            }}
           />
         </View>
       ) : (
@@ -438,6 +653,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                 isReadOnly,
               });
               const isRemoving = removingId === item.id;
+              const isCopying = copyingId === item.id;
               const isCopied = copiedId === item.id;
 
               return (
@@ -520,7 +736,8 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                           accessibilityLabel={t('meetings.detail.highlights.copyA11y', {
                             time: timeLabel,
                           })}
-                          disabled={removingId !== null}
+                          busy={isCopying}
+                          disabled={copyingId !== null || removingId !== null}
                           onPress={() => void handleCopyHighlight(item, lines)}
                         />
                       ) : null}
@@ -535,7 +752,7 @@ export function MeetingHighlightsCard(props: MeetingHighlightsCardProps) {
                             time: timeLabel,
                           })}
                           busy={isRemoving}
-                          disabled={removingId !== null}
+                          disabled={removingId !== null || copyingId !== null}
                           onPress={() => handleConfirmRemove(item)}
                         />
                       ) : null}
