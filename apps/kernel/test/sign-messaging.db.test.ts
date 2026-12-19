@@ -347,7 +347,7 @@ suite('eSign Wave 35B opt-in Zalo ZNS & BYO SMS messaging on PostgreSQL 17 (#102
     const mtgEnv = await seedEnvelopeAndSigner({ sourceKind: 'meeting_minutes', consentAccepted: true });
     const pinEnv = await seedEnvelopeAndSigner({
       sourceKind: 'standalone',
-      passcodeHash: sha256Hex('1234'),
+      passcodeHash: `scrypt$16384$8$1$${'a'.repeat(32)}$${'b'.repeat(64)}`,
       consentAccepted: true,
     });
 
