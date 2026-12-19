@@ -192,6 +192,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.purchase_tax_rate': FinancePurchaseTaxRateTable;
   'ludy_finance.recurring_expense_generation': FinanceRecurringExpenseGenerationTable;
   'ludy_finance.recurring_expense_template': FinanceRecurringExpenseTemplateTable;
+  'ludy_finance.recurring_sales_invoice': FinanceRecurringSalesInvoiceTable;
+  'ludy_finance.recurring_sales_invoice_run': FinanceRecurringSalesInvoiceRunTable;
   'ludy_finance.stock_alias': FinanceStockAliasTable;
   'ludy_finance.stock_costing_policy': FinanceStockCostingPolicyTable;
   'ludy_finance.stock_count': FinanceStockCountTable;
@@ -3677,6 +3679,50 @@ export interface FinanceRecurringExpenseTemplateTable {
   active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.recurring_sales_invoice_run */
+export interface FinanceRecurringSalesInvoiceRunTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  schedule_id: string;
+  billing_period: string;
+  run_date: string;
+  trigger_kind: string;
+  status: string;
+  einvoice_draft_id: string | null;
+  error_code: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.recurring_sales_invoice */
+export interface FinanceRecurringSalesInvoiceTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  name: string;
+  status: Generated<string>;
+  cadence: string;
+  day_of_month: number;
+  start_date: string;
+  end_date: string | null;
+  next_run_on: string | null;
+  last_run_on: string | null;
+  series_id: string | null;
+  currency: Generated<string>;
+  buyer_kind: string;
+  buyer_party_id: string | null;
+  buyer_tax_code: string | null;
+  buyer_name: string | null;
+  buyer_address: string | null;
+  buyer_email: string | null;
+  lines: ColumnType<unknown, string | undefined, string>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
