@@ -763,6 +763,9 @@ export type PublicSignViewState =
       branding?: SignPublicBranding | null | undefined;
       title: string;
       maskedEmail: string | null;
+      maskedPhone?: string | null;
+      smsOtpAvailable?: boolean;
+      znsOtpAvailable?: boolean;
       inPerson?: boolean;
     }
   | {

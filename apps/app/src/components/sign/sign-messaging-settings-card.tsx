@@ -102,7 +102,7 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
           <CardDescription>{t('description')}</CardDescription>
         </CardHeader>
         <CardContent>
-          <ErrorText>{errorMessage(settingsQuery.error, t('loadError'))}</ErrorText>
+          <ErrorText>{errorMessage(settingsQuery.error)}</ErrorText>
         </CardContent>
       </Card>
     );
@@ -180,7 +180,7 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
               {t('znsUsageLine', {
                 spent: data.monthZnsSpentVnd,
                 cap: data.znsMonthlyCapVnd,
-                sent: data.monthZnsSent,
+                sent: String(data.monthZnsSent),
               })}
             </p>
           </div>
@@ -188,9 +188,9 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
             <p className="font-medium">{t('smsUsageTitle', { month: data.monthKey })}</p>
             <p className="mt-1 text-muted-foreground">
               {t('smsUsageLine', {
-                used: data.monthSmsCount,
-                cap: data.smsMonthlyCap,
-                sent: data.monthSmsSent,
+                used: String(data.monthSmsCount),
+                cap: String(data.smsMonthlyCap),
+                sent: String(data.monthSmsSent),
               })}
             </p>
           </div>
@@ -198,7 +198,7 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
 
         {pendingStepUpInput ? (
           <StepUpPrompt
-            reason={t('stepUpReason')}
+            action={t('stepUpReason')}
             onVerified={() => {
               const retry = pendingStepUpInput;
               setPendingStepUpInput(null);
@@ -375,7 +375,7 @@ export function SignMessagingSettingsCard({ slug, role }: SignMessagingSettingsC
 
           {validationError ? <ErrorText>{validationError}</ErrorText> : null}
           {saveMutation.error && !isStepUpRequired(saveMutation.error) ? (
-            <ErrorText>{errorMessage(saveMutation.error, t('saveError'))}</ErrorText>
+            <ErrorText>{errorMessage(saveMutation.error)}</ErrorText>
           ) : null}
 
           {canEdit ? (

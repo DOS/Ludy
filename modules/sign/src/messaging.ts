@@ -193,7 +193,7 @@ async function readMessagingSettingsView(
 const signMessagingSettingsGet = defineQuery({
   name: 'sign.messaging_settings.get',
   input: z.strictObject({}),
-  access: 'user',
+  access: ['owner', 'admin', 'member', 'viewer'],
   handler: async (ctx): Promise<SignMessagingSettingsView> => {
     assertHumanUser(ctx);
     const member = await ctx.trx
@@ -249,7 +249,7 @@ const signMessagingSettingsSave = defineCommand({
   input: zSignMessagingSettingsSaveCommandInput,
   risk: 'R2',
   sideEffect: 'external',
-  access: 'user',
+  access: ['owner', 'admin'],
   writes: [SIGN_MESSAGING_SETTINGS_WRITE],
   handler: async (ctx, input): Promise<SignMessagingSettingsView> => {
     const userId = await assertHumanOwnerOrAdmin(ctx);
@@ -328,7 +328,7 @@ const signMessagingSettingsSave = defineCommand({
       nextZnsCap.gt(prevZnsCap) ||
       input.smsMonthlyCap > prevSmsCap;
 
-    if (sensitiveChange && !hasFreshMfa(ctx.actor)) {
+    if (sensitiveChange && (ctx.actor.type !== 'user' || !hasFreshMfa(ctx.actor))) {
       throw new DomainError(
         'STEP_UP_REQUIRED',
         403,
@@ -456,7 +456,7 @@ const signEnvelopePushNotice = defineCommand({
   input: zSignEnvelopePushNoticeInput.omit({ idempotencyKey: true }),
   risk: 'R2',
   sideEffect: 'external',
-  access: 'user',
+  access: ['owner', 'admin', 'member'],
   writes: [SIGN_MESSAGING_DELIVERY_INSERT_WRITE],
   handler: async (ctx, input): Promise<SignEnvelopePushNoticeResult> => {
     const { userId, role } = await assertHumanMemberWriter(ctx);
