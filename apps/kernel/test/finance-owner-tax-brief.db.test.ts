@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// DB & invariant tests for issue #8732 (BRIEF-1, Refs #8572):
-// - 1-Page Owner Tax Confirmation Brief math (VAT, CIT, PIT 3335, FCT 33382, total positive tax payable,
-//   and household CIT exemption);
-// - Owner-only + user-only confirm gate, 409 TAX_BRIEF_STALE on stale ledgerFingerprint,
-//   R2 confirm when hardBlockers === 0 and R3 fresh-MFA escalation when hardBlockers > 0;
-// - Read-time auto-invalidation ('confirmed' -> 'invalidated', 'new_entries_posted') on late posting;
-// - Append-only immutability on ludy_finance.owner_tax_confirmation (UPDATE/DELETE & unaudited INSERT refused);
-// - Month-end open-item carry-forward snapshot inside finance.period.lock, list/resolve commands,
-//   unlock dismissal + idempotent relock, and strict RLS / legal_entity isolation.
+// Product DB tests for 1-Page Owner Tax Confirmation Brief and Period Carry-Forward (#8732, #8817):
+// - Payable math (VAT, CIT, PIT 3335, FCT 33382, total positive tax payable, household CIT exemption);
+// - R2 confirm, auto-invalidation on late posting (new_entries_posted), period-scoped filing receipts
+//   (filing_receipts_changed vs out-of-period receipt no-op), and briefSha256 binding (brief_changed);
+// - Month-end open-item carry-forward snapshot on period lock with self-contained fixtures, cursor pagination,
+//   resolve/unlock/relock, retry path, and non-blocking PERIOD_TOO_LARGE incomplete-snapshot recording.
+// Security assertions (role/actor refusals, fresh MFA, append-only, deferred audit, carry-forward RBAC & isolation)
+// live in apps/kernel/test/invariant/finance-owner-tax-brief.db.test.ts.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates and drops its own database.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, mintContextToken, Runtime, type CommandContext } from '@ludy/kernel-runtime';
 import {
   financeCommands,
   financeQueries,
+  snapshotPeriodCarryForward,
   type CarryForwardListResult,
   type CarryForwardResolveResult,
+  type CarryForwardRetryResult,
   type OwnerTaxBriefConfirmResult,
   type OwnerTaxBriefPeriodResult,
 } from '@ludy/mod-finance';
@@ -31,18 +33,16 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
-suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-forward (#8732)', () => {
+suite('owner tax confirmation brief and period carry-forward product flows (#8732, #8817)', () => {
   const dbName = `ludy_test_owner_tax_brief_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
   let orgId = '';
-  let otherOrgId = '';
   let owner = '';
   let adminUser = '';
   let viewer = '';
-  let otherOwner = '';
   let entityA = '';
   let entityHousehold = '';
 
@@ -77,7 +77,8 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     date: string,
     description: string,
     lines: readonly [string, string, string][],
-    targetOrg = orgId,
+    sourceType = 'finance.journal_voucher',
+    sourceId = randomUUID(),
   ): Promise<string> {
     return admin(async (a) => {
       await a.query('BEGIN');
@@ -85,8 +86,8 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
         const id = (
           await a.query<{ id: string }>(
             `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
-             VALUES ($1, $2, $5, 'finance.journal_voucher', $3, $4) RETURNING id`,
-            [targetOrg, date, randomUUID(), entity, description],
+             VALUES ($1, $2, $5, $6, $3, $4) RETURNING id`,
+            [orgId, date, sourceId, entity, description, sourceType],
           )
         ).rows[0]?.id as string;
         let no = 1;
@@ -94,7 +95,7 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
           await a.query(
             `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
              VALUES ($1, $2, $3, $4, $5, $6)`,
-            [targetOrg, id, no++, account, debit, credit],
+            [orgId, id, no++, account, debit, credit],
           );
         }
         await a.query('COMMIT');
@@ -104,6 +105,26 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
         throw err;
       }
     });
+  }
+
+  async function seedFilingReceipt(entity: string, period: string, submittedOn: string): Promise<string> {
+    const fileId = randomUUID();
+    const receiptId = randomUUID();
+    const sha = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    await admin(async (a) => {
+      await a.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by)
+         VALUES ($1, $2, $3, $4, 'receipt.pdf', 'application/pdf', '128', 'upload', $5)`,
+        [orgId, fileId, sha, `test/${fileId}.pdf`, owner],
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.tax_filing_receipt (
+          org_id, id, legal_entity_id, period, return_kind, file_id, file_sha256, file_name, content_type, submitted_on, recorded_by
+        ) VALUES ($1, $2, $3, $4, 'vat_01_gtgt', $5, $6, 'receipt.pdf', 'application/pdf', $7, $8)`,
+        [orgId, receiptId, entity, period, fileId, sha, submittedOn, owner],
+      );
+    });
+    return receiptId;
   }
 
   beforeAll(async () => {
@@ -132,12 +153,9 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     owner = await person('owner', 'Chủ Doanh Nghiệp');
     adminUser = await person('admin', 'Kế Toán Trưởng');
     viewer = await person('viewer', 'Người Xem');
-    otherOwner = await person('other', 'Other Org Owner');
 
     const org = await createOrg(rt, asUser(owner), 'Brief Co', randomUUID());
     orgId = org.orgId;
-    const other = await createOrg(rt, asUser(otherOwner), 'Other Brief Co', randomUUID());
-    otherOrgId = other.orgId;
 
     await admin(async (a) => {
       await a.query(
@@ -174,7 +192,6 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
 
   it('computes deterministic tax brief payable math and household CIT exemption', async () => {
     const period = '2026-03';
-    // Post VAT 33311 (5,000,000), PIT 3335 (1,200,000), FCT 33382 (800,000), and CIT 3334 (2,000,000)
     await postEntry(entityA, '2026-03-10', 'Seed tax liabilities', [
       ['1121', '9000000', '0'],
       ['33311', '0', '5000000'],
@@ -202,7 +219,6 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     expect(brief.invalidatedReason).toBeNull();
     expect(brief.latestConfirmation).toBeNull();
 
-    // Household entity is CIT-exempt
     const hhBrief = await rt.query<OwnerTaxBriefPeriodResult>(
       'finance.tax_brief.period',
       { period, legalEntityId: entityHousehold },
@@ -213,8 +229,7 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     expect(hhBrief.cit.payable).toBe('0');
   });
 
-  it('enforces owner-only confirm, 409 TAX_BRIEF_STALE, R2 confirm, and auto-invalidation on late posting', async () => {
-    // Use a clean month (no unbacked 33311 VAT ledger mismatch) so hardBlockers === 0 and R2 applies.
+  it('confirms at R2, auto-invalidates on late posting, scopes receipts by period, and binds briefSha256 (#8817)', async () => {
     const period = '2026-02';
     await postEntry(entityA, '2026-02-10', 'Clean PIT accrual', [
       ['6421', '1200000', '0'],
@@ -228,51 +243,22 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     expect(initial.risk.hardBlockers).toBe(0);
     expect(initial.risk.requiredRiskLevel).toBe('R2');
 
-    // Non-owner roles and non-user actors refused
-    await expect(
-      rt.execute(
-        'finance.tax_brief.confirm',
-        { period, legalEntityId: entityA, ledgerFingerprint: initial.ledgerFingerprint },
-        { actor: asUser(adminUser), orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    await expect(
-      rt.execute(
-        'finance.tax_brief.confirm',
-        { period, legalEntityId: entityA, ledgerFingerprint: initial.ledgerFingerprint },
-        { actor: asUser(viewer), orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    await expect(
-      rt.execute(
-        'finance.tax_brief.confirm',
-        { period, legalEntityId: entityA, ledgerFingerprint: initial.ledgerFingerprint },
-        { actor: { type: 'system', component: 'test' }, orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    // Stale fingerprint refused with 409 TAX_BRIEF_STALE
-    await expect(
-      rt.execute(
-        'finance.tax_brief.confirm',
-        { period, legalEntityId: entityA, ledgerFingerprint: '0'.repeat(64) },
-        { actor: asUser(owner), orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'TAX_BRIEF_STALE', status: 409 });
-
-    // Owner confirms at R2 with aal1 (no hardBlockers)
+    // Owner confirms at R2 with both ledgerFingerprint and briefSha256
     const confirmed = await rt.execute<OwnerTaxBriefConfirmResult>(
       'finance.tax_brief.confirm',
-      { period, legalEntityId: entityA, ledgerFingerprint: initial.ledgerFingerprint },
+      {
+        period,
+        legalEntityId: entityA,
+        ledgerFingerprint: initial.ledgerFingerprint,
+        briefSha256: initial.briefSha256,
+      },
       { actor: asUser(owner), orgId },
     );
     expect(confirmed.riskLevel).toBe('R2');
     expect(confirmed.confirmationStatus).toBe('confirmed');
     expect(confirmed.ledgerFingerprint).toBe(initial.ledgerFingerprint);
+    expect(confirmed.briefSha256).toBe(initial.briefSha256);
 
-    // Read-time status is now 'confirmed'
     const afterConfirm = await rt.query<OwnerTaxBriefPeriodResult>(
       'finance.tax_brief.period',
       { period, legalEntityId: entityA },
@@ -282,137 +268,222 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     expect(afterConfirm.invalidatedReason).toBeNull();
     expect(afterConfirm.latestConfirmation?.confirmedByName).toBe('Chủ Doanh Nghiệp');
 
-    // Late posting in the same period changes ledgerFingerprint -> auto-invalidates confirmation
+    // Out-of-period receipt (June 2026) does NOT change February 2026 fingerprint or status (#8817)
+    await seedFilingReceipt(entityA, '2026-06', '2026-07-10');
+    const afterUnrelatedReceipt = await rt.query<OwnerTaxBriefPeriodResult>(
+      'finance.tax_brief.period',
+      { period, legalEntityId: entityA },
+      { actor: asUser(owner), orgId },
+    );
+    expect(afterUnrelatedReceipt.ledgerFingerprint).toBe(initial.ledgerFingerprint);
+    expect(afterUnrelatedReceipt.confirmationStatus).toBe('confirmed');
+
+    // In-scope receipt (February 2026) invalidates with 'filing_receipts_changed', NOT 'new_entries_posted' (#8817)
+    await seedFilingReceipt(entityA, '2026-02', '2026-03-15');
+    const afterPeriodReceipt = await rt.query<OwnerTaxBriefPeriodResult>(
+      'finance.tax_brief.period',
+      { period, legalEntityId: entityA },
+      { actor: asUser(owner), orgId },
+    );
+    expect(afterPeriodReceipt.ledgerFingerprint).not.toBe(initial.ledgerFingerprint);
+    expect(afterPeriodReceipt.confirmationStatus).toBe('invalidated');
+    expect(afterPeriodReceipt.invalidatedReason).toBe('filing_receipts_changed');
+
+    // Late journal posting in the same period invalidates with 'new_entries_posted'
     await postEntry(entityA, '2026-02-25', 'Late PIT accrual', [
       ['6421', '500000', '0'],
       ['3335', '0', '500000'],
     ]);
-
-    const invalidated = await rt.query<OwnerTaxBriefPeriodResult>(
+    const afterLatePosting = await rt.query<OwnerTaxBriefPeriodResult>(
       'finance.tax_brief.period',
       { period, legalEntityId: entityA },
       { actor: asUser(owner), orgId },
     );
-    expect(invalidated.ledgerFingerprint).not.toBe(initial.ledgerFingerprint);
-    expect(invalidated.confirmationStatus).toBe('invalidated');
-    expect(invalidated.invalidatedReason).toBe('new_entries_posted');
-    expect(invalidated.pit.payable).toBe('1700000');
+    expect(afterLatePosting.confirmationStatus).toBe('invalidated');
+    expect(afterLatePosting.invalidatedReason).toBe('new_entries_posted');
+    expect(afterLatePosting.pit.payable).toBe('1700000');
+
+    // Non-ledger VAT payment mark (input_vat_check = not_deductible) changes briefSha256 without changing ledgerFingerprint (#8817)
+    const vatMonth = '2026-05';
+    const partyId = randomUUID();
+    const purchaseDocId = randomUUID();
+    const saleDocId = randomUUID();
+    await admin(async (a) => {
+      await a.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
+         VALUES ($1, $2, 'supplier', 'NCC Tiền Mặt', '0101234567')`,
+        [orgId, partyId],
+      );
+      await a.query(
+        `INSERT INTO ludy_finance.purchase_document (
+          org_id, id, legal_entity_id, party_id, direction, invoice_series, invoice_number, invoice_date,
+          currency, subtotal, vat_amount, total, payment_method, created_by
+        ) VALUES
+          ($1, $2, $3, $4, 'purchase', '1C26TAA', '0005001', '2026-05-10', 'VND', '9000000', '900000', '9900000', 'TM', $5),
+          ($1, $6, $3, $4, 'sale', '1C26TBB', '0005002', '2026-05-11', 'VND', '20000000', '2000000', '22000000', 'CK', $5)`,
+        [orgId, purchaseDocId, entityA, partyId, owner, saleDocId],
+      );
+    });
+    await postEntry(
+      entityA,
+      '2026-05-10',
+      'Cash purchase above threshold',
+      [
+        ['6421', '9000000', '0'],
+        ['1331', '900000', '0'],
+        ['1111', '0', '9900000'],
+      ],
+      'finance.purchase_document',
+      purchaseDocId,
+    );
+    await postEntry(
+      entityA,
+      '2026-05-11',
+      'Output VAT sale',
+      [
+        ['1121', '22000000', '0'],
+        ['5111', '0', '20000000'],
+        ['33311', '0', '2000000'],
+      ],
+      'finance.purchase_document',
+      saleDocId,
+    );
+
+    const mayBefore = await rt.query<OwnerTaxBriefPeriodResult>(
+      'finance.tax_brief.period',
+      { period: vatMonth, legalEntityId: entityA },
+      { actor: asUser(owner), orgId },
+    );
+    expect(mayBefore.vat.deductible).toBe('900000');
+    expect(mayBefore.vat.payable).toBe('1100000');
+
+    // Confirm May brief before marking not_deductible
+    await rt.execute<OwnerTaxBriefConfirmResult>(
+      'finance.tax_brief.confirm',
+      {
+        period: vatMonth,
+        legalEntityId: entityA,
+        ledgerFingerprint: mayBefore.ledgerFingerprint,
+        briefSha256: mayBefore.briefSha256,
+      },
+      { actor: asFreshMfaUser(owner), orgId },
+    );
+
+    // Accountant marks cash purchase not_deductible (no journal entry written)
+    await rt.execute(
+      'finance.vat.payment_mark',
+      { documentId: purchaseDocId, outcome: 'not_deductible', note: 'Trả tiền mặt' },
+      { actor: asUser(owner), orgId },
+    );
+
+    const mayAfter = await rt.query<OwnerTaxBriefPeriodResult>(
+      'finance.tax_brief.period',
+      { period: vatMonth, legalEntityId: entityA },
+      { actor: asUser(owner), orgId },
+    );
+    expect(mayAfter.ledgerFingerprint).toBe(mayBefore.ledgerFingerprint);
+    expect(mayAfter.briefSha256).not.toBe(mayBefore.briefSha256);
+    expect(mayAfter.vat.deductible).toBe('0');
+    expect(mayAfter.vat.payable).toBe('2000000');
+    expect(mayAfter.confirmationStatus).toBe('invalidated');
+    expect(mayAfter.invalidatedReason).toBe('brief_changed');
+
+    // Confirming with the old briefSha256 fails with 409 TAX_BRIEF_STALE even though ledgerFingerprint is unchanged
+    await expect(
+      rt.execute(
+        'finance.tax_brief.confirm',
+        {
+          period: vatMonth,
+          legalEntityId: entityA,
+          ledgerFingerprint: mayBefore.ledgerFingerprint,
+          briefSha256: mayBefore.briefSha256,
+        },
+        { actor: asFreshMfaUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'TAX_BRIEF_STALE', status: 409 });
+
+    // Confirming with the updated briefSha256 succeeds
+    const mayReconfirmed = await rt.execute<OwnerTaxBriefConfirmResult>(
+      'finance.tax_brief.confirm',
+      {
+        period: vatMonth,
+        legalEntityId: entityA,
+        ledgerFingerprint: mayAfter.ledgerFingerprint,
+        briefSha256: mayAfter.briefSha256,
+      },
+      { actor: asFreshMfaUser(owner), orgId },
+    );
+    expect(mayReconfirmed.confirmationStatus).toBe('confirmed');
   });
 
-  it('escalates confirm to R3 fresh MFA when hardBlockers > 0 and enforces append-only immutability', async () => {
-    const period = '2026-04';
-    // Negative cash balance on 1111 produces a high/hardBlocker finding in tax_risk_audit
-    await postEntry(entityA, '2026-04-15', 'Negative cash disbursement', [
+  it('snapshots self-contained open items on period lock, paginates with cursor, unlocks/relocks, and retries incomplete snapshots (#8817)', async () => {
+    // Use an isolated month (2026-06 -> 2026-07) with its own negative-cash fixture so running this test alone
+    // exercises the exact same state as the full suite (#8817).
+    const lockMonth = '2026-06';
+    const nextMonth = '2026-07';
+
+    await postEntry(entityA, '2026-06-15', 'Isolated negative cash disbursement', [
       ['6421', '10000000', '0'],
       ['1111', '0', '10000000'],
     ]);
 
-    const brief = await rt.query<OwnerTaxBriefPeriodResult>(
-      'finance.tax_brief.period',
-      { period, legalEntityId: entityA },
-      { actor: asUser(owner), orgId },
-    );
-    expect(brief.risk.hardBlockers).toBeGreaterThan(0);
-    expect(brief.risk.requiredRiskLevel).toBe('R3');
-
-    // Owner without fresh MFA is refused 403 STEP_UP_REQUIRED
-    await expect(
-      rt.execute(
-        'finance.tax_brief.confirm',
-        { period, legalEntityId: entityA, ledgerFingerprint: brief.ledgerFingerprint },
-        { actor: asUser(owner), orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED', status: 403 });
-
-    // Owner with fresh MFA (aal2) succeeds at R3
-    const confirmed = await rt.execute<OwnerTaxBriefConfirmResult>(
-      'finance.tax_brief.confirm',
-      { period, legalEntityId: entityA, ledgerFingerprint: brief.ledgerFingerprint },
-      { actor: asFreshMfaUser(owner), orgId },
-    );
-    expect(confirmed.riskLevel).toBe('R3');
-
-    // Append-only immutability & unaudited insert refusal under ludy_app
-    const token = mintContextToken(
-      process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '',
-      { userId: owner, orgId, sessionId: null, aal: 'aal1', mfaAt: null },
-    );
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgId, token]);
-
-      await expect(
-        client.query(`UPDATE ludy_finance.owner_tax_confirmation SET risk_level = 'R2' WHERE org_id = $1 AND id = $2`, [
-          orgId,
-          confirmed.id,
-        ]),
-      ).rejects.toThrow();
-
-      await client.query('ROLLBACK');
-      await client.query('BEGIN');
-      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgId, token]);
-
-      await expect(
-        client.query(`DELETE FROM ludy_finance.owner_tax_confirmation WHERE org_id = $1 AND id = $2`, [orgId, confirmed.id]),
-      ).rejects.toThrow();
-
-      await client.query('ROLLBACK');
-      await client.query('BEGIN');
-      await client.query(`SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)`, [orgId, token]);
-
-      await client.query(
-        `INSERT INTO ludy_finance.owner_tax_confirmation (
-          org_id, legal_entity_id, period, ledger_fingerprint, brief_sha256, brief_snapshot, confirmed_by, risk_level
-        ) VALUES ($1, $2, '2026-04', $3, $4, '{}'::jsonb, $5, 'R2')`,
-        [orgId, entityA, 'b'.repeat(64), 'c'.repeat(64), owner],
-      );
-      await expect(client.query('COMMIT')).rejects.toThrow(/OWNER_TAX_CONFIRMATION_UNAUDITED/);
-    } finally {
-      await client.query('ROLLBACK').catch(() => undefined);
-      client.release();
-    }
-  });
-
-  it('snapshots open items on period lock, supports list/resolve, dismisses on unlock, and isolates by org/entity', async () => {
-    const lockMonth = '2026-04';
-    const nextMonth = '2026-05';
-
-    // Seed an unbooked bank line in 2026-04 for entityA
-    const bankLineId = randomUUID();
+    const bankLineId1 = randomUUID();
+    const bankLineId2 = randomUUID();
     await admin((a) =>
       a.query(
         `INSERT INTO ludy_finance.bank_line (org_id, id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, dedupe_key)
-         VALUES ($1, $2, $3, '1121', $4, 1, '2026-04-20', 'Unbooked transfer', '2500000', $5)`,
-        [orgId, bankLineId, entityA, randomUUID(), `dedup-${bankLineId}`],
+         VALUES
+           ($1, $2, $3, '1121', $4, 1, '2026-06-20', 'Unbooked transfer 1', '2500000', $5),
+           ($1, $6, $3, '1121', $4, 2, '2026-06-21', 'Unbooked transfer 2', '1500000', $7)`,
+        [orgId, bankLineId1, entityA, randomUUID(), `dedup-${bankLineId1}`, bankLineId2, `dedup-${bankLineId2}`],
       ),
     );
 
-    // Lock 2026-04 -> snapshots unresolved finding (negative cash) + unbooked bank line into 2026-05
     await rt.execute('finance.period.lock', { month: lockMonth, legalEntityId: entityA }, { actor: asUser(owner), orgId });
 
-    const list = await rt.query<CarryForwardListResult>(
+    const fullList = await rt.query<CarryForwardListResult>(
       'finance.carry_forward.list',
       { toMonth: nextMonth, legalEntityId: entityA },
       { actor: asUser(viewer), orgId },
     );
-    expect(list.counts.open).toBeGreaterThanOrEqual(2);
-    expect(list.items.some((i) => i.itemKind === 'unresolved_finding')).toBe(true);
-    const bankItem = list.items.find((i) => i.itemKind === 'unlinked_bank_line' && i.sourceRef === bankLineId);
+    expect(fullList.counts.open).toBeGreaterThanOrEqual(3);
+    expect(fullList.truncated).toBe(false);
+    expect(fullList.nextCursor).toBeNull();
+    expect(fullList.items.some((i) => i.itemKind === 'unresolved_finding')).toBe(true);
+    const bankItem = fullList.items.find((i) => i.itemKind === 'unlinked_bank_line' && i.sourceRef === bankLineId1);
     expect(bankItem).toBeDefined();
     expect(bankItem?.fromMonth).toBe(lockMonth);
     expect(bankItem?.toMonth).toBe(nextMonth);
     expect(bankItem?.status).toBe('open');
 
-    // Viewer cannot resolve; admin can resolve
-    await expect(
-      rt.execute(
-        'finance.carry_forward.resolve',
-        { id: bankItem!.id, legalEntityId: entityA },
-        { actor: asUser(viewer), orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    // Cursor pagination returns continuation when rows exceed page limit (#8817)
+    const page1 = await rt.query<CarryForwardListResult>(
+      'finance.carry_forward.list',
+      { toMonth: nextMonth, legalEntityId: entityA, limit: 2 },
+      { actor: asUser(owner), orgId },
+    );
+    expect(page1.items).toHaveLength(2);
+    expect(page1.truncated).toBe(true);
+    expect(page1.nextCursor).toBe(page1.items[1]?.id);
 
+    const page2 = await rt.query<CarryForwardListResult>(
+      'finance.carry_forward.list',
+      { toMonth: nextMonth, legalEntityId: entityA, limit: 2, after: page1.nextCursor! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(page2.items.length).toBeGreaterThanOrEqual(1);
+    expect(page2.items.some((i) => i.id === page1.items[0]?.id || i.id === page1.items[1]?.id)).toBe(false);
+
+    // Unknown cursor returns 404 CARRY_FORWARD_CURSOR_NOT_FOUND
+    await expect(
+      rt.query(
+        'finance.carry_forward.list',
+        { toMonth: nextMonth, legalEntityId: entityA, after: randomUUID() },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'CARRY_FORWARD_CURSOR_NOT_FOUND', status: 404 });
+
+    // Admin resolves one bank item; resolving again returns 409 CARRY_FORWARD_ALREADY_CLOSED
     const resolved = await rt.execute<CarryForwardResolveResult>(
       'finance.carry_forward.resolve',
       { id: bankItem!.id, legalEntityId: entityA, status: 'resolved' },
@@ -420,7 +491,6 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     );
     expect(resolved.status).toBe('resolved');
 
-    // Resolving again returns 409 CARRY_FORWARD_ALREADY_CLOSED
     await expect(
       rt.execute(
         'finance.carry_forward.resolve',
@@ -429,7 +499,7 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
       ),
     ).rejects.toMatchObject({ code: 'CARRY_FORWARD_ALREADY_CLOSED', status: 409 });
 
-    // Unlock 2026-04 -> dismisses still-open carry-forward rows from 2026-04, preserving the resolved row
+    // Unlock dismisses open rows while preserving resolved row; relock re-opens unresolved items idempotently
     await rt.execute(
       'finance.period.unlock',
       { month: lockMonth, legalEntityId: entityA, reason: 'Reopen to fix cash voucher' },
@@ -443,9 +513,8 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
     );
     expect(afterUnlock.counts.open).toBe(0);
     expect(afterUnlock.counts.resolved).toBe(1);
-    expect(afterUnlock.counts.dismissed).toBeGreaterThanOrEqual(1);
+    expect(afterUnlock.counts.dismissed).toBeGreaterThanOrEqual(2);
 
-    // Relocking 2026-04 re-opens still-unresolved findings idempotently without re-opening the resolved bank line
     await rt.execute('finance.period.lock', { month: lockMonth, legalEntityId: entityA }, { actor: asUser(owner), orgId });
 
     const afterRelock = await rt.query<CarryForwardListResult>(
@@ -454,21 +523,65 @@ suite('owner tax confirmation brief (R2/R3 auto-invalidation) and period carry-f
       { actor: asUser(owner), orgId },
     );
     expect(afterRelock.counts.resolved).toBe(1);
-    expect(afterRelock.counts.open).toBeGreaterThanOrEqual(1);
+    expect(afterRelock.counts.open).toBeGreaterThanOrEqual(2);
 
-    // Entity & cross-org isolation
-    const hhList = await rt.query<CarryForwardListResult>(
+    // PERIOD_TOO_LARGE during snapshot records an explicit incomplete item instead of rolling back period lock (#8817)
+    const token = mintContextToken(
+      process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '',
+      { userId: owner, orgId, sessionId: null, aal: 'aal1', mfaAt: null },
+    );
+    const tooLargeResult = await db.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.enter_user_context(${orgId}::uuid, ${token}::text)`.execute(trx);
+      const ctx = { trx, orgId, actor: asUser(owner) } as unknown as CommandContext;
+      return snapshotPeriodCarryForward(ctx, entityA, lockMonth, {
+        auditPeriod: async () => {
+          throw new DomainError('PERIOD_TOO_LARGE', 422, 'too large');
+        },
+      });
+    });
+    expect(tooLargeResult.incomplete).toBe(true);
+    expect(tooLargeResult.incompleteStages).toContain('tax_risk_audit');
+    expect(tooLargeResult.count).toBeGreaterThanOrEqual(1);
+
+    const withIncomplete = await rt.query<CarryForwardListResult>(
       'finance.carry_forward.list',
-      { toMonth: nextMonth, legalEntityId: entityHousehold },
+      { toMonth: nextMonth, legalEntityId: entityA, status: 'open' },
       { actor: asUser(owner), orgId },
     );
-    expect(hhList.items).toHaveLength(0);
-
-    const otherOrgList = await rt.query<CarryForwardListResult>(
-      'finance.carry_forward.list',
-      { toMonth: nextMonth },
-      { actor: asUser(otherOwner), orgId: otherOrgId },
+    const incompleteRow = withIncomplete.items.find(
+      (i) => i.sourceRef === `snapshot_incomplete:tax_risk_audit:${lockMonth}`,
     );
-    expect(otherOrgList.items).toHaveLength(0);
+    expect(incompleteRow).toBeDefined();
+    expect(incompleteRow?.summaryCode).toBe('carry_forward_snapshot_incomplete');
+    expect(incompleteRow?.metadata.incomplete).toBe(true);
+    expect(incompleteRow?.metadata.retryable).toBe(true);
+
+    // Retry path re-runs snapshot cleanly and dismisses the incomplete marker (#8817)
+    const retryResult = await rt.execute<CarryForwardRetryResult>(
+      'finance.carry_forward.retry',
+      { fromMonth: lockMonth, legalEntityId: entityA },
+      { actor: asUser(adminUser), orgId },
+    );
+    expect(retryResult.incomplete).toBe(false);
+    expect(retryResult.incompleteStages).toEqual([]);
+    expect(retryResult.snapshotted).toBeGreaterThanOrEqual(2);
+
+    const afterRetry = await rt.query<CarryForwardListResult>(
+      'finance.carry_forward.list',
+      { toMonth: nextMonth, legalEntityId: entityA, status: 'open' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(afterRetry.items.some((i) => i.sourceRef === `snapshot_incomplete:tax_risk_audit:${lockMonth}`)).toBe(false);
+
+    const dismissedAfterRetry = await rt.query<CarryForwardListResult>(
+      'finance.carry_forward.list',
+      { toMonth: nextMonth, legalEntityId: entityA, status: 'dismissed' },
+      { actor: asUser(owner), orgId },
+    );
+    expect(
+      dismissedAfterRetry.items.some(
+        (i) => i.sourceRef === `snapshot_incomplete:tax_risk_audit:${lockMonth}` && i.metadata.resolvedByRetry === true,
+      ),
+    ).toBe(true);
   });
 });

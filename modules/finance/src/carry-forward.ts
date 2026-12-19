@@ -7,6 +7,7 @@
 //   dismiss still-open carry-forward rows from that month so a later relock re-snapshots cleanly.
 // - finance.carry_forward.list (read-only, ALL roles): lists carried-forward items for a target month.
 // - finance.carry_forward.resolve (R1, owner/admin, user-only): marks an open item resolved or dismissed.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import {
@@ -17,9 +18,11 @@ import {
 } from '@ludy/db';
 import { zId, zMonth, type VatFilingPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { normalizeNumber } from '@ludy/l10n-vn';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { monthBounds, portalPeriods } from './domain/month-close.ts';
+import { invoiceSymbol, type PortalRow } from './domain/portal-reconcile.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
@@ -73,36 +76,98 @@ async function readFilingPeriod(ctx: QueryContext): Promise<VatFilingPeriod | nu
   return (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
 }
 
+function isPeriodTooLargeError(err: unknown): boolean {
+  return err instanceof DomainError && err.code === 'PERIOD_TOO_LARGE';
+}
+
+// Stable opaque sourceRef for a missing portal invoice (#8817): preserves reconciliation's
+// sellerTaxCode + normalized template + normalized series + normalized number distinctions
+// without storing seller tax codes or templates in clear text, while deduplicating identical rows.
+export function portalInvoiceCarryForwardSourceRef(
+  direction: 'purchase' | 'sale',
+  period: string,
+  portal: Pick<PortalRow, 'sellerTaxCode' | 'template' | 'series' | 'number'>,
+): string {
+  const symbol = invoiceSymbol(portal.template, portal.series);
+  const normalizedTaxCode = portal.sellerTaxCode.trim().toUpperCase();
+  const normalizedNum = normalizeNumber(portal.number);
+  const payload = JSON.stringify({
+    v: 1,
+    direction,
+    period,
+    sellerTaxCode: normalizedTaxCode,
+    template: symbol.template ?? '',
+    series: symbol.series,
+    number: normalizedNum,
+  });
+  const digest = createHash('sha256').update(payload).digest('hex').slice(0, 24);
+  return sanitizeCode(`${direction}:${period}:${digest}`, 160);
+}
+
+export interface CarryForwardSnapshotDeps {
+  auditPeriod?: typeof financeTaxRiskAuditPeriod;
+  reconcile?: typeof reconcilePeriod;
+}
+
+export interface CarryForwardSnapshotResult {
+  count: number;
+  incomplete: boolean;
+  incompleteStages: string[];
+}
+
 export async function snapshotPeriodCarryForward(
   ctx: CommandContext,
   legalEntityId: string,
   fromMonth: string,
-): Promise<number> {
+  deps?: CarryForwardSnapshotDeps,
+): Promise<CarryForwardSnapshotResult> {
+  const auditPeriod = deps?.auditPeriod ?? financeTaxRiskAuditPeriod;
+  const reconcile = deps?.reconcile ?? reconcilePeriod;
   const toMonth = nextMonthOf(fromMonth);
   const b = monthBounds(fromMonth);
   const drafts: CarryForwardDraft[] = [];
+  const incompleteStages: string[] = [];
+  const completedIncompletePatterns: string[] = [];
 
-  // 1. Unresolved high/medium tax-risk findings
-  const audit = await financeTaxRiskAuditPeriod(ctx, { month: fromMonth, legalEntityId });
-  for (const finding of audit.findings) {
-    if (drafts.length >= CARRY_FORWARD_CAP) break;
-    if (finding.severity !== 'high' && finding.severity !== 'medium') continue;
-    if (finding.explanationState === 'explained') continue;
+  // 1. Unresolved high/medium tax-risk findings (never block period lock on PERIOD_TOO_LARGE; #8817)
+  try {
+    const audit = await auditPeriod(ctx, { month: fromMonth, legalEntityId });
+    completedIncompletePatterns.push(`snapshot_incomplete:tax_risk_audit:${fromMonth}`);
+    for (const finding of audit.findings) {
+      if (drafts.length >= CARRY_FORWARD_CAP) break;
+      if (finding.severity !== 'high' && finding.severity !== 'medium') continue;
+      if (finding.explanationState === 'explained') continue;
+      drafts.push({
+        itemKind: 'unresolved_finding',
+        sourceRef: sanitizeCode(finding.findingKey ?? `${finding.pair}:${finding.code}`, 160),
+        summaryCode: sanitizeCode(finding.code, 80),
+        metadata: {
+          pair: finding.pair,
+          severity: finding.severity,
+          hardBlocker: finding.hardBlocker,
+          count: finding.count,
+          amount: finding.amount,
+        },
+      });
+    }
+  } catch (err) {
+    if (!isPeriodTooLargeError(err)) throw err;
+    incompleteStages.push('tax_risk_audit');
     drafts.push({
       itemKind: 'unresolved_finding',
-      sourceRef: sanitizeCode(finding.findingKey ?? `${finding.pair}:${finding.code}`, 160),
-      summaryCode: sanitizeCode(finding.code, 80),
+      sourceRef: sanitizeCode(`snapshot_incomplete:tax_risk_audit:${fromMonth}`, 160),
+      summaryCode: 'carry_forward_snapshot_incomplete',
       metadata: {
-        pair: finding.pair,
-        severity: finding.severity,
-        hardBlocker: finding.hardBlocker,
-        count: finding.count,
-        amount: finding.amount,
+        incomplete: true,
+        reason: 'PERIOD_TOO_LARGE',
+        stage: 'tax_risk_audit',
+        fromMonth,
+        retryable: true,
       },
     });
   }
 
-  // 2. Unmatched portal invoices (purchase + sale), PII-free metadata only
+  // 2. Unmatched portal invoices (purchase + sale), PII-free metadata & opaque identity ref (#8817)
   if (drafts.length < CARRY_FORWARD_CAP) {
     const filingPeriod = await readFilingPeriod(ctx);
     const preference = portalPeriods(fromMonth, filingPeriod);
@@ -120,22 +185,47 @@ export async function snapshotPeriodCarryForward(
     for (const direction of ['purchase', 'sale'] as const) {
       if (drafts.length >= CARRY_FORWARD_CAP) break;
       const period = preference.find((p) => lists.some((l) => l.period === p && l.direction === direction));
-      if (period === undefined) continue;
-      const { reconciliation } = await reconcilePeriod(ctx, period, legalEntityId, direction);
-      for (const item of reconciliation.items) {
-        if (drafts.length >= CARRY_FORWARD_CAP) break;
-        if (item.outcome !== 'missing' || item.portal === null) continue;
-        drafts.push({
-          itemKind: 'missing_invoice',
-          sourceRef: sanitizeCode(`${direction}:${period}:${item.portal.series}:${item.portal.number}`, 160),
-          summaryCode: `missing_portal_${direction}`,
-          metadata: {
-            direction,
-            period,
-            issueDate: item.portal.issueDate,
-            total: item.portal.total,
-          },
-        });
+      if (period === undefined) {
+        completedIncompletePatterns.push(`snapshot_incomplete:portal_${direction}:%`);
+        continue;
+      }
+      try {
+        const { reconciliation } = await reconcile(ctx, period, legalEntityId, direction);
+        completedIncompletePatterns.push(`snapshot_incomplete:portal_${direction}:%`);
+        for (const item of reconciliation.items) {
+          if (drafts.length >= CARRY_FORWARD_CAP) break;
+          if (item.outcome !== 'missing' || item.portal === null) continue;
+          drafts.push({
+            itemKind: 'missing_invoice',
+            sourceRef: portalInvoiceCarryForwardSourceRef(direction, period, item.portal),
+            summaryCode: `missing_portal_${direction}`,
+            metadata: {
+              direction,
+              period,
+              issueDate: item.portal.issueDate,
+              total: item.portal.total,
+            },
+          });
+        }
+      } catch (err) {
+        if (!isPeriodTooLargeError(err)) throw err;
+        incompleteStages.push(`portal_${direction}`);
+        if (drafts.length < CARRY_FORWARD_CAP) {
+          drafts.push({
+            itemKind: 'missing_invoice',
+            sourceRef: sanitizeCode(`snapshot_incomplete:portal_${direction}:${period}`, 160),
+            summaryCode: 'portal_reconcile_limit_exceeded',
+            metadata: {
+              incomplete: true,
+              reason: 'PERIOD_TOO_LARGE',
+              stage: 'portal_reconcile',
+              direction,
+              period,
+              fromMonth,
+              retryable: true,
+            },
+          });
+        }
       }
     }
   }
@@ -170,6 +260,27 @@ export async function snapshotPeriodCarryForward(
     }
   }
 
+  // Dismiss any open incomplete-snapshot markers for stages that completed cleanly on this run.
+  if (completedIncompletePatterns.length > 0) {
+    const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+    for (const pattern of completedIncompletePatterns) {
+      await ctx.trx
+        .updateTable('ludy_finance.period_carry_forward')
+        .set({
+          status: 'dismissed',
+          metadata: sql`ludy_finance.period_carry_forward.metadata || '{"resolvedByRetry":true}'::jsonb`,
+          resolved_at: sql`pg_catalog.clock_timestamp()`,
+          resolved_by: actorUserId,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('from_month', '=', fromMonth)
+        .where('status', '=', 'open')
+        .where('source_ref', 'like', pattern)
+        .execute();
+    }
+  }
+
   // Deduplicate by (itemKind, sourceRef) so batch ON CONFLICT never hits two identical keys in one statement.
   const seen = new Set<string>();
   const uniqueDrafts: CarryForwardDraft[] = [];
@@ -180,7 +291,9 @@ export async function snapshotPeriodCarryForward(
     uniqueDrafts.push(draft);
   }
 
-  if (uniqueDrafts.length === 0) return 0;
+  if (uniqueDrafts.length === 0) {
+    return { count: 0, incomplete: incompleteStages.length > 0, incompleteStages };
+  }
 
   await ctx.trx
     .insertInto('ludy_finance.period_carry_forward')
@@ -216,7 +329,11 @@ export async function snapshotPeriodCarryForward(
     )
     .execute();
 
-  return uniqueDrafts.length;
+  return {
+    count: uniqueDrafts.length,
+    incomplete: incompleteStages.length > 0,
+    incompleteStages,
+  };
 }
 
 export async function dismissPeriodCarryForward(
@@ -246,6 +363,8 @@ export const zCarryForwardListInput = z.object({
   toMonth: zMonth,
   legalEntityId: zId.optional(),
   status: z.enum(PERIOD_CARRY_FORWARD_STATUSES).optional(),
+  after: zId.optional(),
+  limit: z.number().int().min(1).max(CARRY_FORWARD_CAP).optional(),
 });
 export type CarryForwardListInput = z.infer<typeof zCarryForwardListInput>;
 
@@ -274,6 +393,8 @@ export interface CarryForwardListResult {
     dismissed: number;
   };
   items: CarryForwardItemView[];
+  truncated: boolean;
+  nextCursor: string | null;
 }
 
 export const carryForwardList = defineQuery({
@@ -282,6 +403,24 @@ export const carryForwardList = defineQuery({
   access: ALL,
   handler: async (ctx, input): Promise<CarryForwardListResult> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const pageLimit = input.limit ?? CARRY_FORWARD_CAP;
+
+    if (input.after !== undefined) {
+      let cursorCheck = ctx.trx
+        .selectFrom('ludy_finance.period_carry_forward')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('to_month', '=', input.toMonth)
+        .where('id', '=', input.after);
+      if (input.status !== undefined) {
+        cursorCheck = cursorCheck.where('status', '=', input.status);
+      }
+      const found = await cursorCheck.executeTakeFirst();
+      if (!found) {
+        throw new DomainError('CARRY_FORWARD_CURSOR_NOT_FOUND', 404, 'Không tìm thấy mục chuyển tiếp để đọc tiếp');
+      }
+    }
 
     const countRows = await ctx.trx
       .selectFrom('ludy_finance.period_carry_forward')
@@ -321,11 +460,28 @@ export const carryForwardList = defineQuery({
       query = query.where('status', '=', input.status);
     }
 
-    const rows = await query
+    if (input.after !== undefined) {
+      query = query.where(
+        sql<boolean>`(created_at, id) > (
+          SELECT c.created_at, c.id
+          FROM ludy_finance.period_carry_forward c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.legal_entity_id = ${legalEntityId}::uuid
+            AND c.to_month = ${input.toMonth}
+            AND c.id = ${input.after}::uuid
+        )`,
+      );
+    }
+
+    const fetched = await query
       .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
-      .limit(CARRY_FORWARD_CAP)
+      .limit(pageLimit + 1)
       .execute();
+
+    const truncated = fetched.length > pageLimit;
+    const rows = truncated ? fetched.slice(0, pageLimit) : fetched;
+    const nextCursor = truncated ? (rows[rows.length - 1]?.id ?? null) : null;
 
     const uniqueUserIds = [...new Set(rows.map((r) => r.resolved_by).filter((u): u is string => u !== null))];
     const nameByUserId = new Map<string, string | null>();
@@ -356,6 +512,8 @@ export const carryForwardList = defineQuery({
         resolvedBy: r.resolved_by,
         resolvedByName: r.resolved_by ? (nameByUserId.get(r.resolved_by) ?? null) : null,
       })),
+      truncated,
+      nextCursor,
     };
   },
 });
@@ -452,5 +610,72 @@ export const carryForwardResolve = defineCommand({
   },
 });
 
-export const carryForwardCommands = [carryForwardResolve] as const;
+export const zCarryForwardRetryInput = z.object({
+  fromMonth: zMonth,
+  legalEntityId: zId.optional(),
+});
+export type CarryForwardRetryInput = z.infer<typeof zCarryForwardRetryInput>;
+
+export interface CarryForwardRetryResult {
+  legalEntityId: string;
+  fromMonth: string;
+  toMonth: string;
+  snapshotted: number;
+  incomplete: boolean;
+  incompleteStages: string[];
+}
+
+export const carryForwardRetry = defineCommand({
+  name: 'finance.carry_forward.retry',
+  input: zCarryForwardRetryInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: RESOLVERS,
+  handler: async (ctx, input): Promise<CarryForwardRetryResult> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới được chạy lại chuyển tiếp kỳ sau');
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const lockRow = await ctx.trx
+      .selectFrom('ludy_finance.period_lock')
+      .select('locked_through')
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .executeTakeFirst();
+
+    const bounds = monthBounds(input.fromMonth);
+    if (!lockRow?.locked_through || lockRow.locked_through < bounds.last) {
+      throw new DomainError(
+        'PERIOD_NOT_LOCKED',
+        409,
+        'Tháng này chưa khóa sổ nên chưa thể chạy lại chuyển tiếp kỳ sau',
+        { fromMonth: input.fromMonth, lockedThrough: lockRow?.locked_through ?? null },
+      );
+    }
+
+    const toMonth = nextMonthOf(input.fromMonth);
+    const result = await snapshotPeriodCarryForward(ctx, legalEntityId, input.fromMonth);
+
+    ctx.audit({
+      legal_entity_id: legalEntityId,
+      from_month: input.fromMonth,
+      to_month: toMonth,
+      snapshotted: result.count,
+      incomplete: result.incomplete,
+      incomplete_stages: result.incompleteStages,
+    });
+
+    return {
+      legalEntityId,
+      fromMonth: input.fromMonth,
+      toMonth,
+      snapshotted: result.count,
+      incomplete: result.incomplete,
+      incompleteStages: result.incompleteStages,
+    };
+  },
+});
+
+export const carryForwardCommands = [carryForwardResolve, carryForwardRetry] as const;
 export const carryForwardQueries = [carryForwardList] as const;
