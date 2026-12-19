@@ -314,6 +314,9 @@ suite('the company of a person and the accounting (#2438)', () => {
       'ludy_finance.balance_confirmation_request.party_id',
       // BYO social listening & review items (#9894 Slice 1) attach an optional CRM contact or company party link for triage/PDPL without reading party.kind.
       'ludy_social.listening_item.party_id',
+      // Standalone TK 141 employee advances and expense claims (#10102, Wave 5C-B1) attach to a canonical party without reading party.kind in SQL.
+      'ludy_finance.employee_advance.party_id',
+      'ludy_finance.expense_claim.party_id',
     ];
     const { rows } = await admin((c) =>
       c.query<{ ref: string }>(

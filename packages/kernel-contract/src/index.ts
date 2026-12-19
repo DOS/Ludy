@@ -100,6 +100,7 @@ export * from './crm-rep-style.ts';
 export * from './crm-sales-orders.ts';
 export * from './crm-sales-week.ts';
 export * from './crm-targets.ts';
+export * from './finance-employee-advances.ts';
 export * from './finance-orders.ts';
 export * from './party-balance-confirmation.ts';
 export * from './contact-company.ts';

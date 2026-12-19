@@ -8125,6 +8125,34 @@ export function createRpcHandler(
         ),
       ),
     },
+    advanceRequests: {
+      create: os.advanceRequests.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.create', input, { actor, orgId })),
+      ),
+      cancel: os.advanceRequests.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.cancel', input, { actor, orgId })),
+      ),
+      list: os.advanceRequests.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance_request.list', input ?? {}, { actor, orgId })),
+      ),
+      get: os.advanceRequests.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.advance_request.get', input, { actor, orgId })),
+      ),
+    },
+    expenseClaims: {
+      create: os.expenseClaims.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.expense_claim.create', input, { actor, orgId })),
+      ),
+      cancel: os.expenseClaims.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.expense_claim.cancel', input, { actor, orgId })),
+      ),
+      list: os.expenseClaims.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.expense_claim.list', input ?? {}, { actor, orgId })),
+      ),
+      get: os.expenseClaims.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.expense_claim.get', input, { actor, orgId })),
+      ),
+    },
     financeMonthClose: {
       get: os.financeMonthClose.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<MonthClose>('finance.month_close', input, { actor, orgId }))),
       // The note is asked of the model outside any transaction, from which items the checklist found open in the member's own one (their legal entities only).
