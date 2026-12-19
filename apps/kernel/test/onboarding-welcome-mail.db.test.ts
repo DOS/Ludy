@@ -256,13 +256,18 @@ suite('onboarding welcome mail on PostgreSQL (#10383)', () => {
 
     // member_briefing sealed context fails with AGENT_FORBIDDEN (42501) on both helpers.
     const briefingMailId = randomUUID();
-    await admin((c) =>
-      c.query(
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_meetings.morning_notice (org_id, user_id, send_minute, time_zone, language, enabled, content, vy_lines)
+         VALUES ($1, $2, 420, 'Asia/Ho_Chi_Minh', 'vi', true, 'full', true)`,
+        [org.orgId, owner.userId],
+      );
+      await c.query(
         `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, payload, message_id_header, status)
          VALUES ($1, $2, 'transactional', 'meetings.morning', $3, 'meetings.morning', $4, repeat('b', 64), 'Morning', '{}'::jsonb, $5, 'queued')`,
         [org.orgId, briefingMailId, owner.userId, owner.email, `<${randomUUID()}@welcome.test>`],
-      ),
-    );
+      );
+    });
     const workerClient = new pg.Client({ connectionString: workerUrl });
     await workerClient.connect();
     try {
@@ -296,7 +301,7 @@ suite('onboarding welcome mail on PostgreSQL (#10383)', () => {
 
   it('respects mail_suppression when queueing the welcome email', async () => {
     const user = await person('suppressed', 'Suppressed User');
-    const org = await createOrg(rt, asUser(user.userId), 'Suppressed Org', randomUUID(), 'firm');
+    const org = await createOrg(rt, asUser(user.userId), 'Suppressed Org', randomUUID(), 'team');
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
