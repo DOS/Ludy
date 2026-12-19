@@ -13,13 +13,13 @@ import {
   type MeetingPortalUpdateDraftWithVyResult,
   type MeetingPortalUpdateSource,
 } from '@ludy/kernel-contract';
+import { Alert } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AiActionButton } from './ai-action-button.tsx';
-import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -49,6 +49,32 @@ function projectsInstalled(): boolean {
   } catch {
     return false;
   }
+}
+
+const SAFE_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
+
+/** Validates an org slug before interpolating it into a router Link param. */
+export function isSafeOrgSlug(slug: string | undefined): slug is string {
+  return typeof slug === 'string' && SAFE_ORG_SLUG_RE.test(slug);
+}
+
+interface VyRewriteVars {
+  meetingId: string;
+  portalLinkId: string;
+  language: 'en' | 'vi';
+  targetEpoch: number;
+  draftEpoch: number;
+}
+
+interface SaveDraftSnapshot {
+  projectId: string;
+  portalLinkId: string;
+  title: string;
+  bodyMd: string;
+  aiAssisted: boolean;
+  sourceMeetingId: string;
+  idempotencyKey: string;
+  epoch: number;
 }
 
 /**
@@ -82,24 +108,43 @@ export function MeetingPortalUpdate({
   const projectsWithLinks = source.projects.filter((p) => p.links.length > 0);
   if (projectsWithLinks.length === 0) return null;
 
-  return <PortalUpdateCard key={meetingId} meetingId={meetingId} slug={slug} source={source} />;
+  return <PortalUpdateCardHost meetingId={meetingId} slug={slug} source={source} />;
 }
 
-function PortalUpdateCard({
+function PortalUpdateCardHost({
   meetingId,
   slug,
   source,
 }: {
   meetingId: string;
-  slug?: string | undefined;
+  slug: string | undefined;
+  source: MeetingPortalUpdateSource;
+}) {
+  const params = useParams({ strict: false }) as { slug?: string } | undefined;
+  const effectiveSlug = slug ?? params?.slug;
+  return (
+    <PortalUpdateCard
+      key={`${effectiveSlug ?? ''}:${meetingId}`}
+      meetingId={meetingId}
+      effectiveSlug={effectiveSlug}
+      source={source}
+    />
+  );
+}
+
+function PortalUpdateCard({
+  meetingId,
+  effectiveSlug,
+  source,
+}: {
+  meetingId: string;
+  effectiveSlug: string | undefined;
   source: MeetingPortalUpdateSource;
 }) {
   const t = useTranslations('meetings.portalUpdate');
   const f = useFormat();
   const locale = useLocale();
   const ai = useAiAvailability('meetings');
-  const params = useParams({ strict: false }) as { slug?: string };
-  const effectiveSlug = slug ?? params.slug;
 
   const projects = useMemo(() => source.projects.filter((p) => p.links.length > 0), [source.projects]);
   const [pickedProjectId, setPickedProjectId] = useState(() => projects[0]?.projectId ?? '');
@@ -119,23 +164,146 @@ function PortalUpdateCard({
   const [vyProposal, setVyProposal] = useState<{ title: string; bodyMd: string } | null>(null);
   const [aiAssisted, setAiAssisted] = useState(false);
   const [vyState, setVyState] = useState<MeetingPortalUpdateDraftWithVyResult['ai'] | null>(null);
+  const [vyError, setVyError] = useState<unknown>(null);
+  const [saveError, setSaveError] = useState<unknown>(null);
   const [savedUpdateId, setSavedUpdateId] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string | null>(null);
   const prevMeetingIdRef = useRef<string>(meetingId);
   const mountedRef = useRef(true);
+  // targetEpochRef increments on target/lifecycle resets (reset, project/link switch, proposal accept, meeting switch, unmount)
+  // to discard stale Vy responses; draftEpochRef additionally increments on every manual edit to fence Save callbacks and
+  // prevent late Vy responses from auto-applying over mid-flight typing.
+  const targetEpochRef = useRef(0);
+  const draftEpochRef = useRef(0);
+  // Synchronous in-flight locks prevent rapid double-clicks before React commits isPending.
+  const vyInFlightRef = useRef(false);
+  const saveInFlightRef = useRef(false);
+  // Synchronized in useEffect and select change handlers (never mutated during render).
+  const shownLinkRef = useRef(selectedLink.portalLinkId);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      targetEpochRef.current += 1;
+      draftEpochRef.current += 1;
+      vyInFlightRef.current = false;
+      saveInFlightRef.current = false;
     };
   }, []);
 
+  useEffect(() => {
+    if (shownLinkRef.current !== selectedLink.portalLinkId) {
+      shownLinkRef.current = selectedLink.portalLinkId;
+      targetEpochRef.current += 1;
+      draftEpochRef.current += 1;
+    }
+  }, [selectedLink.portalLinkId]);
+
+  const rewriteWithVy = useMutation({
+    mutationFn: ({ meetingId: targetMeetingId, portalLinkId, language }: VyRewriteVars) =>
+      orpc.meetings.portalUpdate.draftWithVy.call({
+        meetingId: targetMeetingId,
+        portalLinkId,
+        language,
+      }),
+    onSuccess: (res: MeetingPortalUpdateDraftWithVyResult, vars: VyRewriteVars) => {
+      if (
+        !mountedRef.current ||
+        vars.targetEpoch !== targetEpochRef.current ||
+        vars.portalLinkId !== shownLinkRef.current
+      ) {
+        return;
+      }
+      setVyError(null);
+      const editedSinceRequest = handEditedRef.current || vars.draftEpoch !== draftEpochRef.current;
+      const action = vyRewriteAction(res, editedSinceRequest);
+      // While a rewrite waits for the person's choice, their own text is still in the editor: no "Vy rewrote this" line.
+      setVyState(action === 'ask' ? null : res.ai);
+      if (action === 'ask') setVyProposal({ title: res.title as string, bodyMd: res.bodyMd as string });
+      if (action === 'apply') {
+        setTitle(res.title as string);
+        setBodyMd(res.bodyMd as string);
+        setAiAssisted(true);
+        setDirty(true);
+        draftEpochRef.current += 1;
+        idempotencyKeyRef.current = null;
+        setSavedUpdateId(null);
+        setSaveError(null);
+        if (!saveInFlightRef.current) saveDraft.reset();
+      }
+    },
+    onError: (error: unknown, vars: VyRewriteVars) => {
+      if (
+        !mountedRef.current ||
+        vars.targetEpoch !== targetEpochRef.current ||
+        vars.portalLinkId !== shownLinkRef.current
+      ) {
+        return;
+      }
+      setVyError(error);
+    },
+    onSettled: () => {
+      vyInFlightRef.current = false;
+    },
+  });
+
+  const saveDraft = useMutation({
+    mutationFn: (snapshot: SaveDraftSnapshot) =>
+      orpc.projects.portal.updateSaveDraft.call({
+        portalLinkId: snapshot.portalLinkId,
+        title: snapshot.title,
+        bodyMd: snapshot.bodyMd,
+        aiAssisted: snapshot.aiAssisted,
+        sourceMeetingId: snapshot.sourceMeetingId,
+        idempotencyKey: snapshot.idempotencyKey,
+      }),
+    onSuccess: (res, snapshot: SaveDraftSnapshot) => {
+      void queryClient.invalidateQueries({
+        queryKey: orpc.projects.portal.linkList.queryOptions({ input: { projectId: snapshot.projectId } }).queryKey,
+      });
+      if (
+        !mountedRef.current ||
+        snapshot.epoch !== draftEpochRef.current ||
+        snapshot.portalLinkId !== shownLinkRef.current
+      ) {
+        return;
+      }
+      setSaveError(null);
+      setSavedUpdateId(res.update.id);
+      idempotencyKeyRef.current = null;
+    },
+    onError: (error: unknown, snapshot: SaveDraftSnapshot) => {
+      if (
+        !mountedRef.current ||
+        snapshot.epoch !== draftEpochRef.current ||
+        snapshot.portalLinkId !== shownLinkRef.current
+      ) {
+        return;
+      }
+      setSaveError(error);
+    },
+    onSettled: () => {
+      saveInFlightRef.current = false;
+    },
+  });
+
+  const clearMutationErrors = () => {
+    setVyError(null);
+    setSaveError(null);
+    if (!vyInFlightRef.current) rewriteWithVy.reset();
+    if (!saveInFlightRef.current) saveDraft.reset();
+  };
+
   const touch = () => {
+    draftEpochRef.current += 1;
     idempotencyKeyRef.current = null;
     setSavedUpdateId(null);
+    clearMutationErrors();
   };
 
   const resetDraftState = () => {
+    targetEpochRef.current += 1;
     setTitle(defaultDraft.title);
     setBodyMd(defaultDraft.bodyMd);
     setDirty(false);
@@ -150,8 +318,10 @@ function PortalUpdateCard({
     if (prevMeetingIdRef.current === meetingId) return;
     prevMeetingIdRef.current = meetingId;
     const firstProject = projects[0];
+    const firstLinkId = firstProject?.links[0]?.portalLinkId ?? '';
+    shownLinkRef.current = firstLinkId;
     setPickedProjectId(firstProject?.projectId ?? '');
-    setPickedLinkId(firstProject?.links[0]?.portalLinkId ?? '');
+    setPickedLinkId(firstLinkId);
     setTitle(defaultDraft.title);
     setBodyMd(defaultDraft.bodyMd);
     setDirty(false);
@@ -159,7 +329,12 @@ function PortalUpdateCard({
     setVyProposal(null);
     setAiAssisted(false);
     setVyState(null);
-    touch();
+    targetEpochRef.current += 1;
+    draftEpochRef.current += 1;
+    idempotencyKeyRef.current = null;
+    setSavedUpdateId(null);
+    setVyError(null);
+    setSaveError(null);
   }, [meetingId, projects, defaultDraft.title, defaultDraft.bodyMd]);
 
   useEffect(() => {
@@ -173,60 +348,12 @@ function PortalUpdateCard({
   const projectFieldId = useId();
   const linkFieldId = useId();
   const titleFieldId = useId();
+  const titleCountId = useId();
   const bodyFieldId = useId();
+  const bodyCountId = useId();
   const blockedReasonId = useId();
   const saveDisabledReasonId = useId();
   const copy = useCopyFeedback(copyHandoffText);
-
-  // The link the card shows now, read when an answer comes back: an answer written for another link (the person changed project or link while Vy was writing) belongs to a draft that is gone.
-  const shownLinkRef = useRef(selectedLink.portalLinkId);
-  shownLinkRef.current = selectedLink.portalLinkId;
-
-  const rewriteWithVy = useMutation({
-    mutationFn: (portalLinkId: string) =>
-      orpc.meetings.portalUpdate.draftWithVy.call({
-        meetingId,
-        portalLinkId,
-        language: locale === 'en' ? 'en' : 'vi',
-      }),
-    onMutate: () => setVyProposal(null),
-    onSuccess: (res: MeetingPortalUpdateDraftWithVyResult, askedLinkId: string) => {
-      if (!mountedRef.current || askedLinkId !== shownLinkRef.current) return;
-      const action = vyRewriteAction(res, handEditedRef.current);
-      // While a rewrite waits for the person's choice, their own text is still in the editor: no "Vy rewrote this" line.
-      setVyState(action === 'ask' ? null : res.ai);
-      setSavedUpdateId(null);
-      if (action === 'ask') setVyProposal({ title: res.title as string, bodyMd: res.bodyMd as string });
-      if (action === 'apply') {
-        setTitle(res.title as string);
-        setBodyMd(res.bodyMd as string);
-        setAiAssisted(true);
-        setDirty(true);
-        touch();
-      }
-    },
-  });
-
-  const saveDraft = useMutation({
-    mutationFn: () => {
-      idempotencyKeyRef.current ??= crypto.randomUUID();
-      return orpc.projects.portal.updateSaveDraft.call({
-        portalLinkId: selectedLink.portalLinkId,
-        title: title.trim(),
-        bodyMd: bodyMd.trim(),
-        aiAssisted,
-        sourceMeetingId: meetingId,
-        idempotencyKey: idempotencyKeyRef.current,
-      });
-    },
-    onSuccess: (res) => {
-      if (mountedRef.current) {
-        setSavedUpdateId(res.update.id);
-        idempotencyKeyRef.current = null;
-      }
-      void queryClient.invalidateQueries({ queryKey: orpc.projects.portal.key() });
-    },
-  });
 
   const showVyButton = ai.status !== 'off' && source.ai.reason !== 'off';
   const blockedKey =
@@ -239,17 +366,102 @@ function PortalUpdateCard({
   const estimate = source.ai.estimate;
   const estimateTokens = estimate ? estimate.inputTokens + estimate.outputTokens : null;
 
-  const blankFields = title.trim().length === 0 || bodyMd.trim().length === 0;
-  const canSave = !blankFields && !saveDraft.isPending && savedUpdateId === null;
-  const canCopy = title.trim().length > 0 || bodyMd.trim().length > 0;
+  const trimmedTitleLength = title.trim().length;
+  const trimmedBodyLength = bodyMd.trim().length;
+  const titleBlank = trimmedTitleLength === 0;
+  const bodyBlank = trimmedBodyLength === 0;
+  const titleOverLimit = trimmedTitleLength > MEETING_PORTAL_UPDATE_TITLE_MAX;
+  const bodyOverLimit = trimmedBodyLength > MEETING_PORTAL_UPDATE_BODY_MAX;
+  const titleInvalid = titleBlank || titleOverLimit;
+  const bodyInvalid = bodyBlank || bodyOverLimit;
+  const blankFields = titleBlank || bodyBlank;
+  const overLimitFields = titleOverLimit || bodyOverLimit;
+  const isMutating = saveDraft.isPending || rewriteWithVy.isPending;
+  const canSave = !blankFields && !overLimitFields && !isMutating && savedUpdateId === null;
+  const canCopy = trimmedTitleLength > 0 || trimmedBodyLength > 0;
   const canReset = dirty || aiAssisted;
   const titleLimit = getCharLimitStatus(title, MEETING_PORTAL_UPDATE_TITLE_MAX);
   const bodyLimit = getCharLimitStatus(bodyMd, MEETING_PORTAL_UPDATE_BODY_MAX);
   const bodyStats = countPortalDraftStats(bodyMd);
 
+  const titleDescribedBy = [titleCountId, titleBlank ? saveDisabledReasonId : null]
+    .filter((id): id is string => id !== null)
+    .join(' ');
+  const bodyDescribedBy = [bodyCountId, bodyBlank ? saveDisabledReasonId : null]
+    .filter((id): id is string => id !== null)
+    .join(' ');
+  const saveDescribedByIds = [
+    blankFields ? saveDisabledReasonId : null,
+    titleOverLimit ? titleCountId : null,
+    bodyOverLimit ? bodyCountId : null,
+  ].filter((id): id is string => id !== null);
+  const saveDescribedBy = saveDescribedByIds.length > 0 ? saveDescribedByIds.join(' ') : undefined;
+
   const copyDraft = () => {
     const plainText = formatPortalUpdatePlainText({ title, bodyMd });
     copy.run(plainText);
+  };
+
+  const handleRewriteWithVy = () => {
+    if (
+      blockedReason ||
+      vyInFlightRef.current ||
+      saveInFlightRef.current ||
+      rewriteWithVy.isPending ||
+      saveDraft.isPending
+    ) {
+      return;
+    }
+    vyInFlightRef.current = true;
+    targetEpochRef.current += 1;
+    const targetEpoch = targetEpochRef.current;
+    const draftEpoch = draftEpochRef.current;
+    setVyError(null);
+    setVyProposal(null);
+    rewriteWithVy.mutate({
+      meetingId,
+      portalLinkId: selectedLink.portalLinkId,
+      language: locale === 'en' ? 'en' : 'vi',
+      targetEpoch,
+      draftEpoch,
+    });
+  };
+
+  const handleSaveDraft = () => {
+    if (
+      !canSave ||
+      saveInFlightRef.current ||
+      vyInFlightRef.current ||
+      saveDraft.isPending ||
+      rewriteWithVy.isPending
+    ) {
+      return;
+    }
+    const trimmedTitle = title.trim();
+    const trimmedBody = bodyMd.trim();
+    if (
+      trimmedTitle.length === 0 ||
+      trimmedBody.length === 0 ||
+      trimmedTitle.length > MEETING_PORTAL_UPDATE_TITLE_MAX ||
+      trimmedBody.length > MEETING_PORTAL_UPDATE_BODY_MAX
+    ) {
+      return;
+    }
+    idempotencyKeyRef.current ??= crypto.randomUUID();
+    const idempotencyKey = idempotencyKeyRef.current;
+    saveInFlightRef.current = true;
+    setSaveError(null);
+    const snapshot: SaveDraftSnapshot = {
+      projectId: selectedProject.projectId,
+      portalLinkId: selectedLink.portalLinkId,
+      title: trimmedTitle,
+      bodyMd: trimmedBody,
+      aiAssisted,
+      sourceMeetingId: meetingId,
+      idempotencyKey,
+      epoch: draftEpochRef.current,
+    };
+    saveDraft.mutate(snapshot);
   };
 
   return (
@@ -263,7 +475,7 @@ function PortalUpdateCard({
           <h3 className="text-sm font-semibold">{t('title')}</h3>
           <p className="text-xs text-muted-foreground">{t('desc')}</p>
         </div>
-        {effectiveSlug && (
+        {isSafeOrgSlug(effectiveSlug) ? (
           <Link
             to="/$slug/projects/$id"
             params={{ slug: effectiveSlug, id: selectedProject.projectId }}
@@ -272,7 +484,14 @@ function PortalUpdateCard({
           >
             {t('openProject')}
           </Link>
-        )}
+        ) : effectiveSlug ? (
+          <span
+            className="inline-flex min-h-11 items-center text-xs font-medium text-muted-foreground"
+            data-testid="portal-update-project-label"
+          >
+            {selectedProject.projectName}
+          </span>
+        ) : null}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -283,12 +502,15 @@ function PortalUpdateCard({
           <NativeSelect
             id={projectFieldId}
             value={selectedProject.projectId}
+            disabled={isMutating}
             className="w-full min-h-11"
             data-testid="portal-update-project-select"
             onChange={(e) => {
               const nextProject = projects.find((p) => p.projectId === e.target.value) ?? projects[0]!;
+              const nextLinkId = nextProject.links[0]?.portalLinkId ?? '';
+              shownLinkRef.current = nextLinkId;
               setPickedProjectId(nextProject.projectId);
-              setPickedLinkId(nextProject.links[0]?.portalLinkId ?? '');
+              setPickedLinkId(nextLinkId);
               resetDraftState();
             }}
           >
@@ -307,10 +529,14 @@ function PortalUpdateCard({
           <NativeSelect
             id={linkFieldId}
             value={selectedLink.portalLinkId}
+            disabled={isMutating}
             className="w-full min-h-11"
             data-testid="portal-update-link-select"
             onChange={(e) => {
-              setPickedLinkId(e.target.value);
+              const nextLink =
+                selectedProject.links.find((l) => l.portalLinkId === e.target.value) ?? selectedProject.links[0]!;
+              shownLinkRef.current = nextLink.portalLinkId;
+              setPickedLinkId(nextLink.portalLinkId);
               resetDraftState();
             }}
           >
@@ -347,15 +573,11 @@ function PortalUpdateCard({
             size="sm"
             className="min-h-11"
             loading={rewriteWithVy.isPending}
-            disabled={rewriteWithVy.isPending}
+            disabled={isMutating}
             blockedReason={blockedReason}
             {...(blockedReason ? { blockedReasonId } : {})}
             data-testid="portal-update-vy-btn"
-            onClick={() => {
-              if (!blockedReason && !rewriteWithVy.isPending) {
-                rewriteWithVy.mutate(selectedLink.portalLinkId);
-              }
-            }}
+            onClick={handleRewriteWithVy}
           >
             {rewriteWithVy.isPending ? t('vyRewriting') : t('vyRewriteBtn')}
           </AiActionButton>
@@ -382,11 +604,26 @@ function PortalUpdateCard({
           {t(`state.${vyState}`)}
         </p>
       )}
-      {rewriteWithVy.error && <ErrorText>{errorMessage(rewriteWithVy.error)}</ErrorText>}
+      {vyError !== null && (
+        <Alert
+          variant="destructive"
+          role="alert"
+          aria-live="assertive"
+          className="border-destructive/30 bg-destructive/10"
+          data-testid="portal-update-vy-error"
+        >
+          {errorMessage(vyError)}
+        </Alert>
+      )}
 
       {vyProposal && (
         <VyProposalNotice
+          disabled={isMutating}
           onUse={() => {
+            if (saveInFlightRef.current || saveDraft.isPending || vyInFlightRef.current || rewriteWithVy.isPending) {
+              return;
+            }
+            targetEpochRef.current += 1;
             setTitle(vyProposal.title);
             setBodyMd(vyProposal.bodyMd);
             setAiAssisted(true);
@@ -395,7 +632,12 @@ function PortalUpdateCard({
             setVyProposal(null);
             touch();
           }}
-          onKeep={() => setVyProposal(null)}
+          onKeep={() => {
+            if (saveInFlightRef.current || saveDraft.isPending || vyInFlightRef.current || rewriteWithVy.isPending) {
+              return;
+            }
+            setVyProposal(null);
+          }}
         />
       )}
 
@@ -410,7 +652,7 @@ function PortalUpdateCard({
           <label htmlFor={titleFieldId} className="text-xs font-medium text-muted-foreground">
             {t('draftTitleLabel')}
           </label>
-          <span className={charCounterClass(titleLimit)} data-testid="portal-update-title-count">
+          <span id={titleCountId} className={charCounterClass(titleLimit)} data-testid="portal-update-title-count">
             {t('charCount', { used: String(titleLimit.used), max: String(titleLimit.max) })}
           </span>
         </div>
@@ -418,6 +660,8 @@ function PortalUpdateCard({
           id={titleFieldId}
           value={title}
           maxLength={MEETING_PORTAL_UPDATE_TITLE_MAX}
+          aria-invalid={titleInvalid || undefined}
+          aria-describedby={titleDescribedBy}
           className="min-h-11"
           data-testid="portal-update-title-input"
           onChange={(e) => {
@@ -438,7 +682,7 @@ function PortalUpdateCard({
             <span className="text-muted-foreground" data-testid="portal-update-body-stats">
               {t('bodyStats', { lines: bodyStats.lines, words: bodyStats.words })}
             </span>
-            <span className={charCounterClass(bodyLimit)} data-testid="portal-update-body-count">
+            <span id={bodyCountId} className={charCounterClass(bodyLimit)} data-testid="portal-update-body-count">
               {t('charCount', { used: String(bodyLimit.used), max: String(bodyLimit.max) })}
             </span>
           </div>
@@ -448,6 +692,8 @@ function PortalUpdateCard({
           rows={5}
           value={bodyMd}
           maxLength={MEETING_PORTAL_UPDATE_BODY_MAX}
+          aria-invalid={bodyInvalid || undefined}
+          aria-describedby={bodyDescribedBy}
           data-testid="portal-update-body-input"
           onChange={(e) => {
             setBodyMd(e.target.value);
@@ -458,7 +704,17 @@ function PortalUpdateCard({
         />
       </div>
 
-      {saveDraft.error && <ErrorText>{errorMessage(saveDraft.error)}</ErrorText>}
+      {saveError !== null && (
+        <Alert
+          variant="destructive"
+          role="alert"
+          aria-live="assertive"
+          className="border-destructive/30 bg-destructive/10"
+          data-testid="portal-update-save-error"
+        >
+          {errorMessage(saveError)}
+        </Alert>
+      )}
 
       {savedUpdateId && (
         <p className="text-xs font-medium text-foreground" role="status" aria-live="polite" data-testid="portal-update-saved">
@@ -479,9 +735,9 @@ function PortalUpdateCard({
           className="min-h-11"
           loading={saveDraft.isPending}
           disabled={!canSave}
-          aria-describedby={blankFields ? saveDisabledReasonId : undefined}
+          aria-describedby={saveDescribedBy}
           data-testid="portal-update-save-btn"
-          onClick={() => saveDraft.mutate()}
+          onClick={handleSaveDraft}
         >
           {saveDraft.isPending ? t('saving') : t('saveDraftBtn')}
         </Button>
@@ -502,6 +758,7 @@ function PortalUpdateCard({
             variant="ghost"
             size="sm"
             className="min-h-11"
+            disabled={isMutating}
             data-testid="portal-update-reset-btn"
             onClick={resetDraftState}
           >
@@ -517,7 +774,15 @@ function PortalUpdateCard({
 }
 
 /** The question shown when Vy's rewrite came back over the person's own edits (#7197): use it or keep the text. Nothing is replaced until a click. */
-export function VyProposalNotice({ onUse, onKeep }: { onUse: () => void; onKeep: () => void }) {
+export function VyProposalNotice({
+  onUse,
+  onKeep,
+  disabled = false,
+}: {
+  onUse: () => void;
+  onKeep: () => void;
+  disabled?: boolean | undefined;
+}) {
   const t = useTranslations('meetings.portalUpdate');
   // The question appears while the person may be typing in the editor: focus goes to its first choice, which also makes a screen reader read the group and its label.
   const firstChoiceRef = useRef<HTMLButtonElement | null>(null);
@@ -528,10 +793,31 @@ export function VyProposalNotice({ onUse, onKeep }: { onUse: () => void; onKeep:
     <div className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs" role="group" aria-label={t('vyProposalAsk')} data-testid="portal-update-vy-proposal">
       <p>{t('vyProposalAsk')}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button ref={firstChoiceRef} type="button" size="sm" variant="outline" className="min-h-11" onClick={onUse} data-testid="portal-update-vy-use">
+        <Button
+          ref={firstChoiceRef}
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11"
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) onUse();
+          }}
+          data-testid="portal-update-vy-use"
+        >
           {t('vyProposalUse')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={onKeep} data-testid="portal-update-vy-keep">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="min-h-11"
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) onKeep();
+          }}
+          data-testid="portal-update-vy-keep"
+        >
           {t('vyProposalKeep')}
         </Button>
       </div>
