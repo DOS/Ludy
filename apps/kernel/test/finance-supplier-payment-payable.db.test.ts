@@ -19,6 +19,10 @@ const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.
 const suite = ADMIN ? describe : describe.skip;
 const NUMBER = '0123 4567 8901';
 const HOLDER = 'Nguyen Van Canary';
+// An answer as text with its random ids blanked (UUIDs and the `inv-<8 hex>` invoice numbers this file seeds): the account number check looks for the digits 0123, which a random hex id can
+// hold by chance (#5031).
+const IDS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|inv-[0-9a-f]{8}/gi;
+const visible = (value: unknown): string => JSON.stringify(value).replace(IDS, '<id>');
 
 suite('the received invoices that can be asked for payment (#3113 S4b)', () => {
   const dbName = `ludy_test_payable_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -199,7 +203,7 @@ suite('the received invoices that can be asked for payment (#3113 S4b)', () => {
     // The account was added today: a change inside the window.
     expect(answer.items[0]?.accountChangedOn).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/);
     expect(JSON.stringify(answer)).not.toContain(HOLDER);
-    expect(JSON.stringify(answer)).not.toContain('0123');
+    expect(visible(answer)).not.toContain('0123');
     // A change older than 30 days is not shown.
     await rows("UPDATE ludy_finance.supplier_bank_account_change SET changed_at = now() - interval '31 days' WHERE org_id = $1", [o.orgId]);
     expect((await payable(o)).items[0]?.accountChangedOn).toBeNull();
