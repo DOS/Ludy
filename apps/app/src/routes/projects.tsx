@@ -268,6 +268,11 @@ const LazyProjectHandoverPackDrawer = lazy(() =>
     default: m.ProjectHandoverPackDrawer,
   })),
 );
+const LazyProjectCrmKickoffVyCard = lazy(() =>
+  import('../components/projects/project-crm-kickoff-vy-card.tsx').then((m) => ({
+    default: m.ProjectCrmKickoffVyCard,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import type { TaskStatus } from '../lib/agents.ts';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
@@ -5279,6 +5284,17 @@ export function ProjectDetailView({
             )}
 
             <ProjectMeetingsCard projectId={project.id} />
+
+            {Boolean(project.crmQuoteId) && (
+              <Suspense fallback={null}>
+                <LazyProjectCrmKickoffVyCard
+                  projectId={project.id}
+                  crmQuoteId={project.crmQuoteId!}
+                  slug={slug}
+                  canWrite={project.canWrite && project.status !== 'archived'}
+                />
+              </Suspense>
+            )}
 
             {githubEnabled && (
               <section className="space-y-2" aria-labelledby="project-inspector-links-heading">

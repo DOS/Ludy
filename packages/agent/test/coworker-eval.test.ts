@@ -714,6 +714,50 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectCrmKickoffPlan: async ({ prompt }) => {
+      const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
+      return {
+        output: {
+          summary: 'Ke hoach khoi dong cho bao gia BG-2026-001 gom 1 cot moc va 2 cong viec ban dau de doi ngu ra soat.',
+          milestones: [
+            {
+              name: 'Thiet ke website doanh nghiep',
+              description: 'Trien khai pham vi tu dong 1 cua bao gia BG-2026-001.',
+              targetOffsetDays: 14,
+              sourceLineNos: [1],
+              tasks: [
+                {
+                  title: 'Chot yeu cau va tieu chi nghiem thu',
+                  description: 'Thong nhat danh muc trang va tai lieu dau vao.',
+                  priority: 'high',
+                  dueOffsetDays: 3,
+                },
+                {
+                  title: 'Hoan thien thiet ke giao dien va ban giao',
+                  description: 'Gui ban mau de khach hang ra soat.',
+                  priority: 'medium',
+                  dueOffsetDays: 14,
+                },
+              ],
+            },
+          ],
+          kickoffRisks: [
+            {
+              title: 'Rui ro cham phan hoi noi dung dau vao',
+              severity: 'medium',
+              mitigation: 'Thong nhat lich cung cap tai lieu voi dau moi khach hang ngay trong buoi khoi dong.',
+            },
+          ],
+          onboardingChecklist: [
+            'Xac nhan dau moi khach hang va lich hop khoi dong.',
+            'Doi chieu tieu chi nghiem thu tung cot moc.',
+          ],
+          recommendedPlaybookId: hasPlaybook ? '00000000-0000-4000-8000-000000000901' : null,
+          recommendedPlaybookReason: hasPlaybook ? 'Phu hop voi goi thiet ke website gom 3 buoc chuan.' : null,
+        },
+        usage: zeroUsage,
+      };
+    },
     projectCycleSummary: async () => ({
       output: {
         sentences: [
