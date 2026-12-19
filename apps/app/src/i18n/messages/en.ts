@@ -37809,6 +37809,7 @@ export const en = {
       PROJECT_RETAINER_TEMPLATE_NOT_FOUND: 'One or more selected task templates do not belong to this project.',
       SOP_PLAYBOOK_NOT_FOUND: 'This SOP playbook was not found.',
       SOP_PLAYBOOK_INACTIVE: 'This SOP playbook is paused or archived and cannot be run.',
+      SOP_PLAYBOOK_PAUSED: 'Automatic recurring runs are paused for this SOP playbook.',
       SOP_PLAYBOOK_NO_STEPS: 'This SOP playbook has no actionable steps to execute.',
       PROJECTS_GOALS_DISABLED: 'Project Goals are disabled for this organization.',
       PROJECT_GOAL_NOT_FOUND: 'This goal was not found.',

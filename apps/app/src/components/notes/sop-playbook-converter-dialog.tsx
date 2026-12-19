@@ -200,7 +200,7 @@ export function SopPlaybookConverterDialog({
   const selectedProject = manageableProjects.find((p) => p.id === selectedProjectId) ?? null;
   const showPrivateNoteNotice =
     Boolean(preview?.isPrivateNote) && (selectedProject === null || selectedProject.visibility !== 'private');
-  const scopeValid = selectedProjectId !== '' || isOrgManager;
+  const scopeValid = Boolean(selectedProject) || (selectedProjectId === '' && isOrgManager);
   const canSubmit =
     !createMutation.isPending &&
     !previewQuery.isLoading &&

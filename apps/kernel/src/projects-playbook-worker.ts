@@ -28,8 +28,10 @@ export async function sweepProjectsSopPlaybooks(deps: {
   const maxPages = Math.max(1, Math.min(deps.maxPages ?? SWEEP_MAX_PAGES, SWEEP_MAX_PAGES));
   const seen = new Set<string>();
   let created = 0;
+  let stuckCount = 0;
 
   for (let page = 0; page < maxPages; page += 1) {
+    const fetchLimit = Math.min(SWEEP_PAGE_SIZE, pageSize + stuckCount);
     const { rows } = await sql<{
       org_id: string;
       playbook_id: string;
@@ -37,16 +39,20 @@ export async function sweepProjectsSopPlaybooks(deps: {
       next_run_on: string;
     }>`
       SELECT org_id, playbook_id, cadence, next_run_on::text AS next_run_on
-        FROM ludy_projects.sop_playbooks_due(${pageSize}::int)`.execute(deps.workerDb);
+        FROM ludy_projects.sop_playbooks_due(${fetchLimit}::int)`.execute(deps.workerDb);
     if (rows.length === 0) break;
 
     let progressed = 0;
+    let newlyStuck = 0;
     for (const row of rows) {
       const key = `${row.org_id}:${row.playbook_id}:${row.next_run_on}`;
       if (seen.has(key)) continue;
       seen.add(key);
       try {
-        if (!(await deps.runtime.appOn(row.org_id, 'projects', { fresh: true }))) continue;
+        if (!(await deps.runtime.appOn(row.org_id, 'projects', { fresh: true }))) {
+          newlyStuck += 1;
+          continue;
+        }
         const runKey = buildScheduledPlaybookRunKey(row.playbook_id, row.cadence, row.next_run_on);
         const result = await deps.runtime.execute<SopPlaybookRunNowResult>(
           'projects.sop_playbook.run_now',
@@ -62,8 +68,11 @@ export async function sweepProjectsSopPlaybooks(deps: {
           progressed += 1;
         } else if (result.deduplicated) {
           progressed += 1;
+        } else {
+          newlyStuck += 1;
         }
       } catch (error) {
+        newlyStuck += 1;
         if (
           error instanceof DomainError &&
           (error.code === 'MODULE_OFF' ||
@@ -79,7 +88,9 @@ export async function sweepProjectsSopPlaybooks(deps: {
       }
     }
 
-    if (rows.length < pageSize || progressed === 0) break;
+    stuckCount += newlyStuck;
+    if (rows.length < fetchLimit) break;
+    if (progressed === 0 && (newlyStuck === 0 || fetchLimit >= SWEEP_PAGE_SIZE)) break;
   }
 
   return created;

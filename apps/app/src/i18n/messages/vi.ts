@@ -37833,6 +37833,7 @@ export const vi = {
       PROJECT_RETAINER_TEMPLATE_NOT_FOUND: 'Một hoặc nhiều mẫu công việc không thuộc dự án này',
       SOP_PLAYBOOK_NOT_FOUND: 'Không tìm thấy quy trình SOP này',
       SOP_PLAYBOOK_INACTIVE: 'Quy trình SOP đã tạm dừng hoặc lưu trữ nên không thể chạy',
+      SOP_PLAYBOOK_PAUSED: 'Quy trình SOP đang tắt chạy định kỳ tự động',
       SOP_PLAYBOOK_NO_STEPS: 'Quy trình SOP chưa có bước công việc nào để thực thi',
       PROJECTS_GOALS_DISABLED: 'Tính năng Mục tiêu dự án đang tắt cho tổ chức này.',
       PROJECT_GOAL_NOT_FOUND: 'Không tìm thấy mục tiêu này.',

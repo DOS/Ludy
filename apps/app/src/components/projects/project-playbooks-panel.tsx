@@ -255,7 +255,11 @@ function PlaybookCard({
     setEditDayOfMonth(readIntConfig(playbook.scheduleConfig, 'dayOfMonth', 1, 28, 1));
     setEditMonthEndLead(readIntConfig(playbook.scheduleConfig, 'monthEndLeadWorkingDays', 0, 10, 0));
     const recurring = isSopPlaybookRecurringCadence(playbook.cadence);
-    setEditAutoRun(recurring && playbook.scheduleConfig.autoRun !== false && playbook.nextRunOn !== null);
+    setEditAutoRun(
+      recurring &&
+        (playbook.scheduleConfig.autoRun === true ||
+          (playbook.scheduleConfig.autoRun !== false && playbook.nextRunOn !== null)),
+    );
     setEditNextRunOn(
       playbook.nextRunOn ??
         computeNextSopPlaybookRunOn(
@@ -892,7 +896,7 @@ export function ProjectPlaybooksPanel({
             <div className="space-y-5">
               {projectPlaybooks.length > 0 && (
                 <section className="space-y-2.5" aria-label={t('projectSectionHeading', { count: String(projectPlaybooks.length) })}>
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
                     {t('projectSectionHeading', { count: String(projectPlaybooks.length) })}
                   </h3>
                   <div className="space-y-2.5">
@@ -915,7 +919,7 @@ export function ProjectPlaybooksPanel({
 
               {orgWidePlaybooks.length > 0 && (
                 <section className="space-y-2.5" aria-label={t('orgTemplatesSectionHeading', { count: String(orgWidePlaybooks.length) })}>
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
                     {t('orgTemplatesSectionHeading', { count: String(orgWidePlaybooks.length) })}
                   </h3>
                   <div className="space-y-2.5">

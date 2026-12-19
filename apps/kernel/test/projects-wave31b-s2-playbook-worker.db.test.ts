@@ -297,8 +297,8 @@ suite('Wave 31B Slice 2: opt-in recurring SOP playbook worker DB integration (#1
       steps: [{ title: 'Bước Org C', relativeWorkingDays: 1, checklistItems: [] }],
     });
     await rt.execute(
-      'kernel.app.toggle',
-      { app: 'projects', enabled: false },
+      'kernel.org.set_app',
+      { module: 'projects', enabled: false },
       { actor: asMfa(ownerC.userId), orgId: orgC.orgId, idempotencyKey: randomUUID() },
     );
 
