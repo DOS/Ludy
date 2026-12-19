@@ -800,14 +800,18 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
     const { preview, workedDaysByEmployee, computedBonusByLineId, empIdsWithLogs } =
       await computeRunAttendancePayPreviewData(ctx, payRun.id);
 
-    // Load active catalog allowances only for locked pay lines that have attendance logs in the month;
-    // employees without attendance logs keep their standard-days allowances untouched.
-    const loggedLockedEmpIds = [
-      ...new Set(lines.filter((l) => empIdsWithLogs.has(l.employee_id)).map((l) => l.employee_id)),
+    // Load active catalog allowances for locked pay lines that have attendance logs in the month
+    // or previously had attendanceWorkedDays synced (so removing all logs cleanly resets to standard days).
+    const allowanceRefreshEmpIds = [
+      ...new Set(
+        lines
+          .filter((l) => empIdsWithLogs.has(l.employee_id) || parseInputs(l.inputs).attendanceWorkedDays != null)
+          .map((l) => l.employee_id),
+      ),
     ];
     const catalogAllowancesByEmp = await loadActiveRecurringAllowancesByEmployee(
       ctx,
-      loggedLockedEmpIds,
+      allowanceRefreshEmpIds,
       payRun.legal_entity_id,
       payRun.month,
       {
@@ -829,8 +833,8 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
     for (const line of lines) {
       const person = people.get(line.employee_id);
       if (!person) continue;
-      if (!empIdsWithLogs.has(line.employee_id)) continue;
 
+      const hasLogs = empIdsWithLogs.has(line.employee_id);
       const existing = parseInputs(line.inputs);
       const resetThis = parsed.resetManualOverridesForLineId === line.id;
       const hasComputedBonus = computedBonusByLineId.has(line.id);
@@ -847,26 +851,33 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
         } else {
           bonusSkipped = true;
         }
+      } else if ((existing.attendanceBonusFromPolicy === true && !bonusManualOverride) || resetThis) {
+        // Clear a previously policy-synced bonus when no policy matches anymore or logs were removed,
+        // while never clobbering a manual override unless explicitly reset.
+        nextAttendanceBonus = '0';
+        nextAttendanceBonusFromPolicy = true;
       }
 
       let nextAllowances = existing.allowances;
       let nextAllowancesFromCatalog = existing.allowancesFromCatalog;
       let nextAttendanceWorkedDays = existing.attendanceWorkedDays;
       let allowancesSkipped = false;
-      const catalogList = catalogAllowancesByEmp.get(line.employee_id);
-      const hasPerDayCatalog =
-        catalogList !== undefined && catalogList.some((a) => a.calcBasis === 'per_worked_day');
-      const hadPerDayExisting = existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
-      const allowancesManualOverride = isAllowancesManualOverride(existing);
+      if (hasLogs || existing.attendanceWorkedDays != null) {
+        const catalogList = catalogAllowancesByEmp.get(line.employee_id);
+        const hasPerDayCatalog =
+          catalogList !== undefined && catalogList.some((a) => a.calcBasis === 'per_worked_day');
+        const hadPerDayExisting = existing.allowances.some((a) => a.calcBasis === 'per_worked_day');
+        const allowancesManualOverride = isAllowancesManualOverride(existing);
 
-      if (!allowancesManualOverride || resetThis) {
-        if (hasPerDayCatalog || hadPerDayExisting) {
-          nextAllowances = catalogList ?? [];
-          nextAllowancesFromCatalog = true;
-          nextAttendanceWorkedDays = workedDaysByEmployee.get(line.employee_id) ?? null;
+        if (!allowancesManualOverride || resetThis) {
+          if (hasPerDayCatalog || hadPerDayExisting || existing.attendanceWorkedDays != null) {
+            nextAllowances = catalogList ?? [];
+            nextAllowancesFromCatalog = true;
+            nextAttendanceWorkedDays = hasLogs ? (workedDaysByEmployee.get(line.employee_id) ?? null) : null;
+          }
+        } else if (hasPerDayCatalog || hadPerDayExisting) {
+          allowancesSkipped = true;
         }
-      } else if (hasPerDayCatalog || hadPerDayExisting) {
-        allowancesSkipped = true;
       }
 
       if (bonusSkipped || allowancesSkipped) {

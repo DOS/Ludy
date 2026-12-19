@@ -928,33 +928,20 @@ async function loadPriorMonthBranchSnapshot(
     .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count'])
     .where('org_id', '=', ctx.orgId)
     .where('run_id', '=', prevRun.id)
+    .where('frozen_at', 'is not', null)
     .execute();
+
+  // Only compare MoM against an immutable frozen prior-month snapshot;
+  // legacy non-draft runs approved before snapshots existed have no frozen baseline.
+  if (stored.length === 0) return null;
 
   const byLocationKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
   let totalEmployerCost = money('0');
-  if (stored.length > 0) {
-    for (const row of stored) {
-      const empCost = nonNegVnd(safeMoney(row.employer_cost_vnd));
-      const floaterCost = nonNegVnd(safeMoney(row.floater_cost_borrowed_vnd));
-      if (row.employee_count === 0 && empCost.isZero() && floaterCost.isZero()) continue;
-      const key = row.work_location_id ?? UNASSIGNED_KEY;
-      byLocationKey.set(key, { employerCost: empCost, floaterBorrowed: floaterCost });
-      totalEmployerCost = totalEmployerCost.plus(empCost);
-    }
-    return { month: prevMonth, runId: prevRun.id, totalEmployerCost, byLocationKey };
-  }
-
-  // Fallback to computing prior run live when no materialized snapshot exists yet.
-  const live = await computeLiveRunBranchAllocation(ctx, {
-    id: prevRun.id,
-    legal_entity_id: legalEntityId,
-    month: prevMonth,
-  });
-  if (!live.hasBranches || live.allocation.buckets.length === 0) return null;
-  for (const b of live.allocation.buckets) {
-    const empCost = nonNegVnd(money(b.employerCostVnd));
-    const floaterCost = nonNegVnd(money(b.floaterCostBorrowedVnd));
-    const key = b.workLocationId ?? UNASSIGNED_KEY;
+  for (const row of stored) {
+    const empCost = nonNegVnd(safeMoney(row.employer_cost_vnd));
+    const floaterCost = nonNegVnd(safeMoney(row.floater_cost_borrowed_vnd));
+    if (row.employee_count === 0 && empCost.isZero() && floaterCost.isZero()) continue;
+    const key = row.work_location_id ?? UNASSIGNED_KEY;
     byLocationKey.set(key, { employerCost: empCost, floaterBorrowed: floaterCost });
     totalEmployerCost = totalEmployerCost.plus(empCost);
   }
@@ -1114,6 +1101,7 @@ async function computeBranchPayrollCostReport(
         hasBranches: false,
         frozen: false,
         frozenAt: null,
+        legacySnapshotMissing: false,
         computedAt: null,
         llmCost: 0,
         branches: [],
@@ -1121,6 +1109,43 @@ async function computeBranchPayrollCostReport(
         totals: emptyTotals,
         priorMonth: null,
         deterministicChecks: [],
+      }),
+    };
+  }
+
+  // Legacy non-draft runs approved before branch snapshots existed have no frozen allocation rows.
+  // Never fabricate a historical branch split from today's mutable home locations or shifts.
+  if (run.status !== 'draft' && !isFrozen) {
+    return {
+      legalEntityName,
+      report: zHrBranchPayrollCostResult.parse({
+        legalEntityId,
+        runId: run.id,
+        month: run.month,
+        runStatus: run.status,
+        hasBranches: true,
+        frozen: false,
+        frozenAt: null,
+        legacySnapshotMissing: true,
+        computedAt: null,
+        llmCost: 0,
+        branches: [],
+        floaterTransfers: [],
+        totals: emptyTotals,
+        priorMonth: null,
+        deterministicChecks: [
+          {
+            code: 'legacy_snapshot_missing',
+            severity: 'info',
+            count: 1,
+            aliases: [],
+            summaryVi:
+              'Kỳ lương này được duyệt trước khi bật ảnh chụp phân bổ chi nhánh nên chưa có dữ liệu chi phí theo chi nhánh cố định.',
+            summaryEn:
+              'This payroll run was approved before branch cost snapshots were enabled, so no frozen branch cost snapshot exists.',
+            llmCost: 0,
+          },
+        ],
       }),
     };
   }
@@ -1411,54 +1436,64 @@ export async function computeBranchCostSpikeCountForEntity(
   ]);
   if (!curRun || !prevRun) return 0;
 
-  // Fast path applies when current run is frozen (non-draft); draft runs always compute fresh
-  // so edits via `hr.payroll.line.inputs.set` are reflected immediately without stale snapshots.
-  if (curRun.status !== 'draft') {
-    const [curStored, prevStored] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_branch_allocation')
-        .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count'])
-        .where('org_id', '=', ctx.orgId)
-        .where('run_id', '=', curRun.id)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_hr.payroll_branch_allocation')
-        .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count'])
-        .where('org_id', '=', ctx.orgId)
-        .where('run_id', '=', prevRun.id)
-        .execute(),
-    ]);
+  // Read materialized `payroll_branch_allocation` rows first (draft rows written by sync,
+  // frozen rows written by approve) to avoid scanning attendance_log/shift_assignment on Home loads.
+  const [curStored, prevStored] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_branch_allocation')
+      .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count', 'frozen_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', curRun.id)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_branch_allocation')
+      .select(['work_location_id', 'employer_cost_vnd', 'floater_cost_borrowed_vnd', 'employee_count'])
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', '=', prevRun.id)
+      .where('frozen_at', 'is not', null)
+      .execute(),
+  ]);
 
-    if (curStored.length > 0 && prevStored.length > 0) {
-      const prevByKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
-      for (const r of prevStored) {
-        const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
-        const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
-        if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
-        prevByKey.set(r.work_location_id ?? UNASSIGNED_KEY, {
-          employerCost: empCost,
-          floaterBorrowed: floater,
-        });
-      }
-      let spikeCount = 0;
-      for (const r of curStored) {
-        const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
-        const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
-        if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
-        const prior = prevByKey.get(r.work_location_id ?? UNASSIGNED_KEY);
-        if (!prior) continue;
-        const empSpiked =
-          prior.employerCost.gt(0) &&
-          empCost.minus(prior.employerCost).div(prior.employerCost).times(100).gte(SPIKE_THRESHOLD_PCT);
-        const floaterSpiked =
-          prior.floaterBorrowed.gt(0) &&
-          floater.minus(prior.floaterBorrowed).div(prior.floaterBorrowed).times(100).gte(SPIKE_THRESHOLD_PCT);
-        if (empSpiked || floaterSpiked) spikeCount += 1;
-      }
-      return spikeCount;
-    }
+  if (prevStored.length === 0) return 0;
+
+  const effectiveCurStored =
+    curRun.status !== 'draft' ? curStored.filter((r) => r.frozen_at !== null) : curStored;
+
+  // Non-draft legacy run without frozen snapshot: never recompute live on Home path.
+  if (curRun.status !== 'draft' && effectiveCurStored.length === 0) {
+    return 0;
   }
 
+  if (effectiveCurStored.length > 0) {
+    const prevByKey = new Map<string, { employerCost: DecimalValue; floaterBorrowed: DecimalValue }>();
+    for (const r of prevStored) {
+      const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
+      const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
+      if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
+      prevByKey.set(r.work_location_id ?? UNASSIGNED_KEY, {
+        employerCost: empCost,
+        floaterBorrowed: floater,
+      });
+    }
+    let spikeCount = 0;
+    for (const r of effectiveCurStored) {
+      const empCost = nonNegVnd(safeMoney(r.employer_cost_vnd));
+      const floater = nonNegVnd(safeMoney(r.floater_cost_borrowed_vnd));
+      if (r.employee_count === 0 && empCost.isZero() && floater.isZero()) continue;
+      const prior = prevByKey.get(r.work_location_id ?? UNASSIGNED_KEY);
+      if (!prior) continue;
+      const empSpiked =
+        prior.employerCost.gt(0) &&
+        empCost.minus(prior.employerCost).div(prior.employerCost).times(100).gte(SPIKE_THRESHOLD_PCT);
+      const floaterSpiked =
+        prior.floaterBorrowed.gt(0) &&
+        floater.minus(prior.floaterBorrowed).div(prior.floaterBorrowed).times(100).gte(SPIKE_THRESHOLD_PCT);
+      if (empSpiked || floaterSpiked) spikeCount += 1;
+    }
+    return spikeCount;
+  }
+
+  // Only fall back to live calculation when a draft run has no materialized rows yet.
   const { report } = await computeBranchPayrollCostReport(ctx, {
     legalEntityId,
     month,

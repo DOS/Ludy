@@ -383,50 +383,66 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
 
     // 3. Create 4 attendance bonus policies to verify specificity precedence:
     //    branch+dept (1,000,000, maxLate=1) > branch Q1 (800,000, maxLate=2) > dept Sales (600,000, maxLate=1) > org default (500,000)
-    await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
-      name: 'Chuyen can toan cong ty',
-      bonusAmount: '500000',
-      maxLateCount: 2,
-      maxEarlyLeaveCount: 1,
-      maxUnpaidLeaveDays: '0',
-      minWorkedDays: '10',
-      allowMissingCheckout: false,
-      effectiveFrom: '2026-01-01',
-    });
-    await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
-      name: 'Chuyen can phong Kinh doanh',
-      bonusAmount: '600000',
-      maxLateCount: 1,
-      maxEarlyLeaveCount: 1,
-      maxUnpaidLeaveDays: '0',
-      minWorkedDays: '10',
-      allowMissingCheckout: false,
-      departmentId: deptSales.departmentId,
-      effectiveFrom: '2026-01-01',
-    });
-    await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
-      name: 'Chuyen can chi nhanh Q1',
-      bonusAmount: '800000',
-      maxLateCount: 2,
-      maxEarlyLeaveCount: 1,
-      maxUnpaidLeaveDays: '0',
-      minWorkedDays: '10',
-      allowMissingCheckout: false,
-      workLocationId: locQ1.id,
-      effectiveFrom: '2026-01-01',
-    });
-    await o.exec<HrAttendanceBonusPolicyActionResult>(o.owner, 'hr.payroll.attendance_bonus_policy.create', {
-      name: 'Chuyen can Q1 Kinh doanh',
-      bonusAmount: '1000000',
-      maxLateCount: 1,
-      maxEarlyLeaveCount: 0,
-      maxUnpaidLeaveDays: '0',
-      minWorkedDays: '10',
-      allowMissingCheckout: false,
-      workLocationId: locQ1.id,
-      departmentId: deptSales.departmentId,
-      effectiveFrom: '2026-01-01',
-    });
+    const polOrg = await o.exec<HrAttendanceBonusPolicyActionResult>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        name: 'Chuyen can toan cong ty',
+        bonusAmount: '500000',
+        maxLateCount: 2,
+        maxEarlyLeaveCount: 1,
+        maxUnpaidLeaveDays: '0',
+        minWorkedDays: '10',
+        allowMissingCheckout: false,
+        effectiveFrom: '2026-01-01',
+      },
+    );
+    const polDept = await o.exec<HrAttendanceBonusPolicyActionResult>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        name: 'Chuyen can phong Kinh doanh',
+        bonusAmount: '600000',
+        maxLateCount: 1,
+        maxEarlyLeaveCount: 1,
+        maxUnpaidLeaveDays: '0',
+        minWorkedDays: '10',
+        allowMissingCheckout: false,
+        departmentId: deptSales.departmentId,
+        effectiveFrom: '2026-01-01',
+      },
+    );
+    const polBranch = await o.exec<HrAttendanceBonusPolicyActionResult>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        name: 'Chuyen can chi nhanh Q1',
+        bonusAmount: '800000',
+        maxLateCount: 2,
+        maxEarlyLeaveCount: 1,
+        maxUnpaidLeaveDays: '0',
+        minWorkedDays: '10',
+        allowMissingCheckout: false,
+        workLocationId: locQ1.id,
+        effectiveFrom: '2026-01-01',
+      },
+    );
+    const polBoth = await o.exec<HrAttendanceBonusPolicyActionResult>(
+      o.owner,
+      'hr.payroll.attendance_bonus_policy.create',
+      {
+        name: 'Chuyen can Q1 Kinh doanh',
+        bonusAmount: '1000000',
+        maxLateCount: 1,
+        maxEarlyLeaveCount: 0,
+        maxUnpaidLeaveDays: '0',
+        minWorkedDays: '10',
+        allowMissingCheckout: false,
+        workLocationId: locQ1.id,
+        departmentId: deptSales.departmentId,
+        effectiveFrom: '2026-01-01',
+      },
+    );
 
     // 4. Create per_worked_day lunch allowances (70,000 VND/day for empA, 50,000 VND/day for empB):
     //    On 20 worked days = 1,400,000 VND -> 1,200,000 PIT-exempt + 200,000 taxable!
@@ -989,7 +1005,90 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     });
     expect(augBranchFrozen.frozen).toBe(true);
     expect(augBranchFrozen.frozenAt).not.toBeNull();
+    expect(augBranchFrozen.legacySnapshotMissing).toBe(false);
     expect(augBranchFrozen.totals.reconciliationDriftVnd).toBe('0');
     expect(augBranchFrozen.totals.employerCostVnd).toBe(augBranchCost.totals.employerCostVnd);
+
+    // 16. Archiving all policies after a first sync clears previously policy-synced attendanceBonus back to 0
+    //     while preserving a manual override bonus on another line.
+    await seedWorkedDays({
+      orgId: o.orgId,
+      legalEntityId: o.defaultLeId,
+      employeeId: empA,
+      month: '2026-10',
+      days: Array.from({ length: 12 }, (_, idx) => ({ day: idx + 1, workLocationId: locQ1.id })),
+    });
+    await seedWorkedDays({
+      orgId: o.orgId,
+      legalEntityId: o.defaultLeId,
+      employeeId: empB,
+      month: '2026-10',
+      days: Array.from({ length: 12 }, (_, idx) => ({ day: idx + 1, workLocationId: locQ1.id })),
+    });
+    const octRun = await o.exec<HrRunCreateResult>(o.owner, 'hr.payroll.run.create', {
+      month: '2026-10',
+      workingDays: '22',
+    });
+    await o.exec<HrRunSyncAttendancePayResult>(o.owner, 'hr.payroll.run.sync_attendance_pay', {
+      runId: octRun.runId,
+    });
+    const octSheetSynced = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: octRun.runId });
+    const octLineA = octSheetSynced.lines.find((l) => l.employeeId === empA)!;
+    const octLineB = octSheetSynced.lines.find((l) => l.employeeId === empB)!;
+    expect(zHrPayrollInputs.parse(octLineA.inputs).attendanceBonus).toBe('1000000');
+    expect(zHrPayrollInputs.parse(octLineA.inputs).attendanceBonusFromPolicy).toBe(true);
+
+    // Set manual override on empB before archiving all policies
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: octLineB.id,
+      inputs: {
+        ...zHrPayrollInputs.parse(octLineB.inputs),
+        attendanceBonus: '450000',
+        attendanceBonusFromPolicy: false,
+      },
+    });
+
+    for (const polId of [polOrg.policyId, polDept.policyId, polBranch.policyId, polBoth.policyId]) {
+      await o.exec(o.owner, 'hr.payroll.attendance_bonus_policy.archive', { policyId: polId });
+    }
+    await o.exec<HrRunSyncAttendancePayResult>(o.owner, 'hr.payroll.run.sync_attendance_pay', {
+      runId: octRun.runId,
+    });
+    const octSheetAfterArchive = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: octRun.runId });
+    const octLineAAfter = zHrPayrollInputs.parse(
+      octSheetAfterArchive.lines.find((l) => l.employeeId === empA)!.inputs,
+    );
+    const octLineBAfter = zHrPayrollInputs.parse(
+      octSheetAfterArchive.lines.find((l) => l.employeeId === empB)!.inputs,
+    );
+    expect(octLineAAfter.attendanceBonus).toBe('0');
+    expect(octLineAAfter.attendanceBonusFromPolicy).toBe(true);
+    expect(octLineBAfter.attendanceBonus).toBe('450000');
+    expect(octLineBAfter.attendanceBonusFromPolicy).toBe(false);
+
+    // 17. Legacy pre-snapshot approved run (non-draft run with zero frozen branch allocation rows)
+    //     MUST NOT recompute a mutable live split; returns legacySnapshotMissing: true with empty branches.
+    const junRun = await o.exec<HrRunCreateResult>(o.owner, 'hr.payroll.run.create', {
+      month: '2026-06',
+      workingDays: '22',
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+          SET status = 'approved',
+              approved_by = $3::uuid,
+              approved_at = now(),
+              approval = '{"legacy":true}'::jsonb
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, junRun.runId, o.owner],
+    );
+    const junLegacyReport = await o.query<HrBranchPayrollCostResult>(o.owner, 'hr.payroll.branch_cost.get', {
+      month: '2026-06',
+    });
+    expect(junLegacyReport.frozen).toBe(false);
+    expect(junLegacyReport.legacySnapshotMissing).toBe(true);
+    expect(junLegacyReport.branches).toEqual([]);
+    expect(junLegacyReport.deterministicChecks.some((c) => c.code === 'legacy_snapshot_missing' && c.llmCost === 0)).toBe(
+      true,
+    );
   });
 });

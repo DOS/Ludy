@@ -22,6 +22,7 @@ export const HR_ATTENDANCE_PAY_CHECK_CODES = [
   'chuyen_can_near_miss',
   'meal_pit_cap_exceeded',
   'branch_labor_cost_spike',
+  'legacy_snapshot_missing',
 ] as const;
 export type HrAttendancePayCheckCode = (typeof HR_ATTENDANCE_PAY_CHECK_CODES)[number];
 
@@ -379,6 +380,7 @@ export const zHrBranchPayrollCostResult = z.object({
   hasBranches: z.boolean(),
   frozen: z.boolean(),
   frozenAt: z.string().nullable(),
+  legacySnapshotMissing: z.boolean().default(false),
   computedAt: z.string().nullable(),
   llmCost: z.literal(0),
   branches: z.array(zHrBranchPayrollCostRow),

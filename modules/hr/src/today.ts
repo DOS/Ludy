@@ -2660,6 +2660,14 @@ async function appendKioskOperationalWatches(
   }
 }
 
+function priorMonthOfYm(month: string): string {
+  const [yStr, mStr] = month.split('-');
+  const y = Number.parseInt(yStr ?? '2026', 10);
+  const m = Number.parseInt(mStr ?? '1', 10);
+  if (m <= 1) return `${String(y - 1).padStart(4, '0')}-12`;
+  return `${String(y).padStart(4, '0')}-${String(m - 1).padStart(2, '0')}`;
+}
+
 async function appendAttendancePayAndBranchCostWatches(
   ctx: QueryContext,
   items: HrActionFeedItem[],
@@ -2667,31 +2675,43 @@ async function appendAttendancePayAndBranchCostWatches(
   legalEntityId?: string,
 ): Promise<void> {
   const month = todayVn.slice(0, 7);
+  const prevMonth = priorMonthOfYm(month);
 
-  // 1. Chuyen can near-miss watch: only inspect legal entities that have an active attendance bonus policy.
-  // 2. Branch cost spike watch: only inspect legal entities that have both active branches and a run for this month.
+  // 1. Chuyen can near-miss watch: only inspect entities with both an active policy and a draft run for this month.
+  // 2. Branch cost spike watch: only inspect entities with active branches, a current run, and a prior non-draft run.
+  // Cap per-request fanout at 5 entities on the Home path.
   const [policyEntities, branchRunEntities] = await Promise.all([
     ctx.trx
-      .selectFrom('ludy_hr.attendance_bonus_policy')
-      .select('legal_entity_id')
+      .selectFrom('ludy_hr.payroll_run as r')
+      .innerJoin('ludy_hr.attendance_bonus_policy as p', (join) =>
+        join.onRef('p.org_id', '=', 'r.org_id').onRef('p.legal_entity_id', '=', 'r.legal_entity_id'),
+      )
+      .select('r.legal_entity_id')
       .distinct()
-      .where('org_id', '=', ctx.orgId)
-      .where('active', '=', true)
-      .where(leFilterSql('legal_entity_id', legalEntityId))
-      .limit(20)
+      .where('r.org_id', '=', ctx.orgId)
+      .where('r.month', '=', month)
+      .where('r.status', '=', 'draft')
+      .where('p.active', '=', true)
+      .where(leFilterSql('r.legal_entity_id', legalEntityId))
+      .limit(5)
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.payroll_run as r')
       .innerJoin('ludy_hr.work_location as wl', (join) =>
         join.onRef('wl.org_id', '=', 'r.org_id').onRef('wl.legal_entity_id', '=', 'r.legal_entity_id'),
       )
+      .innerJoin('ludy_hr.payroll_run as prev', (join) =>
+        join.onRef('prev.org_id', '=', 'r.org_id').onRef('prev.legal_entity_id', '=', 'r.legal_entity_id'),
+      )
       .select('r.legal_entity_id')
       .distinct()
       .where('r.org_id', '=', ctx.orgId)
       .where('r.month', '=', month)
       .where('wl.archived_at', 'is', null)
+      .where('prev.month', '=', prevMonth)
+      .where('prev.status', '<>', 'draft')
       .where(leFilterSql('r.legal_entity_id', legalEntityId))
-      .limit(20)
+      .limit(5)
       .execute(),
   ]);
 
