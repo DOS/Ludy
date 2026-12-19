@@ -166,6 +166,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)',
     { reason: '#10368 (External Email API v1 daily usage reader, Slice 1 PR pending)', expires: '2027-06-30' },
   ],
+  [
+    'ludy_kernel.welcome_mail_pending(uuid)',
+    'kernel core platform definer checking whether an active user account still has welcome_mail_sent_at IS NULL; refuses member_briefing/agent with AGENT_FORBIDDEN and enforces self-only in sealed contexts or ludy_app org-less me.get (#10383)',
+    { reason: '#10383 (one-time Ludy welcome email pending check, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.claim_welcome_mail(uuid)',
+    'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
+    { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
