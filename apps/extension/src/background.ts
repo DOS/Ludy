@@ -171,18 +171,56 @@ async function closeOffscreenOnce(meetingId?: string): Promise<void> {
   }
 }
 
-async function removeMatchingRecordingKey(meetingId: string): Promise<boolean> {
+function readStoredRecording(raw: unknown): RecordingState | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.meetingId !== 'string') return undefined;
+  const meetingId = r.meetingId.trim();
+  if (meetingId === '' || typeof r.title !== 'string') return undefined;
+  if (typeof r.startedAt !== 'number' || !Number.isFinite(r.startedAt) || r.startedAt < 0) return undefined;
+  return {
+    meetingId,
+    title: r.title,
+    startedAt: r.startedAt,
+    keepVideo: r.keepVideo === true,
+    micMissing: r.micMissing === true,
+    ...(r.videoMissing === true ? { videoMissing: true } : {}),
+    ...(typeof r.orgId === 'string' && r.orgId.trim() !== '' ? { orgId: r.orgId.trim() } : {}),
+    ...(typeof r.address === 'string' && r.address.trim() !== '' ? { address: r.address.trim() } : {}),
+    ...(typeof r.tokenId === 'string' && r.tokenId.trim() !== '' ? { tokenId: r.tokenId.trim() } : {}),
+    ...(typeof r.paused === 'boolean' ? { paused: r.paused } : {}),
+    ...(typeof r.elapsedMs === 'number' && Number.isFinite(r.elapsedMs) && r.elapsedMs >= 0 ? { elapsedMs: r.elapsedMs } : {}),
+    ...(typeof r.resumedAt === 'number' && Number.isFinite(r.resumedAt) && r.resumedAt >= 0 ? { resumedAt: r.resumedAt } : {}),
+  };
+}
+
+async function safeClearSessionLiveNotes(): Promise<void> {
+  try {
+    await clearSessionLiveNotes(chrome.storage?.session).catch(() => undefined);
+  } catch {
+    // Never let session-storage failures abort local cleanup or crash listeners.
+  }
+}
+
+async function removeMatchingRecordingKeyStatus(meetingId: string): Promise<'removed' | 'other' | 'failed'> {
   let currentRec: RecordingState | undefined;
   let readOk = true;
+  let hasStoredKey = false;
   try {
-    currentRec = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY] as RecordingState | undefined;
+    const raw = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY];
+    hasStoredKey = raw !== undefined;
+    currentRec = readStoredRecording(raw);
   } catch {
     readOk = false;
   }
-  if (!readOk || currentRec?.meetingId === meetingId) {
-    return removeRecordingKeyWithRetry();
+  if (!readOk || currentRec?.meetingId === meetingId || (hasStoredKey && currentRec === undefined)) {
+    return (await removeRecordingKeyWithRetry()) ? 'removed' : 'failed';
   }
-  return true;
+  return currentRec !== undefined ? 'other' : 'removed';
+}
+
+async function removeMatchingRecordingKey(meetingId: string): Promise<boolean> {
+  return (await removeMatchingRecordingKeyStatus(meetingId)) !== 'failed';
 }
 
 async function recordUploadedRecentMeetingOnce(input: {
@@ -282,10 +320,10 @@ async function refreshLiveMeetingBadge(): Promise<void> {
       return;
     }
     if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
-    if (stored[RECORDING_KEY] || stored[LOST_KEY]) return;
+    if (readStoredRecording(stored[RECORDING_KEY]) || stored[LOST_KEY]) return;
 
     const state = readState(stored['ludy-extension-state']);
-    if (state.enabled.meetings !== true) {
+    if (state.enabled.meetings !== true || activeAccount(state) === null) {
       await chrome.action.setBadgeText({ text: '' }).catch(() => undefined);
       if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
       await chrome.action.setTitle?.({ title: 'Ludy' }).catch(() => undefined);
@@ -300,11 +338,18 @@ async function refreshLiveMeetingBadge(): Promise<void> {
 
     let latestStored: Record<string, unknown>;
     try {
-      latestStored = await chrome.storage.local.get([RECORDING_KEY, LOST_KEY]);
+      latestStored = await chrome.storage.local.get([RECORDING_KEY, LOST_KEY, 'ludy-extension-state']);
     } catch {
       return;
     }
-    if (baseGen !== badgeGeneration || seq !== liveRefreshSeq || latestStored[RECORDING_KEY] || latestStored[LOST_KEY]) return;
+    if (baseGen !== badgeGeneration || seq !== liveRefreshSeq || readStoredRecording(latestStored[RECORDING_KEY]) || latestStored[LOST_KEY]) return;
+    const latestState = readState(latestStored['ludy-extension-state']);
+    if (latestState.enabled.meetings !== true || activeAccount(latestState) === null) {
+      await chrome.action.setBadgeText({ text: '' }).catch(() => undefined);
+      if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
+      await chrome.action.setTitle?.({ title: 'Ludy' }).catch(() => undefined);
+      return;
+    }
 
     const detected = detectActiveMeetingTab(tabs[0]);
     if (detected) {
@@ -346,7 +391,9 @@ async function markLost(lost: LostState): Promise<void> {
       chrome.storage.local.get(scopeStorageKey).catch(() => ({}) as Record<string, unknown>),
       loadState(chrome.storage.local).catch(() => undefined),
     ]);
-    const existing = storedRec[RECORDING_KEY] as RecordingState | undefined;
+    const rawExisting = storedRec[RECORDING_KEY];
+    const existing = readStoredRecording(rawExisting);
+    const corruptedExisting = !recordingReadFailed && rawExisting !== undefined && existing === undefined;
     if (existing && !activeRecordings.has(existing.meetingId)) {
       setBoundedMap(activeRecordings, existing.meetingId, existing);
     }
@@ -384,10 +431,10 @@ async function markLost(lost: LostState): Promise<void> {
     // Skip overwriting LOST_KEY if a newer, different recording already owns RECORDING_KEY.
     if (ownsRecording) {
       await chrome.storage.local.set({ [LOST_KEY]: scopedLost }).catch(() => undefined);
-      if (recordingReadFailed || existing?.meetingId === lost.meetingId) {
+      if (recordingReadFailed || corruptedExisting || existing?.meetingId === lost.meetingId) {
         await chrome.storage.local.remove(RECORDING_KEY).catch(() => undefined);
       }
-      await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
+      await safeClearSessionLiveNotes();
     }
     if (lost.uploaded) {
       await chrome.storage.local.remove(scopeStorageKey).catch(() => undefined);
@@ -432,7 +479,7 @@ async function markLost(lost: LostState): Promise<void> {
 }
 
 async function removeRecordingKeyWithRetry(): Promise<boolean> {
-  await clearSessionLiveNotes(chrome.storage.session);
+  await safeClearSessionLiveNotes();
   const first = await chrome.storage.local.remove(RECORDING_KEY).then(() => true, () => false);
   if (first) return true;
   return chrome.storage.local.remove(RECORDING_KEY).then(() => true, () => false);
@@ -451,9 +498,22 @@ async function isOffscreenCaptureLive(): Promise<boolean> {
   }
 }
 
-async function reconcileStaleRecording(): Promise<'none' | 'cleared' | 'live' | 'remove_failed'> {
-  const stored = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY] as RecordingState | undefined;
-  if (!stored) return 'none';
+async function reconcileStaleRecording(): Promise<'none' | 'cleared' | 'live' | 'read_failed' | 'remove_failed'> {
+  let rawStored: unknown;
+  try {
+    rawStored = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY];
+  } catch {
+    return 'read_failed';
+  }
+  if (rawStored === undefined) return 'none';
+  const stored = readStoredRecording(rawStored);
+  if (!stored) {
+    if (await isOffscreenCaptureLive()) return 'live';
+    const removed = await removeRecordingKeyWithRetry();
+    if (!removed) return 'remove_failed';
+    await setBadge(null).catch(() => undefined);
+    return 'cleared';
+  }
   if (!stoppedRecordingIds.has(stored.meetingId) && (await isOffscreenCaptureLive())) return 'live';
   recordStoppedRecordingId(stored.meetingId);
   const removed = await removeRecordingKeyWithRetry();
@@ -469,10 +529,22 @@ async function start(request: StartRequest): Promise<StartReply> {
   if (blocker) return { ok: false, reason: blocker };
   const liveState = await reconcileStaleRecording();
   if (liveState === 'live' || liveState === 'remove_failed') return { ok: false, reason: 'busy' };
-  const state = await loadState(chrome.storage.local);
+  if (liveState === 'read_failed') return { ok: false, reason: 'setup' };
+  let state: Awaited<ReturnType<typeof loadState>>;
+  try {
+    state = await loadState(chrome.storage.local);
+  } catch {
+    return { ok: false, reason: 'setup' };
+  }
   const account = activeAccount(state);
   if (!account || state.enabled.meetings !== true) return { ok: false, reason: 'signedOut' };
-  if (!(await chrome.permissions.contains({ permissions: ['tabCapture', 'offscreen'] }))) return { ok: false, reason: 'permission' };
+  let hasPermissions = false;
+  try {
+    hasPermissions = await chrome.permissions.contains({ permissions: ['tabCapture', 'offscreen'] });
+  } catch {
+    return { ok: false, reason: 'permission' };
+  }
+  if (!hasPermissions) return { ok: false, reason: 'permission' };
   if (stopInFlight !== null) return { ok: false, reason: 'setup' };
   const client = createClient(state.apiAddress, account.token);
   let meError: unknown = null;
@@ -497,9 +569,9 @@ async function start(request: StartRequest): Promise<StartReply> {
     return { ok: false, reason: 'setup' };
   }
   if (account.tokenId !== me.tokenId) {
-    const currentState = await loadState(chrome.storage.local);
-    const currentAccount = currentState.accounts[account.orgId];
-    if (currentAccount?.token === account.token && currentAccount.tokenId !== me.tokenId) {
+    const currentState = await loadState(chrome.storage.local).catch(() => null);
+    const currentAccount = currentState?.accounts[account.orgId];
+    if (currentState && currentAccount?.token === account.token && currentAccount.tokenId !== me.tokenId) {
       await saveState(chrome.storage.local, {
         ...currentState,
         accounts: { ...currentState.accounts, [account.orgId]: { ...currentAccount, tokenId: me.tokenId } },
@@ -662,7 +734,9 @@ function setPaused(wantPaused: boolean): Promise<PauseReply> {
 
 async function runPauseToggle(wantPaused: boolean, epoch: number): Promise<PauseReply> {
   if (isPauseInvalidated(epoch)) return { ok: false, reason: 'idle' };
-  const stored = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+  const stored = readStoredRecording(
+    (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY],
+  );
   if (!stored || isPauseInvalidated(epoch, stored.meetingId)) {
     return { ok: false, reason: 'idle' };
   }
@@ -683,13 +757,21 @@ async function runPauseToggle(wantPaused: boolean, epoch: number): Promise<Pause
   if (!reply.ok) {
     if (reply.reason === 'idle' && !(await isOffscreenCaptureLive()) && !isPauseInvalidated(epoch, stored.meetingId)) {
       recordStoppedRecordingId(stored.meetingId);
-      await removeRecordingKeyWithRetry().catch(() => undefined);
-      await setBadge(null).catch(() => undefined);
-      await closeOffscreen().catch(() => undefined);
+      await serializeMeetingTerminal(stored.meetingId, async () => {
+        const outcome = await removeMatchingRecordingKeyStatus(stored.meetingId).catch(() => 'failed' as const);
+        if (outcome !== 'other') {
+          await setBadge(null).catch(() => undefined);
+          if (stopInFlight === null && startInFlight === null) {
+            await closeOffscreenOnce(stored.meetingId).catch(() => undefined);
+          }
+        }
+      });
     }
     return reply;
   }
-  const latest = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+  const latest = readStoredRecording(
+    (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY],
+  );
   if (!latest || latest.meetingId !== stored.meetingId || isPauseInvalidated(epoch, latest.meetingId)) {
     return { ok: false, reason: 'idle' };
   }
@@ -715,7 +797,9 @@ async function runPauseToggle(wantPaused: boolean, epoch: number): Promise<Pause
   setBoundedMap(activeRecordings, nextRecording.meetingId, nextRecording);
   if (isPauseInvalidated(epoch, latest.meetingId)) {
     if (stoppedRecordingIds.has(latest.meetingId)) {
-      const currentRec = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+      const currentRec = readStoredRecording(
+        (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY],
+      );
       if (currentRec?.meetingId === latest.meetingId) {
         await removeRecordingKeyWithRetry().catch(() => undefined);
         await setBadge(null).catch(() => undefined);
@@ -742,7 +826,9 @@ async function runStop(): Promise<StopReply> {
   if (pendingStart) {
     await pendingStart.catch(() => undefined);
   }
-  const existing = (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
+  const existing = readStoredRecording(
+    (await chrome.storage.local.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY],
+  );
   if (existing && !activeRecordings.has(existing.meetingId)) {
     setBoundedMap(activeRecordings, existing.meetingId, existing);
   }
@@ -795,13 +881,17 @@ async function runStop(): Promise<StopReply> {
       (existing && (!targetMeetingId || existing.meetingId === targetMeetingId) ? existing : undefined);
     let currentRec: RecordingState | undefined;
     let currentRecReadOk = true;
+    let hasStoredKey = false;
     try {
-      currentRec = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY] as RecordingState | undefined;
+      const rawCurrent = (await chrome.storage.local.get(RECORDING_KEY))[RECORDING_KEY];
+      hasStoredKey = rawCurrent !== undefined;
+      currentRec = readStoredRecording(rawCurrent);
     } catch {
       currentRecReadOk = false;
     }
     const shouldRemoveRecording =
       !currentRecReadOk ||
+      (hasStoredKey && currentRec === undefined) ||
       (currentRec !== undefined &&
         (!targetMeetingId ||
           currentRec.meetingId === targetMeetingId ||
@@ -837,6 +927,7 @@ async function runStop(): Promise<StopReply> {
 chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   // Only this extension's own pages and the offscreen document speak to the worker.
   if (!isOwnSender(sender, chrome.runtime.id)) return undefined;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
   const message = raw as { type?: string };
   if (message.type === 'tick') {
     // A tick whose time is not a finite number is dropped: the badge keeps its last value.
@@ -848,7 +939,7 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
       .get(RECORDING_KEY)
       .then((stored) => {
         if (stopInFlight || epoch !== stopEpoch || gen !== badgeGeneration) return;
-        const storedState = stored[RECORDING_KEY] as RecordingState | undefined;
+        const storedState = readStoredRecording(stored[RECORDING_KEY]);
         if (!storedState) return;
         const state = activeRecordings.get(storedState.meetingId) ?? storedState;
         if (state.paused === true || stoppedRecordingIds.has(state.meetingId)) return;
@@ -915,7 +1006,31 @@ chrome.permissions?.onRemoved?.addListener(() => {
 });
 
 chrome.storage?.onChanged?.addListener((changes, areaName) => {
-  if (areaName === 'local' && (RECORDING_KEY in changes || LOST_KEY in changes || 'ludy-extension-state' in changes)) {
+  if (areaName !== 'local' || typeof changes !== 'object' || changes === null) return;
+  let shouldClearLiveNotes = false;
+  if ('ludy-extension-state' in changes) {
+    const stateChange = changes['ludy-extension-state'];
+    const oldState = readState(stateChange?.oldValue);
+    const newState = readState(stateChange?.newValue);
+    const oldAccount = activeAccount(oldState);
+    const newAccount = activeAccount(newState);
+    if (
+      !newAccount ||
+      oldState.activeOrg !== newState.activeOrg ||
+      (oldAccount !== null &&
+        (oldAccount.token !== newAccount.token ||
+          (oldAccount.tokenId !== undefined && newAccount.tokenId !== undefined && oldAccount.tokenId !== newAccount.tokenId)))
+    ) {
+      shouldClearLiveNotes = true;
+    }
+  }
+  if (RECORDING_KEY in changes && readStoredRecording(changes[RECORDING_KEY]?.newValue) === undefined) {
+    shouldClearLiveNotes = true;
+  }
+  if (shouldClearLiveNotes) {
+    void safeClearSessionLiveNotes();
+  }
+  if (RECORDING_KEY in changes || LOST_KEY in changes || 'ludy-extension-state' in changes) {
     void refreshLiveMeetingBadge();
   }
 });
