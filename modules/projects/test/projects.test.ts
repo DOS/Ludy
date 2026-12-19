@@ -43,6 +43,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_expense',
       'project_goal',
       'project_goal_link',
+      'project_handover_pack',
       'project_intake_form',
       'project_issue_template',
       'project_label',
@@ -141,6 +142,12 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_expense.note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_expense.invoice_ref).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_expense.amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.snapshot_json).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.client_summary_md).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_went_well).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_to_improve).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_action_items).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');
@@ -184,6 +191,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_handover_pack', table: 'project_handover_pack', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
@@ -198,7 +206,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 175 commands and 102 queries with consistent module prefix', () => {
+  it('exports all 180 commands and 104 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -275,6 +283,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.link',
       'projects.goal.unlink',
       'projects.goal.update',
+      'projects.handover_pack.approve',
+      'projects.handover_pack.generate_draft',
+      'projects.handover_pack.publish_to_portal',
+      'projects.handover_pack.save_retro_to_wiki',
+      'projects.handover_pack.update',
       'projects.intake_form.create',
       'projects.intake_form.revoke',
       'projects.intake_form.update',
@@ -437,6 +450,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.handover_pack.get',
+      'projects.handover_pack.list',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
@@ -517,6 +532,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.link.add' ||
+        command.name === 'projects.handover_pack.publish_to_portal' ||
         (command.name.startsWith('projects.portal.') &&
           command.name !== 'projects.portal.otp_mail_data' &&
           command.name !== 'projects.portal.feedback.share_to_comms' &&
@@ -558,7 +574,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.kickoff_from_note.') ||
-        command.name.startsWith('projects.weekly_status.')
+        command.name.startsWith('projects.weekly_status.') ||
+        command.name === 'projects.handover_pack.save_retro_to_wiki'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

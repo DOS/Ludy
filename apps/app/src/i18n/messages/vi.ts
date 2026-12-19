@@ -43241,6 +43241,15 @@ export const vi = {
         unlink: 'Gỡ dự án hoặc cột mốc khỏi mục tiêu',
         update: 'Cập nhật mục tiêu dự án',
       },
+      handover_pack: {
+        approve: 'Duyệt gói bàn giao dự án',
+        generate_draft: 'Tạo bản nháp gói bàn giao và tổng kết dự án',
+        get: 'Xem chi tiết gói bàn giao và tổng kết dự án',
+        list: 'Xem danh sách gói bàn giao dự án',
+        publish_to_portal: 'Xuất bản gói bàn giao lên cổng khách hàng',
+        save_retro_to_wiki: 'Lưu bài học kinh nghiệm dự án vào Wiki công ty',
+        update: 'Cập nhật nội dung bàn giao và tổng kết dự án',
+      },
       intake_form: {
         create: 'Tạo liên kết biểu mẫu tiếp nhận công khai cho dự án',
         list: 'Xem danh sách liên kết biểu mẫu tiếp nhận của dự án',

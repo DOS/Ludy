@@ -248,8 +248,7 @@ const PENDING_TABLES = new Set<string>([
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
   // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
-  // #10093 Step 0 (Wave 31C Slice 1): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed. Lands before its table.
-  'ludy_projects.project_handover_pack',
+  // #10093 Step 0 (#10112) -> Slice 1 (Wave 31C): ludy_projects.project_handover_pack graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
   // #10092 Step 0 (Wave 31B Slice 1): reusable SOP playbooks and idempotent execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed. Land before their tables.
   'ludy_projects.sop_playbook',
   'ludy_projects.sop_playbook_run',
@@ -8982,7 +8981,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Projects Wave 31C Slice 1 (#10093, step 0): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  // Projects Wave 31C Slice 1 (#10093, graduated from step 0 #10112): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed.
   'ludy_projects.project_handover_pack': {
     update: { set: 'client_summary_md = client_summary_md', blindSet: "client_summary_md = 'RLS matrix handover summary'" },
     make: (o) => {

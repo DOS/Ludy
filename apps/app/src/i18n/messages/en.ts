@@ -43217,6 +43217,15 @@ export const en = {
         unlink: 'Unlink a project or milestone from a goal',
         update: 'Update a project goal',
       },
+      handover_pack: {
+        approve: 'Approve a project client handover pack',
+        generate_draft: 'Generate a client handover pack and retrospective draft',
+        get: 'Read a project handover pack and retrospective',
+        list: 'List project handover packs',
+        publish_to_portal: 'Publish an approved handover pack to the client portal',
+        save_retro_to_wiki: 'Save project retrospective lessons learned to org Wiki',
+        update: 'Update a project handover pack summary or retrospective',
+      },
       intake_form: {
         create: 'Create a shareable public intake form link for a project',
         list: 'List shareable intake form links for a project',

@@ -467,6 +467,7 @@ export const EXPORT_TABLES = {
   'projects.project_expense': { from: 'ludy_projects.project_expense', omit: [] },
   'projects.project_goal': { from: 'ludy_projects.project_goal', omit: [] },
   'projects.project_goal_link': { from: 'ludy_projects.project_goal_link', omit: [] },
+  'projects.project_handover_pack': { from: 'ludy_projects.project_handover_pack', omit: [] },
   'projects.project_issue_template': { from: 'ludy_projects.project_issue_template', omit: [] },
   'projects.project_label': { from: 'ludy_projects.project_label', omit: [] },
   'projects.project_member': { from: 'ludy_projects.project_member', omit: [] },
