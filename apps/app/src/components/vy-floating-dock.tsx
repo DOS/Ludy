@@ -145,7 +145,7 @@ function VyFloatingDockInner({
           <form
             onSubmit={handleSubmit}
             data-testid="vy-floating-dock"
-            className="flex min-h-11 w-full items-center gap-1.5 rounded-full border border-border/80 bg-card/95 py-1 pr-1.5 pl-3.5 shadow-lg backdrop-blur-md focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-ring/30"
+            className="flex min-h-11 w-full items-center gap-1.5 rounded-full border border-border/80 bg-card/95 py-1 pr-1.5 pl-3.5 shadow-lg backdrop-blur-md focus-within:border-primary/60 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring"
           >
             <NavIcon name="appAi" className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <input

@@ -499,11 +499,11 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   }, [isStreaming, onStreamingChange]);
 
   useEffect(() => {
-    onBackgroundStatusChange?.({
+    onBackgroundStatusChangeRef.current?.({
       running: isStreaming,
       label: isStreaming ? activePromptSnippet : null,
     });
-  }, [isStreaming, activePromptSnippet, onBackgroundStatusChange]);
+  }, [isStreaming, activePromptSnippet]);
 
   useImperativeHandle(ref, () => ({
     submitMessage,

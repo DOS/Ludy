@@ -35,7 +35,18 @@ function matchesHiddenScreen(screen: string): boolean {
  */
 export function isVyDockHiddenPath(pathname: string): boolean {
   const parsed = parseOrgPathname(pathname);
-  if (parsed && matchesHiddenScreen(parsed.screen)) return true;
+  if (parsed) {
+    if (matchesHiddenScreen(parsed.screen)) return true;
+    // Bare paths without an org prefix (/messenger, /vy, /social/inbox, /sign/ceremony)
+    if (!parsed.legacy && parsed.segments.length === 0) {
+      return matchesHiddenScreen(parsed.slug);
+    }
+    const slugLower = parsed.slug.toLowerCase();
+    if (!parsed.legacy && (slugLower === 'social' || slugLower === 'sign')) {
+      return matchesHiddenScreen(`${slugLower}/${parsed.screen}`);
+    }
+    return false;
+  }
   const clean = pathname.split(/[?#]/, 1)[0] ?? '';
   return matchesHiddenScreen(clean);
 }
@@ -220,7 +231,7 @@ function subscribeVyDockSuppression(listener: () => void): () => void {
   };
 }
 
-function getVyDockSuppressedSnapshot(): boolean {
+export function isVyDockSuppressed(): boolean {
   return suppressionCount > 0;
 }
 
@@ -234,7 +245,7 @@ export function useSuppressVyDock(active: boolean): void {
 export function useIsVyDockSuppressed(): boolean {
   return useSyncExternalStore(
     subscribeVyDockSuppression,
-    getVyDockSuppressedSnapshot,
+    isVyDockSuppressed,
     () => false,
   );
 }

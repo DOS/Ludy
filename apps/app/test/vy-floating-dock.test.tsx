@@ -107,6 +107,7 @@ const {
   VY_DOCK_MINIMIZED_STORAGE_KEY,
   getVyDockSuggestions,
   isVyDockHiddenPath,
+  isVyDockSuppressed,
   readVyDockMinimized,
   suppressVyDock,
   useIsVyDockSuppressed,
@@ -246,6 +247,8 @@ describe('vy-floating-dock pure helpers (#10345)', () => {
       '/acme/hr/employees',
       '/acme/hr/my',
       '/acme/sign/envelopes',
+      '/vy/overview',
+      '/messenger/overview',
     ];
     for (const path of visiblePaths) {
       expect(isVyDockHiddenPath(path), path).toBe(false);
@@ -289,11 +292,17 @@ describe('vy-floating-dock pure helpers (#10345)', () => {
   });
 
   it('tracks suppression counts via suppressVyDock cleanly', () => {
+    expect(isVyDockSuppressed()).toBe(false);
     const releaseA = suppressVyDock();
+    expect(isVyDockSuppressed()).toBe(true);
     const releaseB = suppressVyDock();
+    expect(isVyDockSuppressed()).toBe(true);
     releaseA();
+    expect(isVyDockSuppressed()).toBe(true);
     releaseA(); // idempotent
+    expect(isVyDockSuppressed()).toBe(true);
     releaseB();
+    expect(isVyDockSuppressed()).toBe(false);
   });
 });
 
