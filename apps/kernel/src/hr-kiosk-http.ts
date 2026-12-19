@@ -84,14 +84,16 @@ export function maskKioskCode(kioskCode: string): string {
   return `${clean.slice(0, 2)}***${clean.slice(-2)}`;
 }
 
+const VIETNAM_TIME_FORMAT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
+
 function formatVietnamTime(date: Date): string {
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Ho_Chi_Minh',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(date);
+  return VIETNAM_TIME_FORMAT.format(date);
 }
 
 function isoDateOnly(value: Date | string): string {
@@ -282,7 +284,7 @@ export async function runKioskPunch(
 
   const parsedResult = zHrKioskEdgePunchInput.safeParse(rawBody);
   if (!parsedResult.success) {
-    throw new DomainError('VALIDATION_ERROR', 400, 'Dữ liệu chấm công kiosk không hợp lệ');
+    throw new DomainError('BAD_REQUEST', 400, 'Dữ liệu chấm công kiosk không hợp lệ');
   }
   const parsed = parsedResult.data;
 
@@ -431,7 +433,7 @@ export async function runKioskOfflineSync(
 
   const parsedResult = zHrKioskEdgeOfflineSyncInput.safeParse(rawBody);
   if (!parsedResult.success) {
-    throw new DomainError('VALIDATION_ERROR', 400, 'Danh sách lượt chấm công ngoại tuyến không hợp lệ');
+    throw new DomainError('BAD_REQUEST', 400, 'Danh sách lượt chấm công ngoại tuyến không hợp lệ');
   }
   const parsed = parsedResult.data;
 
@@ -446,8 +448,26 @@ export async function runKioskOfflineSync(
     );
   }
 
-  // Cache read-only code_only employee resolution per batch (zero pending_attempts mutation).
+  // Pre-populate read-only code_only employee resolution per unique PIN-free code in a single
+  // statement each (implicit single-statement transaction; zero .transaction() handle and zero
+  // pending_attempts mutation).
   const noPinEmployeeCache = new Map<string, string | null>();
+  const uniqueNoPinCodes = [...new Set(parsed.items.filter((i) => i.pin === undefined).map((i) => i.kioskCode))];
+  for (const code of uniqueNoPinCodes) {
+    const lookupRes = await sql<{ employee_id: string }>`
+      WITH cfg AS MATERIALIZED (
+        SELECT pg_catalog.set_config('ludy_hr.kiosk_lookup_mode', 'code_only', true) AS _
+      )
+      SELECT p.employee_id
+        FROM cfg
+        CROSS JOIN LATERAL ludy_hr.public_kiosk_pin_lookup(
+          ${device.orgId}::uuid,
+          ${device.deviceId}::uuid,
+          ${code}::text
+        ) AS p
+    `.execute(runtime.db);
+    noPinEmployeeCache.set(code, lookupRes.rows[0]?.employee_id ?? null);
+  }
   const results: HrKioskEdgeOfflineSyncItemResult[] = [];
   let acceptedCount = 0;
   let duplicateCount = 0;
@@ -527,23 +547,7 @@ export async function runKioskOfflineSync(
       employeeId = pinRow.employee_id;
       pinVerified = true;
     } else {
-      if (noPinEmployeeCache.has(item.kioskCode)) {
-        employeeId = noPinEmployeeCache.get(item.kioskCode) ?? null;
-      } else {
-        const lookupRes = await runtime.db.transaction().execute(async (trx) => {
-          await sql`SELECT pg_catalog.set_config('ludy_hr.kiosk_lookup_mode', 'code_only', true)`.execute(trx);
-          return sql<{ employee_id: string }>`
-            SELECT employee_id
-              FROM ludy_hr.public_kiosk_pin_lookup(
-                ${device.orgId}::uuid,
-                ${device.deviceId}::uuid,
-                ${item.kioskCode}::text
-              )
-          `.execute(trx);
-        });
-        employeeId = lookupRes.rows[0]?.employee_id ?? null;
-        noPinEmployeeCache.set(item.kioskCode, employeeId);
-      }
+      employeeId = noPinEmployeeCache.get(item.kioskCode) ?? null;
       if (!employeeId) {
         // Return an indistinguishable opaque queued response (clockSkewSeconds: null, no DB row)
         // matching the PIN-free known-code response shape so kiosk codes cannot be enumerated.

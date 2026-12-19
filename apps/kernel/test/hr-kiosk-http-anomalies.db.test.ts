@@ -459,7 +459,7 @@ suite('HR Stage 38B S38B-2 Paired Kiosk HTTP Edge, Offline Approval, Ly Anomalie
 
     // S38B-1 P2 check: bounded limit on device.list and pin.list
     const limitedDevices = await o.query<HrKioskDeviceListResult>(o.owner, 'hr.kiosk.device.list', { limit: 2 });
-    expect(limitedDevices.items).toHaveLength(2);
+    expect(limitedDevices.devices).toHaveLength(2);
 
     // Set employee kiosk PINs
     await o.exec(o.mgrQ1, 'hr.kiosk.pin.set', { employeeId: empA, kioskCode: 'NV0001', pin: '123456' });

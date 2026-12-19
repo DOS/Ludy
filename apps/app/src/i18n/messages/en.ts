@@ -7358,7 +7358,7 @@ export const en = {
         shiftUnderstaffed: '{count, plural, one {# branch shift slot is} other {# branch shift slots are}} understaffed in the next 7 days (earliest {date}).',
         overtimeCapRisk: '{count, plural, one {# employee is} other {# employees are}} near or exceeding Art. 107 overtime caps (12h/day, 40h/month, 200h/300h year).',
         kioskOfflinePending: '{count, plural, one {# offline kiosk punch is} other {# offline kiosk punches are}} waiting for manager approval.',
-        kioskAnomalyReview: '{count, plural, one {Ly flagged # kiosk attendance anomaly} other {Ly flagged # kiosk attendance anomalies}} (PIN lockouts, clock skew, or burst punches) for review.',
+        kioskAnomalyReview: '{count, plural, one {# kiosk attendance anomaly was} other {# kiosk attendance anomalies were}} flagged (PIN lockouts, clock skew, or burst punches) for review.',
       },
     },
   },
@@ -41375,6 +41375,10 @@ export const en = {
           pair: 'Pair a new branch attendance kiosk device and issue its one-time device token',
           revoke: 'Revoke a paired branch attendance kiosk device immediately',
           rotateToken: 'Rotate the authentication token of an active branch attendance kiosk device',
+        },
+        offlinePunch: {
+          decide: 'Batch approve or reject queued offline kiosk attendance punches within branch scope',
+          list: 'List queued or reviewed offline kiosk attendance punches',
         },
         pin: {
           clear: 'Clear an employee kiosk PIN and kiosk code',

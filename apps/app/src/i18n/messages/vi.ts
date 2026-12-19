@@ -7379,7 +7379,7 @@ export const vi = {
         shiftUnderstaffed: '{count, plural, other {Có # khung ca chi nhánh bị thiếu nhân sự trong 7 ngày tới (gần nhất {date}).}}',
         overtimeCapRisk: '{count, plural, other {Có # nhân sự gần hoặc vượt giới hạn làm thêm Điều 107 (12g/ngày, 40g/tháng, 200g/300g/năm).}}',
         kioskOfflinePending: '{count, plural, other {Có # lượt chấm công kiosk ngoại tuyến đang chờ quản lý xác nhận trước khi chốt công.}}',
-        kioskAnomalyReview: '{count, plural, other {Ly phát hiện # dấu hiệu bất thường chấm công kiosk (sai PIN nhiều lần, lệch giờ hoặc dồn lượt) cần rà soát.}}',
+        kioskAnomalyReview: '{count, plural, other {Phát hiện # dấu hiệu bất thường chấm công kiosk (sai PIN nhiều lần, lệch giờ hoặc dồn lượt) cần rà soát.}}',
       },
     },
   },
@@ -41399,6 +41399,10 @@ export const vi = {
           pair: 'Ghép nối thiết bị kiosk chấm công mới cho chi nhánh và cấp mã xác thực một lần',
           revoke: 'Thu hồi quyền truy cập của thiết bị kiosk chấm công ngay lập tức',
           rotateToken: 'Xoay vòng mã xác thực của thiết bị kiosk chấm công đang hoạt động',
+        },
+        offlinePunch: {
+          decide: 'Duyệt hoặc từ chối hàng loạt bản ghi chấm công kiosk ngoại tuyến theo phạm vi chi nhánh',
+          list: 'Xem danh sách bản ghi chấm công kiosk ngoại tuyến chờ duyệt hoặc đã xử lý',
         },
         pin: {
           clear: 'Xóa mã PIN và mã chấm công kiosk của nhân viên',

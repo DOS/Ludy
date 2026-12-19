@@ -212,6 +212,14 @@ const NOT_SHOWN: Record<string, string> = {
   PROPOSAL_ALREADY_EXISTS: 'email campaign reply suppression stage',
   // Public BYO social listening webhook edge validation (#9894): answered on POST /api/social/listening/webhook/:hookKey, never shown in the SPA.
   WEBHOOK_MALFORMED: 'public social listening webhook',
+  // Paired HR kiosk HTTP edge refusals (#10095): answered on POST /api/hr/kiosk/*, never shown in the authenticated SPA.
+  HR_KIOSK_BATCH_TOO_LARGE: 'paired hr kiosk http edge',
+  HR_KIOSK_PAYLOAD_TOO_LARGE: 'paired hr kiosk http edge',
+  HR_KIOSK_PIN_DISABLED: 'paired hr kiosk http edge',
+  HR_KIOSK_PIN_INVALID: 'paired hr kiosk http edge',
+  HR_KIOSK_PIN_LOCKED: 'paired hr kiosk http edge',
+  HR_KIOSK_QR_DISABLED: 'paired hr kiosk http edge',
+  HR_KIOSK_QUERY_TOKEN_FORBIDDEN: 'paired hr kiosk http edge',
 };
 
 function sources(dir: string): string[] {
