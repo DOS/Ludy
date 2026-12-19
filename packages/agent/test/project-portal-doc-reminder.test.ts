@@ -262,7 +262,7 @@ describe('Metered @Vy Missing-Docs Reminder Drafter (#10331)', () => {
       },
       {
         label: 'email address',
-        raw: { ...baseClean, emailBody: `${baseClean.emailBody} Liên hệ client@acme.vn.` },
+        raw: { ...baseClean, emailBody: `${baseClean.emailBody} Liên hệ client@example.com.` },
       },
       {
         label: 'phone number',

@@ -375,12 +375,12 @@ export function ProjectPortalDocReminderVyCard({
 
           {result.missingCount > 0 && (
             <div className="flex flex-wrap items-center gap-2" data-testid="portal-doc-reminder-stats">
-              <Badge variant="outline">{t('statMissing', { count: result.missingCount })}</Badge>
+              <Badge variant="outline">{t('statMissing', { count: String(result.missingCount) })}</Badge>
               {result.overdueCount > 0 && (
-                <Badge variant="warning">{t('statOverdue', { count: result.overdueCount })}</Badge>
+                <Badge variant="warning">{t('statOverdue', { count: String(result.overdueCount) })}</Badge>
               )}
               {result.reuploadCount > 0 && (
-                <Badge variant="secondary">{t('statReupload', { count: result.reuploadCount })}</Badge>
+                <Badge variant="secondary">{t('statReupload', { count: String(result.reuploadCount) })}</Badge>
               )}
             </div>
           )}
