@@ -29909,8 +29909,6 @@ export const vi = {
     messenger: {
       discuss: 'Thảo luận trên Messenger',
       discussShort: 'Messenger',
-      discussProjectAria: 'Thảo luận dự án này trên Messenger',
-      discussTaskAria: 'Thảo luận công việc này trên Messenger',
     },
     handoverPack: {
       trigger: 'Gói bàn giao',
@@ -53320,7 +53318,6 @@ export const vi = {
       cancelEdit: 'Hủy',
       deleteConfirm: 'Thu hồi tin nhắn này?',
       createTask: 'Tạo việc',
-      createTaskAria: 'Tạo công việc dự án từ tin nhắn này',
     },
     thread: {
       title: 'Luồng thảo luận',

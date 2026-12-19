@@ -178,7 +178,6 @@ export function MessengerMessageItem({
               <button
                 type="button"
                 onClick={() => onCreateTask(message)}
-                aria-label={t('createTaskAria')}
                 className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
                 data-testid={`messenger-create-task-trigger-${message.id}`}
               >

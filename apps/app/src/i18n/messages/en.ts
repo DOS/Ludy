@@ -29886,8 +29886,6 @@ export const en = {
     messenger: {
       discuss: 'Discuss in Messenger',
       discussShort: 'Messenger',
-      discussProjectAria: 'Discuss this project in Messenger',
-      discussTaskAria: 'Discuss this task in Messenger',
     },
     handoverPack: {
       trigger: 'Handover pack',
@@ -53316,7 +53314,6 @@ export const en = {
       cancelEdit: 'Cancel',
       deleteConfirm: 'Delete this message?',
       createTask: 'Create task',
-      createTaskAria: 'Create project task from this message',
     },
     thread: {
       title: 'Thread',

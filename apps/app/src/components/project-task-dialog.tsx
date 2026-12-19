@@ -1049,7 +1049,6 @@ export function EditProjectTaskPanel({
           {messengerEnabled && (
             <Link
               to={messengerObjectThreadPath(slug, 'task', task.id) as never}
-              aria-label={t('messenger.discussTaskAria')}
               data-testid="edit-task-discuss-messenger-link"
               className="inline-flex max-md:min-h-11 items-center gap-1 rounded text-xs text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >

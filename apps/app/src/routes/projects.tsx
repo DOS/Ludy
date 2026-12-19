@@ -3713,7 +3713,7 @@ export function ProjectDetailView({
             {messengerEnabled && (
               <Link
                 to={messengerObjectThreadPath(slug, 'project', project.id) as never}
-                aria-label={t('messenger.discussProjectAria')}
+                aria-label={t('messenger.discuss')}
                 data-testid="project-discuss-messenger-link"
                 className={cn(
                   buttonVariants({ variant: 'outline', size: 'sm' }),
