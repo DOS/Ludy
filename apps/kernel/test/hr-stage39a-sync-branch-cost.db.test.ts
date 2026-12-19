@@ -136,9 +136,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       const startMin = d.lateMinutes ?? 0;
       const checkInIso = `${workDate}T${String(startHour + Math.floor(startMin / 60)).padStart(2, '0')}:${String(startMin % 60).padStart(2, '0')}:00+07:00`;
       const workedMins = d.workedMinutes ?? 480;
-      const checkOutIso = d.missingCheckout
-        ? null
-        : new Date(new Date(checkInIso).getTime() + workedMins * 60_000).toISOString();
+      // Match shift template HC (08:00-17:00, 60m break = 480 net worked minutes) so on-time shifts have 0 early leaves.
+      const checkOutIso = d.missingCheckout ? null : `${workDate}T17:00:00+07:00`;
       await adminPool.query(
         `INSERT INTO ludy_hr.attendance_log (
            org_id, legal_entity_id, employee_id, work_date,
@@ -1133,8 +1132,8 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
 
     // 17. Legacy pre-snapshot approved run (non-draft run with zero frozen branch allocation rows)
     //     MUST NOT recompute a mutable live split; returns legacySnapshotMissing: true with empty branches.
-    const junRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
-      month: '2026-06',
+    const novRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
+      month: '2026-11',
       workingDays: '22',
     });
     await adminPool.query(
@@ -1144,15 +1143,15 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
               approved_at = now(),
               approval = '{"legacy":true}'::jsonb
         WHERE org_id = $1 AND id = $2`,
-      [o.orgId, junRun.runId, o.owner],
+      [o.orgId, novRun.runId, o.owner],
     );
-    const junLegacyReport = await o.query<HrBranchPayrollCostResult>(o.owner, 'hr.payroll.branch_cost.get', {
-      month: '2026-06',
+    const novLegacyReport = await o.query<HrBranchPayrollCostResult>(o.owner, 'hr.payroll.branch_cost.get', {
+      month: '2026-11',
     });
-    expect(junLegacyReport.frozen).toBe(false);
-    expect(junLegacyReport.legacySnapshotMissing).toBe(true);
-    expect(junLegacyReport.branches).toEqual([]);
-    expect(junLegacyReport.deterministicChecks.some((c) => c.code === 'legacy_snapshot_missing' && c.llmCost === 0)).toBe(
+    expect(novLegacyReport.frozen).toBe(false);
+    expect(novLegacyReport.legacySnapshotMissing).toBe(true);
+    expect(novLegacyReport.branches).toEqual([]);
+    expect(novLegacyReport.deterministicChecks.some((c) => c.code === 'legacy_snapshot_missing' && c.llmCost === 0)).toBe(
       true,
     );
   });
