@@ -404,19 +404,18 @@ suite('Wave 33A Slice 1: Customer 360 Projects Summary & Post-Handover Email Opt
       status: 'in_progress',
       due: '2025-05-10T10:00:00.000Z',
     });
-    const tLeB = await exec<{ taskId: string }>('projects.task.create', {
-      projectId: activeProjectId,
-      title: 'Kiểm tra sổ sách chi nhánh B',
-      assigneePositionId: null,
-      status: 'todo',
-      due: '2027-02-01T10:00:00.000Z',
-    });
-    await withAdmin(async (c) => {
-      await c.query(
-        'UPDATE ludy_kernel.task SET legal_entity_id = $1 WHERE org_id = $2 AND id = $3',
-        [createdLeB.id, org.orgId, tLeB.taskId],
+    // Seed task in leB directly at insert (legal_entity_id is immutable on UPDATE), then attach to project.
+    const tLeBId = await withAdmin(async (c) => {
+      const row = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.task (org_id, title, status, due, source, created_by_type, legal_entity_id)
+         VALUES ($1, 'Kiểm tra sổ sách chi nhánh B', 'todo', '2027-02-01T10:00:00.000Z', 'human', 'user', $2)
+         RETURNING id`,
+        [org.orgId, createdLeB.id],
       );
+      return row.rows[0]!.id;
     });
+    await exec('projects.task.add', { projectId: activeProjectId, taskId: tLeBId });
+    const tLeB = { taskId: tLeBId };
 
     // Live portal link + revoked portal link (revoked link's docs & deliverables MUST be excluded).
     const livePortal = await exec<ProjectPortalLinkMutateResult>('projects.portal.link.create', {
