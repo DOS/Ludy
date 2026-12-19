@@ -108,6 +108,23 @@ const signDriveImportRequest = defineCommand({
     }
     const requestedBy = userIdOf(ctx);
 
+    const conn = await ctx.trx
+      .selectFrom('ludy_kernel.meeting_platform_connection')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('user_id', '=', requestedBy)
+      .where('provider', '=', 'google_meet')
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    if (!conn) {
+      throw new DomainError(
+        'SIGN_GOOGLE_NOT_CONNECTED',
+        412,
+        'Bạn chưa kết nối Google Drive trong phần Cài đặt (Cuộc họp) hoặc kết nối đã hết hạn. Vui lòng kết nối lại Google rồi thử lại.',
+      );
+    }
+
     await ctx.emit('sign.drive_import.queued', {
       jobId: input.jobId,
       connectionId: input.connectionId,

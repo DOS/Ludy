@@ -160,6 +160,7 @@ export async function runSignDriveImportJob(
   deps: SignDriveImportWorkerDeps,
   job: SignDriveImportJob,
   retryCount = 0,
+  jobSignal?: AbortSignal,
 ): Promise<{ status: 'skipped_app_off' | 'completed' | 'failed'; pdfSha256?: string; errorCode?: string }> {
   if (!(await deps.runtime.appOn(job.orgId, 'sign', { fresh: true }))) {
     return { status: 'skipped_app_off' };
@@ -178,13 +179,16 @@ export async function runSignDriveImportJob(
       adapter,
     );
 
+    const timeoutSignal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+    const signal = jobSignal ? AbortSignal.any([jobSignal, timeoutSignal]) : timeoutSignal;
     const download = deps.download ?? downloadGoogleDriveDocument;
     const downloaded = await download({
       accessToken: credential.accessToken,
       fileId: job.fileId,
       maxPdfBytes: Math.min(GOOGLE_DRIVE_SIGN_MAX_BYTES, EXTRACT_LIMITS.maxFileBytes),
       maxDocxBytes: Math.min(GOOGLE_DRIVE_SIGN_DOCX_MAX_BYTES, EXTRACT_LIMITS.maxSignDocxBytes),
-      openStream: async (url, headers, maxBytes, signal) => {
+      signal,
+      openStream: async (url, headers, maxBytes) => {
         const response = await guardedStream(
           url,
           { headers },
@@ -198,15 +202,17 @@ export async function runSignDriveImportJob(
               host === GOOGLE_DRIVE_DOWNLOAD_HOST ||
               host === GOOGLE_DRIVE_REDIRECT_SUFFIX ||
               host.endsWith(`.${GOOGLE_DRIVE_REDIRECT_SUFFIX}`),
-            ...(signal ? { signal } : {}),
           },
         );
+        const rawLen = response.headers['content-length'];
+        const lenStr = Array.isArray(rawLen) ? rawLen[0] : rawLen;
+        const parsedLen = typeof lenStr === 'string' && /^\d+$/.test(lenStr.trim()) ? Number(lenStr.trim()) : null;
         return {
           status: response.status,
           body: response.body,
-          contentLength: response.contentLength,
+          contentLength: parsedLen !== null && Number.isSafeInteger(parsedLen) ? parsedLen : null,
           release: () => {
-            void response.body?.cancel().catch(() => undefined);
+            response.destroy();
           },
         };
       },

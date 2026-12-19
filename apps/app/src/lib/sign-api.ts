@@ -1122,13 +1122,27 @@ export async function importSignFromGoogleDrive(fileId: string): Promise<SignDri
   if (payload.status === 'completed') return payload;
 
   const deadline = Date.now() + DRIVE_IMPORT_TIMEOUT_MS;
+  let lastTransientError: unknown = null;
   while (Date.now() < deadline) {
     const remaining = deadline - Date.now();
     await new Promise<void>((resolve) => setTimeout(resolve, Math.min(DRIVE_IMPORT_POLL_INTERVAL_MS, Math.max(1, remaining))));
-    payload = await client.sign.driveImport.status({ jobId: payload.jobId });
-    if (payload.status === 'completed') return payload;
+    try {
+      payload = await client.sign.driveImport.status({ jobId: payload.jobId });
+      lastTransientError = null;
+      if (payload.status === 'completed') return payload;
+    } catch (error) {
+      const status =
+        error && typeof error === 'object' && 'status' in error && typeof (error as { status?: unknown }).status === 'number'
+          ? (error as { status: number }).status
+          : null;
+      if (status !== null && status >= 400 && status < 500 && status !== 429) {
+        throw error;
+      }
+      lastTransientError = error;
+    }
   }
 
+  if (lastTransientError !== null) throw lastTransientError;
   throw new ClientError('sign.driveImportTimedOut', (t) => t('sign.driveImportTimedOut'));
 }
 

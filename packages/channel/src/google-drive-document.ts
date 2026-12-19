@@ -57,7 +57,7 @@ export interface GoogleDriveDocumentResult {
 
 export interface GoogleDriveDocumentDownloadStream {
   status: number;
-  body: ReadableStream<Uint8Array> | null;
+  body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | null;
   contentLength?: number | null | undefined;
   release?: (() => void) | undefined;
 }
@@ -114,25 +114,57 @@ function mapHttpStatusError(status: number): GoogleDriveDocumentError {
   return new GoogleDriveDocumentError('platform_refused', `Google Drive answered ${status}`);
 }
 
-async function readBoundedBody(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array> {
+async function readStatusError(response: Response): Promise<GoogleDriveDocumentError> {
+  if (response.status === 403) {
+    // Read only a small JSON reason snippet to distinguish quota/export-size errors from expired/missing auth.
+    const raw = await response.json().catch(() => null) as { error?: { errors?: Array<{ reason?: unknown }> } } | null;
+    const reason = typeof raw?.error?.errors?.[0]?.reason === 'string' ? raw.error.errors[0].reason : '';
+    if (reason === 'exportSizeLimitExceeded') {
+      return new GoogleDriveDocumentError('too_large', 'Google Docs export exceeded Google Drive size limit');
+    }
+    if (reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded') {
+      return new GoogleDriveDocumentError('platform_unavailable', 'Google Drive rate limit exceeded');
+    }
+    return new GoogleDriveDocumentError('connection_expired', 'Google Drive refused the grant (403)');
+  }
+  await response.body?.cancel().catch(() => undefined);
+  return mapHttpStatusError(response.status);
+}
+
+function isReadableStream(body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>): body is ReadableStream<Uint8Array> {
+  return typeof (body as ReadableStream<Uint8Array>).getReader === 'function';
+}
+
+async function readBoundedBody(body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | null, maxBytes: number): Promise<Uint8Array> {
   if (!body) throw new GoogleDriveDocumentError('invalid_file', 'Google Drive returned an empty body');
-  const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+  if (isReadableStream(body)) {
+    const reader = body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new GoogleDriveDocumentError('too_large', 'Google Drive file exceeded the size limit');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    for await (const value of body) {
       if (!value || value.byteLength === 0) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
         throw new GoogleDriveDocumentError('too_large', 'Google Drive file exceeded the size limit');
       }
       chunks.push(value);
     }
-  } finally {
-    reader.releaseLock();
   }
   if (total === 0) {
     throw new GoogleDriveDocumentError('invalid_file', 'Google Drive file is empty');
@@ -181,7 +213,12 @@ async function openDownloadWithFetch(
       if (!location || hop === MAX_REDIRECT_HOPS) {
         throw new GoogleDriveDocumentError('platform_refused', 'Google Drive redirect could not be followed');
       }
-      const next = new URL(location, parsed);
+      let next: URL;
+      try {
+        next = new URL(location, parsed);
+      } catch {
+        throw new GoogleDriveDocumentError('platform_refused', 'Invalid redirect URL from Google Drive');
+      }
       sendAuth = next.hostname.toLowerCase() === GOOGLE_DRIVE_DOWNLOAD_HOST;
       currentUrl = next.toString();
       continue;
@@ -228,8 +265,7 @@ export async function downloadGoogleDriveDocument(input: DownloadGoogleDriveDocu
   }
 
   if (!metadataRes.ok) {
-    await metadataRes.body?.cancel().catch(() => undefined);
-    throw mapHttpStatusError(metadataRes.status);
+    throw await readStatusError(metadataRes);
   }
 
   const metadata = (await metadataRes.json().catch(() => null)) as Record<string, unknown> | null;

@@ -3193,6 +3193,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           { runtime: deps.runtime, broker: wakeBroker, store: deps.store, extract: deps.extract, adapters: meetingPlatforms },
           job.data,
           job.retryCount ?? 0,
+          job.signal,
         );
         if (done.status !== 'skipped_app_off') {
           console.log(`[sign-drive-import] ${job.data.jobId.slice(0, 8)}: ${done.status}`);

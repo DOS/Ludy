@@ -386,25 +386,26 @@ export async function handleSignDriveImportStart(deps: {
   const deadline = Date.now() + waitMs;
 
   while (true) {
+    let status: SignDriveImportStatus | null = null;
     try {
-      const status = await deps.runtime.query<SignDriveImportStatus>(
+      status = await deps.runtime.query<SignDriveImportStatus>(
         'sign.drive_import.status',
         { jobId },
         { actor: deps.actor, orgId: deps.orgId },
       );
-      if (status.status !== 'pending') {
-        return await resolveStatus({
-          runtime: deps.runtime,
-          store: deps.store,
-          orgId: deps.orgId,
-          actor: deps.actor,
-          status,
-        });
-      }
     } catch (error) {
       if (error instanceof DomainError && error.status < 500 && error.code !== 'SIGN_DRIVE_IMPORT_NOT_FOUND') {
         throw error;
       }
+    }
+    if (status && status.status !== 'pending') {
+      return await resolveStatus({
+        runtime: deps.runtime,
+        store: deps.store,
+        orgId: deps.orgId,
+        actor: deps.actor,
+        status,
+      });
     }
     if (Date.now() >= deadline) break;
     await sleep(Math.min(SIGN_DRIVE_IMPORT_POLL_INTERVAL_MS, Math.max(1, deadline - Date.now())));
