@@ -104,6 +104,7 @@ export function ProjectPortalDocumentRequestsPanel({
   const [deleteTarget, setDeleteTarget] = useState<ProjectPortalDocumentRequestItem | null>(null);
   const [downloadingIds, setDownloadingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [lastMutationError, setLastMutationError] = useState<unknown>(null);
   const [reviewingIds, setReviewingIds] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
@@ -125,6 +126,7 @@ export function ProjectPortalDocumentRequestsPanel({
     setDeleteTarget(null);
     setDownloadingIds(new Set());
     setDownloadError(null);
+    setLastMutationError(null);
     setReviewingIds(new Set());
   }, [selectionKey]);
 
@@ -181,7 +183,10 @@ export function ProjectPortalDocumentRequestsPanel({
 
   const createMutation = useMutation(
     orpc.projects.portal.docRequests.create.mutationOptions({
-      onMutate: () => captureCtx(),
+      onMutate: () => {
+        setLastMutationError(null);
+        return captureCtx();
+      },
       onSuccess: (_res, _vars, ctx) => {
         if (!isContextCurrent(ctx)) return;
         invalidateList(ctx);
@@ -191,12 +196,19 @@ export function ProjectPortalDocumentRequestsPanel({
         setNewPortalTaskId('');
         toast(t('createdToast'), 'success');
       },
+      onError: (err, _vars, ctx) => {
+        if (!isContextCurrent(ctx)) return;
+        setLastMutationError(err);
+      },
     }),
   );
 
   const reviewMutation = useMutation(
     orpc.projects.portal.docRequests.review.mutationOptions({
-      onMutate: () => captureCtx(),
+      onMutate: () => {
+        setLastMutationError(null);
+        return captureCtx();
+      },
       onSuccess: (_res, vars, ctx) => {
         if (!isContextCurrent(ctx)) return;
         invalidateList(ctx);
@@ -219,8 +231,12 @@ export function ProjectPortalDocumentRequestsPanel({
           toast(t('acceptedToast'), 'success');
         }
       },
-      onSettled: (_data, _err, vars, ctx) => {
+      onError: (err, _vars, ctx) => {
         if (!isContextCurrent(ctx)) return;
+        setLastMutationError(err);
+      },
+      onSettled: (_data, _err, vars) => {
+        if (!mountedRef.current) return;
         setReviewingIds((prev) => {
           if (!prev.has(vars.requestId)) return prev;
           const next = new Set(prev);
@@ -233,7 +249,10 @@ export function ProjectPortalDocumentRequestsPanel({
 
   const deleteMutation = useMutation(
     orpc.projects.portal.docRequests.delete.mutationOptions({
-      onMutate: () => captureCtx(),
+      onMutate: () => {
+        setLastMutationError(null);
+        return captureCtx();
+      },
       onSuccess: (_res, vars, ctx) => {
         if (!isContextCurrent(ctx)) return;
         invalidateList(ctx);
@@ -242,6 +261,10 @@ export function ProjectPortalDocumentRequestsPanel({
           setReuploadFormId(null);
         }
         toast(t('deletedToast'), 'success');
+      },
+      onError: (err, _vars, ctx) => {
+        if (!isContextCurrent(ctx)) return;
+        setLastMutationError(err);
       },
     }),
   );
@@ -319,10 +342,8 @@ export function ProjectPortalDocumentRequestsPanel({
         setDownloadError(errorMessage(err));
       }
     } finally {
-      if (activeSelectionRef.current === dlCtx.selectionKey) {
-        downloadingIdsRef.current.delete(item.id);
-      }
-      if (isContextCurrent(dlCtx)) {
+      downloadingIdsRef.current.delete(item.id);
+      if (mountedRef.current) {
         setDownloadingIds((prev) => {
           if (!prev.has(item.id)) return prev;
           const next = new Set(prev);
@@ -333,7 +354,7 @@ export function ProjectPortalDocumentRequestsPanel({
     }
   };
 
-  const mutationError = createMutation.error ?? reviewMutation.error ?? deleteMutation.error;
+  const mutationError = lastMutationError;
   const isInitialLoading = initialData === undefined && listQuery.isPending;
 
   return (
