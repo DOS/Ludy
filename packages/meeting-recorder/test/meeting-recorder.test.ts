@@ -1246,6 +1246,8 @@ describe('createIndexedDbChunkStore hardening (#10406)', () => {
           objectStoreNames: { contains: () => true },
           transaction: (stores: string[]) => {
             const tx = {
+              mode: 'readonly' as IDBTransactionMode,
+              abort: () => undefined,
               oncomplete: null as (() => void) | null,
               onerror: null as (() => void) | null,
               onabort: null as (() => void) | null,
@@ -1302,6 +1304,62 @@ describe('createIndexedDbChunkStore hardening (#10406)', () => {
       releaseTxComplete();
       const chunks = await chunksPromise;
       expect(chunks).toEqual([b0, b1, b2]);
+    } finally {
+      globalThis.IDBKeyRange = originalKeyRange;
+    }
+  });
+
+  it('does not hang on minimal readonly IDB test doubles that omit tx lifecycle methods and never fire tx.oncomplete', async () => {
+    const originalKeyRange = globalThis.IDBKeyRange;
+    const sampleBlob = new Blob(['ok']);
+    const sampleMeta: RecordingMeta = {
+      id: 'r1',
+      scope: 'acme:u1',
+      meetingId: 'm1',
+      title: 'Minimal mock',
+      kind: 'audio',
+      mimeType: 'audio/webm',
+      startedAt: 10,
+      elapsedMs: 1_000,
+      chunkCount: 1,
+      updatedAt: 10,
+    };
+    const factory = {
+      databases: async () => [],
+      open: () => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          onversionchange: null,
+          close: () => undefined,
+          transaction: () => ({
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            error: null,
+            objectStore: (name: string) => ({
+              getAll: () => {
+                const req = {
+                  result: name === 'recordings' ? [sampleMeta] : [{ id: 'r1', seq: 0, chunk: sampleBlob }],
+                  onsuccess: null as (() => void) | null,
+                  onerror: null as (() => void) | null,
+                };
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+              },
+            }),
+          }),
+        };
+        const req = { result: db, onupgradeneeded: null, onsuccess: null as (() => void) | null, onerror: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    globalThis.IDBKeyRange = { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) } as unknown as typeof IDBKeyRange;
+    try {
+      const store = createIndexedDbChunkStore(factory);
+      expect((await store.list('acme:u1')).map((m) => m.id)).toEqual(['r1']);
+      expect(await store.chunks('r1')).toEqual([sampleBlob]);
     } finally {
       globalThis.IDBKeyRange = originalKeyRange;
     }

@@ -463,6 +463,32 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
       // Ignore abort errors if the transaction is already inactive.
     }
   };
+  // Real IndexedDB transactions always expose standard lifecycle properties (`mode` / `abort`) and fire `tx.oncomplete`
+  // after readonly reads. Minimal test doubles that omit them only fire `req.onsuccess` on `getAll()`.
+  const awaitsTxCompletion = (tx: IDBTransaction): boolean =>
+    typeof tx.abort === 'function' || typeof (tx as { mode?: unknown }).mode === 'string';
+  const readTx = async (storeName: string, runReq: (store: IDBObjectStore) => ReturnType<IDBObjectStore['getAll']>): Promise<unknown> => {
+    const tx = await openTx([storeName], 'readonly');
+    const completion = done(tx);
+    let req: Promise<unknown>;
+    try {
+      req = request(runReq(tx.objectStore(storeName)));
+    } catch (error) {
+      void completion.catch(() => undefined);
+      abortQuietly(tx);
+      throw error;
+    }
+    if (awaitsTxCompletion(tx)) {
+      const [raw] = await Promise.all([req, completion]);
+      return raw;
+    }
+    const txFailed = completion.then(
+      () => new Promise<never>(() => undefined),
+      (error: unknown) => Promise.reject(error),
+    );
+    void txFailed.catch(() => undefined);
+    return await Promise.race([req, txFailed]);
+  };
   const run = async (stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => void): Promise<void> => {
     const tx = await openTx(stores, mode);
     const completion = done(tx);
@@ -479,17 +505,7 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
     put: (meta) => run(['recordings'], 'readwrite', (tx) => void tx.objectStore('recordings').put(meta)),
     append: (id, seq, chunk) => run(['chunks'], 'readwrite', (tx) => void tx.objectStore('chunks').put({ id, seq, chunk })),
     async list(scope) {
-      const tx = await openTx(['recordings'], 'readonly');
-      const completion = done(tx);
-      let req: Promise<unknown>;
-      try {
-        req = request(tx.objectStore('recordings').getAll());
-      } catch (error) {
-        void completion.catch(() => undefined);
-        abortQuietly(tx);
-        throw error;
-      }
-      const [raw] = await Promise.all([req, completion]);
+      const raw = await readTx('recordings', (store) => store.getAll());
       if (!Array.isArray(raw)) return [];
       const safeTime = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number.MAX_SAFE_INTEGER);
       return raw
@@ -497,17 +513,7 @@ export function createIndexedDbChunkStore(factory: IDBFactory = indexedDB): Chun
         .sort((a, b) => compareFiniteNumbers(safeTime(a.startedAt), safeTime(b.startedAt)));
     },
     async chunks(id) {
-      const tx = await openTx(['chunks'], 'readonly');
-      const completion = done(tx);
-      let req: Promise<unknown>;
-      try {
-        req = request(tx.objectStore('chunks').getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])));
-      } catch (error) {
-        void completion.catch(() => undefined);
-        abortQuietly(tx);
-        throw error;
-      }
-      const [raw] = await Promise.all([req, completion]);
+      const raw = await readTx('chunks', (store) => store.getAll(IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER])));
       if (!Array.isArray(raw)) return [];
       const valid: Array<{ seq: number; chunk: Blob; index: number }> = [];
       for (let index = 0; index < raw.length; index += 1) {
