@@ -362,14 +362,9 @@ export function computeBranchAllocationPure(
     const allocAttendanceBonus = allocateVndByWeights(toMoney(lineAttendanceBonus), weights);
     const allocPerDayAllowance = allocateVndByWeights(toMoney(linePerDayAllowance), weights);
     const allocNet = allocateVndByWeights(toMoney(lineNet), weights);
-
-    // Keep per-bucket internal sum consistent with employer_cost when employer_cost == gross + ins + union,
-    // and allocate any residual difference (normally 0) via largest-remainder so total drift is strictly 0.
-    const componentTotal = lineGross.plus(lineBhxh).plus(lineBhyt).plus(lineBhtn).plus(lineUnion);
-    const residual = lineEmployerCost.minus(componentTotal);
-    const allocResidual = residual.isZero()
-      ? null
-      : allocateVndByWeights(toMoney(residual), weights);
+    // Allocate employerCost directly via largest-remainder so SUM(bucket.employerCost) === runEmployerCost
+    // unconditionally with exact 0 VND drift (even when employer_cost differs from gross + ins + union).
+    const allocEmployerCost = allocateVndByWeights(toMoney(lineEmployerCost), weights);
 
     for (const w of weights) {
       const b = getOrCreateBucket(buckets, w.key);
@@ -385,8 +380,7 @@ export function computeBranchAllocationPure(
       const bBonus = money(allocAttendanceBonus.get(w.key) ?? '0');
       const bPerDay = money(allocPerDayAllowance.get(w.key) ?? '0');
       const bNet = money(allocNet.get(w.key) ?? '0');
-      const bRes = allocResidual ? money(allocResidual.get(w.key) ?? '0') : money('0');
-      const bEmployerCost = nonNegVnd(bGross.plus(bBhxh).plus(bBhyt).plus(bBhtn).plus(bUnion).plus(bRes));
+      const bEmployerCost = money(allocEmployerCost.get(w.key) ?? '0');
 
       b.gross = b.gross.plus(bGross);
       b.bhxh = b.bhxh.plus(bBhxh);

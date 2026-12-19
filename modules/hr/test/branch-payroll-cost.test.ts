@@ -167,6 +167,34 @@ describe('HR Stage 39A S39A-2 branch payroll cost pure calculations (#10360)', (
     const hqBucket = result.buckets.find((b) => b.workLocationId === null);
     expect(hqBucket?.employerCostVnd).toBe('12300000');
     expect(hqBucket?.allocationMethod).toBe('home_location');
+
+    // Edge case: employerCostVnd < gross + insurance + union still allocates with strictly 0 VND drift
+    const lowerEmpCost = computeBranchAllocationPure([
+      {
+        employeeId: 'emp-edge',
+        homeLocationId: locQ1,
+        grossVnd: '10000000',
+        employerBhxhVnd: '1700000',
+        employerBhytVnd: '300000',
+        employerBhtnVnd: '100000',
+        employerUnionVnd: '200000',
+        overtimeVnd: '0',
+        attendanceBonusVnd: '0',
+        perDayAllowanceVnd: '0',
+        netVnd: '9000000',
+        employerCostVnd: '10000000',
+        hoursByLocation: new Map([
+          [locQ1, money('10')],
+          [locQ7, money('30')],
+          [locThuDuc, money('7')],
+        ]),
+      },
+    ]);
+    expect(lowerEmpCost.reconciliationDriftVnd).toBe('0');
+    const edgeSum = toMoney(
+      lowerEmpCost.buckets.reduce((acc, b) => acc.plus(money(b.employerCostVnd)), money('0')),
+    );
+    expect(edgeSum).toBe('10000000');
   });
 
   it('produces a formula-safe 3-sheet ExcelJS workbook neutralizing injection payloads in branch names', async () => {

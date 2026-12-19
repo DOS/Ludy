@@ -598,7 +598,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(rowA.nearMiss).toBe(false);
     expect(rowA.lateCount).toBe(1);
     expect(rowA.computedAttendanceBonus).toBe('1000000');
-    expect(rowA.workedDays).toBe('20');
+    expect(rowA.workedDays).toBe('20.00');
     expect(rowA.computedPerDayAllowanceTotal).toBe('1400000');
     expect(rowA.computedPerDayTaxExemptTotal).toBe('1200000');
     expect(rowA.computedPerDayTaxableTotal).toBe('200000');
@@ -628,96 +628,15 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       true,
     );
 
-    // 9. Manually override empB's attendanceBonus before syncing, then verify sync preserves empB's manual override
-    const augSheetBefore = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineB = augSheetBefore.lines.find((l) => l.employeeId === empB)!;
-    const lineBInputsBefore = zHrPayrollInputs.parse(lineB.inputs);
-
-    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
-      lineId: lineB.id,
-      inputs: {
-        ...lineBInputsBefore,
-        attendanceBonus: '950000',
-        attendanceBonusFromPolicy: false,
-      },
-    });
-
-    const syncRes1 = await o.exec<HrRunSyncAttendancePayResult>(
-      o.owner,
-      'hr.payroll.run.sync_attendance_pay',
-      { runId: augRun.runId },
-    );
-    expect(syncRes1.runId).toBe(augRun.runId);
-    expect(syncRes1.syncedAttendanceBonusLines).toBeGreaterThanOrEqual(1);
-    expect(syncRes1.syncedPerDayAllowanceLines).toBeGreaterThanOrEqual(2);
-    expect(syncRes1.skippedManualOverrideLines).toBe(1);
-    expect(syncRes1.branchAllocationCount).toBeGreaterThanOrEqual(2);
-
-    const augSheetAfter1 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineAInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empA)!.inputs);
-    const lineBInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empB)!.inputs);
-    const lineCInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empC)!.inputs);
-
-    expect(lineAInputs1.attendanceBonus).toBe('1000000');
-    expect(lineAInputs1.attendanceBonusFromPolicy).toBe(true);
-    expect(lineAInputs1.allowances.find((a) => a.code === 'lunch')).toMatchObject({
-      amount: '1400000',
-      exemptAmount: '1200000',
-      prorateWithBase: false,
-    });
-
-    // Manual override on empB preserved
-    expect(lineBInputs1.attendanceBonus).toBe('950000');
-    expect(lineBInputs1.attendanceBonusFromPolicy).toBe(false);
-    expect(lineCInputs1.attendanceBonus).toBe('0');
-
-    // Invalid resetManualOverridesForLineId rejected with 404 HR_LINE_NOT_FOUND
-    await expect(
-      o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', {
-        runId: augRun.runId,
-        resetManualOverridesForLineId: randomUUID(),
-      }),
-    ).rejects.toMatchObject({ code: 'HR_LINE_NOT_FOUND', status: 404 });
-
-    // Explicit reset overrides empB back to policy (800,000)
-    const syncRes2 = await o.exec<HrRunSyncAttendancePayResult>(
-      o.owner,
-      'hr.payroll.run.sync_attendance_pay',
-      { runId: augRun.runId, resetManualOverridesForLineId: lineB.id },
-    );
-    expect(syncRes2.syncedAttendanceBonusLines).toBe(1);
-    expect(syncRes2.skippedManualOverrideLines).toBe(0);
-    const augSheetAfter2 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
-    const lineBInputs2 = zHrPayrollInputs.parse(augSheetAfter2.lines.find((l) => l.employeeId === empB)!.inputs);
-    expect(lineBInputs2.attendanceBonus).toBe('800000');
-    expect(lineBInputs2.attendanceBonusFromPolicy).toBe(true);
-
-    // Sync on already-approved July run must fail with 409 HR_RUN_NOT_DRAFT
-    await expect(
-      o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', { runId: julRun.runId }),
-    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_DRAFT', status: 409 });
-
-    // Audit hygiene: zero raw VND amounts in audit_event for sync_attendance_pay
-    const syncAuditRows = (
-      await adminPool.query<{ detail: unknown }>(
-        `SELECT detail FROM ludy_kernel.audit_event
-          WHERE org_id = $1 AND action = 'hr.payroll.run.sync_attendance_pay'`,
-        [o.orgId],
-      )
-    ).rows;
-    expect(syncAuditRows.length).toBeGreaterThanOrEqual(2);
-    const syncAuditStr = JSON.stringify(syncAuditRows);
-    expect(syncAuditStr).not.toContain('1000000');
-    expect(syncAuditStr).not.toContain('1400000');
-    expect(syncAuditStr).not.toContain('800000');
-
-    // 10. Verify S39A-1 P2 follow-ups:
+    // 8b. Verify S39A-1 P2 follow-ups BEFORE attendance sync (standard-days basis when attendanceWorkedDays is unset):
     //     a) runImportTimekeeping refreshes per_worked_day catalog allowances when unpaidLeaveDays changes
+    const augSheetPreSync = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
+    const lineBPreSync = augSheetPreSync.lines.find((l) => l.employeeId === empB)!;
     await o.exec(o.owner, 'hr.payroll.run.import_timekeeping', {
       runId: augRun.runId,
       rows: [
         {
-          lineId: lineB.id,
+          lineId: lineBPreSync.id,
           unpaidLeaveDays: '2',
           daysNotEmployed: '0',
           nightHours: '0',
@@ -760,8 +679,112 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
         .allowances.find((a) => a.code === 'lunch')?.amount,
     ).toBe('950000');
 
-    // Re-sync attendance pay before checking branch cost so worked days / attendanceBonus reflect attendance
-    await o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', { runId: augRun.runId });
+    // Clear the temporary unpaid leave entries before attendance-pay preview/sync so attendance snapshot governs cleanly
+    const leaveRowsToClear = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_hr.payroll_leave_entry WHERE org_id = $1 AND month = '2026-08'`,
+        [o.orgId],
+      )
+    ).rows;
+    for (const lr of leaveRowsToClear) {
+      await o.exec(o.owner, 'hr.payroll.leave.delete', { entryId: lr.id });
+    }
+    await o.exec(o.owner, 'hr.payroll.run.sync_leave', { runId: augRun.runId });
+
+    // 9. Manually override empB's attendanceBonus before syncing, then verify sync preserves empB's manual override
+    const augSheetBefore = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
+    const lineB = augSheetBefore.lines.find((l) => l.employeeId === empB)!;
+    const lineBInputsBefore = zHrPayrollInputs.parse(lineB.inputs);
+
+    await o.exec(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: lineB.id,
+      inputs: {
+        ...lineBInputsBefore,
+        attendanceBonus: '950000',
+        attendanceBonusFromPolicy: false,
+      },
+    });
+
+    const syncRes1 = await o.exec<HrRunSyncAttendancePayResult>(
+      o.owner,
+      'hr.payroll.run.sync_attendance_pay',
+      { runId: augRun.runId },
+    );
+    expect(syncRes1.runId).toBe(augRun.runId);
+    expect(syncRes1.syncedAttendanceBonusLines).toBeGreaterThanOrEqual(1);
+    expect(syncRes1.syncedPerDayAllowanceLines).toBeGreaterThanOrEqual(2);
+    expect(syncRes1.skippedManualOverrideLines).toBe(1);
+    expect(syncRes1.branchAllocationCount).toBeGreaterThanOrEqual(2);
+
+    const augSheetAfter1 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
+    const lineAInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empA)!.inputs);
+    const lineBInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empB)!.inputs);
+    const lineCInputs1 = zHrPayrollInputs.parse(augSheetAfter1.lines.find((l) => l.employeeId === empC)!.inputs);
+
+    expect(lineAInputs1.attendanceBonus).toBe('1000000');
+    expect(lineAInputs1.attendanceBonusFromPolicy).toBe(true);
+    expect(lineAInputs1.attendanceWorkedDays).toBe('20.00');
+    expect(lineAInputs1.allowances.find((a) => a.code === 'lunch')).toMatchObject({
+      amount: '1400000',
+      exemptAmount: '1200000',
+      prorateWithBase: false,
+    });
+
+    // Manual override on empB preserved
+    expect(lineBInputs1.attendanceBonus).toBe('950000');
+    expect(lineBInputs1.attendanceBonusFromPolicy).toBe(false);
+    expect(lineCInputs1.attendanceBonus).toBe('0');
+
+    // Invalid resetManualOverridesForLineId rejected with 404 HR_LINE_NOT_FOUND
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', {
+        runId: augRun.runId,
+        resetManualOverridesForLineId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: 'HR_LINE_NOT_FOUND', status: 404 });
+
+    // Explicit reset overrides empB back to policy (800,000)
+    const syncRes2 = await o.exec<HrRunSyncAttendancePayResult>(
+      o.owner,
+      'hr.payroll.run.sync_attendance_pay',
+      { runId: augRun.runId, resetManualOverridesForLineId: lineB.id },
+    );
+    expect(syncRes2.syncedAttendanceBonusLines).toBe(1);
+    expect(syncRes2.skippedManualOverrideLines).toBe(0);
+    const augSheetAfter2 = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
+    const lineBInputs2 = zHrPayrollInputs.parse(augSheetAfter2.lines.find((l) => l.employeeId === empB)!.inputs);
+    expect(lineBInputs2.attendanceBonus).toBe('800000');
+    expect(lineBInputs2.attendanceBonusFromPolicy).toBe(true);
+
+    // 10. Order-of-operations invariance: running `hr.payroll.run.recalculate` AFTER `sync_attendance_pay`
+    //     MUST preserve attendance-derived workedDays (`attendanceWorkedDays`) and NOT revert lunch to standard workingDays!
+    await o.exec(o.owner, 'hr.payroll.run.recalculate', { runId: augRun.runId });
+    const afterRecalc = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', { runId: augRun.runId });
+    const lineAInputsRecalc = zHrPayrollInputs.parse(afterRecalc.lines.find((l) => l.employeeId === empA)!.inputs);
+    const lineBInputsRecalc = zHrPayrollInputs.parse(afterRecalc.lines.find((l) => l.employeeId === empB)!.inputs);
+    expect(lineAInputsRecalc.attendanceWorkedDays).toBe('20.00');
+    expect(lineAInputsRecalc.allowances.find((a) => a.code === 'lunch')?.amount).toBe('1400000');
+    expect(lineBInputsRecalc.attendanceWorkedDays).toBe('14.00');
+    expect(lineBInputsRecalc.allowances.find((a) => a.code === 'lunch')?.amount).toBe('700000');
+
+    // Sync on already-approved July run must fail with 409 HR_RUN_NOT_DRAFT
+    await expect(
+      o.exec(o.owner, 'hr.payroll.run.sync_attendance_pay', { runId: julRun.runId }),
+    ).rejects.toMatchObject({ code: 'HR_RUN_NOT_DRAFT', status: 409 });
+
+    // Audit hygiene: zero raw VND amounts in audit_event for sync_attendance_pay
+    const syncAuditRows = (
+      await adminPool.query<{ detail: unknown }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND action = 'hr.payroll.run.sync_attendance_pay'`,
+        [o.orgId],
+      )
+    ).rows;
+    expect(syncAuditRows.length).toBeGreaterThanOrEqual(2);
+    const syncAuditStr = JSON.stringify(syncAuditRows);
+    expect(syncAuditStr).not.toContain('1000000');
+    expect(syncAuditStr).not.toContain('1400000');
+    expect(syncAuditStr).not.toContain('800000');
 
     // 11. Employee self-service (`hr.self.attendance_pay.get`):
     //     staffA sees own MTD Chuyen can status, active policy thresholds, remaining margins,
@@ -770,7 +793,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       month: '2026-08',
     });
     expect(selfA.month).toBe('2026-08');
-    expect(selfA.metrics.workedDays).toBe('20');
+    expect(selfA.metrics.workedDays).toBe('20.00');
     expect(selfA.metrics.lateCount).toBe(1);
     expect(selfA.attendanceBonus?.policyScope).toBe('branch_department');
     expect(selfA.attendanceBonus?.bonusAmount).toBe('1000000');
@@ -794,7 +817,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     const selfBSep = await o.query<HrSelfAttendancePayResult>(o.staffB, 'hr.self.attendance_pay.get', {
       month: '2026-09',
     });
-    expect(selfBSep.metrics.unpaidLeaveDays).toBe('1');
+    expect(selfBSep.metrics.unpaidLeaveDays).toBe('1.00');
     expect(selfBSep.attendanceBonus?.qualified).toBe(false);
     expect(selfBSep.attendanceBonus?.failedReasons).toContain('unpaid_leave_exceeded');
 

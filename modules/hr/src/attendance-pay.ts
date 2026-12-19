@@ -614,7 +614,7 @@ export async function computeNearMissCountForEntity(
     .execute();
   if (policyRows.length === 0) return 0;
 
-  const [snapshots, empLocations] = await Promise.all([
+  const [snapshots, empMetaRows] = await Promise.all([
     computeMonthlyTimesheetSnapshots(ctx.trx, {
       orgId: ctx.orgId,
       legalEntityId,
@@ -622,22 +622,27 @@ export async function computeNearMissCountForEntity(
     }),
     ctx.trx
       .selectFrom('ludy_hr.payroll_employee')
-      .select(['id', 'home_location_id'])
+      .select(['id', 'home_location_id', 'department_id'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where('erased_at', 'is', null)
-      .where('status', '=', 'active')
       .execute(),
   ]);
   if (snapshots.length === 0) return 0;
 
-  const homeByEmp = new Map(empLocations.map((e) => [e.id, e.home_location_id ?? null]));
+  const metaByEmp = new Map(
+    empMetaRows.map((e) => [
+      e.id,
+      { homeLocationId: e.home_location_id ?? null, departmentId: e.department_id ?? null },
+    ]),
+  );
   let count = 0;
   for (const snap of snapshots) {
+    const empMeta = metaByEmp.get(snap.employeeId);
     const resolved = resolveEffectiveAttendanceBonusPolicy(
       policyRows as AttendanceBonusPolicyRow[],
-      homeByEmp.get(snap.employeeId) ?? null,
-      snap.departmentId,
+      empMeta?.homeLocationId ?? null,
+      empMeta ? empMeta.departmentId : snap.departmentId,
       month,
     );
     if (!resolved) continue;
@@ -784,6 +789,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
 
       let nextAllowances = existing.allowances;
       let nextAllowancesFromCatalog = existing.allowancesFromCatalog;
+      let nextAttendanceWorkedDays = existing.attendanceWorkedDays;
       let allowancesSkipped = false;
       const catalogList = catalogAllowancesByEmp.get(line.employee_id);
       const hasPerDayCatalog =
@@ -795,6 +801,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
         if (hasPerDayCatalog || hadPerDayExisting) {
           nextAllowances = catalogList ?? [];
           nextAllowancesFromCatalog = true;
+          nextAttendanceWorkedDays = workedDaysByEmployee.get(line.employee_id) ?? null;
         }
       } else if (hasPerDayCatalog || hadPerDayExisting) {
         allowancesSkipped = true;
@@ -809,6 +816,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
         nextAttendanceBonusFromPolicy !== existing.attendanceBonusFromPolicy;
       const allowancesChanged =
         nextAllowancesFromCatalog !== existing.allowancesFromCatalog ||
+        nextAttendanceWorkedDays !== existing.attendanceWorkedDays ||
         JSON.stringify(nextAllowances) !== JSON.stringify(existing.allowances);
 
       if (!bonusChanged && !allowancesChanged) {
@@ -823,6 +831,7 @@ export const hrPayrollRunSyncAttendancePay = defineCommand({
         attendanceBonusFromPolicy: nextAttendanceBonusFromPolicy,
         allowances: nextAllowances,
         allowancesFromCatalog: nextAllowancesFromCatalog,
+        ...(nextAttendanceWorkedDays !== undefined ? { attendanceWorkedDays: nextAttendanceWorkedDays } : {}),
       });
 
       updates.push({
@@ -881,12 +890,24 @@ export const hrSelfAttendancePayGet = defineQuery({
     const start = monthStart(month);
     const end = monthEnd(month);
 
-    const [empLocRow, logRows, shiftRows, leaveRows, policyRows, perDayRows] = await Promise.all([
+    // Note: `computeMonthlyTimesheetSnapshots` reads owner/admin-only RLS tables (`payroll_leave_entry`, draft `payroll_run`),
+    // so `hr.self.attendance_pay.get` reads only member-scoped tables directly. `payroll_run` returns `working_days`
+    // under member RLS once approved/paid/closed and falls back to `HR_DEFAULT_WORKING_DAYS` while draft/absent.
+    const [empLocRow, visibleRunRow, logRows, shiftRows, leaveRows, policyRows, perDayRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_hr.payroll_employee')
         .select(['home_location_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', selfEmp.id)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['working_days'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', selfEmp.legal_entity_id)
+        .where('month', '=', month)
+        .orderBy('created_at', 'desc')
+        .limit(1)
         .executeTakeFirst(),
       ctx.trx
         .selectFrom('ludy_hr.attendance_log')
@@ -1142,7 +1163,9 @@ export const hrSelfAttendancePayGet = defineQuery({
       employeeId: selfEmp.id,
       legalEntityId: selfEmp.legal_entity_id,
       metrics: {
-        standardDays: money(HR_DEFAULT_WORKING_DAYS).toDecimalPlaces(2).toFixed(2),
+        standardDays: money(visibleRunRow?.working_days ?? HR_DEFAULT_WORKING_DAYS)
+          .toDecimalPlaces(2)
+          .toFixed(2),
         workedDays: workedDaysStr,
         paidLeaveDays: paidLeaveStr,
         unpaidLeaveDays: unpaidLeaveStr,

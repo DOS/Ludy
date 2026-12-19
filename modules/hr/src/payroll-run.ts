@@ -918,12 +918,17 @@ export function sameAllowanceEntries(
 export function effectiveWorkedDaysForAllowances(
   standardWorkingDays: string,
   inputs: {
+    attendanceWorkedDays?: string | null | undefined;
     unpaidLeaveDays?: string | undefined;
     daysNotEmployed?: string | undefined;
     sicknessBhxhDays?: string | undefined;
     maternityBhxhDays?: string | undefined;
   },
 ): string {
+  if (inputs.attendanceWorkedDays !== undefined && inputs.attendanceWorkedDays !== null) {
+    const att = money(inputs.attendanceWorkedDays);
+    return att.isNegative() ? '0' : att.toFixed();
+  }
   const worked = money(standardWorkingDays)
     .minus(inputs.unpaidLeaveDays ?? '0')
     .minus(inputs.daysNotEmployed ?? '0')
@@ -1679,6 +1684,10 @@ export const lineInputsSet = defineCommand({
       input.inputs.offboardingSeverance === undefined
         ? existing.offboardingSeverance
         : input.inputs.offboardingSeverance;
+    const attendanceWorkedDays =
+      input.inputs.attendanceWorkedDays === undefined
+        ? existing.attendanceWorkedDays
+        : input.inputs.attendanceWorkedDays;
     let nextAllowances = input.inputs.allowances;
     const leaveDaysChanged =
       input.inputs.unpaidLeaveDays !== existing.unpaidLeaveDays ||
@@ -1691,6 +1700,7 @@ export const lineInputsSet = defineCommand({
       existing.allowances.some((a) => a.calcBasis === 'per_worked_day')
     ) {
       const workedDays = effectiveWorkedDaysForAllowances(run.working_days, {
+        attendanceWorkedDays,
         unpaidLeaveDays: input.inputs.unpaidLeaveDays,
         daysNotEmployed: input.inputs.daysNotEmployed,
         sicknessBhxhDays,
@@ -1711,6 +1721,7 @@ export const lineInputsSet = defineCommand({
     const nextInputs = zHrPayrollInputs.parse({
       ...input.inputs,
       allowances: nextAllowances,
+      ...(attendanceWorkedDays !== undefined ? { attendanceWorkedDays } : {}),
       overtime,
       contractTermMonths,
       leaveCategory,
@@ -1840,6 +1851,7 @@ export const runImportTimekeeping = defineCommand({
         perDayRefreshWorkedDays.set(
           line.employee_id,
           effectiveWorkedDaysForAllowances(payRun.working_days, {
+            attendanceWorkedDays: existing.attendanceWorkedDays,
             unpaidLeaveDays: row.unpaidLeaveDays,
             daysNotEmployed: row.daysNotEmployed,
             sicknessBhxhDays: existing.sicknessBhxhDays,
@@ -2133,6 +2145,7 @@ export const runSyncLeave = defineCommand({
         perDayRefreshWorkedDays.set(
           line.employee_id,
           effectiveWorkedDaysForAllowances(payRun.working_days, {
+            attendanceWorkedDays: existing.attendanceWorkedDays,
             unpaidLeaveDays: nextUnpaidDays,
             daysNotEmployed: existing.daysNotEmployed,
             sicknessBhxhDays: nextSickness.days,
@@ -2417,6 +2430,7 @@ export async function syncEmployeeDraftPayrollLeave(
     existing.allowances.some((a) => a.calcBasis === 'per_worked_day')
   ) {
     const workedDays = effectiveWorkedDaysForAllowances(payRun.working_days, {
+      attendanceWorkedDays: existing.attendanceWorkedDays,
       unpaidLeaveDays: nextUnpaid.days,
       daysNotEmployed: existing.daysNotEmployed,
       sicknessBhxhDays: nextSickness.days,
