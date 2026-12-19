@@ -3,10 +3,10 @@
 // Recorder-only; requires zero transcript segments and non-empty, unredacted typed notes; returns only numbered note lines, language, and attendee display names (names only).
 // Never touches Vy output sinks; counts/IDs only in audit. The run stores its checked proposal in its own private result and the apply (summary.ts) copies it (#5884).
 import { createHash } from 'node:crypto';
-import { sql } from 'kysely';
 import {
   ITEM_TEXT_MAX,
   NOTES_MINUTES_LINES_MAX,
+  REDACTION_MARK_BY_KIND,
   zMeetingRef,
   zNotesMinutesFacts,
   zNotesMinutesStarted,
@@ -19,16 +19,30 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { vyReason } from './ask.ts';
 import { hasRedactedMinutes } from './catch-up.ts';
 import { attendeeNames } from './speaker.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 export const NOTES_MINUTES_FEATURE = 'meetings.notes_minutes';
 
 const ERASED_NOTE_MARK = '[đã xóa]';
+const ATTENDEES_MAX = 100;
+const NOTE_LINE_BREAK_RE = /\r\n|\r|\n|\u2028|\u2029/;
+const INLINE_CONTROL_WS_RE = /[\t\v\f\u0085]+/g;
+const CONTROL_AND_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+const FORMAT_CHARS_RE = /\p{Cf}+/gu;
+const WHITESPACE_RE = /[\s\u0085\u2028\u2029]+/gu;
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const NORMALIZED_REDACTION_MARKS: readonly string[] = [
+  ...Object.values(REDACTION_MARK_BY_KIND).map((mark) => mark.normalize('NFC').toLowerCase()),
+  ERASED_NOTE_MARK.normalize('NFC').toLowerCase(),
+];
 
 export function splitNoteLines(body: string): string[] {
   const lines: string[] = [];
-  for (const raw of body.split(/\r?\n/)) {
-    const trimmed = raw.trim();
+  for (const raw of body.split(NOTE_LINE_BREAK_RE)) {
+    const trimmed = raw
+      .replace(INLINE_CONTROL_WS_RE, ' ')
+      .replace(CONTROL_AND_FORMAT_RE, '')
+      .trim();
     if (trimmed === '') continue;
     lines.push(trimmed);
     if (lines.length >= NOTES_MINUTES_LINES_MAX) break;
@@ -37,7 +51,64 @@ export function splitNoteLines(body: string): string[] {
 }
 
 export function hasRedactedNotes(body: string): boolean {
-  return hasRedactedMinutes([body]) || body.includes(ERASED_NOTE_MARK);
+  const normalized = body.normalize('NFC').replace(FORMAT_CHARS_RE, '').toLowerCase();
+  return hasRedactedMinutes([body]) || NORMALIZED_REDACTION_MARKS.some((mark) => normalized.includes(mark));
+}
+
+function truncateCodePointSafe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  if (value.length <= maxUnits) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out.trimEnd();
+}
+
+export function sanitizeAttendeeNames(
+  names: readonly string[],
+  maxUnits = ITEM_TEXT_MAX,
+  maxCount = ATTENDEES_MAX,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of names) {
+    const cleaned = raw
+      .normalize('NFC')
+      .replace(LONE_SURROGATE_RE, '')
+      .replace(WHITESPACE_RE, ' ')
+      .replace(CONTROL_AND_FORMAT_RE, '')
+      .replace(/\s+/gu, ' ')
+      .trim();
+    const bounded = truncateCodePointSafe(cleaned, maxUnits);
+    if (bounded === '') continue;
+    const key = bounded.normalize('NFC').toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(bounded);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+export function assertVyReasonAllowed(vy: string | null): void {
+  if (vy === null) return;
+  switch (vy) {
+    case 'off':
+      throw new DomainError('NOTES_MINUTES_OFF', 422, 'Vy notes minutes is turned off for this workspace');
+    case 'forbidden':
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    case 'paused':
+    case 'budget':
+      throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    default:
+      throw new DomainError('NOTES_MINUTES_OFF', 422, 'Vy notes minutes is not available right now');
+  }
+}
+
+async function assertVyAllowed(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<void> {
+  assertVyReasonAllowed(await vyReason(ctx));
 }
 
 interface NotesMinutesLoaded {
@@ -79,11 +150,12 @@ export async function loadNotesMinutesState(
 
   const seg = await ctx.trx
     .selectFrom('ludy_meetings.transcript_segment')
-    .select(sql<string>`count(*)::text`.as('n'))
+    .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
-    .executeTakeFirstOrThrow();
-  const hasTranscript = Number(seg.n) > 0;
+    .limit(1)
+    .executeTakeFirst();
+  const hasTranscript = seg !== undefined;
 
   const noteRow = await ctx.trx
     .selectFrom('ludy_meetings.meeting_note')
@@ -94,13 +166,29 @@ export async function loadNotesMinutesState(
   const noteBody = noteRow?.body ?? '';
   const noteLines = splitNoteLines(noteBody);
   const redacted = hasRedactedNotes(noteBody);
-  const publishedResult = await ctx.trx.selectFrom('ludy_meetings.meeting_result').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('stage', '=', 'published').executeTakeFirst();
-  const publishedItem = publishedResult ? undefined : await ctx.trx.selectFrom('ludy_meetings.action_item').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', meetingId).where('stage', '=', 'published').executeTakeFirst();
+  const publishedResult = await ctx.trx
+    .selectFrom('ludy_meetings.meeting_result')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('meeting_id', '=', meetingId)
+    .where('stage', '=', 'published')
+    .limit(1)
+    .executeTakeFirst();
+  const publishedItem = publishedResult
+    ? undefined
+    : await ctx.trx
+        .selectFrom('ludy_meetings.action_item')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', meetingId)
+        .where('stage', '=', 'published')
+        .limit(1)
+        .executeTakeFirst();
   const published = publishedResult !== undefined || publishedItem !== undefined;
 
   let language: 'vi' | 'en' = 'vi';
   let attendees: string[] = [];
-  if (withAttendees && !hasTranscript && noteLines.length > 0 && !redacted) {
+  if (withAttendees && !hasTranscript && noteLines.length > 0 && !redacted && !published) {
     const meta = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select('language')
@@ -108,10 +196,7 @@ export async function loadNotesMinutesState(
       .where('id', '=', meetingId)
       .executeTakeFirst();
     if (meta?.language === 'en') language = 'en';
-    attendees = (await attendeeNames(ctx, meetingId, meeting.recorder_user_id))
-      .map((a) => a.name.trim().slice(0, ITEM_TEXT_MAX))
-      .filter((n) => n !== '')
-      .slice(0, 100);
+    attendees = sanitizeAttendeeNames((await attendeeNames(ctx, meetingId, meeting.recorder_user_id)).map((a) => a.name));
   }
 
   return {
@@ -184,6 +269,7 @@ export const notesMinutesFacts = defineQuery({
   handler: async (ctx, input): Promise<NotesMinutesFacts> => {
     const state = await loadNotesMinutesState(ctx, input.meetingId, true);
     assertReadyState(state);
+    await assertVyAllowed(ctx);
     return zNotesMinutesFacts.parse({
       meetingId: input.meetingId,
       language: state.language,
@@ -203,12 +289,16 @@ export const notesMinutesStart = defineCommand({
   input: zMeetingRef,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NotesMinutesStarted> => {
+    const userId = userOf(ctx.actor);
+    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    if (meeting.recorder_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can draft minutes from notes');
+    }
+    // Serialize start checks and run creation against concurrent publish, redaction, note edits, or transcript ingest.
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const state = await loadNotesMinutesState(ctx, input.meetingId, false);
     assertReadyState(state);
-    const vy = await vyReason(ctx);
-    if (vy === 'off') throw new DomainError('NOTES_MINUTES_OFF', 422, 'Vy notes minutes is turned off for this workspace');
-    if (vy === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
-    if (vy === 'paused' || vy === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    await assertVyAllowed(ctx);
     let run: { runId: string };
     try {
       run = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
