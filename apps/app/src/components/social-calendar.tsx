@@ -43,6 +43,7 @@ import { DateInput } from './date-input.tsx';
 import { PlatformBrandIcon } from './platform-brand-icon.tsx';
 import { TimeInput } from './time-input.tsx';
 import { UnansweredComments, UnansweredProvider } from './social-unanswered.tsx';
+import { PostPerformanceProvider, SocialPostPerformancePreview } from './social-post-performance-preview.tsx';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
@@ -486,6 +487,8 @@ export function Chip({
   );
   const text = groupText(group, t('emptyText'));
   const uniqueProviders = condensed ? [...new Set(group.items.map((i) => i.v.provider))] : [];
+  const hasPublished = group.items.some((i) => i.v.status === 'published');
+  const perfMode = condensed ? 'chip-condensed' : 'chip-month';
   // Two lines in grid cells, or a compact stacked card with channel brand icons in condensed week mode (#9891).
   const textBody = condensed ? (
     <>
@@ -510,6 +513,11 @@ export function Chip({
       <span className="block">
         <UnansweredComments postId={group.post.id} />
       </span>
+      {picked !== null && hasPublished && (
+        <span className="mt-0.5 block">
+          <SocialPostPerformancePreview post={group.post} slug={slug} names={names} mode={perfMode} interactive={false} />
+        </span>
+      )}
     </>
   ) : (
     <>
@@ -529,6 +537,11 @@ export function Chip({
       <span className="block">
         <UnansweredComments postId={group.post.id} />
       </span>
+      {picked !== null && hasPublished && (
+        <span className="mt-0.5 block">
+          <SocialPostPerformancePreview post={group.post} slug={slug} names={names} mode={perfMode} interactive={false} />
+        </span>
+      )}
     </>
   );
   const content =
@@ -593,7 +606,10 @@ export function Chip({
       <TooltipContent>{detailText}</TooltipContent>
     </Tooltip>
   );
-  if (!onPlan) {
+  const performancePreview = hasPublished ? (
+    <SocialPostPerformancePreview post={group.post} slug={slug} names={names} mode={perfMode} className="w-fit max-w-full" />
+  ) : null;
+  if (!onPlan && !performancePreview) {
     return (
       <>
         {link}
@@ -603,27 +619,41 @@ export function Chip({
       </>
     );
   }
+  if (!onPlan) {
+    return (
+      <div className="group/chip space-y-0.5">
+        {link}
+        <span id={descId} className="sr-only">
+          {detailText}
+        </span>
+        {performancePreview}
+      </div>
+    );
+  }
   return (
-    <div className={cn('group/chip flex gap-0.5', activeDensity === 'wide' ? 'items-start' : 'items-center')}>
-      {link}
-      <span id={descId} className="sr-only">
-        {detailText}
-      </span>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              onClick={onPlan}
-              aria-label={t(`calendar.${menu}Of`, { text })}
-              className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
-            />
-          }
-        >
-          <MoreHorizontalIcon className="size-3.5" />
-        </TooltipTrigger>
-        <TooltipContent>{t(`calendar.${menu}`)}</TooltipContent>
-      </Tooltip>
+    <div className="group/chip space-y-0.5">
+      <div className={cn('flex gap-0.5', activeDensity === 'wide' ? 'items-start' : 'items-center')}>
+        {link}
+        <span id={descId} className="sr-only">
+          {detailText}
+        </span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                onClick={onPlan}
+                aria-label={t(`calendar.${menu}Of`, { text })}
+                className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1 text-xs text-subtle-foreground opacity-0 group-hover/chip:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:opacity-100 max-md:min-h-11 max-md:min-w-11"
+              />
+            }
+          >
+            <MoreHorizontalIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent>{t(`calendar.${menu}`)}</TooltipContent>
+        </Tooltip>
+      </div>
+      {performancePreview}
     </div>
   );
 }
@@ -1051,6 +1081,7 @@ export function DayDialog({
                         </li>
                       ))}
                     </ul>
+                    <SocialPostPerformancePreview post={g.post} slug={slug} names={names} mode="default" />
                     {actions(g, text)}
                   </li>
                 );
@@ -1652,6 +1683,7 @@ export function SocialCalendar({
 
   return (
     <UnansweredProvider posts={posts.data ?? NO_POSTS}>
+    <PostPerformanceProvider slug={slug} posts={posts.data ?? NO_POSTS}>
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" className="max-md:min-h-11 max-md:min-w-11" onClick={() => shift(-1)} aria-label={t('calendar.previous')}>
@@ -2263,6 +2295,7 @@ export function SocialCalendar({
         </DayDialog>
       )}
     </div>
+    </PostPerformanceProvider>
     </UnansweredProvider>
   );
 }

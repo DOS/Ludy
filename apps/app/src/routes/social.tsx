@@ -26,6 +26,7 @@ import { PEXELS_URL, StockCredit, StockPhotoSearch, pexelsHref, useStockPhotosEn
 import { SocialBoard } from '../components/social-board.tsx';
 import { OpenComments } from '../components/social-activity.tsx';
 import { UnansweredComments, UnansweredProvider } from '../components/social-unanswered.tsx';
+import { PostPerformanceProvider, SocialPostPerformancePreview } from '../components/social-post-performance-preview.tsx';
 import { useChannelScope } from '../components/social-channel-access.tsx';
 import { SocialCalendar } from '../components/social-calendar.tsx';
 import { SavedViews } from '../components/social-saved-views.tsx';
@@ -100,23 +101,24 @@ function ChannelChips({ post, names }: { post: Post; names: Map<string, string> 
 export function PostRow({ post, slug, names, labels, right }: { post: Post; slug: string; names: Map<string, string>; labels: readonly SocialLabel[]; right?: string }) {
   const t = useTranslations('social');
   return (
-    <Link
-      to="/$slug/social/$id"
-      params={{ slug, id: post.id }}
-      className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3 transition-colors hover:border-ring/60 sm:flex-row sm:items-center sm:justify-between"
-    >
-      <div className="min-w-0 space-y-1.5">
+    <div className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3 transition-colors hover:border-ring/60 sm:flex-row sm:items-center sm:justify-between">
+      <Link
+        to="/$slug/social/$id"
+        params={{ slug, id: post.id }}
+        className="block min-w-0 flex-1 space-y-1.5 rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
         <p className="line-clamp-2 text-sm [overflow-wrap:anywhere] text-foreground">{excerpt(post.body) || <span className="text-subtle-foreground">{t('emptyText')}</span>}</p>
         <ChannelChips post={post} names={names} />
         <PostLabels ids={post.labelIds} labels={labels} />
-      </div>
-      <div className="flex shrink-0 items-center gap-2">
+      </Link>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <SocialPostPerformancePreview post={post} slug={slug} names={names} mode="default" />
         <OpenComments count={post.openComments} />
         <UnansweredComments postId={post.id} />
         {isOverdue(post, Date.now()) && <Badge variant="destructive">{t('assign.overdue')}</Badge>}
         {right && <span className="text-xs text-subtle-foreground tabular-nums">{right}</span>}
       </div>
-    </Link>
+    </div>
   );
 }
 
@@ -1087,6 +1089,7 @@ export function SocialPage() {
                   />
                 ) : (
                   <UnansweredProvider posts={rows}>
+                  <PostPerformanceProvider slug={slug} posts={rows}>
                   <div className="space-y-2">
                     {listActions.length > 0 && (
                       <>
@@ -1108,6 +1111,7 @@ export function SocialPage() {
                       </div>
                     ))}
                   </div>
+                  </PostPerformanceProvider>
                   </UnansweredProvider>
                 )}
                 {list.hasNextPage && (

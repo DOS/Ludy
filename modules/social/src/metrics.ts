@@ -4,7 +4,7 @@
 // does not report is absent, never zero.
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { vietnamToday, zId } from '@ludy/kernel-contract';
+import { SOCIAL_POST_METRICS_MAX, vietnamToday, zId, type SocialPostPerformance, type SocialPostPerformanceVariant } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { AVERAGE_METRIC_NAMES, METRIC_NAMES, POST_METRIC_NAMES, REEL_METRIC_NAMES, STORY_METRIC_NAMES, postTypeOf, type PostType, type Publisher } from '@ludy/channel';
 import type { Db } from '@ludy/db';
@@ -17,8 +17,8 @@ import { runAutoReply } from './auto-reply.ts';
 import { runRepost } from './repost.ts';
 import { autoReplyOf, repostRuleOf } from './domain/channels.ts';
 import { csvCell } from './domain/csv.ts';
-import { ENGAGEMENT_RATE_BASES, addRateBases, engagementRate, engagementRatePercent, type RateBases } from './domain/engagement-rate.ts';
-import { GOAL_ENGAGEMENT_COUNTS } from './domain/goals.ts';
+import { ENGAGEMENT_RATE_BASES, addRateBases, engagementRate, engagementRateOf, engagementRatePercent, type RateBases } from './domain/engagement-rate.ts';
+import { GOAL_ENGAGEMENT_COUNTS, goalEngagement } from './domain/goals.ts';
 import { STORY_EXPIRED_KEY, STORY_FINAL_KEY, storyCapture } from './domain/story-metrics.ts';
 import { channelScope, connectionInScope, type ChannelScope } from './channel-access.ts';
 import { OUTPERFORM_AFTER_HOURS } from './domain/outperform.ts';
@@ -143,6 +143,140 @@ export const metricsSummary = defineQuery({
   input: z.object({ days: z.number().int().min(1).max(365).optional(), postId: zId.optional(), labelId: zId.optional() }),
   access: ALL,
   handler: async (ctx, input): Promise<MetricsRow[]> => (await latestMetrics(ctx.trx, ctx.orgId, input, SUMMARY_LIMIT, await channelScope(ctx))).map(({ text: _text, signature: _signature, ...row }) => row),
+});
+
+function cleanNumericMetrics(raw: unknown): Record<string, number> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) out[key] = value;
+  }
+  return out;
+}
+
+function sumOptionalMetric(variants: readonly { metrics: Readonly<Record<string, number>> }[], key: string): number | null {
+  let sum = 0;
+  let seen = false;
+  for (const variant of variants) {
+    const value = variant.metrics[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      sum += value;
+      seen = true;
+    }
+  }
+  return seen ? Math.round(sum) : null;
+}
+
+// Batched per-post and per-variant latest metrics + short-link clicks for Calendar, Posts, and Board (#10272).
+// Strictly enforces org_id and channelScope so channel-restricted members never receive out-of-scope data.
+export const metricsForPosts = defineQuery({
+  name: 'social.metrics.for_posts',
+  input: z.strictObject({ postIds: z.array(zId).min(1).max(SOCIAL_POST_METRICS_MAX) }),
+  access: ALL,
+  handler: async (ctx, input): Promise<SocialPostPerformance[]> => {
+    const uniquePostIds = [...new Set(input.postIds)];
+    const scope = await channelScope(ctx);
+    const { rows } = await sql<{
+      variant_id: string;
+      post_id: string;
+      provider: string;
+      channel_connection_id: string;
+      channel_name: string | null;
+      outperforming: boolean;
+      metrics: Record<string, unknown> | null;
+      captured_at: Date | null;
+    }>`
+      SELECT v.id AS variant_id,
+             v.post_id,
+             v.provider,
+             v.channel_connection_id,
+             c.display_name AS channel_name,
+             (v.outperform_notified_at IS NOT NULL) AS outperforming,
+             s.metrics,
+             s.captured_at
+      FROM ludy_social.post_variant v
+      LEFT JOIN ludy_kernel.channel_connection c
+        ON c.org_id = v.org_id AND c.id = v.channel_connection_id
+      LEFT JOIN LATERAL (
+        SELECT m.metrics, m.captured_at
+        FROM ludy_social.metric_snapshot m
+        WHERE m.org_id = v.org_id AND m.variant_id = v.id
+        ORDER BY (m.metrics = '{}'::jsonb), m.captured_at DESC
+        LIMIT 1
+      ) s ON true
+      WHERE v.org_id = ${ctx.orgId}
+        AND v.post_id = ANY(${uniquePostIds}::uuid[])
+        AND v.status = 'published'
+        AND ${connectionInScope(scope, 'v.channel_connection_id')}
+      ORDER BY v.post_id, v.position, v.id`.execute(ctx.trx);
+    if (rows.length === 0) return [];
+
+    const variantIds = rows.map((r) => r.variant_id);
+    const { rows: clickRows } = await sql<{ variant_id: string; clicks: string }>`
+      SELECT l.variant_id,
+             coalesce(sum(c.clicks), 0) AS clicks
+      FROM ludy_social.short_link l
+      LEFT JOIN ludy_social.short_link_click c
+        ON c.org_id = l.org_id AND c.short_link_id = l.id
+      WHERE l.org_id = ${ctx.orgId}
+        AND l.post_id = ANY(${uniquePostIds}::uuid[])
+        AND l.variant_id = ANY(${variantIds}::uuid[])
+      GROUP BY l.variant_id`.execute(ctx.trx);
+    const clicksByVariant = new Map(clickRows.map((r) => [r.variant_id, Math.round(Number(r.clicks))] as const));
+
+    const byPost = new Map<string, SocialPostPerformanceVariant[]>();
+    for (const r of rows) {
+      const metrics = cleanNumericMetrics(r.metrics);
+      const hasVariantMetrics = Object.keys(metrics).length > 0;
+      const variant: SocialPostPerformanceVariant = {
+        variantId: r.variant_id,
+        connectionId: r.channel_connection_id,
+        provider: r.provider,
+        channelName: r.channel_name ?? '',
+        outperforming: Boolean(r.outperforming),
+        metrics,
+        shortLinkClicks: clicksByVariant.get(r.variant_id) ?? null,
+        capturedAt: hasVariantMetrics && r.captured_at ? r.captured_at.toISOString() : null,
+      };
+      const list = byPost.get(r.post_id);
+      if (list) list.push(variant);
+      else byPost.set(r.post_id, [variant]);
+    }
+
+    const results: SocialPostPerformance[] = [];
+    for (const postId of uniquePostIds) {
+      const variants = byPost.get(postId);
+      if (!variants || variants.length === 0) continue;
+      const linked = variants.filter((v) => v.shortLinkClicks !== null);
+      const shortLinkClicks = linked.length === 0 ? null : linked.reduce((sum, v) => sum + (v.shortLinkClicks ?? 0), 0);
+      const engaged = variants.map((v) => goalEngagement(v.metrics)).filter((n): n is number => n !== null);
+      const engagement = engaged.length === 0 ? null : Math.round(engaged.reduce((sum, n) => sum + n, 0));
+      let capturedAt: string | null = null;
+      for (const v of variants) {
+        if (v.capturedAt && (capturedAt === null || v.capturedAt > capturedAt)) capturedAt = v.capturedAt;
+      }
+      const hasMetrics = variants.some((v) => Object.keys(v.metrics).length > 0) || (shortLinkClicks !== null && shortLinkClicks > 0);
+      results.push({
+        postId,
+        impressions: sumOptionalMetric(variants, 'impressions'),
+        reach: sumOptionalMetric(variants, 'reach'),
+        views: sumOptionalMetric(variants, 'views'),
+        reactions: sumOptionalMetric(variants, 'reactions'),
+        comments: sumOptionalMetric(variants, 'comments'),
+        shares: sumOptionalMetric(variants, 'shares'),
+        saves: sumOptionalMetric(variants, 'saves'),
+        clicks: sumOptionalMetric(variants, 'clicks'),
+        shortLinkClicks,
+        engagement,
+        engagementRate: engagementRateOf(variants.map((v) => v.metrics)),
+        outperforming: variants.some((v) => v.outperforming),
+        capturedAt,
+        hasMetrics,
+        variants,
+      });
+    }
+    return results;
+  },
 });
 
 // What the screens show at most, and what one export holds at most (it says when it was cut).
@@ -530,7 +664,7 @@ export const metricsInsights = defineQuery({
 });
 
 export const metricsCommands = [metricsRecord, metricsExport];
-export const metricsQueries = [metricsTarget, metricsSummary, metricsTotals, metricsInsights];
+export const metricsQueries = [metricsTarget, metricsSummary, metricsForPosts, metricsTotals, metricsInsights];
 
 interface MetricsTarget {
   connectionId: string;

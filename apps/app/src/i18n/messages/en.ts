@@ -33775,6 +33775,27 @@ export const en = {
       line: 'Engagement rate: {rate}',
       inline: 'engagement rate {rate}',
     },
+    // Quick per-post performance preview and top-performing indicator (#10272).
+    postPerformance: {
+      topBadge: 'Top',
+      topHint: 'Reached at least 2x the channel median engagement.',
+      title: 'Post performance',
+      engagement: 'Engagement',
+      shortLinkClicks: 'Short link clicks',
+      byChannel: 'By channel',
+      pending: 'No metrics yet',
+      pendingHint: 'Performance metrics update automatically a few hours after publishing.',
+      updatedAt: 'Updated {when}',
+      viewPost: 'View post details',
+      viewReports: 'Open reports',
+      openLabel: 'View post performance: {summary}',
+      openPendingLabel: 'View post performance status (no metrics yet)',
+      reachShort: '{value} reach',
+      viewsShort: '{value} views',
+      impressionsShort: '{value} impressions',
+      engagementShort: '{value} engagement',
+      rateShort: 'ER {rate}',
+    },
     // Who follows a channel (#1146), on the Metrics tab and in the client report.
     audience: {
       title: 'Followers',

@@ -33799,6 +33799,27 @@ export const vi = {
       line: 'Tỷ lệ tương tác: {rate}',
       inline: 'tỷ lệ tương tác {rate}',
     },
+    // Quick per-post performance preview and top-performing indicator (#10272).
+    postPerformance: {
+      topBadge: 'Nổi bật',
+      topHint: 'Bài đăng đạt tương tác cao gấp đôi mức trung vị của kênh.',
+      title: 'Hiệu suất bài đăng',
+      engagement: 'Tương tác',
+      shortLinkClicks: 'Lượt bấm liên kết rút gọn',
+      byChannel: 'Theo từng kênh',
+      pending: 'Chưa có số liệu',
+      pendingHint: 'Số liệu hiệu suất sẽ tự động cập nhật vài giờ sau khi đăng.',
+      updatedAt: 'Cập nhật lúc {when}',
+      viewPost: 'Xem chi tiết bài đăng',
+      viewReports: 'Mở báo cáo',
+      openLabel: 'Xem hiệu suất bài đăng: {summary}',
+      openPendingLabel: 'Xem trạng thái hiệu suất bài đăng (chưa có số liệu)',
+      reachShort: '{value} tiếp cận',
+      viewsShort: '{value} lượt xem',
+      impressionsShort: '{value} hiển thị',
+      engagementShort: '{value} tương tác',
+      rateShort: 'ER {rate}',
+    },
     // Who follows a channel (#1146), on the Metrics tab and in the client report.
     audience: {
       title: 'Người theo dõi',

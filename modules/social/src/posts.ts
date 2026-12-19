@@ -1546,6 +1546,8 @@ export interface VariantView {
   // The platform's own id of the published post: what the conversation core joins its comment threads to (#2303).
   externalPostId: string | null;
   publishedAt: string | null;
+  // Reached the deterministic >=2x channel median threshold (#1132, #10272).
+  outperforming: boolean;
   // Taken down from its platform (#860): when the platform confirmed it, and who asked and why. removal: where a
   // person's ask to remove a published channel stands, until it is removed.
   removedAt: string | null;
@@ -1838,6 +1840,7 @@ async function viewPosts(ctx: QueryContext, requested: string[], options: { bann
               externalUrl: v.external_url,
               externalPostId: v.external_post_id,
               publishedAt: iso(v.published_at),
+              outperforming: v.outperform_notified_at !== null,
               removedAt: iso(v.removed_at),
               removedBy: v.status === 'removed' ? v.removed_by : null,
               removeReason: v.status === 'removed' ? v.remove_reason : null,
