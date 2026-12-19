@@ -199,10 +199,8 @@ export function OAuthCallbackPage() {
     </Link>
   );
 
-  const finishErrorCode =
-    finish.error && typeof (finish.error as { code?: unknown }).code === 'string'
-      ? (finish.error as { code: string }).code
-      : null;
+  const rawFinishErrorCode = finish.error ? (finish.error as { code?: unknown }).code : null;
+  const finishErrorCode = typeof rawFinishErrorCode === 'string' ? rawFinishErrorCode : null;
   const githubTakenError = isGithub && finishErrorCode === 'CHANNEL_ACCOUNT_TAKEN';
   const isGuidedMetaAdsNoAccounts = isGuidedMetaAdsCallback && finishErrorCode === 'CHANNEL_NO_ACCOUNTS';
   const isGuidedMetaAdsCancelled = isGuidedMetaAdsCallback && callback?.kind === 'cancelled';
