@@ -3110,10 +3110,10 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_hr.public_kiosk_offline_enqueue(uuid, uuid, uuid, text, text, timestamptz, boolean) TO ludy_app;
 
 -- ============================================================================
--- 8. Org Purge Restatement (verbatim from 20270602080000_ludy_projects_sop_playbooks.sql
+-- 8. Org Purge Restatement (verbatim from 20270602090000_ludy_finance_recurring_sales_invoices.sql
 --    plus ludy_hr.kiosk_offline_punch, employee_kiosk_pin, branch_qr_secret, kiosk_device)
 -- ============================================================================
--- migration-lint: cross-module #10094 org_purge restates the full cross-module table list from 20270602080000_ludy_projects_sop_playbooks.sql to include ludy_hr.kiosk_offline_punch, ludy_hr.employee_kiosk_pin, ludy_hr.branch_qr_secret, and ludy_hr.kiosk_device
+-- migration-lint: cross-module #10094 org_purge restates the full cross-module table list from 20270602090000_ludy_finance_recurring_sales_invoices.sql to include ludy_hr.kiosk_offline_punch, ludy_hr.employee_kiosk_pin, ludy_hr.branch_qr_secret, and ludy_hr.kiosk_device
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -3275,6 +3275,12 @@ BEGIN
   DELETE FROM ludy_finance.supplier_bank_account b WHERE b.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.supplier_bank_account', v_n);
+  DELETE FROM ludy_finance.recurring_sales_invoice_run rsr WHERE rsr.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_sales_invoice_run', v_n);
+  DELETE FROM ludy_finance.recurring_sales_invoice rsi WHERE rsi.org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.recurring_sales_invoice', v_n);
   DELETE FROM ludy_finance.einvoice_draft_line l WHERE l.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.einvoice_draft_line', v_n);
