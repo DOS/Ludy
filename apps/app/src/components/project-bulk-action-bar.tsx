@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Floating atomic bulk-action bar for multi-selected project tasks (#6486, ADR-0065).
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -35,6 +35,17 @@ import {
 import { refreshProjectQueries, seatOptionLabel } from './project-task-dialog.tsx';
 import { ErrorText } from './ui.tsx';
 import { clientForOrg, errorMessage } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  applyOptimisticBulkTaskUpdate,
+  captureCurrentOrg,
+  commitOptimisticBulkPatchBaseline,
+  finishOptimisticBulkPatch,
+  invalidateClientProjectQueries,
+  isSameProjectOrgEpoch,
+  rollbackOptimisticBulkPatch,
+  type OptimisticBulkPatchContext,
+} from '../lib/project-optimistic.ts';
 import { PROJECT_LABEL_SWATCH } from '../lib/projects.ts';
 import { useScrollRoom } from '../lib/scroll-room.ts';
 import { toast } from '../lib/toast.ts';
@@ -165,6 +176,9 @@ export function ProjectBulkActionBar({
   onClearSelection: () => void;
 }) {
   const t = useTranslations('projects');
+  const activeQueryClient = useQueryClient();
+  const activeContextRef = useRef({ slug, projectId });
+  activeContextRef.current = { slug, projectId };
   const [draft, setDraft] = useState<BulkDraftState>(INITIAL_BULK_DRAFT);
   const [submitError, setSubmitError] = useState<unknown>(null);
   const activeCustomFields = customFields.filter((f) => f.archivedAt === null);
@@ -185,22 +199,101 @@ export function ProjectBulkActionBar({
     }
   }, [pickedFieldId, activeCustomFields]);
 
-  const bulkUpdate = useMutation({
-    mutationFn: (payload: ProjectTaskBulkUpdateInput) =>
-      clientForOrg(slug).projects.task.bulkUpdate({
-        ...payload,
+  type BulkMutateVars = {
+    payload: ProjectTaskBulkUpdateInput;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+    originProjectId: string;
+  };
+  type BulkMutateContext = {
+    bulkCtx: OptimisticBulkPatchContext;
+    originOrg: string | null;
+    originEpoch: number;
+    originSlug: string;
+    originProjectId: string;
+  };
+
+  const bulkUpdate = useMutation<{ updatedCount: number }, unknown, BulkMutateVars, BulkMutateContext>({
+    mutationFn: (vars) =>
+      clientForOrg(vars.originSlug).projects.task.bulkUpdate({
+        ...vars.payload,
         idempotencyKey: crypto.randomUUID(),
       }),
-    onSuccess: (result) => {
+    onMutate: (vars) => {
       setSubmitError(null);
-      setDraft(INITIAL_BULK_DRAFT);
-      onClearSelection();
-      toast(t('softwareMeta.bulk.updatedToast', { count: String(result.updatedCount) }), 'success');
-      void refreshProjectQueries();
+      const bulkCtx = applyOptimisticBulkTaskUpdate(activeQueryClient, {
+        projectId: vars.payload.projectId,
+        taskIds: vars.payload.taskIds,
+        columnId: vars.payload.columnId,
+        columnsCatalog: columns,
+        priority: vars.payload.priority,
+        issueType: vars.payload.issueType,
+        assigneePositionId: vars.payload.assigneePositionId,
+        milestoneId: vars.payload.milestoneId,
+        milestonesCatalog: milestones,
+        cycleId: vars.payload.cycleId,
+        addLabelIds: vars.payload.addLabelIds,
+        removeLabelIds: vars.payload.removeLabelIds,
+        labelsCatalog: labels,
+        customFieldUpdates: vars.payload.customFieldUpdates,
+        customFieldsCatalog: customFields,
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+      });
+      return {
+        bulkCtx,
+        originOrg: vars.originOrg,
+        originEpoch: vars.originEpoch,
+        originSlug: vars.originSlug,
+        originProjectId: vars.originProjectId,
+      };
     },
-    onError: (err) => {
-      setSubmitError(err);
+    onSuccess: (result, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      commitOptimisticBulkPatchBaseline(activeQueryClient, ctx.bulkCtx);
+      if (activeContextRef.current.projectId === ctx.originProjectId) {
+        setSubmitError(null);
+        setDraft(INITIAL_BULK_DRAFT);
+        onClearSelection();
+      }
+      toast(t('softwareMeta.bulk.updatedToast', { count: String(result.updatedCount) }), 'success');
+    },
+    onError: (err, _vars, ctx) => {
+      if (
+        !ctx ||
+        !isSameProjectOrgEpoch(activeQueryClient, ctx) ||
+        activeContextRef.current.slug !== ctx.originSlug
+      ) {
+        return;
+      }
+      rollbackOptimisticBulkPatch(activeQueryClient, ctx.bulkCtx);
+      if (activeContextRef.current.projectId === ctx.originProjectId) {
+        setSubmitError(err);
+      }
       toast(errorMessage(err), 'error');
+    },
+    onSettled: (_data, _err, _vars, ctx) => {
+      finishOptimisticBulkPatch(activeQueryClient, ctx?.bulkCtx, () => {
+        if (
+          ctx &&
+          isSameProjectOrgEpoch(activeQueryClient, ctx) &&
+          activeContextRef.current.slug === ctx.originSlug
+        ) {
+          invalidateClientProjectQueries(
+            activeQueryClient,
+            refreshProjectQueries,
+            ctx.originOrg,
+            ctx.originEpoch,
+          );
+        }
+      });
     },
   });
 
@@ -228,7 +321,15 @@ export function ProjectBulkActionBar({
       submitError={submitError}
       setSubmitError={setSubmitError}
       isPending={bulkUpdate.isPending}
-      onApply={(payload) => bulkUpdate.mutate(payload)}
+      onApply={(payload) =>
+        bulkUpdate.mutate({
+          payload,
+          originOrg: captureCurrentOrg(),
+          originEpoch: getCacheEpoch(activeQueryClient),
+          originSlug: activeContextRef.current.slug,
+          originProjectId: activeContextRef.current.projectId,
+        })
+      }
       onClearSelection={onClearSelection}
     />
   );
