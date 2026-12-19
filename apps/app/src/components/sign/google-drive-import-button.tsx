@@ -5,7 +5,6 @@ import { useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { getConfig } from '../../lib/auth.ts';
-import { errorMessage } from '../../lib/api.ts';
 import {
   GOOGLE_PICKER_SIGN_DOCUMENT_MIME_TYPES,
   pickDriveFile,
@@ -21,6 +20,15 @@ function isGoogleNotConnectedError(error: unknown): boolean {
   return record.code === 'SIGN_GOOGLE_NOT_CONNECTED' || record.data?.code === 'SIGN_GOOGLE_NOT_CONNECTED';
 }
 
+function readGooglePickerConfig() {
+  if (typeof getConfig !== 'function') return null;
+  try {
+    return getConfig().googlePicker ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function GoogleDriveImportButton({
   disabled = false,
   onImported,
@@ -34,7 +42,7 @@ export function GoogleDriveImportButton({
 }) {
   const t = useTranslations('sign');
   const [busy, setBusy] = useState(false);
-  const pickerConfig = typeof getConfig === 'function' ? (getConfig().googlePicker ?? null) : null;
+  const pickerConfig = readGooglePickerConfig();
 
   if (!pickerConfig) return null;
 
@@ -60,7 +68,7 @@ export function GoogleDriveImportButton({
       if (isGoogleNotConnectedError(error)) {
         onError(t('driveImportNotConnected'));
       } else {
-        onError(errorMessage(error));
+        onError(error instanceof Error && error.message ? error.message : t('driveImportPickerFailed'));
       }
     } finally {
       setBusy(false);

@@ -24,7 +24,7 @@ import { GoogleDriveImportButton } from '../src/components/sign/google-drive-imp
 
 function renderButton(locale: 'vi' | 'en' = 'vi') {
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={locale === 'vi' ? viMessages : enMessages}>
+    <IntlProvider locale={locale} messages={(locale === 'vi' ? viMessages : enMessages) as never}>
       <GoogleDriveImportButton onImported={() => undefined} onError={() => undefined} />
     </IntlProvider>,
   );

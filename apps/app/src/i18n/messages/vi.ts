@@ -39530,6 +39530,11 @@ export const vi = {
       SIGN_DOCX_JOB_NOT_FOUND: 'Không tìm thấy tác vụ chuyển đổi tệp Word này hoặc kết quả đã hết hạn',
       SIGN_DOCX_OLE2_UNSUPPORTED: 'Tệp .docx được bảo vệ bằng mật khẩu hoặc là định dạng Word cũ (.doc); hãy lưu lại thành tệp .docx không khóa rồi tải lên',
       SIGN_DOCX_SIZE_MISMATCH: 'Kích thước tệp Word không khớp bản ghi lưu trữ; hãy tải lên lại tệp nguồn',
+      SIGN_DOCX_TOO_MANY_PAGES: 'Tài liệu vượt quá giới hạn 200 trang',
+      SIGN_DRIVE_IMPORT_FAILED: 'Không thể nhập tài liệu từ Google Drive; vui lòng thử lại',
+      SIGN_DRIVE_IMPORT_NOT_FOUND: 'Không tìm thấy tác vụ nhập tệp từ Google Drive này hoặc kết quả đã hết hạn',
+      SIGN_DRIVE_INVALID_FILE: 'Tệp từ Google Drive không hợp lệ hoặc bị hỏng',
+      SIGN_GOOGLE_NOT_CONNECTED: 'Bạn chưa kết nối tài khoản Google trong Cài đặt (Cuộc họp) hoặc kết nối đã hết hạn',
       SIGN_DOCUMENT_NOT_FOUND: 'Không tìm thấy tài liệu này trong bộ hồ sơ ký',
       SIGN_INVALID_DOCUMENT_ORDER: 'Danh sách sắp xếp phải bao gồm đủ và đúng một lần từng tài liệu trong bộ',
       SIGN_PACKET_DOC_LIMIT: 'Mỗi bộ hồ sơ ký chứa tối đa 5 tài liệu PDF',
@@ -44141,6 +44146,11 @@ export const vi = {
         complete: 'Ghi nhận kết quả trộn biến tệp Word (.docx) sang PDF từ hộp cát worker',
         payload: 'Đọc giá trị biến trộn đang chờ xử lý của hồ sơ ký (hệ thống)',
         pending: 'Tìm các hồ sơ ký từ mẫu Word đang chờ trộn biến để khôi phục hàng đợi (hệ thống)',
+      },
+      drive_import: {
+        complete: 'Ghi nhận kết quả nhập tài liệu từ Google Drive cho hồ sơ ký (hệ thống)',
+        request: 'Yêu cầu nhập tài liệu PDF, Word (.docx) hoặc Google Docs từ Google Drive',
+        status: 'Xem trạng thái nhập tài liệu từ Google Drive',
       },
       drafter: {
         ai_source: 'Kiểm tra trạng thái AI trước khi gợi ý điều khoản hợp đồng mẫu',

@@ -28,7 +28,7 @@ const JOB_ID = '44444444-4444-4444-8444-444444444444';
 const FILE_ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz_-0123456789';
 const PDF_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
 const DOCX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-const ACTOR: UserActor = { type: 'user', userId: USER_ID, role: 'admin' };
+const ACTOR: UserActor = { type: 'user', userId: USER_ID };
 
 function makeStore(): BlobStore & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();
@@ -37,7 +37,7 @@ function makeStore(): BlobStore & { blobs: Map<string, Uint8Array> } {
     async put(key, bytes) {
       const copy = new Uint8Array(bytes);
       blobs.set(key, copy);
-      return { key, generation: contentGeneration(sha256Hex(copy)) };
+      return contentGeneration(sha256Hex(copy));
     },
     async get(key) {
       const bytes = blobs.get(key);
@@ -48,7 +48,12 @@ function makeStore(): BlobStore & { blobs: Map<string, Uint8Array> } {
       blobs.delete(key);
     },
     async list(prefix) {
-      return [...blobs.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key, size: blobs.get(key)?.byteLength ?? 0 }));
+      return {
+        blobs: [...blobs.keys()]
+          .filter((k) => k.startsWith(prefix))
+          .map((key) => ({ key, size: blobs.get(key)?.byteLength ?? 0, lastModified: new Date() })),
+        next: null,
+      };
     },
   };
 }
@@ -57,7 +62,6 @@ const FAKE_BROKER: CredentialBroker = {
   id: 'k1',
   seal: () => ({ keyId: 'k1', envelope: Buffer.from('sealed') }),
   open: () => JSON.stringify({ accessToken: 'tok-google-1', expiresAt: new Date(Date.now() + 3600_000).toISOString() }),
-  hmac: () => '00',
 };
 
 const FAKE_ADAPTER = { provider: 'google_meet' } as unknown as MeetingPlatformAdapter;
@@ -100,15 +104,16 @@ describe('runSignDriveImportJob (worker)', () => {
         {
           runtime: {
             appOn: async () => true,
-            query: async () => ({
-              keyId: 'k1',
-              envelope: Buffer.from('sealed').toString('base64'),
-              provider: 'google_meet',
-              externalAccount: 'user@example.test',
-            }),
-            execute: async (command, input) => {
+            query: async <O = unknown>() =>
+              ({
+                keyId: 'k1',
+                envelope: Buffer.from('sealed').toString('base64'),
+                provider: 'google_meet',
+                externalAccount: 'user@example.test',
+              }) as O,
+            execute: async <O = unknown>(command: string, input: unknown) => {
               executed.push({ command, input: input as Record<string, unknown> });
-              return { ok: true };
+              return { ok: true } as O;
             },
           },
           broker: FAKE_BROKER,
@@ -160,15 +165,16 @@ describe('runSignDriveImportJob (worker)', () => {
       {
         runtime: {
           appOn: async () => true,
-          query: async () => ({
-            keyId: 'k1',
-            envelope: Buffer.from('sealed').toString('base64'),
-            provider: 'google_meet',
-            externalAccount: 'user@example.test',
-          }),
-          execute: async (command, input) => {
+          query: async <O = unknown>() =>
+            ({
+              keyId: 'k1',
+              envelope: Buffer.from('sealed').toString('base64'),
+              provider: 'google_meet',
+              externalAccount: 'user@example.test',
+            }) as O,
+          execute: async <O = unknown>(command: string, input: unknown) => {
             executed.push({ command, input: input as Record<string, unknown> });
-            return { ok: true };
+            return { ok: true } as O;
           },
         },
         broker: FAKE_BROKER,
@@ -204,15 +210,16 @@ describe('runSignDriveImportJob (worker)', () => {
       {
         runtime: {
           appOn: async () => true,
-          query: async () => ({
-            keyId: 'k1',
-            envelope: Buffer.from('sealed').toString('base64'),
-            provider: 'google_meet',
-            externalAccount: 'user@example.test',
-          }),
-          execute: async (command, input) => {
+          query: async <O = unknown>() =>
+            ({
+              keyId: 'k1',
+              envelope: Buffer.from('sealed').toString('base64'),
+              provider: 'google_meet',
+              externalAccount: 'user@example.test',
+            }) as O,
+          execute: async <O = unknown>(command: string, input: unknown) => {
             executed.push({ command, input: input as Record<string, unknown> });
-            return { ok: true };
+            return { ok: true } as O;
           },
         },
         broker: FAKE_BROKER,
@@ -237,7 +244,7 @@ describe('handleSignDriveImportStart / Status (RPC)', () => {
     await expect(
       handleSignDriveImportStart({
         runtime: {
-          query: async () => [],
+          query: async <O = unknown>() => [] as O,
           execute: vi.fn(),
         },
         store,
@@ -281,13 +288,13 @@ describe('handleSignDriveImportStart / Status (RPC)', () => {
 
     const result = await handleSignDriveImportStatus({
       runtime: {
-        query: async () => statusPayload,
-        execute: async (command, input) => {
+        query: async <O = unknown>() => statusPayload as O,
+        execute: async <O = unknown>(command: string, input: unknown) => {
           executed.push({ command, input: input as Record<string, unknown> });
           if (command === 'kernel.file.ingest') {
-            return { fileId: '55555555-5555-4555-8555-555555555555', duplicate: false };
+            return { fileId: '55555555-5555-4555-8555-555555555555', duplicate: false } as O;
           }
-          return { ok: true };
+          return { ok: true } as O;
         },
       },
       store,
