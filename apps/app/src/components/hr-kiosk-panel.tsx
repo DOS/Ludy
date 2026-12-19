@@ -55,6 +55,15 @@ export function buildKioskPairingUrl(token: string, origin?: string): string {
   return `${base}/kiosk#token=${encodeURIComponent(token)}`;
 }
 
+/** Filters active org work locations to only the branches managed by a non-admin branch manager. */
+export function filterManagedWorkLocations(
+  locations: readonly HrWorkLocationView[],
+  userId: string | null | undefined,
+): HrWorkLocationView[] {
+  if (!userId) return [];
+  return locations.filter((loc) => loc.managerUserId === userId);
+}
+
 export function HrKioskPanel({
   legalEntityId,
   workLocations = [],

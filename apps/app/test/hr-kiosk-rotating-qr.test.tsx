@@ -14,6 +14,7 @@ import type {
   HrKioskOfflinePunchListResult,
   HrKioskPinListResult,
   HrSelfKioskPinStatusResult,
+  HrWorkLocationView,
 } from '@ludy/kernel-contract';
 import { en as enMessages } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -68,7 +69,11 @@ const {
   selectActiveRotatingQr,
   writeOfflineQueue,
 } = await import('../src/routes/hr-kiosk.tsx');
-const { HrKioskPanel, buildKioskPairingUrl } = await import('../src/components/hr-kiosk-panel.tsx');
+const {
+  HrKioskPanel,
+  buildKioskPairingUrl,
+  filterManagedWorkLocations,
+} = await import('../src/components/hr-kiosk-panel.tsx');
 const { HrKioskOfflineQueue } = await import('../src/components/hr-kiosk-offline-queue.tsx');
 const { HrSelfKioskPinCard } = await import('../src/components/hr-self-kiosk-pin-card.tsx');
 
@@ -261,6 +266,55 @@ describe('HR Stage 38B Slice 3: Kiosk Web UI & Rotating QR (#10096)', () => {
     expect(pairedHtml).toContain('data-testid="hr-kiosk-key-5"');
     expect(pairedHtml).toContain('data-testid="hr-kiosk-checkin-btn"');
     expect(pairedHtml).toContain('data-testid="hr-kiosk-checkout-btn"');
+
+    // Offline-booted paired kiosk (stored token, no status yet) keeps paired screen ready for PIN-free offline queue and reconnect recovery.
+    const offlineBootHtml = wrap(
+      <HrKioskPage initialDeviceToken="ludy_kiosk_dev_token_1234567890abcdef" />,
+    );
+    expect(offlineBootHtml).toContain('data-testid="hr-kiosk-screen"');
+    expect(offlineBootHtml).toContain('data-testid="hr-kiosk-pin-card"');
+  });
+
+  it('scopes non-admin branch managers strictly to their managed work locations', () => {
+    const MGR_A = '00000000-0000-7000-8000-000000003810';
+    const MGR_B = '00000000-0000-7000-8000-000000003811';
+    const BRANCH_Q7 = '00000000-0000-7000-8000-000000003812';
+    const locations: readonly HrWorkLocationView[] = [
+      {
+        id: BRANCH_ID,
+        legalEntityId: LE_ID,
+        code: 'Q1',
+        name: 'Chi nhanh Q1',
+        address: null,
+        managerUserId: MGR_A,
+        managerName: 'Manager A',
+        archivedAt: null,
+        createdAt: '2026-12-18T00:00:00.000Z',
+        updatedAt: '2026-12-18T00:00:00.000Z',
+      },
+      {
+        id: BRANCH_Q7,
+        legalEntityId: LE_ID,
+        code: 'Q7',
+        name: 'Chi nhanh Q7',
+        address: null,
+        managerUserId: MGR_B,
+        managerName: 'Manager B',
+        archivedAt: null,
+        createdAt: '2026-12-18T00:00:00.000Z',
+        updatedAt: '2026-12-18T00:00:00.000Z',
+      },
+    ];
+
+    expect(filterManagedWorkLocations(locations, null)).toEqual([]);
+    const managedByB = filterManagedWorkLocations(locations, MGR_B);
+    expect(managedByB.map((loc) => loc.code)).toEqual(['Q7']);
+
+    const branchMgrHtml = wrap(
+      <HrKioskPanel legalEntityId={LE_ID} workLocations={managedByB} canManage={false} />,
+    );
+    expect(branchMgrHtml).toContain('Chi nhanh Q7 (Q7)');
+    expect(branchMgrHtml).not.toContain('Chi nhanh Q1 (Q1)');
   });
 
   it('renders HR kiosk admin devices, employee PIN statuses, offline review queue, and all 4 kiosk anomaly flags', () => {
