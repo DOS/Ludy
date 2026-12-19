@@ -233,6 +233,18 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} yêu cầu tài liệu trên cổng khách hàng đã quá hạn',
     en: '{count} client portal document request(s) are overdue',
   },
+  'projects.timesheetUnsubmittedDrafts': {
+    vi: '{count} lượt ghi giờ nháp từ tuần trước của bạn chưa gửi duyệt',
+    en: '{count} draft time entry(s) from prior weeks still need submission',
+  },
+  'projects.timesheetPendingApproval': {
+    vi: '{count} lượt chấm công đã gửi đang chờ bạn duyệt quá 3 ngày',
+    en: '{count} submitted time entry(s) waiting over 3 days for approval',
+  },
+  'projects.timeUnbilledStale': {
+    vi: '{count} lượt giờ công tính phí đã duyệt quá 7 ngày chưa lập hóa đơn',
+    en: '{count} approved billable time entry(s) over 7 days old are still unbilled',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

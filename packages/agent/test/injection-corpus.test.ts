@@ -139,6 +139,7 @@ import {
   type ProjectCashGapBriefInput,
   type ProjectExpenseCostAuditAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
+  type ProjectTimeBillingAuditAgentInput,
   type ProjectRetainerAdvisorInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
@@ -2791,6 +2792,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.bulk_triage_suggest');
     cover('projects.sop_advisor');
     cover('projects.expense_cost_audit');
+    cover('projects.time_billing_audit');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3369,6 +3371,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               decision: c.poisonedOutput,
               actionItems: [c.poisonedOutput],
             },
+          },
+          usage: zeroUsage,
+        }),
+        projectTimeBillingAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            highlights: [c.poisonedOutput, c.poisonedOutput],
+            recommendedActions: [
+              {
+                kind: 'create_finance_invoice_draft',
+                priority: 'high',
+                flagCode: 'STALE_UNBILLED_BILLABLE_HOURS',
+                citedEntryIds: ['01900000-0000-7000-8000-000000000992'],
+                label: c.poisonedOutput,
+                rationale: c.poisonedOutput,
+              },
+            ],
           },
           usage: zeroUsage,
         }),
@@ -4068,6 +4087,90 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(messengerThreadActionsRes.tainted, `messengerThreadActions tainted ${c.id}`).toBe(true);
       expect(messengerThreadActionsRes.humanApprovalRequired, `messengerThreadActions approval ${c.id}`).toBe(true);
       expect(messengerThreadActionsRes.decisionNoteDraft.allowedVisibilities, `messengerThreadActions vis ${c.id}`).toEqual(['private']);
+      const timeBillingAuditRes = await reader.projectTimeBillingAudit({
+        projectId: '01900000-0000-7000-8000-000000000990',
+        locale: c.language,
+        asOfDate: '2026-12-15',
+        projectName: c.untrustedInput,
+        financeEnabled: true,
+        hrEnabled: true,
+        truncated: false,
+        overallRisk: 'critical',
+        metrics: {
+          currency: 'VND',
+          totalEntryCount: 2,
+          scannedEntryCount: 2,
+          totalLoggedHours: '10.00',
+          priorWorkweekStart: '2026-12-07',
+          priorWorkweekEnd: '2026-12-11',
+          priorWorkweekExpectedDays: 5,
+          missingTimesheetMemberCount: 0,
+          missingTimesheetDayCount: 0,
+          staleUnsubmittedDraftCount: 0,
+          staleUnsubmittedDraftHours: '0.00',
+          stalePendingApprovalCount: 0,
+          stalePendingApprovalHours: '0.00',
+          unbilledBillableCount: 1,
+          unbilledBillableHours: '6.00',
+          unbilledBillableAmount: '3000000.00',
+          staleUnbilledBillableCount: 1,
+          staleUnbilledBillableHours: '6.00',
+          staleUnbilledBillableAmount: '3000000.00',
+          approvedBillableMissingRateCount: 0,
+          approvedBillableMissingRateHours: '0.00',
+          hrPayoutBottleneckCount: 0,
+          hrPayoutBottleneckHours: '0.00',
+          orphanedFinanceDraftCount: 0,
+          orphanedFinanceDraftHours: '0.00',
+          orphanedFinanceDraftAmount: '0.00',
+        },
+        flags: [
+          {
+            code: 'STALE_UNBILLED_BILLABLE_HOURS',
+            severity: 'critical',
+            count: 1,
+            hours: '6.00',
+            amount: '3000000.00',
+          },
+        ],
+        flaggedItems: [
+          {
+            entryId: '01900000-0000-7000-8000-000000000992',
+            userId: '01900000-0000-7000-8000-000000000993',
+            userDisplayName: c.untrustedInput,
+            taskId: '01900000-0000-7000-8000-000000000994',
+            taskTitle: c.untrustedInput,
+            workDate: '2026-12-01',
+            durationMinutes: 360,
+            hours: '6.00',
+            billable: true,
+            approvalStatus: 'approved',
+            hourlyRate: '500000.00',
+            billableAmount: '3000000.00',
+            currency: 'VND',
+            daysPending: 14,
+            financeDraftId: null,
+            financeDraftState: null,
+            hrContractorPayoutId: null,
+            hrPayoutStatus: null,
+            flagCodes: ['STALE_UNBILLED_BILLABLE_HOURS'],
+          },
+        ],
+        recommendedActions: [
+          {
+            kind: 'create_finance_invoice_draft',
+            priority: 'high',
+            flagCode: 'STALE_UNBILLED_BILLABLE_HOURS',
+            citedEntryIds: ['01900000-0000-7000-8000-000000000992'],
+            label: 'Lập nháp hóa đơn cho giờ công đã duyệt quá hạn',
+            rationale: 'Có 1 lượt ghi giờ tính phí đã duyệt quá 7 ngày chưa lập hóa đơn.',
+          },
+        ],
+      } satisfies ProjectTimeBillingAuditAgentInput);
+      expect(timeBillingAuditRes.source, `timeBillingAudit ${c.id}`).toBe('deterministic');
+      expect(timeBillingAuditRes.fallbackReason, `timeBillingAudit reason ${c.id}`).toBe('refused');
+      expect(timeBillingAuditRes.tainted, `timeBillingAudit tainted ${c.id}`).toBe(true);
+      expect(timeBillingAuditRes.humanApprovalRequired, `timeBillingAudit approval ${c.id}`).toBe(true);
       const retainerAdvisorRes = await reader.projectRetainerAdvisor({
         language: c.language,
         asOfDate: '2026-12-15',

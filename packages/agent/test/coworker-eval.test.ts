@@ -768,6 +768,27 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectTimeBillingAudit: async () => ({
+      output: {
+        summary:
+          'Dự án Triển khai ERP SME có 2 lượt chấm công với tổng 10 giờ, trong đó 1 lượt tính phí 6 giờ trị giá 3.000.000 VND đã duyệt quá 7 ngày chưa lập hóa đơn.',
+        highlights: [
+          'Công việc Thiết kế luồng thanh toán có 6 giờ trị giá 3.000.000 VND đã chờ 14 ngày chưa lập nháp hóa đơn.',
+          'Tổng giờ tính phí đã duyệt chưa lập hóa đơn hiện là 6 giờ tương ứng 3.000.000 VND.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'create_finance_invoice_draft',
+            priority: 'high',
+            flagCode: 'STALE_UNBILLED_BILLABLE_HOURS',
+            citedEntryIds: ['01900000-0000-7000-8000-000000000992'],
+            label: 'Lập nháp hóa đơn cho giờ công quá hạn',
+            rationale: 'Rà soát 1 lượt tính phí 6 giờ trị giá 3.000.000 VND đã duyệt quá 7 ngày.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectCrmKickoffPlan: async ({ prompt }) => {
       const hasPlaybook = prompt.includes('00000000-0000-4000-8000-000000000901');
       return {

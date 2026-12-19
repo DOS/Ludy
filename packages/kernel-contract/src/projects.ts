@@ -6121,3 +6121,167 @@ export const zProjectHandoverEmailEnrollOptionsResult = z.strictObject({
 export type ProjectHandoverEmailEnrollOptionsResult = z.infer<
   typeof zProjectHandoverEmailEnrollOptionsResult
 >;
+
+// Wave 33D Slice 3 (#10494): Metered @Vy Unbilled Time & Timesheet Auditor contracts.
+export const PROJECT_TIME_BILLING_AUDIT_MAX_ROWS = 500;
+export const PROJECT_TIME_BILLING_AUDIT_FLAGGED_MAX = 25;
+export const PROJECT_TIME_PENDING_APPROVAL_STALE_DAYS = 3;
+export const PROJECT_TIME_UNBILLED_STALE_DAYS = 7;
+export const PROJECT_TIME_HR_PAYOUT_BOTTLENECK_DAYS = 7;
+
+export const zProjectTimeBillingAuditFlagCode = z.enum([
+  'MISSING_TIMESHEET_DAYS',
+  'STALE_UNSUBMITTED_DRAFTS',
+  'STALE_PENDING_APPROVAL',
+  'STALE_UNBILLED_BILLABLE_HOURS',
+  'APPROVED_BILLABLE_MISSING_RATE',
+  'HR_CTV_PAYOUT_BOTTLENECK',
+  'ORPHANED_FINANCE_DRAFT',
+]);
+export type ProjectTimeBillingAuditFlagCode = z.infer<typeof zProjectTimeBillingAuditFlagCode>;
+
+export const zProjectTimeBillingAuditSeverity = z.enum(['critical', 'warn', 'info']);
+export type ProjectTimeBillingAuditSeverity = z.infer<typeof zProjectTimeBillingAuditSeverity>;
+
+export const zProjectTimeBillingAuditRiskLevel = z.enum(['critical', 'warn', 'healthy']);
+export type ProjectTimeBillingAuditRiskLevel = z.infer<typeof zProjectTimeBillingAuditRiskLevel>;
+
+export const zProjectTimeBillingAuditActionKind = z.enum([
+  'remind_missing_timesheet',
+  'nudge_unsubmitted_drafts',
+  'approve_pending_timesheets',
+  'create_finance_invoice_draft',
+  'configure_hourly_rates',
+  'follow_up_hr_payout',
+  'unmark_orphaned_finance_draft',
+  'keep_monitoring',
+]);
+export type ProjectTimeBillingAuditActionKind = z.infer<typeof zProjectTimeBillingAuditActionKind>;
+
+export const zProjectTimeBillingAuditAiState = z.enum([
+  'used',
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'unavailable',
+]);
+export type ProjectTimeBillingAuditAiState = z.infer<typeof zProjectTimeBillingAuditAiState>;
+
+export const zProjectTimeBillingAuditFallbackReason = z.enum([
+  'off',
+  'paused',
+  'budget',
+  'busy',
+  'forbidden',
+  'refused',
+  'unavailable',
+]);
+export type ProjectTimeBillingAuditFallbackReason = z.infer<
+  typeof zProjectTimeBillingAuditFallbackReason
+>;
+
+export const zProjectTimeBillingAuditInput = z.strictObject({
+  projectId: zId,
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type ProjectTimeBillingAuditInput = z.input<typeof zProjectTimeBillingAuditInput>;
+
+export const zProjectTimeBillingAuditMetrics = z.object({
+  currency: zProjectBudgetCurrency,
+  totalEntryCount: z.number().int().nonnegative(),
+  scannedEntryCount: z.number().int().nonnegative(),
+  totalLoggedHours: z.string(),
+  priorWorkweekStart: zLocalDate,
+  priorWorkweekEnd: zLocalDate,
+  priorWorkweekExpectedDays: z.number().int().nonnegative(),
+  missingTimesheetMemberCount: z.number().int().nonnegative(),
+  missingTimesheetDayCount: z.number().int().nonnegative(),
+  staleUnsubmittedDraftCount: z.number().int().nonnegative(),
+  staleUnsubmittedDraftHours: z.string(),
+  stalePendingApprovalCount: z.number().int().nonnegative(),
+  stalePendingApprovalHours: z.string(),
+  unbilledBillableCount: z.number().int().nonnegative(),
+  unbilledBillableHours: z.string(),
+  unbilledBillableAmount: z.string(),
+  staleUnbilledBillableCount: z.number().int().nonnegative(),
+  staleUnbilledBillableHours: z.string(),
+  staleUnbilledBillableAmount: z.string(),
+  approvedBillableMissingRateCount: z.number().int().nonnegative(),
+  approvedBillableMissingRateHours: z.string(),
+  hrPayoutBottleneckCount: z.number().int().nonnegative(),
+  hrPayoutBottleneckHours: z.string(),
+  orphanedFinanceDraftCount: z.number().int().nonnegative(),
+  orphanedFinanceDraftHours: z.string(),
+  orphanedFinanceDraftAmount: z.string(),
+});
+export type ProjectTimeBillingAuditMetrics = z.infer<typeof zProjectTimeBillingAuditMetrics>;
+
+export const zProjectTimeBillingAuditFlag = z.object({
+  code: zProjectTimeBillingAuditFlagCode,
+  severity: zProjectTimeBillingAuditSeverity,
+  count: z.number().int().nonnegative(),
+  hours: z.string().nullable(),
+  amount: z.string().nullable(),
+});
+export type ProjectTimeBillingAuditFlag = z.infer<typeof zProjectTimeBillingAuditFlag>;
+
+export const zProjectTimeBillingAuditFlaggedItem = z.object({
+  entryId: zId,
+  userId: zId,
+  userDisplayName: z.string().nullable(),
+  taskId: zId.nullable(),
+  taskTitle: z.string().nullable(),
+  workDate: zLocalDate,
+  durationMinutes: z.number().int().positive(),
+  hours: z.string(),
+  billable: z.boolean(),
+  approvalStatus: zProjectTimeApprovalStatus,
+  hourlyRate: z.string().nullable(),
+  billableAmount: z.string().nullable(),
+  currency: zProjectBudgetCurrency,
+  daysPending: z.number().int().nonnegative(),
+  financeDraftId: zId.nullable(),
+  financeDraftState: z.string().nullable(),
+  hrContractorPayoutId: zId.nullable(),
+  hrPayoutStatus: zProjectTimeHrPayoutLiveStatus.shape.status.nullable(),
+  flagCodes: z.array(zProjectTimeBillingAuditFlagCode),
+});
+export type ProjectTimeBillingAuditFlaggedItem = z.infer<typeof zProjectTimeBillingAuditFlaggedItem>;
+
+export const zProjectTimeBillingAuditRecommendedAction = z.object({
+  kind: zProjectTimeBillingAuditActionKind,
+  priority: z.enum(['high', 'medium', 'low']),
+  flagCode: zProjectTimeBillingAuditFlagCode.nullable(),
+  citedEntryIds: z.array(zId),
+  label: z.string(),
+  rationale: z.string(),
+});
+export type ProjectTimeBillingAuditRecommendedAction = z.infer<
+  typeof zProjectTimeBillingAuditRecommendedAction
+>;
+
+export const zProjectTimeBillingAuditResult = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  asOfDate: zLocalDate,
+  locale: z.enum(['vi', 'en']),
+  financeEnabled: z.boolean(),
+  hrEnabled: z.boolean(),
+  truncated: z.boolean(),
+  overallRisk: zProjectTimeBillingAuditRiskLevel,
+  metrics: zProjectTimeBillingAuditMetrics,
+  flags: z.array(zProjectTimeBillingAuditFlag),
+  flaggedItems: z.array(zProjectTimeBillingAuditFlaggedItem),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  recommendedActions: z.array(zProjectTimeBillingAuditRecommendedAction),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: zProjectTimeBillingAuditAiState,
+  fallbackReason: zProjectTimeBillingAuditFallbackReason.optional(),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type ProjectTimeBillingAuditResult = z.infer<typeof zProjectTimeBillingAuditResult>;

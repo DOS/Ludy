@@ -31,6 +31,7 @@ import { completedTasksOfBoard } from './project-acceptance-sign-handoff.tsx';
 import type { MilestoneBillingDrawerProject } from './projects/milestone-billing-drawer.tsx';
 import { ProjectBudgetSection } from './projects/project-budget-card.tsx';
 import { ProjectExpenseVyAuditorCard } from './projects/project-expense-vy-auditor-card.tsx';
+import { ProjectTimeVyAuditorCard } from './projects/project-time-vy-auditor-card.tsx';
 import { ProjectExpensesCard } from './projects/project-expenses-card.tsx';
 import { ProjectTimeFinanceInvoiceDialog } from './projects/project-time-finance-invoice-dialog.tsx';
 import { ProjectTimeHrPayoutDialog } from './projects/project-time-hr-payout-dialog.tsx';
@@ -1818,6 +1819,10 @@ export function ProjectTimeTab({
 
           {summary.canManageProject && (
             <ProjectExpenseVyAuditorCard projectId={projectId} />
+          )}
+
+          {summary.canManageProject && (
+            <ProjectTimeVyAuditorCard projectId={projectId} />
           )}
 
           <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="project-time-summary-cards">
