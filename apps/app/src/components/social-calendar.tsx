@@ -22,7 +22,7 @@
 import { useMutation, useQuery, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
+import { isCampaign, occasionsBetween, type Occasion } from '@ludy/mod-social/contract';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -100,7 +100,7 @@ import { NoteChip, NoteEditor, type NoteDraft } from './social-calendar-notes.ts
 import { getConfig } from '../lib/auth.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { dayIsPast, flightsByDay, flightsRange, flightsWanted } from '../lib/social-flights.ts';
-import { useLabels } from './social-labels.tsx';
+import { CalendarLabelPills, QuickTagPopover, useLabels, type SocialLabel } from './social-labels.tsx';
 import { PlanExportPanel } from './social-plan-export.tsx';
 import { filterOffPackOccasions, occasionStart, occasionsShown, setOccasionsShown } from '../lib/social-occasions.ts';
 import { OccasionPackButton, packOpenFor } from './social-occasion-pack.tsx';
@@ -425,6 +425,7 @@ export function Chip({
   group,
   slug,
   names,
+  labels,
   draggable,
   picked,
   onToggle,
@@ -438,6 +439,7 @@ export function Chip({
   group: CalendarGroup;
   slug: string;
   names: Map<string, string>;
+  labels?: readonly SocialLabel[];
   draggable: boolean;
   picked: boolean | null;
   onToggle: () => void;
@@ -510,6 +512,7 @@ export function Chip({
       </span>
       <span className="mt-0.5 line-clamp-2 [overflow-wrap:anywhere]">{text}</span>
       <span className="mt-0.5 block truncate text-subtle-foreground">{channels}</span>
+      {labels && labels.length > 0 && group.post.labelIds.length > 0 && <CalendarLabelPills labelIds={group.post.labelIds} labels={labels} max={2} />}
       <span className="block">
         <UnansweredComments postId={group.post.id} />
       </span>
@@ -534,6 +537,7 @@ export function Chip({
       <span className="block truncate text-subtle-foreground">
         {channels} · {statuses}
       </span>
+      {labels && labels.length > 0 && group.post.labelIds.length > 0 && <CalendarLabelPills labelIds={group.post.labelIds} labels={labels} max={2} />}
       <span className="block">
         <UnansweredComments postId={group.post.id} />
       </span>
@@ -995,6 +999,8 @@ export function DayDialog({
   groups,
   slug,
   names,
+  labels,
+  canWrite = false,
   editing,
   actions,
   onClose,
@@ -1006,6 +1012,8 @@ export function DayDialog({
   groups: readonly CalendarGroup[];
   slug: string;
   names: Map<string, string>;
+  labels?: readonly SocialLabel[];
+  canWrite?: boolean;
   editing: boolean;
   actions: (group: CalendarGroup, text: string) => ReactNode;
   onClose: () => void;
@@ -1081,8 +1089,12 @@ export function DayDialog({
                         </li>
                       ))}
                     </ul>
+                    {labels && labels.length > 0 && g.post.labelIds.length > 0 && <CalendarLabelPills labelIds={g.post.labelIds} labels={labels} max={4} />}
                     {g.items.some((i) => i.v.status === 'published') && <SocialPostPerformancePreview post={g.post} slug={slug} names={names} mode="default" />}
-                    {actions(g, text)}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {actions(g, text)}
+                      {canWrite && <QuickTagPopover postId={g.post.id} postLabel={text} labelIds={g.post.labelIds} labels={labels ?? []} canWrite={canWrite} />}
+                    </div>
                   </li>
                 );
               })}
@@ -1097,7 +1109,7 @@ export function DayDialog({
 
 // filters: the Social home's post filters (label #639, channel, text, mine #640), the same as the lists and the board
 // (#1022). canWrite: may add and change notes on dates (#794) and plan drafts (#1145).
-export type CalendarFilters = { connectionId?: string; labelId?: string; search?: string; assignee?: string; author?: string };
+export type CalendarFilters = { connectionId?: string; labelId?: string; labelIds?: string[]; search?: string; assignee?: string; author?: string };
 // The month or week shown and its day (YYYY-MM-DD), kept in the address by the Social home (#1300); date undefined is
 // today.
 export interface CalendarPeriod {
@@ -1195,9 +1207,10 @@ export function SocialCalendar({
   // The ads part of a day's dialog (W5 slice 2, #6575) is offered only once the read has answered: a failed read must not say "no ads that day".
   const adsDay = flights.isSuccess && flightsWanted(installedModules(), canWrite, view);
   const aiOn = getConfig().aiEnabled === true;
-  // Under a campaign label's filter (#1169), the days outside its dates are shaded.
+  // Under a campaign label's filter (#1169, #10271), the days outside its dates are shaded.
   const labelList = useLabels();
-  const campaign = filters.labelId ? (labelList.data ?? []).find((l) => l.id === filters.labelId) : undefined;
+  const activeFilterIds = [...(filters.labelId ? [filters.labelId] : []), ...(filters.labelIds ?? [])];
+  const campaign = activeFilterIds.map((id) => (labelList.data ?? []).find((l) => l.id === id)).find((l): l is SocialLabel => Boolean(l && isCampaign(l)));
   const offCampaign = useMemo(() => daysOutsideCampaign(campaign, days), [campaign, days]);
   const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null);
   // The content plan export (#978), for members and above.
@@ -1949,6 +1962,7 @@ export function SocialCalendar({
                                     group={group}
                                     slug={slug}
                                     names={names}
+                                    labels={labelList.data ?? []}
                                     condensed
                                     thumbnailDensity={dayThumbDensity}
                                     draggable={!picking && groupMovable(group, may)}
@@ -2142,6 +2156,7 @@ export function SocialCalendar({
                             group={group}
                             slug={slug}
                             names={names}
+                            labels={labelList.data ?? []}
                             thumbnailDensity={dayThumbDensity}
                             draggable={!picking && groupMovable(group, may)}
                             picked={picking && bulk ? picked.has(group.post.id) : null}
@@ -2264,6 +2279,8 @@ export function SocialCalendar({
           groups={openGroups}
           slug={slug}
           names={names}
+          labels={labelList.data ?? []}
+          canWrite={canWrite}
           editing={planning !== null}
           onClose={() => setDayOpen(null)}
           returnTo={focusBackTo(dayOpen)}

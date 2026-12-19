@@ -134,6 +134,8 @@ export const socialContract = {
           connectionId: zId.optional(),
           // Posts with this label (#639).
           labelId: zId.optional(),
+          // Posts carrying all of these campaign/content labels (#10271, AND semantics, max 5).
+          labelIds: z.array(zId).max(5).optional(),
           // Posts assigned to the viewer (#640) or to a member (#1300).
           assignee: zSocialMemberFilter.optional(),
           // Posts written by the viewer or a member (#1300).

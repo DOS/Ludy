@@ -3,20 +3,43 @@
 // A campaign label (#1169) shows its dates and tags, and the post screen says where its channels do not follow them.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { campaignFindings, isCampaign, type CampaignChannel, type CampaignFinding } from '@ludy/mod-social/contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { cn } from '@ludy/ui/lib/utils';
 import { ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { MAX_SOCIAL_FILTER_LABELS } from '../lib/social.ts';
 import { LABEL_COLORS, LABEL_SWATCH, LABEL_TONE, MAX_LABELS_PER_POST, labelsOf, toggleLabel, type LabelColor } from '../lib/social-labels.ts';
 
 export type SocialLabel = Awaited<ReturnType<typeof client.social.labels.list>>[number];
+
+// Split org labels into campaign labels (with dates or UTM campaign) and plain content tags (#10271).
+export function splitLabels<T extends Pick<SocialLabel, 'name' | 'startsOn' | 'endsOn' | 'utmCampaign' | 'utmMedium'>>(labels: readonly T[]): { campaigns: T[]; tags: T[] } {
+  const campaigns: T[] = [];
+  const tags: T[] = [];
+  for (const label of labels) {
+    if (isCampaign(label)) campaigns.push(label);
+    else tags.push(label);
+  }
+  return { campaigns, tags };
+}
+
+function TagIcon({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className={cn('size-3.5 shrink-0', className)}>
+      <path d="M8.5 2H3.5A1.5 1.5 0 0 0 2 3.5v5l5.4 5.4a1.4 1.4 0 0 0 2 0l4.5-4.5a1.4 1.4 0 0 0 0-2L8.5 2Z" />
+      <circle cx="5.25" cy="5.25" r="0.85" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
 
 export function useLabels() {
   return useQuery(orpc.social.labels.list.queryOptions({ input: {} }));
@@ -24,7 +47,7 @@ export function useLabels() {
 
 // After a label or a post's labels change: the label list (its counts) and every post list and view.
 export function refreshLabels() {
-  void queryClient.invalidateQueries();
+  return queryClient.invalidateQueries({ queryKey: orpc.social.key() });
 }
 
 export function LabelChip({ label, className }: { label: Pick<SocialLabel, 'name' | 'color'>; className?: string }) {
@@ -45,6 +68,55 @@ export function PostLabels({ ids, labels }: { ids: readonly string[]; labels: re
         <LabelChip key={l.id} label={l} />
       ))}
     </div>
+  );
+}
+
+// Compact phrasing-only campaign and content tag pills for calendar chips and DayDialog (#10271).
+// Uses inline <span> elements so it is valid inside interactive <Link>/<button> calendar chips.
+export function CalendarLabelPills({
+  labelIds,
+  labels,
+  max = 2,
+  className,
+}: {
+  labelIds: readonly string[];
+  labels: readonly SocialLabel[];
+  max?: number | undefined;
+  className?: string | undefined;
+}) {
+  const t = useTranslations('social.labels');
+  const resolved = labelsOf(labelIds, labels);
+  if (resolved.length === 0) return null;
+  const { campaigns, tags } = splitLabels(resolved);
+  const ordered = [...campaigns, ...tags];
+  const visible = ordered.slice(0, max);
+  const hidden = ordered.slice(max);
+  return (
+    <span className={cn('mt-0.5 flex flex-wrap items-center gap-1 overflow-hidden', className)} data-testid="calendar-label-pills">
+      {visible.map((l) => (
+        <span
+          key={l.id}
+          data-testid="calendar-label-pill"
+          data-label-kind={isCampaign(l) ? 'campaign' : 'tag'}
+          className={cn(
+            'inline-flex max-w-[6.5rem] items-center gap-1 truncate rounded-full border px-1.5 py-0 text-xs leading-4 font-medium',
+            LABEL_TONE[l.color],
+          )}
+        >
+          <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', LABEL_SWATCH[l.color])} />
+          <span className="truncate">{l.name}</span>
+        </span>
+      ))}
+      {hidden.length > 0 && (
+        <span
+          data-testid="calendar-label-overflow"
+          aria-label={t('moreLabels', { count: String(hidden.length), names: hidden.map((l) => l.name).join(', ') })}
+          className="inline-flex shrink-0 items-center rounded-full border border-border bg-muted/60 px-1.5 py-0 text-xs leading-4 font-medium text-muted-foreground tabular-nums"
+        >
+          +{hidden.length}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -118,7 +190,54 @@ export function ColorChoice({ value, onChange, disabled }: { value: LabelColor; 
   );
 }
 
-// The post screen's labels: every label of the org as a chip to turn on or off, and a quick way to add a new one.
+// Grouped campaign vs content tag toggle chips shared by LabelPicker, ComposeLabelPicker, and QuickTagPopover (#10271).
+function GroupedLabelToggles({
+  all,
+  current,
+  disabled,
+  onToggle,
+}: {
+  all: readonly SocialLabel[];
+  current: readonly string[];
+  disabled: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const t = useTranslations('social.labels');
+  const { campaigns, tags } = splitLabels(all);
+  const renderGroup = (items: readonly SocialLabel[], heading: string, kind: 'campaign' | 'tag') => (
+    <div className="space-y-1.5" role="group" aria-label={heading} data-testid={`label-group-${kind}`}>
+      <p className="text-xs font-medium tracking-wide text-subtle-foreground uppercase">{heading}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map((l) => {
+          const on = current.includes(l.id);
+          const atLimit = !on && current.length >= MAX_LABELS_PER_POST;
+          return (
+            <button
+              key={l.id}
+              type="button"
+              aria-pressed={on}
+              data-label-id={l.id}
+              data-label-kind={kind}
+              disabled={disabled || atLimit}
+              onClick={() => onToggle(l.id)}
+              className="inline-flex items-center rounded-4xl max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50"
+            >
+              <LabelChip label={l} className={cn('cursor-pointer', !on && 'border-dashed bg-transparent opacity-65 hover:opacity-100')} />
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+  return (
+    <div className="space-y-2.5">
+      {campaigns.length > 0 && renderGroup(campaigns, t('campaignsGroup'), 'campaign')}
+      {tags.length > 0 && renderGroup(tags, t('tagsGroup'), 'tag')}
+    </div>
+  );
+}
+
+// The post screen's labels: every label of the org grouped by campaign vs content tag, and a quick way to add a new one.
 // onPut: a label was turned on (#1169), so the screen may fill its empty UTM fields from a campaign label; it answers
 // whether it did, and the picker then says the change waits to be saved.
 export function LabelPicker({
@@ -184,23 +303,7 @@ export function LabelPicker({
           {all.length === 0 ? (
             <p className="text-xs text-subtle-foreground">{t('pickerEmpty')}</p>
           ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {all.map((l) => {
-                const on = current.includes(l.id);
-                return (
-                  <button
-                    key={l.id}
-                    type="button"
-                    aria-pressed={on}
-                    disabled={save.isPending || create.isPending}
-                    onClick={() => toggle(l.id)}
-                    className="rounded-4xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-70"
-                  >
-                    <LabelChip label={l} className={cn('cursor-pointer', !on && 'border-dashed bg-transparent opacity-60 hover:opacity-100')} />
-                  </button>
-                );
-              })}
-            </div>
+            <GroupedLabelToggles all={all} current={current} disabled={save.isPending || create.isPending} onToggle={toggle} />
           )}
           <form
             className="flex gap-2"
@@ -226,5 +329,378 @@ export function LabelPicker({
         </>
       )}
     </Card>
+  );
+}
+
+// Controlled campaign and content tag picker for the New Post composer (#10271), before a postId exists.
+export function ComposeLabelPicker({
+  slug,
+  labelIds,
+  disabled = false,
+  onChange,
+  onPut,
+}: {
+  slug: string;
+  labelIds: readonly string[];
+  disabled?: boolean | undefined;
+  onChange: (next: string[]) => void;
+  onPut?: ((label: SocialLabel) => void) | undefined;
+}) {
+  const t = useTranslations('social.labels');
+  const tFilters = useTranslations('social.filters');
+  const labels = useLabels();
+  const [name, setName] = useState('');
+  const [full, setFull] = useState(false);
+  const create = useMutation({
+    mutationFn: async (newName: string) => client.social.labels.create({ name: newName }),
+    onSuccess: ({ labelId }) => {
+      setName('');
+      const next = toggleLabel(labelIds, labelId);
+      if (next) onChange(next);
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.social.labels.list.key() }),
+  });
+  const all = labels.data ?? [];
+  const staleIds = labels.isSuccess ? labelIds.filter((id) => !all.some((l) => l.id === id)) : [];
+  const busy = disabled || create.isPending;
+  const toggle = (id: string) => {
+    const next = toggleLabel(labelIds, id);
+    setFull(next === null);
+    if (!next) return;
+    onChange(next);
+    if (next.includes(id)) {
+      const label = all.find((l) => l.id === id);
+      if (label) onPut?.(label);
+    }
+  };
+  return (
+    <Card className="block space-y-3 p-4" data-testid="compose-label-picker">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-medium text-foreground">{t('composeTitle')}</h2>
+        <Link to="/$slug/social/labels" params={{ slug }} className="text-xs text-link hover:underline">
+          {t('manage')}
+        </Link>
+      </div>
+      <p className="text-xs text-subtle-foreground">{t('composeHint')}</p>
+      {labels.isLoading ? (
+        <Spinner />
+      ) : labels.error ? (
+        <ErrorText>{errorMessage(labels.error)}</ErrorText>
+      ) : (
+        <>
+          {all.length === 0 ? (
+            <p className="text-xs text-subtle-foreground">{t('pickerEmpty')}</p>
+          ) : (
+            <GroupedLabelToggles all={all} current={labelIds} disabled={busy} onToggle={toggle} />
+          )}
+          {staleIds.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {staleIds.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed
+                  disabled={busy}
+                  onClick={() => toggle(id)}
+                  className="inline-flex items-center rounded-4xl max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50"
+                >
+                  <Badge variant="outline" className="cursor-pointer">
+                    {tFilters('deletedLabel')}
+                  </Badge>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <Input
+              value={name}
+              maxLength={50}
+              disabled={busy}
+              placeholder={t('newPlaceholder')}
+              aria-label={t('newPlaceholder')}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                const next = name.trim();
+                if (next && !busy && labelIds.length < MAX_LABELS_PER_POST) create.mutate(next);
+              }}
+              className="h-8 max-w-56 max-md:min-h-11"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={create.isPending}
+              disabled={!name.trim() || busy || labelIds.length >= MAX_LABELS_PER_POST}
+              onClick={() => {
+                const next = name.trim();
+                if (next && !busy && labelIds.length < MAX_LABELS_PER_POST) create.mutate(next);
+              }}
+            >
+              {t('add')}
+            </Button>
+          </div>
+          {(full || labelIds.length >= MAX_LABELS_PER_POST) && <p className="text-xs text-warning">{t('tooMany', { max: String(MAX_LABELS_PER_POST) })}</p>}
+          {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
+        </>
+      )}
+    </Card>
+  );
+}
+
+// Reusable, accessible quick-tagging popover for list rows and calendar DayDialog (#10271).
+// Gated to roles that can edit labels (canWrite); supports 1-click toggle and inline quick-create.
+export function QuickTagPopover({
+  postId,
+  postLabel,
+  labelIds,
+  labels,
+  canWrite,
+  container,
+}: {
+  postId: string;
+  postLabel?: string | undefined;
+  labelIds: readonly string[];
+  labels: readonly SocialLabel[];
+  canWrite: boolean;
+  container?: HTMLElement | null | undefined;
+}) {
+  const t = useTranslations('social.labels');
+  const [name, setName] = useState('');
+  const [full, setFull] = useState(false);
+  const [optimistic, setOptimistic] = useState<readonly string[] | null>(null);
+  const propKey = `${postId}:${labelIds.join(',')}`;
+  useEffect(() => {
+    setOptimistic(null);
+  }, [propKey]);
+  const save = useMutation({
+    mutationFn: (ids: string[]) => client.social.posts.setLabels({ postId, labelIds: ids }),
+    onSuccess: (_data, vars) => setOptimistic(vars),
+    onSettled: refreshLabels,
+  });
+  const create = useMutation({
+    mutationFn: async ({ newName, ids }: { newName: string; ids: readonly string[] }) => {
+      const { labelId } = await client.social.labels.create({ name: newName });
+      const next = toggleLabel(ids, labelId);
+      if (next) await client.social.posts.setLabels({ postId, labelIds: next });
+      return next;
+    },
+    onSuccess: (next) => {
+      setName('');
+      if (next) setOptimistic(next);
+    },
+    onSettled: refreshLabels,
+  });
+  if (!canWrite) return null;
+  const current = save.isPending && save.variables ? save.variables : (optimistic ?? labelIds);
+  const busy = save.isPending || create.isPending;
+  const toggle = (id: string) => {
+    const next = toggleLabel(current, id);
+    setFull(next === null);
+    if (!next) return;
+    save.mutate(next);
+  };
+  const triggerLabel = postLabel ? t('quickTagPost', { text: postLabel }) : t('quickTag');
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={triggerLabel}
+            data-testid="quick-tag-trigger"
+            className="gap-1 text-xs text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            onClick={(e) => e.stopPropagation()}
+          />
+        }
+      >
+        <TagIcon />
+        <span className="max-sm:sr-only">{t('quickTag')}</span>
+      </PopoverTrigger>
+      <PopoverContent container={container} align="end" className="w-72 space-y-3 p-3" data-testid="quick-tag-popover">
+        <PopoverTitle>{t('quickTagTitle')}</PopoverTitle>
+        {labels.length === 0 ? (
+          <p className="text-xs text-subtle-foreground">{t('pickerEmpty')}</p>
+        ) : (
+          <GroupedLabelToggles all={labels} current={current} disabled={busy} onToggle={toggle} />
+        )}
+        <form
+          className="flex gap-1.5 border-t pt-2.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const next = name.trim();
+            if (next && !busy && current.length < MAX_LABELS_PER_POST) create.mutate({ newName: next, ids: current });
+          }}
+        >
+          <Input
+            value={name}
+            maxLength={50}
+            placeholder={t('newPlaceholder')}
+            aria-label={t('newPlaceholder')}
+            onChange={(e) => setName(e.target.value)}
+            className="h-8 min-w-0 flex-1 max-md:min-h-11"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            className="shrink-0 max-md:min-h-11"
+            loading={create.isPending}
+            disabled={!name.trim() || busy || current.length >= MAX_LABELS_PER_POST}
+          >
+            {t('add')}
+          </Button>
+        </form>
+        {(full || current.length >= MAX_LABELS_PER_POST) && <p className="text-xs text-warning">{t('tooMany', { max: String(MAX_LABELS_PER_POST) })}</p>}
+        {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
+        {create.error && <ErrorText>{errorMessage(create.error)}</ErrorText>}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// Split FilterBar controls for Campaign (single select) and Content Tags (multi-select popover) (#10271).
+// Keeps legacy ?label= links and saved views working seamlessly and enforces the 5-label combined filter cap.
+export function CampaignAndTagFilters({
+  labels,
+  campaign,
+  tags,
+  legacyLabel,
+  onChange,
+}: {
+  labels: readonly SocialLabel[];
+  campaign?: string | undefined;
+  tags?: readonly string[] | undefined;
+  legacyLabel?: string | undefined;
+  onChange: (next: { campaign: string | undefined; tags: string[] | undefined; label: undefined }) => void;
+}) {
+  const t = useTranslations('social.filters');
+  const { campaigns, tags: tagOptions } = splitLabels(labels);
+  const legacyIsCampaign = Boolean(legacyLabel && campaigns.some((c) => c.id === legacyLabel));
+  const effectiveCampaign = campaign ?? (legacyIsCampaign ? legacyLabel : undefined);
+  const effectiveTags = [
+    ...new Set([...(tags ?? []), ...(legacyLabel && !legacyIsCampaign && legacyLabel !== effectiveCampaign ? [legacyLabel] : [])]),
+  ];
+  const combinedCount = (effectiveCampaign ? 1 : 0) + effectiveTags.length;
+  const atLimit = combinedCount >= MAX_SOCIAL_FILTER_LABELS;
+  const deletedTags = effectiveTags.filter((id) => !tagOptions.some((o) => o.id === id));
+
+  const setCampaign = (nextCampaign: string | undefined) => {
+    const maxTags = MAX_SOCIAL_FILTER_LABELS - (nextCampaign ? 1 : 0);
+    const trimmed = effectiveTags.filter((id) => id !== nextCampaign).slice(0, maxTags);
+    onChange({ campaign: nextCampaign, tags: trimmed.length > 0 ? trimmed : undefined, label: undefined });
+  };
+
+  const toggleTag = (id: string) => {
+    const active = effectiveTags.includes(id);
+    if (!active && atLimit) return;
+    const next = active ? effectiveTags.filter((x) => x !== id) : [...effectiveTags, id];
+    onChange({ campaign: effectiveCampaign, tags: next.length > 0 ? next : undefined, label: undefined });
+  };
+
+  return (
+    <>
+      {(campaigns.length > 0 || Boolean(effectiveCampaign)) && (
+        <label className="text-xs">
+          <span className="text-subtle-foreground">{t('campaign')}</span>
+          <NativeSelect
+            aria-label={t('campaign')}
+            data-testid="filter-campaign-select"
+            className="mt-1 w-48"
+            value={effectiveCampaign ?? ''}
+            onChange={(e) => setCampaign(e.target.value || undefined)}
+          >
+            <NativeSelectOption value="">{t('allCampaigns')}</NativeSelectOption>
+            {campaigns.map((c) => (
+              <NativeSelectOption key={c.id} value={c.id}>
+                {c.name}
+              </NativeSelectOption>
+            ))}
+            {effectiveCampaign && !campaigns.some((c) => c.id === effectiveCampaign) && (
+              <NativeSelectOption value={effectiveCampaign}>{t('deletedLabel')}</NativeSelectOption>
+            )}
+          </NativeSelect>
+        </label>
+      )}
+      {(tagOptions.length > 0 || effectiveTags.length > 0) && (
+        <div className="flex flex-col text-xs">
+          <span className="text-subtle-foreground">{t('tags')}</span>
+          <Popover>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={t('tags')}
+                  data-testid="filter-tags-trigger"
+                  className="mt-1 h-9 min-w-44 justify-between gap-2 font-normal max-md:min-h-11"
+                />
+              }
+            >
+              <span className="truncate">
+                {effectiveTags.length > 0 ? t('tagsSelected', { count: effectiveTags.length }) : t('allTags')}
+              </span>
+              <span aria-hidden="true" className="text-xs text-muted-foreground">
+                ▾
+              </span>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-64 space-y-2.5 p-3" data-testid="filter-tags-popover">
+              <div className="flex items-center justify-between gap-2">
+                <PopoverTitle>{t('tags')}</PopoverTitle>
+                {effectiveTags.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs max-md:min-h-11"
+                    onClick={() => onChange({ campaign: effectiveCampaign, tags: undefined, label: undefined })}
+                  >
+                    {t('clearTags')}
+                  </Button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('tags')}>
+                {tagOptions.map((tag) => {
+                  const active = effectiveTags.includes(tag.id);
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-tag-id={tag.id}
+                      disabled={!active && atLimit}
+                      onClick={() => toggleTag(tag.id)}
+                      className="inline-flex items-center rounded-4xl max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50"
+                    >
+                      <LabelChip label={tag} className={cn('cursor-pointer', !active && 'border-dashed bg-transparent opacity-65 hover:opacity-100')} />
+                    </button>
+                  );
+                })}
+                {deletedTags.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed
+                    data-tag-id={id}
+                    onClick={() => toggleTag(id)}
+                    className="inline-flex items-center rounded-4xl max-md:min-h-11 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <Badge variant="outline" className="cursor-pointer">
+                      {t('deletedLabel')}
+                    </Badge>
+                  </button>
+                ))}
+              </div>
+              {atLimit && <p className="text-xs text-warning">{t('tagsMax', { max: String(MAX_SOCIAL_FILTER_LABELS) })}</p>}
+            </PopoverContent>
+          </Popover>
+        </div>
+      )}
+    </>
   );
 }

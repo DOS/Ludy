@@ -2381,6 +2381,12 @@ export const zSocialPostCreate = z.strictObject({
   aiAssisted: z.literal(true).optional(),
   // The idea the post is made from (#701): linked to it, its labels copied, moved to drafted.
   ideaId: zId.optional(),
+  // Optional campaign and content tags attached on creation (#10271).
+  labelIds: z
+    .array(zId)
+    .max(10)
+    .refine((ids) => new Set(ids).size === ids.length, 'labels repeat')
+    .optional(),
 });
 
 export const zSocialPostUpdate = z.strictObject({
@@ -2806,6 +2812,12 @@ export const zSocialViewFilters = z.strictObject({
   tab: z.enum(SOCIAL_VIEW_TABS).optional(),
   channel: zId.optional(),
   label: zId.optional(),
+  campaign: zId.optional(),
+  tags: z
+    .array(zId)
+    .max(5)
+    .refine((ids) => new Set(ids).size === ids.length, 'tags repeat')
+    .optional(),
   q: z.string().trim().min(1).max(200).optional(),
   from: zLocalDate.optional(),
   to: zLocalDate.optional(),

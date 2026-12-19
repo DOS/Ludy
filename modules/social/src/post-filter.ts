@@ -15,6 +15,7 @@ export interface PostFilter {
   stage?: 'review' | 'drafts' | 'done' | 'attention' | undefined;
   connectionId?: string | undefined;
   labelId?: string | undefined;
+  labelIds?: readonly string[] | undefined;
   // Whose posts (#640, #1300): assigned to or written by the viewer ('me') or a member (their id). The caller checks
   // that an id is a member of the org (memberFilterProblem) before.
   assignee?: string | undefined;
@@ -80,7 +81,10 @@ export function postFilterQuery(ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor
       q = q.where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_social.post_variant v WHERE v.org_id = p.org_id AND v.post_id = p.id AND NOT ${mine} AND v.status NOT IN ('published', 'cancelled', 'removed'))`);
     }
   }
-  if (input.labelId) q = q.where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_social.post_label pl WHERE pl.org_id = p.org_id AND pl.post_id = p.id AND pl.label_id = ${input.labelId}::uuid)`);
+  const filterLabelIds = [...new Set([...(input.labelId ? [input.labelId] : []), ...(input.labelIds ?? [])])].slice(0, 5);
+  for (const labelId of filterLabelIds) {
+    q = q.where(sql<boolean>`EXISTS (SELECT 1 FROM ludy_social.post_label pl WHERE pl.org_id = p.org_id AND pl.post_id = p.id AND pl.label_id = ${labelId}::uuid)`);
+  }
   // Without marks too (#1360): "dien thoai" finds "Điện thoại" in the stored folded texts (search_text).
   if (input.search) {
     const s = input.search;
