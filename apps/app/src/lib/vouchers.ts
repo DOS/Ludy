@@ -13,6 +13,7 @@ import {
   type CashVoucherPage,
   type OpenForeignInvoice,
   type VoucherCursor,
+  type VoucherBankFeeSettlement,
   type VoucherFxSettlement,
   type VoucherType,
 } from '@ludy/kernel-contract';
@@ -329,16 +330,42 @@ function fxDiffMemo(fx: VoucherFxSettlement): string {
 }
 
 // Mirrors buildVoucherJournal in @ludy/mod-finance: money in debits the cash or bank account for the total and credits
-// each line (with 515/635 realized FX difference on settled foreign-currency invoices); money out debits each line and
-// credits the cash or bank account.
-export function previewVoucherJournal(voucher: {
-  type: VoucherType;
-  cashAccount: string;
-  lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
-}): VoucherJournalLine[] {
+// each line (with 515/635 realized FX difference on settled foreign-currency invoices, or 3-line net-of-fee split when
+// feeSettlement is carried); money out debits each line and credits the cash or bank account.
+export function previewVoucherJournal(
+  voucher: {
+    type: VoucherType;
+    cashAccount: string;
+    description?: string | undefined;
+    lines: ReadonlyArray<{ account: string; amount: string; memo?: string | undefined; fxSettlement?: VoucherFxSettlement | undefined }>;
+    feeSettlement?: VoucherBankFeeSettlement | undefined;
+  },
+  options?: { feeMemo?: string | undefined },
+): VoucherJournalLine[] {
   const total = voucherTotal(voucher.lines);
   const inflow = isInflow(voucher.type);
   const cash: VoucherJournalLine = { accountCode: voucher.cashAccount, debit: inflow ? total : '0', credit: inflow ? '0' : total };
+  if (voucher.feeSettlement && voucher.lines.length === 1) {
+    const fee = voucher.feeSettlement;
+    const only = voucher.lines[0]!;
+    const feeAmount = normalizeAmount(fee.feeAmount);
+    const invoiceOpenAmount = normalizeAmount(fee.invoiceOpenAmount);
+    const feeMemo = options?.feeMemo?.trim() || 'Phí ngân hàng / cổng thanh toán';
+    const controlMemo = only.memo?.trim() || voucher.description?.trim();
+    const feeLine: VoucherJournalLine = {
+      accountCode: fee.feeAccount,
+      debit: feeAmount,
+      credit: '0',
+      memo: feeMemo,
+    };
+    const controlLine: VoucherJournalLine = {
+      accountCode: only.account,
+      debit: inflow ? '0' : invoiceOpenAmount,
+      credit: inflow ? invoiceOpenAmount : '0',
+      ...(controlMemo ? { memo: controlMemo } : {}),
+    };
+    return inflow ? [cash, feeLine, controlLine] : [controlLine, feeLine, cash];
+  }
   const lines: VoucherJournalLine[] = [];
   for (const l of voucher.lines) {
     const fx = l.fxSettlement;

@@ -10,6 +10,7 @@ import {
   vietnamToday,
   type BankAccountBalanceCheck,
   type BankCashTransferCandidate,
+  type BankFeeSettlementCandidate,
   type BankImportPreview,
   type BankImportResult,
   type BankInternalTransferCandidate,
@@ -34,6 +35,7 @@ import { Stepper, type StepperStep } from '@ludy/ui/components/stepper';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
+import { BankFeeSettlementBanner, BankFeeSettlementDialog, formatInvoiceRef } from '../components/bank-fee-settlement-dialog.tsx';
 import { BankInternalTransferLine } from '../components/bank-internal-transfer-line.tsx';
 import { BankMatchGroups } from '../components/bank-match-groups.tsx';
 import { BankMultiMatchPanel } from '../components/bank-multi-match-panel.tsx';
@@ -48,6 +50,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, Notice, PageCanvas, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { bankLineConfidenceOf, filterBankLinesByConfidence, indexBankMatchConfidence } from '../lib/bank-confidence.ts';
 import { canApproveProposals, countByConfidenceTier, type ConfidenceFilter } from '../lib/review.ts';
@@ -757,6 +760,28 @@ export function BankPage() {
   const internalTransferByLine = new Map(
     (internalTransferMatches.data?.matches ?? []).map((m) => [m.bankLineId, m]),
   );
+  const feeSettlementCandidates = useQuery({
+    ...orpc.bank.feeSettlementCandidates.queryOptions({
+      input: {
+        bankAccount: account ?? '1121',
+        period: month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+      },
+    }),
+    enabled: canImport && entity.ready && account !== null && /^\d{4}-\d{2}$/.test(month),
+    staleTime: BANK_MATCH_STALE_TIME_MS,
+  });
+  const feeCandidatesByLine = useMemo(() => {
+    const map = new Map<string, BankFeeSettlementCandidate[]>();
+    for (const candidate of feeSettlementCandidates.data?.candidates ?? []) {
+      const list = map.get(candidate.bankLineId);
+      if (list) list.push(candidate);
+      else map.set(candidate.bankLineId, [candidate]);
+    }
+    return map;
+  }, [feeSettlementCandidates.data?.candidates]);
+  const financeAi = useAiAvailability('finance', { enabled: canImport });
+  const financeAiOn = financeAi.status === 'ready';
 
   const documentRequestChunks = useMemo(() => {
     if (!canImport || openBankLines.length === 0) return [];
@@ -825,9 +850,17 @@ export function BankPage() {
   const [copiedRotatedLink, setCopiedRotatedLink] = useState(false);
   const [confirmRotateRequest, setConfirmRotateRequest] = useState<DocumentRequestByBankLineRow | null>(null);
   const [confirmRevokeRequest, setConfirmRevokeRequest] = useState<DocumentRequestByBankLineRow | null>(null);
+  const [feeSettlementTarget, setFeeSettlementTarget] = useState<BankFeeSettlementCandidate | null>(null);
+  const [queuedFeeProposal, setQueuedFeeProposal] = useState<{
+    proposalId: string;
+    invoiceRef: string;
+    feeAmount: string;
+    feeAccount: string;
+  } | null>(null);
   const rotatedLinkBannerRef = useRef<HTMLDivElement>(null);
   const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const feeTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const rotateLinkMutation = useMutation({
     mutationFn: async (req: DocumentRequestByBankLineRow) => {
@@ -887,6 +920,8 @@ export function BankPage() {
     setCopiedRotatedLink(false);
     setConfirmRotateRequest(null);
     setConfirmRevokeRequest(null);
+    setFeeSettlementTarget(null);
+    setQueuedFeeProposal(null);
     setDocumentRequestDrawerOpen(false);
   }, [account, month, entity.legalEntityId]);
   useEffect(() => {
@@ -1131,6 +1166,40 @@ export function BankPage() {
               </div>
             ) : lines.data ? (
               <div className="[&>div]:rounded-none [&>div]:border-0">
+                {queuedFeeProposal && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 p-4 text-sm"
+                    role="status"
+                    data-testid="bank-fee-settlement-queued-banner"
+                  >
+                    <p className="min-w-0 flex-1 text-foreground">
+                      {t('feeSettlement.queuedBannerTitle', {
+                        invoice: queuedFeeProposal.invoiceRef,
+                        feeAmount: f.money(queuedFeeProposal.feeAmount),
+                        feeAccount: queuedFeeProposal.feeAccount,
+                      })}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to="/$slug/inbox/$id"
+                        params={{ slug, id: queuedFeeProposal.proposalId }}
+                        className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
+                        data-testid="bank-fee-settlement-queued-link"
+                      >
+                        {t('feeSettlement.openApprovalQueue')}
+                      </Link>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-11"
+                        onClick={() => setQueuedFeeProposal(null)}
+                      >
+                        {t('done')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {rotatedLink && (
                   <div
                     ref={rotatedLinkBannerRef}
@@ -1446,6 +1515,17 @@ export function BankPage() {
                       />
                     )}
                     {canImport && line.state.status === 'open' && !isZeroAmount(line.amount) && (
+                      <BankFeeSettlementBanner
+                        candidates={feeSettlementCandidates.isError ? [] : (feeCandidatesByLine.get(line.id) ?? [])}
+                        canMatch={canImport}
+                        aiEnabled={financeAiOn}
+                        onSelect={(candidate, trigger) => {
+                          feeTriggerRef.current = trigger;
+                          setFeeSettlementTarget(candidate);
+                        }}
+                      />
+                    )}
+                    {canImport && line.state.status === 'open' && !isZeroAmount(line.amount) && (
                       <BankMultiMatchPanel slug={slug} line={line} otherLines={openBankLines} />
                     )}
                   </TableCell>
@@ -1556,6 +1636,26 @@ export function BankPage() {
         confirm={t('doc_req_revoke_link')}
         onConfirm={() => {
           if (confirmRevokeRequest) revokeLinkMutation.mutate(confirmRevokeRequest);
+        }}
+      />
+      <BankFeeSettlementDialog
+        candidate={feeSettlementTarget}
+        accounts={accounts.data ?? []}
+        legalEntityId={entity.legalEntityId}
+        open={feeSettlementTarget !== null}
+        onOpenChange={(next) => {
+          if (!next) setFeeSettlementTarget(null);
+        }}
+        finalFocus={() => (feeTriggerRef.current?.isConnected ? feeTriggerRef.current : true)}
+        onSuccess={(result, candidate) => {
+          const invoiceRef = formatInvoiceRef(candidate.invoiceSeries, candidate.invoiceNumber);
+          setQueuedFeeProposal({
+            proposalId: result.proposalId,
+            invoiceRef,
+            feeAmount: result.feeAmount,
+            feeAccount: result.feeAccount,
+          });
+          toast(t('feeSettlement.queuedToast', { invoice: invoiceRef }), 'success');
         }}
       />
     </PageCanvas>
