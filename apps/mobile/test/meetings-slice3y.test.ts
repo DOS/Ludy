@@ -13,8 +13,11 @@ import type { LudyClient } from '@ludy/client';
 import { QueryClient } from '@tanstack/react-query';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import { MESSAGES } from '../src/i18n.ts';
+import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionState } from '../src/auth/session.ts';
+import { createTranslator, MESSAGES } from '../src/i18n.ts';
+import type { SharePort } from '../src/platform/share.ts';
 import {
   addOrgGlossaryTerm,
   loadMeetingOverdueItems,
@@ -60,8 +63,311 @@ import {
   sortSpeakingStyleSpeakers,
   summarizeOrgMinutesLinks,
   validateGlossaryTermInput,
+  type ReminderOverdueItems,
 } from '../src/screens/meetings/slice3y-model.ts';
 import { SERVER } from './helpers.ts';
+
+type Cleanup = (() => void) | void;
+
+interface EffectRecord {
+  deps: readonly unknown[] | undefined;
+  cleanup: Cleanup;
+}
+
+interface PendingEffect {
+  idx: number;
+  effect: () => Cleanup;
+  deps: readonly unknown[] | undefined;
+}
+
+interface MemoRecord {
+  deps: readonly unknown[] | undefined;
+  value: unknown;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+interface RegisteredOverdueQuery {
+  queryKey: readonly unknown[];
+  queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
+  enabled: boolean;
+}
+
+interface MockOverdueQueryState {
+  data: ReminderOverdueItems | undefined;
+  isPending: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  error:
+    | (Error & {
+        reason?: string;
+        retryAfterSeconds?: number | null;
+        epoch?: number;
+      })
+    | null;
+  refetch: ReturnType<typeof vi.fn>;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function depsChanged(
+  prev: readonly unknown[] | undefined,
+  next: readonly unknown[] | undefined,
+): boolean {
+  if (prev === undefined || next === undefined) return true;
+  if (prev.length !== next.length) return true;
+  for (let i = 0; i < next.length; i += 1) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+const hookDriver = vi.hoisted(() => ({
+  states: [] as unknown[],
+  stateCursor: 0,
+  refs: [] as Array<{ current: unknown }>,
+  refCursor: 0,
+  memos: [] as MemoRecord[],
+  memoCursor: 0,
+  effects: [] as Array<EffectRecord | undefined>,
+  effectCursor: 0,
+  pendingEffects: [] as PendingEffect[],
+  dirty: false,
+}));
+
+const runtimeHarness = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  return {
+    epoch: 1,
+    sessionState: {
+      status: 'active',
+      serverUrl: 'https://api.example.test',
+      orgSlug: 'org-alpha',
+    } as SessionState,
+    boundUserId: '00000000-0000-4000-8000-000000000101' as string | null,
+    listeners,
+    reportKernelError: vi.fn(),
+    clientFor: vi.fn((serverUrl: string) => ({ serverUrl })),
+    emitSessionChange() {
+      for (const listener of Array.from(listeners)) {
+        listener();
+      }
+    },
+  };
+});
+
+const queryHarness = vi.hoisted(() => ({
+  registered: null as RegisteredOverdueQuery | null,
+  state: {
+    data: undefined as ReminderOverdueItems | undefined,
+    isPending: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(async () => undefined),
+  } as MockOverdueQueryState,
+}));
+
+const actionsOverride = vi.hoisted(() => ({
+  loadMeetingOverdueItems: null as ((...args: unknown[]) => unknown) | null,
+  loadMeetingReminderWords: null as ((...args: unknown[]) => unknown) | null,
+}));
+
+const stubComponents = vi.hoisted(() => {
+  const View = (props: Record<string, unknown>) => props;
+  const Text = (props: Record<string, unknown>) => props;
+  const TextInput = (props: Record<string, unknown>) => props;
+  const Pressable = (props: Record<string, unknown>) => props;
+  const ActivityIndicator = (props: Record<string, unknown>) => props;
+  const Badge = (props: Record<string, unknown>) => props;
+  const Banner = (props: Record<string, unknown>) => props;
+  const Body = (props: Record<string, unknown>) => props;
+  const ChoiceChip = (props: Record<string, unknown>) => props;
+  const PrimaryButton = (props: Record<string, unknown>) => props;
+  const SecondaryButton = (props: Record<string, unknown>) => props;
+  const SectionHeading = (props: Record<string, unknown>) => props;
+  return {
+    View,
+    Text,
+    TextInput,
+    Pressable,
+    ActivityIndicator,
+    Badge,
+    Banner,
+    Body,
+    ChoiceChip,
+    PrimaryButton,
+    SecondaryButton,
+    SectionHeading,
+  };
+});
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  return {
+    ...actual,
+    useState: (<S,>(initialState?: S | (() => S)) => {
+      const idx = hookDriver.stateCursor++;
+      if (idx >= hookDriver.states.length) {
+        hookDriver.states.push(
+          typeof initialState === 'function' ? (initialState as () => S)() : initialState,
+        );
+      }
+      const setState = (action: S | ((prev: S) => S)) => {
+        const prev = hookDriver.states[idx] as S;
+        const next = typeof action === 'function' ? (action as (p: S) => S)(prev) : action;
+        if (!Object.is(prev, next)) {
+          hookDriver.states[idx] = next;
+          hookDriver.dirty = true;
+        }
+      };
+      return [hookDriver.states[idx] as S, setState] as const;
+    }) as unknown as typeof actual.useState,
+    useRef: (<T,>(initialValue?: T) => {
+      const idx = hookDriver.refCursor++;
+      if (idx >= hookDriver.refs.length) {
+        hookDriver.refs.push({ current: initialValue });
+      }
+      return hookDriver.refs[idx] as { current: T };
+    }) as typeof actual.useRef,
+    useMemo: (<T,>(factory: () => T, deps: readonly unknown[] | undefined) => {
+      const idx = hookDriver.memoCursor++;
+      const existing = hookDriver.memos[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        const value = factory();
+        hookDriver.memos[idx] = { deps, value };
+        return value;
+      }
+      return existing.value as T;
+    }) as typeof actual.useMemo,
+    useEffect: ((effect: () => Cleanup, deps?: readonly unknown[]) => {
+      const idx = hookDriver.effectCursor++;
+      const existing = hookDriver.effects[idx];
+      if (!existing || depsChanged(existing.deps, deps)) {
+        hookDriver.pendingEffects.push({ idx, effect, deps });
+      }
+    }) as typeof actual.useEffect,
+  };
+});
+
+vi.mock('@tanstack/react-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@tanstack/react-query')>();
+  return {
+    ...actual,
+    useQuery: (options: {
+      queryKey: readonly unknown[];
+      queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
+      enabled?: boolean;
+    }) => {
+      queryHarness.registered = {
+        queryKey: options.queryKey,
+        queryFn: options.queryFn,
+        enabled: options.enabled !== false,
+      };
+      return queryHarness.state;
+    },
+  };
+});
+
+vi.mock('react-native', () => ({
+  ActivityIndicator: stubComponents.ActivityIndicator,
+  Pressable: stubComponents.Pressable,
+  Text: stubComponents.Text,
+  TextInput: stubComponents.TextInput,
+  View: stubComponents.View,
+}));
+
+vi.mock('../src/runtime.ts', async () => {
+  const { createTranslator: makeTranslator } = await import('../src/i18n.ts');
+  const translate = makeTranslator('vi');
+  return {
+    clientFor: (serverUrl: string) => runtimeHarness.clientFor(serverUrl),
+    meetingsCache: {
+      epoch: () => runtimeHarness.epoch,
+    },
+    session: {
+      state: () => runtimeHarness.sessionState,
+      boundUserId: () => runtimeHarness.boundUserId,
+      subscribe: (listener: () => void) => {
+        runtimeHarness.listeners.add(listener);
+        return () => {
+          runtimeHarness.listeners.delete(listener);
+        };
+      },
+      reportKernelError: (err: unknown) => runtimeHarness.reportKernelError(err),
+    },
+    t: translate,
+  };
+});
+
+vi.mock('../src/ui/parts.tsx', () => ({
+  Badge: stubComponents.Badge,
+  Banner: stubComponents.Banner,
+  Body: stubComponents.Body,
+  ChoiceChip: stubComponents.ChoiceChip,
+  PrimaryButton: stubComponents.PrimaryButton,
+  SecondaryButton: stubComponents.SecondaryButton,
+  SectionHeading: stubComponents.SectionHeading,
+}));
+
+vi.mock('../src/ui/theme.ts', () => ({
+  styles: new Proxy<Record<string, Record<string, unknown>>>(
+    {},
+    {
+      get: () => ({}),
+    },
+  ),
+  usePalette: () => ({
+    background: '#ffffff',
+    surface: '#f8f9fa',
+    border: '#d0d7de',
+    text: '#111827',
+    muted: '#6b7280',
+    primary: '#2563eb',
+    primaryText: '#ffffff',
+    danger: '#dc2626',
+    dangerText: '#ffffff',
+    warning: '#d97706',
+    warningBg: '#fef3c7',
+    success: '#16a34a',
+    badgeBg: '#e5e7eb',
+    badgeText: '#111827',
+  }),
+}));
+
+vi.mock('../src/screens/meetings/actions.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/screens/meetings/actions.ts')>();
+  return {
+    ...actual,
+    loadMeetingOverdueItems: (...args: Parameters<typeof actual.loadMeetingOverdueItems>) =>
+      actionsOverride.loadMeetingOverdueItems
+        ? actionsOverride.loadMeetingOverdueItems(...args)
+        : actual.loadMeetingOverdueItems(...args),
+    loadMeetingReminderWords: (...args: Parameters<typeof actual.loadMeetingReminderWords>) =>
+      actionsOverride.loadMeetingReminderWords
+        ? actionsOverride.loadMeetingReminderWords(...args)
+        : actual.loadMeetingReminderWords(...args),
+  };
+});
+
+const { OverdueReminderCard } = await import(
+  '../src/screens/meetings/OverdueReminderCard.tsx'
+);
+
+type OverdueCardProps = Parameters<typeof OverdueReminderCard>[0];
+const trVi = createTranslator('vi');
 
 const MOBILE_ROOT = join(import.meta.dirname, '..');
 
@@ -796,8 +1102,14 @@ describe('Slice 3y: Cache eviction, source hygiene & VI/EN i18n parity (#9817)',
 
     // Independent action sequence refs & sensitive-read focus guards
     expect(reminderSrc).toContain('wordsSeqRef');
+    expect(reminderSrc).toContain('shareSeqRef');
+    expect(reminderSrc).toContain('shareActingRef');
+    expect(reminderSrc).toContain('observedEpoch');
     expect(reminderSrc).toContain('staleTime: Infinity');
     expect(reminderSrc).toContain('refetchOnWindowFocus: false');
+    expect(reminderSrc).not.toMatch(/^\s{2}(?:scopeRef|eligibleRef|accessRevokedRef|localeRef)\.current\s*=/m);
+    expect(reminderSrc).toContain('minHeight: 48');
+    expect(reminderSrc).toContain('accessibilityState={{ selected, disabled: shareActing }}');
     expect(styleSrc).toContain('staleTime: Infinity');
     expect(styleSrc).toContain('refetchOnWindowFocus: false');
     expect(adminSrc).toContain('glossaryAddSeqRef');
@@ -831,5 +1143,702 @@ describe('Slice 3y: Cache eviction, source hygiene & VI/EN i18n parity (#9817)',
         enVal.match(/\{\w+\}/g)?.sort() ?? [],
       );
     }
+  });
+});
+
+const ITEM_2 = '00000000-0000-4000-8000-000000000302';
+
+function makeOverdueData(
+  items: ReminderOverdueItems['items'] = [
+    { itemId: ITEM_1, title: 'Chốt hợp đồng Q1', dueOn: '2026-12-01' },
+    { itemId: ITEM_2, title: 'Gửi báo giá khách hàng', dueOn: '2026-12-10' },
+  ],
+  meetingId = MEETING_1,
+): ReminderOverdueItems {
+  return { meetingId, items };
+}
+
+function makeSharePort(overrides: Partial<SharePort> = {}): SharePort {
+  return {
+    copyText: vi.fn(async () => true),
+    shareText: vi.fn(async () => 'shared' as const),
+    ...overrides,
+  };
+}
+
+function makeCardProps(overrides: Partial<OverdueCardProps> = {}): OverdueCardProps {
+  return {
+    meetingId: MEETING_1,
+    serverUrl: SERVER,
+    orgSlug: ORG_A,
+    userId: USER_1,
+    role: 'member',
+    hasPublishedMinutes: true,
+    resultsRestricted: false,
+    locale: 'vi',
+    aiEnabled: true,
+    isReadOnly: false,
+    hasLiveDetail: true,
+    accessRevoked: false,
+    sharePort: makeSharePort(),
+    onScopeRevoked: vi.fn(),
+    onMeetingNotFound: vi.fn(),
+    ...overrides,
+  };
+}
+
+function findElementsByType(
+  node: ReactNode,
+  component: unknown,
+): Array<ReactElement<Record<string, unknown>>> {
+  const out: Array<ReactElement<Record<string, unknown>>> = [];
+  const visit = (cur: ReactNode) => {
+    if (!cur || typeof cur !== 'object') return;
+    if (Array.isArray(cur)) {
+      for (const child of cur) visit(child);
+      return;
+    }
+    if (!isValidElement(cur)) return;
+    if (Object.is(cur.type, component)) {
+      out.push(cur as ReactElement<Record<string, unknown>>);
+    }
+    const props = cur.props as Record<string, unknown>;
+    if ('children' in props) visit(props['children'] as ReactNode);
+  };
+  visit(node);
+  return out;
+}
+
+function findButtonByLabel(
+  node: ReactNode,
+  component: unknown,
+  label: string,
+): ReactElement<Record<string, unknown>> | undefined {
+  return findElementsByType(node, component).find((el) => el.props['label'] === label);
+}
+
+function findTextInput(node: ReactNode): ReactElement<Record<string, unknown>> | undefined {
+  return findElementsByType(node, stubComponents.TextInput)[0];
+}
+
+function findItemPressables(node: ReactNode): Array<ReactElement<Record<string, unknown>>> {
+  return findElementsByType(node, stubComponents.Pressable).filter(
+    (el) => el.props['accessibilityRole'] === 'button',
+  );
+}
+
+function findBodyTexts(node: ReactNode): string[] {
+  return findElementsByType(node, stubComponents.Body)
+    .map((el) => el.props['children'])
+    .filter((child): child is string => typeof child === 'string');
+}
+
+function findBannerTextsByTone(node: ReactNode, tone: 'info' | 'warn' | 'danger'): string[] {
+  const banners = findElementsByType(node, stubComponents.Banner).filter(
+    (el) => el.props['tone'] === tone,
+  );
+  const texts: string[] = [];
+  for (const banner of banners) {
+    texts.push(...findBodyTexts(banner));
+  }
+  return texts;
+}
+
+function pressElement(el: ReactElement<Record<string, unknown>> | undefined): void {
+  if (!el) throw new Error('Expected interactive element to be present');
+  const onPress = el.props['onPress'];
+  if (typeof onPress !== 'function') {
+    throw new Error('Expected element to have an onPress function');
+  }
+  (onPress as () => void)();
+}
+
+function changeInputText(
+  el: ReactElement<Record<string, unknown>> | undefined,
+  value: string,
+): void {
+  if (!el) throw new Error('Expected TextInput element to be present');
+  const onChangeText = el.props['onChangeText'];
+  if (typeof onChangeText !== 'function') {
+    throw new Error('Expected TextInput to have an onChangeText function');
+  }
+  (onChangeText as (next: string) => void)(value);
+}
+
+function createOverdueCardDriver() {
+  let latestProps: OverdueCardProps | null = null;
+  let latestTree: ReactNode = null;
+
+  function renderOnce(props: OverdueCardProps): ReactNode {
+    latestProps = props;
+    hookDriver.stateCursor = 0;
+    hookDriver.refCursor = 0;
+    hookDriver.memoCursor = 0;
+    hookDriver.effectCursor = 0;
+    hookDriver.pendingEffects = [];
+    hookDriver.dirty = false;
+    const tree = OverdueReminderCard(props);
+    latestTree = tree;
+
+    const pending = hookDriver.pendingEffects.splice(0);
+    for (const item of pending) {
+      const prev = hookDriver.effects[item.idx];
+      if (prev && typeof prev.cleanup === 'function') {
+        prev.cleanup();
+      }
+      const cleanup = item.effect();
+      hookDriver.effects[item.idx] = { deps: item.deps, cleanup };
+    }
+    return tree;
+  }
+
+  function render(props: OverdueCardProps): ReactNode {
+    let tree = renderOnce(props);
+    let safety = 0;
+    while (hookDriver.dirty && safety < 25) {
+      safety += 1;
+      tree = renderOnce(props);
+    }
+    if (safety >= 25) {
+      throw new Error('OverdueReminderCard exceeded render convergence limit');
+    }
+    return tree;
+  }
+
+  function flushDirty(): ReactNode {
+    if (!latestProps) throw new Error('Cannot flush before initial render');
+    let safety = 0;
+    while (hookDriver.dirty && safety < 25) {
+      safety += 1;
+      renderOnce(latestProps);
+    }
+    return latestTree;
+  }
+
+  async function settle(): Promise<ReactNode> {
+    for (let round = 0; round < 10; round += 1) {
+      for (let tick = 0; tick < 24; tick += 1) {
+        await Promise.resolve();
+      }
+      if (!hookDriver.dirty) break;
+      flushDirty();
+    }
+    return latestTree;
+  }
+
+  function unmount() {
+    for (const record of hookDriver.effects) {
+      if (record && typeof record.cleanup === 'function') {
+        record.cleanup();
+      }
+    }
+    hookDriver.effects = [];
+  }
+
+  return {
+    render,
+    flushDirty,
+    settle,
+    unmount,
+    tree: () => latestTree,
+  };
+}
+
+function resetOverdueCardHarness() {
+  for (const record of hookDriver.effects) {
+    if (record && typeof record.cleanup === 'function') {
+      record.cleanup();
+    }
+  }
+  hookDriver.states = [];
+  hookDriver.stateCursor = 0;
+  hookDriver.refs = [];
+  hookDriver.refCursor = 0;
+  hookDriver.memos = [];
+  hookDriver.memoCursor = 0;
+  hookDriver.effects = [];
+  hookDriver.effectCursor = 0;
+  hookDriver.pendingEffects = [];
+  hookDriver.dirty = false;
+
+  runtimeHarness.epoch = 1;
+  runtimeHarness.sessionState = {
+    status: 'active',
+    serverUrl: SERVER,
+    orgSlug: ORG_A,
+  };
+  runtimeHarness.boundUserId = USER_1;
+  runtimeHarness.listeners.clear();
+  runtimeHarness.reportKernelError.mockReset();
+  runtimeHarness.clientFor.mockClear();
+
+  queryHarness.registered = null;
+  queryHarness.state = {
+    data: makeOverdueData(),
+    isPending: false,
+    isFetching: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(async () => undefined),
+  };
+
+  actionsOverride.loadMeetingOverdueItems = null;
+  actionsOverride.loadMeetingReminderWords = null;
+}
+
+describe('Slice 3y: OverdueReminderCard behavioral hardening (#10188)', () => {
+  beforeEach(() => {
+    resetOverdueCardHarness();
+  });
+
+  afterEach(() => {
+    resetOverdueCardHarness();
+  });
+
+  it('catches copyText and shareText rejections cleanly with shareUnavailable banner and releases lock', async () => {
+    const sharePort = makeSharePort({
+      copyText: vi.fn(async () => {
+        throw new Error('clipboard denied');
+      }),
+      shareText: vi.fn(async () => {
+        throw new Error('share sheet crashed');
+      }),
+    });
+    const driver = createOverdueCardDriver();
+    const props = makeCardProps({ sharePort });
+
+    let tree = driver.render(props);
+    pressElement(findItemPressables(tree)[0]);
+    tree = driver.flushDirty();
+
+    const copyBtn = findButtonByLabel(
+      tree,
+      stubComponents.PrimaryButton,
+      trVi('meetings.detail.reminder.copyButton'),
+    );
+    pressElement(copyBtn);
+    tree = await driver.settle();
+    expect(findBannerTextsByTone(tree, 'danger')).toContain(
+      trVi('meetings.detail.reminder.shareUnavailable'),
+    );
+    // Lock released after failure so Share can still run
+    const shareBtn = findButtonByLabel(
+      tree,
+      stubComponents.SecondaryButton,
+      trVi('meetings.detail.reminder.shareButton'),
+    );
+    expect(shareBtn?.props['disabled']).toBe(false);
+
+    pressElement(shareBtn);
+    tree = await driver.settle();
+    expect(findBannerTextsByTone(tree, 'danger')).toContain(
+      trVi('meetings.detail.reminder.shareUnavailable'),
+    );
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.PrimaryButton,
+        trVi('meetings.detail.reminder.copyButton'),
+      )?.props['disabled'],
+    ).toBe(false);
+  });
+
+  it('enforces synchronous double-tap lock, disables items/language chips mid-share, and suppresses stale feedback after edit or unmount', async () => {
+    const copyDeferred = createDeferred<boolean>();
+    const copyText = vi.fn(() => copyDeferred.promise);
+    const sharePort = makeSharePort({ copyText });
+    const driver = createOverdueCardDriver();
+    const props = makeCardProps({ sharePort });
+
+    let tree = driver.render(props);
+    pressElement(findItemPressables(tree)[0]);
+    tree = driver.flushDirty();
+
+    const copyBtnBefore = findButtonByLabel(
+      tree,
+      stubComponents.PrimaryButton,
+      trVi('meetings.detail.reminder.copyButton'),
+    );
+    // Synchronous double-tap before re-render must invoke copyText only once
+    pressElement(copyBtnBefore);
+    pressElement(copyBtnBefore);
+    expect(copyText).toHaveBeenCalledTimes(1);
+
+    tree = driver.flushDirty();
+    // Copy, Share, item pressables (preserving minHeight 48 & accessibilityState), and language chips are disabled
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.PrimaryButton,
+        trVi('meetings.detail.reminder.copyButton'),
+      )?.props['disabled'],
+    ).toBe(true);
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.shareButton'),
+      )?.props['disabled'],
+    ).toBe(true);
+
+    const itemPressables = findItemPressables(tree);
+    expect(itemPressables[0]?.props['disabled']).toBe(true);
+    expect(itemPressables[0]?.props['accessibilityState']).toEqual({
+      selected: true,
+      disabled: true,
+    });
+    expect(
+      (itemPressables[0]?.props['style'] as Record<string, unknown> | undefined)?.['minHeight'],
+    ).toBe(48);
+    expect(itemPressables[1]?.props['disabled']).toBe(true);
+    expect(itemPressables[1]?.props['accessibilityState']).toEqual({
+      selected: false,
+      disabled: true,
+    });
+
+    const langEnChip = findButtonByLabel(
+      tree,
+      stubComponents.ChoiceChip,
+      trVi('meetings.detail.reminder.langEn'),
+    );
+    expect(langEnChip?.props['disabled']).toBe(true);
+
+    // Programmatic tap on another item or language chip mid-share is ignored by handler guard
+    const draftMidShare = findTextInput(tree)?.props['value'];
+    pressElement(itemPressables[1]);
+    pressElement(langEnChip);
+    tree = driver.flushDirty();
+    expect(findTextInput(tree)?.props['value']).toBe(draftMidShare);
+
+    // Editing draftText bumps shareSeqRef, releases shareActing, and suppresses late copy feedback
+    changeInputText(findTextInput(tree), 'Nội dung nhắc mới chỉnh sửa');
+    tree = driver.flushDirty();
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.PrimaryButton,
+        trVi('meetings.detail.reminder.copyButton'),
+      )?.props['disabled'],
+    ).toBe(false);
+
+    copyDeferred.resolve(true);
+    tree = await driver.settle();
+    expect(findBannerTextsByTone(tree, 'info')).not.toContain(
+      trVi('meetings.detail.reminder.copied'),
+    );
+
+    // Stale-after-unmount suppression
+    const shareDeferred = createDeferred<'shared' | 'dismissed' | 'unavailable'>();
+    const shareText = vi.fn(() => shareDeferred.promise);
+    tree = driver.render(makeCardProps({ sharePort: makeSharePort({ shareText }) }));
+    const shareBtn = findButtonByLabel(
+      tree,
+      stubComponents.SecondaryButton,
+      trVi('meetings.detail.reminder.shareButton'),
+    );
+    pressElement(shareBtn);
+    expect(shareText).toHaveBeenCalledTimes(1);
+    tree = driver.flushDirty();
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.shareButton'),
+      )?.props['disabled'],
+    ).toBe(true);
+    driver.unmount();
+    shareDeferred.resolve('shared');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(hookDriver.dirty).toBe(false);
+  });
+
+  it('wipes sensitive draft state and cancels in-flight Vy/share calls on tenant switch, same-tenant cache epoch bump, and accessRevoked; preserves draft on locale change', async () => {
+    const wordsDeferred = createDeferred<{
+      ok: true;
+      value: { ai: 'used'; words: { greeting: string; closing: string } };
+    }>();
+    const shareDeferred = createDeferred<'shared' | 'dismissed' | 'unavailable'>();
+    actionsOverride.loadMeetingReminderWords = vi.fn(() => wordsDeferred.promise);
+    const sharePort = makeSharePort({ shareText: vi.fn(() => shareDeferred.promise) });
+
+    const driver = createOverdueCardDriver();
+    let props = makeCardProps({ sharePort, locale: 'vi' });
+    let tree = driver.render(props);
+
+    // Locale change while selectedItemId === null updates default reminderLang
+    props = makeCardProps({ sharePort, locale: 'en' });
+    tree = driver.render(props);
+    pressElement(findItemPressables(tree)[0]);
+    tree = driver.flushDirty();
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.ChoiceChip,
+        trVi('meetings.detail.reminder.langEn'),
+      )?.props['selected'],
+    ).toBe(true);
+
+    // User edits draft, then locale changes back to 'vi' -> draft and selection MUST be preserved
+    changeInputText(findTextInput(tree), 'My custom in-progress draft');
+    tree = driver.flushDirty();
+    props = makeCardProps({ sharePort, locale: 'vi' });
+    tree = driver.render(props);
+    expect(findTextInput(tree)?.props['value']).toBe('My custom in-progress draft');
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.ChoiceChip,
+        trVi('meetings.detail.reminder.langEn'),
+      )?.props['selected'],
+    ).toBe(true);
+
+    // Start Vy wording request, then bump same-tenant cache epoch via session.subscribe
+    pressElement(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.vyButton'),
+      ),
+    );
+    tree = driver.flushDirty();
+    runtimeHarness.epoch += 1;
+    runtimeHarness.emitSessionChange();
+    tree = driver.flushDirty();
+    expect(findTextInput(tree)).toBeUndefined();
+    expect(findBodyTexts(tree)).toContain(trVi('meetings.detail.reminder.selectHint'));
+
+    // Late Vy resolution from old epoch must not restore draft or notice
+    wordsDeferred.resolve({
+      ok: true,
+      value: { ai: 'used', words: { greeting: 'Xin chào,', closing: 'Cảm ơn.' } },
+    });
+    tree = await driver.settle();
+    expect(findTextInput(tree)).toBeUndefined();
+    expect(findBannerTextsByTone(tree, 'info')).not.toContain(
+      trVi('meetings.detail.reminder.wording.used'),
+    );
+
+    // Select item again, start share, then switch tenant orgSlug in session.subscribe
+    pressElement(findItemPressables(tree)[0]);
+    tree = driver.flushDirty();
+    changeInputText(findTextInput(tree), 'Confidential org-alpha draft');
+    tree = driver.flushDirty();
+    pressElement(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.shareButton'),
+      ),
+    );
+    tree = driver.flushDirty();
+
+    runtimeHarness.sessionState = {
+      status: 'active',
+      serverUrl: SERVER,
+      orgSlug: ORG_B,
+    };
+    runtimeHarness.emitSessionChange();
+    tree = driver.flushDirty();
+    expect(findTextInput(tree)).toBeUndefined();
+
+    shareDeferred.resolve('shared');
+    tree = await driver.settle();
+    expect(findBannerTextsByTone(tree, 'info')).not.toContain(
+      trVi('meetings.detail.reminder.shared'),
+    );
+
+    // Restore org-alpha, select item, then flip accessRevoked -> true -> wipes sensitive state
+    runtimeHarness.sessionState = {
+      status: 'active',
+      serverUrl: SERVER,
+      orgSlug: ORG_A,
+    };
+    runtimeHarness.emitSessionChange();
+    tree = driver.flushDirty();
+    pressElement(findItemPressables(tree)[0]);
+    tree = driver.flushDirty();
+    changeInputText(findTextInput(tree), 'Revoked meeting draft');
+    tree = driver.flushDirty();
+
+    tree = driver.render(makeCardProps({ sharePort, accessRevoked: true }));
+    expect(tree).toBeNull();
+    // Even if accessRevoked were cleared later, previous sensitive draft was wiped
+    tree = driver.render(makeCardProps({ sharePort, accessRevoked: false }));
+    expect(findTextInput(tree)).toBeUndefined();
+  });
+
+  it('catches unexpected Vy wording throws, surfaces retryAfterSeconds on rate limit, and wipes composer state when selected item disappears on refetch', async () => {
+    actionsOverride.loadMeetingReminderWords = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('unexpected network panic'))
+      .mockResolvedValueOnce({ ok: false, reason: 'rate-limited', retryAfterSeconds: 45 });
+
+    const driver = createOverdueCardDriver();
+    const props = makeCardProps();
+    let tree = driver.render(props);
+
+    pressElement(findItemPressables(tree)[0]);
+    tree = driver.flushDirty();
+
+    // 1. Unexpected throw caught cleanly with danger notice and lock released
+    pressElement(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.vyButton'),
+      ),
+    );
+    tree = await driver.settle();
+    expect(findBannerTextsByTone(tree, 'danger')).toContain(
+      trVi(safeMeetingErrorKey('refused')),
+    );
+    expect(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.vyButton'),
+      )?.props['disabled'],
+    ).toBe(false);
+
+    // 2. Rate-limited with retryAfterSeconds surfaces exact wait message
+    pressElement(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.vyButton'),
+      ),
+    );
+    tree = await driver.settle();
+    expect(findBannerTextsByTone(tree, 'danger')).toContain(
+      trVi('meetings.detail.error.rateLimitedWait', { seconds: '45' }),
+    );
+
+    // 3. Refetch removes selected ITEM_1 -> wipes composer state & cancels in-flight Vy call
+    const lateWords = createDeferred<{
+      ok: true;
+      value: { ai: 'used'; words: { greeting: string; closing: string } };
+    }>();
+    actionsOverride.loadMeetingReminderWords = vi.fn(() => lateWords.promise);
+    pressElement(
+      findButtonByLabel(
+        tree,
+        stubComponents.SecondaryButton,
+        trVi('meetings.detail.reminder.vyButton'),
+      ),
+    );
+    tree = driver.flushDirty();
+
+    queryHarness.state = {
+      ...queryHarness.state,
+      data: makeOverdueData([{ itemId: ITEM_2, title: 'Gửi báo giá khách hàng', dueOn: '2026-12-10' }]),
+    };
+    tree = driver.render(props);
+    expect(findTextInput(tree)).toBeUndefined();
+    expect(findBodyTexts(tree)).toContain(trVi('meetings.detail.reminder.selectHint'));
+
+    lateWords.resolve({
+      ok: true,
+      value: { ai: 'used', words: { greeting: 'Hi', closing: 'Thanks' } },
+    });
+    tree = await driver.settle();
+    expect(findTextInput(tree)).toBeUndefined();
+    expect(findBannerTextsByTone(tree, 'info')).not.toContain(
+      trVi('meetings.detail.reminder.wording.used'),
+    );
+  });
+
+  it('suppresses overdueQuery revocation callbacks when unmounted or stale-scope and locks Retry button while isFetching', async () => {
+    const onScopeRevoked = vi.fn();
+    const onMeetingNotFound = vi.fn();
+    const driver = createOverdueCardDriver();
+
+    // 1. Unmounted overdueQuery auth error must NOT fire onScopeRevoked
+    const unmountedDeferred = createDeferred<{ ok: false; reason: 'auth' }>();
+    actionsOverride.loadMeetingOverdueItems = vi.fn(() => unmountedDeferred.promise);
+    driver.render(makeCardProps({ onScopeRevoked, onMeetingNotFound }));
+    const queryFn1 = queryHarness.registered?.queryFn;
+    expect(queryFn1).toBeTypeOf('function');
+
+    const p1 = queryFn1!({ signal: new AbortController().signal });
+    driver.unmount();
+    unmountedDeferred.resolve({ ok: false, reason: 'auth' });
+    await expect(p1).rejects.toThrow('auth');
+    expect(onScopeRevoked).not.toHaveBeenCalled();
+
+    // 2. Stale-scope overdueQuery not-found error must NOT fire onMeetingNotFound
+    resetOverdueCardHarness();
+    const onScopeRevoked2 = vi.fn();
+    const onMeetingNotFound2 = vi.fn();
+    const staleScopeDeferred = createDeferred<{ ok: false; reason: 'not-found' }>();
+    actionsOverride.loadMeetingOverdueItems = vi.fn(() => staleScopeDeferred.promise);
+    const driver2 = createOverdueCardDriver();
+    driver2.render(
+      makeCardProps({
+        meetingId: MEETING_1,
+        onScopeRevoked: onScopeRevoked2,
+        onMeetingNotFound: onMeetingNotFound2,
+      }),
+    );
+    const queryFn2 = queryHarness.registered?.queryFn;
+    const p2 = queryFn2!({ signal: new AbortController().signal });
+
+    // Switch component scope to MEETING_2 before MEETING_1 query finishes
+    driver2.render(
+      makeCardProps({
+        meetingId: MEETING_2,
+        onScopeRevoked: onScopeRevoked2,
+        onMeetingNotFound: onMeetingNotFound2,
+      }),
+    );
+    staleScopeDeferred.resolve({ ok: false, reason: 'not-found' });
+    await expect(p2).rejects.toThrow('not-found');
+    expect(onMeetingNotFound2).not.toHaveBeenCalled();
+    expect(onScopeRevoked2).not.toHaveBeenCalled();
+
+    // 3. Retry button disabled & blocked while isFetching is true, enabled once idle
+    resetOverdueCardHarness();
+    const refetch = vi.fn(async () => undefined);
+    const rateLimitErr = Object.assign(new Error('rate-limited'), {
+      reason: 'rate-limited',
+      retryAfterSeconds: 30,
+      epoch: 1,
+    });
+    queryHarness.state = {
+      data: undefined,
+      isPending: false,
+      isFetching: true,
+      isError: true,
+      error: rateLimitErr,
+      refetch,
+    };
+    const driver3 = createOverdueCardDriver();
+    let tree = driver3.render(makeCardProps());
+    expect(findBannerTextsByTone(tree, 'danger')).toContain(
+      trVi('meetings.detail.error.rateLimitedWait', { seconds: '30' }),
+    );
+    const retryWhileFetching = findButtonByLabel(
+      tree,
+      stubComponents.SecondaryButton,
+      trVi('meetings.prep.retry'),
+    );
+    expect(retryWhileFetching?.props['disabled']).toBe(true);
+    expect(retryWhileFetching?.props['busy']).toBe(true);
+    pressElement(retryWhileFetching);
+    expect(refetch).not.toHaveBeenCalled();
+
+    queryHarness.state = {
+      ...queryHarness.state,
+      isFetching: false,
+    };
+    tree = driver3.render(makeCardProps());
+    const retryWhenIdle = findButtonByLabel(
+      tree,
+      stubComponents.SecondaryButton,
+      trVi('meetings.prep.retry'),
+    );
+    expect(retryWhenIdle?.props['disabled']).toBe(false);
+    pressElement(retryWhenIdle);
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });
