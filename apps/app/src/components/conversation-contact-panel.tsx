@@ -4,6 +4,7 @@
 // threads that the reader may read, and the way to link the thread to a contact or to create one. Linking is for those who may reply. What the reader may
 // read of other threads is the database's decision: a thread they may not read is simply not listed.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useParams } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { ConversationShareConsentView } from '@ludy/kernel-contract';
@@ -24,11 +25,13 @@ import { useFormat } from '../i18n/provider.tsx';
 import { channelKindLabel } from '../lib/conversation-labels.ts';
 import { dismissContactMatch, dismissedContactMatches } from '../lib/conversation-dismissed.ts';
 import { installedModules } from '../lib/org-modules.ts';
+import { isModuleDeployed } from '../lib/cross-app-modules.ts';
 import { canInsertQuoteLink } from '../lib/quote-reply.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { handleInlineEscape, useInlineDisclosureFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
 import { ContactDeals } from './contact-deals.tsx';
+import { ContactProjectsStrip } from './projects/contact-projects-strip.tsx';
 import { ContactProfileSuggestions } from './contact-profile-suggestions.tsx';
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { MeetingAskThread } from './meeting-ask-customer.tsx';
@@ -585,6 +588,7 @@ export function ContactPanel({
   const t = useTranslations('conversations.contact');
   const tc = useTranslations('conversations');
   const tRoadmap = useTranslations('projects.roadmap.admin');
+  const { slug } = useParams({ strict: false }) as { slug?: string };
   const contactName = useContactName();
   const { canWrite, canWriteDirect, isAdmin } = useMe();
   const [roadmapSignalOpen, setRoadmapSignalOpen] = useState(false);
@@ -634,6 +638,7 @@ export function ContactPanel({
   usePreserveParentScroll(panelRef, hidePanelContent, detail.data !== undefined && !accessDenied, false);
   const crmInstalled = installedModules().includes('crm');
   const financeInstalled = installedModules().includes('finance');
+  const projectsDeployed = isModuleDeployed('projects');
   const activePartyId = !accessDenied && !effectiveError && !hidePanelContent ? (detail.data?.conversation.contact.partyId ?? null) : null;
   const openDealsKey = activePartyId !== null && crmInstalled ? orpc.crm.deals.list.queryOptions({ input: { partyId: activePartyId, status: 'open' } }).queryKey : null;
   const tasksKey = !accessDenied && !effectiveError && !hidePanelContent && detail.data ? orpc.conversations.tasks.queryOptions({ input: { conversationId } }).queryKey : null;
@@ -769,6 +774,16 @@ export function ContactPanel({
               <div className="border-b border-border/60 py-2.5">
                 <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? name, kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
               </div>
+            )}
+            {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && projectsDeployed && (
+              <ContactProjectsStrip
+                key={`projects:${slug ?? ''}:${c.contact.partyId}`}
+                partyId={c.contact.partyId}
+                slug={slug}
+                compact
+                paused={paused || hidePanelContent}
+                className="border-b border-border/60 py-2.5"
+              />
             )}
             {showPrivatePanel &&
               !hidePanelContent &&
