@@ -85,6 +85,7 @@ describe('Email E4 UI panels (#541)', () => {
           id: '11111111-1111-1111-1111-111111111111',
           kind: 'transactional',
           slot: 'kernel.member.invite',
+          apiSlug: null,
           locale: 'vi',
           name: 'Mời thành viên',
           subject: 'Lời mời tham gia {{org_name}}',
@@ -574,6 +575,7 @@ describe('Email E4 UI panels (#541)', () => {
         warmupDailyCap: 200,
         maxDailyCap: 5000,
         monthlySendCap: 2500,
+        apiDailySendCap: 1000,
         guardPausedAt: null,
         guardPauseReason: null,
         guardResumedAt: null,
@@ -590,6 +592,7 @@ describe('Email E4 UI panels (#541)', () => {
         effectiveDailyCap: 200,
         sentThisMonth: 1200,
         effectiveMonthlyCap: 2500,
+        apiDailySentToday: 0,
         complaintsSupported: true,
       },
     });

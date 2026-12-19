@@ -4,6 +4,14 @@ import { z } from 'zod';
 import { ORG_KINDS } from './apps.ts';
 import { zOrgSlugRenameInput } from './org-slug.ts';
 import {
+  zOrgApiKeyCreateInput,
+  zOrgApiKeyCreateResult,
+  zOrgApiKeyListInput,
+  zOrgApiKeyListResult,
+  zOrgApiKeyRecord,
+  zOrgApiKeyRevokeInput,
+} from './org-api-keys.ts';
+import {
   zChannelConnection,
   zClientOverviews,
   zId,
@@ -241,6 +249,13 @@ export const coreContractParts = {
     hrMinutesAttach: {
       get: oc.input(zHrMinutesAttachSwitchGet).output(zHrMinutesAttachSwitchState),
       set: oc.input(zHrMinutesAttachSwitch).output(zHrMinutesAttachSwitchState),
+    },
+    // Unified organization REST API keys (ludy_kernel.api_key, #10368): owner/admin only; creating a key needs fresh MFA (5 min).
+    // Cleartext secret (ludy_ak_*) is returned once on create and never stored or shown again.
+    apiKeys: {
+      list: oc.input(zOrgApiKeyListInput).output(zOrgApiKeyListResult),
+      create: oc.input(zOrgApiKeyCreateInput).output(zOrgApiKeyCreateResult),
+      revoke: oc.input(zOrgApiKeyRevokeInput).output(zOrgApiKeyRecord),
     },
   },
   // Org-less (issue #324): the public tax registry's name and address for a tax code, to prefill a new org. Answers

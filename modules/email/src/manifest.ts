@@ -10,6 +10,8 @@ export const emailManifest = defineModule({
   dependsOn: ['kernel'],
   tables: {
     ludy_email: {
+      // Per-org daily UTC send counter for External Email API v1 (#10368): definer-only machinery.
+      api_daily_usage: columns(['org_id', 'id', 'day', 'sent_count', 'updated_at']),
       // Marketing recipient lists and saved-filter segments (#544).
       audience: columns(['org_id', 'id', 'kind', 'name', 'description', 'filter', 'archived_at', 'created_by', 'created_at', 'updated_at']),
       audience_member: columns(['org_id', 'id', 'audience_id', 'contact_point_id', 'added_by', 'created_at']),
@@ -39,7 +41,7 @@ export const emailManifest = defineModule({
       dkim_key: columns(['org_id', 'id', 'sender_domain_id', 'key_id', 'sealed_at'], { envelope: 'sensitive' }),
       marketing_setting: columns([
         'org_id', 'id', 'qc_label_enabled', 'four_eyes_above', 'four_eyes_enabled', 'click_tracking_enabled',
-        'open_tracking_enabled', 'monthly_send_cap',
+        'open_tracking_enabled', 'monthly_send_cap', 'api_daily_send_cap',
         'warmup_daily_cap', 'warmup_last_scaled_on', 'max_daily_cap',
         'guard_paused_at', 'guard_pause_reason', 'guard_complaint_rate', 'guard_bounce_rate',
         'guard_resumed_at', 'guard_resumed_by', 'guard_resume_reason', 'created_at', 'updated_at',
@@ -76,7 +78,7 @@ export const emailManifest = defineModule({
       // Derived current subscription status per (contact_point, topic), pointing to latest consent_event, plus mutable PDPL-erasable operator_note.
       subscription: columns(['org_id', 'id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at', 'welcome_sent_at'], { operator_note: 'pii' }),
       template: columns([
-        'org_id', 'id', 'kind', 'slot', 'locale', 'name', 'subject', 'preheader', 'blocks',
+        'org_id', 'id', 'kind', 'slot', 'api_slug', 'locale', 'name', 'subject', 'preheader', 'blocks',
         'published_version', 'archived_at', 'ai_drafted', 'created_by', 'created_at', 'updated_at',
       ]),
       template_version: columns([

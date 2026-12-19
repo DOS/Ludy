@@ -20,6 +20,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.subject_key': "the org's wrapped subject keys (ADR-0017): key material, useless outside the deployment",
   'ludy_kernel.agent_grant': 'the access grants of AI clients: credential-bearing, readable only through definer functions, ended when the org closes',
   'ludy_kernel.agent_grant_wake': 'the wake-up webhooks of those grants, with their sealed secrets: credential-bearing, definer-only',
+  'ludy_kernel.api_key': 'scoped unified org REST API key hashes (key_sha256): definer-only credentials (#10368)',
   // Private to one member by row security (no owner or admin path): the snapshot reads as the system context, which would give the owner what the app never shows them.
   'ludy_kernel.notification': "private to its member: a member's own notifications are readable by that member alone",
   'ludy_kernel.notification_mute': "private to its member: a member's own mutes are readable by that member alone",
@@ -47,6 +48,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   // Credentials: sealed or hashed, useless outside this deployment.
   'ludy_ads.ad_token_seal': 'sealed ad platform tokens: a credential',
   'ludy_crm.enrichment_connector_secret': 'sealed CRM BYO enrichment connector keys (envelope): definer-only credentials (#9548)',
+  'ludy_email.api_daily_usage': 'per-org UTC daily transactional API send counter (#10368): definer-only rate-limit machinery',
   'ludy_email.dkim_key': 'sealed DKIM private keys: a credential, definer-only',
   'ludy_email.opt_in_token': 'single-use hashed double opt-in confirmation tokens (token_sha256 only): definer-only machinery',
   'ludy_email.unsubscribe_revocation': 'hashed unsubscribe token revocation markers (token_sha256 only): definer-only machinery (#543)',

@@ -701,10 +701,13 @@ export const zEmailTemplateLintIssue = z.strictObject({
 });
 export type EmailTemplateLintIssue = z.infer<typeof zEmailTemplateLintIssue>;
 
+export const zEmailTemplateApiSlug = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);
+
 export const zEmailTemplateSummary = z.strictObject({
   id: zId,
   kind: z.enum(EMAIL_TEMPLATE_KINDS),
   slot: z.enum(EMAIL_TEMPLATE_SLOTS).nullable(),
+  apiSlug: zEmailTemplateApiSlug.nullable(),
   locale: z.enum(EMAIL_TEMPLATE_LOCALES),
   name: z.string(),
   subject: z.string(),
@@ -807,6 +810,7 @@ export type EmailTemplateDetail = z.infer<typeof zEmailTemplateDetail>;
 export const zEmailTemplateCreateCall = z.strictObject({
   kind: z.enum(EMAIL_TEMPLATE_KINDS),
   slot: z.enum(EMAIL_TEMPLATE_SLOTS).nullable().optional(),
+  apiSlug: zEmailTemplateApiSlug.nullable().optional(),
   locale: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
   name: z.string().trim().min(1).max(120),
   subject: z.string().trim().min(1).max(240),
@@ -817,6 +821,7 @@ export const zEmailTemplateCreateCall = z.strictObject({
 
 export const zEmailTemplateUpdateCall = z.strictObject({
   id: zId,
+  apiSlug: zEmailTemplateApiSlug.nullable().optional(),
   name: z.string().trim().min(1).max(120),
   subject: z.string().trim().min(1).max(240),
   preheader: z.string().trim().max(240).default(''),
@@ -1453,6 +1458,7 @@ export const zEmailMarketingSetting = z.strictObject({
   clickTrackingEnabled: z.boolean(),
   openTrackingEnabled: z.boolean(),
   monthlySendCap: z.number().int().min(1).max(10_000_000).nullable(),
+  apiDailySendCap: z.number().int().min(1).max(1_000_000),
   warmupDailyCap: z.number().int().min(1).max(1_000_000),
   maxDailyCap: z.number().int().min(1).max(1_000_000),
   guardPausedAt: z.iso.datetime({ offset: true }).nullable(),
@@ -1473,6 +1479,7 @@ export const zEmailMarketingGuardMetrics = z.strictObject({
   effectiveDailyCap: z.number().int().min(1),
   sentThisMonth: z.number().int().min(0),
   effectiveMonthlyCap: z.number().int().min(1),
+  apiDailySentToday: z.number().int().min(0),
   complaintsSupported: z.boolean(),
 });
 export type EmailMarketingGuardMetrics = z.infer<typeof zEmailMarketingGuardMetrics>;
@@ -1490,6 +1497,7 @@ export const zEmailMarketingSettingUpdateCall = z.strictObject({
   clickTrackingEnabled: z.boolean().optional(),
   openTrackingEnabled: z.boolean().optional(),
   monthlySendCap: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  apiDailySendCap: z.number().int().min(1).max(1_000_000).optional(),
   idempotencyKey: zId,
 });
 export type EmailMarketingSettingUpdateCall = z.infer<typeof zEmailMarketingSettingUpdateCall>;

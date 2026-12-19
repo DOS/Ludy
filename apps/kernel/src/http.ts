@@ -390,6 +390,14 @@ import {
   runSignPublicHubList,
 } from './sign-public-hub.ts';
 import {
+  EMAIL_API_V1_IP_PER_MINUTE,
+  EMAIL_API_V1_KEY_PER_MINUTE,
+  EMAIL_API_V1_MAX_BODY_BYTES,
+  runEmailApiV1MessageGet,
+  runEmailApiV1Send,
+  type EmailApiV1Outcome,
+} from './email-api-v1.ts';
+import {
   SIGN_API_V1_IP_PER_MINUTE,
   SIGN_API_V1_KEY_DRAFT_PER_MINUTE,
   SIGN_API_V1_KEY_READ_PER_MINUTE,
@@ -878,6 +886,11 @@ export interface HttpDeps {
     keyDraft: RateLimiter;
     keySend: RateLimiter;
     pdfReads: ConcurrencyLimiter;
+  }>;
+  // Per-client and per-key-hash rate limiters for external /api/v1/email/* API routes (#10368).
+  emailApiV1Limits?: Partial<{
+    ip: RateLimiter;
+    key: RateLimiter;
   }>;
   // Per-client and per-email rate limiters for Projects Public Roadmap public routes (#4399).
   roadmapLimits?: Partial<{
@@ -4489,6 +4502,128 @@ export function createHttpApp(deps: HttpDeps) {
           (hash) => signApiV1KeySendLimit.peek(hash),
         );
         if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
+  // Scoped external transactional Email REST API (/api/v1/email/*, #10368):
+  // Bearer ludy_ak_... unified org API key hashed via SHA-256 against ludy_kernel.api_key_authenticate,
+  // org_app_on('email') + billing entitlement opaque 404, email:send / email:read scope checks,
+  // per-IP (120/min) + per-key (60/min) rate limits, 64 KB body limit, Cache-Control: no-store,
+  // Idempotency-Key deduplication, deterministic transactional content linting, and O(1) daily cap.
+  const emailApiV1Billing: SignBilling = deps.billing ?? { entitlements: async () => ['full'] };
+  if (runtime.installed('email')) {
+    const emailApiV1IpLimit = deps.emailApiV1Limits?.ip ?? new RateLimiter({ perMinute: EMAIL_API_V1_IP_PER_MINUTE });
+    const emailApiV1KeyLimit = deps.emailApiV1Limits?.key ?? new RateLimiter({ perMinute: EMAIL_API_V1_KEY_PER_MINUTE });
+
+    const setEmailApiV1SecurityHeaders = (c: Context) => {
+      c.header('referrer-policy', 'no-referrer');
+      c.header('cache-control', 'no-store');
+      c.header('x-content-type-options', 'nosniff');
+    };
+
+    const emailApiV1BodyLimit = (maxSize: number) =>
+      bodyLimit({
+        maxSize,
+        onError: (c) => {
+          setEmailApiV1SecurityHeaders(c);
+          return c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds maximum allowed size' }, 413);
+        },
+      });
+
+    const emailApiV1Guard: MiddlewareHandler = async (c, next) => {
+      setEmailApiV1SecurityHeaders(c);
+      if (
+        c.req.query('token') !== undefined ||
+        c.req.query('api_key') !== undefined ||
+        c.req.query('apiKey') !== undefined ||
+        c.req.query('access_token') !== undefined ||
+        c.req.query('key') !== undefined
+      ) {
+        return c.json(
+          { code: 'EMAIL_QUERY_TOKEN_FORBIDDEN', message: 'API keys must be sent in the Authorization: Bearer header' },
+          400,
+        );
+      }
+      const decision = emailApiV1IpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Too many requests, please retry later', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const replyEmailApiV1NonOk = (c: Context, res: Exclude<EmailApiV1Outcome<unknown>, { status: 'ok' }>) => {
+      if (res.status === 'unauthorized') {
+        c.header('www-authenticate', 'Bearer');
+        return c.json({ code: 'UNAUTHENTICATED', message: 'Invalid or expired API key' }, 401);
+      }
+      if (res.status === 'not_found') {
+        return c.json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
+      }
+      if (res.status === 'forbidden') {
+        return c.json(
+          {
+            code: res.code ?? 'FORBIDDEN',
+            message: res.message ?? `API key requires scope ${res.requiredScope}`,
+          },
+          403,
+        );
+      }
+      c.header('retry-after', String(res.retryAfterSeconds));
+      return c.json(
+        {
+          code: res.code ?? 'RATE_LIMITED',
+          message: res.message ?? 'Too many requests, please retry later',
+          retryAfterSeconds: res.retryAfterSeconds,
+        },
+        429,
+      );
+    };
+
+    app.post('/api/v1/email/send', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1Send(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          {
+            publicUrl: config.PUBLIC_URL,
+            mailProvider: config.MAIL_PROVIDER,
+            smtpFrom: config.SMTP_FROM,
+          },
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, 202);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/messages/:id', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1MessageGet(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
         return c.json(res.data, 200);
       } catch (error) {
         return problem(c, error);
