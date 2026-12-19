@@ -272,7 +272,8 @@ function Card({
                 >
                   {initialsOf(ownerName)}
                 </span>
-                <span className="truncate" aria-label={t('board.owner', { name: ownerName })}>
+                <span className="sr-only">{t('board.owner', { name: ownerName })}</span>
+                <span className="truncate" aria-hidden="true">
                   {ownerName}
                 </span>
               </>
