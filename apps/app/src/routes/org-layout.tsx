@@ -56,7 +56,7 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { isFullBleedWorkspacePath } from '../lib/project-nav-prefs.ts';
@@ -173,7 +173,8 @@ export function OrgLayout() {
   const desktopSidebarRef = useRef<HTMLElement>(null);
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
-  const sidebarCollapsed = userCollapsed;
+  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
+  const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
     setVyDrawerOpen(false);
@@ -471,7 +472,7 @@ export function OrgLayout() {
       const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
       if (
         isSidebarToggleShortcut(event, {
-          hasSecondary: true,
+          hasSecondary,
           modalOpen:
             paletteOpen ||
             quickCaptureOpen ||
@@ -495,7 +496,7 @@ export function OrgLayout() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+  }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
 
   const recentEntries = useMemo<PaletteEntry[]>(
     () =>
@@ -834,7 +835,7 @@ export function OrgLayout() {
         <GlobalTopBar
           slug={slug}
           pathname={pathname}
-          hasSecondary
+          hasSecondary={hasSecondary}
           secondaryCollapsed={sidebarCollapsed}
           onToggleSecondary={() => setUserCollapsed((prev) => !prev)}
           toggleRef={sidebarToggleRef}
@@ -877,7 +878,7 @@ export function OrgLayout() {
           slug={slug}
           apps={apps}
           currentAppId={screenApp ?? null}
-          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }}
+          badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
           vyOpen={vyDrawerOpen}
           onOpenVy={() => {
@@ -887,22 +888,24 @@ export function OrgLayout() {
           canUseVy={canUseVy}
           gmName={gmName}
         />
-        <aside
-          ref={desktopSidebarRef}
-          data-testid="desktop-sidebar"
-          data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-          inert={sidebarCollapsed ? true : undefined}
-          className={cn(
-            'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
-            sidebarCollapsed
-              ? 'pointer-events-none w-0 border-r-0 opacity-0'
-              : 'w-48 border-r border-sidebar-border opacity-100',
-          )}
-        >
-          <div className="flex min-h-0 w-48 flex-1 flex-col">
-            {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
-          </div>
-        </aside>
+        {hasSecondary && (
+          <aside
+            ref={desktopSidebarRef}
+            data-testid="desktop-sidebar"
+            data-collapsed={sidebarCollapsed ? 'true' : 'false'}
+            inert={sidebarCollapsed ? true : undefined}
+            className={cn(
+              'app-shell-sidebar sticky top-12 hidden h-[calc(100dvh-3rem)] shrink-0 flex-col overflow-hidden bg-sidebar motion-safe:transition-[width,opacity] motion-safe:duration-(--dur-med) motion-safe:ease-(--ease-out-expo) md:flex print:hidden',
+              sidebarCollapsed
+                ? 'pointer-events-none w-0 border-r-0 opacity-0'
+                : 'w-48 border-r border-sidebar-border opacity-100',
+            )}
+          >
+            <div className="flex min-h-0 w-48 flex-1 flex-col">
+              {shellNav({ mode: 'sidebar', sidebarContentCollapsed: !sidebarPresence.mounted })}
+            </div>
+          </aside>
+        )}
         <div className="min-w-0 flex-1 overflow-x-clip">
           <NavDrawer open={menuOpen} onOpenChange={setMenuOpen}>
             <div className="flex min-h-0 flex-1">
@@ -911,7 +914,7 @@ export function OrgLayout() {
                 slug={slug}
                 apps={apps}
                 currentAppId={screenApp ?? null}
-                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null }}
+                badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
                 vyOpen={vyDrawerOpen}
                 onOpenVy={() => {

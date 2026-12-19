@@ -21,6 +21,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await signUp(page, newEmail('layout'));
   const slug = await createOrg(page, 'Công ty Màn hình nhỏ');
   const topBar = page.getByRole('banner');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   const sidebar = page.getByRole('complementary');
   const desktopSidebar = page.getByTestId('desktop-sidebar');
   const account = topBar.getByRole('button', { name: /^Tài khoản:/ });
@@ -31,29 +32,28 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-settings-link')).toHaveCount(0);
-  await expect(desktopSidebar.getByTestId('rail-settings-link')).toBeInViewport();
-  // A new org opens on the overview with the unified 240px single-column sidebar (#7972).
+  await expect(appRail.getByTestId('rail-settings-link')).toBeInViewport();
+  // On /overview, only the vertical AppRail appears on the left (no duplicate desktop secondary sidebar, #10087).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
-  await expect.poll(sidebarWidth).toBe(192);
+  await expect(desktopSidebar).toHaveCount(0);
   const toggleBtn = topBar.getByTestId('sidebar-toggle-btn');
+  await expect(toggleBtn).toHaveCount(0);
+  await expect(appRail.getByRole('link', { name: 'Tin nhắn' })).toBeVisible();
+  await expect(appRail.getByRole('link', { name: 'Cộng tác' })).toBeVisible();
+
+  const switcherY = Math.round((await appRail.getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1);
+  const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
+
+  // A deep link opens with its app selected in AppRail and its 192px contextual sidebar, keeping 0px chrome shift.
+  await page.goto(`/${slug}/journal`);
+  await expect(appRail.getByRole('link', { name: 'Tài chính' })).toBeVisible();
   await expect(toggleBtn).toBeVisible();
   await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Cộng tác' })).toBeVisible();
-  await expect(sidebar.getByRole('list', { name: 'Ứng dụng' })).toBeVisible();
-  await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
-  await expect(sidebar.getByRole('list', { name: 'Ứng dụng' }).locator('[aria-current="true"]')).toHaveCount(0);
-
-  const switcherY = Math.round((await page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1);
-  const notificationsLinkX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
-  const railSettingsY = Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
-
-  // A deep link opens with its app selected in the App Switcher, keeping the exact 240px sidebar width and 0px chrome shift.
-  await page.goto(`/${slug}/journal`);
-  await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' })).toBeVisible();
   await expect.poll(sidebarWidth).toBe(192);
-  expect(Math.round((await page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1)).toBe(switcherY);
+  expect(Math.round((await appRail.getByRole('link', { name: 'Tài chính' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(notificationsLinkX);
-  expect(Math.round((await desktopSidebar.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
+  expect(Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
 
@@ -98,7 +98,6 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   const links = new Set<string>();
 
   
-  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   await expect(appRail).toBeVisible();
   const appCount = await appRail.getByRole('link').count();
   expect(appCount).toBeGreaterThan(1);
@@ -106,6 +105,13 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
     const link = appRail.getByRole('link').nth(i);
     await link.click();
     await page.waitForLoadState('networkidle');
+    const urlPath = new URL(page.url()).pathname;
+    const isRailOnlyRoute = urlPath.endsWith('/overview') || urlPath.endsWith('/messenger');
+    if (isRailOnlyRoute) {
+      await expect(desktopSidebar).toHaveCount(0);
+      links.add(urlPath);
+      continue;
+    }
     await expect.poll(sidebarWidth).toBe(192);
     await unfoldMore(desktopSidebar);
     for (const container of [topBar, desktopSidebar]) {

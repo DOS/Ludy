@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useTranslations } from 'use-intl';
-import { Link, useLocation } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
-import { type AppId, type InstalledApp, TOP_ITEMS } from '../lib/apps.ts';
+import { ADMIN_ITEMS, isSettingsPath, TOP_ITEMS, type AppId, type InstalledApp } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
 
@@ -34,10 +34,13 @@ export function AppRail({
   gmName,
 }: AppRailProps) {
   const t = useTranslations('nav');
+  const navigate = useNavigate();
   const pathname = useLocation({ select: (s) => s.pathname });
   const [collapsed, setCollapsed] = useAppRailCollapsed();
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
+  const encodedSlug = encodeURIComponent(slug);
+  const settingsSelected = currentAppId === null && isSettingsPath(pathname);
 
   const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
 
@@ -87,6 +90,7 @@ export function AppRail({
       <div
         className={cn(
           'flex flex-1 flex-col gap-1',
+          !isDrawer && 'min-h-0 overflow-y-auto',
           isDrawer ? 'items-center' : isCollapsed ? 'items-center px-1 py-2' : 'p-2',
         )}
       >
@@ -218,7 +222,81 @@ export function AppRail({
       </div>
 
       {!isDrawer && (
-        <div className={cn(isCollapsed ? 'flex justify-center px-1 py-2' : 'p-2')}>
+        <div className={cn('flex shrink-0 flex-col gap-1 border-t border-sidebar-border/60', isCollapsed ? 'items-center px-1 py-2' : 'p-2')}>
+          {ADMIN_ITEMS.map((item) => {
+            const label = t(item.label);
+            if (item.to !== '/$slug/settings') {
+              const resolvedPath = item.to.replace('/$slug', `/${encodedSlug}`);
+              const isItemCurrent = pathname === resolvedPath;
+              return (
+                <Tooltip key={item.to}>
+                  <TooltipTrigger
+                    render={
+                      <Link
+                        to={item.to}
+                        params={{ slug }}
+                        aria-current={isItemCurrent ? 'page' : undefined}
+                        aria-label={label}
+                        className={cn(
+                          'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                          itemSizeClass,
+                          isItemCurrent ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+                        )}
+                      >
+                        <NavIcon
+                          name={menuIcon(item.label)}
+                          className={cn(
+                            'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                            isItemCurrent ? 'text-primary' : 'group-hover:text-foreground',
+                          )}
+                        />
+                        {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
+                      </Link>
+                    }
+                  />
+                  {isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
+                </Tooltip>
+              );
+            }
+            // Use a plain anchor with router navigate so TanStack Router does not overwrite aria-current="true"
+            // to "page" on /<slug>/settings while Settings sub-pages hold aria-current="page" (#4499, #10087).
+            return (
+              <Tooltip key={item.to}>
+                <TooltipTrigger
+                  render={
+                    <a
+                      href={`/${encodedSlug}/settings`}
+                      data-testid="rail-settings-link"
+                      aria-current={settingsSelected ? 'true' : undefined}
+                      aria-label={label}
+                      onClick={(event) => {
+                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                          return;
+                        }
+                        event.preventDefault();
+                        void navigate({ to: item.to, params: { slug } });
+                      }}
+                      className={cn(
+                        'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                        itemSizeClass,
+                        settingsSelected ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground',
+                      )}
+                    >
+                      <NavIcon
+                        name={menuIcon(item.label)}
+                        className={cn(
+                          'size-5 shrink-0 transition-transform group-hover:scale-105 motion-reduce:transition-none',
+                          settingsSelected ? 'text-primary' : 'group-hover:text-foreground',
+                        )}
+                      />
+                      {!isCollapsed && <span className="truncate text-sm font-medium">{label}</span>}
+                    </a>
+                  }
+                />
+                {isCollapsed && <TooltipContent side="right">{label}</TooltipContent>}
+              </Tooltip>
+            );
+          })}
           <Tooltip>
             <TooltipTrigger
               render={

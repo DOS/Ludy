@@ -44,7 +44,7 @@ const item = (module: ModuleId, screens: ModuleScreens, nav: { path: string; lab
   return { to: `/$slug/${nav.path}` as NavItem['to'], label: nav.label as NavLabel, module, ...(modules ? { modules } : {}), ...(isMore(nav) ? { more: true as const } : {}) };
 };
 
-// The Apps in switcher order (#3225, #8777): Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
+// The Apps in switcher order (#3225, #8777, #10087): Tin nhắn, Cộng tác, Tài chính, CRM, Marketing, Nhân sự, Ludy eSign, Phân tích, Ludy AI. The overview is not an App: it is the first entry of the switcher, notifications are
 // the bell and Settings is at the foot.
 export const APP_ORDER: readonly AppId[] = APP_IDS satisfies readonly ContractAppId[];
 
@@ -58,7 +58,7 @@ export const GROUP_ORDER: Partial<Record<AppId, readonly AppGroupId[]>> = {
 // The items of an app in the order its menu shows them, by path, when the modules do not give it (Cộng tác: the tasks, then the projects, notes and meetings; Tài chính: the overview and
 // the documents first, then the money jobs: Bán hàng, Mua hàng, Ngân hàng, Thuế; the items of "Thêm" follow the same list). An item not listed comes after the listed ones, in the order of the manifests.
 export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
-  teamwork: ['tasks', 'projects', 'notes', 'meetings', 'messenger'],
+  teamwork: ['tasks', 'projects', 'notes', 'meetings'],
   crm: ['social/inbox', 'contacts', 'deals', 'bookings'],
   marketing: ['social', 'ads', 'email', 'reports'],
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
