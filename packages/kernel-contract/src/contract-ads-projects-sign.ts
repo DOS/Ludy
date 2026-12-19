@@ -5,6 +5,12 @@ import {
   zId,
 } from './schemas.ts';
 import {
+  zProjectMessengerCardPreviewInput,
+  zProjectMessengerCardPreviewResult,
+  zProjectTaskFromMessengerMessageInput,
+  zProjectTaskFromMessengerMessageResult,
+} from './projects-messenger.ts';
+import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
   zProjectCommsAttachmentListInput,
@@ -1813,6 +1819,14 @@ export const projectsContract = {
     draftRule: oc.input(zProjectAutomationDraftRuleInput).output(zProjectAutomationDraftRuleResult),
     vySuggest: oc.input(zProjectAutomationVySuggestInput).output(zProjectAutomationVySuggestResult),
     simulate: oc.input(zProjectAutomationSimulateInput).output(zProjectAutomationSimulateResult),
+  },
+  messenger: {
+    taskFromMessage: oc
+      .input(zProjectTaskFromMessengerMessageInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTaskFromMessengerMessageResult),
+    cardPreview: oc
+      .input(zProjectMessengerCardPreviewInput)
+      .output(zProjectMessengerCardPreviewResult),
   },
 };
 

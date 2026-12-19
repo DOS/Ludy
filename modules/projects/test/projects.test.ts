@@ -222,7 +222,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 184 commands and 109 queries with consistent module prefix', () => {
+  it('exports all 185 commands and 110 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -392,6 +392,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.task.bulk_update',
       'projects.task.create',
       'projects.task.create_sub_issue',
+      'projects.task.from_messenger_message',
       'projects.task.move_column',
       'projects.task.recurrence.clear',
       'projects.task.recurrence.set',
@@ -500,6 +501,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.mcp.roadmap_ideas',
       'projects.mcp.triage_summary',
       'projects.member_completed_tasks',
+      'projects.messenger.card_preview',
       'projects.meta_field.ai_schema_source',
       'projects.meta_field.list',
       'projects.milestone.list',
@@ -606,6 +608,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.automation.run.retry' ||
         command.name === 'projects.task.create' ||
         command.name === 'projects.task.create_sub_issue' ||
+        command.name === 'projects.task.from_messenger_message' ||
         command.name === 'projects.task.move_column' ||
         command.name === 'projects.task.bulk_update' ||
         command.name === 'projects.column.delete' ||

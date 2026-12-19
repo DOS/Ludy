@@ -42,9 +42,9 @@ export interface Member {
 
 type FormField = 'title' | 'party' | 'referredBy' | 'amount';
 
-// Picks a party by typing part of its name or tax code; when none matches, "Thêm liên hệ mới" adds one in place (#3292).
+// Picks a party by typing part of its name or tax code; always offers inline "+ Thêm \"<query>\"" when typing a non-empty query (#3292, #10329).
 // locked: the deal is for this party and the picker only shows it (a deal added from the party's own panel).
-function PartyPicker({
+export function PartyPicker({
   value,
   onPick,
   invalid,
@@ -80,7 +80,13 @@ function PartyPicker({
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const found = useQuery({ ...orpc.crm.parties.search.queryOptions({ input: { q: q.trim(), limit: 8 } }), enabled: open, placeholderData: keepPreviousData });
+  const trimmedQuery = q.trim();
   const visibleMatches = (found.data ?? []).filter((p) => p.id !== excludePartyId);
+  const startInlineCreate = () => {
+    // The deal is for the new contact: the customer chosen before is let go, so it cannot be saved with the old one meanwhile.
+    onPick(null);
+    setCreating(true);
+  };
   if (value && (locked || !open)) {
     return (
       <div className="flex flex-wrap items-center gap-2 text-sm" data-testid={testIdPrefix ? `${testIdPrefix}-value` : undefined}>
@@ -146,13 +152,11 @@ function PartyPicker({
           {visibleMatches.length === 0 && !found.isPlaceholderData && (
             <li className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-muted-foreground">
               <span>{t('form.partyNone')}</span>
-              <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" onClick={() => {
-                  // The deal is for the new contact: the customer chosen before is let go, so it cannot be saved with the old one meanwhile.
-                  onPick(null);
-                  setCreating(true);
-                }}>
-                {t('form.newParty.open')}
-              </Button>
+              {trimmedQuery.length === 0 && (
+                <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" onClick={startInlineCreate}>
+                  {t('form.newParty.open')}
+                </Button>
+              )}
             </li>
           )}
           {visibleMatches.map((p) => (
@@ -171,6 +175,18 @@ function PartyPicker({
               </button>
             </li>
           ))}
+          {trimmedQuery.length > 0 && (
+            <li className={visibleMatches.length > 0 ? 'border-t border-border' : undefined}>
+              <button
+                type="button"
+                data-testid={testIdPrefix ? `${testIdPrefix}-inline-add` : 'party-picker-inline-add'}
+                className="flex w-full items-center gap-1.5 px-3 py-2 text-left font-medium text-primary hover:bg-muted max-md:min-h-11"
+                onClick={startInlineCreate}
+              >
+                {t('form.newParty.inlineAdd', { name: trimmedQuery })}
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </div>

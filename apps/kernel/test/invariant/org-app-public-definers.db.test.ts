@@ -87,6 +87,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#10368 (External Email API v1 message status lookup, Slice 1 PR pending)',
     expires: '2027-06-30',
   },
+  // #10401 (Projects Wave 33B Slice 1, Step 0 pre-registration): public Client Portal scope change order decision RPC.
+  {
+    fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)',
+    app: 'projects',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'projects-portal.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10401 (Wave 33B Slice 1 Step 0: public Client Portal scope change order decision RPC enforcing org_app_on(org_id, projects), live portal link, active creator, private-project access, optional OTP email hash, sent-only status, and tainted = true)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -165,6 +177,16 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_email.api_daily_usage_today()',
     'sealed-context definer (requires ctx_org_id and ctx_user_id); returns integer count of today API sends only after Runtime enforces MODULE_OFF and entitlement (#10368)',
     { reason: '#10368 (External Email API v1 daily usage reader, Slice 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.welcome_mail_pending(uuid)',
+    'kernel core platform definer checking whether an active user account still has welcome_mail_sent_at IS NULL; refuses member_briefing/agent with AGENT_FORBIDDEN and enforces self-only in sealed contexts or ludy_app org-less me.get (#10383)',
+    { reason: '#10383 (one-time Ludy welcome email pending check, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_kernel.claim_welcome_mail(uuid)',
+    'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
+    { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
   ],
 ];
 

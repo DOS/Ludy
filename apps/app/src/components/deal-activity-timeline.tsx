@@ -43,8 +43,91 @@ import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { Empty, ErrorText, LoadError, MoneyText, RowsSkeleton } from './ui.tsx';
 
+export type TimelineFilterPill = CrmTimelineFilter | 'tasks';
+
+export const DEAL_TIMELINE_FILTER_PILLS: readonly TimelineFilterPill[] = [...CRM_TIMELINE_FILTERS, 'tasks'];
+
+export function isTaskTimelineItem(item: CrmDealTimelineItem): boolean {
+  if (item.source === 'activity') {
+    return item.activity.linkedTaskId !== null || !!item.activity.nextStepText;
+  }
+  if (item.source === 'deal_event') {
+    return item.eventKind === 'deal.next_step_raised' || item.eventKind === 'deal.next_step_resolved';
+  }
+  if (item.source === 'ai_meeting') {
+    return item.openItems > 0;
+  }
+  return false;
+}
+
+function TimelineFilterIcon({ pill }: { pill: TimelineFilterPill }) {
+  const cls = 'size-3.5 shrink-0';
+  if (pill === 'all') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <line x1="8" y1="6" x2="21" y2="6" />
+        <line x1="8" y1="12" x2="21" y2="12" />
+        <line x1="8" y1="18" x2="21" y2="18" />
+        <line x1="3" y1="6" x2="3.01" y2="6" />
+        <line x1="3" y1="12" x2="3.01" y2="12" />
+        <line x1="3" y1="18" x2="3.01" y2="18" />
+      </svg>
+    );
+  }
+  if (pill === 'meetings_calls') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+      </svg>
+    );
+  }
+  if (pill === 'notes') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 2 14 8 20 8" />
+        <line x1="16" y1="13" x2="8" y2="13" />
+        <line x1="16" y1="17" x2="8" y2="17" />
+      </svg>
+    );
+  }
+  if (pill === 'bookings') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+        <line x1="16" y1="2" x2="16" y2="6" />
+        <line x1="8" y1="2" x2="8" y2="6" />
+        <line x1="3" y1="10" x2="21" y2="10" />
+      </svg>
+    );
+  }
+  if (pill === 'quotes_chats') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+      <polyline points="9 11 12 14 22 4" />
+      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+    </svg>
+  );
+}
+
 export type DealActivityTimelineProps =
-  | { mode: 'deal'; dealId: string; partyId: string; partyName: string; canEdit: boolean }
+  | {
+      mode: 'deal';
+      dealId: string;
+      partyId: string;
+      partyName: string;
+      canEdit: boolean;
+      composerRequest?: { kind: CrmActivityKind; seq: number } | null | undefined;
+      maxItems?: number | undefined;
+      hideFilters?: boolean | undefined;
+      onViewAll?: (() => void) | undefined;
+    }
   | { mode: 'party'; partyId: string; partyName: string; canEdit: boolean };
 
 interface ComposerState {
@@ -127,6 +210,7 @@ function ActivityComposer({
   dealId,
   partyId,
   existingLinkedTaskId,
+  autoFocusTitle = false,
   onDone,
   onCancel,
 }: {
@@ -134,15 +218,23 @@ function ActivityComposer({
   dealId: string | null;
   partyId: string;
   existingLinkedTaskId: string | null;
+  autoFocusTitle?: boolean;
   onDone: () => void;
   onCancel: () => void;
 }) {
   const t = useTranslations('deals.timeline');
   const formId = useId();
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<ComposerState>(initial);
   const [attendeeName, setAttendeeName] = useState('');
   const [attendeeRole, setAttendeeRole] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (autoFocusTitle) {
+      titleInputRef.current?.focus();
+    }
+  }, [autoFocusTitle]);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -263,6 +355,7 @@ function ActivityComposer({
         <div className="space-y-1">
           <Label htmlFor={`${formId}-title`}>{t('form.titleLabel')}</Label>
           <Input
+            ref={titleInputRef}
             id={`${formId}-title`}
             value={draft.title}
             onChange={(e) => setDraft((prev) => ({ ...prev, title: e.target.value }))}
@@ -694,9 +787,12 @@ function DealEventCard({ item, slug }: { item: Exclude<CrmDealTimelineItem, { so
 export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const t = useTranslations('deals.timeline');
   const { slug } = useParams({ strict: false }) as { slug: string };
-  const [filter, setFilter] = useState<CrmTimelineFilter>('all');
+  const [filterPill, setFilterPill] = useState<TimelineFilterPill>('all');
+  const serverFilter: CrmTimelineFilter = filterPill === 'tasks' ? 'all' : filterPill;
   const [partyKind, setPartyKind] = useState<CrmActivityKind | ''>('');
   const [composer, setComposer] = useState<ComposerState | null>(null);
+  const [composerKey, setComposerKey] = useState('new');
+  const [autoFocusComposer, setAutoFocusComposer] = useState(false);
   const [editingLinkedTaskId, setEditingLinkedTaskId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -712,8 +808,10 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const [loadMorePartyError, setLoadMorePartyError] = useState<string | null>(null);
   const dealLoadGenRef = useRef(0);
   const partyLoadGenRef = useRef(0);
+  const handledComposerSeqRef = useRef<number>(0);
 
   const dealId = props.mode === 'deal' ? props.dealId : null;
+  const composerRequest = props.mode === 'deal' ? (props.composerRequest ?? null) : null;
 
   useEffect(() => {
     setComposer(null);
@@ -722,9 +820,18 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
     setDeleteError(null);
   }, [props.mode, props.partyId, dealId]);
 
+  useEffect(() => {
+    if (!composerRequest || !props.canEdit || composerRequest.seq <= handledComposerSeqRef.current) return;
+    handledComposerSeqRef.current = composerRequest.seq;
+    setEditingLinkedTaskId(null);
+    setComposer(emptyComposer(composerRequest.kind));
+    setComposerKey(`req-${composerRequest.seq}`);
+    setAutoFocusComposer(true);
+  }, [composerRequest, props.canEdit]);
+
   const dealTimelineQuery = useQuery({
     ...orpc.crm.deals.timeline.queryOptions({
-      input: { dealId: dealId ?? '00000000-0000-0000-0000-000000000000', filter, limit: TIMELINE_LIMIT },
+      input: { dealId: dealId ?? '00000000-0000-0000-0000-000000000000', filter: serverFilter, limit: TIMELINE_LIMIT },
     }),
     enabled: props.mode === 'deal',
   });
@@ -761,7 +868,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   // Reset appended pages only when query identity changes, not on background refetches (#9642).
   useEffect(() => {
     resetDealPaging();
-  }, [props.mode, props.partyId, dealId, filter, resetDealPaging]);
+  }, [props.mode, props.partyId, dealId, serverFilter, resetDealPaging]);
 
   useEffect(() => {
     resetPartyPaging();
@@ -781,11 +888,15 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
 
   const openNewComposer = () => {
     setEditingLinkedTaskId(null);
+    setComposerKey('new');
+    setAutoFocusComposer(true);
     setComposer(emptyComposer('meeting'));
   };
 
   const openEditComposer = (item: CrmActivityItem) => {
     setEditingLinkedTaskId(item.linkedTaskId);
+    setComposerKey(item.id);
+    setAutoFocusComposer(false);
     setComposer(composerFromItem(item));
   };
 
@@ -800,7 +911,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
     try {
       const nextPage = await client.crm.deals.timeline({
         dealId: props.dealId,
-        filter,
+        filter: serverFilter,
         cursor,
         limit: TIMELINE_LIMIT,
       });
@@ -851,61 +962,76 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
       seen.add(key);
       items.push(item);
     }
+    const filteredItems = filterPill === 'tasks' ? items.filter(isTaskTimelineItem) : items;
+    const visibleItems = props.maxItems !== undefined ? filteredItems.slice(0, props.maxItems) : filteredItems;
     const nextCursor = dealPaged ? dealCursor : (firstPage?.nextCursor ?? null);
 
     return (
       <section aria-label={t('heading')} className="space-y-3" data-testid="deal-activity-timeline">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('heading')}</h3>
-          {props.canEdit && composer === null && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className={PHONE_TARGET}
-              onClick={openNewComposer}
-              data-testid="open-activity-composer"
-            >
-              {t('logAction')}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {props.onViewAll && (
+              <Button type="button" variant="ghost" size="sm" className={PHONE_TARGET} onClick={props.onViewAll} data-testid="deal-timeline-view-all">
+                {t('viewAll')}
+              </Button>
+            )}
+            {props.canEdit && composer === null && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                onClick={openNewComposer}
+                data-testid="open-activity-composer"
+              >
+                {t('logAction')}
+              </Button>
+            )}
+          </div>
         </div>
 
         {composer && props.canEdit && (
           <ActivityComposer
-            key={composer.editingId ?? 'new'}
+            key={composer.editingId ?? composerKey}
             initial={composer}
             dealId={props.dealId}
             partyId={props.partyId}
             existingLinkedTaskId={editingLinkedTaskId}
+            autoFocusTitle={autoFocusComposer}
             onDone={() => {
               setComposer(null);
+              setAutoFocusComposer(false);
               setEditingLinkedTaskId(null);
               resetDealPaging();
             }}
             onCancel={() => {
               setComposer(null);
+              setAutoFocusComposer(false);
               setEditingLinkedTaskId(null);
             }}
           />
         )}
 
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('filtersLabel')} data-testid="timeline-filters">
-          {CRM_TIMELINE_FILTERS.map((fKey) => (
-            <Button
-              key={fKey}
-              type="button"
-              size="sm"
-              variant={filter === fKey ? 'default' : 'outline'}
-              aria-pressed={filter === fKey}
-              className={PHONE_TARGET}
-              onClick={() => setFilter(fKey)}
-              data-testid={`timeline-filter-${fKey}`}
-            >
-              {t(`filters.${fKey}`)}
-            </Button>
-          ))}
-        </div>
+        {!props.hideFilters && (
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('filtersLabel')} data-testid="timeline-filters">
+            {DEAL_TIMELINE_FILTER_PILLS.map((fKey) => (
+              <Button
+                key={fKey}
+                type="button"
+                size="sm"
+                variant={filterPill === fKey ? 'default' : 'outline'}
+                aria-pressed={filterPill === fKey}
+                className={`gap-1.5 rounded-full ${PHONE_TARGET}`}
+                onClick={() => setFilterPill(fKey)}
+                data-testid={`timeline-filter-${fKey}`}
+              >
+                <TimelineFilterIcon pill={fKey} />
+                <span>{t(`filters.${fKey}`)}</span>
+              </Button>
+            ))}
+          </div>
+        )}
 
         {deleteError && <ErrorText>{deleteError}</ErrorText>}
 
@@ -913,11 +1039,27 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
           <RowsSkeleton rows={3} />
         ) : dealTimelineQuery.error ? (
           <LoadError error={dealTimelineQuery.error} refetch={dealTimelineQuery.refetch} isFetching={dealTimelineQuery.isFetching} />
-        ) : items.length === 0 ? (
-          <Empty compact title={t('empty')} />
+        ) : visibleItems.length === 0 ? (
+          <div className="space-y-2">
+            <Empty compact title={t('empty')} />
+            {loadMoreDealError && <ErrorText>{loadMoreDealError}</ErrorText>}
+            {props.maxItems === undefined && nextCursor !== null && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                disabled={loadingMoreDeal}
+                onClick={() => void loadMoreDealTimeline()}
+                data-testid="deal-timeline-load-more"
+              >
+                {t('loadMore')}
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="space-y-2" data-testid="timeline-items">
-            {items.map((item) =>
+            {visibleItems.map((item) =>
               item.source === 'activity' ? (
                 <ActivityEntryCard
                   key={`activity:${item.id}`}
@@ -936,7 +1078,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
               ),
             )}
             {loadMoreDealError && <ErrorText>{loadMoreDealError}</ErrorText>}
-            {nextCursor !== null && (
+            {props.maxItems === undefined && nextCursor !== null && (
               <Button
                 type="button"
                 variant="outline"

@@ -32,7 +32,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
     await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
     await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
     await form.getByLabel('Số tiền (VND)').fill('1500000');
-    await form.getByRole('button', { name: 'Thêm', exact: true }).click();
+    await form.getByRole('button', { name: 'Tạo deal', exact: true }).click();
     await expect(dealCard()).toBeVisible();
   });
 

@@ -7,6 +7,7 @@ import {
   tableWrite,
   zMessengerMessageDeleteInput,
   zMessengerMessageEditInput,
+  zMessengerMessageGetInput,
   zMessengerMessageListInput,
   zMessengerMessageSendInput,
   zMessengerMessageSystemPostInput,
@@ -223,6 +224,78 @@ export const messengerMessageList = defineQuery({
     });
 
     return { items, nextCursor, hasMore };
+  },
+});
+
+export const messengerMessageGet = defineQuery({
+  name: 'messenger.message.get',
+  input: zMessengerMessageGetInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<MessengerMessageView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Messenger messages require a signed-in user');
+    }
+    const userId = ctx.actor.userId;
+
+    const channel = await ctx.trx
+      .selectFrom('ludy_messenger.channel')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.channelId)
+      .executeTakeFirst();
+    if (!channel) {
+      throw new DomainError('NOT_FOUND', 404, 'Message not found');
+    }
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_messenger.message')
+      .select(MESSAGE_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .where('channel_id', '=', input.channelId)
+      .executeTakeFirst()) as MessageRow | undefined;
+    if (!row) {
+      throw new DomainError('NOT_FOUND', 404, 'Message not found');
+    }
+
+    const [reactionRows, proposalRow] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_messenger.message_reaction')
+        .select([
+          'emoji',
+          sql<number>`count(*)::int`.as('count'),
+          sql<boolean>`bool_or(user_id = ${userId}::uuid)`.as('reacted_by_me'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('message_id', '=', row.id)
+        .groupBy('emoji')
+        .execute(),
+      row.approval_id !== null
+        ? ctx.trx
+            .selectFrom('ludy_kernel.proposal')
+            .select(['id', 'kind', 'title', 'status', 'revision'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', row.approval_id)
+            .executeTakeFirst()
+        : Promise.resolve(undefined),
+    ]);
+
+    const reactions: MessengerReactionSummary[] = reactionRows.map((r) => ({
+      emoji: r.emoji,
+      count: r.count,
+      reactedByMe: r.reacted_by_me,
+    }));
+    const approvalCard: MessengerApprovalCardView | null = proposalRow
+      ? {
+          id: proposalRow.id,
+          kind: proposalRow.kind,
+          title: proposalRow.title,
+          status: proposalRow.status as ProposalStatus,
+          revision: proposalRow.revision,
+        }
+      : null;
+
+    return toMessageView(row, reactions, approvalCard);
   },
 });
 
@@ -976,4 +1049,4 @@ export const messageCommands = [
   messengerReadMark,
 ];
 
-export const messageQueries = [messengerMessageList, messengerMessageVyReplyStatus];
+export const messageQueries = [messengerMessageList, messengerMessageGet, messengerMessageVyReplyStatus];
