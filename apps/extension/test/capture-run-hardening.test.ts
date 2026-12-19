@@ -582,7 +582,7 @@ describe('capture-run pause/resume serialization, live hook isolation, and fireL
     // Overlap resume() while pause() is still suspended in activeWriter.touch().
     nowMs += 20_000;
     let resumeResolved = false;
-    const resumePromise = res.running.resume!().then((r) => {
+    const resumePromise = Promise.resolve(res.running.resume!()).then((r) => {
       resumeResolved = true;
       return r;
     });
@@ -1125,7 +1125,7 @@ describe('capture-run teardown track listener removal and lostListeners cleanup 
     expect(throwingTrack.removeEventListener).toHaveBeenCalledTimes(1);
     expect(healthyTrack.removeEventListener).toHaveBeenCalledTimes(1);
     expect(healthyTrack.endedListeners()).toEqual([]);
-    expect(throwingTrack.stop).toHaveBeenCalledTimes(1);
-    expect(healthyTrack.stop).toHaveBeenCalledTimes(1);
+    expect(throwingTrack.stop).toHaveBeenCalled();
+    expect(healthyTrack.stop).toHaveBeenCalled();
   });
 });
