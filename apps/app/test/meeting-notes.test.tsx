@@ -18,6 +18,7 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
         if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryKey') return () => path;
         if (prop === 'key') return () => path;
         return node([...path, prop]);
       },
@@ -77,6 +78,17 @@ describe('MeetingNotes', () => {
     const empty = box('', true);
     expect(buttons(empty).find((b) => b.text === en.meetings.notes.enhance)?.attrs).toMatch(/\sdisabled(=|\s|>|$)/);
   });
+
+  it('keeps 44px phone tap targets on save and Vy enhance buttons without adding any coworker chat UI (#10162)', () => {
+    const html = box('saved line', true);
+    const save = buttons(html).find((b) => b.text === en.meetings.notes.save);
+    const enhance = buttons(html).find((b) => b.text === en.meetings.notes.enhance);
+    expect(save?.attrs).toContain('max-md:min-h-11');
+    expect(save?.attrs).toContain('data-testid="meeting-notes-save"');
+    expect(enhance?.attrs).toContain('max-md:min-h-11');
+    expect(enhance?.attrs).toContain('data-testid="meeting-notes-enhance"');
+    expect(html).not.toMatch(/Hỏi\s+(?:Ly|Uy|Dy|My|Ty|Vy)/i);
+  });
 });
 
 describe('the expansion', () => {
@@ -119,6 +131,9 @@ describe('the expansion', () => {
     expect(html).toContain('2 of Vy');
     expect(html).toContain(en.meetings.results.vy.copy);
     expect(html).toContain(en.meetings.notes.copyReplaces);
+    const copyBtn = buttons(html).find((b) => b.text === en.meetings.results.vy.copy);
+    expect(copyBtn?.attrs).toContain('max-md:min-h-11');
+    expect(copyBtn?.attrs).toContain('data-testid="notes-preview-copy-summary"');
   });
 
   // A run on an organization's template (#3578) names its sections s1, s2, ...: the headings are the titles of the meeting's copy, shown as the text they are.
