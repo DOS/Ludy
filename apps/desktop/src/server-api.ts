@@ -114,6 +114,55 @@ export class DesktopApiError extends Error {
 const REQUEST_TIMEOUT_MS = 15_000;
 const REVOKE_TIMEOUT_MS = 3_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
+const BAD_RESPONSE_MESSAGE = 'Máy chủ trả lời không đúng dạng';
+const DEFAULT_UPLOAD_MAX_RETRIES = 4;
+const MAX_UPLOAD_RETRIES = 10;
+const MAX_RETRY_DELAY_MS = 60_000;
+const MAX_GRANT_FIELDS = 64;
+const UNSAFE_GRANT_FIELD_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+function badResponse(): DesktopApiError {
+  return new DesktopApiError('BAD_RESPONSE', 502, BAD_RESPONSE_MESSAGE);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readNonEmptyTrimmedString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function clampNonNegativeInt(value: number, max?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  const floored = Math.floor(value);
+  return max !== undefined && Number.isFinite(max) && max >= 0 ? Math.min(Math.floor(max), floored) : floored;
+}
+
+function clampPositiveInt(value: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) return 1;
+  return Math.min(Math.floor(max), Math.floor(value));
+}
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+async function cancelResponseBody(response: Response | null | undefined): Promise<void> {
+  try {
+    await response?.body?.cancel?.();
+  } catch {
+    // Ignore cancellation failures on already closed or locked streams.
+  }
+}
 
 async function readFailure(response: Response): Promise<DesktopApiError> {
   const raw = (await response.json().catch(() => null)) as {
@@ -171,32 +220,59 @@ function parseDesktopMeBody(raw: unknown): DesktopMe | null {
   };
 }
 
+export const MAX_DESKTOP_NOTIFICATIONS = 1_000;
+const MAX_DESKTOP_NOTIFICATION_SCAN = MAX_DESKTOP_NOTIFICATIONS * 2;
+const MAX_NOTIFICATION_ID_LENGTH = 128;
+const MAX_NOTIFICATION_KIND_LENGTH = 128;
+const MAX_NOTIFICATION_SUBJECT_TYPE_LENGTH = 64;
+const MAX_NOTIFICATION_SUBJECT_ID_LENGTH = 128;
+const MAX_NOTIFICATION_DATE_LENGTH = 64;
+
 export function readDesktopNotifications(raw: unknown): DesktopNotificationItem[] {
   const body = typeof raw === 'object' && raw !== null && 'json' in raw ? (raw as { json: unknown }).json : raw;
   if (typeof body !== 'object' || body === null) return [];
   const { items } = body as { items?: unknown };
   if (!Array.isArray(items)) return [];
   const out: DesktopNotificationItem[] = [];
-  for (const row of items) {
-    if (typeof row !== 'object' || row === null) continue;
+  const seen = new Set<string>();
+  const scanLimit = Math.min(items.length, MAX_DESKTOP_NOTIFICATION_SCAN);
+  for (let i = 0; i < scanLimit && out.length < MAX_DESKTOP_NOTIFICATIONS; i += 1) {
+    const row = items[i];
+    if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
     const rec = row as Record<string, unknown>;
+    const id = readNonEmptyTrimmedString(rec.id);
+    const kind = readNonEmptyTrimmedString(rec.kind);
+    const createdAt = readNonEmptyTrimmedString(rec.createdAt);
     if (
-      typeof rec.id !== 'string' ||
-      typeof rec.kind !== 'string' ||
-      typeof rec.createdAt !== 'string' ||
-      Number.isNaN(Date.parse(rec.createdAt)) ||
+      id === null ||
+      id.length > MAX_NOTIFICATION_ID_LENGTH ||
+      kind === null ||
+      kind.length > MAX_NOTIFICATION_KIND_LENGTH ||
+      createdAt === null ||
+      createdAt.length > MAX_NOTIFICATION_DATE_LENGTH ||
+      Number.isNaN(Date.parse(createdAt)) ||
       typeof rec.read !== 'boolean'
     ) {
       continue;
     }
-    const subjectType = rec.subjectType === null ? null : typeof rec.subjectType === 'string' ? rec.subjectType : null;
-    const subjectId = rec.subjectId === null ? null : typeof rec.subjectId === 'string' ? rec.subjectId : null;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const rawSubjectType = readNonEmptyTrimmedString(rec.subjectType);
+    const subjectType =
+      rawSubjectType !== null && rawSubjectType.length <= MAX_NOTIFICATION_SUBJECT_TYPE_LENGTH
+        ? rawSubjectType
+        : null;
+    const rawSubjectId = readNonEmptyTrimmedString(rec.subjectId);
+    const subjectId =
+      rawSubjectId !== null && rawSubjectId.length <= MAX_NOTIFICATION_SUBJECT_ID_LENGTH
+        ? rawSubjectId
+        : null;
     out.push({
-      id: rec.id,
-      kind: rec.kind,
+      id,
+      kind,
       subjectType,
       subjectId,
-      createdAt: rec.createdAt,
+      createdAt,
       read: rec.read,
     });
   }
@@ -211,8 +287,21 @@ const MAX_PREP_ACTIONS = 3;
 const MAX_PREP_TEXT_CODEPOINTS = 140;
 const LINK_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function truncateCodePoints(value: string, max: number): string {
+  if (max <= 0 || value.length === 0) return '';
+  let count = 0;
+  let index = 0;
+  while (index < value.length && count < max) {
+    const code = value.codePointAt(index);
+    if (code === undefined) break;
+    index += code > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return value.slice(0, index);
+}
+
 function trimCodePoints(value: string, max: number): string {
-  return [...value.trim()].slice(0, max).join('').trim();
+  return truncateCodePoints(value.trim(), max).trim();
 }
 
 export function readAgendaPrep(raw: unknown): AgendaPrep | null {
@@ -246,7 +335,7 @@ export function readAgendaPrep(raw: unknown): AgendaPrep | null {
       if (itemRec.dueDate !== null && typeof itemRec.dueDate !== 'string') return null;
       const cleanTitle = trimCodePoints(itemRec.title, MAX_PREP_TEXT_CODEPOINTS);
       if (cleanTitle === '') continue;
-      const dueDate = typeof itemRec.dueDate === 'string' && itemRec.dueDate.trim() !== '' ? itemRec.dueDate.trim().slice(0, 32) : null;
+      const dueDate = typeof itemRec.dueDate === 'string' && itemRec.dueDate.trim() !== '' ? trimCodePoints(itemRec.dueDate, 32) : null;
       openActions.push({ title: cleanTitle, dueDate });
     }
 
@@ -276,7 +365,7 @@ function readLinkTargetList(raw: unknown): DesktopLinkTargetOption[] | null {
     const { id, name } = row as Record<string, unknown>;
     if (typeof id !== 'string' || !LINK_TARGET_UUID_RE.test(id)) return null;
     if (typeof name !== 'string') return null;
-    const trimmed = name.trim().slice(0, 200);
+    const trimmed = trimCodePoints(name, 200);
     if (trimmed === '' || seen.has(id)) continue;
     seen.add(id);
     out.push({ id, name: trimmed });
@@ -300,18 +389,21 @@ export function readCaptureSuggestion(raw: unknown): CaptureSuggestion | null {
   const { enabled, events, suggestedId } = body as { enabled?: unknown; events?: unknown; suggestedId?: unknown };
   if (typeof enabled !== 'boolean' || !Array.isArray(events) || events.length > MAX_SUGGESTED_EVENTS) return null;
   const out: AgendaEvent[] = [];
+  const seen = new Set<string>();
   for (const e of events) {
     if (typeof e !== 'object' || e === null) return null;
     const { id, title, startsAt, endsAt, joinHost } = e as Record<string, unknown>;
-    if (typeof id !== 'string' || id.length === 0 || id.length > MAX_EVENT_ID_LENGTH) return null;
+    if (typeof id !== 'string' || id.trim().length === 0 || id.length > MAX_EVENT_ID_LENGTH) return null;
     if (typeof title !== 'string' || typeof startsAt !== 'string' || typeof endsAt !== 'string' || Number.isNaN(Date.parse(startsAt)) || Number.isNaN(Date.parse(endsAt))) return null;
     if (joinHost !== null && typeof joinHost !== 'string') return null;
+    if (seen.has(id)) continue;
+    seen.add(id);
     out.push({
       id,
-      title: title.slice(0, 200),
+      title: truncateCodePoints(title, 200),
       startsAt,
       endsAt,
-      joinHost: joinHost === null ? null : joinHost.slice(0, 100),
+      joinHost: joinHost === null ? null : truncateCodePoints(joinHost, 100),
     });
   }
   if (suggestedId !== null && suggestedId !== undefined && typeof suggestedId !== 'string') return null;
@@ -344,7 +436,7 @@ export async function probeUnifiedConnect(fetchImpl: FetchLike, ludyUrl: string)
       signal: AbortSignal.timeout(CONNECT_META_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      await cancelResponseBody(response);
       return false;
     }
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
@@ -362,7 +454,10 @@ export async function fetchPublicConfig(fetchImpl: FetchLike, ludyUrl: string): 
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    if (!response.ok) {
+      await cancelResponseBody(response);
+      return { desktopSignIn: true, meetingsDesktopCapture: false, uploads: 'direct', modules: [] };
+    }
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     return {
       desktopSignIn: body?.desktopSignIn !== false,
@@ -383,7 +478,7 @@ export async function revokeDesktopToken(fetchImpl: FetchLike, ludyUrl: string, 
     redirect: 'error',
     signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
   });
-  await response?.body?.cancel().catch(() => undefined);
+  await cancelResponseBody(response);
 }
 
 export type DesktopMeResult = { status: 'valid'; me: DesktopMe } | { status: 'revoked' } | { status: 'unreachable' };
@@ -396,8 +491,14 @@ export async function fetchDesktopMe(fetchImpl: FetchLike, ludyUrl: string, toke
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    if (response.status === 401) return { status: 'revoked' };
-    if (response.status !== 200) return { status: 'unreachable' };
+    if (response.status === 401) {
+      await cancelResponseBody(response);
+      return { status: 'revoked' };
+    }
+    if (response.status !== 200) {
+      await cancelResponseBody(response);
+      return { status: 'unreachable' };
+    }
     const body = await response.json().catch(() => null);
     const me = parseDesktopMeBody(body);
     return me ? { status: 'valid', me } : { status: 'unreachable' };
@@ -428,7 +529,7 @@ export async function fetchAgendaPrep(fetchImpl: FetchLike, ludyUrl: string, tok
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      await cancelResponseBody(response);
       return null;
     }
     return readAgendaPrep(await response.json().catch(() => null));
@@ -447,7 +548,7 @@ export async function fetchLinkTargets(fetchImpl: FetchLike, ludyUrl: string, to
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      await cancelResponseBody(response);
       return { projects: [], parties: [] };
     }
     return readLinkTargets(await response.json().catch(() => null)) ?? { projects: [], parties: [] };
@@ -519,9 +620,11 @@ export async function createDesktopMeeting(
     signal,
   });
   if (!response.ok) throw await readFailure(response);
-  const out = (await response.json().catch(() => null)) as { json?: { meetingId?: unknown } } | null;
-  if (typeof out?.json?.meetingId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  return { meetingId: out.json.meetingId };
+  const out = await response.json().catch(() => null);
+  const body = isPlainRecord(out) && isPlainRecord(out.json) ? out.json : null;
+  const meetingId = readNonEmptyTrimmedString(body?.meetingId);
+  if (meetingId === null) throw badResponse();
+  return { meetingId };
 }
 
 export async function sendCaptureHeartbeat(fetchImpl: FetchLike, ludyUrl: string, token: string, input: { meetingId: string; end?: boolean }): Promise<{ open: boolean }> {
@@ -543,18 +646,26 @@ export async function sendDesktopLiveChunk(
   token: string,
   input: { meetingId: string; seq: number; lengthSeconds: number; bytes: Uint8Array; mimeType: string },
 ): Promise<void> {
-  const query = new URLSearchParams({ seq: String(input.seq), lengthSeconds: String(input.lengthSeconds) });
-  const base = input.mimeType.split(';')[0]?.trim() ?? '';
+  const query = new URLSearchParams({
+    seq: String(clampNonNegativeInt(input.seq, Number.MAX_SAFE_INTEGER)),
+    lengthSeconds: String(clampPositiveInt(input.lengthSeconds, 120)),
+  });
+  const base = input.mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
   const contentType = /^audio\/[\w.+-]+$/.test(base) ? base : 'application/octet-stream';
   const bodyBytes = Uint8Array.from(input.bytes);
-  const response = await fetchImpl(`${ludyUrl}/api/meetings/${encodeURIComponent(input.meetingId)}/live-chunk?${query.toString()}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': contentType, 'content-length': String(bodyBytes.byteLength) },
-    body: bodyBytes,
-    redirect: 'error',
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  if (!response.ok) throw await readFailure(response);
+  try {
+    const response = await fetchImpl(`${ludyUrl}/api/meetings/${encodeURIComponent(input.meetingId)}/live-chunk?${query.toString()}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': contentType, 'content-length': String(bodyBytes.byteLength) },
+      body: bodyBytes,
+      redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) throw await readFailure(response);
+    await cancelResponseBody(response);
+  } finally {
+    bodyBytes.fill(0);
+  }
 }
 
 export async function sendDesktopRecordingStopped(
@@ -563,14 +674,16 @@ export async function sendDesktopRecordingStopped(
   token: string,
   input: { meetingId: string; reason?: RecordingStopReason; lengthSeconds?: number },
 ): Promise<void> {
+  const lengthSeconds = input.lengthSeconds !== undefined ? clampNonNegativeInt(input.lengthSeconds, 86_400) : undefined;
   const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/recordingStopped`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ json: { meetingId: input.meetingId, ...(input.reason ? { reason: input.reason } : {}), ...(input.lengthSeconds !== undefined ? { lengthSeconds: input.lengthSeconds } : {}) } }),
+    body: JSON.stringify({ json: { meetingId: input.meetingId, ...(input.reason ? { reason: input.reason } : {}), ...(lengthSeconds !== undefined ? { lengthSeconds } : {}) } }),
     redirect: 'error',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw await readFailure(response);
+  await cancelResponseBody(response);
 }
 
 export interface AppendMeetingNoteInput {
@@ -594,7 +707,7 @@ export async function appendMeetingNote(
 ): Promise<AppendMeetingNoteResult> {
   const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = options?.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
-  const elapsedSeconds = Math.min(86_400, Math.max(0, Math.floor(input.elapsedSeconds)));
+  const elapsedSeconds = clampNonNegativeInt(input.elapsedSeconds, 86_400);
   const response = await fetchImpl(`${ludyUrl}/api/rpc/meetings/notesAppend`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
@@ -609,17 +722,14 @@ export async function appendMeetingNote(
     signal,
   });
   if (!response.ok) throw await readFailure(response);
-  const out = (await response.json().catch(() => null)) as {
-    json?: { meetingId?: unknown; saved?: unknown; updatedAt?: unknown };
-  } | null;
-  if (
-    typeof out?.json?.meetingId !== 'string' ||
-    out.json.saved !== true ||
-    typeof out.json.updatedAt !== 'string'
-  ) {
-    throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  const out = await response.json().catch(() => null);
+  const body = isPlainRecord(out) && isPlainRecord(out.json) ? out.json : null;
+  const meetingId = readNonEmptyTrimmedString(body?.meetingId);
+  const updatedAt = readNonEmptyTrimmedString(body?.updatedAt);
+  if (meetingId === null || body?.saved !== true || updatedAt === null) {
+    throw badResponse();
   }
-  return { meetingId: out.json.meetingId, saved: true, updatedAt: out.json.updatedAt };
+  return { meetingId, saved: true, updatedAt };
 }
 
 export interface UploadMediaOptions {
@@ -637,6 +747,7 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
   }
+  const delayMs = Number.isFinite(ms) && ms > 0 ? Math.min(MAX_RETRY_DELAY_MS, Math.floor(ms)) : 0;
   return new Promise<void>((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
@@ -645,29 +756,48 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       resolve();
-    }, ms);
+    }, delayMs);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
 function isBusyStatus(error: unknown): boolean {
-  return error instanceof DesktopApiError && (error.status === 429 || error.status === 503);
+  return error instanceof DesktopApiError && error.code !== 'UPLOAD_LIMIT_REACHED' && (error.status === 429 || error.status === 503);
 }
 
-function isTransientUploadError(error: unknown, signal?: AbortSignal): boolean {
+function isAbortOrTimeoutError(error: unknown): boolean {
+  const name =
+    error instanceof Error
+      ? error.name
+      : typeof error === 'object' && error !== null && 'name' in error
+        ? (error as { name?: unknown }).name
+        : undefined;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+function isTransientUploadError(error: unknown, signal?: AbortSignal, allowInternalServerError = true): boolean {
   if (signal?.aborted) return false;
   if (error instanceof DesktopApiError) {
-    return error.status === 0 || error.status === 408 || error.status === 429 || (error.status >= 500 && error.status <= 599);
+    if (error.code === 'BAD_RESPONSE' || error.code === 'UPLOAD_LIMIT_REACHED') return false;
+    if (error.status === 0 || error.status === 408 || error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504) {
+      return true;
+    }
+    return allowInternalServerError && error.status >= 500 && error.status <= 599;
   }
-  if (error instanceof Error && error.name === 'AbortError') return false;
+  if (isAbortOrTimeoutError(error)) return false;
   return true;
+}
+
+function normalizeMaxRetries(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_UPLOAD_MAX_RETRIES;
+  return clampNonNegativeInt(value, MAX_UPLOAD_RETRIES);
 }
 
 async function retryWhileBusy<T>(
   run: () => Promise<T>,
   options?: UploadMediaOptions & { shouldRetry?: (error: unknown) => boolean },
 ): Promise<T> {
-  const maxRetries = options?.maxRetries ?? 4;
+  const maxRetries = normalizeMaxRetries(options?.maxRetries);
   const sleep = options?.sleep ?? defaultSleep;
   const shouldRetry = options?.shouldRetry ?? isBusyStatus;
   for (let attempt = 0; ; attempt += 1) {
@@ -678,9 +808,55 @@ async function retryWhileBusy<T>(
       return await run();
     } catch (error) {
       if (options?.signal?.aborted || !shouldRetry(error) || attempt >= maxRetries) throw error;
-      await sleep(1000 * 2 ** attempt, options?.signal);
+      const delayMs = Math.min(MAX_RETRY_DELAY_MS, 1000 * 2 ** Math.min(attempt, 10));
+      await sleep(delayMs, options?.signal);
     }
   }
+}
+
+interface UploadGrant {
+  uploadId: string;
+  url: string;
+  fields: Record<string, string>;
+}
+
+function readUploadGrant(raw: unknown): UploadGrant {
+  if (!isPlainRecord(raw)) throw badResponse();
+  const uploadId = readNonEmptyTrimmedString(raw.uploadId);
+  const url = readNonEmptyTrimmedString(raw.url);
+  if (uploadId === null || url === null || !isPlainRecord(raw.fields)) {
+    throw badResponse();
+  }
+  try {
+    new URL(url);
+  } catch {
+    throw badResponse();
+  }
+  const keys = Object.keys(raw.fields);
+  if (keys.length > MAX_GRANT_FIELDS) throw badResponse();
+  const validatedFields = Object.create(null) as Record<string, string>;
+  for (const key of keys) {
+    if (
+      key.length === 0 ||
+      key !== key.trim() ||
+      UNSAFE_GRANT_FIELD_KEYS.has(key) ||
+      key.toLowerCase() === 'file' ||
+      hasAsciiControlChar(key)
+    ) {
+      throw badResponse();
+    }
+    const value = raw.fields[key];
+    if (typeof value !== 'string') throw badResponse();
+    validatedFields[key] = value;
+  }
+  return { uploadId, url, fields: validatedFields };
+}
+
+function readUploadedFileId(raw: unknown): { fileId: string } {
+  if (!isPlainRecord(raw)) throw badResponse();
+  const fileId = readNonEmptyTrimmedString(raw.fileId);
+  if (fileId === null) throw badResponse();
+  return { fileId };
 }
 
 type DesktopMediaInput = { meetingId: string; bytes: Uint8Array; mimeType: string; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason };
@@ -709,9 +885,12 @@ async function uploadPreparedMedia(
   bodyBytes: Uint8Array<ArrayBuffer>,
   options?: UploadMediaOptions,
 ): Promise<{ fileId: string }> {
-  const base = input.mimeType.split(';')[0]?.trim() ?? '';
+  const base = input.mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
   const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'audio/webm';
   const ext = type.endsWith('/ogg') ? 'ogg' : 'webm';
+  const lengthSeconds = clampPositiveInt(input.lengthSeconds, 86_400);
+  const grantAndStorageRetryOptions = { ...options, shouldRetry: (err: unknown) => isTransientUploadError(err, options?.signal, true) };
+  const mediaPostRetryOptions = { ...options, shouldRetry: (err: unknown) => isTransientUploadError(err, options?.signal, false) };
 
   if (input.uploads === 'presigned') {
     const grant = await retryWhileBusy(
@@ -724,9 +903,9 @@ async function uploadPreparedMedia(
           signal: combineRequestSignal(REQUEST_TIMEOUT_MS, options?.signal),
         });
         if (!grantRes.ok) throw await readFailure(grantRes);
-        return (await grantRes.json()) as { uploadId: string; url: string; fields: Record<string, string> };
+        return readUploadGrant(await grantRes.json().catch(() => null));
       },
-      { ...options, shouldRetry: (err) => isTransientUploadError(err, options?.signal) },
+      grantAndStorageRetryOptions,
     );
     const target = assertGrantUrl(grant.url, ludyUrl);
     await retryWhileBusy(
@@ -743,29 +922,30 @@ async function uploadPreparedMedia(
             signal: combineRequestSignal(UPLOAD_TIMEOUT_MS, options?.signal),
           });
         } catch (error) {
-          if (options?.signal?.aborted) throw error;
+          if (options?.signal?.aborted || isAbortOrTimeoutError(error)) throw error;
           throw new DesktopApiError('STORAGE_UPLOAD_FAILED', 0, 'Không tải được tệp lên kho lưu trữ');
         }
+        await cancelResponseBody(stored);
         if (!stored.ok) {
           throw new DesktopApiError('STORAGE_UPLOAD_FAILED', stored.status, 'Không tải được tệp lên kho lưu trữ');
         }
       },
-      { ...options, shouldRetry: (err) => isTransientUploadError(err, options?.signal) },
+      grantAndStorageRetryOptions,
     );
     return retryWhileBusy(async () => {
       const finRes = await fetchImpl(`${ludyUrl}/api/meetings/${encodeURIComponent(input.meetingId)}/media`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ uploadId: grant.uploadId, kind: 'audio', lengthSeconds: input.lengthSeconds, ...(input.stopReason ? { stopReason: input.stopReason } : {}) }),
+        body: JSON.stringify({ uploadId: grant.uploadId, kind: 'audio', lengthSeconds, ...(input.stopReason ? { stopReason: input.stopReason } : {}) }),
         redirect: 'error',
         signal: combineRequestSignal(REQUEST_TIMEOUT_MS, options?.signal),
       });
       if (!finRes.ok) throw await readFailure(finRes);
-      return (await finRes.json()) as { fileId: string };
-    }, options);
+      return readUploadedFileId(await finRes.json().catch(() => null));
+    }, mediaPostRetryOptions);
   }
 
-  const query = new URLSearchParams({ kind: 'audio', lengthSeconds: String(input.lengthSeconds) });
+  const query = new URLSearchParams({ kind: 'audio', lengthSeconds: String(lengthSeconds) });
   if (input.stopReason) query.set('stopReason', input.stopReason);
   return retryWhileBusy(async () => {
     const res = await fetchImpl(`${ludyUrl}/api/meetings/${encodeURIComponent(input.meetingId)}/media?${query.toString()}`, {
@@ -776,8 +956,8 @@ async function uploadPreparedMedia(
       signal: combineRequestSignal(UPLOAD_TIMEOUT_MS, options?.signal),
     });
     if (!res.ok) throw await readFailure(res);
-    return (await res.json()) as { fileId: string };
-  }, options);
+    return readUploadedFileId(await res.json().catch(() => null));
+  }, mediaPostRetryOptions);
 }
 
 export type DesktopMeetingServerStatus = 'ready' | 'processing' | 'completed' | 'error';
@@ -857,15 +1037,15 @@ export async function fetchDesktopMeetingStatus(
       signal: combineRequestSignal(REQUEST_TIMEOUT_MS, options?.signal),
     });
     if (response.status === 404) {
-      await response.body?.cancel().catch(() => undefined);
+      await cancelResponseBody(response);
       return { state: 'not_found' };
     }
     if (response.status === 401) {
-      await response.body?.cancel().catch(() => undefined);
+      await cancelResponseBody(response);
       return { state: 'unauthorized' };
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      await cancelResponseBody(response);
       return { state: 'unknown' };
     }
     return readDesktopMeetingStatus(await response.json().catch(() => null), normalizedId);
@@ -904,9 +1084,11 @@ export async function clipDesktopNote(
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw await readFailure(response);
-  const out = (await response.json().catch(() => null)) as { json?: { noteId?: unknown } } | null;
-  if (typeof out?.json?.noteId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  return { noteId: out.json.noteId };
+  const out = await response.json().catch(() => null);
+  const body = isPlainRecord(out) && isPlainRecord(out.json) ? out.json : null;
+  const noteId = readNonEmptyTrimmedString(body?.noteId);
+  if (noteId === null) throw badResponse();
+  return { noteId };
 }
 
 export async function quickCaptureDesktopTodo(
@@ -931,7 +1113,9 @@ export async function quickCaptureDesktopTodo(
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw await readFailure(response);
-  const out = (await response.json().catch(() => null)) as { json?: { todoId?: unknown } } | null;
-  if (typeof out?.json?.todoId !== 'string') throw new DesktopApiError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
-  return { todoId: out.json.todoId };
+  const out = await response.json().catch(() => null);
+  const body = isPlainRecord(out) && isPlainRecord(out.json) ? out.json : null;
+  const todoId = readNonEmptyTrimmedString(body?.todoId);
+  if (todoId === null) throw badResponse();
+  return { todoId };
 }
