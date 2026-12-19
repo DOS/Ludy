@@ -95,6 +95,7 @@ async function assertHumanMemberWriter(ctx: CommandContext): Promise<string> {
 async function readMessagingSettingsView(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   now: Date,
+  canViewSecretsMetadata = true,
 ): Promise<SignMessagingSettingsView> {
   const monthKey = signMessagingMonthKey(now);
   const [row, usageRows, zaloRows] = await Promise.all([
@@ -168,9 +169,9 @@ async function readMessagingSettingsView(
     znsReminderTemplateId: row?.zns_reminder_template_id ?? null,
     znsUnitCostVnd: formatVnd4(row?.zns_unit_cost_vnd ?? '0'),
     znsMonthlyCapVnd: formatVnd4(row?.zns_monthly_cap_vnd ?? '0'),
-    smsWebhookUrl: row?.sms_webhook_url ?? null,
+    smsWebhookUrl: canViewSecretsMetadata ? (row?.sms_webhook_url ?? null) : null,
     smsCredentialConfigured: Boolean(row?.sms_credential_key_id),
-    smsCredentialHint: row?.sms_credential_hint ?? null,
+    smsCredentialHint: canViewSecretsMetadata ? (row?.sms_credential_hint ?? null) : null,
     smsMonthlyCap: row?.sms_monthly_cap ?? 0,
     monthKey,
     monthZnsSpentVnd: formatVnd4(usage?.zns_spent_vnd ?? '0'),
@@ -179,7 +180,7 @@ async function readMessagingSettingsView(
     monthSmsCount: usage?.sms_count ?? 0,
     monthSmsSent: usage?.sms_sent ?? 0,
     monthSmsQueued: usage?.sms_queued ?? 0,
-    zaloConnections,
+    zaloConnections: canViewSecretsMetadata ? zaloConnections : [],
     updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
   };
 }
@@ -194,7 +195,14 @@ const signMessagingSettingsGet = defineQuery({
   access: 'user',
   handler: async (ctx): Promise<SignMessagingSettingsView> => {
     assertHumanUser(ctx);
-    return readMessagingSettingsView(ctx, new Date());
+    const member = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select(['role'])
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', ctx.actor.userId)
+      .executeTakeFirst();
+    const isAdmin = member?.role === 'owner' || member?.role === 'admin';
+    return readMessagingSettingsView(ctx, new Date(), isAdmin);
   },
 });
 
@@ -288,26 +296,6 @@ const signMessagingSettingsSave = defineCommand({
         ? (input.smsCredentialHint ?? null)
         : (existing?.sms_credential_hint ?? null);
 
-    const prevZnsCap = money(existing?.zns_monthly_cap_vnd ?? '0');
-    const prevSmsCap = existing?.sms_monthly_cap ?? 0;
-    const prevSmsUrl = existing?.sms_webhook_url ?? null;
-    const sensitiveChange =
-      (input.znsEnabled && !(existing?.zns_enabled ?? false)) ||
-      (input.smsEnabled && !(existing?.sms_enabled ?? false)) ||
-      hasNewSecret ||
-      Boolean(input.clearSmsWebhookSecret) ||
-      nextSmsUrl !== prevSmsUrl ||
-      nextZnsCap.gt(prevZnsCap) ||
-      input.smsMonthlyCap > prevSmsCap;
-
-    if (sensitiveChange && !hasFreshMfa(ctx.actor)) {
-      throw new DomainError(
-        'STEP_UP_REQUIRED',
-        403,
-        'Cần xác thực 2 bước (MFA) gần đây để bật Zalo ZNS/SMS, đổi khóa bí mật hoặc nâng hạn mức tháng',
-      );
-    }
-
     const nextZnsConnectionId =
       input.znsChannelConnectionId !== undefined
         ? input.znsChannelConnectionId
@@ -320,6 +308,32 @@ const signMessagingSettingsSave = defineCommand({
       input.znsReminderTemplateId !== undefined
         ? input.znsReminderTemplateId
         : (existing?.zns_reminder_template_id ?? null);
+
+    const prevZnsUnitCost = money(existing?.zns_unit_cost_vnd ?? '0');
+    const prevZnsCap = money(existing?.zns_monthly_cap_vnd ?? '0');
+    const prevSmsCap = existing?.sms_monthly_cap ?? 0;
+    const prevSmsUrl = existing?.sms_webhook_url ?? null;
+    const sensitiveChange =
+      (input.znsEnabled && !(existing?.zns_enabled ?? false)) ||
+      (input.smsEnabled && !(existing?.sms_enabled ?? false)) ||
+      hasNewSecret ||
+      Boolean(input.clearSmsWebhookSecret) ||
+      nextSmsUrl !== prevSmsUrl ||
+      nextZnsConnectionId !== (existing?.zns_channel_connection_id ?? null) ||
+      nextOtpTpl !== (existing?.zns_otp_template_id ?? null) ||
+      nextInviteTpl !== (existing?.zns_invite_template_id ?? null) ||
+      nextReminderTpl !== (existing?.zns_reminder_template_id ?? null) ||
+      !nextZnsUnitCost.eq(prevZnsUnitCost) ||
+      nextZnsCap.gt(prevZnsCap) ||
+      input.smsMonthlyCap > prevSmsCap;
+
+    if (sensitiveChange && !hasFreshMfa(ctx.actor)) {
+      throw new DomainError(
+        'STEP_UP_REQUIRED',
+        403,
+        'Cần xác thực 2 bước (MFA) gần đây để bật Zalo ZNS/SMS, đổi khóa bí mật, đổi mẫu/đơn giá hoặc nâng hạn mức tháng',
+      );
+    }
 
     if (input.znsEnabled) {
       if (!nextZnsConnectionId) {
@@ -337,6 +351,9 @@ const signMessagingSettingsSave = defineCommand({
       }
       if (!nextOtpTpl && !nextInviteTpl && !nextReminderTpl) {
         throw new DomainError('SIGN_ZNS_TEMPLATE_REQUIRED', 422, 'Cần nhập ít nhất một mã mẫu Zalo ZNS đã duyệt');
+      }
+      if (!nextZnsUnitCost.gt(0)) {
+        throw new DomainError('SIGN_ZNS_UNIT_COST_REQUIRED', 422, 'Đơn giá Zalo ZNS phải lớn hơn 0 VND khi bật');
       }
       if (!nextZnsCap.gt(0)) {
         throw new DomainError('SIGN_ZNS_CAP_REQUIRED', 422, 'Hạn mức tháng Zalo ZNS phải lớn hơn 0 VND khi bật');
@@ -538,7 +555,7 @@ const signEnvelopePushNotice = defineCommand({
           AND status IN ('queued', 'claimed', 'sent', 'unknown')
       `.execute(ctx.trx);
       const spent = money(spentRows[0]?.spent ?? '0');
-      if (!cap.gt(0) || spent.plus(unitCost).gt(cap)) {
+      if (!cap.gt(0) || !unitCost.gt(0) || spent.plus(unitCost).gt(cap)) {
         throw new DomainError('SIGN_ZNS_MONTHLY_CAP_REACHED', 429, 'Đã chạm hạn mức chi tiêu Zalo ZNS trong tháng');
       }
       costVnd = formatVnd4(unitCost.toString());

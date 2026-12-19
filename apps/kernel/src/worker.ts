@@ -3061,13 +3061,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               org_name: payload.orgName,
               notice_kind: payload.kind,
             };
-      const result = await publisher.sendZnsTemplate({
-        secret,
-        phone: payload.phone,
-        templateId: payload.znsTemplateId,
-        templateData,
-        trackingId: payload.deliveryId,
-      });
+      let result: { kind: 'sent'; msgId: string } | { kind: 'failed' | 'unknown'; code: string };
+      try {
+        result = await publisher.sendZnsTemplate({
+          secret,
+          phone: payload.phone,
+          templateId: payload.znsTemplateId,
+          templateData,
+          trackingId: payload.deliveryId,
+        });
+      } catch (error) {
+        const code = error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'ZALO_ZNS_ERROR';
+        result = { kind: 'unknown', code: code.slice(0, 64) };
+      }
       await deps.runtime.execute(
         'sign.messaging.delivery_settle',
         {

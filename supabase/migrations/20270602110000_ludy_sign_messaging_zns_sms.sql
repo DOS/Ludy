@@ -442,7 +442,7 @@ BEGIN
     AND e.id = v_lookup.envelope_id
   FOR SHARE;
 
-  SELECT s.id, s.signer_role, s.email, s.phone, s.require_email_otp, s.status
+  SELECT s.id, s.signer_role, s.email, s.phone, s.require_email_otp, s.status, s.passcode_hash, s.passcode_verified_at, s.user_id
   INTO v_signer
   FROM ludy_sign.signer s
   WHERE s.org_id = v_lookup.org_id
@@ -468,6 +468,19 @@ BEGIN
      OR v_tok.used_at IS NOT NULL
      OR v_tok.expires_at <= v_now
      OR v_signer.signer_role = 'cc'
+     OR (v_signer.passcode_hash IS NOT NULL AND v_signer.passcode_verified_at IS NULL)
+     OR (
+       v_signer.user_id IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1
+         FROM ludy_kernel.tenant_member m
+         JOIN ludy_kernel.user_account u ON u.id = m.user_id
+         WHERE m.org_id = v_lookup.org_id
+           AND m.user_id = v_signer.user_id
+           AND m.role IN ('owner', 'admin', 'member')
+           AND u.disabled_at IS NULL
+       )
+     )
      OR v_signer.status NOT IN ('pending', 'viewed')
      OR v_env.status NOT IN ('sent', 'in_progress')
      OR (v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
@@ -520,6 +533,7 @@ BEGIN
        OR NOT v_settings.zns_enabled
        OR v_settings.zns_channel_connection_id IS NULL
        OR v_settings.zns_otp_template_id IS NULL
+       OR v_settings.zns_unit_cost_vnd <= 0
        OR v_settings.zns_monthly_cap_vnd <= 0 THEN
       RETURN pg_catalog.jsonb_build_object(
         'status', 'error',
@@ -705,7 +719,6 @@ DECLARE
   v_signer record;
   v_tok record;
   v_tenant record;
-  v_msg_settings record;
   v_otp_verified boolean := false;
   v_in_person boolean := false;
   v_comments_enabled boolean := false;
@@ -725,6 +738,7 @@ DECLARE
   v_dep_values jsonb := '{}'::jsonb;
   v_installments jsonb := '[]'::jsonb;
   v_installment_bank jsonb := NULL;
+  v_msg_settings record;
   v_norm_phone text := NULL;
   v_sms_otp_available boolean := false;
   v_zns_otp_available boolean := false;
@@ -810,6 +824,7 @@ BEGIN
           v_msg_settings.zns_enabled
           AND v_msg_settings.zns_channel_connection_id IS NOT NULL
           AND v_msg_settings.zns_otp_template_id IS NOT NULL
+          AND v_msg_settings.zns_unit_cost_vnd > 0
           AND v_msg_settings.zns_monthly_cap_vnd > 0
           AND EXISTS (
             SELECT 1
@@ -834,49 +849,60 @@ BEGIN
     END IF;
   END IF;
 
-  IF NOT v_in_person AND v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') THEN
+  IF v_env.source_kind NOT IN ('hr_contract', 'meeting_minutes') THEN
     SELECT COALESCE(
       pg_catalog.jsonb_agg(
         pg_catalog.jsonb_build_object(
-          'id', i.id,
-          'sequenceNo', i.sequence_no,
+          'seq', i.seq,
           'label', i.label,
-          'dueDate', pg_catalog.to_char(i.due_date, 'YYYY-MM-DD'),
-          'amountVnd', i.amount_vnd::text,
+          'amount', pg_catalog.trunc(i.amount)::text,
+          'currency', i.currency,
+          'percent', CASE WHEN i.percent IS NOT NULL THEN pg_catalog.trim_scale(i.percent)::text ELSE NULL END,
+          'dueDate', CASE WHEN i.due_date IS NOT NULL THEN pg_catalog.to_char(i.due_date, 'YYYY-MM-DD') ELSE NULL END,
+          'dueTrigger', i.due_trigger,
+          'paymentCode', i.memo_token,
           'status', i.status,
-          'referenceCode', i.reference_code,
           'paidAt', CASE WHEN i.paid_at IS NOT NULL
             THEN pg_catalog.to_char(i.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             ELSE NULL END,
-          'paymentCollection', (
-            SELECT pg_catalog.jsonb_build_object(
-              'intentId', pci.id,
-              'status', pci.status,
-              'providerKind', pci.provider_kind,
-              'referenceCode', pci.reference_code,
-              'amountVnd', pci.amount_vnd::text,
-              'bankCode', pci.bank_code,
-              'accountNumber', pci.account_number,
-              'accountName', pci.account_name,
-              'qrPayload', pci.qr_payload,
-              'checkoutUrl', pci.checkout_url,
-              'expiresAt', CASE WHEN pci.expires_at IS NOT NULL
-                THEN pg_catalog.to_char(pci.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-                ELSE NULL END,
-              'paidAt', CASE WHEN pci.paid_at IS NOT NULL
-                THEN pg_catalog.to_char(pci.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-                ELSE NULL END
+          'paymentCollection', CASE
+            WHEN ludy_kernel.org_app_on(v_lookup.org_id, 'finance') THEN (
+              SELECT pg_catalog.jsonb_build_object(
+                'provider', pc.provider,
+                'status', pc.status,
+                'amount', pg_catalog.trim_scale(pc.amount)::text,
+                'currency', pc.currency,
+                'paymentUrl', CASE WHEN pc.payment_url IS NOT NULL AND pc.payment_url LIKE 'https://%' THEN pc.payment_url ELSE NULL END,
+                'qrData', pc.qr_data,
+                'virtualAccountNumber', pc.virtual_account_number,
+                'bankCode', pc.bank_code,
+                'expiresAt', CASE WHEN pc.expires_at IS NOT NULL
+                  THEN pg_catalog.to_char(pc.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                  ELSE NULL END,
+                'paidAt', CASE WHEN pc.paid_at IS NOT NULL
+                  THEN pg_catalog.to_char(pc.paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                  ELSE NULL END
+              )
+              FROM ludy_finance.payment_collection_intent pc
+              WHERE pc.org_id = v_lookup.org_id
+                AND pc.reference_kind = 'deposit'
+                AND pc.reference_id = i.memo_token
+                AND pc.amount = i.amount
+                AND (
+                  pc.status = 'paid'
+                  OR (
+                    pc.status = 'pending'
+                    AND i.status = 'pending'
+                    AND (pc.expires_at IS NULL OR pc.expires_at > pg_catalog.now())
+                  )
+                )
+              ORDER BY (pc.status = 'paid') DESC, pc.created_at DESC
+              LIMIT 1
             )
-            FROM ludy_finance.payment_collection_intent pci
-            WHERE pci.org_id = i.org_id
-              AND pci.source_kind = 'sign_installment'
-              AND pci.source_id = i.id
-              AND pci.status IN ('pending', 'paid')
-            ORDER BY CASE WHEN pci.status = 'paid' THEN 0 ELSE 1 END, pci.created_at DESC
-            LIMIT 1
-          )
+            ELSE NULL
+          END
         )
-        ORDER BY i.sequence_no ASC, i.id ASC
+        ORDER BY i.seq ASC, i.id ASC
       ),
       '[]'::jsonb
     )
@@ -887,14 +913,15 @@ BEGIN
 
     IF pg_catalog.jsonb_array_length(v_installments) > 0 THEN
       SELECT pg_catalog.jsonb_build_object(
-        'bankBin', dp.bank_bin,
         'bankCode', dp.bank_code,
+        'bankName', dp.bank_name,
         'accountNumber', dp.account_number,
-        'accountName', dp.account_name
+        'accountHolder', dp.account_holder
       )
       INTO v_installment_bank
       FROM ludy_sign.deposit_profile dp
       WHERE dp.org_id = v_lookup.org_id
+        AND dp.is_default = true
       LIMIT 1;
     END IF;
   END IF;
@@ -995,19 +1022,20 @@ BEGIN
       AND v_env.certificate_sha256 IS NOT NULL
     );
 
+    -- Safe signer completion progress (display name, role, status, timestamp only; no emails/phones).
     SELECT COALESCE(
       pg_catalog.jsonb_agg(
         pg_catalog.jsonb_build_object(
-          'roleLabel', COALESCE(NULLIF(pg_catalog.btrim(COALESCE(s2.role_label, '')), ''), 'Party ' || s2.routing_order::text),
+          'name', s2.name,
+          'roleLabel', s2.role_label,
           'signerRole', CASE WHEN s2.signer_role = 'approver' THEN 'approver' ELSE 'signer' END,
           'routingOrder', s2.routing_order,
           'status', s2.status,
-          'isCurrent', (s2.id = v_signer.id),
           'signedAt', CASE WHEN s2.signed_at IS NOT NULL
             THEN pg_catalog.to_char(s2.signed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
             ELSE NULL END
         )
-        ORDER BY s2.routing_order ASC, s2.id ASC
+        ORDER BY s2.routing_order ASC, s2.created_at ASC, s2.id ASC
       ),
       '[]'::jsonb
     )
@@ -1038,6 +1066,7 @@ BEGIN
   IF v_tok.used_at IS NOT NULL
      OR v_signer.status NOT IN ('pending', 'viewed')
      OR v_env.status NOT IN ('sent', 'in_progress')
+     OR v_env.inspect_status IS DISTINCT FROM 'passed'
      OR (v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
     RETURN NULL;
   END IF;
