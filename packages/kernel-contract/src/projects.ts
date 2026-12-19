@@ -4628,3 +4628,251 @@ export const zTeamworkMobileDailyBriefResult = z.object({
   truncated: z.boolean(),
 });
 export type TeamworkMobileDailyBriefResult = z.infer<typeof zTeamworkMobileDailyBriefResult>;
+
+// Wave 31C Slice 1 (#10093): Client Handover Pack & Project Retrospective contracts.
+export const PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX = 20000;
+export const PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX = 8000;
+export const PROJECT_HANDOVER_PACK_ACTION_ITEMS_MAX = 50;
+export const PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX = 300;
+export const PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX = 120;
+export const PROJECT_HANDOVER_PACK_LIST_LIMIT = 50;
+export const PROJECT_HANDOVER_PACK_WIKI_TAG = 'project-retrospective';
+
+export const zProjectHandoverPackKind = z.enum(['completion', 'retainer_end']);
+export type ProjectHandoverPackKind = z.infer<typeof zProjectHandoverPackKind>;
+
+export const zProjectHandoverPackStatus = z.enum(['draft', 'approved', 'published_to_portal']);
+export type ProjectHandoverPackStatus = z.infer<typeof zProjectHandoverPackStatus>;
+
+export const zProjectHandoverRetroActionItem = z.strictObject({
+  title: z.string().trim().min(1).max(PROJECT_HANDOVER_PACK_ACTION_TITLE_MAX),
+  owner: z.string().trim().max(PROJECT_HANDOVER_PACK_ACTION_OWNER_MAX).nullable().optional(),
+  dueOn: zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date').nullable().optional(),
+  createSop: z.boolean().optional(),
+});
+export type ProjectHandoverRetroActionItemInput = z.input<typeof zProjectHandoverRetroActionItem>;
+
+export const zProjectHandoverRetroActionItemView = z.object({
+  title: z.string(),
+  owner: z.string().nullable(),
+  dueOn: zLocalDate.nullable(),
+  createSop: z.boolean(),
+});
+export type ProjectHandoverRetroActionItem = z.infer<typeof zProjectHandoverRetroActionItemView>;
+
+export const zProjectHandoverSnapshotHours = z.object({
+  totalLoggedHours: z.string(),
+  billableHours: z.string(),
+  nonBillableHours: z.string(),
+  budgetHours: z.string().nullable(),
+  hoursRemaining: z.string().nullable(),
+  hoursUtilizationPct: z.string().nullable(),
+});
+export type ProjectHandoverSnapshotHours = z.infer<typeof zProjectHandoverSnapshotHours>;
+
+export const zProjectHandoverSnapshotBudget = z.object({
+  currency: zProjectBudgetCurrency,
+  budgetAmount: z.string().nullable(),
+  spentBillableAmount: z.string(),
+  invoicedAmount: z.string(),
+  remainingBudgetAmount: z.string().nullable(),
+});
+export type ProjectHandoverSnapshotBudget = z.infer<typeof zProjectHandoverSnapshotBudget>;
+
+export const zProjectHandoverSnapshotRetainer = z.object({
+  configured: z.boolean(),
+  cadence: zProjectRetainerCadence.nullable(),
+  periodKey: z.string().nullable(),
+  startOn: zLocalDate.nullable(),
+  endOn: zLocalDate.nullable(),
+  hoursCap: z.string().nullable(),
+  carryInHours: z.string(),
+  effectiveCapHours: z.string().nullable(),
+  usedBillableHours: z.string(),
+  remainingHours: z.string().nullable(),
+  overageHours: z.string(),
+  burnPct: z.string().nullable(),
+  burnStatus: zProjectRetainerBurnStatus.nullable(),
+  renewalOn: zLocalDate.nullable(),
+});
+export type ProjectHandoverSnapshotRetainer = z.infer<typeof zProjectHandoverSnapshotRetainer>;
+
+export const zProjectHandoverSnapshotMilestone = z.object({
+  id: zId,
+  name: z.string(),
+  status: zProjectMilestoneStatus,
+  dueOn: zLocalDate.nullable(),
+  taskCount: z.number().int().nonnegative(),
+  doneTaskCount: z.number().int().nonnegative(),
+  acceptedAt: z.string().nullable(),
+  acceptanceCertificateCode: z.string().nullable(),
+  acceptanceEnvelopeId: zId.nullable(),
+});
+export type ProjectHandoverSnapshotMilestone = z.infer<typeof zProjectHandoverSnapshotMilestone>;
+
+export const zProjectHandoverSnapshotDeliverable = z.object({
+  portalTaskId: zId,
+  taskId: zId,
+  title: z.string(),
+  taskStatus: z.string().nullable(),
+  approvalRequired: z.boolean(),
+  latestVerdict: z.enum(['approved', 'changes_requested', 'comment']).nullable(),
+});
+export type ProjectHandoverSnapshotDeliverable = z.infer<typeof zProjectHandoverSnapshotDeliverable>;
+
+export const zProjectHandoverSnapshotPortal = z.object({
+  activeLinkId: zId.nullable(),
+  activeLinkLabel: z.string().nullable(),
+  deliverableCount: z.number().int().nonnegative(),
+  approvalRequiredCount: z.number().int().nonnegative(),
+  approvedDeliverableCount: z.number().int().nonnegative(),
+  changesRequestedCount: z.number().int().nonnegative(),
+  deliverables: z.array(zProjectHandoverSnapshotDeliverable),
+});
+export type ProjectHandoverSnapshotPortal = z.infer<typeof zProjectHandoverSnapshotPortal>;
+
+export const zProjectHandoverPackSnapshot = z.object({
+  generatedAt: z.string(),
+  kind: zProjectHandoverPackKind,
+  project: z.object({
+    id: zId,
+    name: z.string(),
+    status: zProjectStatus,
+    billingMode: zProjectBillingMode.nullable(),
+    startOn: zLocalDate.nullable(),
+    targetOn: zLocalDate.nullable(),
+  }),
+  hours: zProjectHandoverSnapshotHours,
+  budget: zProjectHandoverSnapshotBudget.nullable(),
+  retainer: zProjectHandoverSnapshotRetainer.nullable(),
+  milestones: z.array(zProjectHandoverSnapshotMilestone),
+  portal: zProjectHandoverSnapshotPortal,
+  internalMargin: zProjectMarginSummary.nullable(),
+});
+export type ProjectHandoverPackSnapshot = z.infer<typeof zProjectHandoverPackSnapshot>;
+
+export const zProjectHandoverPack = z.object({
+  id: zId,
+  projectId: zId,
+  kind: zProjectHandoverPackKind,
+  status: zProjectHandoverPackStatus,
+  snapshot: zProjectHandoverPackSnapshot,
+  clientSummaryMd: z.string(),
+  retroWhatWentWell: z.string(),
+  retroWhatToImprove: z.string(),
+  retroActionItems: z.array(zProjectHandoverRetroActionItemView),
+  savedWikiNoteId: zId.nullable(),
+  portalUpdateId: zId.nullable(),
+  approvedBy: zId.nullable(),
+  approvedByName: z.string().nullable(),
+  approvedAt: z.string().nullable(),
+  createdBy: zId.nullable(),
+  createdByName: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ProjectHandoverPack = z.infer<typeof zProjectHandoverPack>;
+
+export const zProjectHandoverPackGenerateDraftInput = z.strictObject({
+  projectId: zId,
+  kind: zProjectHandoverPackKind.default('completion'),
+  portalLinkId: zId.optional(),
+});
+export type ProjectHandoverPackGenerateDraftInput = z.input<typeof zProjectHandoverPackGenerateDraftInput>;
+
+export const zProjectHandoverPackListInput = z.strictObject({
+  projectId: zId,
+  limit: z.number().int().min(1).max(PROJECT_HANDOVER_PACK_LIST_LIMIT).optional(),
+});
+export type ProjectHandoverPackListInput = z.input<typeof zProjectHandoverPackListInput>;
+
+export const zProjectHandoverPackListResult = z.object({
+  projectId: zId,
+  canManage: z.boolean(),
+  packs: z.array(zProjectHandoverPack),
+});
+export type ProjectHandoverPackListResult = z.infer<typeof zProjectHandoverPackListResult>;
+
+export const zProjectHandoverPackGetInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+});
+export type ProjectHandoverPackGetInput = z.input<typeof zProjectHandoverPackGetInput>;
+
+export const zProjectHandoverPackMutateResult = z.object({
+  pack: zProjectHandoverPack,
+  canManage: z.boolean(),
+});
+export type ProjectHandoverPackMutateResult = z.infer<typeof zProjectHandoverPackMutateResult>;
+
+export const zProjectHandoverPackUpdateFields = z.strictObject({
+  projectId: zId,
+  packId: zId,
+  clientSummaryMd: z.string().max(PROJECT_HANDOVER_PACK_CLIENT_SUMMARY_MAX).optional(),
+  retroWhatWentWell: z.string().max(PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX).optional(),
+  retroWhatToImprove: z.string().max(PROJECT_HANDOVER_PACK_RETRO_TEXT_MAX).optional(),
+  retroActionItems: z.array(zProjectHandoverRetroActionItem).max(PROJECT_HANDOVER_PACK_ACTION_ITEMS_MAX).optional(),
+});
+
+export const validProjectHandoverPackUpdateInput = (v: {
+  clientSummaryMd?: string | undefined;
+  retroWhatWentWell?: string | undefined;
+  retroWhatToImprove?: string | undefined;
+  retroActionItems?: readonly ProjectHandoverRetroActionItemInput[] | undefined;
+}): boolean =>
+  v.clientSummaryMd !== undefined ||
+  v.retroWhatWentWell !== undefined ||
+  v.retroWhatToImprove !== undefined ||
+  v.retroActionItems !== undefined;
+
+export const PROJECT_HANDOVER_PACK_UPDATE_ISSUE = {
+  message: 'Provide at least one field to update',
+  path: ['clientSummaryMd'],
+};
+
+export const zProjectHandoverPackUpdateInput = zProjectHandoverPackUpdateFields.refine(
+  validProjectHandoverPackUpdateInput,
+  PROJECT_HANDOVER_PACK_UPDATE_ISSUE,
+);
+export type ProjectHandoverPackUpdateInput = z.input<typeof zProjectHandoverPackUpdateInput>;
+
+export const zProjectHandoverPackApproveInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+});
+export type ProjectHandoverPackApproveInput = z.input<typeof zProjectHandoverPackApproveInput>;
+
+export const zProjectHandoverPackPublishToPortalInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+  portalLinkId: zId.optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+});
+export type ProjectHandoverPackPublishToPortalInput = z.input<typeof zProjectHandoverPackPublishToPortalInput>;
+
+export const zProjectHandoverPackPublishToPortalResult = z.object({
+  pack: zProjectHandoverPack,
+  portalUpdateId: zId,
+  portalLinkId: zId,
+  publishedAt: z.string(),
+});
+export type ProjectHandoverPackPublishToPortalResult = z.infer<typeof zProjectHandoverPackPublishToPortalResult>;
+
+export const zProjectHandoverPackSaveRetroToWikiInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+  title: z.string().trim().min(1).max(NOTE_TITLE_MAX).optional(),
+  docKind: z.enum(['note', 'sop']).optional(),
+});
+export type ProjectHandoverPackSaveRetroToWikiInput = z.input<typeof zProjectHandoverPackSaveRetroToWikiInput>;
+
+export const zProjectHandoverPackSaveRetroToWikiResult = z.object({
+  pack: zProjectHandoverPack,
+  noteId: zId,
+  revision: z.number().int().positive(),
+  linkedToProject: z.boolean(),
+});
+export type ProjectHandoverPackSaveRetroToWikiResult = z.infer<typeof zProjectHandoverPackSaveRetroToWikiResult>;
+
+// Wave 31B Slice 1 (#10092): SOP Playbooks re-export.
+export * from './projects-sop-playbooks.ts';

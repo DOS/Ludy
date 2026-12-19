@@ -43,6 +43,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_expense',
       'project_goal',
       'project_goal_link',
+      'project_handover_pack',
       'project_intake_form',
       'project_issue_template',
       'project_label',
@@ -62,6 +63,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'roadmap_signal',
       'roadmap_subscriber',
       'roadmap_vote',
+      'sop_playbook',
+      'sop_playbook_run',
       'task_attachment',
       'task_attachment_blob_cleanup',
       'task_dependency',
@@ -141,6 +144,12 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_expense.note).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_expense.invoice_ref).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_expense.amount).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.snapshot_json).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.client_summary_md).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_went_well).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_to_improve).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_action_items).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_handover_pack.status).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');
@@ -163,6 +172,12 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_comms_attachment.storage_key).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.user_id).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_comms_bookmark.message_id).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.steps).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.schedule_config).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook.cadence).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.run_key).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.sop_playbook_run.status).toBe('internal');
     expect(projectsManifest.entities).toEqual([
       { type: 'projects.github_task_link', table: 'github_task_link', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.portal_feedback', table: 'portal_feedback', legalEntityScoped: false, audit: 'command' },
@@ -184,6 +199,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_expense', table: 'project_expense', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal', table: 'project_goal', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_goal_link', table: 'project_goal_link', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_handover_pack', table: 'project_handover_pack', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_intake_form', table: 'project_intake_form', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field', table: 'project_meta_field', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_meta_field_value', table: 'project_meta_field_value', legalEntityScoped: false, audit: 'command' },
@@ -193,12 +209,14 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.roadmap_board', table: 'roadmap_board', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_item', table: 'roadmap_item', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.roadmap_signal', table: 'roadmap_signal', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.sop_playbook', table: 'sop_playbook', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.sop_playbook_run', table: 'sop_playbook_run', legalEntityScoped: false, audit: 'command' },
     ]);
     expect(projectsManifest.routes).toEqual(MODULE_SCREENS.projects.routes);
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 175 commands and 102 queries with consistent module prefix', () => {
+  it('exports all 184 commands and 107 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -275,6 +293,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.link',
       'projects.goal.unlink',
       'projects.goal.update',
+      'projects.handover_pack.approve',
+      'projects.handover_pack.generate_draft',
+      'projects.handover_pack.publish_to_portal',
+      'projects.handover_pack.save_retro_to_wiki',
+      'projects.handover_pack.update',
       'projects.intake_form.create',
       'projects.intake_form.revoke',
       'projects.intake_form.update',
@@ -345,6 +368,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.saved_view.save',
       'projects.saved_view.set_shared',
       'projects.settings.goals_toggle',
+      'projects.sop_playbook.archive',
+      'projects.sop_playbook.create',
+      'projects.sop_playbook.run_now',
+      'projects.sop_playbook.update',
       'projects.task.add',
       'projects.task.attachment.create',
       'projects.task.attachment.delete',
@@ -437,6 +464,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.ai_checkin_source',
       'projects.goal.checkins',
       'projects.goal.list',
+      'projects.handover_pack.get',
+      'projects.handover_pack.list',
       'projects.intake_form.list',
       'projects.issue.triage_suggest_source',
       'projects.issue_template.list',
@@ -479,6 +508,9 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.roadmap.signal.rollup',
       'projects.saved_view.list',
       'projects.settings.get',
+      'projects.sop_playbook.list',
+      'projects.sop_playbook.preview_from_note',
+      'projects.sop_playbook.runs',
       'projects.task.attachment.download_meta',
       'projects.task.attachment.list',
       'projects.task.goal_alignment',
@@ -517,6 +549,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.github.repo.bind' ||
         command.name === 'projects.github.hook_set' ||
         command.name === 'projects.github.link.add' ||
+        command.name === 'projects.handover_pack.publish_to_portal' ||
         (command.name.startsWith('projects.portal.') &&
           command.name !== 'projects.portal.otp_mail_data' &&
           command.name !== 'projects.portal.feedback.share_to_comms' &&
@@ -545,6 +578,7 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.project.create_from_template' ||
         command.name === 'projects.recurring.advance' ||
         command.name === 'projects.retainer.rollover_cycle' ||
+        command.name === 'projects.sop_playbook.run_now' ||
         command.name === 'projects.roadmap.item.convert_to_task' ||
         command.name === 'projects.comms.message.convert_to_task' ||
         command.name === 'projects.portal.feedback.convert_to_task' ||
@@ -558,7 +592,8 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name.startsWith('projects.tasks_from_note.') ||
         command.name.startsWith('projects.tasks_from_source.') ||
         command.name.startsWith('projects.kickoff_from_note.') ||
-        command.name.startsWith('projects.weekly_status.')
+        command.name.startsWith('projects.weekly_status.') ||
+        command.name === 'projects.handover_pack.save_retro_to_wiki'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

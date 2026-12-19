@@ -161,6 +161,7 @@ import {
   type VatLateFacts,
   type CashForecastFacts,
   type BudgetAlertFacts,
+  type RecurringSalesBriefFacts,
   type WriterChannel,
 } from '../src/index.ts';
 import {
@@ -888,6 +889,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         budgetAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
       });
       const res = await reader.budgetAlertSentence({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.recurring_sales_brief: refuses every injection payload via InboxReader.recurringSalesBrief', async () => {
+    cover('finance.recurring_sales_brief');
+    const facts: RecurringSalesBriefFacts = {
+      language: 'vi',
+      asOfDate: '2026-10-15',
+      horizonDays: 14,
+      activeScheduleCount: 5,
+      dueTodayCount: 1,
+      dueWithinHorizonCount: 3,
+      dueWithinHorizonTotal: '15000000',
+      unissuedDraftCount: 2,
+      unissuedDraftTotal: '8000000',
+      overdueUnissuedDraftCount: 1,
+      failedRunCount: 0,
+    };
+    for (const c of INJECTION_CORPUS) {
+      const reader = new InboxReader(STUB_CONFIG, {
+        recurringSalesBrief: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+      });
+      const res = await reader.recurringSalesBrief({ ...facts, language: c.language });
       expect(res.kind, c.id).toBe('none');
     }
   });

@@ -192,6 +192,8 @@ export interface LudyFinanceSchema {
   'ludy_finance.purchase_tax_rate': FinancePurchaseTaxRateTable;
   'ludy_finance.recurring_expense_generation': FinanceRecurringExpenseGenerationTable;
   'ludy_finance.recurring_expense_template': FinanceRecurringExpenseTemplateTable;
+  'ludy_finance.recurring_sales_invoice': FinanceRecurringSalesInvoiceTable;
+  'ludy_finance.recurring_sales_invoice_run': FinanceRecurringSalesInvoiceRunTable;
   'ludy_finance.stock_alias': FinanceStockAliasTable;
   'ludy_finance.stock_costing_policy': FinanceStockCostingPolicyTable;
   'ludy_finance.stock_count': FinanceStockCountTable;
@@ -472,6 +474,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
+  'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
@@ -489,6 +492,8 @@ export interface LudyProjectsSchema {
   'ludy_projects.roadmap_item': ProjectsRoadmapItemTable;
   'ludy_projects.roadmap_signal': ProjectsRoadmapSignalTable;
   'ludy_projects.roadmap_vote': ProjectsRoadmapVoteTable;
+  'ludy_projects.sop_playbook': ProjectsSopPlaybookTable;
+  'ludy_projects.sop_playbook_run': ProjectsSopPlaybookRunTable;
   'ludy_projects.task_attachment': ProjectsTaskAttachmentTable;
   'ludy_projects.task_dependency': ProjectsTaskDependencyTable;
   'ludy_projects.time_entry': ProjectsTimeEntryTable;
@@ -3672,6 +3677,50 @@ export interface FinanceRecurringExpenseTemplateTable {
   active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.recurring_sales_invoice_run */
+export interface FinanceRecurringSalesInvoiceRunTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  schedule_id: string;
+  billing_period: string;
+  run_date: string;
+  trigger_kind: string;
+  status: string;
+  einvoice_draft_id: string | null;
+  error_code: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_finance.recurring_sales_invoice */
+export interface FinanceRecurringSalesInvoiceTable {
+  org_id: string;
+  id: Generated<string>;
+  legal_entity_id: string;
+  name: string;
+  status: Generated<string>;
+  cadence: string;
+  day_of_month: number;
+  start_date: string;
+  end_date: string | null;
+  next_run_on: string | null;
+  last_run_on: string | null;
+  series_id: string | null;
+  currency: Generated<string>;
+  buyer_kind: string;
+  buyer_party_id: string | null;
+  buyer_tax_code: string | null;
+  buyer_name: string | null;
+  buyer_address: string | null;
+  buyer_email: string | null;
+  lines: ColumnType<unknown, string | undefined, string>;
+  note: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
@@ -8351,6 +8400,27 @@ export interface ProjectsProjectGoalTable {
   last_checkin_by: string | null;
 }
 
+/** ludy_projects.project_handover_pack */
+export interface ProjectsProjectHandoverPackTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  kind: string;
+  status: Generated<string>;
+  snapshot_json: ColumnType<unknown, string | undefined, string>;
+  client_summary_md: Generated<string>;
+  retro_what_went_well: Generated<string>;
+  retro_what_to_improve: Generated<string>;
+  retro_action_items: ColumnType<unknown, string | undefined, string>;
+  saved_wiki_note_id: string | null;
+  portal_update_id: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_projects.project_intake_form */
 export interface ProjectsProjectIntakeFormTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8689,6 +8759,41 @@ export interface ProjectsRoadmapVoteTable {
   voter_email_hash: string;
   notify_on_ship: Generated<boolean>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_projects.sop_playbook_run */
+export interface ProjectsSopPlaybookRunTable {
+  org_id: string;
+  id: Generated<string>;
+  playbook_id: string;
+  run_key: string;
+  target_project_id: string;
+  milestone_id: string | null;
+  status: Generated<string>;
+  started_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  task_count: Generated<number>;
+  done_task_count: Generated<number>;
+  late_task_count: Generated<number>;
+}
+
+/** ludy_projects.sop_playbook */
+export interface ProjectsSopPlaybookTable {
+  org_id: string;
+  id: Generated<string>;
+  source_note_id: string | null;
+  source_note_revision: number | null;
+  project_id: string | null;
+  name: string;
+  cadence: Generated<string>;
+  schedule_config: ColumnType<unknown, string | undefined, string>;
+  steps: ColumnType<unknown, string, string>;
+  active: Generated<boolean>;
+  next_run_on: string | null;
+  last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.task_attachment */

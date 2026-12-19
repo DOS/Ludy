@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for optional project/customer pre-tagging API helpers in the Chrome extension (#8723).
 import { describe, expect, it } from 'vitest';
-import { createClient, readLinkTargets } from '../src/api.ts';
+import { createClient, readLinkTargets, sanitizeLinkTargetName } from '../src/api.ts';
 
 const PROJECT_A = '11111111-1111-4111-8111-111111111111';
 const PARTY_A = '22222222-2222-4222-8222-222222222222';
@@ -100,5 +100,43 @@ describe('extension linkTargets (#8723)', () => {
     expect((bodies[0] as { json: Record<string, unknown> }).json.partyId).toBe(PARTY_A);
     expect('projectId' in (bodies[1] as { json: Record<string, unknown> }).json).toBe(false);
     expect('partyId' in (bodies[1] as { json: Record<string, unknown> }).json).toBe(false);
+  });
+
+  it('strips ASCII/C1 control and Unicode bidi characters, skips empty-after-sanitization rows, and truncates by code points without splitting surrogates (#10165)', () => {
+    const PROJECT_B = '33333333-3333-4333-8333-333333333333';
+    const PROJECT_C = '44444444-4444-4444-8444-444444444444';
+    const PARTY_B = '55555555-5555-4555-8555-555555555555';
+
+    // 199 ASCII chars + 1 astral emoji (2 UTF-16 code units) + trailing chars -> 200 code points, intact emoji.
+    const emojiBoundary = `${'A'.repeat(199)}🚀BC`;
+    const parsed = readLinkTargets({
+      json: {
+        projects: [
+          { id: PROJECT_A, name: '\u202eDự\u0000 án\u0007\u001f\u007f\u0085 \u2066Alpha\u2069\u200e\u200f\u061c' },
+          { id: PROJECT_B, name: '\u0000\u001f\u007f\u202a\u202e\u2066\u2069\u200e\u200f\u061c   ' },
+          { id: PROJECT_C, name: emojiBoundary },
+        ],
+        parties: [
+          { id: PARTY_A, name: `Khách\ud83d hàng` },
+          { id: PARTY_B, name: `${'B'.repeat(199)}   tail` },
+        ],
+      },
+    });
+
+    expect(parsed).toEqual({
+      projects: [
+        { id: PROJECT_A, name: 'Dự án Alpha' },
+        { id: PROJECT_C, name: `${'A'.repeat(199)}🚀` },
+      ],
+      parties: [
+        { id: PARTY_A, name: 'Khách\ufffd hàng' },
+        { id: PARTY_B, name: 'B'.repeat(199) },
+      ],
+    });
+    expect(parsed?.projects[1]?.name.isWellFormed()).toBe(true);
+    expect(parsed?.parties[0]?.name.isWellFormed()).toBe(true);
+    expect(sanitizeLinkTargetName('🚀'.repeat(205))).toBe('🚀'.repeat(200));
+    expect(sanitizeLinkTargetName('Dự\nán\tAlpha\u2028Beta')).toBe('Dự án Alpha Beta');
+    expect(sanitizeLinkTargetName('\u202e\u0000\t\n')).toBe('');
   });
 });

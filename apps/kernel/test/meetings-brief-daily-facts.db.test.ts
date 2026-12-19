@@ -16,12 +16,13 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   DAILY_BRIEF_MEETINGS_MAX,
   DAILY_BRIEF_WINDOW_HOURS_MAX,
+  SIGNAL_PARTIAL_VIEW_CODE,
   zDailyBriefFactsInput,
   type DailyBriefFacts,
   type Deal,
   type PipelineStage,
 } from '@ludy/kernel-contract';
-import { Runtime, memberVyRuntime } from '@ludy/kernel-runtime';
+import { DomainError, Runtime, memberVyRuntime, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { notesCommands, notesQueries } from '@ludy/mod-notes';
@@ -39,6 +40,8 @@ const DAY2_FROM = '2026-11-28T00:00:00+07:00';
 const DAY2_TO = '2026-11-29T00:00:00+07:00';
 const DAY3_FROM = '2026-11-29T00:00:00+07:00';
 const DAY3_TO = '2026-11-30T00:00:00+07:00';
+const DAY4_FROM = '2026-11-30T00:00:00+07:00';
+const DAY4_TO = '2026-12-01T00:00:00+07:00';
 
 const NOTE_SECRET_SENTINEL = 'SENTINEL_PRIVATE_NOTE_MUST_NOT_LEAK_5073';
 const MEMORY_SECRET_SENTINEL = 'SENTINEL_VY_MEMORY_MUST_NOT_LEAK_5073';
@@ -127,6 +130,7 @@ suite('meetings.brief.daily_facts on PostgreSQL (#5073)', () => {
   const pools: pg.Pool[] = [];
   let app: Runtime;
   let worker: Runtime;
+  let workerDb: ReturnType<typeof createDb>;
 
   let orgA = '';
   let orgB = '';
@@ -399,7 +403,7 @@ suite('meetings.brief.daily_facts on PostgreSQL (#5073)', () => {
     pools.push(appPool, workerPool);
 
     const appDb = createDb(appPool);
-    const workerDb = createDb(workerPool);
+    workerDb = createDb(workerPool);
 
     const registry = {
       commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...notesCommands],
@@ -1068,5 +1072,152 @@ suite('meetings.brief.daily_facts on PostgreSQL (#5073)', () => {
     } finally {
       await app.execute('kernel.org.set_app', { module: 'meetings', enabled: true }, { actor: asUser(users.ownerA), orgId: orgA });
     }
+  });
+
+  it('excludes erased parties from daily facts customer and digest and falls back to the next readable link (#10161)', async () => {
+    const pErased = (
+      await app.execute<{ partyId: string }>('kernel.party.create', { kind: 'organization', name: 'Cong ty Da Xoa 10161' }, { actor: asUser(users.ownerA), orgId: orgA })
+    ).partyId;
+    const pLive = (
+      await app.execute<{ partyId: string }>('kernel.party.create', { kind: 'organization', name: 'Cong ty Con Song 10161' }, { actor: asUser(users.ownerA), orgId: orgA })
+    ).partyId;
+    const liveDeal = await app.execute<Deal>(
+      'crm.deal.create',
+      { partyId: pLive, title: 'Goi con song 10161', amount: '6500000', expectedClose: '2026-12-28', ownerUserId: users.memberVy },
+      { actor: asUser(users.ownerA), orgId: orgA },
+    );
+
+    const seriesErasedOnly = randomUUID();
+    const mErasedPrev = randomUUID();
+    const mMulti = randomUUID();
+    const agErasedOnly = randomUUID();
+    const agMulti = randomUUID();
+
+    await admin(async (c) => {
+      await c.query("UPDATE ludy_kernel.party SET erased_at = now(), name = 'Da xoa theo yeu cau' WHERE org_id = $1 AND id = $2", [orgA, pErased]);
+
+      await seedMeeting(c, orgA, mErasedPrev, users.memberVy, 'attendees', 'Erased Prev 10161', '2026-11-23T09:00:00+07:00', seriesErasedOnly);
+      await seedResult(c, orgA, mErasedPrev, 'published', ['Quyet dinh khi khach da xoa']);
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [orgA, randomUUID(), mErasedPrev, pErased, users.memberVy],
+      );
+
+      await seedMeeting(c, orgA, mMulti, users.memberVy, 'attendees', 'Multi Link 10161', '2026-11-30T10:00:00+07:00', null);
+      await c.query(
+        `INSERT INTO ludy_meetings.meeting_link (org_id, id, meeting_id, party_id, created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, now() - interval '2 minutes'),
+                ($1, $6, $3, $7, $5, now() - interval '1 minute')`,
+        [orgA, randomUUID(), mMulti, pErased, users.memberVy, randomUUID(), pLive],
+      );
+
+      await seedAgendaRow(c, {
+        orgId: orgA,
+        id: agErasedOnly,
+        connectionId: conns.primary,
+        userId: users.memberVy,
+        externalId: 'ext-day4-erased-only',
+        title: 'Day4 Erased Only',
+        startsAt: '2026-11-30T09:00:00+07:00',
+        seriesId: seriesErasedOnly,
+      });
+      await seedAgendaRow(c, {
+        orgId: orgA,
+        id: agMulti,
+        connectionId: conns.primary,
+        userId: users.memberVy,
+        externalId: 'ext-day4-multi-link',
+        title: 'Day4 Multi Link',
+        startsAt: '2026-11-30T10:00:00+07:00',
+        meetingId: mMulti,
+      });
+    });
+
+    const vy = memberVyRuntime(worker, orgA, runs.memberVy);
+    const day4 = await vy.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+      from: DAY4_FROM,
+      to: DAY4_TO,
+      connectionIds: [conns.primary],
+    });
+
+    expect(day4.items.map((item) => item.agendaId)).toEqual([agErasedOnly, agMulti]);
+    expect(day4.items[0]!.brief.decisions).toEqual(['Quyet dinh khi khach da xoa']);
+    expect(day4.items[0]!.brief.customer).toBeNull();
+    expect(day4.items[0]!.brief.deals).toEqual([]);
+    expect(day4.items[0]!.sourceKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(day4.items[0])).not.toContain('Da xoa theo yeu cau');
+
+    expect(day4.items[1]!.brief.customer).toEqual({ partyId: pLive, name: 'Cong ty Con Song 10161' });
+    expect(day4.items[1]!.brief.deals.map((d) => d.id)).toEqual([liveDeal.id]);
+  });
+
+  it('degrades CRM FORBIDDEN and partial-view errors in daily_facts without poisoning crmStagesOnce across events (#10161)', async () => {
+    type CrmOverride = (ctx: QueryContext, input: unknown, orig: (ctx: QueryContext, input: unknown) => Promise<unknown>) => Promise<unknown>;
+    const workerWithCrmOverride = (
+      overrides: Partial<Record<'crm.deal.get' | 'crm.deal.list' | 'crm.stage.list', CrmOverride>>,
+    ): Runtime => {
+      const wrappedCrmQueries = crmQueries.map((q) => {
+        const fn = overrides[q.name as keyof typeof overrides];
+        if (!fn) return q;
+        const orig = q.handler as (ctx: QueryContext, input: unknown) => Promise<unknown>;
+        return {
+          ...q,
+          handler: (ctx: QueryContext, input: unknown) => fn(ctx, input, orig),
+        } as unknown as QueryDef<unknown, unknown>;
+      });
+      return new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...crmCommands, ...meetingsCommands, ...notesCommands],
+        queries: [...kernelQueries({ inboundDomain: 'in.test' }), ...wrappedCrmQueries, ...meetingsQueries, ...notesQueries],
+      });
+    };
+
+    let stageListCalls = 0;
+    const deniedWorker = workerWithCrmOverride({
+      'crm.deal.get': async () => {
+        throw new DomainError(SIGNAL_PARTIAL_VIEW_CODE, 403, 'CRM partial view denied');
+      },
+      'crm.deal.list': async () => {
+        throw new DomainError('FORBIDDEN', 403, 'CRM deal list denied');
+      },
+      'crm.stage.list': async () => {
+        stageListCalls += 1;
+        throw new DomainError('FORBIDDEN', 403, 'CRM stage list denied');
+      },
+    });
+
+    const vyDenied = memberVyRuntime(deniedWorker, orgA, runs.memberVy);
+    const daily = await vyDenied.query<DailyBriefFacts>('meetings.brief.daily_facts', {
+      from: DAY1_FROM,
+      to: DAY1_TO,
+      connectionIds: [conns.primary, conns.secondary],
+    });
+
+    // Both decision-bearing events succeed with crmChecked: false, deals: [], and crm.stage.list called strictly once.
+    expect(daily.items.map((item) => item.agendaId)).toEqual([ids.agOrg, ids.agDupSeriesHigh]);
+    expect(stageListCalls).toBe(1);
+    expect(daily.items[0]!.crmChecked).toBe(false);
+    expect(daily.items[0]!.brief.decisions).toEqual(['Chot gia goi tu van 15.000.000 dong']);
+    expect(daily.items[0]!.brief.customer).toEqual({ partyId: partyA1, name: 'Cong ty Minh Anh' });
+    expect(daily.items[0]!.brief.deals).toEqual([]);
+    expect(daily.items[0]!.sourceKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(daily.items[1]!.crmChecked).toBe(false);
+    expect(daily.items[1]!.brief.decisions).toEqual(['Dup series published decision']);
+    expect(daily.items[1]!.brief.deals).toEqual([]);
+
+    // Unexpected non-auth errors still surface instead of being degraded.
+    const brokenWorker = workerWithCrmOverride({
+      'crm.stage.list': async () => {
+        throw new DomainError('INTERNAL', 500, 'unexpected stage list failure');
+      },
+    });
+    const vyBroken = memberVyRuntime(brokenWorker, orgA, runs.memberVy);
+    await expect(
+      vyBroken.query('meetings.brief.daily_facts', {
+        from: DAY1_FROM,
+        to: DAY1_TO,
+        connectionIds: [conns.primary],
+      }),
+    ).rejects.toMatchObject({ code: 'INTERNAL' });
   });
 });

@@ -161,7 +161,7 @@ describe('no request goes anywhere but the configured API origin', () => {
     const fetchImpl = vi.fn(async (input: string, init?: RequestInit) => {
       seen.push(init);
       if (input.endsWith('/api/files/uploads')) return Response.json({ uploadId: 'u1', url: 'https://bucket.example/stage', fields: {} });
-      return Response.json({ fileId: 'f1', json: { meetingId: 'm' }, uploads: 'direct', features: {} });
+      return Response.json({ fileId: 'f1', json: { meetingId: 'm' }, uploads: 'direct', features: {}, tokenId: 'i', orgId: 'o', scopes: ['meetings'], expiresAt: 'x' });
     });
     const client = createClient('https://api.ludy.vn', 'crx_t', fetchImpl);
     await client.config();

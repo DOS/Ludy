@@ -201,9 +201,7 @@ const PENDING_TABLES = new Set<string>([
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
   // #10102 (Wave 5C-B1, Step 0 #10109 -> Slice 1; Refs #10099): ludy_finance.employee_advance, ludy_finance.expense_claim, and ludy_finance.expense_claim_line graduated to active RLS checks.
-  // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule and idempotent run tables. Land before their tables.
-  'ludy_finance.recurring_sales_invoice',
-  'ludy_finance.recurring_sales_invoice_run',
+  // #10100 (Wave 5C-A1, Step 1; Refs #10099): ludy_finance.recurring_sales_invoice and ludy_finance.recurring_sales_invoice_run graduated to active RLS checks in Step 1.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -248,11 +246,8 @@ const PENDING_TABLES = new Set<string>([
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
   // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
-  // #10093 Step 0 (Wave 31C Slice 1): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed. Lands before its table.
-  'ludy_projects.project_handover_pack',
-  // #10092 Step 0 (Wave 31B Slice 1): reusable SOP playbooks and idempotent execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed. Land before their tables.
-  'ludy_projects.sop_playbook',
-  'ludy_projects.sop_playbook_run',
+  // #10093 Step 0 (#10112) -> Slice 1 (Wave 31C): ludy_projects.project_handover_pack graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed.
+  // #10092 Step 0 (#10110) -> Slice 1: ludy_projects.sop_playbook and ludy_projects.sop_playbook_run graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -8982,7 +8977,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Projects Wave 31C Slice 1 (#10093, step 0): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  // Projects Wave 31C Slice 1 (#10093, graduated from step 0 #10112): client handover pack and internal project retrospective rows under #2604 project_visibility + user/system read + briefing_sealed_closed.
   'ludy_projects.project_handover_pack': {
     update: { set: 'client_summary_md = client_summary_md', blindSet: "client_summary_md = 'RLS matrix handover summary'" },
     make: (o) => {

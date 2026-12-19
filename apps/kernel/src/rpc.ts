@@ -493,6 +493,7 @@ import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskB
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
+import { explainRecurringSalesBrief, recurringSalesBriefAi } from './finance-recurring-sales-ai.ts';
 import { askBooks, askBooksAi, askBooksFiscalYearEndMonth, type AskBooksQuery } from './finance-ask-books.ts';
 import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
 import { MonthEndReportCache } from './finance-month-end-cache.ts';
@@ -514,7 +515,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -1309,6 +1310,10 @@ export function createRpcHandler(
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
   const financeTaxCalendarBriefAi = taxCalendarBriefAi(
     conversationReader?.taxCalendarBrief ? { taxCalendarBrief: conversationReader.taxCalendarBrief.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const financeRecurringSalesBriefAi = recurringSalesBriefAi(
+    conversationReader?.recurringSalesBrief ? { recurringSalesBrief: conversationReader.recurringSalesBrief.bind(conversationReader) } : null,
     suggestionBudget(),
   );
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
@@ -6466,6 +6471,7 @@ export function createRpcHandler(
         items: {
           list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
           summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
+          trends: os.social.listening.items.trends.handler(socialQuery('social.listening.item.trends')),
           triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
           triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
             inSocial(context, async (orgId, actor) => {
@@ -9089,6 +9095,44 @@ export function createRpcHandler(
             const draftAi = await withKillSwitchOff(runtime, { actor, orgId }, einvoiceCoworker);
             return suggestEInvoiceDraft(draftAi, orgId, actor.userId, source, input);
           }),
+        ),
+      },
+      recurringSales: {
+        list: os.einvoice.recurringSales.list.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.list', input ?? {}, { actor, orgId })),
+        ),
+        get: os.einvoice.recurringSales.get.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.get', input, { actor, orgId })),
+        ),
+        summary: os.einvoice.recurringSales.summary.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.query('finance.recurring_sales_invoice.summary', input ?? {}, { actor, orgId })),
+        ),
+        brief: os.einvoice.recurringSales.brief.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const { lang, ...summaryInput } = input ?? {};
+            const summary = await runtime.query<RecurringSalesInvoiceSummary>(
+              'finance.recurring_sales_invoice.summary',
+              summaryInput,
+              { actor, orgId },
+            );
+            const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeRecurringSalesBriefAi);
+            return explainRecurringSalesBrief(briefAi, orgId, actor.userId, summary, lang ?? 'vi');
+          }),
+        ),
+        create: os.einvoice.recurringSales.create.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.create', input, { actor, orgId })),
+        ),
+        update: os.einvoice.recurringSales.update.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.update', input, { actor, orgId })),
+        ),
+        setStatus: os.einvoice.recurringSales.setStatus.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.set_status', input, { actor, orgId })),
+        ),
+        delete: os.einvoice.recurringSales.delete.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.delete', input, { actor, orgId })),
+        ),
+        runPeriod: os.einvoice.recurringSales.runPeriod.handler(({ context, input }) =>
+          inFinance(context, (orgId, actor) => runtime.execute('finance.recurring_sales_invoice.run_period', input, { actor, orgId })),
         ),
       },
     },
@@ -12204,6 +12248,17 @@ export function createRpcHandler(
           }),
         ),
       },
+      sopPlaybooks: {
+        previewFromNote: os.projects.sopPlaybooks.previewFromNote.handler(
+          projectsQuery('projects.sop_playbook.preview_from_note'),
+        ),
+        list: os.projects.sopPlaybooks.list.handler(projectsQuery('projects.sop_playbook.list')),
+        runs: os.projects.sopPlaybooks.runs.handler(projectsQuery('projects.sop_playbook.runs')),
+        create: os.projects.sopPlaybooks.create.handler(projectsCommand('projects.sop_playbook.create')),
+        update: os.projects.sopPlaybooks.update.handler(projectsCommand('projects.sop_playbook.update')),
+        archive: os.projects.sopPlaybooks.archive.handler(projectsCommand('projects.sop_playbook.archive')),
+        runNow: os.projects.sopPlaybooks.runNow.handler(projectsCommand('projects.sop_playbook.run_now')),
+      },
       mobile: {
         daily_brief: os.projects.mobile.daily_brief.handler(({ context, input }) =>
           inProjects(context, async (orgId, actor) => {
@@ -12260,6 +12315,21 @@ export function createRpcHandler(
         create: os.projects.expenses.create.handler(projectsCommand('projects.expense.create')),
         update: os.projects.expenses.update.handler(projectsCommand('projects.expense.update')),
         delete: os.projects.expenses.delete.handler(projectsCommand('projects.expense.delete')),
+      },
+      handoverPack: {
+        generateDraft: os.projects.handoverPack.generateDraft.handler(
+          projectsCommand('projects.handover_pack.generate_draft'),
+        ),
+        list: os.projects.handoverPack.list.handler(projectsQuery('projects.handover_pack.list')),
+        get: os.projects.handoverPack.get.handler(projectsQuery('projects.handover_pack.get')),
+        update: os.projects.handoverPack.update.handler(projectsCommand('projects.handover_pack.update')),
+        approve: os.projects.handoverPack.approve.handler(projectsCommand('projects.handover_pack.approve')),
+        publishToPortal: os.projects.handoverPack.publishToPortal.handler(
+          projectsCommand('projects.handover_pack.publish_to_portal'),
+        ),
+        saveRetroToWiki: os.projects.handoverPack.saveRetroToWiki.handler(
+          projectsCommand('projects.handover_pack.save_retro_to_wiki'),
+        ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {

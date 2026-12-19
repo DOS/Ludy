@@ -12,6 +12,7 @@ import {
   SOCIAL_LISTENING_MAX_SOURCES_PER_ORG,
   type SocialListeningItem,
   type SocialListeningItemsSummary,
+  type SocialListeningItemsTrends,
   type SocialListeningSource,
 } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime } from '@ludy/kernel-runtime';
@@ -376,5 +377,188 @@ suite('social listening module commands, queries, MCP ingest & PDPL erasure on P
       status: 'acknowledged',
       decided_by: owner,
     });
+  });
+
+  it('aggregates social.listening.item.trends across 7d/30d/90d, sourceId filter, ratings, top keywords/platforms, empty org, and cross-org isolation (#10168)', async () => {
+    const ownerA = await person('trends-owner-a');
+    const viewerA = await person('trends-viewer-a');
+    const ownerB = await person('trends-owner-b');
+    const { orgId: orgA } = await createOrg(api, asUser(ownerA), `Trends A ${randomUUID().slice(0, 6)}`);
+    const { orgId: orgB } = await createOrg(api, asUser(ownerB), `Trends B ${randomUUID().slice(0, 6)}`);
+    await admin(async (c) => {
+      await c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'viewer')`, [orgA, viewerA]);
+    });
+
+    // 1. Empty org returns zeroed dense buckets, average: null, empty keywords/platforms (accessible to viewer).
+    const empty7d = await api.query<SocialListeningItemsTrends>(
+      'social.listening.item.trends',
+      { range: '7d' },
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(empty7d.range).toBe('7d');
+    expect(empty7d.granularity).toBe('day');
+    expect(empty7d.buckets).toHaveLength(7);
+    expect(empty7d.buckets.every((b) => b.total === 0)).toBe(true);
+    expect(empty7d.totals).toEqual({
+      total: 0,
+      positive: 0,
+      neutral: 0,
+      negative: 0,
+      urgentComplaint: 0,
+      unclassified: 0,
+    });
+    expect(empty7d.ratings).toEqual({ average: null, count: 0 });
+    expect(empty7d.topKeywords).toEqual([]);
+    expect(empty7d.topPlatforms).toEqual([]);
+
+    // Default range is 30d.
+    const emptyDefault = await api.query<SocialListeningItemsTrends>(
+      'social.listening.item.trends',
+      {},
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(emptyDefault.range).toBe('30d');
+    expect(emptyDefault.granularity).toBe('day');
+    expect(emptyDefault.buckets).toHaveLength(30);
+
+    // 2. Create two sources in Org A so we can verify sourceId filtering.
+    const srcA = (
+      await api.execute<{ source: SocialListeningSource }>(
+        'social.listening.source.create',
+        { kind: 'mcp', name: 'Source A' },
+        { actor: asUser(ownerA), orgId: orgA },
+      )
+    ).source;
+    const srcB = (
+      await api.execute<{ source: SocialListeningSource }>(
+        'social.listening.source.create',
+        { kind: 'mcp', name: 'Source B' },
+        { actor: asUser(ownerA), orgId: orgA },
+      )
+    ).source;
+
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const daysAgo = (d: number) => new Date(now - d * DAY_MS);
+
+    // Seed items across 7d, 30d, 90d, and >90d (excluded) in Org A, plus an item in Org B.
+    const rows: Array<{
+      orgId: string;
+      sourceId: string | null;
+      platform: string;
+      sentiment: string;
+      rating: number | null;
+      keywords: string[];
+      publishedAt: Date;
+    }> = [
+      // Within 7d (Source A)
+      { orgId: orgA, sourceId: srcA.id, platform: 'google_reviews', sentiment: 'positive', rating: 5, keywords: ['giao nhanh', 'dong goi', 'kw01', 'kw02', 'kw03', 'kw04'], publishedAt: daysAgo(0) },
+      { orgId: orgA, sourceId: srcA.id, platform: 'google_reviews', sentiment: 'negative', rating: 2, keywords: ['giao cham', 'hong', 'kw05', 'kw06', 'kw07'], publishedAt: daysAgo(1) },
+      { orgId: orgA, sourceId: srcA.id, platform: 'facebook', sentiment: 'urgent_complaint', rating: 1, keywords: ['giao cham', 'hoan tien', 'kw08', 'kw09', 'kw10', 'kw11'], publishedAt: daysAgo(2) },
+      // Within 7d (Source B)
+      { orgId: orgA, sourceId: srcB.id, platform: 'trustpilot', sentiment: 'neutral', rating: 4, keywords: ['giao cham'], publishedAt: daysAgo(3) },
+      // Within 30d only (15 days ago, Source A)
+      { orgId: orgA, sourceId: srcA.id, platform: 'facebook', sentiment: 'unclassified', rating: null, keywords: ['dong goi'], publishedAt: daysAgo(15) },
+      // Within 90d only (45 days ago, Source B)
+      { orgId: orgA, sourceId: srcB.id, platform: 'youtube', sentiment: 'positive', rating: 5, keywords: ['tu van'], publishedAt: daysAgo(45) },
+      // Older than 90d (120 days ago -> must be excluded from all ranges)
+      { orgId: orgA, sourceId: srcA.id, platform: 'old_platform', sentiment: 'negative', rating: 1, keywords: ['very-old-kw'], publishedAt: daysAgo(120) },
+      // Org B item (must never leak into Org A trends)
+      { orgId: orgB, sourceId: null, platform: 'orgb_platform', sentiment: 'urgent_complaint', rating: 1, keywords: ['orgb-secret-kw'], publishedAt: daysAgo(0) },
+    ];
+
+    await admin(async (c) => {
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i]!;
+        await c.query(
+          `INSERT INTO ludy_social.listening_item
+             (org_id, id, source_id, ingest_channel, source_label, external_id, platform, item_kind,
+              body, rating, published_at, sentiment, matched_keywords, status, tainted, actor_origin)
+           VALUES
+             ($1, $2, $3, 'manual', 'Seed Source', $4, $5, 'review',
+              'Trend test item body', $6, $7, $8, $9, 'open', true, 'user')`,
+          [r.orgId, randomUUID(), r.sourceId, `trend-ext-${i}`, r.platform, r.rating, r.publishedAt, r.sentiment, r.keywords],
+        );
+      }
+    });
+
+    // 3. 7d range: 4 items (1 positive, 1 neutral, 1 negative, 1 urgent_complaint), ratings [5, 2, 1, 4] -> avg 3.0, count 4.
+    const t7 = await api.query<SocialListeningItemsTrends>(
+      'social.listening.item.trends',
+      { range: '7d' },
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(t7.granularity).toBe('day');
+    expect(t7.buckets).toHaveLength(7);
+    expect(t7.totals).toEqual({
+      total: 4,
+      positive: 1,
+      neutral: 1,
+      negative: 1,
+      urgentComplaint: 1,
+      unclassified: 0,
+    });
+    expect(t7.buckets.reduce((s, b) => s + b.total, 0)).toBe(4);
+    expect(t7.ratings).toEqual({ average: 3, count: 4 });
+    // Top keywords capped at 10, ordered by count DESC, keyword ASC ('giao cham' has count 3).
+    expect(t7.topKeywords).toHaveLength(10);
+    expect(t7.topKeywords[0]).toEqual({ keyword: 'giao cham', count: 3 });
+    expect(t7.topKeywords.some((k) => k.keyword === 'orgb-secret-kw')).toBe(false);
+    // Platforms ordered by count DESC, platform ASC.
+    expect(t7.topPlatforms).toEqual([
+      { platform: 'google_reviews', count: 2, negativeCount: 1 },
+      { platform: 'facebook', count: 1, negativeCount: 1 },
+      { platform: 'trustpilot', count: 1, negativeCount: 0 },
+    ]);
+
+    // 4. 30d range: adds the 15d-old unclassified facebook item (total 5).
+    const t30 = await api.query<SocialListeningItemsTrends>(
+      'social.listening.item.trends',
+      { range: '30d' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(t30.granularity).toBe('day');
+    expect(t30.buckets).toHaveLength(30);
+    expect(t30.totals.total).toBe(5);
+    expect(t30.totals.unclassified).toBe(1);
+    expect(t30.topKeywords.some((k) => k.keyword === 'very-old-kw')).toBe(false);
+
+    // 5. 90d range: weekly granularity, adds the 45d-old youtube 5-star item (total 6, ratings [5,2,1,4,5] -> 17/5 = 3.4).
+    const t90 = await api.query<SocialListeningItemsTrends>(
+      'social.listening.item.trends',
+      { range: '90d' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(t90.granularity).toBe('week');
+    expect(t90.buckets.length).toBeGreaterThanOrEqual(13);
+    expect(t90.buckets.length).toBeLessThanOrEqual(14);
+    expect(t90.totals.total).toBe(6);
+    expect(t90.buckets.reduce((s, b) => s + b.total, 0)).toBe(6);
+    expect(t90.ratings).toEqual({ average: 3.4, count: 5 });
+    expect(t90.topPlatforms.some((p) => p.platform === 'youtube')).toBe(true);
+    expect(t90.topPlatforms.some((p) => p.platform === 'old_platform')).toBe(false);
+    expect(t90.topPlatforms.some((p) => p.platform === 'orgb_platform')).toBe(false);
+
+    // 6. sourceId filter: Source A only in 90d (4 items: 3 in 7d + 1 in 15d; ratings [5,2,1] -> 8/3 = 2.7, count 3).
+    const tSrcA = await api.query<SocialListeningItemsTrends>(
+      'social.listening.item.trends',
+      { range: '90d', sourceId: srcA.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(tSrcA.totals.total).toBe(4);
+    expect(tSrcA.ratings).toEqual({ average: 2.7, count: 3 });
+    expect(tSrcA.topPlatforms).toEqual([
+      { platform: 'facebook', count: 2, negativeCount: 1 },
+      { platform: 'google_reviews', count: 2, negativeCount: 1 },
+    ]);
+
+    // 7. Clicking a top-keyword chip filters social.listening.item.list by matched_keywords even when body text does not contain the keyword verbatim.
+    const byKeyword = await api.query<{ items: Array<{ matchedKeywords: string[] }> }>(
+      'social.listening.item.list',
+      { query: 'giao cham' },
+      { actor: asUser(viewerA), orgId: orgA },
+    );
+    expect(byKeyword.items).toHaveLength(3);
+    expect(byKeyword.items.every((item) => item.matchedKeywords.includes('giao cham'))).toBe(true);
   });
 });

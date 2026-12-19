@@ -71,7 +71,38 @@ import {
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
+import {
+  projectHandoverPackApprove,
+  projectHandoverPackCommands,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackQueries,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackUpdate,
+} from './handover-pack.ts';
 export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
+import {
+  projectSopPlaybookCommands,
+  projectSopPlaybookQueries,
+  sopPlaybookArchive,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+} from './sop-playbooks.ts';
+export {
+  sopPlaybookArchive,
+  sopPlaybookCreate,
+  sopPlaybookList,
+  sopPlaybookPreviewFromNote,
+  sopPlaybookRunNow,
+  sopPlaybookRuns,
+  sopPlaybookUpdate,
+};
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,
@@ -744,6 +775,13 @@ export {
   projectExpenseDelete,
   projectExpenseList,
   projectExpenseUpdate,
+  projectHandoverPackApprove,
+  projectHandoverPackGenerateDraft,
+  projectHandoverPackGet,
+  projectHandoverPackList,
+  projectHandoverPackPublishToPortal,
+  projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackUpdate,
   type MonthlyTimeBucket,
   type ProjectBudgetHealthInputsSource,
 };
@@ -824,6 +862,8 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectCalendarFeedCommands,
   ...projectExpenseCommands,
   ...projectRetainerCommands,
+  ...projectSopPlaybookCommands,
+  ...projectHandoverPackCommands,
 ] as unknown as CommandDef<unknown, unknown>[];
 
 export const projectsQueries: QueryDef<unknown, unknown>[] = [
@@ -885,4 +925,6 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectCalendarFeedQueries,
   ...projectExpenseQueries,
   ...projectRetainerQueries,
+  ...projectSopPlaybookQueries,
+  ...projectHandoverPackQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

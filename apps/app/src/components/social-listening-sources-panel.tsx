@@ -3,7 +3,7 @@
 // BYO Webhook (one-time secret reveal + curl snippet + rotate + testEvent), Public RSS/News (with failure indicator
 // + Scan Now), Owned-Channel Mentions (connected social channels + Scan Now), and MCP connector info card.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SocialListeningSource, SocialListeningSourceKind } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -22,7 +22,15 @@ import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { serverOrigin } from '../lib/api-base.ts';
 import { providerName } from '../lib/social.ts';
-import { buildWebhookCurlSnippet, parseKeywordList, safeExternalUrl } from '../lib/social-listening.ts';
+import {
+  WEBHOOK_PRESET_IDS,
+  WEBHOOK_SECRET_PLACEHOLDER,
+  WEBHOOK_URL_PLACEHOLDER,
+  buildWebhookPresetSnippet,
+  parseKeywordList,
+  safeExternalUrl,
+  type WebhookPresetId,
+} from '../lib/social-listening.ts';
 
 function CopyIcon({ className }: { className?: string }) {
   return (
@@ -38,6 +46,157 @@ function CheckIcon({ className }: { className?: string }) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-3.5 shrink-0', className)}>
       <path d="M20 6 9 17l-5-5" />
     </svg>
+  );
+}
+
+function ChevronDownIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cn('size-4 shrink-0 transition-transform', className)}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+export function WebhookSetupPresets({
+  webhookUrl,
+  signingSecret,
+  idPrefix,
+  testIdPrefix,
+  defaultPreset = 'n8n',
+}: {
+  webhookUrl: string;
+  signingSecret: string;
+  idPrefix: string;
+  testIdPrefix: string;
+  defaultPreset?: WebhookPresetId;
+}) {
+  const t = useTranslations('social.listening.sources.presets');
+  const tListening = useTranslations('social.listening');
+  const [activePreset, setActivePreset] = useState<WebhookPresetId>(defaultPreset);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const snippet = buildWebhookPresetSnippet(activePreset, webhookUrl, signingSecret);
+
+  const selectPreset = (next: WebhookPresetId) => {
+    setActivePreset(next);
+    setCopied(false);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(snippet);
+        setCopied(true);
+        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 2000);
+      }
+    } catch {
+      // Clipboard unavailable in insecure contexts.
+    }
+  };
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (index + 1) % WEBHOOK_PRESET_IDS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (index - 1 + WEBHOOK_PRESET_IDS.length) % WEBHOOK_PRESET_IDS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = WEBHOOK_PRESET_IDS.length - 1;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const nextId = WEBHOOK_PRESET_IDS[nextIdx];
+      if (nextId) {
+        selectPreset(nextId);
+        if (typeof document !== 'undefined') {
+          const el = document.getElementById(`${idPrefix}-tab-${nextId}`);
+          if (el && typeof el.focus === 'function') el.focus();
+        }
+      }
+    }
+  };
+
+  const tabId = `${idPrefix}-tab-${activePreset}`;
+  const panelId = `${idPrefix}-panel`;
+
+  return (
+    <div className="space-y-2.5" data-testid={`${testIdPrefix}-container`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label={t('tablistLabel')}
+          className="flex flex-wrap gap-1.5"
+        >
+          {WEBHOOK_PRESET_IDS.map((presetId, idx) => {
+            const selected = activePreset === presetId;
+            return (
+              <Button
+                key={presetId}
+                id={`${idPrefix}-tab-${presetId}`}
+                type="button"
+                role="tab"
+                size="sm"
+                variant={selected ? 'secondary' : 'outline'}
+                aria-selected={selected}
+                aria-controls={panelId}
+                tabIndex={selected ? 0 : -1}
+                className="max-md:min-h-11"
+                data-testid={`${testIdPrefix}-tab-${presetId}`}
+                onClick={() => selectPreset(presetId)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              >
+                {t(`tabs.${presetId}`)}
+              </Button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            data-testid={`${testIdPrefix}-copy`}
+            onClick={() => void handleCopy()}
+          >
+            {copied ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
+            {copied ? tListening('copied') : tListening('copy')}
+          </Button>
+          <span className="sr-only" role="status" aria-live="polite" data-testid={`${testIdPrefix}-copy-status`}>
+            {copied ? t('copiedAnnouncement') : ''}
+          </span>
+        </div>
+      </div>
+
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={tabId}
+        data-testid={`${testIdPrefix}-panel`}
+        className="space-y-1.5"
+      >
+        <p className="text-xs text-muted-foreground">{t(`hints.${activePreset}`)}</p>
+        <pre
+          data-testid={`${testIdPrefix}-code`}
+          className="max-h-56 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs text-foreground"
+        >
+          <code>{snippet}</code>
+        </pre>
+      </div>
+    </div>
   );
 }
 
@@ -338,30 +497,7 @@ export function SocialListeningSourcesPanel({
   const [negativeKeywordsText, setNegativeKeywordsText] = useState('');
   const [spikeThreshold, setSpikeThreshold] = useState('3');
   const [reveal, setReveal] = useState<SecretRevealState | null>(null);
-  const [curlCopied, setCurlCopied] = useState(false);
-  const curlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (curlTimerRef.current !== null) clearTimeout(curlTimerRef.current);
-    };
-  }, []);
-
-  const copyCurl = async (snippet: string) => {
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(snippet);
-        setCurlCopied(true);
-        if (curlTimerRef.current !== null) clearTimeout(curlTimerRef.current);
-        curlTimerRef.current = setTimeout(() => {
-          setCurlCopied(false);
-          curlTimerRef.current = null;
-        }, 2000);
-      }
-    } catch {
-      // Clipboard unavailable in insecure contexts.
-    }
-  };
+  const [presetsOpen, setPresetsOpen] = useState(false);
 
   const openCreate = (initialKind: Exclude<SocialListeningSourceKind, 'mcp'> = 'webhook') => {
     setEditing(null);
@@ -475,6 +611,46 @@ export function SocialListeningSourcesPanel({
           ))}
         </div>
       )}
+
+      {/* Open-standard BYO webhook setup presets guide (never re-exposes stored secrets) */}
+      <Card className="block space-y-3 p-4" data-testid="listening-webhook-presets-card">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-semibold text-foreground">{t('presets.cardTitle')}</h3>
+            <p className="text-xs text-muted-foreground">{t('presets.cardDescription')}</p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-expanded={presetsOpen}
+            aria-controls={presetsOpen ? 'listening-webhook-presets-body' : undefined}
+            className="max-md:min-h-11"
+            data-testid="listening-webhook-presets-toggle"
+            onClick={() => setPresetsOpen((prev) => !prev)}
+          >
+            {presetsOpen ? t('presets.hideGuide') : t('presets.showGuide')}
+            <ChevronDownIcon className={cn('ml-1.5', presetsOpen && 'rotate-180')} />
+          </Button>
+        </div>
+
+        {presetsOpen && (
+          <div id="listening-webhook-presets-body" className="space-y-3 border-t border-border pt-3">
+            <p className="text-xs text-muted-foreground" data-testid="listening-webhook-presets-note">
+              {t('presets.placeholderNote', {
+                url: WEBHOOK_URL_PLACEHOLDER,
+                secret: WEBHOOK_SECRET_PLACEHOLDER,
+              })}
+            </p>
+            <WebhookSetupPresets
+              webhookUrl={WEBHOOK_URL_PLACEHOLDER}
+              signingSecret={WEBHOOK_SECRET_PLACEHOLDER}
+              idPrefix="listening-guide-preset"
+              testIdPrefix="listening-guide-preset"
+            />
+          </div>
+        )}
+      </Card>
 
       {/* MCP connector info card for external AI/automation clients */}
       <Card className="block space-y-3 p-4" data-testid="listening-mcp-card">
@@ -655,29 +831,15 @@ export function SocialListeningSourcesPanel({
                 inputTestId="listening-secret-value"
               />
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span id="listening-secret-curl-label" className="text-sm font-medium text-foreground">
-                    {t('secretModal.curlLabel')}
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="max-md:min-h-11"
-                    onClick={() => void copyCurl(buildWebhookCurlSnippet(reveal.webhookUrl, reveal.signingSecret))}
-                  >
-                    {curlCopied ? <CheckIcon className="mr-1.5" /> : <CopyIcon className="mr-1.5" />}
-                    {curlCopied ? tListening('copied') : tListening('copy')}
-                  </Button>
-                </div>
-                <pre
-                  id="listening-secret-curl"
-                  aria-labelledby="listening-secret-curl-label"
-                  data-testid="listening-secret-curl"
-                  className="max-h-48 overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs text-foreground"
-                >
-                  <code>{buildWebhookCurlSnippet(reveal.webhookUrl, reveal.signingSecret)}</code>
-                </pre>
+                <p className="text-sm font-medium text-foreground">{t('secretModal.presetsLabel')}</p>
+                <WebhookSetupPresets
+                  key={reveal.webhookUrl}
+                  webhookUrl={reveal.webhookUrl}
+                  signingSecret={reveal.signingSecret}
+                  idPrefix="listening-secret-preset"
+                  testIdPrefix="listening-secret-preset"
+                  defaultPreset="curl"
+                />
               </div>
             </div>
           )}
