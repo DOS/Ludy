@@ -152,8 +152,8 @@ export function SopPlaybookConverterDialog({
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const originOrg = captureCurrentOrg(slug);
-      const epoch = getCacheEpoch();
+      const originOrg = captureCurrentOrg();
+      const epoch = getCacheEpoch(queryClient);
       const preview = previewQuery.data;
       if (!preview || preview.steps.length === 0) {
         throw new Error(t('noStepsTitle'));
@@ -181,7 +181,7 @@ export function SopPlaybookConverterDialog({
       return { result, originOrg, epoch };
     },
     onSuccess: ({ result, originOrg, epoch }) => {
-      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch()) return;
+      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch(queryClient)) return;
       void queryClient.invalidateQueries({ queryKey: orpc.projects.sopPlaybooks.list.key() });
       toast(
         t('createdToast', {
@@ -204,6 +204,7 @@ export function SopPlaybookConverterDialog({
   const canSubmit =
     !createMutation.isPending &&
     !previewQuery.isLoading &&
+    !projectsQuery.isLoading &&
     Boolean(preview && preview.steps.length > 0) &&
     name.trim().length > 0 &&
     scopeValid;

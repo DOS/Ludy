@@ -5,11 +5,12 @@
 // and archive. Exposes optional advisor slots for Wave 31B Slice 3 (#10201) with zero fake AI chrome.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import type {
-  SopPlaybookCadence,
-  SopPlaybookRunNowResult,
-  SopPlaybookScheduleConfig,
-  SopPlaybookView,
+import {
+  SOP_PLAYBOOK_LIST_LIMIT,
+  type SopPlaybookCadence,
+  type SopPlaybookRunNowResult,
+  type SopPlaybookScheduleConfig,
+  type SopPlaybookView,
 } from '@ludy/kernel-contract';
 import { computeNextSopPlaybookRunOn, isSopPlaybookRecurringCadence } from '@ludy/l10n-vn';
 import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
@@ -145,8 +146,8 @@ function PlaybookCard({
 
   const runMutation = useMutation({
     mutationFn: async (opts: { milestoneName?: string | undefined; baseDateOn?: string | undefined }) => {
-      const originOrg = captureCurrentOrg(slug);
-      const epoch = getCacheEpoch();
+      const originOrg = captureCurrentOrg();
+      const epoch = getCacheEpoch(queryClient);
       const effectiveBaseDate = opts.baseDateOn?.trim() || todayIso;
       const customLabel = opts.milestoneName?.trim() || undefined;
       const runKey = customLabel
@@ -163,12 +164,12 @@ function PlaybookCard({
       return { result, originOrg, epoch };
     },
     onSuccess: ({ result, originOrg, epoch }) => {
-      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch()) return;
+      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch(queryClient)) return;
       invalidatePlaybookLists();
       void queryClient.invalidateQueries({ queryKey: orpc.projects.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.tasks.key() });
       if (result.deduplicated) {
-        toast(t('runDeduplicatedToast'), 'info');
+        toast(t('runDeduplicatedToast'), 'success');
       } else {
         toast(t('runSuccessToast', { count: String(result.taskIds.length) }), 'success');
       }
@@ -180,8 +181,8 @@ function PlaybookCard({
 
   const syncMutation = useMutation({
     mutationFn: async () => {
-      const originOrg = captureCurrentOrg(slug);
-      const epoch = getCacheEpoch();
+      const originOrg = captureCurrentOrg();
+      const epoch = getCacheEpoch(queryClient);
       const result = await api.projects.sopPlaybooks.update({
         idempotencyKey: crypto.randomUUID(),
         playbookId: playbook.id,
@@ -190,7 +191,7 @@ function PlaybookCard({
       return { result, originOrg, epoch };
     },
     onSuccess: ({ result, originOrg, epoch }) => {
-      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch()) return;
+      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch(queryClient)) return;
       invalidatePlaybookLists();
       toast(t('syncSuccessToast', { count: String(result.playbook.steps.length) }), 'success');
     },
@@ -198,8 +199,8 @@ function PlaybookCard({
 
   const updateScheduleMutation = useMutation({
     mutationFn: async () => {
-      const originOrg = captureCurrentOrg(slug);
-      const epoch = getCacheEpoch();
+      const originOrg = captureCurrentOrg();
+      const epoch = getCacheEpoch(queryClient);
       const recurring = isSopPlaybookRecurringCadence(editCadence);
       const trimmedPrefix = editPrefix.trim();
       const scheduleConfig: SopPlaybookScheduleConfig = {
@@ -224,7 +225,7 @@ function PlaybookCard({
       return { result, originOrg, epoch };
     },
     onSuccess: ({ originOrg, epoch }) => {
-      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch()) return;
+      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch(queryClient)) return;
       invalidatePlaybookLists();
       setEditOpen(false);
       toast(t('scheduleSavedToast'), 'success');
@@ -233,8 +234,8 @@ function PlaybookCard({
 
   const archiveMutation = useMutation({
     mutationFn: async () => {
-      const originOrg = captureCurrentOrg(slug);
-      const epoch = getCacheEpoch();
+      const originOrg = captureCurrentOrg();
+      const epoch = getCacheEpoch(queryClient);
       const result = await api.projects.sopPlaybooks.archive({
         idempotencyKey: crypto.randomUUID(),
         playbookId: playbook.id,
@@ -242,7 +243,7 @@ function PlaybookCard({
       return { result, originOrg, epoch };
     },
     onSuccess: ({ result, originOrg, epoch }) => {
-      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch()) return;
+      if (!isSameOrgContext(originOrg) || epoch !== getCacheEpoch(queryClient)) return;
       invalidatePlaybookLists();
       toast(t('archivedToast', { name: result.playbook.name }), 'success');
     },
@@ -257,7 +258,12 @@ function PlaybookCard({
     setEditAutoRun(recurring && playbook.scheduleConfig.autoRun !== false && playbook.nextRunOn !== null);
     setEditNextRunOn(
       playbook.nextRunOn ??
-        computeNextSopPlaybookRunOn(playbook.cadence, playbook.scheduleConfig, todayIso, { strictAfter: false }) ??
+        computeNextSopPlaybookRunOn(
+          playbook.cadence,
+          { ...playbook.scheduleConfig, autoRun: true },
+          todayIso,
+          { strictAfter: false },
+        ) ??
         '',
     );
     setEditPrefix(readStringConfig(playbook.scheduleConfig, 'defaultMilestonePrefix'));
@@ -702,7 +708,26 @@ function PlaybookCard({
                   id={`${fieldId}-edit-autorun`}
                   checked={editAutoRun}
                   disabled={busy}
-                  onCheckedChange={(checked) => setEditAutoRun(checked === true)}
+                  onCheckedChange={(checked) => {
+                    const nextAutoRun = checked === true;
+                    setEditAutoRun(nextAutoRun);
+                    if (nextAutoRun && !editNextRunOn.trim()) {
+                      const suggested = computeNextSopPlaybookRunOn(
+                        editCadence,
+                        {
+                          autoRun: true,
+                          ...(editCadence === 'weekly' ? { weekday: editWeekday } : {}),
+                          ...(editCadence === 'monthly' || editCadence === 'quarterly'
+                            ? { dayOfMonth: editDayOfMonth }
+                            : {}),
+                          ...(editCadence === 'month_end' ? { monthEndLeadWorkingDays: editMonthEndLead } : {}),
+                        },
+                        todayIso,
+                        { strictAfter: false },
+                      );
+                      if (suggested) setEditNextRunOn(suggested);
+                    }
+                  }}
                   data-testid="playbook-edit-autorun-checkbox"
                 />
                 <Label htmlFor={`${fieldId}-edit-autorun`} className="cursor-pointer text-xs font-medium">
@@ -804,7 +829,7 @@ export function ProjectPlaybooksPanel({
 
   const allPlaybooksQuery = useQuery({
     ...orpc.projects.sopPlaybooks.list.queryOptions({
-      input: { includeArchived: showArchived },
+      input: { includeArchived: showArchived, limit: SOP_PLAYBOOK_LIST_LIMIT },
     }),
     enabled: open,
   });
@@ -815,7 +840,8 @@ export function ProjectPlaybooksPanel({
     [allPlaybooksQuery.data?.playbooks],
   );
 
-  const isLoading = projectPlaybooksQuery.isLoading;
+  const isLoading =
+    projectPlaybooksQuery.isLoading || (projectPlaybooks.length === 0 && allPlaybooksQuery.isLoading);
   const queryError = projectPlaybooksQuery.error ?? allPlaybooksQuery.error;
 
   return (
