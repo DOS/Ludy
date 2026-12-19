@@ -6,7 +6,6 @@
 // Dropping on a lost stage asks for an optional reason first. Won and Lost show deals closed in the last 30 days as separate columns.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { MoreHorizontal, Plus } from 'lucide-react';
 import { useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -43,6 +42,25 @@ import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { columnForecast, dealCloseDeltaDays, isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+
+function MoreHorizontalIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+      <circle cx="5" cy="12" r="1" />
+    </svg>
+  );
+}
+
+function PlusIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="M5 12h14" />
+      <path d="M12 5v14" />
+    </svg>
+  );
+}
 import { toast } from '../lib/toast.ts';
 import { runViewTransition } from '../lib/view-transition.ts';
 import { AiWrittenBadge, isAiWritten } from './ai-written-badge.tsx';
@@ -311,7 +329,7 @@ function Card({
                 />
               }
             >
-              <MoreHorizontal className="size-4" aria-hidden="true" />
+              <MoreHorizontalIcon className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-auto min-w-48">
               <DropdownMenuItem onClick={onOpen}>{t('board.openDetails')}</DropdownMenuItem>
@@ -574,7 +592,7 @@ export function DealBoard({
                     className="shrink-0 text-muted-foreground hover:text-foreground max-md:size-11"
                     onClick={() => onAdd(column.stage.id)}
                   >
-                    <Plus className="size-4" aria-hidden="true" />
+                    <PlusIcon className="size-4" />
                   </Button>
                 )}
               </header>
