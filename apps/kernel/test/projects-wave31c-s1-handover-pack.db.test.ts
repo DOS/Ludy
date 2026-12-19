@@ -378,13 +378,13 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
     expect(JSON.stringify(generated.pack.snapshot.portal)).not.toContain(secretMeetingTitle);
     expect(generated.pack.clientSummaryMd).not.toContain(secretMeetingTitle);
 
-    // Manager sees exact internalMargin: laborCost = 25.5*350000 + 4.5*400000 = 8925000 + 1800000 = 10725000.00;
-    // expenses = 2500000.00; totalActualCost = 13225000.00; grossMargin = 50000000 - 13225000 = 36775000.00.
+    // Manager sees exact internalMargin: laborCost = 25.5*350000 + 4.5*400000 = 8925000 + 1800000 = 10725000.0000;
+    // expenses = 2500000.0000; totalActualCost = 13225000.0000; grossMargin = 50000000 - 13225000 = 36775000.0000.
     expect(generated.pack.snapshot.internalMargin).not.toBeNull();
-    expect(generated.pack.snapshot.internalMargin?.laborCostAmount).toBe('10725000.00');
-    expect(generated.pack.snapshot.internalMargin?.expenseTotalAmount).toBe('2500000.00');
-    expect(generated.pack.snapshot.internalMargin?.totalActualCostAmount).toBe('13225000.00');
-    expect(generated.pack.snapshot.internalMargin?.grossMarginAmount).toBe('36775000.00');
+    expect(generated.pack.snapshot.internalMargin?.laborCostAmount).toBe('10725000.0000');
+    expect(generated.pack.snapshot.internalMargin?.expenseTotalAmount).toBe('2500000.0000');
+    expect(generated.pack.snapshot.internalMargin?.totalActualCostAmount).toBe('13225000.0000');
+    expect(generated.pack.snapshot.internalMargin?.grossMarginAmount).toBe('36775000.0000');
 
     // Client-facing summary contains eSign cert code & deliverable names, NEVER internal cost/margin/vendor.
     expect(generated.pack.clientSummaryMd).toContain(certCode);
@@ -628,7 +628,7 @@ suite('Wave 31C Slice 1: client handover pack, deterministic aggregator, portal 
       targetType: 'projects.project',
       targetId: projectId,
     });
-    expect(recordPanel.notes.some((n) => n.id === savedWiki.noteId)).toBe(true);
+    expect([...recordPanel.pinned, ...recordPanel.latest].some((n) => n.id === savedWiki.noteId)).toBe(true);
 
     await withAdmin(async (c) => {
       const noteRes = await c.query<{
