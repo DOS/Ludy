@@ -257,6 +257,11 @@ const LazyProjectCommsWorkspace = lazy(() =>
     default: m.ProjectCommsWorkspace,
   })),
 );
+const LazyProjectHandoverPackDrawer = lazy(() =>
+  import('../components/projects/project-handover-pack-drawer.tsx').then((m) => ({
+    default: m.ProjectHandoverPackDrawer,
+  })),
+);
 import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc } from '../lib/api.ts';
 import {
@@ -1404,6 +1409,7 @@ export function ProjectDetailView({
   lastWorkViewRef.current = lastWorkView;
   const [weeklyStatusOpen, setWeeklyStatusOpen] = useState(false);
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
+  const [handoverPackOpen, setHandoverPackOpen] = useState(false);
   const [cyclesExpanded, setCyclesExpanded] = useState(initialCyclesExpanded);
   const [infoDrawerOpen, setInfoDrawerOpen] = useState(initialInfoDrawerOpen);
   const [milestonesStripOpen, setMilestonesStripOpen] = useState(initialMilestonesStripOpen);
@@ -3269,6 +3275,20 @@ export function ProjectDetailView({
           <div className="order-2 flex shrink-0 items-center gap-1.5 md:order-3">
             <Button
               type="button"
+              variant={handoverPackOpen ? 'secondary' : 'outline'}
+              size="sm"
+              aria-expanded={handoverPackOpen}
+              aria-label={t('handoverPack.triggerAria')}
+              onClick={() => setHandoverPackOpen(true)}
+              data-testid="project-handover-pack-trigger"
+              className="min-h-11 min-w-11 gap-1 px-2.5 text-xs md:h-7 md:min-h-0 md:min-w-0"
+            >
+              <ProjectIcon name="checklist" className="size-3.5 shrink-0" />
+              <span className="hidden sm:inline">{t('handoverPack.trigger')}</span>
+            </Button>
+
+            <Button
+              type="button"
               variant={infoDrawerOpen ? 'secondary' : 'outline'}
               size="sm"
               aria-expanded={infoDrawerOpen}
@@ -3304,6 +3324,14 @@ export function ProjectDetailView({
                 >
                   <ProjectIcon name="calendar" />
                   <span>{t('weeklyStatus.ask')}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => setHandoverPackOpen(true)}
+                  data-testid="project-handover-pack-menu-item"
+                  className="max-md:min-h-11"
+                >
+                  <ProjectIcon name="checklist" />
+                  <span>{t('handoverPack.trigger')}</span>
                 </DropdownMenuItem>
                 {canOpenAcceptance && (
                   <DropdownMenuItem
@@ -5267,6 +5295,23 @@ export function ProjectDetailView({
             projectName={project.name}
             projectArchived={project.status === 'archived'}
             canManageProject={project.canManage && project.status !== 'archived'}
+          />
+        </Suspense>
+      )}
+      {handoverPackOpen && (
+        <Suspense fallback={null}>
+          <LazyProjectHandoverPackDrawer
+            open={handoverPackOpen}
+            onOpenChange={setHandoverPackOpen}
+            slug={slug}
+            project={{
+              id: project.id,
+              name: project.name,
+              status: project.status,
+              visibility: project.visibility,
+              canWrite: project.canWrite,
+              canManage: project.canManage,
+            }}
           />
         </Suspense>
       )}
