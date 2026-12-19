@@ -643,6 +643,22 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       })),
     });
 
+    // Record approved paid annual leave for the remaining standard working days (22 - workedDays)
+    // so computeMonthlyTimesheetSnapshots sees 0 unpaid leave days for empA (20+2), empB (14+8), and empC (12+10).
+    for (const [employeeId, days] of [
+      [empA, '2'],
+      [empB, '8'],
+      [empC, '10'],
+    ] as const) {
+      await o.exec(o.owner, 'hr.payroll.leave.set', {
+        employeeId,
+        month: '2026-08',
+        kind: 'annual_leave',
+        days,
+        approved: true,
+      });
+    }
+
     // Open 2026-08 draft run
     const augRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-08',
@@ -757,10 +773,10 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
         .allowances.find((a) => a.code === 'lunch')?.amount,
     ).toBe('950000');
 
-    // Clear the temporary unpaid leave entries before attendance-pay preview/sync so attendance snapshot governs cleanly
+    // Clear only the temporary unpaid leave entries before attendance-pay sync so annual_leave stays intact
     const leaveRowsToClear = (
       await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_hr.payroll_leave_entry WHERE org_id = $1 AND month = '2026-08'`,
+        `SELECT id FROM ludy_hr.payroll_leave_entry WHERE org_id = $1 AND month = '2026-08' AND kind = 'unpaid_leave'`,
         [o.orgId],
       )
     ).rows;
@@ -1055,6 +1071,15 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
       month: '2026-10',
       days: OCT_WORK_DAYS.map((day) => ({ day, workLocationId: locQ1.id })),
     });
+    for (const employeeId of [empA, empB] as const) {
+      await o.exec(o.owner, 'hr.payroll.leave.set', {
+        employeeId,
+        month: '2026-10',
+        kind: 'annual_leave',
+        days: '10',
+        approved: true,
+      });
+    }
     const octRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', {
       month: '2026-10',
       workingDays: '22',
