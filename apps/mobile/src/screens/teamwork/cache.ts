@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Offline-tolerant encrypted read cache for mobile Teamwork My Work (issue #10091).
+// Offline-tolerant encrypted read cache for mobile Teamwork My Work (issue #10091)
+// and Project Alerts (issue #10128).
 // Strictly scoped by (serverUrl, orgId, userId), written atomically in Keychain-safe UTF-8 chunks
 // with epoch/generation isolation, and completely wiped on sign-out or org switch.
 
@@ -10,14 +11,41 @@ const STAGE_KEY = 'ludy.teamwork.cache.stage.v1';
 const VERIFIED_ORG_KEY = 'ludy.teamwork.cache.org.v1';
 const GEN_CHUNK_PREFIX = 'ludy.teamwork.cache.v1.';
 
+const ALERTS_META_KEY = 'ludy.teamwork.alerts.meta.v1';
+const ALERTS_STAGE_KEY = 'ludy.teamwork.alerts.stage.v1';
+const ALERTS_GEN_CHUNK_PREFIX = 'ludy.teamwork.alerts.v1.';
+
 const CACHE_VERSION = 1;
 const MAX_CHUNKS = 32;
 const MAX_CHUNK_BYTES = 1600;
 const MAX_CACHED_TODOS = 80;
 const MAX_CACHED_TASKS = 80;
+const MAX_CACHED_TODAY_ALERTS = 30;
+const MAX_CACHED_DELIVERABLE_ALERTS = 20;
+const MAX_CACHED_RETAINER_ALERTS = 20;
+const MAX_CACHED_OVERLOAD_ALERTS = 10;
 const MAX_TITLE_LEN = 300;
 const MAX_TAG_LEN = 40;
 const MAX_TAGS = 10;
+const DECIMAL_STRING_RE = /^-?\d+(?:\.\d+)?$/;
+
+export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
+  'projects.budgetWarning',
+  'projects.budgetExceeded',
+  'projects.costBudgetWarning',
+  'projects.costBudgetExceeded',
+  'projects.marginNegative',
+  'projects.okrSlippingProjects',
+  'projects.milestonePendingAcceptance',
+  'projects.milestoneBillingOverdue',
+  'projects.retainerHoursCapOver',
+  'projects.retainerHoursCapWarning',
+  'projects.retainerRenewalDue',
+]);
+
+export function isManagerOnlyProjectTodayKey(key: string): boolean {
+  return MANAGER_ONLY_PROJECT_TODAY_KEYS.has(key);
+}
 
 export type CachedTodoDueGroup = 'overdue' | 'today' | 'next7' | 'later' | 'none';
 export type CachedTodoPriority = 1 | 2 | 3 | 4;
@@ -68,6 +96,76 @@ export interface CachedMyWorkSnapshot {
   noSeatHint: boolean;
 }
 
+export type CachedProjectAlertUrgency = 'urgent' | 'soon' | 'info';
+export type CachedRetainerBurnStatus = 'none' | 'healthy' | 'warning_80' | 'over_100';
+export type CachedRetainerRenewalStatus = 'none' | 'upcoming_30' | 'urgent_7' | 'expired';
+export type CachedRetainerCadence = 'monthly' | 'quarterly';
+
+export interface CachedProjectTodayAlert {
+  id: string;
+  urgency: CachedProjectAlertUrgency;
+  titleKey: string;
+  titleParams: Record<string, string | number>;
+  subtitle: string | null;
+  entityId: string | null;
+  managerOnly: boolean;
+}
+
+export interface CachedProjectDeliverableAlert {
+  id: string;
+  projectId: string;
+  projectName: string;
+  portalLinkId: string;
+  portalLabel: string;
+  pendingCount: number;
+  changesRequestedCount: number;
+  openFeedbackCount: number;
+  latestAuthorName: string | null;
+  latestCreatedAt: string | null;
+}
+
+export interface CachedProjectRetainerAlert {
+  id: string;
+  projectId: string;
+  projectName: string;
+  periodKey: string;
+  cadence: CachedRetainerCadence;
+  burnStatus: CachedRetainerBurnStatus;
+  burnPct: string | null;
+  usedBillableHours: string;
+  effectiveCapHours: string | null;
+  overageHours: string;
+  renewalStatus: CachedRetainerRenewalStatus;
+  renewalOn: string | null;
+  daysUntilRenewal: number | null;
+  feeAmount: string | null;
+  feeCurrency: string | null;
+}
+
+export interface CachedTeamOverloadAlert {
+  userId: string;
+  displayName: string;
+  activeTaskCount: number;
+  overdueTaskCount: number;
+  projectCount: number;
+}
+
+export interface CachedProjectAlertsSnapshot {
+  v: 1;
+  serverUrl: string;
+  orgId: string;
+  orgSlug: string;
+  userId: string;
+  savedAt: number;
+  isManagerScoped: boolean;
+  alertsAvailable: boolean;
+  truncated: boolean;
+  todayAlerts: CachedProjectTodayAlert[];
+  deliverableAlerts: CachedProjectDeliverableAlert[];
+  retainerAlerts: CachedProjectRetainerAlert[];
+  overloadAlerts: CachedTeamOverloadAlert[];
+}
+
 export interface TeamworkCacheScope {
   serverUrl: string;
   orgId: string;
@@ -81,6 +179,16 @@ export interface TeamworkCache {
   resolveVerifiedOrgId(serverUrl: string, orgSlug: string, userId: string | null): Promise<string | null>;
   save(
     snapshot: Omit<CachedMyWorkSnapshot, 'v'>,
+    options?: { expectedEpoch?: number },
+  ): Promise<boolean>;
+  loadAlerts(scope: TeamworkCacheScope): Promise<CachedProjectAlertsSnapshot | null>;
+  loadAlertsByVerifiedSlug(
+    serverUrl: string,
+    orgSlug: string,
+    userId: string | null,
+  ): Promise<CachedProjectAlertsSnapshot | null>;
+  saveAlerts(
+    snapshot: Omit<CachedProjectAlertsSnapshot, 'v'>,
     options?: { expectedEpoch?: number },
   ): Promise<boolean>;
   clearScope(scope: TeamworkCacheScope): Promise<void>;
@@ -329,13 +437,319 @@ function fitSnapshotChunks(snapshot: CachedMyWorkSnapshot): string[] {
   }
 }
 
+interface AlertsCacheMeta {
+  v: number;
+  gen: number;
+  serverUrl: string;
+  orgId: string;
+  orgSlug: string;
+  userId: string;
+  savedAt: number;
+  isManagerScoped: boolean;
+  chunks: number;
+}
+
+function isAlertsCacheMeta(raw: unknown): raw is AlertsCacheMeta {
+  if (!raw || typeof raw !== 'object') return false;
+  const c = raw as Record<string, unknown>;
+  return (
+    c.v === CACHE_VERSION &&
+    typeof c.gen === 'number' &&
+    Number.isInteger(c.gen) &&
+    c.gen >= 1 &&
+    isNonEmptyString(c.serverUrl) &&
+    isNonEmptyString(c.orgId) &&
+    isNonEmptyString(c.orgSlug) &&
+    isNonEmptyString(c.userId) &&
+    typeof c.savedAt === 'number' &&
+    Number.isFinite(c.savedAt) &&
+    typeof c.isManagerScoped === 'boolean' &&
+    typeof c.chunks === 'number' &&
+    Number.isInteger(c.chunks) &&
+    c.chunks >= 1 &&
+    c.chunks <= MAX_CHUNKS
+  );
+}
+
+function isValidAlertUrgency(value: unknown): value is CachedProjectAlertUrgency {
+  return value === 'urgent' || value === 'soon' || value === 'info';
+}
+
+function isValidRetainerBurnStatus(value: unknown): value is CachedRetainerBurnStatus {
+  return value === 'none' || value === 'healthy' || value === 'warning_80' || value === 'over_100';
+}
+
+function isValidRetainerRenewalStatus(value: unknown): value is CachedRetainerRenewalStatus {
+  return value === 'none' || value === 'upcoming_30' || value === 'urgent_7' || value === 'expired';
+}
+
+function isValidRetainerCadence(value: unknown): value is CachedRetainerCadence {
+  return value === 'monthly' || value === 'quarterly';
+}
+
+function sanitizeDecimalString(value: unknown): string | null {
+  if (!isNonEmptyString(value)) return null;
+  const trimmed = value.trim();
+  if (trimmed.length > 32 || !DECIMAL_STRING_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function parseCachedTodayAlert(raw: unknown): CachedProjectTodayAlert | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const a = raw as Record<string, unknown>;
+  if (!isNonEmptyString(a.id) || !isValidAlertUrgency(a.urgency) || !isNonEmptyString(a.titleKey)) {
+    return null;
+  }
+  const titleKey = a.titleKey.trim().slice(0, 120);
+  const titleParams: Record<string, string | number> = {};
+  if (a.titleParams && typeof a.titleParams === 'object' && !Array.isArray(a.titleParams)) {
+    for (const [k, v] of Object.entries(a.titleParams as Record<string, unknown>).slice(0, 8)) {
+      if (!isNonEmptyString(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        titleParams[k.slice(0, 40)] = v;
+      } else if (typeof v === 'string') {
+        titleParams[k.slice(0, 40)] = truncateText(v, 120);
+      }
+    }
+  }
+  const managerOnly = a.managerOnly === true || isManagerOnlyProjectTodayKey(titleKey);
+  return {
+    id: a.id.trim().slice(0, 160),
+    urgency: a.urgency,
+    titleKey,
+    titleParams,
+    subtitle: isNonEmptyString(a.subtitle) ? truncateText(a.subtitle, 200) : null,
+    entityId: isNonEmptyString(a.entityId) ? a.entityId.trim().slice(0, 128) : null,
+    managerOnly,
+  };
+}
+
+function parseCachedDeliverableAlert(raw: unknown): CachedProjectDeliverableAlert | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const a = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(a.id) ||
+    !isNonEmptyString(a.projectId) ||
+    !isNonEmptyString(a.projectName) ||
+    !isNonEmptyString(a.portalLinkId) ||
+    !isNonEmptyString(a.portalLabel)
+  ) {
+    return null;
+  }
+  const pendingCount =
+    typeof a.pendingCount === 'number' && Number.isInteger(a.pendingCount) && a.pendingCount >= 0
+      ? a.pendingCount
+      : 0;
+  const changesRequestedCount =
+    typeof a.changesRequestedCount === 'number' &&
+    Number.isInteger(a.changesRequestedCount) &&
+    a.changesRequestedCount >= 0
+      ? a.changesRequestedCount
+      : 0;
+  const openFeedbackCount =
+    typeof a.openFeedbackCount === 'number' &&
+    Number.isInteger(a.openFeedbackCount) &&
+    a.openFeedbackCount >= 0
+      ? a.openFeedbackCount
+      : 0;
+  if (pendingCount === 0 && changesRequestedCount === 0 && openFeedbackCount === 0) {
+    return null;
+  }
+  return {
+    id: a.id.trim().slice(0, 160),
+    projectId: a.projectId.trim().slice(0, 128),
+    projectName: truncateText(a.projectName, 160),
+    portalLinkId: a.portalLinkId.trim().slice(0, 128),
+    portalLabel: truncateText(a.portalLabel, 160),
+    pendingCount,
+    changesRequestedCount,
+    openFeedbackCount,
+    latestAuthorName: isNonEmptyString(a.latestAuthorName) ? truncateText(a.latestAuthorName, 120) : null,
+    latestCreatedAt: isNonEmptyString(a.latestCreatedAt) ? a.latestCreatedAt.trim().slice(0, 64) : null,
+  };
+}
+
+function parseCachedRetainerAlert(raw: unknown): CachedProjectRetainerAlert | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const a = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(a.id) ||
+    !isNonEmptyString(a.projectId) ||
+    !isNonEmptyString(a.projectName) ||
+    !isNonEmptyString(a.periodKey) ||
+    !isValidRetainerCadence(a.cadence) ||
+    !isValidRetainerBurnStatus(a.burnStatus) ||
+    !isValidRetainerRenewalStatus(a.renewalStatus)
+  ) {
+    return null;
+  }
+  const usedBillableHours = sanitizeDecimalString(a.usedBillableHours) ?? '0';
+  const effectiveCapHours = sanitizeDecimalString(a.effectiveCapHours);
+  const overageHours = sanitizeDecimalString(a.overageHours) ?? '0';
+  const burnPct = sanitizeDecimalString(a.burnPct);
+  const rawFeeAmount = sanitizeDecimalString(a.feeAmount);
+  const rawFeeCurrency = isNonEmptyString(a.feeCurrency) ? a.feeCurrency.trim().toUpperCase().slice(0, 8) : null;
+  const feeAmount = rawFeeAmount && rawFeeCurrency ? rawFeeAmount : null;
+  const feeCurrency = feeAmount ? rawFeeCurrency : null;
+  return {
+    id: a.id.trim().slice(0, 160),
+    projectId: a.projectId.trim().slice(0, 128),
+    projectName: truncateText(a.projectName, 160),
+    periodKey: a.periodKey.trim().slice(0, 32),
+    cadence: a.cadence,
+    burnStatus: a.burnStatus,
+    burnPct,
+    usedBillableHours,
+    effectiveCapHours,
+    overageHours,
+    renewalStatus: a.renewalStatus,
+    renewalOn: isNonEmptyString(a.renewalOn) ? a.renewalOn.trim().slice(0, 16) : null,
+    daysUntilRenewal:
+      typeof a.daysUntilRenewal === 'number' && Number.isInteger(a.daysUntilRenewal)
+        ? a.daysUntilRenewal
+        : null,
+    feeAmount,
+    feeCurrency,
+  };
+}
+
+function parseCachedOverloadAlert(raw: unknown): CachedTeamOverloadAlert | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const a = raw as Record<string, unknown>;
+  if (!isNonEmptyString(a.userId) || !isNonEmptyString(a.displayName)) {
+    return null;
+  }
+  const activeTaskCount =
+    typeof a.activeTaskCount === 'number' && Number.isInteger(a.activeTaskCount) && a.activeTaskCount >= 0
+      ? a.activeTaskCount
+      : 0;
+  const overdueTaskCount =
+    typeof a.overdueTaskCount === 'number' && Number.isInteger(a.overdueTaskCount) && a.overdueTaskCount >= 0
+      ? a.overdueTaskCount
+      : 0;
+  const projectCount =
+    typeof a.projectCount === 'number' && Number.isInteger(a.projectCount) && a.projectCount >= 0
+      ? a.projectCount
+      : 0;
+  return {
+    userId: a.userId.trim().slice(0, 128),
+    displayName: truncateText(a.displayName, 120),
+    activeTaskCount,
+    overdueTaskCount,
+    projectCount,
+  };
+}
+
+export function sanitizeProjectAlertsSnapshot(
+  input: Omit<CachedProjectAlertsSnapshot, 'v'>,
+): CachedProjectAlertsSnapshot {
+  const isManagerScoped = input.isManagerScoped === true;
+  const todayAlerts = input.todayAlerts
+    .slice(0, MAX_CACHED_TODAY_ALERTS)
+    .map(parseCachedTodayAlert)
+    .filter((item): item is CachedProjectTodayAlert => {
+      if (!item) return false;
+      if (!isManagerScoped && (item.managerOnly || isManagerOnlyProjectTodayKey(item.titleKey))) {
+        return false;
+      }
+      return true;
+    });
+  const deliverableAlerts = isManagerScoped
+    ? input.deliverableAlerts
+        .slice(0, MAX_CACHED_DELIVERABLE_ALERTS)
+        .map(parseCachedDeliverableAlert)
+        .filter((item): item is CachedProjectDeliverableAlert => item !== null)
+    : [];
+  const retainerAlerts = isManagerScoped
+    ? input.retainerAlerts
+        .slice(0, MAX_CACHED_RETAINER_ALERTS)
+        .map(parseCachedRetainerAlert)
+        .filter((item): item is CachedProjectRetainerAlert => item !== null)
+    : [];
+  const overloadAlerts = input.overloadAlerts
+    .slice(0, MAX_CACHED_OVERLOAD_ALERTS)
+    .map(parseCachedOverloadAlert)
+    .filter((item): item is CachedTeamOverloadAlert => item !== null);
+  return {
+    v: CACHE_VERSION,
+    serverUrl: input.serverUrl.trim(),
+    orgId: input.orgId.trim(),
+    orgSlug: input.orgSlug.trim(),
+    userId: input.userId.trim(),
+    savedAt: input.savedAt,
+    isManagerScoped,
+    alertsAvailable: input.alertsAvailable === true,
+    truncated: input.truncated === true,
+    todayAlerts,
+    deliverableAlerts,
+    retainerAlerts,
+    overloadAlerts,
+  };
+}
+
+function fitAlertsSnapshotChunks(snapshot: CachedProjectAlertsSnapshot): string[] {
+  let todayLimit = snapshot.todayAlerts.length;
+  let deliverableLimit = snapshot.deliverableAlerts.length;
+  let retainerLimit = snapshot.retainerAlerts.length;
+  let overloadLimit = snapshot.overloadAlerts.length;
+  while (true) {
+    const json = JSON.stringify({
+      alertsAvailable: snapshot.alertsAvailable,
+      truncated:
+        snapshot.truncated ||
+        todayLimit < snapshot.todayAlerts.length ||
+        deliverableLimit < snapshot.deliverableAlerts.length ||
+        retainerLimit < snapshot.retainerAlerts.length ||
+        overloadLimit < snapshot.overloadAlerts.length,
+      todayAlerts: snapshot.todayAlerts.slice(0, todayLimit),
+      deliverableAlerts: snapshot.deliverableAlerts.slice(0, deliverableLimit),
+      retainerAlerts: snapshot.retainerAlerts.slice(0, retainerLimit),
+      overloadAlerts: snapshot.overloadAlerts.slice(0, overloadLimit),
+    });
+    const chunks = splitUtf8Chunks(json, MAX_CHUNK_BYTES);
+    if (chunks.length <= MAX_CHUNKS) return chunks;
+    if (overloadLimit > 0) {
+      overloadLimit = Math.floor(overloadLimit / 2);
+      continue;
+    }
+    if (todayLimit > 0) {
+      todayLimit = Math.floor(todayLimit / 2);
+      continue;
+    }
+    if (retainerLimit > 0) {
+      retainerLimit = Math.floor(retainerLimit / 2);
+      continue;
+    }
+    if (deliverableLimit > 0) {
+      deliverableLimit = Math.floor(deliverableLimit / 2);
+      continue;
+    }
+    return splitUtf8Chunks(
+      JSON.stringify({
+        alertsAvailable: snapshot.alertsAvailable,
+        truncated: true,
+        todayAlerts: [],
+        deliverableAlerts: [],
+        retainerAlerts: [],
+        overloadAlerts: [],
+      }),
+      MAX_CHUNK_BYTES,
+    );
+  }
+}
+
 function chunkKey(gen: number, index: number): string {
   return `${GEN_CHUNK_PREFIX}${gen}.${index}`;
+}
+
+function alertsChunkKey(gen: number, index: number): string {
+  return `${ALERTS_GEN_CHUNK_PREFIX}${gen}.${index}`;
 }
 
 export function createTeamworkCache(store: KeyValue): TeamworkCache {
   let clearEpoch = 0;
   let highestGen = 0;
+  let highestAlertsGen = 0;
   let lock = Promise.resolve();
 
   const serialize = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -380,9 +794,37 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     }
   }
 
+  async function readAlertsMeta(): Promise<AlertsCacheMeta | null> {
+    const raw = await store.get(ALERTS_META_KEY);
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isAlertsCacheMeta(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readAlertsStage(): Promise<CacheStage | null> {
+    const raw = await store.get(ALERTS_STAGE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isCacheStage(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function removeChunks(gen: number, count: number): Promise<void> {
     for (let i = 0; i < count; i += 1) {
       await store.remove(chunkKey(gen, i));
+    }
+  }
+
+  async function removeAlertsChunks(gen: number, count: number): Promise<void> {
+    for (let i = 0; i < count; i += 1) {
+      await store.remove(alertsChunkKey(gen, i));
     }
   }
 
@@ -437,10 +879,65 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     }
   }
 
+  async function loadAlertsUnlocked(scope: TeamworkCacheScope): Promise<CachedProjectAlertsSnapshot | null> {
+    if (!isNonEmptyString(scope.serverUrl) || !isNonEmptyString(scope.orgId) || !isNonEmptyString(scope.userId)) {
+      return null;
+    }
+    const meta = await readAlertsMeta();
+    if (
+      !meta ||
+      meta.serverUrl !== scope.serverUrl.trim() ||
+      meta.orgId !== scope.orgId.trim() ||
+      meta.userId !== scope.userId.trim()
+    ) {
+      return null;
+    }
+
+    const parts: string[] = [];
+    for (let i = 0; i < meta.chunks; i += 1) {
+      const part = await store.get(alertsChunkKey(meta.gen, i));
+      if (part === null) return null;
+      parts.push(part);
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(parts.join(''));
+      if (!parsed || typeof parsed !== 'object') return null;
+      const body = parsed as Record<string, unknown>;
+      if (
+        !Array.isArray(body.todayAlerts) ||
+        !Array.isArray(body.deliverableAlerts) ||
+        !Array.isArray(body.retainerAlerts) ||
+        !Array.isArray(body.overloadAlerts)
+      ) {
+        return null;
+      }
+      return sanitizeProjectAlertsSnapshot({
+        serverUrl: meta.serverUrl,
+        orgId: meta.orgId,
+        orgSlug: meta.orgSlug,
+        userId: meta.userId,
+        savedAt: meta.savedAt,
+        isManagerScoped: meta.isManagerScoped,
+        alertsAvailable: body.alertsAvailable === true,
+        truncated: body.truncated === true,
+        todayAlerts: body.todayAlerts as CachedProjectTodayAlert[],
+        deliverableAlerts: body.deliverableAlerts as CachedProjectDeliverableAlert[],
+        retainerAlerts: body.retainerAlerts as CachedProjectRetainerAlert[],
+        overloadAlerts: body.overloadAlerts as CachedTeamOverloadAlert[],
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async function clearUnlocked(): Promise<void> {
     const meta = await readMeta();
     const staged = await readStage();
+    const alertsMeta = await readAlertsMeta();
+    const alertsStaged = await readAlertsStage();
     await store.remove(META_KEY);
+    await store.remove(ALERTS_META_KEY);
     await store.remove(VERIFIED_ORG_KEY);
     if (meta) {
       highestGen = Math.max(highestGen, meta.gen);
@@ -452,7 +949,18 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         await removeChunks(staged.gen, staged.chunks);
       }
     }
+    if (alertsMeta) {
+      highestAlertsGen = Math.max(highestAlertsGen, alertsMeta.gen);
+      await removeAlertsChunks(alertsMeta.gen, alertsMeta.chunks);
+    }
+    if (alertsStaged) {
+      highestAlertsGen = Math.max(highestAlertsGen, alertsStaged.gen);
+      if (!alertsMeta || alertsStaged.gen !== alertsMeta.gen) {
+        await removeAlertsChunks(alertsStaged.gen, alertsStaged.chunks);
+      }
+    }
     await store.remove(STAGE_KEY);
+    await store.remove(ALERTS_STAGE_KEY);
   }
 
   return {
@@ -574,24 +1082,126 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
       });
     },
 
+    loadAlerts(scope) {
+      return serialize(() => loadAlertsUnlocked(scope));
+    },
+
+    loadAlertsByVerifiedSlug(serverUrl, orgSlug, userId) {
+      if (!isNonEmptyString(serverUrl) || !isNonEmptyString(orgSlug) || !isNonEmptyString(userId)) {
+        return Promise.resolve(null);
+      }
+      return serialize(async () => {
+        const verified = await readVerifiedOrg();
+        if (
+          !verified ||
+          verified.serverUrl !== serverUrl.trim() ||
+          verified.orgSlug !== orgSlug.trim() ||
+          verified.userId !== userId.trim()
+        ) {
+          return null;
+        }
+        return loadAlertsUnlocked({
+          serverUrl: verified.serverUrl,
+          orgId: verified.orgId,
+          userId: verified.userId,
+        });
+      });
+    },
+
+    saveAlerts(snapshot, options) {
+      const expectedEpoch = options?.expectedEpoch;
+      if (
+        !isNonEmptyString(snapshot.serverUrl) ||
+        !isNonEmptyString(snapshot.orgId) ||
+        !isNonEmptyString(snapshot.orgSlug) ||
+        !isNonEmptyString(snapshot.userId)
+      ) {
+        return Promise.resolve(false);
+      }
+      if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) {
+        return Promise.resolve(false);
+      }
+      return serialize(async () => {
+        if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) return false;
+
+        const previous = await readAlertsMeta();
+        const staged = await readAlertsStage();
+        const nextGen = (Math.max(highestAlertsGen, previous?.gen ?? 0, staged?.gen ?? 0) % 1_000_000) + 1;
+        highestAlertsGen = nextGen;
+
+        const sanitized = sanitizeProjectAlertsSnapshot(snapshot);
+        const chunks = fitAlertsSnapshotChunks(sanitized);
+
+        if (staged && staged.gen !== previous?.gen) {
+          await removeAlertsChunks(staged.gen, staged.chunks);
+        }
+
+        const nextStage: CacheStage = { v: CACHE_VERSION, gen: nextGen, chunks: chunks.length };
+        await store.set(ALERTS_STAGE_KEY, JSON.stringify(nextStage));
+
+        for (let i = 0; i < chunks.length; i += 1) {
+          await store.set(alertsChunkKey(nextGen, i), chunks[i] ?? '');
+        }
+
+        if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) {
+          await removeAlertsChunks(nextGen, chunks.length);
+          await store.remove(ALERTS_STAGE_KEY);
+          return false;
+        }
+
+        const meta: AlertsCacheMeta = {
+          v: CACHE_VERSION,
+          gen: nextGen,
+          serverUrl: sanitized.serverUrl,
+          orgId: sanitized.orgId,
+          orgSlug: sanitized.orgSlug,
+          userId: sanitized.userId,
+          savedAt: sanitized.savedAt,
+          isManagerScoped: sanitized.isManagerScoped,
+          chunks: chunks.length,
+        };
+        const verified: VerifiedOrgRecord = {
+          v: CACHE_VERSION,
+          serverUrl: sanitized.serverUrl,
+          orgSlug: sanitized.orgSlug,
+          userId: sanitized.userId,
+          orgId: sanitized.orgId,
+        };
+        await store.set(ALERTS_META_KEY, JSON.stringify(meta));
+        await store.set(VERIFIED_ORG_KEY, JSON.stringify(verified));
+        await store.remove(ALERTS_STAGE_KEY);
+
+        if (previous && previous.gen !== nextGen) {
+          await removeAlertsChunks(previous.gen, previous.chunks);
+        }
+        return true;
+      });
+    },
+
     clearScope(scope) {
       return serialize(async () => {
         const serverUrl = scope.serverUrl.trim();
         const orgId = scope.orgId.trim();
         const userId = scope.userId.trim();
         const meta = await readMeta();
+        const alertsMeta = await readAlertsMeta();
         const verified = await readVerifiedOrg();
         const metaMatches =
           meta !== null &&
           meta.serverUrl === serverUrl &&
           meta.orgId === orgId &&
           meta.userId === userId;
+        const alertsMetaMatches =
+          alertsMeta !== null &&
+          alertsMeta.serverUrl === serverUrl &&
+          alertsMeta.orgId === orgId &&
+          alertsMeta.userId === userId;
         const verifiedMatches =
           verified !== null &&
           verified.serverUrl === serverUrl &&
           verified.orgId === orgId &&
           verified.userId === userId;
-        if (metaMatches || verifiedMatches) {
+        if (metaMatches || alertsMetaMatches || verifiedMatches) {
           clearEpoch += 1;
           await clearUnlocked();
         }

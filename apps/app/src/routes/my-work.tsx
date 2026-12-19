@@ -62,6 +62,7 @@ import { TodoPriorityCheckbox } from '../components/todo-priority-checkbox.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
 import { TaskChecklistBadge } from '../components/task-checklist.tsx';
 import { TodoQuickAddBar } from '../components/todo-quick-add.tsx';
+import { TeamworkMobileQuickBar } from '../components/projects/teamwork-mobile-quick-bar.tsx';
 
 const LazyMyWorkCalendarSyncBar = lazy(() =>
   import('../components/my-work-calendar-sync-bar.tsx').then((m) => ({
@@ -3902,7 +3903,10 @@ export function MyWorkPage() {
           : filtered.todos.length;
 
   return (
-    <div className="space-y-3 px-4 pb-6 md:px-6" data-testid="my-work-workspace">
+    <div
+      className={cn('space-y-3 px-4 pb-6 md:px-6', writer && 'pb-24 md:pb-6')}
+      data-testid="my-work-workspace"
+    >
       <MyWorkToolbar
         slug={slug}
         today={today}
@@ -5036,6 +5040,17 @@ export function MyWorkPage() {
           }}
         />
         </Suspense>
+      )}
+      {writer && (
+        <TeamworkMobileQuickBar
+          orgSlug={slug}
+          lists={personalLists}
+          listId={activeList ? activeList.id : null}
+          timeZoneOverride={viewerTz}
+          onCreated={() => {
+            refresh();
+          }}
+        />
       )}
     </div>
   );
