@@ -626,13 +626,73 @@ describe('Mobile Project Alerts role and manager gating (#10128)', () => {
     }
     expect(onKernelError).toHaveBeenCalledWith(mfaError);
   });
+
+  it('returns failure on portfolioOverview outage and marks partial=true on per-project portal failure', async () => {
+    const failingClient: ProjectAlertsClient = {
+      today: { list: vi.fn().mockResolvedValue(makeTodayResult([])) },
+      projects: {
+        portfolioOverview: vi.fn().mockRejectedValue(new TypeError('Network request failed')),
+        portal: { linkList: vi.fn() },
+      },
+    };
+    const failedOutcome = await loadProjectAlertsFromServer({
+      client: failingClient,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(failedOutcome.ok).toBe(false);
+    if (!failedOutcome.ok) {
+      expect(failedOutcome.kind).toBe('offline');
+    }
+
+    const partialClient: ProjectAlertsClient = {
+      today: { list: vi.fn().mockResolvedValue(makeTodayResult([])) },
+      projects: {
+        portfolioOverview: vi.fn().mockResolvedValue({
+          asOfDate: '2026-12-19',
+          projects: [makePortfolioProject({ id: PROJECT_1_ID, name: 'Managed', canManage: true })],
+          owners: [],
+          workload: [],
+          totals: {
+            projectCount: 1,
+            onTrackCount: 0,
+            atRiskCount: 1,
+            offTrackCount: 0,
+            unsetHealthCount: 0,
+            totalTasks: 5,
+            completedTasks: 2,
+            overdueTasks: 1,
+          },
+          canWrite: true,
+          truncated: false,
+        }),
+        portal: { linkList: vi.fn().mockRejectedValue(new Error('503 temporary')) },
+      },
+    };
+    const partialOutcome = await loadProjectAlertsFromServer({
+      client: partialClient,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(partialOutcome.ok).toBe(true);
+    if (partialOutcome.ok) {
+      expect(partialOutcome.partial).toBe(true);
+      expect(partialOutcome.value.truncated).toBe(true);
+    }
+  });
 });
 
 describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe (#10128)', () => {
   it('enforces (serverUrl, orgId, userId) scoping, verified slug hydration, stale-epoch rejection, and complete wipe', async () => {
     const store = memoryStore();
     const cache = createTeamworkCache(store);
-    const epochBeforeSave = cache.epoch();
+    const epochBeforeSave = cache.alertsEpoch();
 
     const saved = await cache.saveAlerts(makeAlertsSnapshot(), { expectedEpoch: epochBeforeSave });
     expect(saved).toBe(true);
@@ -720,16 +780,26 @@ describe('Mobile Project Alerts encrypted cache scoping, sanitization, and wipe 
     };
 
     await cache.save(myWorkSnap);
-    await cache.saveAlerts(makeAlertsSnapshot());
+    const alertsEpochBeforeClear = cache.alertsEpoch();
+    await cache.saveAlerts(makeAlertsSnapshot(), { expectedEpoch: alertsEpochBeforeClear });
 
     await cache.clearAlertsScope({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID });
 
     expect(
       await cache.loadAlerts({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }),
     ).toBeNull();
+    // Stale in-flight alert save after clearAlertsScope is rejected without affecting My Work cache.
+    expect(
+      await cache.saveAlerts(makeAlertsSnapshot(), { expectedEpoch: alertsEpochBeforeClear }),
+    ).toBe(false);
     expect(
       await cache.load({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID }),
     ).not.toBeNull();
+
+    // countProjectAlerts respects role downgrade so tab badge never leaks hidden manager alerts.
+    const mgrSnap = sanitizeProjectAlertsSnapshot(makeAlertsSnapshot({ isManagerScoped: true }));
+    expect(countProjectAlerts(mgrSnap, { isManagerScoped: true })).toBe(5);
+    expect(countProjectAlerts(mgrSnap, { isManagerScoped: false })).toBe(2);
   });
 
   it('wipes alerts cache during wipeLocalMobileData and disconnectDeviceAndWipe', async () => {

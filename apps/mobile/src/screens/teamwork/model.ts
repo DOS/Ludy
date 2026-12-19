@@ -121,16 +121,24 @@ export function countProjectAlerts(
         CachedProjectAlertsSnapshot,
         'todayAlerts' | 'deliverableAlerts' | 'retainerAlerts' | 'overloadAlerts'
       >
+      & { isManagerScoped?: boolean }
     | null
     | undefined,
+  options?: { isManagerScoped?: boolean },
 ): number {
   if (!snapshot) return 0;
-  return (
-    snapshot.todayAlerts.length +
-    snapshot.deliverableAlerts.length +
-    snapshot.retainerAlerts.length +
-    snapshot.overloadAlerts.length
-  );
+  const snapshotAllowsManager = snapshot.isManagerScoped !== false;
+  const canIncludeManager =
+    options?.isManagerScoped !== undefined
+      ? options.isManagerScoped && snapshotAllowsManager
+      : snapshotAllowsManager;
+  const visibleTodayCount = snapshot.todayAlerts.filter(
+    (item) => canIncludeManager || !item.managerOnly,
+  ).length;
+  const managerOnlyCount = canIncludeManager
+    ? snapshot.deliverableAlerts.length + snapshot.retainerAlerts.length
+    : 0;
+  return visibleTodayCount + managerOnlyCount + snapshot.overloadAlerts.length;
 }
 
 const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
@@ -606,6 +614,10 @@ export interface ProjectAlertsClient {
   };
 }
 
+export type ProjectAlertsLoadOutcome =
+  | { ok: true; value: CachedProjectAlertsSnapshot; partial: boolean }
+  | { ok: false; kind: TeamworkErrorKind; code: string | null; message: string | null };
+
 export async function loadProjectAlertsFromServer(params: {
   client: ProjectAlertsClient;
   role: string | null | undefined;
@@ -615,7 +627,7 @@ export async function loadProjectAlertsFromServer(params: {
   userId: string;
   now?: () => number;
   onKernelError?: (error: unknown) => void;
-}): Promise<TeamworkActionOutcome<CachedProjectAlertsSnapshot>> {
+}): Promise<ProjectAlertsLoadOutcome> {
   const { client, role, serverUrl, orgId, orgSlug, userId, now = () => Date.now(), onKernelError } = params;
   if (!canUseTeamwork(role)) {
     return { ok: false, kind: 'forbidden', code: 'FORBIDDEN', message: null };
@@ -639,24 +651,21 @@ export async function loadProjectAlertsFromServer(params: {
     }
   }
 
-  if (todayRes.status === 'rejected' && portfolioRes.status === 'rejected') {
-    const primaryErr = portfolioRes.reason ?? todayRes.reason;
-    const kind = classifyTeamworkError(primaryErr);
-    const { code, message } = readErrorCodeAndStatus(primaryErr);
+  // Never silently degrade either core upstream failure into an empty "ok: true" snapshot
+  // that would overwrite a complete cached snapshot or hide missing risk alerts.
+  if (portfolioRes.status === 'rejected') {
+    const kind = classifyTeamworkError(portfolioRes.reason);
+    const { code, message } = readErrorCodeAndStatus(portfolioRes.reason);
+    return { ok: false, kind, code, message: message || null };
+  }
+  if (todayRes.status === 'rejected') {
+    const kind = classifyTeamworkError(todayRes.reason);
+    const { code, message } = readErrorCodeAndStatus(todayRes.reason);
     return { ok: false, kind, code, message: message || null };
   }
 
-  const portfolio = portfolioRes.status === 'fulfilled' ? portfolioRes.value : null;
-  const todayData = todayRes.status === 'fulfilled' ? todayRes.value : null;
-
-  if (
-    portfolioRes.status === 'rejected' &&
-    classifyTeamworkError(portfolioRes.reason) === 'module-disabled' &&
-    (!todayData || !todayData.items.some((item) => item.app === 'projects'))
-  ) {
-    const { code, message } = readErrorCodeAndStatus(portfolioRes.reason);
-    return { ok: false, kind: 'module-disabled', code, message: message || null };
-  }
+  const portfolio = portfolioRes.value;
+  const todayData = todayRes.value;
 
   const activeManageableProjects = (portfolio?.projects ?? []).filter(
     (project) => project.canManage && (project.status === 'active' || project.status === 'on_hold'),
@@ -734,6 +743,7 @@ export async function loadProjectAlertsFromServer(params: {
 
   const deliverableAlerts: CachedProjectDeliverableAlert[] = [];
   let portalTruncated = false;
+  let portalPartial = false;
   if (isManagerScoped && activeManageableProjects.length > 0) {
     const sortedCandidates = [...activeManageableProjects].sort(
       (a, b) => projectAlertPriorityScore(b) - projectAlertPriorityScore(a),
@@ -757,6 +767,7 @@ export async function loadProjectAlertsFromServer(params: {
           const { code, message } = readErrorCodeAndStatus(settled.reason);
           return { ok: false, kind: errKind, code, message: message || null };
         }
+        portalPartial = true;
         continue;
       }
       const { project, res } = settled.value;
@@ -794,12 +805,14 @@ export async function loadProjectAlertsFromServer(params: {
     savedAt: now(),
     isManagerScoped,
     alertsAvailable: true,
-    truncated: Boolean((todayData?.truncated ?? 0) > 0 || portfolio?.truncated || portalTruncated),
+    truncated: Boolean(
+      todayData.truncated > 0 || portfolio.truncated || portalTruncated || portalPartial,
+    ),
     todayAlerts,
     deliverableAlerts,
     retainerAlerts,
     overloadAlerts,
   });
 
-  return { ok: true, value: snapshot };
+  return { ok: true, value: snapshot, partial: portalPartial };
 }

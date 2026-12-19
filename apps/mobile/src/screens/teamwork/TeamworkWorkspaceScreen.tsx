@@ -292,7 +292,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (!orgId || !userId) {
         return { ok: false as const, kind: 'auth' as const, code: null, message: null };
       }
-      const startEpoch = teamworkCache.epoch();
+      const startAlertsEpoch = teamworkCache.alertsEpoch();
       const outcome = await loadProjectAlertsFromServer({
         client,
         role,
@@ -318,11 +318,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (isScopeStillActive()) {
         setCachedAlerts(outcome.value);
-        const { v: _version, ...withoutVersion } = outcome.value;
-        try {
-          await teamworkCache.saveAlerts(withoutVersion, { expectedEpoch: startEpoch });
-        } catch {
-          // Cache persistence is best-effort and must never hide live alerts.
+        if (!outcome.partial) {
+          const { v: _version, ...withoutVersion } = outcome.value;
+          try {
+            await teamworkCache.saveAlerts(withoutVersion, { expectedEpoch: startAlertsEpoch });
+          } catch {
+            // Cache persistence is best-effort and must never hide live alerts.
+          }
         }
       }
       return outcome;
@@ -747,7 +749,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     (isReadOnly || !cachedAlerts.cachedRole || cachedAlerts.cachedRole === role);
   const isManagerScoped = isOrgManagerRole(role) || cachedManagerStillValid;
 
-  const alertCount = useMemo(() => countProjectAlerts(cachedAlerts), [cachedAlerts]);
+  const alertCount = useMemo(
+    () => countProjectAlerts(cachedAlerts, { isManagerScoped }),
+    [cachedAlerts, isManagerScoped],
+  );
 
   useEffect(() => {
     onAlertCountChange?.(alertCount);
@@ -983,7 +988,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             refreshing={alertsQuery.isRefetching}
             isOfflineOrReadOnly={alertsOfflineOrReadOnly}
             errorBannerText={
-              !isReadOnly && alertsOutcome && !alertsOutcome.ok && alertsOutcome.kind === 'generic'
+              !isReadOnly &&
+              alertsOutcome &&
+              ((!alertsOutcome.ok && alertsOutcome.kind === 'generic') ||
+                (alertsOutcome.ok && alertsOutcome.partial))
                 ? t('teamwork.alerts.errorGeneric')
                 : null
             }

@@ -180,6 +180,7 @@ export interface TeamworkCacheScope {
 
 export interface TeamworkCache {
   epoch(): number;
+  alertsEpoch(): number;
   load(scope: TeamworkCacheScope): Promise<CachedMyWorkSnapshot | null>;
   loadByVerifiedSlug(serverUrl: string, orgSlug: string, userId: string | null): Promise<CachedMyWorkSnapshot | null>;
   resolveVerifiedOrgId(serverUrl: string, orgSlug: string, userId: string | null): Promise<string | null>;
@@ -791,6 +792,7 @@ function alertsChunkKey(gen: number, index: number): string {
 
 export function createTeamworkCache(store: KeyValue): TeamworkCache {
   let clearEpoch = 0;
+  let alertsClearEpoch = 0;
   let highestGen = 0;
   let highestAlertsGen = 0;
   let lock = Promise.resolve();
@@ -1016,6 +1018,10 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
       return clearEpoch;
     },
 
+    alertsEpoch() {
+      return alertsClearEpoch;
+    },
+
     load(scope) {
       return serialize(() => loadUnlocked(scope));
     },
@@ -1166,11 +1172,11 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
       ) {
         return Promise.resolve(false);
       }
-      if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) {
+      if (expectedEpoch !== undefined && expectedEpoch !== alertsClearEpoch) {
         return Promise.resolve(false);
       }
       return serialize(async () => {
-        if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) return false;
+        if (expectedEpoch !== undefined && expectedEpoch !== alertsClearEpoch) return false;
 
         const previous = await readAlertsMeta();
         const staged = await readAlertsStage();
@@ -1191,7 +1197,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           await store.set(alertsChunkKey(nextGen, i), chunks[i] ?? '');
         }
 
-        if (expectedEpoch !== undefined && expectedEpoch !== clearEpoch) {
+        if (expectedEpoch !== undefined && expectedEpoch !== alertsClearEpoch) {
           await removeAlertsChunks(nextGen, chunks.length);
           await store.remove(ALERTS_STAGE_KEY);
           return false;
@@ -1228,6 +1234,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
     },
 
     clearAlertsScope(scope) {
+      alertsClearEpoch += 1;
       return serialize(async () => {
         const serverUrl = scope.serverUrl.trim();
         const orgId = scope.orgId.trim();
@@ -1269,6 +1276,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
           verified.userId === userId;
         if (metaMatches || alertsMetaMatches || verifiedMatches) {
           clearEpoch += 1;
+          alertsClearEpoch += 1;
           await clearUnlocked();
         }
       });
@@ -1276,6 +1284,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
 
     clear() {
       clearEpoch += 1;
+      alertsClearEpoch += 1;
       return serialize(() => clearUnlocked());
     },
   };
