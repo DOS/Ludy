@@ -7,23 +7,30 @@ export const RECORDING_NOTICE_LANGUAGES = ['vi', 'en'] as const;
 export type RecordingNoticeLanguage = (typeof RECORDING_NOTICE_LANGUAGES)[number];
 
 export interface RecordingNotice {
-  version: string;
-  reviewed: false;
-  reviewIssue: 2585;
-  text: Record<RecordingNoticeLanguage, string>;
+  readonly version: string;
+  readonly reviewed: false;
+  readonly reviewIssue: 2585;
+  readonly text: Readonly<Record<RecordingNoticeLanguage, string>>;
 }
 
-export const RECORDING_NOTICE: RecordingNotice = {
+export const RECORDING_NOTICE: RecordingNotice = Object.freeze({
   version: '2026-11-v1',
   reviewed: false,
   reviewIssue: 2585,
-  text: {
+  text: Object.freeze({
     vi: 'Cuộc họp này đang được ghi âm để lập biên bản. Nếu ai không đồng ý, xin báo ngay để chúng tôi dừng ghi.',
     en: 'This meeting is being recorded to prepare the minutes. If anyone does not agree, please say so now and we will stop recording.',
-  },
-};
+  }),
+});
 
-export const CONSENT_METHODS: readonly ConsentMethod[] = ['told_at_start', 'in_call_chat', 'in_invite', 'in_writing'] as const;
+export const CONSENT_METHODS: readonly ConsentMethod[] = Object.freeze([
+  'told_at_start',
+  'in_call_chat',
+  'in_invite',
+  'in_writing',
+] as const);
+const CONSENT_METHOD_SET: ReadonlySet<string> = new Set(CONSENT_METHODS);
+const INVISIBLE_TITLE_CHARS_RE = /[\p{Cc}\p{Cf}\u00AD]/gu;
 
 export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
 export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
@@ -69,15 +76,18 @@ export function consentBlocker(input: {
   consentAgreed: boolean;
   strictConsentPolicy?: boolean;
 }): ConsentBlocker {
-  if (input.title.trim().length === 0) return 'title';
-  if (!(CONSENT_METHODS as readonly string[]).includes(input.consentMethod)) return 'consentMethod';
-  if (input.strictConsentPolicy && input.consentMethod === 'told_at_start') return 'consentMethod';
-  if (!input.consentAgreed) return 'consentAgreed';
+  if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.title !== 'string') return 'title';
+  if (input.title.replace(INVISIBLE_TITLE_CHARS_RE, '').trim().length === 0) return 'title';
+  if (typeof input.consentMethod !== 'string' || !CONSENT_METHOD_SET.has(input.consentMethod)) return 'consentMethod';
+  const strictPolicy = input.strictConsentPolicy !== undefined && input.strictConsentPolicy !== false;
+  if (strictPolicy && input.consentMethod === 'told_at_start') return 'consentMethod';
+  if (input.consentAgreed !== true) return 'consentAgreed';
   return null;
 }
 
 export function noticeToCopy(language: RecordingNoticeLanguage): { text: string; version: string } {
-  return { text: RECORDING_NOTICE.text[language], version: RECORDING_NOTICE.version };
+  const lang: RecordingNoticeLanguage = language === 'en' ? 'en' : 'vi';
+  return { text: RECORDING_NOTICE.text[lang], version: RECORDING_NOTICE.version };
 }
 
 export type CaptureKind = 'extension' | 'app' | 'desktop';
@@ -89,40 +99,49 @@ export interface CaptureHeld {
   own?: true;
 }
 
-const CAPTURE_KIND_LABELS: Record<RecordingNoticeLanguage, Record<CaptureKind, string>> = {
-  vi: {
+const CAPTURE_KIND_LABELS: Readonly<Record<RecordingNoticeLanguage, Readonly<Record<CaptureKind, string>>>> = Object.freeze({
+  vi: Object.freeze({
     extension: 'Tiện ích Ludy',
     app: 'Ứng dụng Ludy',
     desktop: 'Ứng dụng Ludy Desktop',
-  },
-  en: {
+  }),
+  en: Object.freeze({
     extension: 'The Ludy extension',
     app: 'The Ludy app',
     desktop: 'Ludy Desktop',
-  },
-};
+  }),
+});
 
 // Formats 409 CAPTURE_ALREADY_RUNNING for both Vietnamese and English locales without leaking any person name.
 export function formatCaptureAlreadyRunning(details: CaptureHeld | null, language: RecordingNoticeLanguage = 'vi'): string {
-  if (details) {
-    const at = new Date(details.since);
-    if (!Number.isNaN(at.getTime())) {
-      const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      const kind = CAPTURE_KIND_LABELS[language][details.kind];
-      // A desktop holder may be the person's own capture that stopped without a goodbye (a crash, a restart, a closed lid): the server ends it after 90 seconds without a heartbeat, so starting again then works.
-      if (details.own === true) {
-        const hint = details.kind === 'desktop' ? (language === 'en' ? ' If it stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ' Nếu bản ghi đó vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.') : '';
-        return language === 'en'
-          ? `You are already recording a meeting (${kind}, since ${time}). Stop that recording before starting a new one.${hint}`
-          : `Bạn đang ghi một cuộc họp bằng ${kind} từ ${time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.${hint}`;
+  const lang: RecordingNoticeLanguage = language === 'en' ? 'en' : 'vi';
+  if (details && typeof details === 'object' && !Array.isArray(details) && typeof details.since === 'string' && details.since.trim().length > 0) {
+    const labels = CAPTURE_KIND_LABELS[lang];
+    if (typeof details.kind === 'string' && Object.hasOwn(labels, details.kind)) {
+      const at = new Date(details.since);
+      if (Number.isFinite(at.getTime())) {
+        const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const kind = labels[details.kind];
+        // A desktop holder may be the person's own capture that stopped without a goodbye (a crash, a restart, a closed lid): the server ends it after 90 seconds without a heartbeat, so starting again then works.
+        if (details.own === true) {
+          const hint =
+            details.kind === 'desktop'
+              ? lang === 'en'
+                ? ' If it stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.'
+                : ' Nếu bản ghi đó vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.'
+              : '';
+          return lang === 'en'
+            ? `You are already recording a meeting (${kind}, since ${time}). Stop that recording before starting a new one.${hint}`
+            : `Bạn đang ghi một cuộc họp bằng ${kind} từ ${time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.${hint}`;
+        }
+        if (lang === 'en') {
+          return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.${details.kind === 'desktop' ? ' If it is your own recording that stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ''}`;
+        }
+        return `${kind} đang ghi cuộc họp này từ ${time}. Hãy dùng hoặc xin chia sẻ cuộc họp đang ghi đó thay vì ghi thêm bản thứ hai.${details.kind === 'desktop' ? ' Nếu đó là bản ghi của chính bạn vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.' : ''}`;
       }
-      if (language === 'en') {
-        return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.${details.kind === 'desktop' ? ' If it is your own recording that stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ''}`;
-      }
-      return `${kind} đang ghi cuộc họp này từ ${time}. Hãy dùng hoặc xin chia sẻ cuộc họp đang ghi đó thay vì ghi thêm bản thứ hai.${details.kind === 'desktop' ? ' Nếu đó là bản ghi của chính bạn vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.' : ''}`;
     }
   }
-  return language === 'en'
+  return lang === 'en'
     ? 'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.'
     : 'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.';
 }
