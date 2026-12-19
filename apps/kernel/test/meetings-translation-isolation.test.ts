@@ -255,8 +255,6 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_org_purge_stage11b.sql',
       // #6519 (eSign Slice 11a): org_purge restates the full table list with ludy_sign.reminder_settings added.
       'ludy_kernel_org_purge_sign_reminders.sql',
-      // #10247 (eSign Wave 35B Slice 102): org_purge restates the full table list with ludy_sign.messaging_delivery and ludy_sign.messaging_settings added.
-      'ludy_sign_messaging_zns_sms.sql',
       // #6516 (HR Stage 11D S11-4): org_purge restates the full table list with ludy_hr.employee_recognition_discipline deleted ahead of payroll_adjustment_item and payroll_employee.
       'ludy_kernel_org_purge_stage11d.sql',
       // #6513 (HR Stage 11A S11-1): org_purge restates the full table list with ludy_hr.org_holiday_override deleted inside the ludy.org_purge GUC window.
@@ -419,6 +417,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_recurring_sales_invoices.sql',
       // #10094 (HR Stage 38B S38B-1): org_purge restates the full table list adding ludy_hr.kiosk_offline_punch, employee_kiosk_pin, branch_qr_secret, and kiosk_device, preserving the meetings translation policy intact.
       'ludy_hr_stage38b_kiosk_rotating_qr.sql',
+      // #10247 (eSign Wave 35B Slice 102): org_purge restates the full table list adding ludy_sign.messaging_delivery and ludy_sign.messaging_settings, preserving the meetings translation policy intact.
+      'ludy_sign_messaging_zns_sms.sql',
     ]);
   });
 });
