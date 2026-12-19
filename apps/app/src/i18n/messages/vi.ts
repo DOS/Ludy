@@ -37074,7 +37074,7 @@ export const vi = {
       HR_WORK_LOCATION_NOT_FOUND: 'Không tìm thấy chi nhánh hoặc địa điểm làm việc này',
       HR_WORK_LOCATION_WRONG_ENTITY: 'Chi nhánh không thuộc pháp nhân đã chọn',
       HR_EMPLOYEE_NOT_ACTIVE: 'Nhân viên không còn đang làm việc nên không thể thiết lập mã PIN kiosk',
-      HR_KIOSK_CODE_INVALID: 'Mã chấm công kiosk phải dài từ 3 đến 16 ký tự gồm chữ in hoa, số, dấu gạch ngang hoặc gạch dưới',
+      HR_KIOSK_CODE_INVALID: 'Mã chấm công kiosk phải dài từ 2 đến 24 ký tự gồm chữ in hoa, số, dấu gạch ngang hoặc gạch dưới',
       HR_KIOSK_CODE_TAKEN: 'Mã chấm công kiosk này đã được gán cho nhân viên khác trong pháp nhân',
       HR_KIOSK_DEVICE_NOT_FOUND: 'Không tìm thấy thiết bị kiosk chấm công này',
       HR_KIOSK_DEVICE_REVOKED: 'Thiết bị kiosk chấm công này đã bị thu hồi',

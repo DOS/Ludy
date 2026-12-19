@@ -37050,7 +37050,7 @@ export const en = {
       HR_WORK_LOCATION_NOT_FOUND: 'This branch or work location was not found',
       HR_WORK_LOCATION_WRONG_ENTITY: 'This branch does not belong to the selected legal entity',
       HR_EMPLOYEE_NOT_ACTIVE: 'This employee is no longer active and cannot use a kiosk PIN',
-      HR_KIOSK_CODE_INVALID: 'Kiosk code must be 3 to 16 uppercase letters, digits, hyphens, or underscores',
+      HR_KIOSK_CODE_INVALID: 'Kiosk code must be 2 to 24 uppercase letters, digits, hyphens, or underscores',
       HR_KIOSK_CODE_TAKEN: 'This kiosk code is already assigned to another employee in this legal entity',
       HR_KIOSK_DEVICE_NOT_FOUND: 'This kiosk device was not found',
       HR_KIOSK_DEVICE_REVOKED: 'This kiosk device has already been revoked',
