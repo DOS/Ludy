@@ -19,16 +19,18 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { vyReason } from './ask.ts';
 import { hasRedactedMinutes } from './catch-up.ts';
 import { attendeeNames } from './speaker.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { ROLES, lockMeeting, openMeeting, userOf } from './transcript.ts';
 
 export const NOTES_MINUTES_FEATURE = 'meetings.notes_minutes';
 
 const ERASED_NOTE_MARK = '[đã xóa]';
+const INVISIBLE = /[\p{Cc}\p{Cf}]/gu;
 
 export function splitNoteLines(body: string): string[] {
   const lines: string[] = [];
-  for (const raw of body.split(/\r?\n/)) {
+  for (const raw of body.split(/\r\n|\r|\n|\u2028|\u2029/)) {
     const trimmed = raw.trim();
+    if (trimmed.replace(INVISIBLE, '').trim() === '') continue;
     if (trimmed === '') continue;
     lines.push(trimmed);
     if (lines.length >= NOTES_MINUTES_LINES_MAX) break;
@@ -37,7 +39,7 @@ export function splitNoteLines(body: string): string[] {
 }
 
 export function hasRedactedNotes(body: string): boolean {
-  return hasRedactedMinutes([body]) || body.includes(ERASED_NOTE_MARK);
+  return hasRedactedMinutes([body]) || body.normalize('NFC').toLowerCase().includes(ERASED_NOTE_MARK);
 }
 
 interface NotesMinutesLoaded {
@@ -79,11 +81,12 @@ export async function loadNotesMinutesState(
 
   const seg = await ctx.trx
     .selectFrom('ludy_meetings.transcript_segment')
-    .select(sql<string>`count(*)::text`.as('n'))
+    .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('meeting_id', '=', meetingId)
-    .executeTakeFirstOrThrow();
-  const hasTranscript = Number(seg.n) > 0;
+    .limit(1)
+    .executeTakeFirst();
+  const hasTranscript = seg !== undefined;
 
   const noteRow = await ctx.trx
     .selectFrom('ludy_meetings.meeting_note')
@@ -100,7 +103,7 @@ export async function loadNotesMinutesState(
 
   let language: 'vi' | 'en' = 'vi';
   let attendees: string[] = [];
-  if (withAttendees && !hasTranscript && noteLines.length > 0 && !redacted) {
+  if (withAttendees && !hasTranscript && noteLines.length > 0 && !redacted && !published) {
     const meta = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select('language')
@@ -108,10 +111,16 @@ export async function loadNotesMinutesState(
       .where('id', '=', meetingId)
       .executeTakeFirst();
     if (meta?.language === 'en') language = 'en';
-    attendees = (await attendeeNames(ctx, meetingId, meeting.recorder_user_id))
-      .map((a) => a.name.trim().slice(0, ITEM_TEXT_MAX))
-      .filter((n) => n !== '')
-      .slice(0, 100);
+    const seen = new Set<string>();
+    for (const a of await attendeeNames(ctx, meetingId, meeting.recorder_user_id)) {
+      const clean = a.name.replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+      const name = Array.from(clean).slice(0, ITEM_TEXT_MAX).join('').trim();
+      const key = name.normalize('NFC').toLowerCase();
+      if (name === '' || seen.has(key)) continue;
+      seen.add(key);
+      attendees.push(name);
+      if (attendees.length >= 100) break;
+    }
   }
 
   return {
@@ -124,6 +133,14 @@ export async function loadNotesMinutesState(
     language,
     attendees,
   };
+}
+
+// Fails closed: any reason Vy is not available refuses, including one added later.
+function assertVyAllowed(reason: Awaited<ReturnType<typeof vyReason>>): void {
+  if (reason === null) return;
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  throw new DomainError('NOTES_MINUTES_OFF', 422, 'Vy notes minutes is turned off for this workspace');
 }
 
 function assertReadyState(state: NotesMinutesLoaded): void {
@@ -184,6 +201,7 @@ export const notesMinutesFacts = defineQuery({
   handler: async (ctx, input): Promise<NotesMinutesFacts> => {
     const state = await loadNotesMinutesState(ctx, input.meetingId, true);
     assertReadyState(state);
+    assertVyAllowed(await vyReason(ctx));
     return zNotesMinutesFacts.parse({
       meetingId: input.meetingId,
       language: state.language,
@@ -203,12 +221,11 @@ export const notesMinutesStart = defineCommand({
   input: zMeetingRef,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<NotesMinutesStarted> => {
+    await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
     const state = await loadNotesMinutesState(ctx, input.meetingId, false);
     assertReadyState(state);
-    const vy = await vyReason(ctx);
-    if (vy === 'off') throw new DomainError('NOTES_MINUTES_OFF', 422, 'Vy notes minutes is turned off for this workspace');
-    if (vy === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
-    if (vy === 'paused' || vy === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    assertVyAllowed(await vyReason(ctx));
     let run: { runId: string };
     try {
       run = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
