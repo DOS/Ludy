@@ -19,6 +19,7 @@ import { meetingsCommands, meetingsQueries, setSummaryEnabled } from '@ludy/mod-
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { runMeetingOpenFocus, type MeetingBriefDeps } from '../src/member-vy-ports.ts';
+import { withoutFenceIds } from './meetings-prompt-text.ts';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -229,7 +230,7 @@ suite('Vy picking what to do first on the Open actions tab (#8899)', () => {
     const out = await focus('nam', {}, { model: saying(() => [{ n: 1, reason: 'Quá hạn, chưa giao cho ai.' }]) });
     expect(modelCalls).toBe(1);
     expect((sent[0] as SentRow[]).map((r) => r.title)).toEqual(['Gửi báo giá bản cuối']);
-    const given = (lastPrompt as unknown as { user: string }).user;
+    const given = withoutFenceIds((lastPrompt as unknown as { user: string }).user);
     for (const secret of ['0901234567', 'khach@example.com', 'example.test', 'Gọi khách', 'Chốt lịch', '0901', '0912', '234', '345', 'Gọi anh', 'Nhắn số']) expect(given, secret).not.toContain(secret);
     expect(out).toMatchObject({ by: 'vy', why: null, rows: 8, offered: 1, more: false, dropped: 0 });
     expect(out.picks.map((p) => [p.id, p.reason])).toEqual([[idClean, 'Quá hạn, chưa giao cho ai.']]);
