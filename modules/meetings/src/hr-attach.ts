@@ -392,8 +392,8 @@ export function buildMeetingsHrAttachCommands(
       // the meeting was already erased or hidden from a non-attendee manager, preserving post-erasure
       // and ADR-0063 M6 manager detach), then take the per-meeting advisory lock so non-recorder
       // managers also serialize cleanly with concurrent attach_hr calls. Skip these locks when
-      // invoked nested from hr.minutes_copy.delete (which already holds a row lock on
-      // ludy_hr.record_minutes) to prevent an AB-BA deadlock with concurrent attach_hr.
+      // invoked nested from hr.minutes_copy.delete (runtime-set ctx.parentCommand, after HR already
+      // locked and deleted its copy row) to prevent an AB-BA deadlock with concurrent attach_hr.
       const nestedFromHrDelete = ctx.parentCommand === 'hr.minutes_copy.delete';
       if (!nestedFromHrDelete) {
         const lockedMeeting = await ctx.trx
