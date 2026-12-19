@@ -234,18 +234,18 @@ const actionsMock = vi.hoisted(() => ({
 }));
 
 const stubComponents = vi.hoisted(() => {
-  const View = (props: Record<string, unknown>) => props;
-  const Text = (props: Record<string, unknown>) => props;
-  const TextInput = (props: Record<string, unknown>) => props;
-  const Pressable = (props: Record<string, unknown>) => props;
-  const ActivityIndicator = (props: Record<string, unknown>) => props;
-  const Badge = (props: Record<string, unknown>) => props;
-  const Banner = (props: Record<string, unknown>) => props;
-  const Body = (props: Record<string, unknown>) => props;
-  const ChoiceChip = (props: Record<string, unknown>) => props;
-  const PrimaryButton = (props: Record<string, unknown>) => props;
-  const SecondaryButton = (props: Record<string, unknown>) => props;
-  const SectionHeading = (props: Record<string, unknown>) => props;
+  const View = (_props: Record<string, unknown>): ReactNode => null;
+  const Text = (_props: Record<string, unknown>): ReactNode => null;
+  const TextInput = (_props: Record<string, unknown>): ReactNode => null;
+  const Pressable = (_props: Record<string, unknown>): ReactNode => null;
+  const ActivityIndicator = (_props: Record<string, unknown>): ReactNode => null;
+  const Badge = (_props: Record<string, unknown>): ReactNode => null;
+  const Banner = (_props: Record<string, unknown>): ReactNode => null;
+  const Body = (_props: Record<string, unknown>): ReactNode => null;
+  const ChoiceChip = (_props: Record<string, unknown>): ReactNode => null;
+  const PrimaryButton = (_props: Record<string, unknown>): ReactNode => null;
+  const SecondaryButton = (_props: Record<string, unknown>): ReactNode => null;
+  const SectionHeading = (_props: Record<string, unknown>): ReactNode => null;
   return {
     View,
     Text,
@@ -673,7 +673,7 @@ describe('MeetingLinksCard pure helpers', () => {
     expect(isStaleSessionQueryError(new Error('stale-session'))).toBe(true);
     expect(isStaleSessionQueryError(null)).toBe(false);
     expect(isStaleSessionQueryError(undefined)).toBe(false);
-    expect(isStaleSessionQueryError(new Error('network'))).toBe(false);
+    expect(isStaleSessionQueryError(new Error('refused'))).toBe(false);
     expect(
       isStaleSessionQueryError(
         Object.assign(new Error('rate-limited'), { reason: 'rate-limited' as const }),
@@ -682,7 +682,7 @@ describe('MeetingLinksCard pure helpers', () => {
     expect(
       isStaleSessionQueryError({
         message: 'stale-session',
-        reason: 'network',
+        reason: 'refused',
       }),
     ).toBe(false);
   });
@@ -711,7 +711,7 @@ describe('MeetingLinksCard pure helpers', () => {
         retryAfterSeconds: Number.POSITIVE_INFINITY,
       }),
     ).toEqual({ kind: 'rate-limited', retryAfterSeconds: null });
-    expect(classifyMeetingLinkSuggestionError({ reason: 'network' })).toEqual({ kind: 'failed' });
+    expect(classifyMeetingLinkSuggestionError({ reason: 'refused' })).toEqual({ kind: 'failed' });
     expect(classifyMeetingLinkSuggestionError(null)).toEqual({ kind: 'failed' });
   });
 });
@@ -1428,7 +1428,7 @@ describe('MeetingLinksCard metered Vy lock, retry locks, rate-limited countdown,
     // linksQuery retry button: locks rapid double-taps and disables while isFetching.
     const linksRetryDeferred = createDeferred<{ data: undefined; error: null }>();
     queryHarness.links.isError = true;
-    queryHarness.links.error = Object.assign(new Error('network'), { reason: 'network' as const });
+    queryHarness.links.error = Object.assign(new Error('refused'), { reason: 'refused' as const });
     queryHarness.links.refetch.mockImplementationOnce(() => linksRetryDeferred.promise);
     tree = renderCard(props);
 
@@ -1465,8 +1465,8 @@ describe('MeetingLinksCard metered Vy lock, retry locks, rate-limited countdown,
     queryHarness.links.isFetching = false;
     const projectsRetryDeferred = createDeferred<{ data: undefined; error: null }>();
     queryHarness.projects.isError = true;
-    queryHarness.projects.error = Object.assign(new Error('network'), {
-      reason: 'network' as const,
+    queryHarness.projects.error = Object.assign(new Error('refused'), {
+      reason: 'refused' as const,
     });
     queryHarness.projects.refetch.mockImplementationOnce(() => projectsRetryDeferred.promise);
     tree = renderCard(props);
@@ -1705,9 +1705,9 @@ describe('MeetingLinksCard inline linking spinner a11y and static source hygiene
     ];
     queryHarness.projects.data = [{ id: PROJECT_1, name: 'Dự án Mobile', status: 'active' }];
 
-    const pending1 = createDeferred<{ ok: false; reason: 'network' }>();
-    const pending2 = createDeferred<{ ok: false; reason: 'network' }>();
-    const pending3 = createDeferred<{ ok: false; reason: 'network' }>();
+    const pending1 = createDeferred<{ ok: false; reason: 'refused' }>();
+    const pending2 = createDeferred<{ ok: false; reason: 'refused' }>();
+    const pending3 = createDeferred<{ ok: false; reason: 'refused' }>();
     actionsMock.addMeetingLink
       .mockImplementationOnce(() => pending1.promise)
       .mockImplementationOnce(() => pending2.promise)
@@ -1758,7 +1758,7 @@ describe('MeetingLinksCard inline linking spinner a11y and static source hygiene
         translateVi('meetings.detail.links.linking'),
       );
     }
-    pending1.resolve({ ok: false, reason: 'network' });
+    pending1.resolve({ ok: false, reason: 'refused' });
     await flushMicrotasks();
     tree = renderCard(props);
 
@@ -1792,7 +1792,7 @@ describe('MeetingLinksCard inline linking spinner a11y and static source hygiene
     expect(dealSpinners[0]?.props['accessibilityLabel']).toBe(
       translateVi('meetings.detail.links.linking'),
     );
-    pending2.resolve({ ok: false, reason: 'network' });
+    pending2.resolve({ ok: false, reason: 'refused' });
     await flushMicrotasks();
     tree = renderCard(props);
 
@@ -1826,7 +1826,7 @@ describe('MeetingLinksCard inline linking spinner a11y and static source hygiene
     expect(projectSpinners[0]?.props['accessibilityLabel']).toBe(
       translateVi('meetings.detail.links.linking'),
     );
-    pending3.resolve({ ok: false, reason: 'network' });
+    pending3.resolve({ ok: false, reason: 'refused' });
     await flushMicrotasks();
   });
 
