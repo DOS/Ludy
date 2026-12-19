@@ -214,7 +214,7 @@ function isRetainerConfigured(project: ProjectRow): boolean {
   );
 }
 
-async function buildProjectRetainerStatus(
+export async function buildProjectRetainerStatus(
   trx: Trx,
   orgId: string,
   project: ProjectRow,

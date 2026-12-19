@@ -2,7 +2,14 @@
 // Unit tests for extension API transport resilience: MIME codec stripping, Retry-After & abortable backoff,
 // presigned grant/response validation, and bounded default request/upload timeouts (#9971).
 import { describe, expect, it, vi } from 'vitest';
-import { createClient, LudyError, parseRetryAfterMs } from '../src/api.ts';
+import {
+  clampNonNegativeInt,
+  createClient,
+  LudyError,
+  parseRetryAfterMs,
+  readExchangeCodeResponse,
+  readMeResponse,
+} from '../src/api.ts';
 
 const MEETING_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -544,5 +551,324 @@ describe('presigned storage retry and non-JSON 200 normalization (#10032)', () =
     await expect(client.quickCaptureTodo({ title: 't' })).rejects.toMatchObject(bad);
     await expect(client.createMeeting({ title: 't', keepVideo: false, consentMethod: 'verbal', liveNotes: false } as never)).rejects.toMatchObject(bad);
     await expect(client.captureHeartbeat({ meetingId: MEETING_ID })).rejects.toMatchObject(bad);
+  });
+});
+
+describe('exchangeCode and me runtime validation (#10165)', () => {
+  it('accepts valid exchangeCode payloads with or without tokenId and copies scopes', async () => {
+    const rawScopes = ['meetings', 'notes'];
+    const withTokenId = readExchangeCodeResponse({
+      token: 'crx_tok_1',
+      tokenId: 'tok-1',
+      orgId: 'org-1',
+      scopes: rawScopes,
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      extraIgnored: true,
+    });
+    expect(withTokenId).toEqual({
+      token: 'crx_tok_1',
+      tokenId: 'tok-1',
+      orgId: 'org-1',
+      scopes: ['meetings', 'notes'],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    });
+    expect(withTokenId.scopes).not.toBe(rawScopes);
+
+    const withoutTokenId = readExchangeCodeResponse({
+      token: 'crx_tok_2',
+      orgId: 'org-2',
+      scopes: [],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    });
+    expect(withoutTokenId).toEqual({
+      token: 'crx_tok_2',
+      orgId: 'org-2',
+      scopes: [],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    });
+    expect('tokenId' in withoutTokenId).toBe(false);
+
+    const client = createClient('https://api.ludy.vn', null, async () =>
+      Response.json({
+        token: 'crx_tok_3',
+        tokenId: 'tok-3',
+        orgId: 'org-3',
+        scopes: ['meetings'],
+        expiresAt: '2027-01-01T00:00:00.000Z',
+      }),
+    );
+    await expect(client.exchangeCode('code-1', 'verifier-1')).resolves.toEqual({
+      token: 'crx_tok_3',
+      tokenId: 'tok-3',
+      orgId: 'org-3',
+      scopes: ['meetings'],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    });
+  });
+
+  it.each([
+    ['captive-portal empty object', {}],
+    ['null body', null],
+    ['array body', []],
+    ['missing token', { orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['blank token', { token: '   ', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['missing orgId', { token: 'crx_1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['blank orgId', { token: 'crx_1', orgId: ' ', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['missing expiresAt', { token: 'crx_1', orgId: 'org-1', scopes: ['meetings'] }],
+    ['blank expiresAt', { token: 'crx_1', orgId: 'org-1', scopes: ['meetings'], expiresAt: '  ' }],
+    ['blank tokenId', { token: 'crx_1', tokenId: ' ', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['non-string tokenId', { token: 'crx_1', tokenId: 42, orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['non-array scopes', { token: 'crx_1', orgId: 'org-1', scopes: 'meetings', expiresAt: '2027-01-01T00:00:00Z' }],
+    ['non-string scope entry', { token: 'crx_1', orgId: 'org-1', scopes: ['meetings', 123], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['blank scope entry', { token: 'crx_1', orgId: 'org-1', scopes: ['meetings', '  '], expiresAt: '2027-01-01T00:00:00Z' }],
+  ])('rejects malformed exchangeCode payload (%s) with BAD_RESPONSE 502', async (_label, payload) => {
+    expect(() => readExchangeCodeResponse(payload)).toThrow(LudyError);
+    const client = createClient('https://api.ludy.vn', null, async () => Response.json(payload));
+    await expect(client.exchangeCode('code-1', 'verifier-1')).rejects.toMatchObject({
+      code: 'BAD_RESPONSE',
+      status: 502,
+    });
+  });
+
+  it('accepts valid me payloads, preserves optional orgName, and prevents prototype pollution on features', async () => {
+    const parsedWithOrgName = readMeResponse({
+      tokenId: 'tok-1',
+      orgId: 'org-1',
+      orgName: 'Công ty A',
+      scopes: ['meetings', 'agenda'],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      features: { meetings: true, agenda: false },
+    });
+    expect(parsedWithOrgName).toEqual({
+      tokenId: 'tok-1',
+      orgId: 'org-1',
+      orgName: 'Công ty A',
+      scopes: ['meetings', 'agenda'],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      features: { meetings: true, agenda: false },
+    });
+
+    const parsedNullOrgName = readMeResponse({
+      tokenId: 'tok-2',
+      orgId: 'org-2',
+      orgName: null,
+      scopes: [],
+      expiresAt: '2027-01-01T00:00:00.000Z',
+      features: {},
+    });
+    expect(parsedNullOrgName.orgName).toBeNull();
+
+    const parsedOmittedOrgName = readMeResponse(
+      JSON.parse(
+        '{"tokenId":"tok-3","orgId":"org-3","scopes":["meetings"],"expiresAt":"2027-01-01T00:00:00.000Z","features":{"meetings":true,"__proto__":false}}',
+      ),
+    );
+    expect('orgName' in parsedOmittedOrgName).toBe(false);
+    expect(Object.getPrototypeOf(parsedOmittedOrgName.features)).toBe(Object.prototype);
+    expect(Object.hasOwn(parsedOmittedOrgName.features, '__proto__')).toBe(true);
+    expect(parsedOmittedOrgName.features.meetings).toBe(true);
+  });
+
+  it.each([
+    ['captive-portal empty object', {}],
+    ['missing tokenId', { orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['blank tokenId', { tokenId: ' ', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['missing orgId', { tokenId: 'tok-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['blank orgId', { tokenId: 'tok-1', orgId: '', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['missing expiresAt', { tokenId: 'tok-1', orgId: 'org-1', scopes: ['meetings'], features: {} }],
+    ['non-string orgName', { tokenId: 'tok-1', orgId: 'org-1', orgName: 123, scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['missing scopes', { tokenId: 'tok-1', orgId: 'org-1', expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['non-array scopes', { tokenId: 'tok-1', orgId: 'org-1', scopes: 'meetings', expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['non-string scope entry', { tokenId: 'tok-1', orgId: 'org-1', scopes: [null], expiresAt: '2027-01-01T00:00:00Z', features: {} }],
+    ['missing features', { tokenId: 'tok-1', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z' }],
+    ['null features', { tokenId: 'tok-1', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: null }],
+    ['array features', { tokenId: 'tok-1', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: ['meetings'] }],
+    ['non-boolean feature value', { tokenId: 'tok-1', orgId: 'org-1', scopes: ['meetings'], expiresAt: '2027-01-01T00:00:00Z', features: { meetings: 'yes' } }],
+  ])('rejects malformed me payload (%s) with BAD_RESPONSE 502', async (_label, payload) => {
+    expect(() => readMeResponse(payload)).toThrow(LudyError);
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async () => Response.json(payload));
+    await expect(client.me()).rejects.toMatchObject({
+      code: 'BAD_RESPONSE',
+      status: 502,
+    });
+  });
+});
+
+describe('numeric clamping, storage body cleanup, and appendMeetingNote checks (#10165)', () => {
+  it('clamps NaN, non-finite, negative, and fractional values via clampNonNegativeInt', () => {
+    expect(clampNonNegativeInt(Number.NaN)).toBe(0);
+    expect(clampNonNegativeInt(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(clampNonNegativeInt(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(clampNonNegativeInt(-5)).toBe(0);
+    expect(clampNonNegativeInt(-0)).toBe(0);
+    expect(clampNonNegativeInt(0)).toBe(0);
+    expect(clampNonNegativeInt(12.9)).toBe(12);
+    expect(clampNonNegativeInt(100_000, 86_400)).toBe(86_400);
+    expect(clampNonNegativeInt(Number.NaN, 86_400)).toBe(0);
+    expect(clampNonNegativeInt(Number.POSITIVE_INFINITY, 86_400)).toBe(0);
+  });
+
+  it('guards NaN, non-finite, and negative numbers in appendMeetingNote, sendLiveChunk, recordingStopped, and uploadMedia', async () => {
+    const requests: Array<{ url: string; body: unknown }> = [];
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (url, init) => {
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      requests.push({ url, body: parsedBody });
+      if (url.endsWith('/api/rpc/meetings/notesAppend')) {
+        return Response.json({ json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-19T00:00:00.000Z' } });
+      }
+      if (url.endsWith('/api/files/uploads')) {
+        return Response.json({ uploadId: 'u-1', url: 'https://bucket.example/stage', fields: { key: 'k' } });
+      }
+      if (url === 'https://bucket.example/stage') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/media')) {
+        return Response.json({ fileId: 'file-1' });
+      }
+      return Response.json({ ok: true });
+    });
+
+    await client.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: Number.NaN });
+    await client.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: Number.POSITIVE_INFINITY });
+    await client.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: -10 });
+    await client.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: 99_999 });
+    expect(requests.slice(0, 4).map((r) => (r.body as { json: { elapsedSeconds: number } }).json.elapsedSeconds)).toEqual([
+      0,
+      0,
+      0,
+      86_400,
+    ]);
+
+    await client.sendLiveChunk({
+      meetingId: MEETING_ID,
+      seq: Number.NaN,
+      lengthSeconds: -3.5,
+      blob: new Blob(['a'], { type: 'audio/webm' }),
+    });
+    await client.sendLiveChunk({
+      meetingId: MEETING_ID,
+      seq: -2,
+      lengthSeconds: Number.POSITIVE_INFINITY,
+      blob: new Blob(['a'], { type: 'audio/webm' }),
+    });
+    const chunkUrl1 = new URL(requests[4]!.url);
+    const chunkUrl2 = new URL(requests[5]!.url);
+    expect(chunkUrl1.searchParams.get('seq')).toBe('0');
+    expect(chunkUrl1.searchParams.get('lengthSeconds')).toBe('0');
+    expect(chunkUrl2.searchParams.get('seq')).toBe('0');
+    expect(chunkUrl2.searchParams.get('lengthSeconds')).toBe('0');
+
+    await client.recordingStopped({ meetingId: MEETING_ID, lengthSeconds: Number.NaN });
+    await client.recordingStopped({ meetingId: MEETING_ID, lengthSeconds: -7 });
+    await client.recordingStopped({ meetingId: MEETING_ID, lengthSeconds: 18.9 });
+    await client.recordingStopped({ meetingId: MEETING_ID });
+    expect((requests[6]!.body as { json: Record<string, unknown> }).json.lengthSeconds).toBe(0);
+    expect((requests[7]!.body as { json: Record<string, unknown> }).json.lengthSeconds).toBe(0);
+    expect((requests[8]!.body as { json: Record<string, unknown> }).json.lengthSeconds).toBe(18);
+    expect('lengthSeconds' in (requests[9]!.body as { json: Record<string, unknown> }).json).toBe(false);
+
+    await client.uploadMedia({
+      meetingId: MEETING_ID,
+      kind: 'audio',
+      file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+      lengthSeconds: Number.NaN,
+      uploads: 'direct',
+    });
+    expect(new URL(requests[10]!.url).searchParams.get('lengthSeconds')).toBe('0');
+
+    await client.uploadMedia({
+      meetingId: MEETING_ID,
+      kind: 'video',
+      file: new File(['v'], 'v.webm', { type: 'video/webm' }),
+      lengthSeconds: Number.NEGATIVE_INFINITY,
+      uploads: 'presigned',
+    });
+    expect((requests[13]!.body as { lengthSeconds: number }).lengthSeconds).toBe(0);
+  });
+
+  it('cancels failed storage response body streams on permanent 403 and on final retry exhaustion', async () => {
+    const grantBody = { uploadId: 'u1', url: 'https://bucket.example/stage', fields: { key: 'k' } };
+    const makeResponseWithCancelSpy = (status: number) => {
+      const cancel = vi.fn(async () => undefined);
+      const res = new Response('error body', { status });
+      Object.defineProperty(res, 'body', {
+        value: { cancel },
+        configurable: true,
+      });
+      return { res, cancel };
+    };
+
+    const permanent403 = makeResponseWithCancelSpy(403);
+    const client403 = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      return permanent403.res;
+    });
+    await expect(
+      client403.uploadMedia({
+        meetingId: MEETING_ID,
+        kind: 'audio',
+        file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+        lengthSeconds: 10,
+        uploads: 'presigned',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_UPLOAD_FAILED', status: 403 });
+    expect(permanent403.cancel).toHaveBeenCalledTimes(1);
+
+    const cancels500: Array<ReturnType<typeof vi.fn>> = [];
+    const client500 = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      const built = makeResponseWithCancelSpy(500);
+      cancels500.push(built.cancel);
+      return built.res;
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = client500
+        .uploadMedia({
+          meetingId: MEETING_ID,
+          kind: 'audio',
+          file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+          lengthSeconds: 10,
+          uploads: 'presigned',
+        })
+        .catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({ code: 'STORAGE_UPLOAD_FAILED', status: 500 });
+      expect(cancels500).toHaveLength(3);
+      for (const spy of cancels500) expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const ok200 = makeResponseWithCancelSpy(200);
+    const clientOk = createClient('https://api.ludy.vn', 'crx_tok', async (input) => {
+      if (input.endsWith('/api/files/uploads')) return Response.json(grantBody);
+      if (input === 'https://bucket.example/stage') return ok200.res;
+      return Response.json({ fileId: 'file-ok' });
+    });
+    await expect(
+      clientOk.uploadMedia({
+        meetingId: MEETING_ID,
+        kind: 'audio',
+        file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+        lengthSeconds: 10,
+        uploads: 'presigned',
+      }),
+    ).resolves.toEqual({ fileId: 'file-ok' });
+    expect(ok200.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['mismatched meetingId', { json: { meetingId: '22222222-2222-4222-8222-222222222222', saved: true, updatedAt: '2026-12-19T00:00:00Z' } }],
+    ['empty updatedAt', { json: { meetingId: MEETING_ID, saved: true, updatedAt: '' } }],
+    ['whitespace updatedAt', { json: { meetingId: MEETING_ID, saved: true, updatedAt: '   ' } }],
+    ['missing json envelope', { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-19T00:00:00Z' }],
+    ['array json envelope', { json: [] }],
+  ])('rejects appendMeetingNote response with %s as BAD_RESPONSE 502', async (_label, payload) => {
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async () => Response.json(payload));
+    await expect(client.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: 15 })).rejects.toMatchObject({
+      code: 'BAD_RESPONSE',
+      status: 502,
+    });
   });
 });

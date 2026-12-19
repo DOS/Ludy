@@ -235,9 +235,14 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(85);
+    expect(personal.length).toBe(90);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.project_handover_pack.snapshot_json',
+        'ludy_projects.project_handover_pack.client_summary_md',
+        'ludy_projects.project_handover_pack.retro_what_went_well',
+        'ludy_projects.project_handover_pack.retro_what_to_improve',
+        'ludy_projects.project_handover_pack.retro_action_items',
         'ludy_projects.portal_feedback.author_name',
         'ludy_projects.portal_feedback.body',
         'ludy_projects.portal_feedback.reply_body',
@@ -314,6 +319,11 @@ describe('personal-data registry: projects (#2591)', () => {
         'ludy_projects.project_expense.vendor_name',
         'ludy_projects.project_expense.note',
         'ludy_projects.project_expense.invoice_ref',
+        'ludy_projects.project_handover_pack.snapshot_json',
+        'ludy_projects.project_handover_pack.client_summary_md',
+        'ludy_projects.project_handover_pack.retro_what_went_well',
+        'ludy_projects.project_handover_pack.retro_what_to_improve',
+        'ludy_projects.project_handover_pack.retro_action_items',
         'ludy_projects.project_triage_item.title',
         'ludy_projects.project_triage_item.description',
         'ludy_projects.project_triage_item.decline_reason',

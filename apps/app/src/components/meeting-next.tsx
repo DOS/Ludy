@@ -4,7 +4,7 @@
 // as text for an invite they send themselves. The day is only ever one an item of the minutes gave, shown here and never typed. When no item gave a day, the card offers up to three free days from the recorder's own
 // calendar instead (#7679), each labelled as a suggestion; nothing is saved until the click. The card is absent when nothing qualifies, and needs no AI.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { NEXT_MEETING_STEP, type NextMeetingConfirmed, type NextMeetingStatus } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -25,14 +25,31 @@ import { copyText } from '../lib/minutes-link.ts';
 const FRESH = { staleTime: 0, gcTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: false } as const;
 const LENGTHS = [30, 45, 60, 90, 120] as const;
 
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/u;
+
 const pad = (n: number): string => String(n).padStart(2, '0');
 const toTime = (minute: number): string => `${pad(Math.floor(minute / 60))}:${pad(minute % 60)}`;
 // "HH:MM" from a time input to minutes after midnight, to the step of five minutes (the input's own step is advisory).
-function toMinute(value: string): number | null {
-  const m = /^(\d{2}):(\d{2})$/u.exec(value);
-  if (m === null) return null;
-  const minute = Math.round((Number(m[1]) * 60 + Number(m[2])) / NEXT_MEETING_STEP) * NEXT_MEETING_STEP;
+export function toMinute(value: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/u.exec(value);
+  if (match === null) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  const minute = Math.round((h * 60 + m) / NEXT_MEETING_STEP) * NEXT_MEETING_STEP;
   return Math.min(minute, 24 * 60 - NEXT_MEETING_STEP);
+}
+
+// Crash-safe UTC calendar-day formatter: malformed or rolled-over ISO dates return the raw string instead of throwing RangeError.
+export function formatNextMeetingDay(d: string, locale: string): string {
+  if (!ISO_DAY_RE.test(d)) return d;
+  const parsed = new Date(`${d}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== d) return d;
+  try {
+    return new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }).format(parsed);
+  } catch {
+    return d;
+  }
 }
 
 // The agenda as text for an invite the recorder sends themselves: the block's title, the day and time, and the still-open items. Copied, never stored or sent by Ludy.
@@ -176,10 +193,15 @@ function NextMeetingOpenItemsFallback({
   const copyOpenItems = async () => {
     if (selectedItems.length === 0 || text === '') return;
     const seq = ++seqRef.current;
-    const ok = await copyText(text, {
-      clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
-      execCopy: () => execCopyFallback(text, fallbackTextareaRef.current),
-    });
+    let ok = false;
+    try {
+      ok = await copyText(text, {
+        clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+        execCopy: () => execCopyFallback(text, fallbackTextareaRef.current),
+      });
+    } catch {
+      ok = false;
+    }
     if (!mountedRef.current || seqRef.current !== seq) return;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
@@ -320,7 +342,15 @@ export function MeetingNextMeeting({
   return <NextMeetingCard key={meetingId} meetingId={meetingId} status={status.data} refresh={() => void status.refetch()} inDialog />;
 }
 
-function NextMeetingCard({
+type ConfirmNextMeetingVars = {
+  epoch: number;
+  meetingId: string;
+  day: string;
+  startMinute: number;
+  lengthMinutes: number;
+};
+
+export function NextMeetingCard({
   meetingId,
   status,
   refresh,
@@ -333,17 +363,22 @@ function NextMeetingCard({
 }) {
   const t = useTranslations('meetings.next');
   const locale = useLocale();
+  const idPrefix = useId();
   // The days the minutes gave, or (none given) the recorder's own free days as suggestions.
   const suggested = status.candidates.length === 0;
   const options: Array<{ day: string; added: boolean; itemTitle: string | null; startMinute: number | null }> = suggested
     ? status.suggestions.map((s) => ({ day: s.day, added: s.added, itemTitle: null, startMinute: s.startMinute }))
     : status.candidates.map((c) => ({ day: c.day, added: c.added, itemTitle: c.itemTitle, startMinute: null }));
-  const [pickedDay, setDay] = useState(options[0]?.day ?? '');
+  const defaultDay = options[0]?.day ?? '';
+  const defaultTime = toTime(options[0]?.startMinute ?? status.startMinute);
+  const defaultLength = status.lengthMinutes;
+  const [pickedDay, setDay] = useState(defaultDay);
   // The days are read again after a refusal or a click: a day that is no longer offered gives way to the first one, so the select and what is sent never differ.
-  const day = options.some((o) => o.day === pickedDay) ? pickedDay : (options[0]?.day ?? '');
-  const [time, setTime] = useState(toTime(options[0]?.startMinute ?? status.startMinute));
-  const [length, setLength] = useState(status.lengthMinutes);
+  const day = options.some((o) => o.day === pickedDay) ? pickedDay : defaultDay;
+  const [time, setTime] = useState(defaultTime);
+  const [length, setLength] = useState(defaultLength);
   const [done, setDone] = useState<NextMeetingConfirmed | null>(null);
+  const [submitError, setSubmitError] = useState<Error | null>(null);
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const [failedText, setFailedText] = useState<string | null>(null);
   const agendaKey = `${meetingId}\u0000${status.agenda.join('\u0001')}`;
@@ -355,26 +390,57 @@ function NextMeetingCard({
   const selectedAgenda = selectNextMeetingAgendaItems(status.agenda, excludedIndices);
   const selectionCounts = countSelectedAgendaItems(status.agenda.length, excludedIndices);
   const mountedRef = useRef(true);
+  const addInFlightRef = useRef(false);
+  const addEpochRef = useRef(0);
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const prevMeetingIdRef = useRef(meetingId);
+  const defaultsRef = useRef({ day: defaultDay, time: defaultTime, length: defaultLength });
+  defaultsRef.current = { day: defaultDay, time: defaultTime, length: defaultLength };
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   const copySeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fallbackTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const minute = toMinute(time);
   const lengths = LENGTHS.includes(length as (typeof LENGTHS)[number]) ? LENGTHS : ([...LENGTHS, length] as number[]).sort((a, b) => a - b);
-  const dayText = (d: string): string => new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
+  const dayText = (d: string): string => formatNextMeetingDay(d, locale);
   const chosen = options.find((o) => o.day === day);
 
   const add = useMutation({
-    mutationFn: () => orpc.meetings.next.confirm.call({ meetingId, day, startMinute: minute as number, lengthMinutes: length, confirmed: true }),
-    onSuccess: async (result: NextMeetingConfirmed) => {
-      setDone(result);
-      // The block is on the recorder's calendar now: its screens read it again, and the card marks the day.
-      await queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() });
-      refresh();
+    mutationFn: (vars: ConfirmNextMeetingVars) =>
+      orpc.meetings.next.confirm.call({
+        meetingId: vars.meetingId,
+        day: vars.day,
+        startMinute: vars.startMinute,
+        lengthMinutes: vars.lengthMinutes,
+        confirmed: true,
+      }),
+    onSuccess: async (result: NextMeetingConfirmed, vars: ConfirmNextMeetingVars) => {
+      if (mountedRef.current && addEpochRef.current === vars.epoch && meetingIdRef.current === vars.meetingId) {
+        setSubmitError(null);
+        setDone(result);
+      }
+      // The block is on the recorder's calendar now: its screens read it again even if this card unmounted or switched meetings mid-flight.
+      try {
+        await queryClient.invalidateQueries({ queryKey: orpc.calendar.get.key() }).catch(() => undefined);
+      } catch {
+        // Ignore calendar cache invalidation failures; the confirmed block is already saved.
+      }
+      if (!mountedRef.current || addEpochRef.current !== vars.epoch || meetingIdRef.current !== vars.meetingId) return;
+      refreshRef.current();
     },
-    onError: (error: Error) => {
+    onError: (error: Error, vars: ConfirmNextMeetingVars) => {
+      if (!mountedRef.current || addEpochRef.current !== vars.epoch || meetingIdRef.current !== vars.meetingId) return;
+      setSubmitError(error);
       // An item redacted or unpublished since the card was shown: the days are read again.
       const code = (error as { code?: string } | null)?.code;
-      if (code === 'NEXT_MEETING_DATE_INVALID' || code === 'NEXT_MEETING_SLOT_BUSY') refresh();
+      if (code === 'NEXT_MEETING_DATE_INVALID' || code === 'NEXT_MEETING_SLOT_BUSY') refreshRef.current();
+    },
+    onSettled: (_data, _error, vars) => {
+      if (addEpochRef.current === vars.epoch && meetingIdRef.current === vars.meetingId) {
+        addInFlightRef.current = false;
+      }
     },
   });
   const addResetRef = useRef(add.reset);
@@ -384,6 +450,8 @@ function NextMeetingCard({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      addEpochRef.current += 1;
+      addInFlightRef.current = false;
       copySeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
@@ -393,12 +461,20 @@ function NextMeetingCard({
   }, []);
 
   useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    addEpochRef.current += 1;
+    addInFlightRef.current = false;
     copySeqRef.current += 1;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+    setDay(defaultsRef.current.day);
+    setTime(defaultsRef.current.time);
+    setLength(defaultsRef.current.length);
     setDone(null);
+    setSubmitError(null);
     setCopied(null);
     setFailedText(null);
     addResetRef.current();
@@ -449,7 +525,7 @@ function NextMeetingCard({
 
   const copy = async () => {
     // A time that is not valid or missing day has no text to copy (the button is off then): never a made-up midnight.
-    if (minute === null || day === '') return;
+    if (minute === null || day === '' || add.isPending || addInFlightRef.current) return;
     const seq = ++copySeqRef.current;
     const text = nextMeetingAgendaText({
       title: status.title,
@@ -458,10 +534,15 @@ function NextMeetingCard({
       agendaTitle: t('agendaTitle'),
       agenda: selectedAgenda,
     });
-    const ok = await copyText(text, {
-      clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
-      execCopy: () => execCopyFallback(text, fallbackTextareaRef.current),
-    });
+    let ok = false;
+    try {
+      ok = await copyText(text, {
+        clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+        execCopy: () => execCopyFallback(text, fallbackTextareaRef.current),
+      });
+    } catch {
+      ok = false;
+    }
     if (!mountedRef.current || copySeqRef.current !== seq) return;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
@@ -478,14 +559,35 @@ function NextMeetingCard({
     }
   };
 
-  const ids = { day: `next-day-${meetingId}`, time: `next-time-${meetingId}`, length: `next-length-${meetingId}`, why: `next-why-${meetingId}` };
+  const ids = {
+    day: `${idPrefix}-day`,
+    time: `${idPrefix}-time`,
+    length: `${idPrefix}-length`,
+    why: `${idPrefix}-why`,
+  };
   // Any edit starts a new proposal: the answer of the last click, a copy notice and an error of the last try no longer describe what is on screen.
   const edited = () => {
+    addEpochRef.current += 1;
+    addInFlightRef.current = false;
     clearCopyFeedback();
     setDone(null);
+    setSubmitError(null);
     add.reset();
   };
   const blocked = minute === null || day === '';
+  const submitAdd = () => {
+    if (blocked || minute === null || day === '' || addInFlightRef.current || add.isPending) return;
+    addInFlightRef.current = true;
+    const epoch = ++addEpochRef.current;
+    setSubmitError(null);
+    try {
+      add.mutate({ epoch, meetingId, day, startMinute: minute, lengthMinutes: length });
+    } catch {
+      if (addEpochRef.current === epoch && meetingIdRef.current === meetingId) {
+        addInFlightRef.current = false;
+      }
+    }
+  };
   return (
     <section
       className={inDialog ? 'space-y-3' : 'space-y-3 rounded-lg border p-3'}
@@ -505,6 +607,7 @@ function NextMeetingCard({
             id={ids.day}
             className="w-full max-md:min-h-11"
             value={day}
+            disabled={add.isPending}
             onChange={(e) => {
               setDay(e.target.value);
               // A suggested day comes with the start of its own free slot.
@@ -530,6 +633,7 @@ function NextMeetingCard({
             step={NEXT_MEETING_STEP * 60}
             className="max-md:min-h-11"
             value={time}
+            disabled={add.isPending}
             aria-invalid={minute === null}
             aria-describedby={minute === null ? ids.why : undefined}
             onChange={(e) => {
@@ -546,6 +650,7 @@ function NextMeetingCard({
             id={ids.length}
             className="w-full max-md:min-h-11"
             value={String(length)}
+            disabled={add.isPending}
             onChange={(e) => {
               setLength(Number(e.target.value));
               edited();
@@ -618,10 +723,28 @@ function NextMeetingCard({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" className="max-md:min-h-11" loading={add.isPending} disabled={blocked} aria-describedby={blocked ? ids.why : undefined} onClick={() => add.mutate()} data-testid="next-add">
+        <Button
+          type="button"
+          size="sm"
+          className="max-md:min-h-11"
+          loading={add.isPending}
+          disabled={blocked || add.isPending}
+          aria-describedby={blocked ? ids.why : undefined}
+          onClick={submitAdd}
+          data-testid="next-add"
+        >
           {t('add')}
         </Button>
-        <Button size="sm" variant="outline" className="max-md:min-h-11" disabled={blocked} aria-describedby={blocked ? ids.why : undefined} onClick={() => void copy()} data-testid="next-copy">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="max-md:min-h-11"
+          disabled={blocked || add.isPending}
+          aria-describedby={blocked ? ids.why : undefined}
+          onClick={() => void copy()}
+          data-testid="next-copy"
+        >
           {copied === 'ok' ? t('copiedLabel') : t('copy')}
         </Button>
       </div>
@@ -635,7 +758,7 @@ function NextMeetingCard({
           data-testid="next-copy-fallback"
         />
       )}
-      {add.error && <ErrorText>{errorMessage(add.error)}</ErrorText>}
+      {submitError && <ErrorText>{errorMessage(submitError)}</ErrorText>}
       <p className="text-xs text-muted-foreground" role="status" aria-live="polite" data-testid="next-state">
         {done !== null ? (done.alreadyAdded ? t('alreadyAdded') : t('saved')) : chosen?.added ? t('onCalendar') : ''}
         {copied === 'ok' ? ` ${t('copied')}` : copied === 'failed' ? ` ${t('copyFailed')}` : ''}

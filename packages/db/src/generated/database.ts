@@ -472,6 +472,7 @@ export interface LudyProjectsSchema {
   'ludy_projects.project_expense': ProjectsProjectExpenseTable;
   'ludy_projects.project_goal': ProjectsProjectGoalTable;
   'ludy_projects.project_goal_link': ProjectsProjectGoalLinkTable;
+  'ludy_projects.project_handover_pack': ProjectsProjectHandoverPackTable;
   'ludy_projects.project_intake_form': ProjectsProjectIntakeFormTable;
   'ludy_projects.project_issue_template': ProjectsProjectIssueTemplateTable;
   'ludy_projects.project_label': ProjectsProjectLabelTable;
@@ -8351,6 +8352,27 @@ export interface ProjectsProjectGoalTable {
   last_checkin_note: string | null;
   last_checkin_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   last_checkin_by: string | null;
+}
+
+/** ludy_projects.project_handover_pack */
+export interface ProjectsProjectHandoverPackTable {
+  org_id: string;
+  id: Generated<string>;
+  project_id: string;
+  kind: string;
+  status: Generated<string>;
+  snapshot_json: ColumnType<unknown, string | undefined, string>;
+  client_summary_md: Generated<string>;
+  retro_what_went_well: Generated<string>;
+  retro_what_to_improve: Generated<string>;
+  retro_action_items: ColumnType<unknown, string | undefined, string>;
+  saved_wiki_note_id: string | null;
+  portal_update_id: string | null;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_projects.project_intake_form */
