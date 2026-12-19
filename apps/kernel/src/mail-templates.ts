@@ -40,6 +40,7 @@ import { weeklyMailTemplate } from './weekly-mail.ts';
 import { summaryReadyMailTemplate } from './summary-ready-mail.ts';
 import { trackerAlertMailTemplate } from './tracker-alert-mail.ts';
 import { todayMailTemplate } from './today-mail.ts';
+import { ONBOARDING_WELCOME_MAIL_TEMPLATE, onboardingWelcomeMailTemplate } from './onboarding-welcome-mail.ts';
 import { usageDeferredMailTemplate } from './usage-deferred-mail.ts';
 
 export const MAIL_TEMPLATES: MailTemplates = {
@@ -65,6 +66,8 @@ export const MAIL_TEMPLATES: MailTemplates = {
   'kernel.usage.deferred': usageDeferredMailTemplate,
   // The daily "Hôm nay cần bạn" mail of a member who opted in, counts and links only (#2406).
   'kernel.today_mail': todayMailTemplate,
+  // One-time Ludy Welcome & Quick-Start onboarding email (#10383).
+  [ONBOARDING_WELCOME_MAIL_TEMPLATE]: onboardingWelcomeMailTemplate,
   // A member's reply to an email conversation of the Inbox (#2439).
   'kernel.conversation_reply': conversationReplyMailTemplate,
   // A booking of the public booking page confirmed, moved or cancelled, and its reminders (#1319).
