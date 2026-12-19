@@ -951,7 +951,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               </View>
             </Banner>
           </View>
-        ) : (hydratingLocal || alertsQuery.isPending) && !cachedAlerts ? (
+        ) : (hydratingLocal || (!isReadOnly && alertsQuery.isPending)) && !cachedAlerts ? (
           <View style={[styles.scrollContent, { alignItems: 'center', paddingTop: 32 }]}>
             <ActivityIndicator accessibilityLabel={t('teamwork.alerts.loading')} />
             <Text style={[styles.meta, { color: palette.muted }]}>
