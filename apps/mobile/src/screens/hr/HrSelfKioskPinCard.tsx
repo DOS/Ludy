@@ -12,9 +12,11 @@ import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateTimeShort, type Locale } from '../approvals/format.ts';
 import { loadHrSelfKioskPinStatus, submitHrSelfKioskPinSet } from './kiosk-actions.ts';
 import {
+  buildSelfKioskPinSetInput,
   hrSelfKioskPinStatusQueryKey,
   hrSelfKioskPinStatusScopeKey,
   kioskPinFailureMessageKey,
+  shouldEscalateKioskPinScopeFailure,
   type HrSelfKioskPinStatusResult,
   type KioskPinFailureReason,
 } from './kiosk-model.ts';
@@ -31,7 +33,7 @@ export interface HrSelfKioskPinCardProps {
   initialOpen?: boolean;
   openSignal?: number;
   refreshSignal?: number;
-  onScopeRevoked?: (reason: 'module-disabled' | 'auth' | 'not-linked' | 'forbidden') => void;
+  onScopeRevoked?: (reason: 'module-disabled' | 'auth') => void;
 }
 
 export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
@@ -161,12 +163,7 @@ export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
-        if (
-          outcome.reason === 'module-disabled' ||
-          outcome.reason === 'auth' ||
-          outcome.reason === 'not-linked' ||
-          outcome.reason === 'forbidden'
-        ) {
+        if (shouldEscalateKioskPinScopeFailure(outcome.reason)) {
           onScopeRevoked?.(outcome.reason);
         }
         throw Object.assign(new Error(outcome.message ?? outcome.reason), {
@@ -225,6 +222,17 @@ export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
     const callScope = scopeRef.current;
     const draftPin = pinInput;
     const draftConfirm = confirmPinInput;
+    const localValidation = buildSelfKioskPinSetInput({
+      pin: draftPin,
+      confirmPin: draftConfirm,
+    });
+    if (!localValidation.ok) {
+      setFeedback({
+        tone: 'warn',
+        text: t(kioskPinFailureMessageKey(localValidation.reason)),
+      });
+      return;
+    }
     // Clear in-memory TextInput buffers immediately before awaiting network I/O.
     wipePinBuffers();
     setSaving(true);
@@ -248,12 +256,7 @@ export function HrSelfKioskPinCard(props: HrSelfKioskPinCardProps) {
           setFeedback({ tone: 'warn', text: t('stepUp.kernelMfaPrompt') });
           return;
         }
-        if (
-          outcome.reason === 'module-disabled' ||
-          outcome.reason === 'auth' ||
-          outcome.reason === 'not-linked' ||
-          outcome.reason === 'forbidden'
-        ) {
+        if (shouldEscalateKioskPinScopeFailure(outcome.reason)) {
           onScopeRevoked?.(outcome.reason);
           return;
         }

@@ -179,16 +179,14 @@ async function loadOptionalNativeQrBridge(): Promise<QrScannerNativeModule | nul
   }
 
   // Indirect dynamic import keeps Metro / Node builds free of hard native dependencies.
-  for (const candidateName of ['ludy-native-qr-scanner', 'expo-barcode-scanner']) {
-    const modName: string = candidateName;
-    try {
-      const loaded = await (import(modName) as Promise<unknown>);
-      if (isScannerModule(loaded)) return loaded;
-      const defaultExport = (loaded as { default?: unknown } | null)?.default;
-      if (isScannerModule(defaultExport)) return defaultExport;
-    } catch {
-      // Optional native module not installed in this build; fall back cleanly.
-    }
+  const modName: string = 'ludy-native-qr-scanner';
+  try {
+    const loaded = await (import(modName) as Promise<unknown>);
+    if (isScannerModule(loaded)) return loaded;
+    const defaultExport = (loaded as { default?: unknown } | null)?.default;
+    if (isScannerModule(defaultExport)) return defaultExport;
+  } catch {
+    // Optional native module not installed in this build; fall back cleanly.
   }
   return null;
 }

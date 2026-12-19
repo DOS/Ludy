@@ -37,6 +37,7 @@ import {
   maskKioskEmployeeCode,
   offlinePunchFailureMessageKey,
   resolveAttendanceQrErrorMessageKey,
+  shouldEscalateKioskPinScopeFailure,
   type HrKioskOfflinePunchItem,
 } from '../src/screens/hr/kiosk-model.ts';
 import { buildCheckInInput, buildCheckOutInput } from '../src/screens/hr/model.ts';
@@ -812,6 +813,15 @@ describe('Stage 38B-4 static hygiene, i18n parity, privacy, and #1210 compliance
     expect(pinCardSrc).toContain("setConfirmPinInput('')");
     expect(pinCardSrc).toContain('AppState.addEventListener');
     expect(pinCardSrc).toContain('session.stepUpMfa()');
+    expect(pinCardSrc).toContain('shouldEscalateKioskPinScopeFailure');
+    expect(pinCardSrc).not.toMatch(/onScopeRevoked\?\.\(\s*'forbidden'/);
+
+    // A forbidden or not-linked kiosk PIN response must hide the card locally without blocking HR workspace.
+    expect(shouldEscalateKioskPinScopeFailure('forbidden')).toBe(false);
+    expect(shouldEscalateKioskPinScopeFailure('not-linked')).toBe(false);
+    expect(shouldEscalateKioskPinScopeFailure('kernel-step-up')).toBe(false);
+    expect(shouldEscalateKioskPinScopeFailure('auth')).toBe(true);
+    expect(shouldEscalateKioskPinScopeFailure('module-disabled')).toBe(true);
 
     const offlineQueueSrc = readFileSync(
       join(ROOT, 'src/screens/hr/HrKioskOfflineQueueSection.tsx'),
@@ -844,6 +854,23 @@ describe('Stage 38B-4 static hygiene, i18n parity, privacy, and #1210 compliance
       const viPh = Array.from(viVal.matchAll(placeholderRe), (m) => m[1]).sort();
       const enPh = Array.from(enVal.matchAll(placeholderRe), (m) => m[1]).sort();
       expect(viPh, `placeholders for ${key}`).toEqual(enPh);
+    }
+
+    // Verify every t('hr.kiosk.*') call across mobile HR screens exists in HR_KIOSK_MESSAGES.
+    const kioskKeySet = new Set(viKeys);
+    const keyUseRe = /['"](hr\.kiosk\.[a-zA-Z0-9._-]+)['"]/g;
+    for (const rel of [
+      'src/screens/hr/HrAttendanceView.tsx',
+      'src/screens/hr/HrKioskOfflineQueueSection.tsx',
+      'src/screens/hr/HrSelfKioskPinCard.tsx',
+      'src/screens/hr/kiosk-model.ts',
+    ]) {
+      const content = readFileSync(join(ROOT, rel), 'utf8');
+      for (const match of content.matchAll(keyUseRe)) {
+        expect(kioskKeySet.has(match[1]), `missing i18n key ${match[1]} referenced in ${rel}`).toBe(
+          true,
+        );
+      }
     }
   });
 });

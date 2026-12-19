@@ -83,12 +83,17 @@ export function hrKioskOfflinePunchQueryKey(
 
 /**
  * Resolves rotating-QR vs wrong-branch checkout vs legacy static QR attendance error copy.
+ * Note: the kernel currently reuses `HR_ATTENDANCE_QR_INVALID` (400) without a sub-code
+ * for wrong-branch checkout, so we check a structured code first and fall back to message text.
  */
 export function resolveAttendanceQrErrorMessageKey(
-  failure: { reason: HrActionFailureReason; message?: string | null },
+  failure: { reason: HrActionFailureReason; code?: string | null; message?: string | null },
   submittedToken: string | null | undefined,
   phase: 'checkin' | 'checkout',
 ): MessageKey {
+  if (failure.code === 'HR_ATTENDANCE_QR_WRONG_BRANCH') {
+    return 'hr.kiosk.qr.error.wrongBranchCheckOut';
+  }
   if (failure.reason === 'qr-invalid') {
     const msg = (failure.message ?? '').toLowerCase();
     if (
@@ -102,6 +107,17 @@ export function resolveAttendanceQrErrorMessageKey(
     }
   }
   return hrFailureMessageKey(failure.reason);
+}
+
+/**
+ * Only auth and module-disabled failures from the optional Kiosk PIN card should escalate
+ * to the parent HR workspace. A `forbidden` or `not-linked` response hides the card locally
+ * so employees without kiosk-PIN access can still use attendance check-in/check-out.
+ */
+export function shouldEscalateKioskPinScopeFailure(
+  reason: KioskPinFailureReason,
+): reason is 'module-disabled' | 'auth' {
+  return reason === 'module-disabled' || reason === 'auth';
 }
 
 export type KioskPinFailureReason =
