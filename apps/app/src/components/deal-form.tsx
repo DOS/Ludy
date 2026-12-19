@@ -5,7 +5,7 @@ import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { DEAL_TITLE_MAX, zDealAmount, type Deal, type PartyChoice } from '@ludy/kernel-contract';
+import { DEAL_TITLE_MAX, zDealAmount, type Deal, type PartyChoice, type PipelineStage } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -177,11 +177,33 @@ function PartyPicker({
   );
 }
 
-// presetParty: a new deal for this party, chosen and not changeable (the contact panel's "Thêm cơ hội", #3292). plain: the form sits in a side sheet (#3648), which frames it: one column, no border of its own.
+// presetParty: a new deal for this party, chosen and not changeable (the contact panel's "Thêm deal", #3292). plain: the form sits in a side sheet (#3648), which frames it: one column, no border of its own.
 // The form is not keyed by the deal's version: a newer version keeps the typed edits (see dealFormValues) and the next save carries that version.
-export function DealForm({ deal, members, onDone, presetParty = null, plain = false }: { deal: Deal | null; members: readonly Member[]; onDone: () => void; presetParty?: PartyChoice | null; plain?: boolean }) {
+export function DealForm({
+  deal,
+  members,
+  onDone,
+  presetParty = null,
+  plain = false,
+  initialStageId = null,
+  stages,
+}: {
+  deal: Deal | null;
+  members: readonly Member[];
+  onDone: () => void;
+  presetParty?: PartyChoice | null;
+  plain?: boolean;
+  initialStageId?: string | null;
+  stages?: readonly PipelineStage[] | undefined;
+}) {
   const t = useTranslations('deals');
   const [edits, setEdits] = useState<DealFormEdits>({});
+  const openStages = (stages ?? []).filter((s) => s.kind === 'open');
+  const [pickedStageId, setPickedStageId] = useState<string | null>(() => initialStageId);
+  const selectedStageId =
+    pickedStageId && (openStages.length === 0 || openStages.some((s) => s.id === pickedStageId))
+      ? pickedStageId
+      : (openStages[0]?.id ?? '');
   const { title, party, referredBy, amount, expectedClose, ownerUserId } = dealFormValues(deal, presetParty, edits);
   const setTitle = (v: string) => setEdits((e) => ({ ...e, title: v }));
   const setParty = (v: PartyChoice | null) =>
@@ -226,7 +248,7 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
       referredByPartyId: referredBy?.id ?? null,
     };
     if (deal) update.mutate({ ...base, dealId: deal.id, version: deal.version, ownerUserId: ownerUserId || null });
-    else create.mutate({ ...base, ...(ownerUserId === 'me' ? {} : { ownerUserId: ownerUserId || null }) });
+    else create.mutate({ ...base, ...(selectedStageId ? { stageId: selectedStageId } : {}), ...(ownerUserId === 'me' ? {} : { ownerUserId: ownerUserId || null }) });
   };
   const error = create.error ?? update.error;
   const referrerAiBadge = deal && deal.referredByOrigin === 'mcp' && edits.referredBy === undefined && referredBy !== null ? t('form.referrerByAi') : null;
@@ -262,6 +284,19 @@ export function DealForm({ deal, members, onDone, presetParty = null, plain = fa
         {(c) => <AmountInput {...c} value={amount} onChange={(v) => (setAmount(v), fields.edit('amount'))} />}
       </Field>
       <Field label={t('form.expectedClose')}>{(c) => <DateInput {...c} value={expectedClose} onChange={setExpectedClose} />}</Field>
+      {!deal && openStages.length > 0 && (
+        <Field label={t('form.stage')}>
+          {(c) => (
+            <NativeSelect {...c} data-testid="deal-form-stage" className="w-full" value={selectedStageId} onChange={(e) => setPickedStageId(e.target.value)}>
+              {openStages.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+      )}
       <Field label={t('form.owner')}>
         {(c) => (
           <NativeSelect {...c} className="w-full" value={ownerUserId} onChange={(e) => setOwnerUserId(e.target.value)}>

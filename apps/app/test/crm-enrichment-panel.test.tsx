@@ -444,7 +444,7 @@ describe('CrmEnrichmentPanel (#8943)', () => {
   it('renders coverage KPIs, Contacts/Companies summary cards, and PDPL InfoPopover in Vietnamese', () => {
     const html = renderSsr('vi');
     expect(html).toContain('Độ phủ làm giàu dữ liệu');
-    expect(html).toContain('Hồ sơ đủ dữ liệu có cơ hội');
+    expect(html).toContain('Hồ sơ đủ dữ liệu có deal');
     expect(html).toContain('Hồ sơ đủ dữ liệu chốt đơn');
     expect(html).toContain('Tỷ lệ đầy đủ theo từng trường');
     expect(html).toContain('data-testid="enrichment-prop-email"');

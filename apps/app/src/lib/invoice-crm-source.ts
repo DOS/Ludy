@@ -6,9 +6,9 @@ import { vietnamDate, type BookingItem } from '@ludy/kernel-contract';
 const NOTE_MAX = 200;
 const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
 
-/** "Cơ hội <title> của <customer>, giá trị <amount> VND." The amount is the deal's decimal string as it is, with no thousands separators, so a figure the model returns matches the text. */
+/** "Deal <title> của <customer>, giá trị <amount> VND." The amount is the deal's decimal string as it is, with no thousands separators, so a figure the model returns matches the text. */
 export function dealSourceText(deal: { title: string; partyName: string; amount: string }): string {
-  return `Cơ hội ${oneLine(deal.title, 200)} của ${oneLine(deal.partyName, 200)}, giá trị ${deal.amount} VND.`;
+  return `Deal ${oneLine(deal.title, 200)} của ${oneLine(deal.partyName, 200)}, giá trị ${deal.amount} VND.`;
 }
 
 /** "Lịch hẹn <event> ngày <date>, ghi chú của khách: <note>." The visitor's note is the visitor's own text, cut short and flattened to one line; it may be null once erased. */

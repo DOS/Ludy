@@ -41,13 +41,14 @@ test('a member adds deals, moves them between stages and the board keeps its ord
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cơ hội' }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Deals' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
   const board = page.getByTestId('deal-board');
 
-  await test.step('an org with no deal sees one action and the customer import, not five empty columns (#3647)', async () => {
-    await expect(page.getByText('Bảng chưa có cơ hội nào.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Thêm cơ hội' })).toHaveCount(1);
+  await test.step('an org with no deal sees one action and the customer import, not empty columns (#3647)', async () => {
+    await expect(page.locator('main')).toHaveAttribute('data-full-bleed', 'true');
+    await expect(page.getByText('Bảng chưa có deal nào.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Thêm deal' })).toHaveCount(1);
     await expect(page.getByRole('link', { name: 'Nhập khách hàng từ tệp' })).toBeVisible();
     await expect(board).toHaveCount(0);
     // Nothing else to press: no stage button in the header, and no filter bar over a board with nothing to filter.
@@ -57,12 +58,16 @@ test('a member adds deals, moves them between stages and the board keeps its ord
 
   const column = (name: string) => board.getByRole('region', { name });
   const titles = (name: string) => column(name).getByTestId('deal-card').getByTestId('deal-title').allTextContents();
+  const moveCardByMenu = async (title: string, stage: string) => {
+    await page.getByRole('button', { name: `Chuyển giai đoạn cho deal ${title}` }).click();
+    await page.getByRole('menuitemradio', { name: stage, exact: true }).click();
+  };
 
   await test.step('adds three deals, each in the first stage', async () => {
     for (const [title, amount] of [['Gói kế toán năm', '15000000'], ['Tư vấn thuế', '4000000'], ['Báo cáo tài chính', '9500000']] as const) {
-      await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
-      const form = page.getByRole('form', { name: 'Thêm cơ hội' });
-      await form.getByLabel('Tên cơ hội').fill(title);
+      await page.getByRole('button', { name: 'Thêm deal' }).click();
+      const form = page.getByRole('form', { name: 'Thêm deal' });
+      await form.getByLabel('Tên deal').fill(title);
       await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
       await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
       await form.getByLabel('Số tiền (VND)').fill(amount);
@@ -73,22 +78,31 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await expect(column('Mới')).toContainText('3');
   });
 
-  await test.step('from 1280 wide every stage, Thắng and Thua included, is on screen with no sideways scroll (#3647)', async () => {
-    // Thắng and Thua share one closed column, so the six stages take five; a 1280 px laptop (content about 930 px) and a 1440 one both hold them.
-    for (const width of [1280, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      for (const name of ['Mới', 'Báo giá', 'Thắng', 'Thua']) {
-        const box = await column(name).boundingBox();
-        expect(box, `${name} at ${width}`).not.toBeNull();
-        expect(box!.x, `${name} at ${width}`).toBeGreaterThanOrEqual(0);
-        expect(box!.x + box!.width, `${name} at ${width}`).toBeLessThanOrEqual(width);
-      }
-      expect(await board.evaluate((el) => el.scrollWidth - el.clientWidth), `scroll at ${width}`).toBeLessThanOrEqual(1);
-    }
+  await test.step('full-bleed board shows separate stage columns with sticky footers and moves KPIs to Báo cáo tab (#10328)', async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator('main')).toHaveAttribute('data-full-bleed', 'true');
+    await expect(page.getByTestId('deal-closed-cell')).toHaveCount(0);
+    await expect(page.getByTestId('deal-board-forecast')).toHaveCount(0);
+    await expect(page.getByTestId('deals-stat-strip')).toHaveCount(0);
+    await expect(page.getByTestId('crm-sales-week-card')).toHaveCount(0);
+    // Won and Lost are separate side-by-side columns, not stacked vertically.
+    await column('Thua').scrollIntoViewIfNeeded();
+    const wonBox = await column('Thắng').boundingBox();
+    const lostBox = await column('Thua').boundingBox();
+    expect(wonBox).not.toBeNull();
+    expect(lostBox).not.toBeNull();
+    expect(wonBox!.x).toBeLessThan(lostBox!.x);
     await expect(page.getByRole('heading', { level: 2, name: 'Thua' })).toBeVisible();
     await expect(page.getByTestId('deal-filter-button')).toHaveAttribute('aria-expanded', 'false');
     await expect(page.getByLabel('Phụ trách')).toHaveCount(0);
     await expect(page.getByLabel('Từ số tiền')).toHaveCount(0);
+    // Báo cáo tab holds the KPI strip and SalesWeekCard.
+    await page.getByTestId('deals-reports-tab').click();
+    await expect(page.getByTestId('deals-reports-panel')).toBeVisible();
+    await expect(page.getByTestId('deals-stat-strip')).toBeVisible();
+    await expect(page.getByTestId('crm-sales-week-card')).toBeVisible();
+    await page.getByRole('tab', { name: 'Bảng' }).click();
+    await expect(board).toBeVisible();
   });
 
   await test.step('a card opens the deal in a side sheet with tabs for details, quotes and activity; Esc closes it and focus returns to the card (#3648, #7072)', async () => {
@@ -98,8 +112,8 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     const sheet = page.getByTestId('deal-sheet');
     await expect(sheet).toBeVisible();
     await expect(sheet.getByRole('heading', { name: 'Tư vấn thuế', exact: true })).toBeVisible();
-    await expect(sheet.getByRole('heading', { name: 'Thông tin cơ hội', exact: true })).toBeVisible();
-    await expect(sheet.getByRole('form', { name: 'Sửa cơ hội' }).getByLabel('Tên cơ hội')).toHaveValue('Tư vấn thuế');
+    await expect(sheet.getByRole('heading', { name: 'Thông tin deal', exact: true })).toBeVisible();
+    await expect(sheet.getByRole('form', { name: 'Sửa deal' }).getByLabel('Tên deal')).toHaveValue('Tư vấn thuế');
     await sheet.getByTestId('deal-tab-quotes').click();
     await expect(sheet.getByRole('button', { name: 'Tạo báo giá' })).toBeVisible();
     await sheet.getByTestId('deal-tab-activity').click();
@@ -113,22 +127,22 @@ test('a member adds deals, moves them between stages and the board keeps its ord
 
   await test.step('editing in the sheet saves the deal and closes it', async () => {
     await column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }).getByTestId('deal-card-open').click();
-    const form = page.getByTestId('deal-sheet').getByRole('form', { name: 'Sửa cơ hội' });
-    await form.getByLabel('Tên cơ hội').fill('Tư vấn thuế quý');
+    const form = page.getByTestId('deal-sheet').getByRole('form', { name: 'Sửa deal' });
+    await form.getByLabel('Tên deal').fill('Tư vấn thuế quý');
     await form.getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(page.getByTestId('deal-sheet')).toHaveCount(0);
     await expect(column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế quý' })).toBeVisible();
     // Put the name back for the steps below.
     await column('Mới').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế quý' }).getByTestId('deal-card-open').click();
-    const again = page.getByTestId('deal-sheet').getByRole('form', { name: 'Sửa cơ hội' });
-    await again.getByLabel('Tên cơ hội').fill('Tư vấn thuế');
+    const again = page.getByTestId('deal-sheet').getByRole('form', { name: 'Sửa deal' });
+    await again.getByLabel('Tên deal').fill('Tư vấn thuế');
     await again.getByRole('button', { name: 'Lưu', exact: true }).click();
     // The exact title: "Tư vấn thuế quý" also contains it, and the move below must run on the refreshed card, not on one whose version is behind.
     await expect(column('Mới').getByTestId('deal-title').filter({ hasText: /^Tư vấn thuế$/ })).toBeVisible();
   });
 
   await test.step('the stage menu moves a card to another column', async () => {
-    await page.getByRole('combobox', { name: 'Giai đoạn của cơ hội Tư vấn thuế' }).selectOption({ label: 'Báo giá' });
+    await moveCardByMenu('Tư vấn thuế', 'Báo giá');
     await expect.poll(() => titles('Báo giá')).toEqual(['Tư vấn thuế']);
     expect(await titles('Mới')).toEqual(['Gói kế toán năm', 'Báo cáo tài chính']);
   });
@@ -164,7 +178,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     // Someone else moves the deal while this page missed the stream's hint (#3293: a write now sends one, so the trigger is off for this statement); this page still holds the old version.
     exec(`SET session_replication_role = replica;
        UPDATE ludy_crm.deal SET version = version + 1 WHERE title = 'Tư vấn thuế'`);
-    await page.getByRole('combobox', { name: 'Giai đoạn của cơ hội Tư vấn thuế' }).selectOption({ label: 'Thương lượng' });
+    await moveCardByMenu('Tư vấn thuế', 'Thương lượng');
     await expect(page.getByText('vừa được người khác sửa').first()).toBeVisible();
     await expect.poll(() => titles('Báo giá')).toContain('Tư vấn thuế');
   });
@@ -196,7 +210,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     // Only the closed columns have the control.
     await expect(board.getByRole('button', { name: 'Xem tất cả' })).toHaveCount(2);
     await expect(column('Mới').getByRole('button', { name: /Xem tất cả/ })).toHaveCount(0);
-    await column('Thắng').getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thắng trong danh sách' }).click();
+    await column('Thắng').getByRole('button', { name: 'Xem tất cả deal ở giai đoạn Thắng trong danh sách' }).click();
     await expect(page.getByRole('tab', { name: 'Danh sách', selected: true })).toBeVisible();
     await expectStatusFilter('won');
     await expect(page.getByRole('table').getByText('Gói kế toán năm')).toBeVisible();
@@ -212,7 +226,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await expect(page.getByRole('tab', { name: 'Cơ hội thắng', selected: true })).toBeVisible();
     // Back on the board, Thua's "Xem tất cả" replaces the filter: "Tất cả" is selected and nothing offers to save into the view.
     await page.getByRole('tab', { name: 'Bảng' }).click();
-    await board.getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thua trong danh sách' }).click();
+    await board.getByRole('button', { name: 'Xem tất cả deal ở giai đoạn Thua trong danh sách' }).click();
     await expectStatusFilter('lost');
     await expect(page.getByRole('tab', { name: 'Tất cả', exact: true, selected: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /Lưu thay đổi vào/ })).toHaveCount(0);
@@ -225,7 +239,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(`/${slug}/deals`);
     await page.getByRole('tab', { name: 'Bảng' }).click();
-    await board.getByRole('button', { name: 'Xem tất cả cơ hội ở giai đoạn Thua trong danh sách' }).click();
+    await board.getByRole('button', { name: 'Xem tất cả deal ở giai đoạn Thua trong danh sách' }).click();
     await expect(page.getByRole('tab', { name: 'Danh sách', selected: true })).toBeVisible();
     await expectStatusFilter('lost');
   });

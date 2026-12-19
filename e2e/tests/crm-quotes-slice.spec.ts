@@ -24,11 +24,11 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
 
   await test.step('a deal for the customer', async () => {
     await openApp(page, 'CRM');
-    await nav.getByRole('link', { name: 'Cơ hội' }).click();
+    await nav.getByRole('link', { name: 'Deals' }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
-    await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
-    const form = page.getByRole('form', { name: 'Thêm cơ hội' });
-    await form.getByLabel('Tên cơ hội').fill('Gói kế toán năm');
+    await page.getByRole('button', { name: 'Thêm deal' }).click();
+    const form = page.getByRole('form', { name: 'Thêm deal' });
+    await form.getByLabel('Tên deal').fill('Gói kế toán năm');
     await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
     await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
     await form.getByLabel('Số tiền (VND)').fill('1500000');
@@ -77,12 +77,12 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
   await test.step('the coworker offers to move the deal to "Báo giá" and to set its amount to the quote total; each is one click (#3420)', async () => {
     const offers = page.getByTestId('quote-deal-offers');
     await expect(offers).toContainText('Chuyển sang Báo giá');
-    await expect(offers).toContainText('Đặt giá trị cơ hội bằng tổng báo giá');
+    await expect(offers).toContainText('Đặt giá trị deal bằng tổng báo giá');
     // Nothing moved by itself: the deal still holds its own amount until the click.
     await offers.getByRole('button', { name: 'Chuyển sang Báo giá' }).click();
-    await expect(page.getByTestId('quote-deal-offer-done')).toContainText('Đã chuyển cơ hội sang "Báo giá"');
+    await expect(page.getByTestId('quote-deal-offer-done')).toContainText('Đã chuyển deal sang "Báo giá"');
     await expect(offers.getByTestId('quote-deal-offer-move')).toHaveCount(0);
-    await offers.getByRole('button', { name: 'Đặt giá trị cơ hội bằng tổng báo giá' }).click();
+    await offers.getByRole('button', { name: 'Đặt giá trị deal bằng tổng báo giá' }).click();
     await expect(page.getByTestId('quote-deal-offer-done')).toContainText('1.650.000');
     await expect(page.getByTestId('quote-deal-offers')).toHaveCount(0);
   });
@@ -155,9 +155,9 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
     const offers = page.getByTestId('quote-deal-offers');
     await expect(offers).toContainText('Khách đã đồng ý báo giá');
     // The amount already equals the quote total, so only the move is offered.
-    await expect(offers).not.toContainText('Đặt giá trị cơ hội bằng tổng báo giá');
+    await expect(offers).not.toContainText('Đặt giá trị deal bằng tổng báo giá');
     await offers.getByRole('button', { name: 'Chuyển sang Thắng' }).click();
-    await expect(page.getByTestId('quote-deal-offer-done')).toContainText('Đã chuyển cơ hội sang "Thắng"');
+    await expect(page.getByTestId('quote-deal-offer-done')).toContainText('Đã chuyển deal sang "Thắng"');
     await expect(page.getByTestId('quote-deal-offers')).toHaveCount(0);
     await expect(page.getByTestId('deal-orders').getByTestId('order-row')).toHaveCount(1);
   });

@@ -72,7 +72,7 @@ describe('the duplicate-of hint of a deal', () => {
   it('shows the hint and the move button to an editor', () => {
     const html = render(<DealPartyDuplicate deal={deal(KEEP)} canEdit />);
     expect(html).toContain('Liên hệ này đã được đánh dấu trùng với Công ty ABC.');
-    expect(html).toContain('Chuyển cơ hội sang Công ty ABC');
+    expect(html).toContain('Chuyển deal sang Công ty ABC');
     expect(html).toMatch(/<button[^>]*type="button"/);
   });
 

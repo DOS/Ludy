@@ -18,13 +18,13 @@ test('the suggestion panel answers when no model is on, the editor still works, 
   exec(`INSERT INTO ludy_kernel.party (org_id, name, kind) SELECT org_id, 'Khách hàng ABC', 'organization' FROM ludy_kernel.tenant WHERE slug = :'slug'`, { slug });
 
   await openApp(page, 'CRM');
-  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Cơ hội' }).click();
+  await page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name: 'Deals' }).click();
   await expect(page).toHaveURL(new RegExp(`/${slug}/deals$`));
 
   await test.step('a deal and a quote made from it', async () => {
-    await page.getByRole('button', { name: 'Thêm cơ hội' }).click();
-    const form = page.getByRole('form', { name: 'Thêm cơ hội' });
-    await form.getByLabel('Tên cơ hội').fill('Gói kế toán năm');
+    await page.getByRole('button', { name: 'Thêm deal' }).click();
+    const form = page.getByRole('form', { name: 'Thêm deal' });
+    await form.getByLabel('Tên deal').fill('Gói kế toán năm');
     await form.getByRole('searchbox', { name: 'Khách hàng' }).fill('ABC');
     await page.getByRole('button', { name: 'Khách hàng ABC' }).click();
     await form.getByLabel('Số tiền (VND)').fill('5000000');

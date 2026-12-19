@@ -111,6 +111,33 @@ vi.mock('@ludy/ui/components/dialog', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/dropdown-menu', async () => {
+  const { cloneElement, createContext, createElement: h, isValidElement, useContext } = await import('react');
+  const RadioCtx = createContext<{ value?: string; onValueChange?: (v: string) => void }>({});
+  const renderAs = (renderProp: unknown, props: Record<string, unknown>, children?: ReactNode) =>
+    isValidElement(renderProp)
+      ? cloneElement(renderProp as ReactElement<Record<string, unknown>>, props, children)
+      : h('button', { type: 'button', ...props }, children);
+  return {
+    DropdownMenu: ({ children }: { children?: ReactNode }) => h('div', { 'data-slot': 'dropdown-menu' }, children),
+    DropdownMenuTrigger: ({ render: r, children }: { render?: unknown; children?: ReactNode }) => renderAs(r, {}, children),
+    DropdownMenuContent: ({ children }: { children?: ReactNode }) => h('div', { role: 'menu' }, children),
+    DropdownMenuItem: ({ onClick, children, ...rest }: { onClick?: () => void; children?: ReactNode; [k: string]: unknown }) =>
+      h('button', { type: 'button', role: 'menuitem', onClick, ...rest }, children),
+    DropdownMenuSeparator: () => h('hr'),
+    DropdownMenuRadioGroup: ({ value, onValueChange, children }: { value?: string; onValueChange?: (v: string) => void; children?: ReactNode }) =>
+      h(RadioCtx.Provider, { value: { value, onValueChange } }, h('div', { role: 'group' }, children)),
+    DropdownMenuRadioItem: ({ value, children, ...rest }: { value: string; children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(RadioCtx);
+      return h(
+        'button',
+        { type: 'button', role: 'menuitemradio', 'aria-checked': ctx.value === value, onClick: () => ctx.onValueChange?.(value), ...rest },
+        children,
+      );
+    },
+  };
+});
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   testState.client = new QC({
@@ -328,12 +355,12 @@ describe('CRM UX overhaul (#9225)', () => {
     });
 
     const root = container as unknown as FakeDomNode;
-    await waitUntil(() => Boolean(root.querySelector('select')), 'deal board loaded');
+    await waitUntil(() => Boolean(root.querySelector('[data-testid="deal-card-actions"]')), 'deal board loaded');
 
-    const select = root.querySelector('select') as FakeDomNode;
+    const lostOption = root.querySelector('[data-testid="deal-stage-option"][data-stage-id="lost"]') as FakeDomNode;
+    expect(lostOption).not.toBeNull();
     await act(async () => {
-      for (const opt of select.options) opt.selected = opt.value === 'lost';
-      select.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      clickNode(lostOption);
     });
 
     const dialog = root.querySelector('[data-testid="deal-lost-dialog"]');

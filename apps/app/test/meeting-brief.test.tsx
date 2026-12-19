@@ -126,9 +126,9 @@ describe('the brief (#3115)', () => {
   it('says so, and shows no message, for a member who may not read the conversation, and says there is no quote or follow-up when there is none', () => {
     const html = render(<MeetingBriefBody brief={brief({ messages: [], quote: null, nextSteps: [], deal: { ...brief().deal, amount: null, expectedClose: null } })} />);
     expect(html).toContain('Không có tin nhắn nào của khách mà bạn được xem.');
-    expect(html).toContain('Chưa gửi báo giá nào cho cơ hội này.');
+    expect(html).toContain('Chưa gửi báo giá nào cho deal này.');
     expect(html).toContain('Không có việc cần theo dõi nào đang mở.');
-    expect(html).toContain('Cơ hội chưa có giá trị');
+    expect(html).toContain('Deal chưa có giá trị');
     expect(html).not.toContain('3 tài khoản');
   });
 });
