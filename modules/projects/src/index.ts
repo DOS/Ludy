@@ -60,7 +60,13 @@ import {
   projectExpenseQueries,
   projectExpenseUpdate,
 } from './expenses.ts';
-import { projectRetainerCommands, projectRetainerQueries } from './retainer.ts';
+import {
+  projectRetainerAdvisorInputs,
+  projectRetainerCommands,
+  projectRetainerQueries,
+  type ProjectRetainerAdvisorInputs,
+} from './retainer.ts';
+export { projectRetainerAdvisorInputs, type ProjectRetainerAdvisorInputs };
 import {
   projectRecurringAdvance,
   projectTaskRecurrenceClear,

@@ -147,29 +147,45 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   const [vyFeedback, setVyFeedback] = useState<{ tone: 'info' | 'warn' | 'danger'; text: string } | null>(null);
   const [publishFeedback, setPublishFeedback] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
 
+  const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const vyActingRef = useRef(false);
+  const confirmingPublishRef = useRef(false);
+  const actionSeqRef = useRef(0);
+  const vyActionSeqRef = useRef(0);
+  const publishAlertSeqRef = useRef(0);
+  const revokedErrRef = useRef<Error | null>(null);
+  const notFoundErrRef = useRef<Error | null>(null);
   const decisionKeySeqRef = useRef(0);
   const isEditingDraftRef = useRef(isEditingDraft);
   isEditingDraftRef.current = isEditingDraft;
   const latestResultsRef = useRef(results);
   latestResultsRef.current = results;
-  const scopeRef = useRef(`${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`);
-  scopeRef.current = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  const scopeRef = useRef(currentScope);
+  scopeRef.current = currentScope;
+  const onRefreshMeetingRef = useRef(onRefreshMeeting);
+  onRefreshMeetingRef.current = onRefreshMeeting;
+  const onAfterPublishRef = useRef(onAfterPublish);
+  onAfterPublishRef.current = onAfterPublish;
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  onScopeRevokedRef.current = onScopeRevoked;
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
+  onMeetingNotFoundRef.current = onMeetingNotFound;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
+  function resetTransientState() {
+    actionSeqRef.current += 1;
+    vyActionSeqRef.current += 1;
+    publishAlertSeqRef.current += 1;
     actingRef.current = false;
+    vyActingRef.current = false;
+    confirmingPublishRef.current = false;
+    isEditingDraftRef.current = false;
+    if (!mountedRef.current) return;
     setIsEditingDraft(false);
     setDraftSummaryText('');
-    setDraftSectionValues({});
-    setDraftDecisionRows([]);
+    setDraftSectionValues((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setDraftDecisionRows((prev) => (prev.length === 0 ? prev : []));
     setDraftReflowed(false);
     setEditingBasedOn(undefined);
     setEditingTemplate(null);
@@ -184,18 +200,82 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     setDraftFeedback(null);
     setVyFeedback(null);
     setPublishFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actingRef.current = false;
+      vyActingRef.current = false;
+      confirmingPublishRef.current = false;
+      actionSeqRef.current += 1;
+      vyActionSeqRef.current += 1;
+      publishAlertSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    revokedErrRef.current = null;
+    notFoundErrRef.current = null;
+    resetTransientState();
+  }, [currentScope]);
+
+  useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
+      const stillValid =
+        !epochChanged &&
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid) {
+        resetTransientState();
+      }
+    });
   }, [serverUrl, orgSlug, userId, meetingId]);
 
-  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+  useEffect(() => {
+    if (!aiEnabled) {
+      // Bump vyActionSeqRef so any in-flight Vy summarize/copy (including awaiting refresh) drops its late result.
+      vyActionSeqRef.current += 1;
+      if (vyActingRef.current) {
+        vyActingRef.current = false;
+        actingRef.current = false;
+      }
+      setIsSummarizing(false);
+      setCopyingVy(false);
+      setPendingVyRunId(null);
+      setVyFeedback(null);
+    }
+  }, [aiEnabled]);
+
+  function isSameTenantSessionEpoch(startEpoch: number): boolean {
     const cur = session.state();
+    const bound = session.boundUserId();
     return (
-      mountedRef.current &&
-      scopeRef.current === activeScope &&
       meetingsCache.epoch() === startEpoch &&
       cur.status === 'active' &&
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId)
+    );
+  }
+
+  function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
+    return (
+      mountedRef.current &&
+      scopeRef.current === activeScope &&
+      isSameTenantSessionEpoch(startEpoch)
     );
   }
 
@@ -221,11 +301,17 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
 
   const summaryStatusQuery = useQuery<
     MeetingSummaryStatus,
-    Error & { reason?: MeetingActionFailureReason; retryAfterSeconds?: number | null }
+    Error & {
+      reason?: MeetingActionFailureReason;
+      retryAfterSeconds?: number | null;
+      scope?: string;
+      epoch?: number;
+    }
   >({
     queryKey: summaryStatusQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
       const outcome = await loadMeetingSummaryStatus(
         {
           client,
@@ -235,39 +321,63 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         { meetingId, isRecorder, role, aiEnabled },
       );
 
-      const cur = session.state();
-      const stillActive =
-        !signal.aborted &&
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        meetingsCache.epoch() === startEpoch;
-
-      if (!stillActive) {
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
-        } else if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
-        }
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          scope: activeScope,
+          epoch: startEpoch,
         });
       }
 
       return outcome.value;
     },
     enabled: canUseVyQuery,
-    refetchInterval: isSummarizing ? SUMMARY_STATUS_POLL_MS : false,
+    refetchInterval: isSummarizing && canUseVyQuery ? SUMMARY_STATUS_POLL_MS : false,
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
+
+  useEffect(() => {
+    const err = summaryStatusQuery.error;
+    if (!err) {
+      revokedErrRef.current = null;
+      notFoundErrRef.current = null;
+      return;
+    }
+    if (!mountedRef.current || scopeRef.current !== currentScope) {
+      return;
+    }
+    const cur = session.state();
+    const bound = session.boundUserId();
+    const stillSameTenant =
+      cur.status === 'active' &&
+      !cur.readOnly &&
+      cur.serverUrl === serverUrl &&
+      cur.orgSlug === orgSlug &&
+      (bound === null || bound === userId) &&
+      (err.scope === undefined || err.scope === currentScope) &&
+      (err.epoch === undefined || meetingsCache.epoch() === err.epoch);
+    if (!stillSameTenant) {
+      return;
+    }
+    if (err.reason === 'module-disabled' || err.reason === 'auth') {
+      if (revokedErrRef.current !== err) {
+        revokedErrRef.current = err;
+        onScopeRevokedRef.current();
+      }
+    } else if (err.reason === 'not-found') {
+      if (notFoundErrRef.current !== err) {
+        notFoundErrRef.current = err;
+        onMeetingNotFoundRef.current();
+      }
+    }
+  }, [summaryStatusQuery.error, currentScope, serverUrl, orgSlug, userId]);
 
   const templateDefs = resolveMeetingTemplateSections(summaryTemplate, minutesTemplate);
   const activeTemplateInfo = resolveActiveMeetingTemplateLabel({
@@ -291,6 +401,27 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   });
   const anyBusy = savingDraft || reloadingDraft || isSummarizing || copyingVy || reviewing || publishing;
   const actionsDisabled = isReadOnly || isDetailPending || !hasLiveResults;
+
+  const livePublishGateRef = useRef({
+    isEditingDraft,
+    hasActiveActionItemEdit,
+    needsReview: unreadTargets.needsReview,
+    canPublish,
+    actionsDisabled,
+    isRecorder,
+    role,
+    isReadOnly,
+  });
+  livePublishGateRef.current = {
+    isEditingDraft,
+    hasActiveActionItemEdit,
+    needsReview: unreadTargets.needsReview,
+    canPublish,
+    actionsDisabled,
+    isRecorder,
+    role,
+    isReadOnly,
+  };
 
   const activeEditorTemplate: PinnedMeetingTemplate =
     isEditingDraft && editingTemplate
@@ -361,11 +492,13 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   }
 
   function handleStartEdit() {
-    if (!canEdit || anyBusy || actionsDisabled) return;
+    if (!canEdit || actingRef.current || anyBusy || actionsDisabled) return;
     populateEditorFromDraft(draft);
     setDraftConflictStale(false);
     setDraftFeedback(null);
     setPublishFeedback(null);
+    isEditingDraftRef.current = true;
+    livePublishGateRef.current = { ...livePublishGateRef.current, isEditingDraft: true };
     setIsEditingDraft(true);
   }
 
@@ -421,7 +554,8 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     }
 
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setSavingDraft(true);
     setDraftFeedback(null);
@@ -447,17 +581,17 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (outcome.reason === 'stale') {
@@ -481,9 +615,9 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       setIsEditingDraft(false);
       setEditingTemplate(null);
       setDraftFeedback({ tone: 'info', text: t('meetings.detail.draft.savedSuccess') });
-      await onRefreshMeeting();
+      await onRefreshMeetingRef.current();
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setSavingDraft(false);
@@ -493,15 +627,16 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   }
 
   async function handleReloadLatestDraft() {
-    if (!mountedRef.current || actingRef.current || isReadOnly) return;
+    if (!mountedRef.current || actingRef.current || anyBusy || isReadOnly) return;
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setReloadingDraft(true);
 
     try {
-      const fresh = await onRefreshMeeting();
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      const fresh = await onRefreshMeetingRef.current();
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
       if (!fresh) {
@@ -512,7 +647,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       setDraftConflictStale(false);
       setDraftFeedback({ tone: 'info', text: t('meetings.detail.draft.reloadedNotice') });
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setReloadingDraft(false);
@@ -525,6 +660,8 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     runId: string,
     activeScope: string,
     startEpoch: number,
+    actionSeq: number,
+    vySeq: number,
   ): Promise<void> {
     setCopyingVy(true);
     try {
@@ -537,17 +674,21 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         { meetingId, runId, isRecorder, role, aiEnabled },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (
+        actionSeqRef.current !== actionSeq ||
+        vyActionSeqRef.current !== vySeq ||
+        !isSameTenantEpoch(activeScope, startEpoch)
+      ) {
         return;
       }
 
       if (!copyOutcome.ok) {
         if (copyOutcome.reason === 'module-disabled' || copyOutcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (copyOutcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (copyOutcome.reason === 'draft-exists') {
@@ -575,9 +716,14 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       setDraftConflictStale(false);
       setDraftFeedback(null);
       setVyFeedback({ tone: 'info', text: t('meetings.detail.vy.copiedSuccess') });
-      await onRefreshMeeting();
+      await onRefreshMeetingRef.current();
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope) {
+      if (
+        mountedRef.current &&
+        actionSeqRef.current === actionSeq &&
+        vyActionSeqRef.current === vySeq &&
+        scopeRef.current === activeScope
+      ) {
         setCopyingVy(false);
       }
     }
@@ -588,8 +734,11 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
+    const vySeq = ++vyActionSeqRef.current;
     actingRef.current = true;
+    vyActingRef.current = true;
     setIsSummarizing(true);
     setVyFeedback(null);
     setPendingVyRunId(null);
@@ -604,7 +753,11 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         { meetingId, isRecorder, role, aiEnabled },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (
+        actionSeqRef.current !== actionSeq ||
+        vyActionSeqRef.current !== vySeq ||
+        !isSameTenantEpoch(activeScope, startEpoch)
+      ) {
         return;
       }
 
@@ -612,11 +765,11 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         setVyFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
@@ -634,7 +787,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       onSummaryRunReady?.(outcome.value.runId);
 
       if (shouldAutoCopyVySummary(latestResultsRef.current, { isEditingDraft: isEditingDraftRef.current })) {
-        await copyRunIntoDraft(outcome.value.runId, activeScope, startEpoch);
+        await copyRunIntoDraft(outcome.value.runId, activeScope, startEpoch, actionSeq, vySeq);
       } else {
         setPendingVyRunId(outcome.value.runId);
         setVyFeedback({
@@ -646,7 +799,12 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         });
       }
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (
+        actionSeqRef.current === actionSeq &&
+        vyActionSeqRef.current === vySeq &&
+        scopeRef.current === activeScope
+      ) {
+        vyActingRef.current = false;
         actingRef.current = false;
         if (mountedRef.current) {
           setIsSummarizing(false);
@@ -667,13 +825,21 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
+    const vySeq = ++vyActionSeqRef.current;
     actingRef.current = true;
+    vyActingRef.current = true;
     setVyFeedback(null);
     try {
-      await copyRunIntoDraft(pendingVyRunId, activeScope, startEpoch);
+      await copyRunIntoDraft(pendingVyRunId, activeScope, startEpoch, actionSeq, vySeq);
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (
+        actionSeqRef.current === actionSeq &&
+        vyActionSeqRef.current === vySeq &&
+        scopeRef.current === activeScope
+      ) {
+        vyActingRef.current = false;
         actingRef.current = false;
       }
     }
@@ -684,7 +850,8 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+    const activeScope = scopeRef.current;
+    const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setReviewing(true);
     setPublishFeedback(null);
@@ -706,31 +873,31 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
         },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (outcome.reason === 'stale-transcript-review') {
-          await onAfterPublish();
-          if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+          await onAfterPublishRef.current();
+          if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         }
         setPublishFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
       }
 
       setPublishFeedback({ tone: 'info', text: t('meetings.detail.review.success') });
-      await onAfterPublish();
+      await onAfterPublishRef.current();
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setReviewing(false);
@@ -739,10 +906,25 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
     }
   }
 
-  async function handleExecutePublish() {
-    if (!mountedRef.current || actingRef.current || actionsDisabled || hasActiveActionItemEdit) return;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = `${serverUrl}:${orgSlug}:${userId ?? ''}:${meetingId}`;
+  async function handleExecutePublish(expectedScope?: string, expectedEpoch?: number) {
+    const gate = livePublishGateRef.current;
+    if (
+      !mountedRef.current ||
+      actingRef.current ||
+      gate.actionsDisabled ||
+      gate.isEditingDraft ||
+      gate.hasActiveActionItemEdit ||
+      gate.needsReview ||
+      !gate.canPublish
+    ) {
+      return;
+    }
+    const startEpoch = expectedEpoch ?? meetingsCache.epoch();
+    const activeScope = expectedScope ?? scopeRef.current;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const actionSeq = ++actionSeqRef.current;
     actingRef.current = true;
     setPublishing(true);
     setPublishFeedback(null);
@@ -751,28 +933,28 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       const outcome = await publishMeetingMinutes(
         {
           client,
-          isOffline: isReadOnly,
+          isOffline: gate.isReadOnly,
           onKernelError: (err) => void session.reportKernelError(err),
         },
-        { meetingId, isRecorder, role, confirmed: true },
+        { meetingId, isRecorder: gate.isRecorder, role: gate.role, confirmed: true },
       );
 
-      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevoked();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onMeetingNotFound();
+          onMeetingNotFoundRef.current();
           return;
         }
         if (outcome.reason === 'draft-not-reviewed') {
-          await onRefreshMeeting();
-          if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+          await onRefreshMeetingRef.current();
+          if (actionSeqRef.current !== actionSeq || !isSameTenantEpoch(activeScope, startEpoch)) return;
         }
         setPublishFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         return;
@@ -783,9 +965,9 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
       setDraftConflictStale(false);
       setDraftFeedback(null);
       setPublishFeedback({ tone: 'info', text: t('meetings.detail.publish.success') });
-      await onAfterPublish();
+      await onAfterPublishRef.current();
     } finally {
-      if (scopeRef.current === activeScope) {
+      if (actionSeqRef.current === actionSeq && scopeRef.current === activeScope) {
         actingRef.current = false;
         if (mountedRef.current) {
           setPublishing(false);
@@ -795,37 +977,68 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
   }
 
   function handleConfirmPublish() {
+    const gate = livePublishGateRef.current;
     if (
       !mountedRef.current ||
       actingRef.current ||
-      actionsDisabled ||
-      isEditingDraft ||
-      hasActiveActionItemEdit ||
-      unreadTargets.needsReview ||
-      !canPublish
+      confirmingPublishRef.current ||
+      gate.actionsDisabled ||
+      gate.isEditingDraft ||
+      gate.hasActiveActionItemEdit ||
+      gate.needsReview ||
+      !gate.canPublish
     ) {
       return;
     }
     const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
-    Alert.alert(
-      t('meetings.detail.publish.confirmTitle'),
-      visibility === 'org'
-        ? t('meetings.detail.publish.confirmBodyOrg')
-        : t('meetings.detail.publish.confirmBodyAttendees'),
-      [
-        { text: t('meetings.detail.publish.cancel'), style: 'cancel' },
+    const alertSeq = ++publishAlertSeqRef.current;
+    confirmingPublishRef.current = true;
+    let handled = false;
+    const releaseConfirmGuard = () => {
+      if (publishAlertSeqRef.current === alertSeq) {
+        confirmingPublishRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        t('meetings.detail.publish.confirmTitle'),
+        visibility === 'org'
+          ? t('meetings.detail.publish.confirmBodyOrg')
+          : t('meetings.detail.publish.confirmBodyAttendees'),
+        [
+          {
+            text: t('meetings.detail.publish.cancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseConfirmGuard();
+            },
+          },
+          {
+            text: t('meetings.detail.publish.confirmAction'),
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = publishAlertSeqRef.current === alertSeq;
+              releaseConfirmGuard();
+              if (!stillCurrentAlert || !isSameTenantEpoch(targetScope, startEpoch)) {
+                return;
+              }
+              void handleExecutePublish(targetScope, startEpoch);
+            },
+          },
+        ],
         {
-          text: t('meetings.detail.publish.confirmAction'),
-          onPress: () => {
-            if (!isSameTenantEpoch(targetScope, startEpoch)) {
-              return;
-            }
-            void handleExecutePublish();
+          cancelable: true,
+          onDismiss: () => {
+            releaseConfirmGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseConfirmGuard();
+    }
   }
 
   const summaryStatus = summaryStatusQuery.data ?? null;
@@ -1018,7 +1231,7 @@ export function DraftMinutesCard(props: DraftMinutesCardProps) {
                     : t('meetings.detail.draft.reloadButton')
                 }
                 busy={reloadingDraft}
-                disabled={reloadingDraft || isReadOnly}
+                disabled={anyBusy || isReadOnly}
                 onPress={() => void handleReloadLatestDraft()}
               />
             ) : (

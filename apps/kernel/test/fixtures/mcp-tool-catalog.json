@@ -3581,6 +3581,38 @@
       "outputSchemaSha256": "732d34792da91fc9268b8702ac422eda7501f14197e36cd8852fcfd8ca0d8e83"
     },
     {
+      "name": "ludy_social_listening_ingest",
+      "module": "social",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "authorHandle",
+        "authorName",
+        "body",
+        "externalId",
+        "externalUrl",
+        "itemKind",
+        "platform",
+        "publishedAt",
+        "rating",
+        "sourceLabel",
+        "title"
+      ],
+      "required": [
+        "body",
+        "externalId",
+        "platform",
+        "sourceLabel"
+      ],
+      "inputSchemaSha256": "e971ee565bd40089d5e3c7dae6f69287108c8311c25d42ffa022d3dfdccafe2a",
+      "outputSchemaSha256": "e20211b87d09c84b20088797ecbe93d8d024b9f0e0bc9eb9dda1933fd12c651f"
+    },
+    {
       "name": "ludy_social_media_library",
       "module": "social",
       "writeScope": "ludy.social.draft",

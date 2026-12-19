@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// "Cần xác nhận trước khi ghi" (Meetings A2, #3160): the org setting that narrows which consent methods a new meeting may use. Everyone who reads
-// meetings sees it; an owner or admin changes it, and a change applies to meetings created afterwards. The server refuses a method a strict org does not
-// accept (meetings.meeting.create), so these screens only hide the choice and say why. No AI part: the core works with AI off.
+// "Cần xác nhận trước khi ghi" (Meetings A2, #3160; default 1-click #9908): the org setting that chooses between standard (1-click start/import with no per-meeting consent box) and strict (mandatory written-consent box before every recording or import). Everyone who reads meetings sees it; an owner or admin changes it, and a change applies to meetings created afterwards. The server refuses a method a strict org does not accept (meetings.meeting.create / import), so these screens stay fail-closed. No AI part: the core works with AI off.
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslations } from 'use-intl';

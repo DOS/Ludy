@@ -35,6 +35,9 @@ import {
   type ProjectPortfolioOverviewResult,
   type ProjectPortfolioOwnerOption,
   type ProjectPortfolioOwnerWorkload,
+  type ProjectPortfolioRetainerSummary,
+  type ProjectRetainerCadence,
+  type ProjectRetainerRolloverMode,
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
@@ -45,6 +48,7 @@ import {
   loadProjectMetaFieldValuesMap,
 } from './meta-fields.ts';
 import { loadHrAlignmentResolver } from './okr-bridge.ts';
+import { buildPortfolioRetainerSummary, loadActiveRetainerHealthBatch } from './retainer.ts';
 import {
   READERS,
   canManageProject,
@@ -167,6 +171,14 @@ async function loadPortfolioOverviewData(
         'p.budget_currency',
         'p.budget_hours',
         'p.default_hourly_cost_rate',
+        'p.retainer_cadence',
+        'p.retainer_hours_cap',
+        'p.retainer_fee_amount',
+        'p.retainer_fee_currency',
+        'p.retainer_rollover_mode',
+        'p.retainer_rollover_cap_hours',
+        'p.retainer_auto_rollover',
+        'p.retainer_renewal_on',
         'p.updated_at',
       ])
       .where('p.org_id', '=', ctx.orgId)
@@ -234,6 +246,7 @@ async function loadPortfolioOverviewData(
       budgetMap,
       marginMap,
       milestoneBillingBatch,
+      retainerSummaryMap,
       workloadRes,
       metaValuesByProject,
       resolveHrAlignment,
@@ -320,6 +333,37 @@ async function loadPortfolioOverviewData(
       })(),
       // Batched decimal.js milestone cash-loop billing summaries (manager-only; non-managers receive null/empty).
       loadProjectMilestoneBillingSummariesBatch(ctx.trx, ctx.orgId, manageableProjectIds, asOfDate),
+      // Batched decimal.js retainer burn & renewal summaries (manager-only; non-managers receive null).
+      (async () => {
+        const manageableRetainers = page
+          .filter(
+            (r) =>
+              canManageProject(ctx.role, userId, r.owner_user_id) &&
+              r.billing_mode === 'retainer' &&
+              r.status !== 'archived',
+          )
+          .map((r) => ({
+            id: r.id,
+            retainer_cadence: r.retainer_cadence as ProjectRetainerCadence | null,
+            retainer_hours_cap: r.retainer_hours_cap,
+            retainer_fee_amount: r.retainer_fee_amount,
+            retainer_fee_currency: r.retainer_fee_currency as ProjectBudgetCurrency | null,
+            retainer_rollover_mode: r.retainer_rollover_mode as ProjectRetainerRolloverMode,
+            retainer_rollover_cap_hours: r.retainer_rollover_cap_hours,
+            retainer_auto_rollover: r.retainer_auto_rollover,
+            retainer_renewal_on: r.retainer_renewal_on,
+          }));
+        const out = new Map<string, ProjectPortfolioRetainerSummary>();
+        if (manageableRetainers.length === 0) return out;
+        const healthBatch = await loadActiveRetainerHealthBatch(ctx.trx, ctx.orgId, manageableRetainers, asOfDate);
+        for (const proj of manageableRetainers) {
+          const entry = healthBatch.get(proj.id);
+          if (entry) {
+            out.set(proj.id, buildPortfolioRetainerSummary(proj, entry));
+          }
+        }
+        return out;
+      })(),
       // Batched member workload across caller-visible projects only.
       sql<{
         user_id: string;
@@ -441,6 +485,7 @@ async function loadPortfolioOverviewData(
         budgetSummary: budgetMap.get(r.id) ?? null,
         marginSummary: canManage ? (marginMap.get(r.id) ?? null) : null,
         milestoneBillingSummary: canManage ? (milestoneBillingBatch.byProject.get(r.id) ?? null) : null,
+        retainerSummary: canManage ? (retainerSummaryMap.get(r.id) ?? null) : null,
         metaFieldValues: metaValuesByProject.get(r.id) ?? [],
         canManage,
         canWrite: canWriteProject(ctx.role, status),

@@ -326,6 +326,47 @@ describe('invalidateHint', () => {
     clearConversationFullRefreshState();
   });
 
+  it('conversation and conversation_message: selectively invalidate only cached crm.deals.timeline queries containing that conversation (or all on STREAM_HINT_MANY_ID) (#9602)', async () => {
+    const CONV1 = '0190a000-0000-7000-8000-000000000075';
+    const CONV2 = '0190a000-0000-7000-8000-000000000076';
+    const qc = new QueryClient();
+    const matchingTimeline = orpc.crm.deals.timeline.queryKey({ input: { dealId: DEAL, filter: 'all', limit: 25 } });
+    const otherTimeline = orpc.crm.deals.timeline.queryKey({ input: { dealId: DEAL2, filter: 'all', limit: 25 } });
+    const emptyTimeline = orpc.crm.deals.timeline.queryKey({ input: { dealId: P1, filter: 'all', limit: 25 } });
+    const seed = (key: QueryKey, data: unknown) => qc.setQueryData(key, data);
+
+    const resetTimelines = () => {
+      seed(matchingTimeline, {
+        items: [{ source: 'conversation', id: CONV1, conversationId: CONV1 }],
+        nextCursor: null,
+      });
+      seed(otherTimeline, {
+        items: [
+          { source: 'conversation', id: CONV2, conversationId: CONV2 },
+          // Same UUID on a non-conversation source must not false-match.
+          { source: 'activity', id: CONV1 },
+        ],
+        nextCursor: null,
+      });
+      seed(emptyTimeline, { items: [], nextCursor: null });
+    };
+
+    for (const type of ['conversation', 'conversation_message'] as const) {
+      resetTimelines();
+      await invalidateHint(qc, { type, id: CONV1 });
+      expect(qc.getQueryState(matchingTimeline)?.isInvalidated).toBe(true);
+      expect(qc.getQueryState(otherTimeline)?.isInvalidated).toBe(false);
+      expect(qc.getQueryState(emptyTimeline)?.isInvalidated).toBe(false);
+    }
+
+    resetTimelines();
+    await invalidateHint(qc, { type: 'conversation', id: STREAM_HINT_MANY_ID });
+    expect(qc.getQueryState(matchingTimeline)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherTimeline)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(emptyTimeline)?.isInvalidated).toBe(true);
+    clearConversationFullRefreshState();
+  });
+
   it('crm_deal: the deal board and list, that deal, the contacts\' deals and the contacts list (#3293)', async () => {
     const { qc, stale } = seeded();
     await invalidateHint(qc, { type: 'crm_deal', id: DEAL });

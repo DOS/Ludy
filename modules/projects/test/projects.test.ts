@@ -465,6 +465,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.project.get',
       'projects.project.list',
       'projects.project.titles',
+      'projects.retainer.advisor_inputs',
       'projects.retainer.status',
       'projects.roadmap.ai_changelog_source',
       'projects.roadmap.ai_dedupe_source',

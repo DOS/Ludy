@@ -170,8 +170,7 @@ const PENDING_TABLES = new Set<string>([
   // #9314 Step 0 (#9697) -> Step 1: ludy_crm.rep_style_profile graduated to active RLS checks.
   // #9751 Step 0 (#9754) -> Step 1: ludy_crm.pre_meeting_brief graduated to active RLS checks.
   // #9795 Step 0 (#9801) -> Step 1 (WhatsApp Business outbound templates): ludy_crm.party_whatsapp_consent, ludy_crm.whatsapp_template, ludy_crm.whatsapp_template_config, and ludy_crm.whatsapp_template_send graduated to active RLS checks.
-  // #9188 (step 0): append-only CRM deal stage transition history (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands before its migration.
-  'ludy_crm.deal_stage_history',
+  // #9188 Step 0 (#9944) -> Step 1: ludy_crm.deal_stage_history graduated to active RLS and APPEND_ONLY checks.
   // #542 (Email E5, step 1): append-only consent ledger, MACHINERY opt_in_token, hosted signup forms, and topic subscriptions.
   'ludy_email.consent_event',
   'ludy_email.opt_in_token',
@@ -182,8 +181,7 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
-  // #9888 (Wave 5B-1, Step 0): online balance confirmation request table. Lands before its table.
-  'ludy_finance.balance_confirmation_request',
+  // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
@@ -198,6 +196,13 @@ const PENDING_TABLES = new Set<string>([
   // #8732 (Upgrade 3 Slice 1/3, step 1; Refs #8572): ludy_finance.owner_tax_confirmation and ludy_finance.period_carry_forward graduated to active RLS checks in Step 1.
   // #7360 (Marketplace stock write-back, Build 14e-1; Refs #2525): marketplace_stock_listing, marketplace_stock_push_batch, and marketplace_stock_push_item graduated to active RLS checks in Step 1.
   // #8905 (TT58-1, step 1; Refs #8461): ludy_finance.micro_enterprise_profile graduated to active RLS checks in Step 1.
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone TK 141 employee advance and multi-line expense claim tables. Land before their tables.
+  'ludy_finance.employee_advance',
+  'ludy_finance.expense_claim',
+  'ludy_finance.expense_claim_line',
+  // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule and idempotent run tables. Land before their tables.
+  'ludy_finance.recurring_sales_invoice',
+  'ludy_finance.recurring_sales_invoice_run',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -237,6 +242,9 @@ const PENDING_TABLES = new Set<string>([
   // #9409 (Wave 23 Slice 2): ludy_projects.project_calendar_feed graduated to active RLS checks.
   // #9476 Step 0 (#9484) -> Slice 1 (Refs #9475): ludy_projects.project_meta_field and ludy_projects.project_meta_field_value graduated to active RLS checks.
   // #9539 Step 0 (#9544) -> Slice 1 (Refs #9538): ludy_projects.project_expense graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
+  // #10092 Step 0 (Wave 31B Slice 1): reusable SOP playbooks and idempotent execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed. Land before their tables.
+  'ludy_projects.sop_playbook',
+  'ludy_projects.sop_playbook_run',
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -245,10 +253,7 @@ const PENDING_TABLES = new Set<string>([
   // #7358 Step 0 -> #7353 (eSign Slice 15a; Refs #3318): ludy_sign.envelope_folder, ludy_sign.envelope_star, and ludy_sign.folder graduated to active RLS checks.
   // #7835 Step 0 -> #7840 (eSign Wave 4B Slice 30; Refs #3318): ludy_sign.envelope_installment graduated to active RLS checks.
   // #8318 Step 0 -> Step 1: ludy_social.occasion_off graduated to active RLS checks (NO_UPDATE: insert and delete only).
-  // #9894 (Step 0): BYO social listening & review items (INSERT-only mcp_engage_write staging + human triage, DELETE revoked), org-scoped listening sources (owner/admin write, user/system select), and definer-only sealed webhook secrets (MACHINERY). Land before their tables.
-  'ludy_social.listening_item',
-  'ludy_social.listening_source',
-  'ludy_social.listening_source_secret',
+  // #9894 Step 0 (#10002) -> Slice 1: ludy_social.listening_item, ludy_social.listening_source, and ludy_social.listening_source_secret graduated to active RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -488,6 +493,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_projects.project_saved_view', () => 'false'], // Projects Software Delivery Pro (#6483 / #6484 / #6486, ADR-0065); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_field_value', () => 'false'], // Projects Pro Wave 13 (#6617 / #6618 / #6620, ADR-0066); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.project_task_label', () => 'false'], // Projects Software Core (#6290 / #6338 / #6339, ADR-0064); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.sop_playbook', () => 'false'], // Projects Wave 31B Slice 1 (#10092); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.sop_playbook_run', () => 'false'], // Projects Wave 31B Slice 1 (#10092); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.task_attachment', () => 'false'], // Projects Software Core (#6290 / #6338 / #6340, ADR-0064); read in user and system contexts only, agent contexts read none.
   ['ludy_sign.brand_settings', () => 'false'], // Per-org custom branding settings for signing pages and invite emails (#6410 Slice 10a); user or system context only, agent reads none.
   ['ludy_sign.bulk_send', () => 'false'], // Bulk send batch header from one template (#6296 Slice 8a); user or system context only, agent reads none.
@@ -803,7 +810,7 @@ const leScopeOrOrgPredicate = (c: string) =>
 // listed here that exists, that no runtime role holds UPDATE or DELETE on it (a table or a column grant), that an update or delete of its own rows is refused by privilege, and that
 // listing it is not stale. Add a table here when its migration makes it append-only; sorted, one table per line.
 const APPEND_ONLY = new Set<string>([
-  // #9188 (step 0): append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES before its migration.
+  // #9188: append-only CRM deal stage transition history (SELECT and INSERT only; UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history',
   // The delivery of a sales order line and its reversal (Q4b, #2697, ADR-0050 point 4): a wrong mark is reversed by a reversing row, never changed or deleted.
   'ludy_crm.sales_order_delivery',
@@ -886,6 +893,8 @@ const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_projects.project_saved_view',
   'ludy_projects.project_task_field_value',
   'ludy_projects.project_task_label',
+  'ludy_projects.sop_playbook',
+  'ludy_projects.sop_playbook_run',
   'ludy_projects.task_attachment',
   'ludy_social.listening_source',
 ]);
@@ -899,6 +908,8 @@ const PROJECT_OWNER_WRITE_TABLES = new Set<string>([
   'ludy_projects.project_issue_template',
   'ludy_projects.project_meta_field_value',
   'ludy_projects.project_milestone',
+  'ludy_projects.sop_playbook',
+  'ludy_projects.sop_playbook_run',
 ]);
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose shared rows are readable across project members, while UPDATE/DELETE are owned by user_id (or org owner/admin).
 const USER_OWNED_WRITE_TABLES = new Set<string>([
@@ -931,6 +942,8 @@ const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_projects.project_saved_view', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_field_value', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.project_task_label', ['SELECT', 'INSERT', 'DELETE']],
+  ['ludy_projects.sop_playbook', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_projects.sop_playbook_run', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_projects.task_attachment', ['SELECT', 'INSERT', 'DELETE']],
   ['ludy_social.listening_source', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
 ]);
@@ -2325,7 +2338,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (crm-stale-deals.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
-  // #9188 (step 0): append-only CRM deal stage transition history (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant). Lands in PENDING_TABLES before its migration.
+  // #9188: append-only CRM deal stage transition history (org_id, PRIMARY KEY (org_id, id), apply_tenant_rls, APPEND_ONLY: UPDATE and DELETE revoked from ludy_tenant).
   'ludy_crm.deal_stage_history': {
     make: (o) => {
       const stage = randomUUID();
@@ -3892,6 +3905,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'is_default = is_default' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), provider: 'sandbox', template_no: '1', symbol: einvoiceSymbol() } }),
   },
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone TK 141 employee/founder cash advance per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its person party. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.employee_advance': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'person', name: `RLS matrix employee ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          advance_date: '2026-10-01',
+          due_date: '2026-10-31',
+          amount: '5000000',
+          settled_amount: '0',
+          currency: 'VND',
+          payout_account: '1111',
+          purpose: 'RLS matrix employee advance',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
   // The register of fixed assets and prepaid costs (#919): one row per asset, never deleted. Tenant roles update only
   // the end of its schedule (a column grant), so the update probes assign end_reason to itself.
   // #5182: a person's mark that one hit of the monthly review of unusual entries was looked at: one row per (entry, rule), append-only, its entity filled from its entry by the legal-entity trigger. A mark points at a
@@ -3918,6 +3956,88 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone expense claim / advance settlement header per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its person party. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.expense_claim': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const party = randomUUID();
+      return {
+        setup: [{ table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'person', name: `RLS matrix employee ${tag()}` } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          party_id: party,
+          kind: 'direct_reimbursement',
+          claim_date: '2026-10-15',
+          title: 'RLS matrix expense claim',
+          total_net: '1000000',
+          total_vat: '100000',
+          total_amount: '1100000',
+          delta_amount: '0',
+          delta_mode: 'none',
+          payout_account: '1111',
+          has_vat_non_cash_risk: 'false',
+          has_missing_invoice: 'false',
+          ly_flags: '[]',
+          status: 'draft',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // #10102 (Wave 5C-B1, Step 0; Refs #10099): line item of a standalone expense claim / advance settlement.
+  // Takes its claim's legal entity via b_legal_entity and seeds its parent expense_claim and person party. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.expense_claim_line': {
+    update: { set: 'description = description', blindSet: "description = 'RLS matrix expense line'" },
+    make: (o) => {
+      const party = randomUUID();
+      const claim = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.party', values: { org_id: o.id, id: party, kind: 'person', name: `RLS matrix employee ${tag()}` } },
+          {
+            table: 'ludy_finance.expense_claim',
+            values: {
+              org_id: o.id,
+              id: claim,
+              party_id: party,
+              kind: 'direct_reimbursement',
+              claim_date: '2026-10-15',
+              title: 'RLS matrix expense claim',
+              total_net: '1000000',
+              total_vat: '100000',
+              total_amount: '1100000',
+              delta_amount: '0',
+              delta_mode: 'none',
+              payout_account: '1111',
+              has_vat_non_cash_risk: 'false',
+              has_missing_invoice: 'false',
+              ly_flags: '[]',
+              status: 'draft',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          claim_id: claim,
+          line_no: 1,
+          expense_date: '2026-10-15',
+          description: 'RLS matrix expense line',
+          expense_account: '6422',
+          amount_net: '1000000',
+          vat_amount: '100000',
+          vat_deductible: 'true',
+          total: '1100000',
+          payment_method: 'cash',
+          vat_non_cash_risk: 'false',
+          missing_vat_invoice: 'false',
+        },
+      };
+    },
   },
   // #7986 (Wave 66c, step 0; Refs #7895): org-scoped custom Excel export template (Fast, Bravo, or user profile).
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (sheet_name, etc.), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
@@ -4737,6 +4857,68 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #10100 (Wave 5C-A1, Step 0; Refs #10099): recurring sales invoice schedule per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity). Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_sales_invoice': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix recurring sales ${tag()}`,
+        status: 'active',
+        cadence: 'monthly',
+        day_of_month: 5,
+        start_date: '2026-10-01',
+        next_run_on: '2026-10-05',
+        currency: 'VND',
+        buyer_kind: 'consumer',
+        buyer_name: 'RLS Matrix Buyer',
+        lines: JSON.stringify([{ description: 'Monthly retainer', quantity: '1', unit_price: '1000000', vat_rate: '10%' }]),
+        created_by: o.owner,
+      },
+    }),
+  },
+  // #10100 (Wave 5C-A1, Step 0; Refs #10099): idempotent execution log of a recurring sales invoice schedule per billing period.
+  // Takes its schedule's legal entity via b_legal_entity and seeds its parent recurring_sales_invoice. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.recurring_sales_invoice_run': {
+    update: { set: 'status = status', blindSet: "status = 'generated'" },
+    make: (o) => {
+      const schedule = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_finance.recurring_sales_invoice',
+            values: {
+              org_id: o.id,
+              id: schedule,
+              name: `RLS matrix recurring sales ${tag()}`,
+              status: 'active',
+              cadence: 'monthly',
+              day_of_month: 5,
+              start_date: '2026-10-01',
+              next_run_on: '2026-10-05',
+              currency: 'VND',
+              buyer_kind: 'consumer',
+              buyer_name: 'RLS Matrix Buyer',
+              lines: JSON.stringify([{ description: 'Monthly retainer', quantity: '1', unit_price: '1000000', vat_rate: '10%' }]),
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          schedule_id: schedule,
+          billing_period: '2026-10',
+          run_date: '2026-10-05',
+          trigger_kind: 'manual',
+          status: 'generated',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #2512: a name a source uses for an item (a purchase line's description, a marketplace SKU); it takes its item's entity, and the item is seeded with it.
   'ludy_finance.stock_alias': {
@@ -9028,6 +9210,81 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Projects Wave 31B Slice 1 (#10092): reusable SOP playbooks under #2604 project_visibility + user/system read + project_owner_write_allowed (or org admin when project_id IS NULL); lands in PENDING_TABLES before its migration.
+  'ludy_projects.sop_playbook': {
+    update: { set: 'name = name', blindSet: "name = 'RLS matrix playbook'" },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      return {
+        setup: [{ table: 'ludy_projects.project', values: project }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          project_id: project.id,
+          name: `RLS matrix playbook ${tag()}`,
+          cadence: 'manual',
+          schedule_config: '{}',
+          steps: JSON.stringify([
+            {
+              title: 'RLS step 1',
+              description: null,
+              defaultAssigneePositionId: null,
+              relativeWorkingDays: 1,
+              checklistItems: [],
+            },
+          ]),
+          active: 'true',
+          created_by: o.owner,
+        },
+      };
+    },
+  },
+  // Projects Wave 31B Slice 1 (#10092): idempotent SOP playbook execution runs under #2604 project_visibility + user/system read + project_owner_write_allowed; lands in PENDING_TABLES before its migration.
+  'ludy_projects.sop_playbook_run': {
+    update: { set: 'done_task_count = done_task_count', blindSet: 'done_task_count = 0' },
+    make: (o) => {
+      const project = projectsProjectRow(o);
+      const playbookId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_projects.project', values: project },
+          {
+            table: 'ludy_projects.sop_playbook',
+            values: {
+              org_id: o.id,
+              id: playbookId,
+              project_id: project.id,
+              name: `RLS matrix playbook ${tag()}`,
+              cadence: 'manual',
+              schedule_config: '{}',
+              steps: JSON.stringify([
+                {
+                  title: 'RLS step 1',
+                  description: null,
+                  defaultAssigneePositionId: null,
+                  relativeWorkingDays: 1,
+                  checklistItems: [],
+                },
+              ]),
+              active: 'true',
+              created_by: o.owner,
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          playbook_id: playbookId,
+          run_key: `rls-run-${tag()}`,
+          target_project_id: project.id,
+          status: 'running',
+          task_count: 1,
+          done_task_count: 0,
+          late_task_count: 0,
+        },
+      };
+    },
+  },
   // Projects Software Core Slice 2 (#6290 / #6338 Step 0 / #6340, ADR-0064): isolated per-task attachment metadata (BlobStore key projects/<org_id>/<id>, never ludy_kernel.file); lands in PENDING_TABLES before its migration.
   'ludy_projects.task_attachment': {
     make: (o) => {
@@ -12310,6 +12567,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
               ...('label' in baseRow ? { label: `RLS label ${tag()}` } : {}),
               ...('key' in baseRow ? { key: `cf_${tag()}` } : {}),
               ...('slug' in baseRow ? { slug: `ch-${tag()}` } : {}),
+              ...('run_key' in baseRow ? { run_key: `rls-run-${tag()}` } : {}),
               ...('hook_key_hash' in baseRow ? { hook_key_hash: hex64() } : {}),
               ...('user_id' in baseRow ? { user_id: actorUserId } : {}),
               ...('author_user_id' in baseRow ? { author_user_id: actorUserId } : {}),

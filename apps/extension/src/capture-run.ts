@@ -31,6 +31,7 @@ const HEARTBEAT_MS = 30_000;
 const AUDIO_BITS_PER_SECOND = 64_000;
 const VIDEO_BITS_PER_SECOND = 1_500_000;
 const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1_500;
+const STOP_EVENT_TIMEOUT_MS = 5_000;
 
 interface RecorderAttempt {
   mimeType: string | undefined;
@@ -85,6 +86,8 @@ export interface CaptureDeps {
   // The microphone, or null when the member did not allow it.
   getMicStream(): Promise<MediaStream | null>;
   now(): number;
+  // Max wait for MediaRecorder's 'stop' event before forcing teardown and upload (default 5000 ms).
+  stopTimeoutMs?: number;
 }
 
 export const browserDeps = (): CaptureDeps => ({
@@ -145,7 +148,30 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const plan = capturePlan({ streamId: params.streamId, keepVideo: params.keepVideo, isTypeSupported });
   const client = deps.client(params.address, params.token);
   const clock = createClock();
+  const stopTimeoutMs =
+    typeof deps.stopTimeoutMs === 'number' && Number.isFinite(deps.stopTimeoutMs)
+      ? Math.max(0, deps.stopTimeoutMs)
+      : STOP_EVENT_TIMEOUT_MS;
   const cleanups: Array<() => void> = [];
+  const stopStreamTracks = (mediaStream: { getTracks?: () => Array<{ stop(): void }> } | null | undefined): void => {
+    if (typeof mediaStream?.getTracks !== 'function') return;
+    for (const track of mediaStream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // Ignore track teardown errors.
+      }
+    }
+  };
+  const runCleanups = (): void => {
+    for (const cleanup of cleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch {
+        // Ignore device cleanup errors.
+      }
+    }
+  };
   let effectiveKind: RecordingKind = plan.kind;
   let attempts: RecorderAttempt[] = buildRecorderAttempts(plan.mimeCandidates, effectiveKind);
   let selectedAttemptIndex = 0;
@@ -169,53 +195,74 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   const prepared = await prepareCapture<MediaStream & { getTracks(): MediaStreamTrack[] }, MediaRecorder>({
     openStore: async () => void (await deps.store.list(params.orgId)),
     async getStream() {
-      const tab = await deps.getTabStream(plan.tabConstraints);
-      // The tab's own tracks end when the tab is closed or its capture is taken away; the mix below would keep recording silence.
-      for (const track of tab.getTracks()) track.addEventListener?.('ended', () => fireLost('tab_closed'));
-      const mic = await deps.getMicStream();
-      micMissing = mic === null;
-      micTracks = (mic?.getAudioTracks() ?? []) as Array<{ enabled?: boolean }>;
-      // The tab goes quiet for the member when captured; it is played again through the mix's context.
-      const context = new AudioContext();
-      const mix = context.createMediaStreamDestination();
-      if (tab.getAudioTracks().length > 0) {
-        const source = context.createMediaStreamSource(tab);
-        source.connect(mix);
-        source.connect(context.destination);
-      }
-      if (mic) context.createMediaStreamSource(mic).connect(mix);
-      cleanups.push(() => {
-        for (const stream of [tab, mic]) for (const track of stream?.getTracks() ?? []) track.stop();
-        void context.close();
-      });
-      if (context.state === 'suspended' && typeof context.resume === 'function') {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const outcome = await Promise.race([
-          context.resume().then(
-            () => 'resumed' as const,
-            () => 'rejected' as const,
-          ),
-          new Promise<'timeout'>((resolve) => {
-            timer = setTimeout(() => resolve('timeout'), AUDIO_CONTEXT_RESUME_TIMEOUT_MS);
-          }),
-        ]);
-        clearTimeout(timer);
-        if (outcome === 'rejected' || (outcome === 'timeout' && context.state === 'suspended')) {
-          throw new Error('AudioContext resume failed');
+      try {
+        const tab = await deps.getTabStream(plan.tabConstraints);
+        cleanups.push(() => stopStreamTracks(tab));
+        // The tab's own tracks end when the tab is closed or its capture is taken away; the mix below would keep recording silence.
+        for (const track of tab.getTracks()) track.addEventListener?.('ended', () => fireLost('tab_closed'));
+        const rawMic = await deps.getMicStream();
+        const rawMicAudioTracks =
+          rawMic && typeof rawMic.getAudioTracks === 'function' ? rawMic.getAudioTracks() : [];
+        let mic: MediaStream | null = null;
+        if (rawMic && rawMicAudioTracks.length > 0) {
+          mic = rawMic;
+          cleanups.push(() => stopStreamTracks(mic));
+          micMissing = false;
+          micTracks = rawMicAudioTracks as Array<{ enabled?: boolean }>;
+        } else {
+          if (rawMic) stopStreamTracks(rawMic);
+          micMissing = true;
+          micTracks = [];
         }
-      }
-      const videoTracks = plan.kind === 'video' ? tab.getVideoTracks() : [];
-      if (plan.kind === 'video' && videoTracks.length === 0) {
-        // Never construct a video MediaRecorder with zero video tracks; fall back to audio when audio exists, else fail as 'device'.
-        if (tab.getAudioTracks().length === 0 && micTracks.length === 0) {
-          throw new Error('no tab audio or video tracks');
+        // The tab goes quiet for the member when captured; it is played again through the mix's context.
+        const context = new AudioContext();
+        cleanups.push(() => {
+          try {
+            void Promise.resolve(context.close()).catch(() => undefined);
+          } catch {
+            // Ignore AudioContext close errors.
+          }
+        });
+        const mix = context.createMediaStreamDestination();
+        cleanups.push(() => stopStreamTracks(mix.stream));
+        if (tab.getAudioTracks().length > 0) {
+          const source = context.createMediaStreamSource(tab);
+          source.connect(mix);
+          source.connect(context.destination);
         }
-        effectiveKind = 'audio';
-        videoMissing = true;
-        attempts = buildRecorderAttempts(recorderMimeCandidates(isTypeSupported, 'audio'), 'audio');
+        if (mic) context.createMediaStreamSource(mic).connect(mix);
+        if (context.state === 'suspended' && typeof context.resume === 'function') {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const outcome = await Promise.race([
+            context.resume().then(
+              () => 'resumed' as const,
+              () => 'rejected' as const,
+            ),
+            new Promise<'timeout'>((resolve) => {
+              timer = setTimeout(() => resolve('timeout'), AUDIO_CONTEXT_RESUME_TIMEOUT_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          if (outcome === 'rejected' || (outcome === 'timeout' && context.state === 'suspended')) {
+            throw new Error('AudioContext resume failed');
+          }
+        }
+        const videoTracks = plan.kind === 'video' ? tab.getVideoTracks() : [];
+        if (plan.kind === 'video' && videoTracks.length === 0) {
+          // Never construct a video MediaRecorder with zero video tracks; fall back to audio when audio exists, else fail as 'device'.
+          if (tab.getAudioTracks().length === 0 && micTracks.length === 0) {
+            throw new Error('no tab audio or video tracks');
+          }
+          effectiveKind = 'audio';
+          videoMissing = true;
+          attempts = buildRecorderAttempts(recorderMimeCandidates(isTypeSupported, 'audio'), 'audio');
+        }
+        // A video track exists only when the plan asked the tab for one and the browser supplied it.
+        return new MediaStream([...mix.stream.getAudioTracks(), ...videoTracks]);
+      } catch (err) {
+        runCleanups();
+        throw err;
       }
-      // A video track exists only when the plan asked the tab for one and the browser supplied it.
-      return new MediaStream([...mix.stream.getAudioTracks(), ...videoTracks]);
     },
     createMeeting: async () => {
       createdMeetingId = (
@@ -274,9 +321,16 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     unmounted: () => false,
   });
   if (prepared.status !== 'ready') {
-    for (const cleanup of cleanups) cleanup();
-    // The meeting was made but the recorder never started: its recording ended (best effort, so the app's chip never waits for it).
-    if (createdMeetingId !== null) await client.recordingStopped({ meetingId: createdMeetingId, reason: 'unknown', lengthSeconds: 0 }).catch(() => undefined);
+    runCleanups();
+    // The meeting was made but the recorder never started: release the server capture lock and mark the recording ended (best effort, so immediate retry is not blocked for 90s and the app's chip never waits for it).
+    if (createdMeetingId !== null) {
+      try {
+        void Promise.resolve(client.captureHeartbeat({ meetingId: createdMeetingId, end: true })).catch(() => undefined);
+      } catch {
+        // Ignore best-effort heartbeat lock release errors.
+      }
+      await client.recordingStopped({ meetingId: createdMeetingId, reason: 'unknown', lengthSeconds: 0 }).catch(() => undefined);
+    }
     if (prepared.status === 'failed' && prepared.reason === 'setup' && prepared.error instanceof LudyError && prepared.error.code === 'CONSENT_METHOD_NOT_ALLOWED') return { ok: false, reason: 'consentPolicy' };
     // Another capture of this call exists (ADR-0055 slice 1, #4123): no meeting was made, and the person is told which kind of client holds it and since when.
     if (prepared.status === 'failed' && prepared.reason === 'setup' && prepared.error instanceof LudyError && prepared.error.code === 'CAPTURE_ALREADY_RUNNING') {
@@ -374,22 +428,14 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         }
       }
     }
-    for (const track of stream.getTracks()) {
-      try {
-        track.stop();
-      } catch {
-        // Ignore track teardown errors on failed start.
-      }
-    }
-    for (const cleanup of cleanups) {
-      try {
-        cleanup();
-      } catch {
-        // Ignore device cleanup errors on failed start.
-      }
-    }
+    stopStreamTracks(stream);
+    runCleanups();
     await deps.store.remove(activeWriter.meta().id).catch(() => undefined);
-    void client.captureHeartbeat({ meetingId, end: true }).catch(() => undefined);
+    try {
+      void Promise.resolve(client.captureHeartbeat({ meetingId, end: true })).catch(() => undefined);
+    } catch {
+      // Ignore best-effort heartbeat lock release errors.
+    }
     await client.recordingStopped({ meetingId, reason: 'unknown', lengthSeconds: 0 }).catch(() => undefined);
     return { ok: false, reason: 'setup' };
   };
@@ -473,6 +519,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     return cleanupFailedStart();
   }
   const recorder = activeRecorder;
+  const recorderState = (): string => recorder.state;
+  const isStoppingOrInactive = (): boolean => stopRequested || stopInFlight !== null || recorder.state === 'inactive';
   // The capture tells the server it is alive; an answer of "not open" (another capture took the call over after a long silence) never stops this recording, and a failed beat is only missed.
   const heartbeat = setInterval(() => void client.captureHeartbeat({ meetingId }).catch(() => undefined), HEARTBEAT_MS);
   // Live notes: never fails the recording; null when not ticked or when the live recorder cannot start.
@@ -481,6 +529,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     makeRecorder: () => createBrowserLiveRecorder(stream),
     send: (piece) => client.sendLiveChunk({ meetingId, ...piece }),
     now: () => deps.now(),
+    ...(deps.stopTimeoutMs !== undefined ? { stopGraceMs: stopTimeoutMs } : {}),
   });
   return {
     ok: true,
@@ -492,37 +541,78 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       elapsedMs: () => clock.elapsedMs(deps.now()),
       isPaused: () => paused,
       async pause() {
-        if (stopRequested || stopInFlight !== null || recorder.state === 'inactive') {
-          return { paused, elapsedMs: clock.elapsedMs(deps.now()) };
+        if (isStoppingOrInactive()) {
+          paused = false;
+          return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
         }
         if (!paused) {
           const nowTs = deps.now();
+          if (recorderState() === 'recording' && typeof recorder.pause === 'function') {
+            try {
+              recorder.pause();
+            } catch (err) {
+              if (recorderState() === 'inactive') {
+                paused = false;
+                clock.pause(nowTs);
+                return { paused: false, elapsedMs: clock.elapsedMs(nowTs) };
+              }
+              if (recorderState() !== 'paused') {
+                paused = false;
+                throw err;
+              }
+            }
+          }
+          if (isStoppingOrInactive()) {
+            paused = false;
+            return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
+          }
           paused = true;
           clock.pause(nowTs);
           for (const track of micTracks) {
             if ('enabled' in track) track.enabled = false;
           }
-          if (recorder.state === 'recording' && typeof recorder.pause === 'function') {
-            recorder.pause();
-          }
           live?.pause();
           await activeWriter.touch(clock.elapsedMs(nowTs)).catch(() => undefined);
+          if (isStoppingOrInactive()) {
+            paused = false;
+            return { paused: false, elapsedMs: clock.elapsedMs(deps.now()) };
+          }
         }
-        return { paused: true, elapsedMs: clock.elapsedMs(deps.now()) };
+        return { paused, elapsedMs: clock.elapsedMs(deps.now()) };
       },
       async resume() {
-        if (stopRequested || stopInFlight !== null || recorder.state === 'inactive') {
+        if (isStoppingOrInactive()) {
+          paused = false;
           const at = deps.now();
           return { paused: false, elapsedMs: clock.elapsedMs(at), resumedAt: at };
         }
         const resumedAt = deps.now();
         if (paused) {
+          if (recorderState() === 'paused' && typeof recorder.resume === 'function') {
+            try {
+              recorder.resume();
+            } catch (err) {
+              if (recorderState() === 'inactive') {
+                paused = false;
+                return { paused: false, elapsedMs: clock.elapsedMs(resumedAt), resumedAt };
+              }
+              if (recorderState() !== 'recording') {
+                paused = true;
+                for (const track of micTracks) {
+                  if ('enabled' in track) track.enabled = false;
+                }
+                throw err;
+              }
+            }
+          }
+          if (isStoppingOrInactive()) {
+            paused = false;
+            const at = deps.now();
+            return { paused: false, elapsedMs: clock.elapsedMs(at), resumedAt: at };
+          }
           paused = false;
           for (const track of micTracks) {
             if ('enabled' in track) track.enabled = true;
-          }
-          if (recorder.state === 'paused' && typeof recorder.resume === 'function') {
-            recorder.resume();
           }
           live?.resume();
           clock.resume(resumedAt);
@@ -537,7 +627,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
         if (stopInFlight) return stopInFlight;
         const task = (async () => {
           // Persist stopReason before releasing devices if still active so pre-stop IDB errors stay retryable without losing heartbeats or device guards (#4725).
-          if (recorder.state !== 'inactive') {
+          if (recorderState() !== 'inactive') {
             await activeWriter.markStopped(stopReason ?? 'user');
           } else {
             warnMarkStoppedRetry = true;
@@ -552,34 +642,46 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
           try {
             // The capture is over now, not 90 seconds from now, so a new recording of the call is not refused by this one. Sent and not waited for: a stalled network must never hold up the stop or the upload.
             clearInterval(heartbeat);
-            void client.captureHeartbeat({ meetingId, end: true }).catch(() => undefined);
+            try {
+              void Promise.resolve(client.captureHeartbeat({ meetingId, end: true })).catch(() => undefined);
+            } catch {
+              // Ignore best-effort heartbeat lock release errors.
+            }
             clock.pause(deps.now());
-            // The live recorder stops first and its last piece is taken before the devices are released; always release tracks even if halt/stopped rejects (#4725).
+            // The live recorder stops first and its last piece is taken before the devices are released; always release tracks even if halt/stopped rejects or times out (#4725, #9934).
             try {
               await live?.halt().catch(() => undefined);
-              if (recorder.state !== 'inactive') {
+              let waitForStopEvent = false;
+              if (recorderState() !== 'inactive') {
                 try {
                   recorder.stop();
+                  waitForStopEvent = true;
                 } catch {
-                  // Already stopped or inactive.
+                  // Already stopped or inactive: do not wait for a 'stop' event that will never fire.
+                  resolveStopped();
+                }
+              } else {
+                resolveStopped();
+              }
+              if (waitForStopEvent) {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                  await Promise.race([
+                    stopped.catch(() => undefined),
+                    new Promise<void>((resolve) => {
+                      timer = setTimeout(resolve, stopTimeoutMs);
+                    }),
+                  ]);
+                } finally {
+                  clearTimeout(timer);
+                  resolveStopped();
                 }
               }
-              await stopped.catch(() => undefined);
             } finally {
-              for (const track of stream.getTracks()) {
-                try {
-                  track.stop();
-                } catch {
-                  // Ignore track teardown errors after stopping.
-                }
-              }
-              for (const cleanup of cleanups) {
-                try {
-                  cleanup();
-                } catch {
-                  // Ignore device cleanup errors after stopping.
-                }
-              }
+              stopStreamTracks(stream);
+              runCleanups();
+              activeRecorder = null;
+              recorder.ondataavailable = null;
             }
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
             await activeWriter.touch(clock.elapsedMs(deps.now())).catch(() => undefined);
@@ -624,12 +726,18 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
   try {
     const recording = await assembleRecording(deps.store, meta);
     if (!recording) {
-      await deps.store.remove(meta.id);
+      await deps.store.remove(meta.id).catch(() => undefined);
       await reportEnded(client, meta);
       return { ok: false, message: 'Không có âm thanh nào được lưu' };
     }
     await client.uploadMedia({ meetingId: meta.meetingId, kind: meta.kind, file: recording.file, lengthSeconds: recording.lengthSeconds, uploads, ...stopReasonOf(meta) });
-    await deps.store.remove(meta.id);
+    try {
+      await deps.store.remove(meta.id);
+    } catch (error) {
+      console.warn('[clipper] post-upload local store cleanup failed', {
+        name: error instanceof Error ? error.name : typeof error,
+      });
+    }
     return { ok: true };
   } catch (error) {
     // The copy stays on the device for a retry, but the recording itself is over.

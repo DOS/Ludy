@@ -75,7 +75,7 @@ describe('MisaAmisConnectionsCard', () => {
     expect(labelMatch?.[0]).toContain('font-normal');
     expect(html).toMatch(new RegExp(`<input[^>]*id="${id}"[^>]*type="password"|<input[^>]*type="password"[^>]*id="${id}"`));
     expect(html).not.toContain('placeholder=');
-    expect(html).toContain('autoComplete="off"');
+    expect(html).toContain('autoComplete="new-password"');
     expect(html).not.toMatch(/<input[^>]*value="[^"]/);
     expect(html).toContain('never shown again');
     // One entity: nothing to choose.

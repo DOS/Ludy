@@ -7,6 +7,7 @@
 // Layout (#3582, #7335, DESIGN.md 3.4 and 5.3): full-bleed edge-to-edge split pane from xl with search and filters integrated at the top of the left triage column
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { toast } from '../lib/toast.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationDetail, type ConversationStatus } from '@ludy/kernel-contract';
@@ -41,7 +42,7 @@ import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, rollbackOptimisticConversationAssignee, rollbackOptimisticConversationStatus, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
-import { activeOrg } from './conversation-drafts.tsx';
+import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
 import { ContactPanel } from './conversation-contact-panel.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
@@ -71,13 +72,16 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
   const hint = available ? t('availableHint') : t('awayHint');
   const change = async (next: boolean) => {
     if (busy) return;
+    const org = activeOrg();
+    const orgEpoch = activeOrgEpoch();
     setBusy(true);
     setFailed(null);
     try {
       await client.conversations.setAvailability({ status: next ? 'available' : 'away' });
+      if (!isSameOrgEpoch(org, orgEpoch)) return;
       await queryClient.invalidateQueries({ queryKey: orpc.conversations.availability.key() });
     } catch (error) {
-      setFailed(error);
+      if (isSameOrgEpoch(org, orgEpoch)) setFailed(error);
     } finally {
       setBusy(false);
     }
@@ -807,8 +811,13 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     onSearch(withSearch(search, { c: undefined, ...next }));
   };
   const invalidateInbox = () => void queryClient.invalidateQueries({ queryKey: orpc.conversations.key() });
-  const finishBulk = (kind: BulkFeedback['kind'], res: ConversationBulkResult, expectedOrg: string | null) => {
-    if (expectedOrg !== activeOrg()) return;
+  const finishBulk = (
+    kind: BulkFeedback['kind'],
+    res: ConversationBulkResult,
+    expectedOrg: string | null | undefined,
+    expectedEpoch: number | undefined,
+  ) => {
+    if (expectedOrg !== undefined && !isSameOrgEpoch(expectedOrg, expectedEpoch)) return;
     setBulkError(null);
     setBulkFeedback({ kind, done: res.done.length, skipped: res.skipped.length });
     setSelectedIds(new Set());
@@ -828,11 +837,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           res.skipped.map((s) => s.conversationId),
         );
       }
-      finishBulk(vars.action, res, context?.optimistic.org ?? activeOrg());
+      finishBulk(vars.action, res, context?.optimistic.org, context?.optimistic.orgEpoch);
     },
     onError: (err, _vars, context) => {
-      if (context && context.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       rollbackOptimisticConversationStatus(context?.optimistic);
+      toast(errorMessage(err), 'error');
       setBulkError(err);
     },
   });
@@ -849,11 +859,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           res.skipped.map((s) => s.conversationId),
         );
       }
-      finishBulk('assign', res, context?.optimistic.org ?? activeOrg());
+      finishBulk('assign', res, context?.optimistic.org, context?.optimistic.orgEpoch);
     },
     onError: (err, _vars, context) => {
-      if (context && context.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       rollbackOptimisticConversationAssignee(context?.optimistic);
+      toast(errorMessage(err), 'error');
       setBulkError(err);
     },
   });
@@ -863,7 +874,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       optimistic: await applyOptimisticConversationStatus([conversationId], 'resolve', userId),
     }),
     onSuccess: (_res, conversationId, context) => {
-      if (context && context.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       setBulkError(null);
       setSelectedIds((prev) => {
         if (!prev.has(conversationId)) return prev;
@@ -874,8 +885,9 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       invalidateInbox();
     },
     onError: (err, _conversationId, context) => {
-      if (context && context.optimistic.org !== activeOrg()) return;
+      if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
       rollbackOptimisticConversationStatus(context?.optimistic);
+      toast(errorMessage(err), 'error');
       setBulkError(err);
     },
   });

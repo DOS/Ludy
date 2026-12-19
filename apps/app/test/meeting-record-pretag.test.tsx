@@ -239,15 +239,6 @@ function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
 }
 
-function tickConsentCheckbox(container: FakeDomNode): void {
-  const root = container.querySelector('#record-consent-agreed');
-  if (!root) throw new Error('Consent checkbox not found');
-  const input = root.tagName === 'INPUT' ? root : root.parentNode?.querySelectorAll('input').find((el) => el.type === 'checkbox');
-  if (!input) throw new Error('Consent checkbox input not found');
-  input.checked = true;
-  input.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-}
-
 async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
   for (let i = 0; i < maxAttempts; i += 1) {
     if (predicate()) return;
@@ -372,13 +363,14 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
     await waitUntil(() => (container.querySelector('[data-testid="record-context-party"]')?.querySelectorAll('option').length ?? 0) >= 3, 'parties loaded');
     await waitUntil(() => (container.querySelector('[data-testid="record-context-deal"]')?.querySelectorAll('option').length ?? 0) >= 3, 'deals loaded');
 
+    // Default standard policy hides consent controls and allows 1-click start sending told_at_start (#9908).
+    expect(container.querySelector('#record-consent-method')).toBeNull();
+    expect(container.querySelector('#record-consent-agreed')).toBeNull();
     await act(async () => {
       typeInput(container.querySelector('#record-title')!, 'Gặp khách hàng Minh Khang');
       setSelectValue(container.querySelector('[data-testid="record-context-project"]')!, PROJECT_2);
       setSelectValue(container.querySelector('[data-testid="record-context-party"]')!, PARTY_1);
       setSelectValue(container.querySelector('[data-testid="record-context-deal"]')!, DEAL_1);
-      setSelectValue(container.querySelector('#record-consent-method')!, 'told_at_start');
-      tickConsentCheckbox(container);
     });
 
     const startBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.meetings.record.start);
@@ -393,6 +385,7 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
     expect(state.startCalls).toHaveLength(1);
     expect(state.startCalls[0]).toMatchObject({
       title: 'Gặp khách hàng Minh Khang',
+      consentMethod: 'told_at_start',
       projectId: PROJECT_2,
       partyId: PARTY_1,
       dealId: DEAL_1,
@@ -462,8 +455,6 @@ describe('MeetingRecordPage context pre-tagging (#8913)', () => {
     // Uploading omits hidden CRM prefill IDs while keeping enabled projectId.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="record-mode-upload"]')!);
-      setSelectValue(container.querySelector('#record-consent-method')!, 'in_invite');
-      tickConsentCheckbox(container);
     });
     const fileInput = container.querySelector('[data-testid="record-upload-audio"]')!;
     (fileInput as unknown as { files: File[] }).files = [new File(['bytes'], 'note.mp3', { type: 'audio/mpeg' })];

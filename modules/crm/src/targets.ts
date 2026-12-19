@@ -551,6 +551,7 @@ export const salesTargetProgress = defineQuery({
         FROM ludy_kernel.tenant_member m
         WHERE m.org_id = ${ctx.orgId}::uuid
         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, m.user_id ASC
+        LIMIT 500
       `.execute(ctx.trx),
     ]);
 

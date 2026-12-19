@@ -244,7 +244,7 @@ function ConnectorFormDialog({
               <Input
                 id={`${formId}-key`}
                 type="password"
-                autoComplete="off"
+                autoComplete="new-password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={

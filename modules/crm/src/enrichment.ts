@@ -434,6 +434,8 @@ async function computePreviewBatch(
   }
 
   // Batch load newest inbound messages per party (bounded to 10 per party, under caller RLS and erased-identity guard).
+  // Keep right(..., 1500) + body_len for messagesByParty (profile-suggest / taxCodesIn) on bodies > 16,000 chars;
+  // sigMessagesByParty uses only the contiguous head prefix.
   const { rows: msgRows } = await sql<{
     party_id: string;
     id: string;
@@ -455,7 +457,7 @@ async function computePreviewBatch(
         c.sender_unverified,
         i.external_user_id,
         pg_catalog.left(COALESCE(m.body, ''), 16000) AS head,
-        pg_catalog.right(COALESCE(m.body, ''), 2000) AS tail,
+        pg_catalog.right(COALESCE(m.body, ''), 1500) AS tail,
         pg_catalog.char_length(COALESCE(m.body, ''))::int AS body_len,
         ROW_NUMBER() OVER (PARTITION BY c.party_id ORDER BY m.sent_at DESC, m.id DESC) AS rn
       FROM ludy_kernel.conversation_message m
@@ -486,7 +488,7 @@ async function computePreviewBatch(
       id: m.id,
       conversationId: m.conversation_id,
       head: m.head.slice(0, 2000),
-      tail: m.body_len > 2000 ? m.tail.slice(-1500) : '',
+      tail: m.body_len > 2000 ? m.tail : '',
     });
 
     let sigList = sigMessagesByParty.get(canonId);

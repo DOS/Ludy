@@ -517,6 +517,140 @@ describe('recording hotkeys lifecycle manager (#9122)', () => {
       failures: [],
     });
   });
+
+  it('catches sync throws and async rejections for bookmark, note, and pause without deadlocking pause (#10029)', async () => {
+    const reg = fakeShortcutRegistry();
+    const logs: string[] = [];
+    const succeeded: string[] = [];
+    let bookmarkCalls = 0;
+    let noteCalls = 0;
+    let pauseCalls = 0;
+
+    const manager = createRecordingHotkeysManager({
+      shortcut: reg.adapter,
+      log: (message) => logs.push(message),
+      handlers: {
+        onBookmark: () => {
+          bookmarkCalls += 1;
+          if (bookmarkCalls === 1) throw new Error('bookmark sync boom');
+          if (bookmarkCalls === 2) return Promise.reject(new Error('bookmark async boom'));
+          succeeded.push('bookmark');
+        },
+        onQuickNoteFocus: () => {
+          noteCalls += 1;
+          if (noteCalls === 1) throw new Error('note sync boom');
+          if (noteCalls === 2) return Promise.reject(new Error('note async boom'));
+          succeeded.push('note');
+        },
+        onTogglePause: () => {
+          pauseCalls += 1;
+          if (pauseCalls === 1) throw new Error('pause sync boom');
+          if (pauseCalls === 2) return Promise.reject(new Error('pause async boom'));
+          succeeded.push('pause');
+        },
+      },
+    });
+
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+
+    // 1. Synchronous throws do not escape shortcut callbacks and do not wedge pauseInFlight
+    expect(() => reg.trigger(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR)).not.toThrow();
+    expect(() => reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR)).not.toThrow();
+    expect(() => reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR)).not.toThrow();
+    expect(logs).toEqual([
+      'recording hotkey (bookmark) failed: bookmark sync boom',
+      'recording hotkey (note) failed: note sync boom',
+      'recording hotkey (pause) failed: pause sync boom',
+    ]);
+
+    // 2. Subsequent presses immediately work (including pause), and async rejections are logged cleanly
+    expect(() => reg.trigger(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR)).not.toThrow();
+    expect(() => reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR)).not.toThrow();
+    expect(() => reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR)).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(logs).toEqual([
+      'recording hotkey (bookmark) failed: bookmark sync boom',
+      'recording hotkey (note) failed: note sync boom',
+      'recording hotkey (pause) failed: pause sync boom',
+      'recording hotkey (bookmark) failed: bookmark async boom',
+      'recording hotkey (note) failed: note async boom',
+      'recording hotkey (pause) failed: pause async boom',
+    ]);
+
+    // 3. All three hotkeys remain operational after both sync throws and async rejections
+    reg.trigger(DEFAULT_RECORDING_BOOKMARK_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_NOTE_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(succeeded).toEqual(['bookmark', 'note', 'pause']);
+    expect(bookmarkCalls).toBe(3);
+    expect(noteCalls).toBe(3);
+    expect(pauseCalls).toBe(3);
+  });
+
+  it('isolates pauseInFlight across unregisterAll() so a late Recording 1 settlement cannot block or clear Recording 2 (#10029)', async () => {
+    const reg = fakeShortcutRegistry();
+    const deferred: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    const logs: string[] = [];
+
+    const manager = createRecordingHotkeysManager({
+      shortcut: reg.adapter,
+      log: (message) => logs.push(message),
+      handlers: {
+        onBookmark: () => undefined,
+        onQuickNoteFocus: () => undefined,
+        onTogglePause: () =>
+          new Promise<void>((resolve, reject) => {
+            deferred.push({ resolve, reject });
+          }),
+      },
+    });
+
+    // Recording 1 starts and triggers a slow pause
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(1);
+
+    // unregisterAll() invalidates Recording 1's pause lock immediately
+    manager.unregisterAll();
+
+    // Recording 2 starts while Recording 1's pause promise is still pending
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(2);
+
+    // Recording 1's slow pause finally resolves: must NOT clear Recording 2's active pause lock
+    deferred[0]!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(2);
+
+    // Recording 2's pause finishes: subsequent pause press now runs cleanly
+    deferred[1]!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(3);
+
+    // Transitioning to idle via sync() also resets pause generation, and a late rejection cannot clear Recording 3's lock
+    manager.sync({ signedIn: true, phase: 'idle', config: baseConfig });
+    manager.sync({ signedIn: true, phase: 'recording', config: baseConfig });
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(4);
+
+    deferred[2]!.reject(new Error('stale session pause failed'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(logs).toEqual(['recording hotkey (pause) failed: stale session pause failed']);
+
+    // Recording 3's pause is still in flight, so duplicate trigger must remain blocked
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(4);
+
+    deferred[3]!.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reg.trigger(DEFAULT_RECORDING_PAUSE_ACCELERATOR);
+    expect(deferred).toHaveLength(5);
+  });
 });
 
 describe('recording hotkeys end-to-end capture controller + pill focus dispatch (#9122)', () => {

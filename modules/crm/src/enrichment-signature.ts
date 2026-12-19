@@ -308,41 +308,56 @@ function decodeHtmlEntities(text: string): string {
 const HIDDEN_RAW_HTML_TAGS = new Set(['script', 'style', 'noscript', 'iframe', 'object', 'title']);
 const HIDDEN_NESTED_HTML_TAGS = new Set(['template', 'svg', 'head', 'blockquote']);
 
-const INLINE_HTML_TAGS = new Set([
-  'a',
-  'abbr',
-  'b',
-  'bdi',
-  'bdo',
-  'cite',
-  'code',
-  'data',
-  'del',
-  'dfn',
-  'em',
-  'font',
-  'i',
-  'ins',
-  'kbd',
-  'label',
-  'mark',
-  'q',
-  'rp',
-  'rt',
-  'ruby',
-  's',
-  'samp',
-  'small',
-  'span',
-  'strong',
-  'sub',
-  'sup',
-  'time',
-  'tt',
-  'u',
-  'var',
-  'wbr',
+const BLOCK_LINE_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'br',
+  'caption',
+  'center',
+  'dd',
+  'details',
+  'dialog',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'html',
+  'legend',
+  'li',
+  'main',
+  'menu',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'search',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'tfoot',
+  'thead',
+  'tr',
+  'ul',
 ]);
+
+const TABLE_CELL_TAGS = new Set(['td', 'th']);
 
 type HtmlTagBoundary = {
   end: number;
@@ -621,17 +636,9 @@ function stripHtmlTagsLinear(input: string): string {
     }
 
     if (skipStack.length === 0 && !token.isDecl) {
-      if (
-        token.tagName === 'br' ||
-        token.tagName === 'hr' ||
-        (token.isClosing &&
-          (token.tagName === 'p' ||
-            token.tagName === 'div' ||
-            token.tagName === 'li' ||
-            token.tagName === 'tr'))
-      ) {
+      if (BLOCK_LINE_TAGS.has(token.tagName)) {
         out += '\n';
-      } else if (!INLINE_HTML_TAGS.has(token.tagName)) {
+      } else if (TABLE_CELL_TAGS.has(token.tagName)) {
         out += ' ';
       }
     }

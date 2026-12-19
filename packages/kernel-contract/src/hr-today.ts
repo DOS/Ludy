@@ -34,6 +34,8 @@ export const HR_ACTION_FEED_CATEGORIES = [
   'unreturned_offboarding_assets',
   'pending_pit_forms',
   'pli_01_window',
+  'shift_understaffed',
+  'overtime_cap_risk',
 ] as const;
 export type HrActionFeedCategory = (typeof HR_ACTION_FEED_CATEGORIES)[number];
 
@@ -56,6 +58,8 @@ export const HR_ACTION_FEED_ITEM_IDS = [
   'unreturned-offboarding-assets',
   'pending-pit-forms',
   'pli-01-window',
+  'shift-understaffed',
+  'overtime-cap-risk',
 ] as const;
 export type HrActionFeedItemId = (typeof HR_ACTION_FEED_ITEM_IDS)[number];
 
@@ -78,6 +82,8 @@ export const HR_ACTION_FEED_BRIEF_KEYS = [
   'unreturnedOffboardingAssets',
   'pendingPitForms',
   'pli01Window',
+  'shiftUnderstaffed',
+  'overtimeCapRisk',
 ] as const;
 export type HrActionFeedBriefKey = (typeof HR_ACTION_FEED_BRIEF_KEYS)[number];
 

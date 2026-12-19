@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
+  buildDefaultSignPricingTableSelection,
   evaluateSignPricingTable,
   parseSignPricingTableComputed,
   zSignEnvelopePulseInput,
@@ -60,13 +61,9 @@ function extractPricingTableDealValue(valueText: string | null, rawOptions: unkn
   if (!cfg.success || cfg.data.packages.length === 0) {
     return null;
   }
-  const defaultPkg = cfg.data.packages.find((p) => p.defaultSelected) ?? cfg.data.packages[0];
-  if (!defaultPkg) return null;
-  const evaluated = evaluateSignPricingTable(
-    cfg.data,
-    { packageId: defaultPkg.id, addons: {} },
-    Decimal,
-  );
+  const fallbackSelection = buildDefaultSignPricingTableSelection(cfg.data, { fallbackToFirstPackage: true });
+  if (!fallbackSelection) return null;
+  const evaluated = evaluateSignPricingTable(cfg.data, fallbackSelection, Decimal);
   if (!evaluated.ok) return null;
   return normalizePositiveDecimal(evaluated.result.grandTotal);
 }

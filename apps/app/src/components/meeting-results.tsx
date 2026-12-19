@@ -616,7 +616,7 @@ function ActionItemEditForm({
           e.preventDefault();
           e.stopPropagation();
           onCancel();
-        } else if (e.key === 'Enter' && (e.target as HTMLElement | null)?.tagName === 'INPUT') {
+        } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 && (e.target as HTMLElement | null)?.tagName === 'INPUT') {
           e.preventDefault();
           onSubmit(formRef.current);
         }

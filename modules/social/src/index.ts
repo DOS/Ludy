@@ -54,6 +54,8 @@ export * from './agent.ts';
 export * from './ideas.ts';
 export * from './bio-page.ts';
 export * from './feeds.ts';
+export * from './domain/listening.ts';
+export * from './listening.ts';
 export * from './report-schedules.ts';
 export * from './brand-voice.ts';
 export * from './watermark.ts';

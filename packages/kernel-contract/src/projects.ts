@@ -3731,6 +3731,42 @@ export const zProjectPortfolioOwnerWorkload = z.object({
 });
 export type ProjectPortfolioOwnerWorkload = z.infer<typeof zProjectPortfolioOwnerWorkload>;
 
+// Wave 29D Slice 1 & 3 (#9791, #9793, Refs #9790): Retainer enums & Portfolio row summary.
+export const PROJECT_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
+export type ProjectRetainerCadence = (typeof PROJECT_RETAINER_CADENCES)[number];
+const zProjectRetainerCadence = z.enum(PROJECT_RETAINER_CADENCES);
+
+export const PROJECT_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
+export type ProjectRetainerRolloverMode = (typeof PROJECT_RETAINER_ROLLOVER_MODES)[number];
+const zProjectRetainerRolloverMode = z.enum(PROJECT_RETAINER_ROLLOVER_MODES);
+
+const PROJECT_RETAINER_BURN_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
+export type ProjectRetainerBurnStatus = (typeof PROJECT_RETAINER_BURN_STATUSES)[number];
+const zProjectRetainerBurnStatus = z.enum(PROJECT_RETAINER_BURN_STATUSES);
+
+const PROJECT_RETAINER_RENEWAL_STATUSES = ['none', 'upcoming_30', 'urgent_7', 'expired'] as const;
+export type ProjectRetainerRenewalStatus = (typeof PROJECT_RETAINER_RENEWAL_STATUSES)[number];
+const zProjectRetainerRenewalStatus = z.enum(PROJECT_RETAINER_RENEWAL_STATUSES);
+
+export const zProjectPortfolioRetainerSummary = z.object({
+  cadence: zProjectRetainerCadence,
+  periodKey: z.string(),
+  hoursCap: z.string().nullable(),
+  carryInHours: z.string(),
+  effectiveCapHours: z.string().nullable(),
+  usedBillableHours: z.string(),
+  overageHours: z.string(),
+  burnPct: z.string().nullable(),
+  burnStatus: zProjectRetainerBurnStatus,
+  feeAmount: z.string().nullable(),
+  feeCurrency: zProjectBudgetCurrency.nullable(),
+  renewalOn: zLocalDate.nullable(),
+  daysUntilRenewal: z.number().int().nullable(),
+  renewalStatus: zProjectRetainerRenewalStatus,
+  autoRollover: z.boolean(),
+});
+export type ProjectPortfolioRetainerSummary = z.infer<typeof zProjectPortfolioRetainerSummary>;
+
 export const zProjectPortfolioItem = z.object({
   id: zId,
   name: z.string(),
@@ -3756,6 +3792,7 @@ export const zProjectPortfolioItem = z.object({
   budgetSummary: zProjectBudgetSummary.nullable(),
   marginSummary: zProjectMarginSummary.nullable().optional(),
   milestoneBillingSummary: zProjectMilestoneBillingSummary.nullable().optional(),
+  retainerSummary: zProjectPortfolioRetainerSummary.nullable().optional(),
   metaFieldValues: z.array(zProjectMetaFieldValue).optional(),
   canManage: z.boolean(),
   canWrite: z.boolean(),
@@ -4261,22 +4298,6 @@ export const zProjectExpenseDeleteResult = z.object({
 export type ProjectExpenseDeleteResult = z.infer<typeof zProjectExpenseDeleteResult>;
 
 // Wave 29D Slice 1 (#9791, Refs #9790): Retainer configuration, cycle burn & history contracts.
-export const PROJECT_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
-export type ProjectRetainerCadence = (typeof PROJECT_RETAINER_CADENCES)[number];
-const zProjectRetainerCadence = z.enum(PROJECT_RETAINER_CADENCES);
-
-export const PROJECT_RETAINER_ROLLOVER_MODES = ['none', 'carry_unused'] as const;
-export type ProjectRetainerRolloverMode = (typeof PROJECT_RETAINER_ROLLOVER_MODES)[number];
-const zProjectRetainerRolloverMode = z.enum(PROJECT_RETAINER_ROLLOVER_MODES);
-
-const PROJECT_RETAINER_BURN_STATUSES = ['none', 'healthy', 'warning_80', 'over_100'] as const;
-export type ProjectRetainerBurnStatus = (typeof PROJECT_RETAINER_BURN_STATUSES)[number];
-const zProjectRetainerBurnStatus = z.enum(PROJECT_RETAINER_BURN_STATUSES);
-
-const PROJECT_RETAINER_RENEWAL_STATUSES = ['none', 'upcoming_30', 'urgent_7', 'expired'] as const;
-export type ProjectRetainerRenewalStatus = (typeof PROJECT_RETAINER_RENEWAL_STATUSES)[number];
-const zProjectRetainerRenewalStatus = z.enum(PROJECT_RETAINER_RENEWAL_STATUSES);
-
 export const PROJECT_RETAINER_TEMPLATE_IDS_MAX = 20;
 
 const zProjectRetainerHoursCap = z
@@ -4423,3 +4444,91 @@ export const zProjectRetainerRolloverCycleResult = z.object({
   notified: z.number().int().nonnegative(),
 });
 export type ProjectRetainerRolloverCycleResult = z.infer<typeof zProjectRetainerRolloverCycleResult>;
+
+// Wave 29D Slice 3 (#9793, Refs #9790): On-demand read-only @Vy Retainer Health & Renewal Advisor.
+export const PROJECT_RETAINER_ADVISOR_PROJECTS_MAX = 20;
+
+const PROJECT_RETAINER_ADVISOR_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+] as const;
+const zProjectRetainerAdvisorState = z.enum(PROJECT_RETAINER_ADVISOR_STATES);
+export type ProjectRetainerAdvisorState = z.infer<typeof zProjectRetainerAdvisorState>;
+
+const PROJECT_RETAINER_ADVISOR_RISK_KINDS = [
+  'hours_cap_over',
+  'hours_cap_warning',
+  'renewal_expired',
+  'renewal_urgent',
+  'renewal_upcoming',
+  'cycle_unmaterialized',
+] as const;
+const zProjectRetainerAdvisorRiskKind = z.enum(PROJECT_RETAINER_ADVISOR_RISK_KINDS);
+export type ProjectRetainerAdvisorRiskKind = z.infer<typeof zProjectRetainerAdvisorRiskKind>;
+
+const zProjectRetainerAdvisorProjectFact = z.object({
+  projectId: zId,
+  name: z.string(),
+  canManage: z.boolean(),
+  cadence: zProjectRetainerCadence,
+  periodKey: z.string(),
+  startOn: zLocalDate,
+  endOn: zLocalDate,
+  milestoneMaterialized: z.boolean(),
+  hoursCap: z.string().nullable(),
+  carryInHours: z.string(),
+  effectiveCapHours: z.string().nullable(),
+  usedBillableHours: z.string(),
+  remainingHours: z.string().nullable(),
+  overageHours: z.string(),
+  burnPct: z.string().nullable(),
+  burnStatus: zProjectRetainerBurnStatus,
+  feeAmount: z.string().nullable(),
+  feeCurrency: zProjectBudgetCurrency.nullable(),
+  rolloverMode: zProjectRetainerRolloverMode,
+  autoRollover: z.boolean(),
+  renewalOn: zLocalDate.nullable(),
+  daysUntilRenewal: z.number().int().nullable(),
+  renewalStatus: zProjectRetainerRenewalStatus,
+  riskKinds: z.array(zProjectRetainerAdvisorRiskKind),
+});
+export type ProjectRetainerAdvisorProjectFact = z.infer<typeof zProjectRetainerAdvisorProjectFact>;
+
+const zProjectRetainerAdvisorCounts = z.object({
+  activeRetainerProjects: z.number().int().nonnegative(),
+  flaggedProjects: z.number().int().nonnegative(),
+  overCapCount: z.number().int().nonnegative(),
+  warningCapCount: z.number().int().nonnegative(),
+  renewalDueCount: z.number().int().nonnegative(),
+  renewalExpiredCount: z.number().int().nonnegative(),
+  unmaterializedCycleCount: z.number().int().nonnegative(),
+});
+export type ProjectRetainerAdvisorCounts = z.infer<typeof zProjectRetainerAdvisorCounts>;
+
+export const zProjectRetainerAdvisorInput = z.strictObject({
+  language: z.enum(['vi', 'en']).optional(),
+  projectId: zId.optional(),
+});
+export type ProjectRetainerAdvisorInput = z.infer<typeof zProjectRetainerAdvisorInput>;
+
+export const zProjectRetainerAdvisorResult = z.object({
+  asOfDate: zLocalDate,
+  language: z.enum(['vi', 'en']),
+  aiState: zProjectRetainerAdvisorState,
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  title: z.string(),
+  bullets: z.array(z.string()),
+  markdown: z.string(),
+  counts: zProjectRetainerAdvisorCounts,
+  projects: z.array(zProjectRetainerAdvisorProjectFact),
+  includesPrivateProjects: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectRetainerAdvisorResult = z.infer<typeof zProjectRetainerAdvisorResult>;

@@ -47,6 +47,11 @@ import { assertL1Authority, assertNotSelfApprover, resolveSelfEmployee, selfNotL
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
 import { lockOvertimeRun, syncEmployeeDraftPayrollOvertime } from './payroll-run.ts';
+import {
+  evaluateEmployeeArt107Caps,
+  evaluateLaborCodeArt107Caps,
+  loadShiftNormalHoursForEmployeeDates,
+} from './overtime-caps.ts';
 
 const OVERTIME = hrManifest.tables.ludy_hr.overtime_request;
 const HR_OVERTIME_PHYSICAL_MONTH_MAX_HOURS = 744;
@@ -182,6 +187,7 @@ function mapOvertimeView(
     monthTotal: ReturnType<typeof money>;
     dayTotal: ReturnType<typeof money>;
     yearTotal: ReturnType<typeof money>;
+    normalShiftHoursToday: ReturnType<typeof money>;
     annualCapHours: HrOvertimeAnnualCapHours;
   },
 ): HrOvertimeRequestView {
@@ -190,6 +196,15 @@ function mapOvertimeView(
   // Cap warnings describe active requests: a cancelled or rejected row keeps its totals but no warning badge (#4877).
   const terminal = row.status === 'cancelled' || row.status === 'rejected';
   const annual = evaluateAnnualOvertimeCap(totals.yearTotal, totals.annualCapHours);
+  const capEval = terminal
+    ? null
+    : evaluateLaborCodeArt107Caps({
+        normalShiftHoursToday: totals.normalShiftHoursToday,
+        existingDailyOtHours: totals.dayTotal,
+        existingMonthlyOtHours: totals.monthTotal,
+        existingAnnualOtHours: totals.yearTotal,
+        annualCapHours: totals.annualCapHours,
+      });
   return {
     id: row.id,
     employeeId: row.employee_id,
@@ -221,6 +236,7 @@ function mapOvertimeView(
     annualCapHours: totals.annualCapHours,
     nearAnnualCap: !terminal && annual.nearAnnualCap,
     exceedsAnnualCap: !terminal && annual.exceedsAnnualCap,
+    otCapWarnings: capEval ? capEval.warnings : [],
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
@@ -284,11 +300,12 @@ async function queryOvertimeViews(
   if (rows.length === 0) return [];
 
   const employeeIds = [...new Set(rows.map((r) => r.employee_id))];
+  const workDates = [...new Set(rows.map((r) => iso(r.work_date)))];
   const years = [...new Set(rows.map((r) => r.month.slice(0, 4)))].sort();
   const minMonth = `${years[0]!}-01`;
   const maxMonth = `${years[years.length - 1]!}-12`;
 
-  const [settings, activeRows] = await Promise.all([
+  const [settings, activeRows, shiftHoursMap] = await Promise.all([
     readOvertimeSettings(trx, orgId),
     trx
       .selectFrom('ludy_hr.overtime_request')
@@ -299,6 +316,7 @@ async function queryOvertimeViews(
       .where('month', '<=', maxMonth)
       .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
       .execute(),
+    loadShiftNormalHoursForEmployeeDates(trx, orgId, employeeIds, workDates),
   ]);
 
   const monthTotals = new Map<string, ReturnType<typeof money>>();
@@ -314,14 +332,16 @@ async function queryOvertimeViews(
     yearTotals.set(yKey, (yearTotals.get(yKey) ?? money(0)).plus(h));
   }
 
-  return rows.map((row) =>
-    mapOvertimeView(row, {
+  return rows.map((row) => {
+    const rowWorkDate = iso(row.work_date);
+    return mapOvertimeView(row, {
       monthTotal: monthTotals.get(`${row.employee_id}:${row.month}`) ?? money(0),
-      dayTotal: dayTotals.get(`${row.employee_id}:${iso(row.work_date)}`) ?? money(0),
+      dayTotal: dayTotals.get(`${row.employee_id}:${rowWorkDate}`) ?? money(0),
       yearTotal: yearTotals.get(`${row.employee_id}:${row.month.slice(0, 4)}`) ?? money(0),
+      normalShiftHoursToday: shiftHoursMap.get(`${row.employee_id}:${rowWorkDate}`) ?? money(0),
       annualCapHours: settings.annualCapHours,
-    }),
-  );
+    });
+  });
 }
 
 async function assertEmployeeNotErasedForRequest(
@@ -482,11 +502,19 @@ export const selfOvertimeSubmit = defineCommand({
     const dayHoursTotal = formatHoursString(dayTotalHours);
     const exceedsDailyCap = dayTotalHours.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS));
     const year = month.slice(0, 4);
-    const [settings, ytdTotals] = await Promise.all([
+    const [settings, ytdTotals, shiftHoursMap] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
       loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, year),
+      loadShiftNormalHoursForEmployeeDates(ctx.trx, ctx.orgId, [emp.id], [input.workDate]),
     ]);
     const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
+    const capEval = evaluateLaborCodeArt107Caps({
+      normalShiftHoursToday: shiftHoursMap.get(`${emp.id}:${input.workDate}`) ?? money(0),
+      existingDailyOtHours: dayTotalHours,
+      existingMonthlyOtHours: totalHours,
+      existingAnnualOtHours: ytdTotals.activeHours,
+      annualCapHours: settings.annualCapHours,
+    });
 
     await ctx.emit('hr.approval.waiting', {
       requestKind: 'overtime',
@@ -524,6 +552,7 @@ export const selfOvertimeSubmit = defineCommand({
       annualCapHours: settings.annualCapHours,
       nearAnnualCap: annualEval.nearAnnualCap,
       exceedsAnnualCap: annualEval.exceedsAnnualCap,
+      otCapWarnings: capEval.warnings,
     };
   },
 });
@@ -711,7 +740,7 @@ export const overtimeApproveL1 = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.overtime_request')
-      .select(['id', 'employee_id', 'department_id', 'status'])
+      .select(['id', 'employee_id', 'department_id', 'work_date', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.requestId)
       .forUpdate()
@@ -734,6 +763,11 @@ export const overtimeApproveL1 = defineCommand({
       { status: 'pending_final', note: input.note, now: ctx.now },
     );
 
+    const capEval = await evaluateEmployeeArt107Caps(ctx.trx, ctx.orgId, {
+      employeeId: existing.employee_id,
+      workDate: iso(existing.work_date),
+    });
+
     const noted = input.note !== undefined;
     ctx.audit({
       requestId: existing.id,
@@ -742,7 +776,12 @@ export const overtimeApproveL1 = defineCommand({
       noted,
     });
 
-    return { requestId: existing.id, status: 'pending_final', payrollRunUpdated: false };
+    return {
+      requestId: existing.id,
+      status: 'pending_final',
+      payrollRunUpdated: false,
+      ...(capEval.warnings.length > 0 ? { otCapWarnings: capEval.warnings } : {}),
+    };
   },
 });
 
@@ -923,11 +962,19 @@ export const overtimeApproveFinal = defineCommand({
     const dayHoursTotal = formatHoursString(dayTotal);
     const exceedsDailyCap = dayTotal.greaterThan(money(HR_OVERTIME_DAILY_MAX_HOURS));
     const year = existing.month.slice(0, 4);
-    const [settings, ytdTotals] = await Promise.all([
+    const [settings, ytdTotals, shiftHoursMap] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
       loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, existing.employee_id, year),
+      loadShiftNormalHoursForEmployeeDates(ctx.trx, ctx.orgId, [existing.employee_id], [targetDate]),
     ]);
     const annualEval = evaluateAnnualOvertimeCap(ytdTotals.activeHours, settings.annualCapHours);
+    const capEval = evaluateLaborCodeArt107Caps({
+      normalShiftHoursToday: shiftHoursMap.get(`${existing.employee_id}:${targetDate}`) ?? money(0),
+      existingDailyOtHours: dayTotal,
+      existingMonthlyOtHours: monthTotal,
+      existingAnnualOtHours: ytdTotals.activeHours,
+      annualCapHours: settings.annualCapHours,
+    });
     const noted = input.note !== undefined;
     ctx.audit({
       requestId: existing.id,
@@ -959,6 +1006,7 @@ export const overtimeApproveFinal = defineCommand({
       annualCapHours: settings.annualCapHours,
       nearAnnualCap: annualEval.nearAnnualCap,
       exceedsAnnualCap: annualEval.exceedsAnnualCap,
+      otCapWarnings: capEval.warnings,
     };
   },
 });
@@ -1206,7 +1254,7 @@ export const selfOvertimePreview = defineQuery({
     const month = parsed.workDate.slice(0, 7);
     const reqHours = money(parsed.hours);
 
-    const [settings, overrides, monthRows, ytdTotals] = await Promise.all([
+    const [settings, overrides, monthRows, ytdTotals, shiftHoursMap] = await Promise.all([
       readOvertimeSettings(ctx.trx, ctx.orgId),
       loadHolidayOverrides(ctx.trx, ctx.orgId, emp.legal_entity_id, parsed.workDate, parsed.workDate),
       ctx.trx
@@ -1218,6 +1266,7 @@ export const selfOvertimePreview = defineQuery({
         .where('status', 'in', ['pending_l1', 'pending_final', 'approved'])
         .execute(),
       loadEmployeeYtdOvertimeTotals(ctx.trx, ctx.orgId, emp.id, year),
+      loadShiftNormalHoursForEmployeeDates(ctx.trx, ctx.orgId, [emp.id], [parsed.workDate]),
     ]);
 
     let monthTotal = reqHours;
@@ -1239,6 +1288,13 @@ export const selfOvertimePreview = defineQuery({
 
     const projectedYtd = ytdTotals.activeHours.plus(reqHours);
     const annualEval = evaluateAnnualOvertimeCap(projectedYtd, settings.annualCapHours);
+    const capEval = evaluateLaborCodeArt107Caps({
+      normalShiftHoursToday: shiftHoursMap.get(`${emp.id}:${parsed.workDate}`) ?? money(0),
+      existingDailyOtHours: dayTotal,
+      existingMonthlyOtHours: monthTotal,
+      existingAnnualOtHours: projectedYtd,
+      annualCapHours: settings.annualCapHours,
+    });
 
     return {
       workDate: parsed.workDate,
@@ -1258,6 +1314,7 @@ export const selfOvertimePreview = defineQuery({
       percentOfCap: annualEval.percentOfCap,
       nearAnnualCap: annualEval.nearAnnualCap,
       exceedsAnnualCap: annualEval.exceedsAnnualCap,
+      otCapWarnings: capEval.warnings,
     };
   },
 });

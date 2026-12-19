@@ -7,7 +7,7 @@
 // No money and no AI part here: a person decides what to share and with whom, and the core works with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { MINUTES_LINKS_MAX, MINUTES_LINK_DAYS, type MinutesLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -63,23 +63,40 @@ function MinutesLinkSwitchCardInner({ slug }: { slug?: string | undefined }) {
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const confirmedRevokeIdRef = useRef<string | null>(null);
   const pendingRestoreIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const flipInFlightRef = useRef(false);
+  const revokeInFlightRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const getOrgFocusTarget = () => orgHeadingRef.current ?? toggleRef.current;
   const flip = useMutation({
     mutationFn: (next: boolean) => orpc.meetings.minutesLink.switch.set.call({ enabled: next }),
     onSuccess: async () => {
       // The panels of the meeting pages read the setting through their own list.
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() });
+      if (!mountedRef.current) return;
       toast(t('saved'), 'success');
+    },
+    onSettled: () => {
+      flipInFlightRef.current = false;
     },
   });
   const revoke = useMutation({
     mutationFn: (args: { meetingId: string; linkId: string }) => orpc.meetings.minutesLink.revoke.call(args),
     onError: () => void queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() }),
     onSuccess: async () => {
-      toast(tLink('revoked'), 'success');
+      if (mountedRef.current) toast(tLink('revoked'), 'success');
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.key() });
     },
+    onSettled: () => {
+      revokeInFlightRef.current = false;
+    },
   });
+  const mutationBusy = flip.isPending || revoke.isPending;
   const orgItems = orgListQuery.data?.items ?? [];
   const [orgFilter, setOrgFilter] = useState<MinutesLinkFilter>('all');
   const [orgSearch, setOrgSearch] = useState('');
@@ -119,7 +136,12 @@ function MinutesLinkSwitchCardInner({ slug }: { slug?: string | undefined }) {
                   variant="outline"
                   className="min-h-11 sm:min-h-0"
                   loading={flip.isPending}
-                  onClick={() => flip.mutate(!enabled)}
+                  disabled={mutationBusy}
+                  onClick={() => {
+                    if (flipInFlightRef.current || revokeInFlightRef.current || flip.isPending || revoke.isPending) return;
+                    flipInFlightRef.current = true;
+                    flip.mutate(!enabled);
+                  }}
                   data-testid="minutes-link-switch-toggle"
                 >
                   {enabled ? t('turnOff') : t('turnOn')}
@@ -257,7 +279,7 @@ function MinutesLinkSwitchCardInner({ slug }: { slug?: string | undefined }) {
                             </p>
                           </div>
                           <ConfirmDialog
-                            disabled={revoke.isPending}
+                            disabled={mutationBusy}
                             onOpenChange={(nextOpen) => {
                               if (nextOpen) confirmedRevokeIdRef.current = null;
                             }}
@@ -272,7 +294,7 @@ function MinutesLinkSwitchCardInner({ slug }: { slug?: string | undefined }) {
                                 size="sm"
                                 className="min-h-11 shrink-0"
                                 loading={revoke.isPending && revoke.variables?.linkId === l.id}
-                                disabled={revoke.isPending}
+                                disabled={mutationBusy}
                                 aria-label={t('orgListRevokeFor', { meeting: meetingLabel, at: f.dateTime(l.createdAt) })}
                                 data-testid="org-minutes-link-revoke"
                               />
@@ -282,8 +304,10 @@ function MinutesLinkSwitchCardInner({ slug }: { slug?: string | undefined }) {
                             description={tLink('revokeConfirmManager')}
                             confirm={tLink('revoke')}
                             onConfirm={() => {
+                              if (revokeInFlightRef.current || flipInFlightRef.current || revoke.isPending || flip.isPending) return;
                               confirmedRevokeIdRef.current = l.id;
                               pendingRestoreIdRef.current = l.id;
+                              revokeInFlightRef.current = true;
                               revoke.mutate({ meetingId: l.meetingId, linkId: l.id });
                             }}
                           >
@@ -431,10 +455,11 @@ export function MinutesLinkView({
   const createRef = useRef<HTMLButtonElement | null>(null);
   const confirmedRevokeIdRef = useRef<string | null>(null);
   const pendingRestoreIdRef = useRef<string | null>(null);
-  const pendingDismissFocusRef = useRef(false);
+  const prevMadeRef = useRef(made);
   const getPanelFocusTarget = () => (createRef.current && !createRef.current.disabled ? createRef.current : headingRef.current);
   const live = items.filter((i) => i.state === 'live').length;
   const full = live >= MINUTES_LINKS_MAX;
+  const revokeDisabled = revokingId !== null || creating;
   const counts = countMinutesLinks(items);
   const filteredItems = filterMinutesLinks(items, filter);
 
@@ -451,8 +476,9 @@ export function MinutesLinkView({
   }, [items, revokingId]);
 
   useEffect(() => {
-    if (!pendingDismissFocusRef.current || made !== null) return;
-    pendingDismissFocusRef.current = false;
+    const hadMade = prevMadeRef.current !== null;
+    prevMadeRef.current = made;
+    if (!hadMade || made !== null) return;
     if (shouldRecoverFocus()) getPanelFocusTarget()?.focus();
   }, [made]);
 
@@ -506,10 +532,7 @@ export function MinutesLinkView({
           urlRef={urlRef}
           idPrefix={idPrefix}
           onCopy={onCopy}
-          onDismiss={() => {
-            pendingDismissFocusRef.current = true;
-            onDismiss();
-          }}
+          onDismiss={onDismiss}
         />
       )}
 
@@ -576,6 +599,7 @@ export function MinutesLinkView({
                   </span>
                   {l.state === 'live' && (
                     <ConfirmDialog
+                      disabled={revokeDisabled}
                       onOpenChange={(nextOpen) => {
                         if (nextOpen) confirmedRevokeIdRef.current = null;
                       }}
@@ -584,12 +608,23 @@ export function MinutesLinkView({
                         if (!shouldRecoverFocus(true)) return false;
                         return getPanelFocusTarget() ?? true;
                       }}
-                      render={<Button variant="ghost" size="sm" className="min-h-11 sm:min-h-0" loading={revokingId === l.id} aria-label={t('revokeFor', { at: f.dateTime(l.createdAt) })} data-testid="minutes-link-revoke" />}
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 sm:min-h-0"
+                          loading={revokingId === l.id}
+                          disabled={revokeDisabled}
+                          aria-label={t('revokeFor', { at: f.dateTime(l.createdAt) })}
+                          data-testid="minutes-link-revoke"
+                        />
+                      }
                       destructive
                       title={t('revokeTitle')}
                       description={canCreate ? t('revokeConfirm') : t('revokeConfirmManager')}
                       confirm={t('revoke')}
                       onConfirm={() => {
+                        if (revokeDisabled) return;
                         confirmedRevokeIdRef.current = l.id;
                         pendingRestoreIdRef.current = l.id;
                         onRevoke(l.id);
@@ -640,37 +675,110 @@ function MinutesLinkPanelInner({
   const isAdmin = orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin';
   // A reader who is neither recorder nor owner or admin would be refused (403): the list is not even asked for.
   const list = useQuery({ ...orpc.meetings.minutesLink.list.queryOptions({ input: { meetingId } }), enabled: !manager || isAdmin });
-  const [made, setMade] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [made, setMade] = useState<{ linkId: string; url: string; expiresAt: string } | null>(null);
   const [copy, setCopy] = useState<CopyOutcome>('idle');
   const urlRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const prevMeetingIdRef = useRef(meetingId);
+  const createInFlightRef = useRef(false);
+  const revokeInFlightRef = useRef(false);
+  const copySeqRef = useRef(0);
+  const madeRef = useRef<{ linkId: string; url: string; expiresAt: string } | null>(null);
+  const seenMadeInListRef = useRef(false);
   const t = useTranslations('meetings.minutesLink');
-  const refresh = () =>
+
+  const clearMade = useCallback(() => {
+    copySeqRef.current += 1;
+    seenMadeInListRef.current = false;
+    madeRef.current = null;
+    setMade(null);
+    setCopy('idle');
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevMeetingIdRef.current === meetingId) return;
+    prevMeetingIdRef.current = meetingId;
+    clearMade();
+  }, [meetingId, clearMade]);
+
+  useEffect(() => {
+    if (!made || !list.data) return;
+    if (!list.data.enabled) {
+      clearMade();
+      return;
+    }
+    const entry = list.data.items.find((item) => item.id === made.linkId);
+    if (entry) {
+      if (entry.state === 'live') {
+        seenMadeInListRef.current = true;
+      } else {
+        clearMade();
+      }
+      return;
+    }
+    if (seenMadeInListRef.current) {
+      clearMade();
+    }
+  }, [made, list.data, clearMade]);
+
+  const refresh = (targetMeetingId: string) =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.list.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.list.queryKey({ input: { meetingId: targetMeetingId } }) }),
       queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesLink.orgList.key() }),
     ]);
   const create = useMutation({
     // The answer holds the one-time address: the cache keeps nothing of it once nobody observes the mutation.
     gcTime: 0,
-    mutationFn: () => orpc.meetings.minutesLink.create.call({ meetingId }),
-    onSuccess: async (r) => {
-      // The only time the address exists on this screen: built from the path the command answered, kept in this component only.
-      setMade({ url: minutesShareUrl(window.location.origin, r.path), expiresAt: r.expiresAt });
-      setCopy('idle');
-      await refresh();
+    mutationFn: ({ meetingId: targetMeetingId }: { meetingId: string }) =>
+      orpc.meetings.minutesLink.create.call({ meetingId: targetMeetingId }),
+    onSuccess: async (r, { meetingId: startedMeetingId }) => {
+      if (mountedRef.current && meetingIdRef.current === startedMeetingId) {
+        // The only time the address exists on this screen: built from the path the command answered, kept in this component only.
+        const nextMade = { linkId: r.linkId, url: minutesShareUrl(window.location.origin, r.path), expiresAt: r.expiresAt };
+        copySeqRef.current += 1;
+        seenMadeInListRef.current = false;
+        madeRef.current = nextMade;
+        setMade(nextMade);
+        setCopy('idle');
+      }
+      await refresh(startedMeetingId);
     },
     // A refusal (the switch went off, ten live links) is read again, so the panel shows how things stand now.
-    onError: () => void refresh(),
+    onError: (_err, { meetingId: startedMeetingId }) => void refresh(startedMeetingId),
+    onSettled: () => {
+      createInFlightRef.current = false;
+    },
   });
   const revoke = useMutation({
-    mutationFn: (linkId: string) => orpc.meetings.minutesLink.revoke.call({ meetingId, linkId }),
+    mutationFn: ({ meetingId: targetMeetingId, linkId }: { meetingId: string; linkId: string }) =>
+      orpc.meetings.minutesLink.revoke.call({ meetingId: targetMeetingId, linkId }),
     // A refusal (the link is gone, the org changed) is read again, so the list shows how things stand now.
-    onError: () => void refresh(),
-    onSuccess: async () => {
-      toast(t('revoked'), 'success');
-      // A refusal of an earlier create (ten live links) no longer stands once a link is ended.
-      create.reset();
-      await refresh();
+    onError: (_err, { meetingId: startedMeetingId }) => void refresh(startedMeetingId),
+    onSuccess: async (_data, { meetingId: startedMeetingId, linkId }) => {
+      if (mountedRef.current) {
+        toast(t('revoked'), 'success');
+        if (meetingIdRef.current === startedMeetingId) {
+          // A refusal of an earlier create (ten live links) no longer stands once a link is ended.
+          create.reset();
+          if (madeRef.current?.linkId === linkId) {
+            clearMade();
+          }
+        }
+      }
+      await refresh(startedMeetingId);
+    },
+    onSettled: () => {
+      revokeInFlightRef.current = false;
     },
   });
   // Where the address appears the keyboard goes with it, ready to copy.
@@ -685,37 +793,56 @@ function MinutesLinkPanelInner({
   return (
     <>
       {!manager && <MeetingShareCheck meetingId={meetingId} />}
-    <MinutesLinkView
-      slug={slug}
-      enabled={list.data.enabled}
-      items={list.data.items}
-      canEnable={isAdmin}
-      canCreate={!manager}
-      made={made}
-      copy={copy}
-      creating={create.isPending}
-      revokingId={revoke.isPending ? (revoke.variables ?? null) : null}
-      error={create.error ?? revoke.error}
-      urlRef={urlRef}
-      onCreate={() => create.mutate()}
-      onRevoke={(linkId) => revoke.mutate(linkId)}
-      onCopy={() => {
-        if (!made) return;
-        void copyText(made.url, {
-          clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
-          execCopy: () => {
-            urlRef.current?.select();
-            return document.execCommand('copy');
-          },
-        }).then((ok) => setCopy(ok ? 'copied' : 'failed'));
-      }}
-      onDismiss={() => {
-        create.reset();
-        setMade(null);
-        setCopy('idle');
-      }}
-      idPrefix={idPrefix}
-    />
+      <MinutesLinkView
+        slug={slug}
+        enabled={list.data.enabled}
+        items={list.data.items}
+        canEnable={isAdmin}
+        canCreate={!manager}
+        made={made}
+        copy={copy}
+        creating={create.isPending}
+        revokingId={revoke.isPending ? (revoke.variables?.linkId ?? null) : null}
+        error={create.error ?? revoke.error}
+        urlRef={urlRef}
+        onCreate={() => {
+          if (createInFlightRef.current || revokeInFlightRef.current || create.isPending || revoke.isPending) return;
+          createInFlightRef.current = true;
+          create.mutate({ meetingId });
+        }}
+        onRevoke={(linkId) => {
+          if (revokeInFlightRef.current || createInFlightRef.current || revoke.isPending || create.isPending) return;
+          revokeInFlightRef.current = true;
+          revoke.mutate({ meetingId, linkId });
+        }}
+        onCopy={() => {
+          const currentMade = madeRef.current;
+          if (!currentMade) return;
+          const seq = ++copySeqRef.current;
+          const startedMeetingId = meetingIdRef.current;
+          const isCurrentCopy = () =>
+            mountedRef.current &&
+            copySeqRef.current === seq &&
+            meetingIdRef.current === startedMeetingId &&
+            madeRef.current?.linkId === currentMade.linkId;
+          void copyText(currentMade.url, {
+            clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+            execCopy: () => {
+              if (!isCurrentCopy()) return false;
+              urlRef.current?.select();
+              return document.execCommand('copy');
+            },
+          }).then((ok) => {
+            if (!isCurrentCopy()) return;
+            setCopy(ok ? 'copied' : 'failed');
+          });
+        }}
+        onDismiss={() => {
+          create.reset();
+          clearMade();
+        }}
+        idPrefix={idPrefix}
+      />
     </>
   );
 }

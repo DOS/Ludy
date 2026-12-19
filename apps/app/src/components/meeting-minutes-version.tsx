@@ -5,7 +5,7 @@
 //   MinutesVersionPublisher  the recorder only: Vy's translation of the shared minutes (the card above, MeetingTranslation) becomes the draft they review segment by segment, edit, and
 //                            publish with one click. Nothing is published without it, and every segment needs text (the server holds a version to the whole minutes, #5784). The server holds the text to the original it was made from.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MinutesVersion, TranslationSegment, TranslationTarget } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -37,9 +37,17 @@ function isButtonFocusTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+export type PublishableSegment = { key: string; text: string };
+
+type PublishVariables = {
+  language: TranslationTarget;
+  hash: string;
+  segments: PublishableSegment[];
+};
+
 // The segments the translation run works on, in the order the server reads them (readTranslationSource): the summary, each decision, the title of each item of the shown stage.
-export function segmentsOf(original: TranslationOriginal): Array<{ key: string; text: string }> {
-  const out: Array<{ key: string; text: string }> = [];
+export function segmentsOf(original: TranslationOriginal): PublishableSegment[] {
+  const out: PublishableSegment[] = [];
   if (original.summary.trim() !== '') out.push({ key: 'summary', text: original.summary });
   original.decisions.forEach((d, i) => {
     if (d.trim() !== '') out.push({ key: `decision:${i}`, text: d });
@@ -60,7 +68,7 @@ export function draftFrom(original: TranslationOriginal, translated: readonly Tr
 }
 
 // What is sent: the segments with text, in the original's order (the server holds the order and the keys).
-export function publishable(original: TranslationOriginal, draft: Readonly<Record<string, string>>): Array<{ key: string; text: string }> {
+export function publishable(original: TranslationOriginal, draft: Readonly<Record<string, string>>): PublishableSegment[] {
   return segmentsOf(original).flatMap(({ key }) => {
     const text = (draft[key] ?? '').trim();
     return text === '' ? [] : [{ key, text }];
@@ -226,9 +234,23 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
   // Snapshot of segment keys when the user selects "Missing", so typing or clicking "Copy original" never unmounts the active textarea mid-edit.
   const [pinnedMissingKeys, setPinnedMissingKeys] = useState<readonly string[] | null>(null);
   const [origCopyNote, setOrigCopyNote] = useState('');
+  const [lastStatus, setLastStatus] = useState<'published' | 'unpublished' | null>(null);
   // The button that opened the review (or the one that took a version down) is gone when the work is done: focus goes to the card, so a keyboard user is not dropped at the top of the page.
   const box = useRef<HTMLDivElement>(null);
-  const focusBox = () => queueMicrotask(() => box.current?.focus());
+  const mountedRef = useRef(true);
+  const copySeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+    };
+  }, []);
+  const focusBox = () =>
+    queueMicrotask(() => {
+      if (mountedRef.current) box.current?.focus();
+    });
   const mine = useQuery({ ...orpc.meetings.translation.get.queryOptions({ input: { meetingId } }), staleTime: 60_000, refetchOnWindowFocus: false });
   const versions = useQuery({ ...orpc.meetings.minutesVersion.get.queryOptions({ input: { meetingId } }), staleTime: 0, refetchOnWindowFocus: false });
   // The translations of the shared stage the recorder has that are still of the text on screen.
@@ -251,24 +273,38 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
     refetchOnWindowFocus: false,
   });
   const publish = useMutation({
-    mutationFn: () => {
-      if (!activeLang || !source.data) throw new Error('not ready');
-      return orpc.meetings.minutesVersion.publish.call({ meetingId, language: activeLang, hash: source.data.hash, segments: publishable(original, draft) });
-    },
+    mutationFn: (vars: PublishVariables) =>
+      orpc.meetings.minutesVersion.publish.call({
+        meetingId,
+        language: vars.language,
+        hash: vars.hash,
+        segments: vars.segments,
+      }),
     onSuccess: () => {
       refreshVersions();
+      if (!mountedRef.current) return;
+      copySeqRef.current += 1;
+      setLastStatus('published');
       setOpen(false);
       setSegmentFilter('all');
       setPinnedMissingKeys(null);
       setOrigCopyNote('');
       focusBox();
     },
+    onSettled: () => {
+      inFlightRef.current = false;
+    },
   });
   const unpublish = useMutation({
     mutationFn: (to: TranslationTarget) => orpc.meetings.minutesVersion.unpublish.call({ meetingId, language: to }),
     onSuccess: () => {
       refreshVersions();
+      if (!mountedRef.current) return;
+      setLastStatus('unpublished');
       focusBox();
+    },
+    onSettled: () => {
+      inFlightRef.current = false;
     },
   });
   const names: Record<TranslationTarget, string> = { en: tt('names.en'), vi: tt('names.vi'), zh: tt('names.zh'), ja: tt('names.ja'), ko: tt('names.ko') };
@@ -276,14 +312,43 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
   // Wait for the published-versions query before showing the card (keeps it hidden when empty or unloaded).
   if (segments.length === 0 || !versions.data || activeLang === null) return null;
   const chosenIsPublished = chosenPublished !== null;
+  const isBusy = publish.isPending || unpublish.isPending;
   const start = () => {
+    if (inFlightRef.current || isBusy) return;
     publish.reset();
+    unpublish.reset();
+    copySeqRef.current += 1;
+    setLastStatus(null);
     setLanguage(activeLang);
     setDraft(draftForLanguage(original, activeLang, ready, published));
     setSegmentFilter('all');
     setPinnedMissingKeys(null);
     setOrigCopyNote('');
     setOpen(true);
+  };
+  const selectLanguage = (lang: TranslationTarget) => {
+    if (inFlightRef.current || isBusy) return;
+    publish.reset();
+    unpublish.reset();
+    copySeqRef.current += 1;
+    setLastStatus(null);
+    setLanguage(lang);
+    setDraft(draftForLanguage(original, lang, ready, published));
+    setSegmentFilter('all');
+    setPinnedMissingKeys(null);
+    setOrigCopyNote('');
+  };
+  const closeEditor = () => {
+    if (inFlightRef.current || isBusy) return;
+    publish.reset();
+    unpublish.reset();
+    copySeqRef.current += 1;
+    setLastStatus(null);
+    setOpen(false);
+    setSegmentFilter('all');
+    setPinnedMissingKeys(null);
+    setOrigCopyNote('');
+    focusBox();
   };
   const nothingToPublish = publishable(original, draft).length === 0;
   const missingCount = missingParts(original, draft).length;
@@ -305,7 +370,26 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
     missing: progress.missing,
     needs_review: progress.needsReview,
   };
-  const canPublish = !publish.isPending && !nothingToPublish && missingCount === 0 && Boolean(source.data);
+  const canPublish = !isBusy && !source.isFetching && !source.isError && !nothingToPublish && missingCount === 0 && Boolean(source.data);
+  const submitPublish = () => {
+    if (inFlightRef.current || !canPublish || !activeLang || !source.data) return;
+    const payload: PublishVariables = {
+      language: activeLang,
+      hash: source.data.hash,
+      segments: publishable(original, draft),
+    };
+    inFlightRef.current = true;
+    unpublish.reset();
+    setLastStatus(null);
+    publish.mutate(payload);
+  };
+  const triggerUnpublish = (to: TranslationTarget) => {
+    if (inFlightRef.current || isBusy) return;
+    inFlightRef.current = true;
+    publish.reset();
+    setLastStatus(null);
+    unpublish.mutate(to);
+  };
   const openLabel = chosenReady ? (chosenIsPublished ? t('replace') : t('review')) : chosenIsPublished ? t('editPublished') : t('writeManual');
   return (
     <div ref={box} tabIndex={-1} className="space-y-2 rounded-lg border p-3 outline-none" data-testid="minutes-version-publisher">
@@ -314,14 +398,32 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
         {published.map((v) => (
           <span key={v.language} className="inline-flex items-center gap-1 text-xs" lang={langTag(v.language)}>
             {names[v.language]}
-            <Button size="sm" variant="outline" className="max-md:min-h-11" loading={unpublish.isPending && unpublish.variables === v.language} disabled={unpublish.isPending} aria-label={`${t('unpublish')}: ${names[v.language]}`} onClick={() => unpublish.mutate(v.language)}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="max-md:min-h-11"
+              loading={unpublish.isPending && unpublish.variables === v.language}
+              disabled={isBusy}
+              aria-label={`${t('unpublish')}: ${names[v.language]}`}
+              data-testid={`minutes-version-unpublish-${v.language}`}
+              onClick={() => triggerUnpublish(v.language)}
+            >
               {t('unpublish')}
             </Button>
           </span>
         ))}
       </div>
       {!open && (
-        <Button size="sm" variant={chosenIsPublished ? 'outline' : 'default'} className="max-md:min-h-11" data-testid="minutes-version-open" onClick={start}>
+        <Button
+          type="button"
+          size="sm"
+          variant={chosenIsPublished ? 'outline' : 'default'}
+          className="max-md:min-h-11"
+          disabled={isBusy}
+          data-testid="minutes-version-open"
+          onClick={start}
+        >
           {openLabel}
         </Button>
       )}
@@ -332,14 +434,14 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
           onKeyDown={(e) => {
             if (
               (e.metaKey || e.ctrlKey) &&
-              e.key === 'Enter' &&
+              e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229 &&
               !e.repeat &&
               !isImeComposing(e) &&
               !isButtonFocusTarget(e.target) &&
               canPublish
             ) {
               e.preventDefault();
-              publish.mutate();
+              submitPublish();
             }
           }}
         >
@@ -354,14 +456,10 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
                   className={PHONE_TARGET}
                   variant={activeLang === lang ? 'default' : 'outline'}
                   aria-pressed={activeLang === lang}
+                  disabled={isBusy}
                   lang={langTag(lang)}
-                  onClick={() => {
-                    setLanguage(lang);
-                    setDraft(draftForLanguage(original, lang, ready, published));
-                    setSegmentFilter('all');
-                    setPinnedMissingKeys(null);
-                    setOrigCopyNote('');
-                  }}
+                  data-testid={`minutes-version-lang-${lang}`}
+                  onClick={() => selectLanguage(lang)}
                 >
                   {names[lang]}
                 </Button>
@@ -428,14 +526,19 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
                         data-testid={`minutes-version-copy-orig-${key}`}
                         onClick={() => {
                           if ((draft[key] ?? '').trim() === '') {
+                            copySeqRef.current += 1;
                             setDraft((d) => ({ ...d, [key]: text }));
                             setOrigCopyNote(t('copiedOriginal', { n: String(index + 1) }));
                             return;
                           }
+                          const seq = ++copySeqRef.current;
                           const clean = sanitizeShareCopyText(text);
-                          void copyInsightsText(clean).then((ok) => {
-                            setOrigCopyNote(ok ? t('copiedOriginalClipboard', { n: String(index + 1) }) : t('copyVersionFailed'));
-                          });
+                          void copyInsightsText(clean)
+                            .catch(() => false)
+                            .then((ok) => {
+                              if (!mountedRef.current || copySeqRef.current !== seq) return;
+                              setOrigCopyNote(ok ? t('copiedOriginalClipboard', { n: String(index + 1) }) : t('copyVersionFailed'));
+                            });
                         }}
                       >
                         {t('copyOriginal')}
@@ -462,7 +565,15 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
           </p>
           {source.error && <ErrorText>{errorMessage(source.error)}</ErrorText>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" className={PHONE_TARGET} loading={publish.isPending} disabled={!canPublish} onClick={() => publish.mutate()} data-testid="minutes-version-publish">
+            <Button
+              type="button"
+              size="sm"
+              className={PHONE_TARGET}
+              loading={publish.isPending}
+              disabled={!canPublish}
+              onClick={submitPublish}
+              data-testid="minutes-version-publish"
+            >
               {chosenIsPublished ? t('replace') : t('publish')}
             </Button>
             <Button
@@ -470,14 +581,9 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
               size="sm"
               variant="outline"
               className={PHONE_TARGET}
-              disabled={publish.isPending}
-              onClick={() => {
-                setOpen(false);
-                setSegmentFilter('all');
-                setPinnedMissingKeys(null);
-                setOrigCopyNote('');
-                focusBox();
-              }}
+              disabled={isBusy}
+              onClick={closeEditor}
+              data-testid="minutes-version-cancel"
             >
               {t('cancel')}
             </Button>
@@ -494,8 +600,8 @@ function MinutesVersionPublisherInner({ meetingId, original }: { meetingId: stri
       )}
       {publish.error && <ErrorText>{errorMessage(publish.error)}</ErrorText>}
       {unpublish.error && <ErrorText>{errorMessage(unpublish.error)}</ErrorText>}
-      <div role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
-        {publish.isSuccess && !open ? t('published') : unpublish.isSuccess ? t('unpublished') : null}
+      <div role="status" aria-live="polite" className="text-xs text-muted-foreground empty:hidden" data-testid="minutes-version-status">
+        {lastStatus === 'published' && !open ? t('published') : lastStatus === 'unpublished' ? t('unpublished') : null}
       </div>
     </div>
   );

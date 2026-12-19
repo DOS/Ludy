@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { HELD_STREAM_CLEANUP_TIMEOUT_MS, HELD_STREAM_FAILSAFE_MS, heldStream } from '../src/http.ts';
 import { createVideoStreamProbe, hasVideoTrack, sniffVideo, videoDurationMs } from '../src/media-probe.ts';
 import { isMediaUpload } from '../src/upload-timeouts.ts';
 
@@ -111,6 +112,183 @@ describe('isMediaUpload route timeout matching (#414)', () => {
     expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social' })).toBe(false);
     expect(isMediaUpload({ method: 'POST', url: '/api/files', headers: { 'content-type': 'video/mp4' } })).toBe(false);
     expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=document', headers: { 'content-type': 'video/mp4' } })).toBe(false);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=other&purpose=social', headers: { 'content-type': 'video/mp4' } })).toBe(false);
+    expect(isMediaUpload({ method: 'POST', url: '/api/files?purpose=social&purpose=other', headers: { 'content-type': 'video/mp4' } })).toBe(true);
     expect(isMediaUpload({ method: 'GET', url: '/api/files?purpose=social', headers: { 'content-type': 'video/mp4' } })).toBe(false);
+  });
+});
+
+describe('heldStream failsafe teardown (#9818)', () => {
+  it('invokes iterator.return() and close() before releasing the concurrency slot when the 15-minute failsafe fires on a stalled download', async () => {
+    vi.useFakeTimers();
+    try {
+      expect(HELD_STREAM_FAILSAFE_MS).toBe(15 * 60_000);
+      const events: string[] = [];
+      let pulls = 0;
+      const chunks: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              pulls += 1;
+              if (pulls === 1) return { done: false as const, value: new Uint8Array([1, 2, 3]) };
+              return new Promise<IteratorResult<Uint8Array>>(() => undefined);
+            },
+            async return() {
+              events.push('iterator.return');
+              return { done: true as const, value: undefined };
+            },
+          };
+        },
+      };
+
+      const stream = heldStream(
+        chunks,
+        () => events.push('release'),
+        async () => {
+          events.push('close');
+        },
+      );
+      const reader = stream.getReader();
+      const first = await reader.read();
+      expect(first).toEqual({ done: false, value: new Uint8Array([1, 2, 3]) });
+      expect(events).toEqual([]);
+
+      // Client stalls after reading the first chunk; advance past the 15-minute failsafe.
+      await vi.advanceTimersByTimeAsync(HELD_STREAM_FAILSAFE_MS);
+
+      expect(events).toEqual(['iterator.return', 'close', 'release']);
+      await expect(reader.read()).rejects.toMatchObject({ name: 'TimeoutError' });
+      // Subsequent cancel does not release the concurrency slot twice.
+      await reader.cancel().catch(() => undefined);
+      expect(events.filter((e) => e === 'release')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the underlying handle concurrently with iterator.return() so a pending next() unblocks before releasing the slot', async () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      let unblockNext: (() => void) | undefined;
+      async function* stalledGenerator(): AsyncGenerator<Uint8Array> {
+        try {
+          await new Promise<void>((resolve) => {
+            unblockNext = resolve;
+          });
+          yield new Uint8Array([9]);
+        } finally {
+          events.push('generator.finally');
+        }
+      }
+
+      const stream = heldStream(
+        stalledGenerator(),
+        () => events.push('release'),
+        async () => {
+          events.push('close');
+          unblockNext?.();
+        },
+        5_000,
+      );
+      const reader = stream.getReader();
+      const pendingRead = reader.read().catch((err: unknown) => err);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const error = await pendingRead;
+      expect(error).toMatchObject({ name: 'TimeoutError' });
+      expect(events).toContain('close');
+      expect(events).toContain('generator.finally');
+      expect(events.at(-1)).toBe('release');
+      expect(events.filter((e) => e === 'release')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases once on normal EOF and clears the failsafe timer without calling iterator.return()', async () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      let sent = false;
+      const chunks: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              if (!sent) {
+                sent = true;
+                return { done: false as const, value: new Uint8Array([4, 5]) };
+              }
+              return { done: true as const, value: undefined };
+            },
+            async return() {
+              events.push('iterator.return');
+              return { done: true as const, value: undefined };
+            },
+          };
+        },
+      };
+
+      const stream = heldStream(
+        chunks,
+        () => events.push('release'),
+        async () => {
+          events.push('close');
+        },
+      );
+      const reader = stream.getReader();
+      expect(await reader.read()).toEqual({ done: false, value: new Uint8Array([4, 5]) });
+      expect(await reader.read()).toEqual({ done: true, value: undefined });
+      expect(events).toEqual(['close', 'release']);
+
+      await vi.advanceTimersByTimeAsync(HELD_STREAM_FAILSAFE_MS * 2);
+      expect(events).toEqual(['close', 'release']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds hung teardown on failsafe timeout so a stuck iterator.return() or close() never leaks the concurrency slot', async () => {
+    vi.useFakeTimers();
+    try {
+      expect(HELD_STREAM_CLEANUP_TIMEOUT_MS).toBe(5_000);
+      const events: string[] = [];
+      const chunks: AsyncIterable<Uint8Array> = {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              return new Promise<IteratorResult<Uint8Array>>(() => undefined);
+            },
+            return() {
+              events.push('iterator.return');
+              return new Promise<IteratorResult<Uint8Array>>(() => undefined);
+            },
+          };
+        },
+      };
+
+      const stream = heldStream(
+        chunks,
+        () => events.push('release'),
+        () => {
+          events.push('close');
+          return new Promise<void>(() => undefined);
+        },
+        10_000,
+        2_000,
+      );
+      const reader = stream.getReader();
+      const pendingRead = reader.read().catch((err: unknown) => err);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(events).toEqual(['iterator.return', 'close']);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events).toEqual(['iterator.return', 'close', 'release']);
+      expect(await pendingRead).toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

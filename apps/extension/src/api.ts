@@ -20,24 +20,171 @@ import type { RecordingStopReason } from '@ludy/meeting-recorder';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 5 * 60_000;
+const MAX_RETRY_AFTER_MS = 60_000;
+
+export interface ClientOptions {
+  requestTimeoutMs?: number;
+  uploadTimeoutMs?: number;
+}
+
 export class LudyError extends Error {
   code: string;
   status: number;
   // What the server added to the refusal (a DomainError's details), when it did: the kind and time of CAPTURE_ALREADY_RUNNING.
   details: unknown;
-  constructor(code: string, status: number, message: string, details?: unknown) {
+  // Parsed Retry-After delay in milliseconds when the server returned one (e.g. on 429 or 503), clamped to 60s.
+  retryAfterMs?: number;
+  constructor(code: string, status: number, message: string, details?: unknown, retryAfterMs?: number) {
     super(message);
     this.code = code;
     this.status = status;
     this.details = details;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
   }
+}
+
+export function parseRetryAfterMs(header: string | null, nowMs = Date.now()): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (trimmed === '') return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(seconds * 1000)));
+  }
+  // Reject non-date tokens like "-5" or "foo 1" that V8 Date.parse accepts; every HTTP-date includes a clock time.
+  if (!trimmed.includes(':')) return undefined;
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) return undefined;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, Math.round(parsedMs - nowMs)));
+}
+
+const STORAGE_UPLOAD_RETRIES = 2;
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason !== undefined ? signal.reason : new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal ? abortReason(signal) : new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function composeTimeoutSignal(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void } {
+  if (callerSignal?.aborted) {
+    return { signal: callerSignal, cleanup: () => undefined };
+  }
+  const hasTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  const hasAny = typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function';
+  if (hasTimeout && !callerSignal) {
+    return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => undefined };
+  }
+  if (hasTimeout && callerSignal && hasAny) {
+    return { signal: AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]), cleanup: () => undefined };
+  }
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    clearTimeout(timer);
+    controller.abort(callerSignal ? abortReason(callerSignal) : new DOMException('The operation was aborted.', 'AbortError'));
+  };
+  const timer = setTimeout(() => {
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+    controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+  }, timeoutMs);
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
+interface UploadGrant {
+  uploadId: string;
+  url: string;
+  fields: Record<string, string>;
+}
+
+function readUploadGrant(raw: unknown): UploadGrant {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  const { uploadId, url, fields } = raw as { uploadId?: unknown; url?: unknown; fields?: unknown };
+  if (
+    typeof uploadId !== 'string' ||
+    uploadId.trim().length === 0 ||
+    typeof url !== 'string' ||
+    url.trim().length === 0 ||
+    typeof fields !== 'object' ||
+    fields === null ||
+    Array.isArray(fields)
+  ) {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  try {
+    new URL(url);
+  } catch {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  const validatedFields = Object.create(null) as Record<string, string>;
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value !== 'string') {
+      throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+    }
+    validatedFields[key] = value;
+  }
+  return { uploadId, url, fields: validatedFields };
+}
+
+function readUploaded(raw: unknown): Uploaded {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  const { fileId } = raw as { fileId?: unknown };
+  if (typeof fileId !== 'string' || fileId.trim().length === 0) {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  return { fileId };
+}
+
+// A 200 that is not a JSON object (a captive portal's HTML, a proxy's error page) is a bad reply, never a raw SyntaxError.
+async function readJsonBody(response: Response): Promise<unknown> {
+  const raw = await response.json().catch(() => null);
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
+  }
+  return raw;
 }
 
 // The body of a refusal: the route's own `{code, message}`, or the RPC wire form `{json: {code, message, data}}` that the app's procedures answer in.
 async function failure(response: Response): Promise<LudyError> {
   const raw = (await response.json().catch(() => null)) as { code?: unknown; message?: unknown; data?: unknown; json?: { code?: unknown; message?: unknown; data?: unknown } } | null;
   const body = raw?.json && typeof raw.json === 'object' ? raw.json : raw;
-  return new LudyError(typeof body?.code === 'string' ? body.code : 'HTTP_ERROR', response.status, typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`, body?.data);
+  const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after') ?? null);
+  return new LudyError(
+    typeof body?.code === 'string' ? body.code : 'HTTP_ERROR',
+    response.status,
+    typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`,
+    body?.data,
+    retryAfterMs,
+  );
 }
 
 // A signed form's address: https, no credentials. Plain http is accepted only when the configured Ludy address is itself
@@ -167,6 +314,7 @@ export type ExtensionMeetingStatusResult =
       lengthSeconds: number | null;
     }
   | { state: 'not_found' }
+  | { state: 'unauthorized' }
   | { state: 'unknown' };
 
 const VALID_MEETING_SERVER_STATUSES: ReadonlySet<string> = new Set<MeetingServerStatus>([
@@ -202,32 +350,64 @@ export interface Client {
   // and the code, once, so the app's recording chip lets go (#3196). The server ignores it when the meeting already has a recording; callers never fail on it.
   recordingStopped(input: { meetingId: string; reason?: RecordingStopReason; lengthSeconds?: number }): Promise<void>;
   // Appends one timestamped quick note or bookmark line to the recorder's private notes of an active meeting this token created; write-only (#8827).
-  appendMeetingNote(input: NotesAppendInput): Promise<NotesAppended>;
-  uploadMedia(input: { meetingId: string; kind: 'audio' | 'video'; file: File; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason }): Promise<Uploaded>;
+  appendMeetingNote(input: NotesAppendInput, options?: { signal?: AbortSignal }): Promise<NotesAppended>;
+  uploadMedia(input: { meetingId: string; kind: 'audio' | 'video'; file: File; lengthSeconds: number; uploads: 'presigned' | 'direct'; stopReason?: RecordingStopReason; signal?: AbortSignal }): Promise<Uploaded>;
 }
 
-export function createClient(apiAddress: string, token: string | null, fetchImpl: FetchLike = (input, init) => fetch(input, init)): Client {
-  const call = async (path: string, init: RequestInit = {}, auth = true): Promise<Response> => {
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function resolveTimeout(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(MAX_TIMER_DELAY_MS, Math.ceil(value))
+    : fallback;
+}
+
+export function createClient(
+  apiAddress: string,
+  token: string | null,
+  fetchImpl: FetchLike = (input, init) => fetch(input, init),
+  clientOptions?: ClientOptions,
+): Client {
+  const requestTimeoutMs = resolveTimeout(clientOptions?.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
+  const uploadTimeoutMs = resolveTimeout(clientOptions?.uploadTimeoutMs, DEFAULT_UPLOAD_TIMEOUT_MS);
+  const call = async (path: string, init: RequestInit = {}, auth = true, timeoutMs = requestTimeoutMs): Promise<Response> => {
     const headers = new Headers(init.headers);
     if (auth) {
       if (token === null) throw new LudyError('NOT_SIGNED_IN', 401, 'Chưa đăng nhập');
       headers.set('authorization', `Bearer ${token}`);
     }
-    // `redirect: 'error'`: a proxy that answers with a redirect must not send the token (or the request) to another
-    // origin; older Chromium within minimum_chrome_version may forward Authorization across origins.
-    const response = await fetchImpl(ludyUrl(apiAddress, path), { ...init, headers, credentials: 'omit', cache: 'no-store', redirect: 'error' });
-    if (!response.ok) throw await failure(response);
-    return response;
+    const url = ludyUrl(apiAddress, path);
+    const composed = composeTimeoutSignal(init.signal, timeoutMs);
+    try {
+      // `redirect: 'error'`: a proxy that answers with a redirect must not send the token (or the request) to another
+      // origin; older Chromium within minimum_chrome_version may forward Authorization across origins.
+      const response = await fetchImpl(url, {
+        ...init,
+        headers,
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: composed.signal,
+      });
+      if (!response.ok) throw await failure(response);
+      return response;
+    } finally {
+      composed.cleanup();
+    }
   };
   const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   // A busy server answers 429 or 503 with Retry-After: the same request is made again, a few times.
-  const retryWhileBusy = async <T>(run: () => Promise<T>): Promise<T> => {
+  const retryWhileBusy = async <T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) throw abortReason(signal);
       try {
         return await run();
       } catch (error) {
+        if (signal?.aborted) throw abortReason(signal);
         if (!(error instanceof LudyError) || (error.status !== 429 && error.status !== 503) || attempt >= 4) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+        const backoffMs = 1000 * 2 ** attempt;
+        const waitMs = Math.max(backoffMs, error.retryAfterMs ?? 0);
+        await sleepWithSignal(waitMs, signal);
       }
     }
   };
@@ -278,31 +458,32 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
         lengthSeconds,
       };
     } catch (error) {
-      if (error instanceof LudyError && (error.status === 404 || error.status === 403 || error.status === 401)) {
-        return { state: 'not_found' };
+      if (error instanceof LudyError) {
+        if (error.status === 404) return { state: 'not_found' };
+        if (error.status === 401) return { state: 'unauthorized' };
       }
       return { state: 'unknown' };
     }
   };
   return {
     async config(options) {
-      const body = (await (await call('/api/config', options?.signal ? { signal: options.signal } : {}, false)).json()) as { uploads?: unknown; modules?: unknown };
+      const body = (await readJsonBody(await call('/api/config', options?.signal ? { signal: options.signal } : {}, false))) as { uploads?: unknown; modules?: unknown };
       const uploads = body.uploads === 'presigned' ? 'presigned' : 'direct';
       return Array.isArray(body.modules)
         ? { uploads, modules: body.modules.filter((m): m is string => typeof m === 'string') }
         : { uploads };
     },
     async exchangeCode(code, codeVerifier) {
-      return (await (await call('/api/extension/token', json({ code, codeVerifier }), false)).json()) as { token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string };
+      return (await readJsonBody(await call('/api/extension/token', json({ code, codeVerifier }), false))) as { token: string; tokenId?: string; orgId: string; scopes: string[]; expiresAt: string };
     },
     async me(options) {
-      return (await (await call('/api/extension/me', options?.signal ? { signal: options.signal } : {})).json()) as Me;
+      return (await readJsonBody(await call('/api/extension/me', options?.signal ? { signal: options.signal } : {}))) as Me;
     },
     async agendaNext() {
-      return readAgendaNext(await (await call('/api/rpc/meetings/agenda/next', json({ json: {} }))).json());
+      return readAgendaNext(await readJsonBody(await call('/api/rpc/meetings/agenda/next', json({ json: {} }))));
     },
     async agendaPrep() {
-      return readAgendaPrep(await (await call('/api/rpc/meetings/agenda/prep', json({ json: {} }))).json());
+      return readAgendaPrep(await readJsonBody(await call('/api/rpc/meetings/agenda/prep', json({ json: {} }))));
     },
     async linkTargets(options) {
       try {
@@ -324,7 +505,7 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await (await call('/api/rpc/notes/clip', json(payload))).json()) as { json?: { noteId?: unknown; revision?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/notes/clip', json(payload)))) as { json?: { noteId?: unknown; revision?: unknown } };
       if (typeof out.json?.noteId !== 'string' || typeof out.json?.revision !== 'number') {
         throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       }
@@ -339,7 +520,7 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
           ...(input.sourceUrl ? { sourceUrl: input.sourceUrl } : {}),
         },
       };
-      const out = (await (await call('/api/rpc/notes/todos/quickCapture', json(payload))).json()) as { json?: { todoId?: unknown; revision?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/notes/todos/quickCapture', json(payload)))) as { json?: { todoId?: unknown; revision?: unknown } };
       if (typeof out.json?.todoId !== 'string' || typeof out.json?.revision !== 'number') {
         throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       }
@@ -362,19 +543,19 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
           ...(input.partyId ? { partyId: input.partyId } : {}),
         },
       };
-      const out = (await (await call('/api/rpc/meetings/create', json(body))).json()) as { json?: { meetingId?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/meetings/create', json(body)))) as { json?: { meetingId?: unknown } };
       if (typeof out.json?.meetingId !== 'string') throw new LudyError('BAD_RESPONSE', 502, 'Máy chủ trả lời không đúng dạng');
       return { meetingId: out.json.meetingId };
     },
     async sendLiveChunk({ meetingId, seq, lengthSeconds, blob }) {
       const query = new URLSearchParams({ seq: String(seq), lengthSeconds: String(lengthSeconds) });
       // The recorder's type carries codecs ("audio/webm;codecs=opus"): the route wants the plain audio type.
-      const base = blob.type.split(';')[0]!.trim();
+      const base = (blob.type ?? '').split(';')[0]!.trim().toLowerCase();
       const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'application/octet-stream';
       await call(`/api/meetings/${encodeURIComponent(meetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
     },
     async captureHeartbeat({ meetingId, end }) {
-      const out = (await (await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } }))).json()) as { json?: { open?: unknown } };
+      const out = (await readJsonBody(await call('/api/rpc/meetings/captureHeartbeat', json({ json: { meetingId, ...(end ? { end: true } : {}) } })))) as { json?: { open?: unknown } };
       return { open: out.json?.open === true };
     },
     extensionMeetingStatus: readExtensionMeetingStatus,
@@ -387,7 +568,7 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
     async recordingStopped({ meetingId, reason, lengthSeconds }) {
       await call('/api/rpc/meetings/recordingStopped', json({ json: { meetingId, ...(reason ? { reason } : {}), ...(lengthSeconds !== undefined ? { lengthSeconds } : {}) } }));
     },
-    async appendMeetingNote({ meetingId, elapsedSeconds, text }) {
+    async appendMeetingNote({ meetingId, elapsedSeconds, text }, options) {
       const clampedSeconds = Math.min(86_400, Math.max(0, Math.floor(elapsedSeconds)));
       const payload = {
         json: {
@@ -396,11 +577,16 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
           ...(text !== undefined ? { text } : {}),
         },
       };
-      const out = (await (await retryWhileBusy(() => call('/api/rpc/meetings/notesAppend', json(payload)))).json()) as {
+      const signal = options?.signal;
+      const res = await retryWhileBusy(
+        () => call('/api/rpc/meetings/notesAppend', { ...json(payload), ...(signal ? { signal } : {}) }),
+        signal,
+      );
+      const out = (await res.json().catch(() => null)) as {
         json?: { meetingId?: unknown; saved?: unknown; updatedAt?: unknown };
-      };
+      } | null;
       if (
-        typeof out.json?.meetingId !== 'string' ||
+        typeof out?.json?.meetingId !== 'string' ||
         out.json.saved !== true ||
         typeof out.json.updatedAt !== 'string'
       ) {
@@ -408,24 +594,84 @@ export function createClient(apiAddress: string, token: string | null, fetchImpl
       }
       return { meetingId: out.json.meetingId, saved: true, updatedAt: out.json.updatedAt };
     },
-    async uploadMedia({ meetingId, kind, file, lengthSeconds, uploads, stopReason }) {
+    async uploadMedia({ meetingId, kind, file, lengthSeconds, uploads, stopReason, signal }) {
       const purpose = kind === 'audio' ? 'meeting_audio' : 'meeting_video';
       if (uploads === 'presigned') {
-        const grant = (await (await call('/api/files/uploads', json({ purpose }))).json()) as { uploadId: string; url: string; fields: Record<string, string> };
+        const grantRes = await retryWhileBusy(
+          () => call('/api/files/uploads', { ...json({ purpose }), ...(signal ? { signal } : {}) }),
+          signal,
+        );
+        const grant = readUploadGrant(await grantRes.json().catch(() => null));
         const target = assertGrantUrl(grant.url, apiAddress);
-        const form = new FormData();
-        for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
-        // The file goes last: S3 ignores fields after it.
-        form.append('file', file);
-        const stored = await fetchImpl(target.toString(), { method: 'POST', body: form, credentials: 'omit', redirect: 'error' }).catch(() => null);
+        if (signal?.aborted) throw abortReason(signal);
+        // A transient storage blip (429, 5xx, network) is tried again a few times with a fresh form and timeout per attempt;
+        // a permanent refusal (other 4xx), an abort or a timeout ends at once.
+        let stored: Response | null = null;
+        for (let attempt = 0; ; attempt += 1) {
+          const form = new FormData();
+          for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
+          // The file goes last: S3 ignores fields after it.
+          form.append('file', file);
+          const composed = composeTimeoutSignal(signal, uploadTimeoutMs);
+          try {
+            stored = await fetchImpl(target.toString(), {
+              method: 'POST',
+              body: form,
+              credentials: 'omit',
+              redirect: 'error',
+              signal: composed.signal,
+            }).catch((error: unknown) => {
+              if (composed.signal.aborted) throw error;
+              return null;
+            });
+          } finally {
+            composed.cleanup();
+          }
+          if (stored?.ok) break;
+          const status = stored?.status ?? 0;
+          const transient = status === 0 || status === 429 || status >= 500;
+          if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
+          await stored?.body?.cancel().catch(() => undefined);
+          const retryAfterMs = stored ? parseRetryAfterMs(stored.headers?.get?.('retry-after') ?? null) : undefined;
+          await sleepWithSignal(Math.max(1000 * 2 ** attempt, retryAfterMs ?? 0), signal);
+        }
         if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', stored?.status ?? 0, 'Không tải được tệp lên kho lưu trữ');
-        return (await (await retryWhileBusy(() => call(`/api/meetings/${encodeURIComponent(meetingId)}/media`, json({ uploadId: grant.uploadId, kind, lengthSeconds, ...(stopReason ? { stopReason } : {}) })))).json()) as Uploaded;
+        const doneRes = await retryWhileBusy(
+          () =>
+            call(
+              `/api/meetings/${encodeURIComponent(meetingId)}/media`,
+              {
+                ...json({ uploadId: grant.uploadId, kind, lengthSeconds, ...(stopReason ? { stopReason } : {}) }),
+                ...(signal ? { signal } : {}),
+              },
+              true,
+              uploadTimeoutMs,
+            ),
+          signal,
+        );
+        return readUploaded(await doneRes.json().catch(() => null));
       }
       // The file itself as the body (#2780), sealed by the server as it arrives; the kind and length are in the query.
       const query = new URLSearchParams({ kind, lengthSeconds: String(lengthSeconds) });
       if (stopReason) query.set('stopReason', stopReason);
-      const type = /^(?:audio|video)\/[\w.+-]+$/.test(file.type) ? file.type : 'application/octet-stream';
-      return (await (await retryWhileBusy(() => call(`/api/meetings/${encodeURIComponent(meetingId)}/media?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: file }))).json()) as Uploaded;
+      const baseType = (file.type ?? '').split(';')[0]!.trim().toLowerCase();
+      const type = /^(?:audio|video)\/[\w.+-]+$/.test(baseType) ? baseType : 'application/octet-stream';
+      const doneRes = await retryWhileBusy(
+        () =>
+          call(
+            `/api/meetings/${encodeURIComponent(meetingId)}/media?${query.toString()}`,
+            {
+              method: 'POST',
+              headers: { 'content-type': type },
+              body: file,
+              ...(signal ? { signal } : {}),
+            },
+            true,
+            uploadTimeoutMs,
+          ),
+        signal,
+      );
+      return readUploaded(await doneRes.json().catch(() => null));
     },
   };
 }

@@ -14,7 +14,16 @@ const api = vi.hoisted(() => ({
   invalidate: vi.fn(async () => undefined),
 }));
 vi.mock('../src/lib/api.ts', () => ({
-  orpc: { meetings: { key: () => ['meetings'], create: { call: api.create }, captureHeartbeat: { call: api.heartbeat }, links: { add: { call: api.linkAdd } }, agenda: { link: { call: vi.fn() } } } },
+  orpc: {
+    meetings: {
+      key: () => ['meetings'],
+      consentPolicy: { key: () => ['meetings', 'consentPolicy'] },
+      create: { call: api.create },
+      captureHeartbeat: { call: api.heartbeat },
+      links: { add: { call: api.linkAdd } },
+      agenda: { link: { call: vi.fn() } },
+    },
+  },
   queryClient: { invalidateQueries: api.invalidate },
   errorMessage: (e: unknown) => String(e),
   uploadMeetingMedia: api.upload,
@@ -24,7 +33,7 @@ vi.mock('../src/lib/api.ts', () => ({
 const toasts = vi.hoisted(() => [] as Array<{ message: string; tone: string }>);
 vi.mock('../src/lib/toast.ts', () => ({ toast: (message: string, tone: string) => void toasts.push({ message, tone }) }));
 
-const { getRecorderSnapshot, pauseOrResume, recordingLeftItsOrg, resetRecorderForTests, setRecorderNavigator, setRecorderTranslator, startRecording, stop, stopAndSave, subscribeRecorder } = await import('../src/lib/recording-controller.ts');
+const { getRecorderSnapshot, pauseOrResume, recordingLeftItsOrg, resetRecorderForTests, setRecorderNavigator, setRecorderTranslator, startRecording, stop, stopAndSave, subscribeRecorder, uploadRecording } = await import('../src/lib/recording-controller.ts');
 const { getLocalRecording } = await import('../src/lib/recording-indicator.ts');
 
 function memoryStore(): ChunkStore {
@@ -45,6 +54,7 @@ class FakeRecorder {
   mimeType = 'audio/webm';
   ondataavailable: ((e: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
   static isTypeSupported = () => true;
   constructor() {
     FakeRecorder.last = this;
@@ -85,6 +95,7 @@ beforeEach(() => {
   vi.stubGlobal('MediaRecorder', FakeRecorder);
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
   track.stopped = false;
+  FakeRecorder.last = null;
   toasts.length = 0;
   api.upload.mockClear();
   api.heartbeat.mockClear();
@@ -210,6 +221,9 @@ describe('the app-level recorder', () => {
     await startRecording(input(memoryStore()));
     if (FakeRecorder.last) FakeRecorder.last.state = 'inactive';
     expect(() => stop()).not.toThrow();
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(getRecorderSnapshot().phase).toBe('idle');
   });
 
   it('a second start while one runs does nothing, and subscribers hear each change', async () => {
@@ -440,5 +454,200 @@ describe('the capture of a call', () => {
     expect(payload).not.toHaveProperty('partyId');
     expect(payload).not.toHaveProperty('dealId');
     expect(api.linkAdd).not.toHaveBeenCalled();
+  });
+
+  it('fails closed and invalidates consentPolicy on 422 CONSENT_METHOD_NOT_ALLOWED (#9908)', async () => {
+    api.invalidate.mockClear();
+    api.create.mockImplementationOnce(async () =>
+      Promise.reject(Object.assign(new Error('strict org requires written consent'), { code: 'CONSENT_METHOD_NOT_ALLOWED', status: 422 })),
+    );
+    await startRecording(input(memoryStore()));
+    expect(getRecorderSnapshot().phase).toBe('idle');
+    expect(getRecorderSnapshot().error).toContain('strict org requires written consent');
+    expect(FakeRecorder.last).toBeNull();
+    expect(api.invalidate).toHaveBeenCalledWith({ queryKey: ['meetings', 'consentPolicy'] });
+  });
+});
+
+// Teardown and recovery (#9972): a failing browser recorder or device store never leaves the recorder on 'recording' or
+// 'uploading' with the microphone open, late chunks are kept, a quiet leaving never silences the next recording, and a Retry
+// clicked twice uploads once.
+describe('teardown and recovery', () => {
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    await flush();
+  };
+
+  it('a recorder error releases the devices, uploads what the device holds and returns to idle, once', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.ondataavailable?.({ data: new Blob(['audio']) });
+    recorder.onerror?.(new Event('error'));
+    await settle();
+    // The browser also fires `stop` after an error: nothing is uploaded twice.
+    recorder.onstop?.();
+    await settle();
+    expect(track.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(api.upload.mock.calls[0]?.[4]).toBe('unknown');
+    expect(getRecorderSnapshot().phase).toBe('idle');
+    expect(getLocalRecording()).toBeNull();
+  });
+
+  it('an error on a recorder the browser already ended waits for its stop event, so the last chunk is kept', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.state = 'inactive';
+    recorder.onerror?.(new Event('error'));
+    await flush();
+    expect(api.upload).not.toHaveBeenCalled();
+    recorder.ondataavailable?.({ data: new Blob(['last']) });
+    recorder.onstop?.();
+    await settle();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(await (api.upload.mock.calls[0]![2] as File).text()).toBe('last');
+    // The fallback timer finds the end already handled.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('an error with no stop event after it still ends the recording', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.ondataavailable?.({ data: new Blob(['audio']) });
+    recorder.state = 'inactive';
+    recorder.onerror?.(new Event('error'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(track.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('a recorder whose stop throws still releases the devices and never stays on uploading', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.ondataavailable?.({ data: new Blob(['audio']) });
+    recorder.stop = () => {
+      throw new Error('InvalidStateError');
+    };
+    expect(() => stop()).not.toThrow();
+    await settle();
+    expect(track.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('Stop on a recorder the browser already ended waits briefly for its stop event, then uploads and returns to idle', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.ondataavailable?.({ data: new Blob(['audio']) });
+    recorder.state = 'inactive';
+    recorder.onstop = null;
+    stop();
+    await settle();
+    expect(getRecorderSnapshot().phase).toBe('uploading');
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(track.stopped).toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('pause and resume on a recorder that refuses them keep the phase and do not throw', async () => {
+    await startRecording(input(memoryStore()));
+    const recorder = FakeRecorder.last!;
+    recorder.pause = () => {
+      throw new Error('InvalidStateError');
+    };
+    expect(() => pauseOrResume()).not.toThrow();
+    expect(getRecorderSnapshot().phase).toBe('recording');
+  });
+
+  it('a chunk that arrives while the earlier writes are awaited is kept in the upload', async () => {
+    const base = memoryStore();
+    let release: () => void = () => undefined;
+    let held = false;
+    const store: ChunkStore = {
+      ...base,
+      append: async (id, seq, chunk) => {
+        if (!held) {
+          held = true;
+          await new Promise<void>((resolve) => void (release = resolve));
+        }
+        return base.append(id, seq, chunk);
+      },
+    };
+    await startRecording(input(store));
+    const recorder = FakeRecorder.last!;
+    stop();
+    await flush();
+    // A late chunk while the first write is still held.
+    recorder.ondataavailable?.({ data: new Blob(['late']) });
+    release();
+    await settle();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    const file = api.upload.mock.calls[0]?.[2] as File;
+    expect(await file.text()).toBe('audiolate');
+    expect(getRecorderSnapshot().phase).toBe('idle');
+  });
+
+  it('a quiet leaving that gave up a start does not silence the next recording', async () => {
+    let grant: (stream: unknown) => void = () => undefined;
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise((resolve) => void (grant = resolve)) } });
+    const starting = startRecording(input(memoryStore()));
+    await flush();
+    const leaving = stopAndSave({ quiet: true });
+    grant({ getTracks: () => [track], getAudioTracks: () => [track] });
+    await starting;
+    await leaving;
+    expect(getRecorderSnapshot().phase).toBe('idle');
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
+    const open = vi.fn();
+    setRecorderNavigator(open);
+    await startRecording(input(memoryStore()));
+    stop();
+    await settle();
+    expect(toasts.at(-1)?.tone).toBe('success');
+    expect(open).toHaveBeenCalledWith('acme', 'm1');
+  });
+
+  it('a second upload while one runs sends nothing twice', async () => {
+    const store = memoryStore();
+    const meta: RecordingMeta = {
+      id: 'r1', scope: 'acme:u1', meetingId: 'm9', title: 'Họp', kind: 'audio', mimeType: 'audio/webm', startedAt: 0, chunkCount: 1, elapsedMs: 5000, updatedAt: 0,
+    };
+    await store.put(meta);
+    await store.append('r1', 0, new Blob(['audio']));
+    let finish: () => void = () => undefined;
+    api.upload.mockImplementationOnce(() => new Promise<undefined>((resolve) => void (finish = () => resolve(undefined))));
+    const first = uploadRecording(store, 'acme', meta);
+    await flush();
+    await expect(uploadRecording(store, 'acme', meta)).resolves.toBe(false);
+    finish();
+    await expect(first).resolves.toBe(true);
+    expect(api.upload).toHaveBeenCalledTimes(1);
+    expect(getRecorderSnapshot().busyId).toBeNull();
+  });
+
+  it('a lock taken again on a quick visibility change releases the one it replaces', async () => {
+    const locks: Array<{ released: boolean; release(): Promise<void> }> = [];
+    const wakeLock = {
+      request: async () => {
+        const lock = { released: false, release: async () => void (lock.released = true) };
+        locks.push(lock);
+        return lock;
+      },
+    };
+    vi.stubGlobal('navigator', { wakeLock, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
+    await startRecording(input(memoryStore()));
+    expect(locks).toHaveLength(1);
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(locks).toHaveLength(3);
+    expect(locks.slice(0, 2).map((l) => l.released)).toEqual([true, true]);
+    expect(locks[2]?.released).toBe(false);
   });
 });

@@ -5,6 +5,8 @@
 // the card moves at once and goes back, with the reason, when the server refuses (a stale version, a removed stage).
 // Dropping on a lost stage asks for an optional reason first. Won and Lost show the deals closed in the last 30 days.
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { runViewTransition } from '../lib/view-transition.ts';
+import { toast } from '../lib/toast.ts';
 import { Link, useParams } from '@tanstack/react-router';
 import { useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
@@ -116,6 +118,7 @@ function Card({
     <li
       data-testid="deal-card"
       data-deal-id={deal.id}
+      data-vt-task-id={deal.id}
       draggable={canEdit}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move';
@@ -141,7 +144,7 @@ function Card({
         onClick={onOpen}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (!e.nativeEvent.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault();
             onOpen();
           }
@@ -245,12 +248,17 @@ export function DealBoard({
         await queryClient.cancelQueries({ queryKey: boardKey });
         const previous = queryClient.getQueryData<Board>(boardKey);
         const deal = previous?.columns.flatMap((c) => c.cards).find((c) => c.id === input.dealId);
-        if (previous && deal) queryClient.setQueryData<Board>(boardKey, moveCard(previous, deal, { stageId: input.stageId, beforeDealId: input.beforeDealId ?? null }));
+        if (previous && deal) {
+          runViewTransition(() => {
+            queryClient.setQueryData<Board>(boardKey, moveCard(previous, deal, { stageId: input.stageId, beforeDealId: input.beforeDealId ?? null }));
+          });
+        }
         setFailure(null);
         return { previous };
       },
       onError: (error, _input, context) => {
         if (context?.previous) queryClient.setQueryData(boardKey, context.previous);
+        toast(errorMessage(error), 'error');
         setFailure(error);
       },
       onSettled: refreshDeals,

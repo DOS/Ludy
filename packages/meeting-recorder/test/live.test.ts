@@ -37,7 +37,7 @@ describe('liveLengthSeconds', () => {
 });
 
 describe('isPermanentLiveError', () => {
-  it.each([400, 403, 404, 409, 413])('%i is permanent', (status) => expect(isPermanentLiveError(new HttpError(status))).toBe(true));
+  it.each([400, 401, 403, 404, 409, 413, 422])('%i is permanent', (status) => expect(isPermanentLiveError(new HttpError(status))).toBe(true));
   it.each([429, 500, 502, 503])('%i is retried', (status) => expect(isPermanentLiveError(new HttpError(status))).toBe(false));
   it('a network error, or anything with no status, is retried', () => {
     expect(isPermanentLiveError(new TypeError('Failed to fetch'))).toBe(false);
@@ -214,6 +214,42 @@ describe('createLiveSender', () => {
       await vi.advanceTimersByTimeAsync(2001);
       expect(done).toBe(true);
     });
+
+    it('resolves immediately on finish({ timeoutMs: 0 }), cancels pending retry backoff timer, and fires zero further uploads (#9992)', async () => {
+      const send = vi.fn(() => Promise.reject(new HttpError(503)));
+      const sender = createLiveSender({ send, baseDelayMs: 60_000 });
+      sender.push(blob(), 1000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const finishPromise = sender.finish({ timeoutMs: 0 });
+      expect(sender.status().stopped).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(finishPromise).resolves.toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('aborts the in-flight AbortSignal synchronously on finish({ timeoutMs: 0 }) (#9992)', async () => {
+      const seenSignals: Array<AbortSignal | undefined> = [];
+      const sender = createLiveSender({
+        send: (_piece, signal) => {
+          seenSignals.push(signal);
+          return new Promise<void>(() => undefined);
+        },
+      });
+      sender.push(blob(), 1000);
+      expect(seenSignals[0]?.aborted).toBe(false);
+
+      const finishPromise = sender.finish({ timeoutMs: 0 });
+      expect(seenSignals[0]?.aborted).toBe(true);
+      expect(sender.status().stopped).toBe(true);
+      await expect(finishPromise).resolves.toBeUndefined();
+    });
   });
 });
 
@@ -250,6 +286,62 @@ function fakeRecorder() {
   };
   return recorder satisfies LiveMediaRecorder & Record<string, unknown>;
 }
+
+describe('live sender hardening (#10059)', () => {
+  it.each([401, 422])('%i stops the sender on the first attempt without backoff', async (status) => {
+    const send = vi.fn(() => Promise.reject(new HttpError(status)));
+    const waits: number[] = [];
+    const sender = createLiveSender({ send, sleep: (ms) => Promise.resolve(void waits.push(ms)) });
+    sender.push(blob(), 1000);
+    await sender.finish();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(waits).toEqual([]);
+    expect(sender.status().stopped).toBe(true);
+  });
+
+  it('ignores a push made while finish is draining', async () => {
+    const sent: number[] = [];
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sender = createLiveSender({
+      send: async (piece) => {
+        await gate;
+        sent.push(piece.seq);
+      },
+    });
+    sender.push(blob('a'), 1000);
+    const finished = sender.finish({ timeoutMs: 5000 });
+    sender.push(blob('late'), 1000);
+    release();
+    await finished;
+    expect(sent).toEqual([0]);
+  });
+
+  it('does not hang on a custom sleep that ignores the abort signal', async () => {
+    const send = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+    const sender = createLiveSender({ send, sleep: () => new Promise<void>(() => undefined), baseDelayMs: 1 });
+    sender.push(blob(), 1000);
+    await tick();
+    await sender.finish({ timeoutMs: 0 });
+    expect(sender.status().stopped).toBe(true);
+  });
+
+  it('keeps the banked duration across a zero-byte dataavailable event', async () => {
+    const recorder = fakeRecorder();
+    const sent: LivePiece[] = [];
+    let now = 0;
+    const live = startLiveCapture({ enabled: true, makeRecorder: () => recorder, send: (p) => Promise.resolve(void sent.push(p)), now: () => now })!;
+    now += 7_000;
+    recorder.emit('dataavailable', { data: new Blob([]) });
+    now += 8_000;
+    recorder.emit('dataavailable', { data: new Blob(['real']) });
+    await tick();
+    expect(sent[0]?.lengthSeconds).toBe(15);
+    live.abandon();
+  });
+});
 
 describe('startLiveCapture', () => {
   it('creates no recorder and sends nothing when live notes are not ticked', () => {
@@ -323,6 +415,37 @@ describe('startLiveCapture', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('abandon stops the sender before live.stop() and ignores a final dataavailable burst (#9992)', async () => {
+    const recorder = fakeRecorder();
+    const send = vi.fn(() => Promise.resolve());
+    let senderStoppedDuringStopCall = false;
+    const live = startLiveCapture({
+      enabled: true,
+      makeRecorder: () => recorder,
+      send,
+      now: () => 0,
+    })!;
+
+    // Override stop() to emit both synchronous and microtask dataavailable bursts.
+    recorder.stop = () => {
+      senderStoppedDuringStopCall = live.status().stopped;
+      recorder.state = 'inactive';
+      recorder.emit('dataavailable', { data: new Blob(['sync-last']) });
+      queueMicrotask(() => {
+        recorder.emit('dataavailable', { data: new Blob(['async-last']) });
+        recorder.emit('stop', {});
+      });
+    };
+
+    live.abandon();
+    await tick();
+    await tick();
+
+    expect(senderStoppedDuringStopCall).toBe(true);
+    expect(live.status().stopped).toBe(true);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

@@ -87,11 +87,13 @@ export interface QueuedMeetingRecording {
   lastErrorCode: string | null;
   serverMeetingId: string | null;
   serverFileId: string | null;
+  mediaUploaded?: boolean;
   projectId?: string | null;
   partyId?: string | null;
   agendaId?: string | null;
   agendaLinkFailed?: boolean;
   pendingNotes?: PendingRecordingNote[];
+  notesFlushSkipped?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -184,7 +186,9 @@ export interface MeetingRecordingQueueStore {
   putMemoryBytes(scope: MeetingRecordingScope, itemId: string, bytes: Uint8Array): void;
   getMemoryBytes(scope: MeetingRecordingScope, itemId: string): Uint8Array | null;
   deleteMemoryBytes(scope: MeetingRecordingScope, itemId: string): void;
-  listScopes(): Promise<MeetingRecordingScope[]>;
+  // `requireReadable`: a manifest that is there and cannot be read rejects with RecordingQueueUnreadableError instead of reading as no accounts (the sweep must not take it for
+  // an empty queue and record a run over it, #9994). Without it the call keeps reading an unreadable manifest as no accounts.
+  listScopes(options?: { requireReadable?: boolean }): Promise<MeetingRecordingScope[]>;
   // Every account's entries at once, for the file sweep. `readable` is false when anything could not be read (the manifest is there but invalid, a slot's meta or chunk is missing
   // or invalid, the secure store throws): the sweep then judges no file, because an entry it cannot see may still name one.
   snapshot(): Promise<MeetingRecordingSnapshot>;
@@ -195,6 +199,14 @@ export interface MeetingRecordingQueueStore {
   markScopeForRecovery(scope: MeetingRecordingScope): void;
   clearScope(scope: { serverUrl: string; orgId: string; userId: string; orgSlug?: string }): Promise<void>;
   clear(): Promise<void>;
+}
+
+// The manifest is there and cannot be read (bad JSON, the secure store locked): not an empty queue.
+export class RecordingQueueUnreadableError extends Error {
+  constructor() {
+    super('recording queue manifest unreadable');
+    this.name = 'RecordingQueueUnreadableError';
+  }
 }
 
 const encoder = new TextEncoder();
@@ -433,6 +445,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     typeof obj.serverFileId === 'string' && UUID_SHAPE_RE.test(obj.serverFileId)
       ? obj.serverFileId.toLowerCase()
       : null;
+  const mediaUploaded = serverMeetingId !== null && obj.mediaUploaded === true;
   const projectId =
     typeof obj.projectId === 'string' && UUID_SHAPE_RE.test(obj.projectId)
       ? obj.projectId.toLowerCase()
@@ -447,6 +460,7 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
       : null;
   const agendaLinkFailed = obj.agendaLinkFailed === true;
   const pendingNotes = sanitizePendingRecordingNotes(obj.pendingNotes);
+  const notesFlushSkipped = pendingNotes.length > 0 && obj.notesFlushSkipped === true;
 
   return {
     id: obj.id.trim().slice(0, 80),
@@ -474,11 +488,13 @@ function sanitizeStoredItem(raw: unknown): QueuedMeetingRecording | null {
     lastErrorCode: typeof obj.lastErrorCode === 'string' && obj.lastErrorCode.trim() ? obj.lastErrorCode.trim().slice(0, 64) : null,
     serverMeetingId,
     serverFileId,
+    ...(mediaUploaded ? { mediaUploaded: true } : {}),
     ...(projectId ? { projectId } : {}),
     ...(partyId ? { partyId } : {}),
     ...(agendaId ? { agendaId } : {}),
     ...(agendaLinkFailed ? { agendaLinkFailed: true } : {}),
     ...(pendingNotes.length > 0 ? { pendingNotes } : {}),
+    ...(notesFlushSkipped ? { notesFlushSkipped: true } : {}),
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
   };
@@ -1248,9 +1264,10 @@ export function createMeetingRecordingQueueStore(store: KeyValue, options: Meeti
       });
     },
 
-    listScopes() {
+    listScopes(options) {
       return serialize(async () => {
         const read = await readManifest();
+        if (read.unreadable && options?.requireReadable) throw new RecordingQueueUnreadableError();
         // The sweep asks for the accounts first: a stray slot is taken back here, so the queue it then reads is the whole one.
         const manifest = read.unreadable ? read : await adoptStrays(read);
         return manifest.slots.map((s) => ({

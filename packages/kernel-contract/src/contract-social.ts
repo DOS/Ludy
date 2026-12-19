@@ -113,6 +113,7 @@ import {
   zSocialSavedViewSave,
 } from './schemas.ts';
 import { SOCIAL_PACK_OCCASIONS, zEngageWakeOccasions, zSocialPackOccasion } from './engage-wake.ts';
+import { socialListeningContract } from './social-listening.ts';
 
 export const AI_DRAFT_IMAGES_MAX = 4;
 export const AI_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -794,4 +795,6 @@ export const socialContract = {
       .input(z.strictObject({ connectionId: zId, setId: zId.nullable() }))
       .output(z.object({ setId: zId.nullable(), queueId: zId, moved: z.array(z.object({ variantId: zId, at: z.string().nullable() })) })),
   },
+  // BYO social listening & review connector (#9894).
+  listening: socialListeningContract,
 };

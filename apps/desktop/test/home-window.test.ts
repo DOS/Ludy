@@ -30,6 +30,7 @@ import {
 import {
   HOME_COUNTDOWN_TICK_MS,
   bindHomeKeyboardShortcuts,
+  bootHomeUi,
   buildPrepCard,
   createHomeApplier,
   createVisibilityCountdownTicker,
@@ -2021,6 +2022,22 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(refreshCount).toBe(3);
     expect(selectedFilters).toEqual(['all', 'ready', 'processing', 'error']);
 
+    // Vietnamese IME composition (isComposing, legacy Electron keyCode === 229, or Process key) never fires shortcuts (#10051).
+    filterBarVisible = true;
+    expect(fire({ key: '1', keyCode: 229 })).toBe(false);
+    expect(fire({ key: '2', keyCode: 229 })).toBe(false);
+    expect(fire({ key: 'r', ctrlKey: true, keyCode: 229 })).toBe(false);
+    expect(fire({ key: 'r', metaKey: true, keyCode: 229 })).toBe(false);
+    expect(fire({ key: 'F5', keyCode: 229 })).toBe(false);
+    expect(fire({ key: '3', isComposing: true })).toBe(false);
+    expect(fire({ key: 'Process', keyCode: 229 })).toBe(false);
+    expect(refreshCount).toBe(3);
+    expect(selectedFilters).toEqual(['all', 'ready', 'processing', 'error']);
+
+    // Non-IME keyCode still works normally.
+    expect(fire({ key: '2', keyCode: 50 })).toBe(true);
+    expect(selectedFilters).toEqual(['all', 'ready', 'processing', 'error', 'ready']);
+
     dispose();
     expect(keyListener).toBeNull();
 
@@ -2029,5 +2046,793 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
     expect(homeHtml).toContain('aria-keyshortcuts="Control+R Meta+R F5"');
     expect(homeHtml).not.toMatch(/\sstyle=/);
     expect(homeHtml).not.toContain('\u2014');
+  });
+
+  it('guards bootHomeUi homeInit disposal/focus/rejections and deduplicates in-flight bridge IPC calls (#10051)', async () => {
+    interface FakeEl {
+      id: string;
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Record<string, Array<(ev?: unknown) => void>>;
+      hidden: boolean;
+      focusedCount: number;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      getAttribute(name: string): string | null;
+      removeAttribute(name: string): void;
+      classList: { toggle(name: string, force?: boolean): void; contains(name: string): boolean };
+      appendChild(child: FakeEl): FakeEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: (ev?: unknown) => void): void;
+      focus(): void;
+    }
+
+    const createFakeEnv = () => {
+      const byId = new Map<string, FakeEl>();
+      const docListeners: Record<string, Array<(ev?: unknown) => void>> = {};
+      const winListeners: Record<string, Array<(ev?: unknown) => void>> = {};
+
+      const makeEl = (tag: string, id = ''): FakeEl => {
+        let text = '';
+        const el: FakeEl = {
+          id,
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          focusedCount: 0,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') {
+              if (fakeDoc.activeElement && el.contains(fakeDoc.activeElement)) fakeDoc.activeElement = null;
+              el.children = [];
+            }
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          getAttribute(name: string) {
+            return Object.hasOwn(el.attrs, name) ? el.attrs[name]! : null;
+          },
+          removeAttribute(name: string) {
+            delete el.attrs[name];
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+            contains(name: string) {
+              return name === 'hidden' && el.hidden;
+            },
+          },
+          appendChild(child: FakeEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown): boolean {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: (ev?: unknown) => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          focus() {
+            el.focusedCount += 1;
+            fakeDoc.activeElement = el;
+          },
+        };
+        if (id) byId.set(id, el);
+        return el;
+      };
+
+      const fakeDoc = {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: null as FakeEl | null,
+        createElement: (tag: string) => makeEl(tag),
+        getElementById: (id: string) => byId.get(id) ?? null,
+        addEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          (docListeners[event] ??= []).push(fn);
+        },
+        removeEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          const list = docListeners[event];
+          if (list) docListeners[event] = list.filter((cb) => cb !== fn);
+        },
+      };
+
+      const elements = {
+        heading: makeEl('h1', 'home-heading'),
+        dot: makeEl('span', 'home-dot'),
+        statusSection: makeEl('section', 'home-status'),
+        statusList: makeEl('ul', 'home-status-list'),
+        primaryBox: makeEl('section', 'home-primary-actions'),
+        secondaryBox: makeEl('section', 'home-secondary-actions'),
+        upcomingSection: makeEl('section', 'home-upcoming'),
+        upcomingList: makeEl('ul', 'home-upcoming-list'),
+        upcomingEmpty: makeEl('p', 'home-upcoming-empty'),
+        upcomingRefresh: makeEl('button', 'home-upcoming-refresh'),
+        recentSection: makeEl('section', 'home-recent'),
+        recentFilters: makeEl('div', 'home-recent-filters'),
+        recentList: makeEl('ul', 'home-recent-list'),
+        recentEmpty: makeEl('p', 'home-recent-empty'),
+        recentRefresh: makeEl('button', 'home-recent-refresh'),
+        macPermsSection: makeEl('section', 'home-mac-perms'),
+        macPermsList: makeEl('ul', 'home-mac-perms-list'),
+        permsRefresh: makeEl('button', 'home-perms-refresh'),
+      };
+
+      const fakeWin = {
+        ludyDesktopBridge: undefined as unknown,
+        addEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          (winListeners[event] ??= []).push(fn);
+        },
+        removeEventListener: (event: string, fn: (ev?: unknown) => void) => {
+          const list = winListeners[event];
+          if (list) winListeners[event] = list.filter((cb) => cb !== fn);
+        },
+        dispatch: (event: string, payload?: unknown) => {
+          const listeners = winListeners[event];
+          if (!listeners) return;
+          for (const cb of listeners.slice()) cb(payload);
+        },
+      };
+
+      return { fakeDoc, fakeWin, elements, winListeners };
+    };
+
+    const walk = (node: FakeEl): FakeEl[] => [node, ...node.children.flatMap(walk)];
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+
+    const agendaId = '11111111-1111-4111-8111-111111111111';
+    const prevMeetingId = '22222222-2222-4222-8222-222222222222';
+    const recentMeetingId = '33333333-3333-4333-8333-333333333333';
+    const signedInSpec = describeTray(
+      baseModel({
+        auth: { kind: 'signed-in', orgSlug: 'dos', online: true, persisted: true },
+        capture: {
+          enabled: true,
+          reconnectNeeded: false,
+          agendaEnabled: true,
+          phase: 'idle',
+          meetingTitle: null,
+          elapsedMs: 0,
+          detectedApp: null,
+          warning: null,
+        },
+      }),
+    );
+    const fullState = buildHomeViewState(signedInSpec, {
+      agendaEnabled: true,
+      nowMs: Date.parse('2026-12-18T01:00:00.000Z'),
+      upcomingEvents: [
+        {
+          id: agendaId,
+          title: 'Họp giao ban',
+          startsAt: '2026-12-18T02:00:00.000Z',
+          endsAt: '2026-12-18T02:30:00.000Z',
+          joinHost: 'meet.google.com',
+        },
+      ],
+      agendaPrep: [
+        {
+          agendaId,
+          previousMeetingId: prevMeetingId,
+          previousMeetingTitle: 'Họp tuần trước',
+          previousMeetingDate: '2026-12-11T02:00:00.000Z',
+          decisions: ['Chốt giá quý 1'],
+          openActions: [{ title: 'Gửi hợp đồng', dueDate: '2026-12-17' }],
+        },
+      ],
+      recentMeetings: [
+        {
+          meetingId: recentMeetingId,
+          title: 'Họp gần đây',
+          recordedAtMs: Date.parse('2026-12-18T00:30:00.000Z'),
+          lengthSeconds: 120,
+          status: 'completed',
+        },
+      ],
+      macPermissions: { microphone: 'not-determined', coreAudioSupported: true, helperInstalled: true },
+    });
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    const g = globalThis as Record<string, unknown>;
+    const hasPrevWindow = Object.hasOwn(g, 'window');
+    const hasPrevDocument = Object.hasOwn(g, 'document');
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+
+    try {
+      // Case 1: homeInit resolves normally -> applies state and focuses heading; rapid IPC clicks deduplicate and rejections release locks cleanly.
+      const env1 = createFakeEnv();
+      const deferred = <T,>() => {
+        let resolve!: (v: T) => void;
+        let reject!: (err: Error) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      };
+
+      const actionCalls: string[] = [];
+      const actionQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
+      const recordCalls: string[] = [];
+      const recordQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
+      const prepCalls: string[] = [];
+      const prepQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
+      const recentCalls: string[] = [];
+      const recentQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
+      let micCalls = 0;
+      const micQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
+      const settingsCalls: string[] = [];
+      const settingsQueue: Array<ReturnType<typeof deferred<boolean>>> = [];
+      let agendaRefreshCalls = 0;
+      const agendaRefreshQueue: Array<ReturnType<typeof deferred<unknown>>> = [];
+      let recentRefreshCalls = 0;
+      const recentRefreshQueue: Array<ReturnType<typeof deferred<unknown>>> = [];
+      let permsRefreshCalls = 0;
+      const permsRefreshQueue: Array<ReturnType<typeof deferred<unknown>>> = [];
+      const initDeferred1 = deferred<ReturnType<typeof buildHomeViewState> | null>();
+
+      env1.fakeWin.ludyDesktopBridge = {
+        homeInit: () => initDeferred1.promise,
+        homeAction: (id: string) => {
+          actionCalls.push(id);
+          const d = deferred<boolean>();
+          actionQueue.push(d);
+          return d.promise;
+        },
+        homeRecordEvent: (eventId: string) => {
+          recordCalls.push(eventId);
+          const d = deferred<boolean>();
+          recordQueue.push(d);
+          return d.promise;
+        },
+        homeOpenPrepMeeting: (meetingId: string) => {
+          prepCalls.push(meetingId);
+          const d = deferred<boolean>();
+          prepQueue.push(d);
+          return d.promise;
+        },
+        homeOpenRecentMeeting: (meetingId: string) => {
+          recentCalls.push(meetingId);
+          const d = deferred<boolean>();
+          recentQueue.push(d);
+          return d.promise;
+        },
+        homeRequestMacMic: () => {
+          micCalls += 1;
+          const d = deferred<boolean>();
+          micQueue.push(d);
+          return d.promise;
+        },
+        homeOpenMacSettings: (target: string) => {
+          settingsCalls.push(target);
+          const d = deferred<boolean>();
+          settingsQueue.push(d);
+          return d.promise;
+        },
+        homeRefreshAgenda: () => {
+          agendaRefreshCalls += 1;
+          const d = deferred<unknown>();
+          agendaRefreshQueue.push(d);
+          return d.promise;
+        },
+        homeRefreshRecent: () => {
+          recentRefreshCalls += 1;
+          const d = deferred<unknown>();
+          recentRefreshQueue.push(d);
+          return d.promise;
+        },
+        homeRefreshPermissions: () => {
+          permsRefreshCalls += 1;
+          const d = deferred<unknown>();
+          permsRefreshQueue.push(d);
+          return d.promise;
+        },
+        onHomeState: () => () => undefined,
+      };
+
+      g.window = env1.fakeWin;
+      g.document = env1.fakeDoc;
+      bootHomeUi();
+
+      initDeferred1.resolve(fullState);
+      await flush();
+      expect(env1.elements.heading.focusedCount).toBe(1);
+
+      // Rapid double-click on primary action ('record') dispatches once; distinct action ('open') is not blocked.
+      const recordActionBtn = env1.elements.primaryBox.children.find((b) => b.dataset.actionId === 'record')!;
+      const openActionBtn = env1.elements.secondaryBox.children.find((b) => b.dataset.actionId === 'open')!;
+      recordActionBtn.listeners.click?.[0]?.();
+      recordActionBtn.listeners.click?.[0]?.();
+      openActionBtn.listeners.click?.[0]?.();
+      expect(actionCalls).toEqual(['record', 'open']);
+
+      // Rejecting 'record' releases its in-flight lock without unhandled rejection, allowing retry.
+      actionQueue[0]!.reject(new Error('ipc failed'));
+      actionQueue[1]!.resolve(true);
+      await flush();
+      recordActionBtn.listeners.click?.[0]?.();
+      expect(actionCalls).toEqual(['record', 'open', 'record']);
+      actionQueue[2]!.resolve(true);
+      await flush();
+
+      // Rapid double-click on record-event, open-prep, open-recent, mic, settings, and all 3 refresh buttons.
+      const recordEventBtn = walk(env1.elements.upcomingList).find((n) => n.dataset.eventId === agendaId)!;
+      const openPrepBtn = walk(env1.elements.upcomingList).find((n) => n.dataset.prepMeetingId === prevMeetingId)!;
+      const openRecentBtn = walk(env1.elements.recentList).find((n) => n.dataset.meetingId === recentMeetingId)!;
+      const micBtn = walk(env1.elements.macPermsList).find((n) => n.dataset.permAction === 'request-mic')!;
+      const audioSettingsBtn = walk(env1.elements.macPermsList).find((n) => n.dataset.permAction === 'open-audio-settings')!;
+
+      recordEventBtn.listeners.click?.[0]?.();
+      recordEventBtn.listeners.click?.[0]?.();
+      openPrepBtn.listeners.click?.[0]?.();
+      openPrepBtn.listeners.click?.[0]?.();
+      openRecentBtn.listeners.click?.[0]?.();
+      openRecentBtn.listeners.click?.[0]?.();
+      micBtn.listeners.click?.[0]?.();
+      micBtn.listeners.click?.[0]?.();
+      audioSettingsBtn.listeners.click?.[0]?.();
+      audioSettingsBtn.listeners.click?.[0]?.();
+      env1.elements.upcomingRefresh.listeners.click?.[0]?.();
+      env1.elements.upcomingRefresh.listeners.click?.[0]?.();
+      env1.elements.recentRefresh.listeners.click?.[0]?.();
+      env1.elements.recentRefresh.listeners.click?.[0]?.();
+      env1.elements.permsRefresh.listeners.click?.[0]?.();
+      env1.elements.permsRefresh.listeners.click?.[0]?.();
+      // Keyboard refresh shortcut shares the same in-flight guard while refresh calls are pending.
+      env1.fakeWin.dispatch('keydown', { key: 'F5', preventDefault: () => undefined });
+
+      expect(recordCalls).toEqual([agendaId]);
+      expect(prepCalls).toEqual([prevMeetingId]);
+      expect(recentCalls).toEqual([recentMeetingId]);
+      expect(micCalls).toBe(1);
+      expect(settingsCalls).toEqual(['audio-capture']);
+      expect(agendaRefreshCalls).toBe(1);
+      expect(recentRefreshCalls).toBe(1);
+      expect(permsRefreshCalls).toBe(1);
+
+      // Reject every in-flight IPC call -> zero unhandled rejections and locks release for next click.
+      recordQueue[0]!.reject(new Error('record err'));
+      prepQueue[0]!.reject(new Error('prep err'));
+      recentQueue[0]!.reject(new Error('recent err'));
+      micQueue[0]!.reject(new Error('mic err'));
+      settingsQueue[0]!.reject(new Error('settings err'));
+      agendaRefreshQueue[0]!.reject(new Error('agenda err'));
+      recentRefreshQueue[0]!.reject(new Error('recent refresh err'));
+      permsRefreshQueue[0]!.reject(new Error('perms err'));
+      await flush();
+
+      recordEventBtn.listeners.click?.[0]?.();
+      openPrepBtn.listeners.click?.[0]?.();
+      openRecentBtn.listeners.click?.[0]?.();
+      micBtn.listeners.click?.[0]?.();
+      audioSettingsBtn.listeners.click?.[0]?.();
+      env1.elements.upcomingRefresh.listeners.click?.[0]?.();
+      env1.elements.recentRefresh.listeners.click?.[0]?.();
+      env1.elements.permsRefresh.listeners.click?.[0]?.();
+
+      expect(recordCalls).toEqual([agendaId, agendaId]);
+      expect(prepCalls).toEqual([prevMeetingId, prevMeetingId]);
+      expect(recentCalls).toEqual([recentMeetingId, recentMeetingId]);
+      expect(micCalls).toBe(2);
+      expect(settingsCalls).toEqual(['audio-capture', 'audio-capture']);
+      expect(agendaRefreshCalls).toBe(2);
+      expect(recentRefreshCalls).toBe(2);
+      expect(permsRefreshCalls).toBe(2);
+
+      recordQueue[1]!.resolve(true);
+      prepQueue[1]!.resolve(true);
+      recentQueue[1]!.resolve(true);
+      micQueue[1]!.resolve(true);
+      settingsQueue[1]!.resolve(true);
+      agendaRefreshQueue[1]!.resolve(undefined);
+      recentRefreshQueue[1]!.resolve(undefined);
+      permsRefreshQueue[1]!.resolve(undefined);
+      await flush();
+      env1.fakeWin.dispatch('pagehide');
+      // After pagehide disposal, further clicks do not dispatch IPC calls.
+      env1.elements.upcomingRefresh.listeners.click?.[0]?.();
+      expect(agendaRefreshCalls).toBe(2);
+
+      // Case 2: pushed state arrives before homeInit resolves -> homeInit does NOT overwrite state or steal focus to heading.
+      const env2 = createFakeEnv();
+      const initDeferred2 = deferred<ReturnType<typeof buildHomeViewState> | null>();
+      const pushed: { cb: ((state: ReturnType<typeof buildHomeViewState>) => void) | null } = { cb: null };
+      env2.fakeWin.ludyDesktopBridge = {
+        homeInit: () => initDeferred2.promise,
+        homeAction: async () => true,
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        homeRefreshAgenda: async () => undefined,
+        homeRefreshPermissions: async () => undefined,
+        onHomeState: (cb: (state: ReturnType<typeof buildHomeViewState>) => void) => {
+          pushed.cb = cb;
+          return () => {
+            pushed.cb = null;
+          };
+        },
+      };
+      g.window = env2.fakeWin;
+      g.document = env2.fakeDoc;
+      bootHomeUi();
+
+      const signedOutState = buildHomeViewState(describeTray(baseModel()));
+      expect(pushed.cb).toBeTypeOf('function');
+      pushed.cb?.(signedOutState);
+      initDeferred2.resolve(fullState);
+      await flush();
+      expect(env2.elements.dot.dataset.state).toBe('signed-out');
+      expect(env2.elements.heading.focusedCount).toBe(0);
+      env2.fakeWin.dispatch('beforeunload');
+
+      // Case 3: beforeunload/pagehide disposes before homeInit resolves -> no applyState, no heading focus, no unhandled rejection.
+      const env3 = createFakeEnv();
+      const initDeferred3 = deferred<ReturnType<typeof buildHomeViewState> | null>();
+      env3.fakeWin.ludyDesktopBridge = {
+        homeInit: () => initDeferred3.promise,
+        homeAction: async () => true,
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        homeRefreshAgenda: async () => undefined,
+        homeRefreshPermissions: async () => undefined,
+        onHomeState: () => () => undefined,
+      };
+      g.window = env3.fakeWin;
+      g.document = env3.fakeDoc;
+      bootHomeUi();
+      env3.fakeWin.dispatch('beforeunload');
+      initDeferred3.resolve(fullState);
+      await flush();
+      expect(env3.elements.dot.dataset.state).toBeUndefined();
+      expect(env3.elements.heading.focusedCount).toBe(0);
+
+      // Case 4: rejected homeInit produces zero unhandled rejections and null homeInit does not focus heading.
+      const env4 = createFakeEnv();
+      env4.fakeWin.ludyDesktopBridge = {
+        homeInit: () => Promise.reject(new Error('init failed')),
+        homeAction: async () => true,
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        homeRefreshAgenda: async () => undefined,
+        homeRefreshPermissions: async () => undefined,
+        onHomeState: () => () => undefined,
+      };
+      g.window = env4.fakeWin;
+      g.document = env4.fakeDoc;
+      bootHomeUi();
+      await flush();
+      expect(env4.elements.heading.focusedCount).toBe(0);
+      env4.fakeWin.dispatch('pagehide');
+
+      const env5 = createFakeEnv();
+      env5.fakeWin.ludyDesktopBridge = {
+        homeInit: () => Promise.resolve(null),
+        homeAction: async () => true,
+        homeRecordEvent: async () => true,
+        homeOpenRecentMeeting: async () => true,
+        homeRequestMacMic: async () => true,
+        homeOpenMacSettings: async () => true,
+        homeRefreshAgenda: async () => undefined,
+        homeRefreshPermissions: async () => undefined,
+        onHomeState: () => () => undefined,
+      };
+      g.window = env5.fakeWin;
+      g.document = env5.fakeDoc;
+      bootHomeUi();
+      await flush();
+      expect(env5.elements.heading.focusedCount).toBe(0);
+      env5.fakeWin.dispatch('pagehide');
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      if (hasPrevWindow) g.window = prevWindow;
+      else delete g.window;
+      if (hasPrevDocument) g.document = prevDocument;
+      else delete g.document;
+    }
+  });
+
+  it('recomputes prep copy and card overdue live across Vietnam midnight even when action.overdue is false, prunes collapsedAgendaIds, and resets recent filter on account switch/disconnect (#10051)', async () => {
+    interface FakeEl {
+      tagName: string;
+      type: string;
+      disabled: boolean;
+      className: string;
+      dataset: Record<string, string | undefined>;
+      attrs: Record<string, string>;
+      children: FakeEl[];
+      listeners: Record<string, Array<() => void>>;
+      hidden: boolean;
+      textContent: string;
+      setAttribute(name: string, value: string): void;
+      getAttribute(name: string): string | null;
+      classList: { toggle(name: string, force?: boolean): void };
+      appendChild(child: FakeEl): FakeEl;
+      contains(node: unknown): boolean;
+      addEventListener(event: string, fn: () => void): void;
+      focus(): void;
+    }
+
+    const fakeDoc: { activeElement: FakeEl | null; createElement(tag: string): FakeEl } = {
+      activeElement: null,
+      createElement(tag: string): FakeEl {
+        let text = '';
+        const el: FakeEl = {
+          tagName: tag.toUpperCase(),
+          type: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          attrs: {},
+          children: [],
+          listeners: {},
+          hidden: false,
+          get textContent(): string {
+            return text;
+          },
+          set textContent(v: string) {
+            text = v;
+            if (v === '') {
+              if (fakeDoc.activeElement && el.contains(fakeDoc.activeElement)) fakeDoc.activeElement = null;
+              el.children = [];
+            }
+          },
+          setAttribute(name: string, value: string) {
+            el.attrs[name] = value;
+          },
+          getAttribute(name: string) {
+            return Object.hasOwn(el.attrs, name) ? el.attrs[name]! : null;
+          },
+          classList: {
+            toggle(name: string, force?: boolean) {
+              if (name === 'hidden') el.hidden = Boolean(force);
+            },
+          },
+          appendChild(child: FakeEl) {
+            el.children.push(child);
+            return child;
+          },
+          contains(node: unknown): boolean {
+            return el === node || el.children.some((c) => c.contains(node));
+          },
+          addEventListener(event: string, fn: () => void) {
+            (el.listeners[event] ??= []).push(fn);
+          },
+          focus() {
+            fakeDoc.activeElement = el;
+          },
+        };
+        return el;
+      },
+    };
+
+    const walk = (node: FakeEl): FakeEl[] => [node, ...node.children.flatMap(walk)];
+    const agenda1 = '11111111-1111-4111-8111-111111111111';
+    const agenda2 = '22222222-2222-4222-8222-222222222222';
+    const prevMeetingId = '33333333-3333-4333-8333-333333333333';
+
+    let currentNowMs = Date.parse('2026-12-17T16:59:59.000Z'); // 2026-12-17 23:59:59 ICT
+    const copiedTexts: string[] = [];
+
+    const upcomingSection = fakeDoc.createElement('section');
+    const upcomingList = fakeDoc.createElement('ul');
+    const upcomingEmpty = fakeDoc.createElement('p');
+    const recentSection = fakeDoc.createElement('section');
+    const recentFilters = fakeDoc.createElement('div');
+    const recentList = fakeDoc.createElement('ul');
+    const recentEmpty = fakeDoc.createElement('p');
+
+    const apply = createHomeApplier(
+      {
+        dot: null,
+        statusSection: null,
+        statusList: fakeDoc.createElement('ul') as unknown as HTMLElement,
+        primaryBox: fakeDoc.createElement('section') as unknown as HTMLElement,
+        secondaryBox: fakeDoc.createElement('section') as unknown as HTMLElement,
+        upcomingSection: upcomingSection as unknown as HTMLElement,
+        upcomingList: upcomingList as unknown as HTMLElement,
+        upcomingEmpty: upcomingEmpty as unknown as HTMLElement,
+        recentSection: recentSection as unknown as HTMLElement,
+        recentFilters: recentFilters as unknown as HTMLElement,
+        recentList: recentList as unknown as HTMLElement,
+        recentEmpty: recentEmpty as unknown as HTMLElement,
+      },
+      {
+        onAction: () => undefined,
+        onCopyPrep: async (text) => {
+          copiedTexts.push(text);
+        },
+      },
+      fakeDoc as unknown as Pick<Document, 'createElement' | 'activeElement'>,
+      () => currentNowMs,
+    );
+
+    const makeSpec = (orgSlug: string, phase: 'idle' | 'recording' = 'idle') =>
+      describeTray(
+        baseModel({
+          auth: { kind: 'signed-in', orgSlug, online: true, persisted: true },
+          capture: {
+            enabled: true,
+            reconnectNeeded: false,
+            agendaEnabled: true,
+            phase,
+            meetingTitle: phase === 'recording' ? 'Họp tuần' : null,
+            elapsedMs: phase === 'recording' ? 5_000 : 0,
+            detectedApp: null,
+            warning: null,
+          },
+        }),
+      );
+
+    const makePrepEvent = (id: string, title: string) => ({
+      id,
+      title,
+      startsAt: '2026-12-18T02:00:00.000Z',
+      endsAt: '2026-12-18T02:30:00.000Z',
+      joinHost: 'meet.google.com',
+      prep: {
+        agendaId: id,
+        previousMeetingId: prevMeetingId,
+        previousMeetingTitle: `Buổi trước ${title}`,
+        previousMeetingDate: '2026-12-11T02:00:00.000Z',
+        decisions: ['Chốt ngân sách'],
+        // Explicitly includes stale pre-midnight overdue: false to prove midnight rollover recomputes from dueDate.
+        openActions: [
+          { title: 'Gửi hợp đồng', dueDate: '2026-12-17', overdue: false },
+          { title: 'Chuẩn bị slide', dueDate: '2026-12-18', overdue: false },
+        ],
+      },
+    });
+
+    const recentA = [
+      {
+        meetingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        title: 'Họp A1',
+        recordedAtMs: currentNowMs - 60_000,
+        lengthSeconds: 120,
+        status: 'completed' as const,
+      },
+      {
+        meetingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        title: 'Họp A2',
+        recordedAtMs: currentNowMs - 30_000,
+        lengthSeconds: 90,
+        status: 'processing' as const,
+      },
+    ];
+    const recentB = [
+      {
+        meetingId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        title: 'Họp B1',
+        recordedAtMs: currentNowMs - 10_000,
+        lengthSeconds: 60,
+        status: 'completed' as const,
+      },
+    ];
+
+    const initialView = buildHomeViewState(makeSpec('dos'), {
+      agendaEnabled: true,
+      recentMeetings: recentA,
+    });
+    const stateWithTwoPreps = {
+      ...initialView,
+      upcomingEvents: [makePrepEvent(agenda1, 'A'), makePrepEvent(agenda2, 'B')],
+    };
+
+    apply(stateWithTwoPreps);
+
+    // Before Vietnam midnight: no Quá hạn badge and Copy prep omits Quá hạn.
+    expect(walk(upcomingList).some((n) => n.textContent === 'Quá hạn')).toBe(false);
+    const copyBtnBefore = walk(upcomingList).find((n) => n.dataset.prepCopyId === agenda1)!;
+    copyBtnBefore.listeners.click?.[0]?.();
+    await Promise.resolve();
+    expect(copiedTexts[0]).toContain('- Gửi hợp đồng (Hạn 17/12/2026)');
+    expect(copiedTexts[0]).not.toContain('Quá hạn');
+
+    // Cross Vietnam midnight WITHOUT any server push or tickCountdowns -> clicking Copy prep uses live now()!
+    currentNowMs = Date.parse('2026-12-17T17:00:00.000Z'); // 2026-12-18 00:00:00 ICT
+    copyBtnBefore.listeners.click?.[0]?.();
+    await Promise.resolve();
+    expect(copiedTexts[1]).toContain('- Gửi hợp đồng (Hạn 17/12/2026, Quá hạn)');
+    expect(copiedTexts[1]).toContain('- Chuẩn bị slide (Hạn 18/12/2026)');
+
+    // Running tickCountdowns across Vietnam midnight re-renders DOM with Quá hạn even though action.overdue === false.
+    expect(apply.tickCountdowns()).toBe(true);
+    expect(walk(upcomingList).some((n) => n.textContent === 'Quá hạn')).toBe(true);
+    expect(walk(upcomingList).some((n) => n.textContent === '1 quá hạn')).toBe(true);
+
+    // Prune collapsedAgendaIds when upcomingEvents drops an event or agendaEnabled turns false.
+    const toggle1 = walk(upcomingList).find((n) => n.dataset.prepToggleId === agenda1)!;
+    const toggle2 = walk(upcomingList).find((n) => n.dataset.prepToggleId === agenda2)!;
+    toggle1.listeners.click?.[0]?.();
+    toggle2.listeners.click?.[0]?.();
+    expect(toggle1.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle2.getAttribute('aria-expanded')).toBe('false');
+
+    // Drop agenda1 from upcomingEvents -> agenda2 stays collapsed, agenda1 is pruned.
+    apply({ ...stateWithTwoPreps, upcomingEvents: [makePrepEvent(agenda2, 'B')] });
+    expect(walk(upcomingList).find((n) => n.dataset.prepToggleId === agenda2)?.getAttribute('aria-expanded')).toBe('false');
+
+    // Re-add agenda1 -> agenda1 renders expanded (proving it was pruned), agenda2 remains collapsed.
+    apply(stateWithTwoPreps);
+    expect(walk(upcomingList).find((n) => n.dataset.prepToggleId === agenda1)?.getAttribute('aria-expanded')).toBe('true');
+    expect(walk(upcomingList).find((n) => n.dataset.prepToggleId === agenda2)?.getAttribute('aria-expanded')).toBe('false');
+
+    // Disable agenda -> clears all collapsedAgendaIds so re-enabling starts expanded.
+    apply({ ...stateWithTwoPreps, agendaEnabled: false, upcomingEvents: [] });
+    apply(stateWithTwoPreps);
+    expect(walk(upcomingList).find((n) => n.dataset.prepToggleId === agenda2)?.getAttribute('aria-expanded')).toBe('true');
+
+    // activeRecentFilter stays selected across recording updates, but resets on direct org/account switch (even with non-empty recentMeetings) and on disconnect.
+    recentFilters.children[1]!.listeners.click?.[0]?.(); // select 'ready'
+    expect(recentFilters.children[1]!.getAttribute('aria-pressed')).toBe('true');
+    expect(recentList.children).toHaveLength(1);
+
+    // Recording phase in same account preserves 'ready' filter.
+    apply(
+      buildHomeViewState(makeSpec('dos', 'recording'), {
+        agendaEnabled: true,
+        recentMeetings: recentA,
+      }),
+    );
+    expect(recentFilters.children[1]!.getAttribute('aria-pressed')).toBe('true');
+
+    // Switching directly from 'dos' to 'acme' with non-empty recentMeetings resets filter to 'all'.
+    apply(
+      buildHomeViewState(makeSpec('acme', 'idle'), {
+        agendaEnabled: true,
+        recentMeetings: recentB,
+      }),
+    );
+    expect(recentFilters.children[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(recentFilters.children[1]!.getAttribute('aria-pressed')).toBe('false');
+
+    // Select 'error' filter, then disconnect (signed-out with error notice and non-empty stale recentMeetings) -> resets filter to 'all'.
+    recentFilters.children[3]!.listeners.click?.[0]?.(); // select 'error'
+    expect(recentFilters.children[3]!.getAttribute('aria-pressed')).toBe('true');
+    const signedOutErrorState = buildHomeViewState(
+      describeTray(baseModel({ auth: { kind: 'signed-out' }, notice: 'Phiên đăng nhập hết hạn' })),
+      { recentMeetings: recentB },
+    );
+    apply(signedOutErrorState);
+    apply(
+      buildHomeViewState(makeSpec('acme', 'idle'), {
+        agendaEnabled: true,
+        recentMeetings: recentB,
+      }),
+    );
+    expect(recentFilters.children[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(recentFilters.children[3]!.getAttribute('aria-pressed')).toBe('false');
   });
 });

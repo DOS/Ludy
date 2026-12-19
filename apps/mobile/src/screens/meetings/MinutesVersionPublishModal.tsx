@@ -155,8 +155,16 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     onMeetingNotFoundRef.current = onMeetingNotFound;
   }, [onMeetingNotFound]);
 
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  const canPublish =
+    isRecorder &&
+    role !== 'viewer' &&
+    hasPublishedMinutes &&
+    !resultsRestricted &&
+    !isReadOnly &&
+    !accessRevoked;
+  const isOpen = visible && canPublish;
+
+  function resetModalState() {
     sourceLoadSeqRef.current += 1;
     publishSeqRef.current += 1;
     publishActingRef.current = false;
@@ -167,11 +175,16 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     setSubmitting(false);
     setSubmitError(null);
     setIsStaleError(false);
+  }
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    resetModalState();
   }, [currentScope]);
 
-  const wasVisibleRef = useRef(false);
+  const wasOpenRef = useRef(false);
   const effectiveLang: TranslationTarget =
-    visible && !wasVisibleRef.current ? initialLanguage : selectedLang;
+    isOpen && !wasOpenRef.current ? initialLanguage : selectedLang;
 
   const activeFresh = useMemo(
     () =>
@@ -179,6 +192,16 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         (tr) => tr.stage === 'published' && !tr.stale && tr.to === effectiveLang,
       ) ?? null,
     [freshTranslations, effectiveLang],
+  );
+
+  const sourceFresh = useMemo(
+    () =>
+      source
+        ? (freshTranslations.find(
+            (tr) => tr.stage === 'published' && !tr.stale && tr.to === source.to,
+          ) ?? null)
+        : null,
+    [freshTranslations, source],
   );
 
   const activePublished = useMemo(
@@ -192,17 +215,37 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   activePublishedRef.current = activePublished;
 
   useEffect(() => {
-    if (visible && !wasVisibleRef.current) {
-      wasVisibleRef.current = true;
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
       setSelectedLang(initialLanguage);
       setSubmitError(null);
       setIsStaleError(false);
-    } else if (!visible && wasVisibleRef.current) {
-      wasVisibleRef.current = false;
-      sourceLoadSeqRef.current += 1;
-      setSourceLoading(false);
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      resetModalState();
+      if (visible) {
+        onCloseRef.current();
+      }
     }
-  }, [visible, initialLanguage]);
+  }, [isOpen, visible, initialLanguage]);
+
+  useEffect(() => {
+    if (!visible) return;
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const stillValid =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (bound === null || bound === userId);
+      if (!stillValid && mountedRef.current) {
+        resetModalState();
+        onCloseRef.current();
+      }
+    });
+  }, [visible, serverUrl, orgSlug, userId]);
 
   function isSameOnlineTenantEpoch(startEpoch: number): boolean {
     const cur = session.state();
@@ -218,10 +261,17 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
   }
 
   useEffect(() => {
-    if (!visible || !isRecorder || role === 'viewer' || isReadOnly || accessRevoked) {
+    if (!isOpen) {
+      sourceLoadSeqRef.current += 1;
+      setSourceLoading(false);
       return;
     }
     const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      resetModalState();
+      onCloseRef.current();
+      return;
+    }
     const activeScope = currentScope;
     const targetLang = effectiveLang;
     const seq = ++sourceLoadSeqRef.current;
@@ -244,50 +294,76 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
         isRecorder,
         accessRevoked,
       },
-    ).then((outcome) => {
-      if (
-        !mountedRef.current ||
-        scopeRef.current !== activeScope ||
-        sourceLoadSeqRef.current !== seq
-      ) {
-        return;
-      }
-      setSourceLoading(false);
-      if (!isSameOnlineTenantEpoch(startEpoch)) return;
-      if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onScopeRevokedRef.current();
+    )
+      .then((outcome) => {
+        if (
+          !mountedRef.current ||
+          scopeRef.current !== activeScope ||
+          sourceLoadSeqRef.current !== seq
+        ) {
+          return;
+        }
+        setSourceLoading(false);
+        if (!isSameOnlineTenantEpoch(startEpoch)) {
+          resetModalState();
           onCloseRef.current();
           return;
         }
-        if (outcome.reason === 'not-found') {
-          onMeetingNotFoundRef.current();
+        if (!outcome.ok) {
+          if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+            resetModalState();
+            onScopeRevokedRef.current();
+            onCloseRef.current();
+            return;
+          }
+          if (outcome.reason === 'not-found') {
+            resetModalState();
+            onMeetingNotFoundRef.current();
+            onCloseRef.current();
+            return;
+          }
+          setSource(null);
+          setDraft({});
+          setSourceError(formatPublishError(outcome));
+          return;
+        }
+        const matchedFresh =
+          activeFreshRef.current && activeFreshRef.current.to === outcome.value.to
+            ? activeFreshRef.current
+            : null;
+        const matchedPublished =
+          activePublishedRef.current && activePublishedRef.current.language === outcome.value.to
+            ? activePublishedRef.current
+            : null;
+        setSource(outcome.value);
+        setDraft(
+          prefillMinutesVersionDraft({
+            sourceSegments: outcome.value.segments,
+            freshTranslation: matchedFresh,
+            existingVersion: matchedPublished,
+          }),
+        );
+      })
+      .catch(() => {
+        if (
+          !mountedRef.current ||
+          scopeRef.current !== activeScope ||
+          sourceLoadSeqRef.current !== seq
+        ) {
+          return;
+        }
+        if (!isSameOnlineTenantEpoch(startEpoch)) {
+          resetModalState();
           onCloseRef.current();
           return;
         }
+        setSourceLoading(false);
         setSource(null);
-        setSourceError(formatPublishError(outcome));
-        return;
-      }
-      const matchedFresh =
-        activeFreshRef.current && activeFreshRef.current.to === outcome.value.to
-          ? activeFreshRef.current
-          : null;
-      const matchedPublished =
-        activePublishedRef.current && activePublishedRef.current.language === outcome.value.to
-          ? activePublishedRef.current
-          : null;
-      setSource(outcome.value);
-      setDraft(
-        prefillMinutesVersionDraft({
-          sourceSegments: outcome.value.segments,
-          freshTranslation: matchedFresh,
-          existingVersion: matchedPublished,
-        }),
-      );
-    });
+        setDraft({});
+        setSourceError(t(safeMeetingErrorKey('refused')));
+      });
   }, [
-    visible,
+    isOpen,
     effectiveLang,
     reloadTick,
     currentScope,
@@ -295,6 +371,8 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     meetingId,
     role,
     isRecorder,
+    hasPublishedMinutes,
+    resultsRestricted,
     isReadOnly,
     accessRevoked,
   ]);
@@ -304,19 +382,62 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
     return source.segments.filter((seg) => (draft[seg.key] ?? '').trim() === '').length;
   }, [source, draft]);
 
+  const submitDisabled =
+    !source ||
+    submitting ||
+    sourceLoading ||
+    isStaleError ||
+    isReadOnly ||
+    accessRevoked ||
+    !isRecorder ||
+    role === 'viewer' ||
+    !hasPublishedMinutes ||
+    resultsRestricted ||
+    source.to !== effectiveLang ||
+    missingCount > 0;
+
+  function handleRequestClose() {
+    if (submitting) return;
+    resetModalState();
+    onCloseRef.current();
+  }
+
+  function handleSelectLanguage(lang: TranslationTarget) {
+    if (lang === effectiveLang || submitting || sourceLoading || isReadOnly) return;
+    resetModalState();
+    setSelectedLang(lang);
+  }
+
   async function handleSubmit() {
     if (
       !source ||
       submitting ||
       publishActingRef.current ||
+      sourceLoading ||
+      isStaleError ||
       isReadOnly ||
+      accessRevoked ||
       !isRecorder ||
-      role === 'viewer'
+      role === 'viewer' ||
+      !hasPublishedMinutes ||
+      resultsRestricted ||
+      source.to !== effectiveLang
     ) {
       return;
     }
 
-    const runId = activeFresh ? (runIdsByLanguage[source.to] ?? null) : null;
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameOnlineTenantEpoch(startEpoch)) {
+      resetModalState();
+      onCloseRef.current();
+      return;
+    }
+
+    const matchedFresh =
+      freshTranslations.find(
+        (tr) => tr.stage === 'published' && !tr.stale && tr.to === source.to,
+      ) ?? null;
+    const runId = matchedFresh ? (runIdsByLanguage[source.to] ?? null) : null;
     const precheck = buildMinutesVersionPublishPayload({
       meetingId,
       language: source.to,
@@ -348,7 +469,6 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       return;
     }
 
-    const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     const seq = ++publishSeqRef.current;
     publishActingRef.current = true;
@@ -385,15 +505,21 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       ) {
         return;
       }
-      if (!isSameOnlineTenantEpoch(startEpoch)) return;
+      if (!isSameOnlineTenantEpoch(startEpoch)) {
+        resetModalState();
+        onCloseRef.current();
+        return;
+      }
 
       if (!outcome.ok) {
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
+          resetModalState();
           onScopeRevokedRef.current();
           onCloseRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
+          resetModalState();
           onMeetingNotFoundRef.current();
           onCloseRef.current();
           return;
@@ -409,7 +535,22 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
       }
 
       onPublishedRef.current(outcome.value.language);
+      resetModalState();
       onCloseRef.current();
+    } catch {
+      if (
+        !mountedRef.current ||
+        scopeRef.current !== activeScope ||
+        publishSeqRef.current !== seq
+      ) {
+        return;
+      }
+      if (!isSameOnlineTenantEpoch(startEpoch)) {
+        resetModalState();
+        onCloseRef.current();
+        return;
+      }
+      setSubmitError(t(safeMeetingErrorKey('refused')));
     } finally {
       if (scopeRef.current === activeScope && publishSeqRef.current === seq) {
         publishActingRef.current = false;
@@ -425,12 +566,10 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
 
   return (
     <Modal
-      visible={visible}
+      visible={isOpen}
       animationType="slide"
       presentationStyle="pageSheet"
-      onRequestClose={() => {
-        if (!submitting) onClose();
-      }}
+      onRequestClose={handleRequestClose}
     >
       <View style={{ flex: 1, backgroundColor: palette.background }}>
         <ScrollView
@@ -445,7 +584,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
             <SecondaryButton
               label={t('meetings.detail.minutesVersion.modal.close')}
               disabled={submitting}
-              onPress={onClose}
+              onPress={handleRequestClose}
             />
           </View>
 
@@ -465,20 +604,16 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                   <ChoiceChip
                     key={lang}
                     label={t(translationLanguageNameKey(lang))}
-                    selected={selectedLang === lang}
-                    disabled={submitting || sourceLoading}
-                    onPress={() => {
-                      setSelectedLang(lang);
-                      setSubmitError(null);
-                      setIsStaleError(false);
-                    }}
+                    selected={effectiveLang === lang}
+                    disabled={submitting || sourceLoading || isReadOnly}
+                    onPress={() => handleSelectLanguage(lang)}
                   />
                 ))}
               </View>
             </View>
           ) : (
             <View style={styles.actionsRow}>
-              <Badge label={t(translationLanguageNameKey(selectedLang))} tone="info" />
+              <Badge label={t(translationLanguageNameKey(effectiveLang))} tone="info" />
             </View>
           )}
 
@@ -497,7 +632,11 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
               <View style={{ alignSelf: 'flex-start' }}>
                 <SecondaryButton
                   label={t('meetings.detail.minutesVersion.modal.reloadSource')}
-                  onPress={() => setReloadTick((n) => n + 1)}
+                  disabled={isReadOnly || sourceLoading}
+                  onPress={() => {
+                    if (isReadOnly || sourceLoading) return;
+                    setReloadTick((n) => n + 1);
+                  }}
                 />
               </View>
             </View>
@@ -507,7 +646,7 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                 if (seg.key.startsWith('decision:')) decisionIndex += 1;
                 if (seg.key.startsWith('item:')) itemIndex += 1;
                 const heading = segmentTitleLabel(seg.key, decisionIndex, itemIndex);
-                const aiSeg = activeFresh?.segments.find((s) => s.key === seg.key) ?? null;
+                const aiSeg = sourceFresh?.segments.find((s) => s.key === seg.key) ?? null;
 
                 return (
                   <View
@@ -527,10 +666,10 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                       </Text>
                       <SecondaryButton
                         label={t('meetings.detail.minutesVersion.modal.copyOriginal')}
-                        disabled={submitting || isReadOnly}
+                        disabled={submitting || isReadOnly || sourceLoading}
                         onPress={() => {
                           setDraft((prev) => ({ ...prev, [seg.key]: seg.text }));
-                          if (submitError) setSubmitError(null);
+                          if (submitError && !isStaleError) setSubmitError(null);
                         }}
                       />
                     </View>
@@ -558,11 +697,11 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                       value={draft[seg.key] ?? ''}
                       onChangeText={(next) => {
                         setDraft((prev) => ({ ...prev, [seg.key]: next }));
-                        if (submitError) setSubmitError(null);
+                        if (submitError && !isStaleError) setSubmitError(null);
                       }}
                       multiline
                       textAlignVertical="top"
-                      editable={!submitting && !isReadOnly}
+                      editable={!submitting && !isReadOnly && !sourceLoading}
                       placeholder={t('meetings.detail.minutesVersion.modal.inputPlaceholder')}
                       placeholderTextColor={palette.muted}
                       style={[
@@ -597,8 +736,11 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                       <View style={{ alignSelf: 'flex-start' }}>
                         <SecondaryButton
                           label={t('meetings.detail.minutesVersion.modal.reloadSource')}
-                          disabled={submitting || sourceLoading}
-                          onPress={() => setReloadTick((n) => n + 1)}
+                          disabled={submitting || sourceLoading || isReadOnly}
+                          onPress={() => {
+                            if (submitting || sourceLoading || isReadOnly) return;
+                            setReloadTick((n) => n + 1);
+                          }}
                         />
                       </View>
                     ) : null}
@@ -614,13 +756,13 @@ export function MinutesVersionPublishModal(props: MinutesVersionPublishModalProp
                       : t('meetings.detail.minutesVersion.modal.submit')
                   }
                   busy={submitting}
-                  disabled={submitting || isReadOnly || missingCount > 0}
+                  disabled={submitDisabled}
                   onPress={() => void handleSubmit()}
                 />
                 <SecondaryButton
                   label={t('meetings.detail.minutesVersion.modal.cancel')}
                   disabled={submitting}
-                  onPress={onClose}
+                  onPress={handleRequestClose}
                 />
               </View>
             </View>

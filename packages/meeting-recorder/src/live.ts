@@ -25,8 +25,8 @@ export function liveLengthSeconds(durationMs: number): number {
 }
 
 // The statuses the server answers when it will never take a piece of this recording (not enabled, closed, no consent,
-// retention passed, too large, malformed). A network failure, 429 and 5xx are retried; so is any error with no status.
-const PERMANENT_STATUSES: readonly number[] = [400, 403, 404, 409, 413];
+// retention passed, too large, malformed, session expired, invalid). A network failure, 429 and 5xx are retried; so is any error with no status.
+const PERMANENT_STATUSES: readonly number[] = [400, 401, 403, 404, 409, 413, 422];
 
 // `send` fails with an error that carries the HTTP status in `status` (LudyError and ApiError both do).
 export function isPermanentLiveError(error: unknown): boolean {
@@ -42,14 +42,14 @@ export interface LiveSenderStatus {
 }
 
 export interface LiveSenderOptions {
-  send(piece: LivePiece): Promise<void>;
+  send(piece: LivePiece, signal?: AbortSignal): Promise<void>;
   // Retries after the first attempt (default 3: waits of 1 s, 2 s and 4 s).
   maxRetries?: number;
   baseDelayMs?: number;
   // Pieces kept waiting while one is being sent (default 8); the oldest are dropped past that.
   maxQueue?: number;
   // The wait between attempts; tests replace it.
-  sleep?(ms: number): Promise<void>;
+  sleep?(ms: number, signal?: AbortSignal): Promise<void>;
   isPermanent?(error: unknown): boolean;
 }
 
@@ -65,13 +65,53 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
   const maxRetries = options.maxRetries ?? 3;
   const baseDelayMs = options.baseDelayMs ?? 1000;
   const maxQueue = options.maxQueue ?? 8;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const abortController = new AbortController();
+  const defaultSleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  const rawSleep = options.sleep ?? defaultSleep;
+  // Settles at once on abort even when a custom sleep ignores the signal, and drops its abort listener when sleep wins.
+  const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      let slept: Promise<void>;
+      try {
+        slept = Promise.resolve(rawSleep(ms, signal));
+      } catch {
+        slept = Promise.resolve();
+      }
+      void slept
+        .catch(() => undefined)
+        .then(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        });
+    });
   const isPermanent = options.isPermanent ?? isPermanentLiveError;
   const queue: LivePiece[] = [];
   let nextSeq = 0;
   let sent = 0;
   let dropped = 0;
   let stopped = false;
+  let finishing = false;
   let running = false;
   const idleWaiters: Array<() => void> = [];
 
@@ -83,12 +123,18 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
     stopped = true;
     dropped += queue.length;
     queue.length = 0;
+    if (!abortController.signal.aborted) abortController.abort();
+    for (const wake of idleWaiters.splice(0)) wake();
   };
 
   const deliver = async (piece: LivePiece): Promise<void> => {
     for (let attempt = 0; ; attempt += 1) {
+      if (stopped) {
+        dropped += 1;
+        return;
+      }
       try {
-        await options.send(piece);
+        await options.send(piece, abortController.signal);
         sent += 1;
         return;
       } catch (error) {
@@ -102,7 +148,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
           return;
         }
       }
-      await sleep(baseDelayMs * 2 ** attempt).catch(() => undefined);
+      await sleep(baseDelayMs * 2 ** attempt, abortController.signal);
       if (stopped) {
         dropped += 1;
         return;
@@ -130,7 +176,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
   return {
     push(blob, durationMs) {
       try {
-        if (stopped || blob.size === 0) return;
+        if (stopped || finishing || blob.size === 0) return;
         if (nextSeq > LIVE_MAX_SEQ) {
           dropped += 1;
           return;
@@ -150,17 +196,28 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
       }
     },
     async finish({ timeoutMs = 10_000 } = {}) {
+      finishing = true;
+      if (timeoutMs <= 0) {
+        stopForGood();
+        return;
+      }
       if (!running && queue.length === 0) {
-        stopped = true;
+        stopForGood();
         return;
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const drained = new Promise<void>((resolve) => idleWaiters.push(resolve));
+      let wake: () => void = () => undefined;
+      const drained = new Promise<void>((resolve) => {
+        wake = resolve;
+        idleWaiters.push(resolve);
+      });
       const timedOut = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, Math.max(0, timeoutMs));
+        timer = setTimeout(resolve, timeoutMs);
       });
       await Promise.race([drained, timedOut]);
       clearTimeout(timer);
+      const idx = idleWaiters.indexOf(wake);
+      if (idx >= 0) idleWaiters.splice(idx, 1);
       // Whatever is still waiting is dropped and a piece still in flight is not retried: the final upload goes next.
       stopForGood();
     },
@@ -196,7 +253,7 @@ export interface LiveCaptureOptions {
   enabled: boolean;
   // Builds the audio-only recorder over the audio tracks of the capture stream; may throw or return null.
   makeRecorder(): LiveMediaRecorder | null;
-  send(piece: LivePiece): Promise<void>;
+  send(piece: LivePiece, signal?: AbortSignal): Promise<void>;
   now(): number;
   timesliceMs?: number;
   // A wait for the recorder's `stop` event that never comes (default 5 s).
@@ -227,12 +284,16 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     if (activeSince !== null) activeSince = now;
     return total;
   };
+  let abandoned = false;
   let stoppedEvent: Promise<void> = Promise.resolve();
   try {
     live.addEventListener('dataavailable', (event: { data?: Blob }) => {
       try {
+        if (abandoned) return;
+        // An empty chunk (pause, resume or codec flush) must not take the banked duration of the next real piece.
+        if (!event.data || event.data.size === 0) return;
         const duration = takeDuration();
-        if (event.data) sender.push(event.data, duration);
+        sender.push(event.data, duration);
       } catch {
         // never into the recorder
       }
@@ -240,6 +301,8 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     stoppedEvent = new Promise<void>((resolve) => live.addEventListener('stop', () => resolve()));
     live.start(options.timesliceMs ?? LIVE_TIMESLICE_MS);
   } catch {
+    abandoned = true;
+    void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
     try {
       if (live.state !== 'inactive') live.stop();
     } catch {
@@ -293,12 +356,13 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
       await sender.finish(finishOptions).catch(() => undefined);
     },
     abandon() {
+      abandoned = true;
+      void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
       try {
         if (live.state !== 'inactive') live.stop();
       } catch {
         // already stopped
       }
-      void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
     },
     status: () => sender.status(),
   };

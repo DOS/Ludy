@@ -10,6 +10,7 @@ import {
   MAX_RECORDING_QUEUE_ITEMS,
   MAX_RECORDING_SCOPES,
   queueHasRoomForRecording,
+  RecordingQueueUnreadableError,
   waitingRecordingCount,
   type MeetingRecordingScope,
   type QueuedMeetingRecording,
@@ -650,6 +651,16 @@ describe('a manifest rebuilt after it went invalid keeps every slot that is stil
     expect(res.items.map((i) => i.id)).toEqual(['rec-1', 'rec-2']);
     expect([...kv.data.keys()].filter((key) => key.startsWith('ludy.meetings.recqueue.slot.meta.v1.'))).toHaveLength(1);
     expect((await store.load(SCOPE_A)).map((i) => i.id)).toEqual(['rec-1', 'rec-2']);
+  });
+
+  it('rejects listScopes({ requireReadable }) on a manifest that cannot be read, and still reads it as no accounts without it (#9994)', async () => {
+    const kv = memoryStore();
+    const store = createMeetingRecordingQueueStore(kv);
+    await store.save(SCOPE_A, [makeRecording(1)]);
+    kv.data.set('ludy.meetings.recqueue.manifest.v1', '{broken');
+    await expect(store.listScopes({ requireReadable: true })).rejects.toBeInstanceOf(RecordingQueueUnreadableError);
+    expect(await store.listScopes()).toEqual([]);
+    expect(kv.data.get('ludy.meetings.recqueue.manifest.v1')).toBe('{broken');
   });
 
   it('signs one account out of a manifest that cannot be read without forgetting the others', async () => {

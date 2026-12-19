@@ -3,6 +3,7 @@
 import type {
   HomeAction,
   HomeAgendaPrep,
+  HomeAgendaPrepActionItem,
   HomeMacPermissions,
   HomeRecentFilterId,
   HomeRecentMeeting,
@@ -219,6 +220,13 @@ function formatVietnamDisplayDateLocal(raw: string): string {
   return `${d}/${m}/${y}`;
 }
 
+function isPrepActionOverdueForUi(
+  action: Pick<HomeAgendaPrepActionItem, 'dueDate' | 'overdue'>,
+  nowMs: number | undefined,
+): boolean {
+  return action.overdue === true || isPrepActionOverdueLocal(action.dueDate, nowMs);
+}
+
 function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefined): string {
   const title = prep.previousMeetingTitle.trim() || 'Cuộc họp';
   const prevDate = formatVietnamDisplayDateLocal(prep.previousMeetingDate);
@@ -229,9 +237,7 @@ function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefi
     const actionTitle = action.title.trim();
     if (!actionTitle) continue;
     const dueLabel = action.dueDate ? formatVietnamDisplayDateLocal(action.dueDate) : '';
-    const overdue =
-      action.overdue === true ||
-      (action.overdue !== false && isPrepActionOverdueLocal(action.dueDate, nowMs));
+    const overdue = isPrepActionOverdueForUi(action, nowMs);
     const metaParts: string[] = [];
     if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
     if (overdue) metaParts.push('Quá hạn');
@@ -387,9 +393,11 @@ export function buildPrepCard(
   collapsedAgendaIds: Set<string>,
   onOpenPrepMeeting: ((meetingId: string) => void) | undefined,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
-  nowMs: number = Date.now(),
+  nowOrMs: number | (() => number) = () => Date.now(),
   onCopyPrep?: (text: string) => Promise<void>,
 ): HTMLElement {
+  const getNow = typeof nowOrMs === 'function' ? nowOrMs : () => nowOrMs;
+  const renderNowMs = getNow();
   const card = doc.createElement('div');
   card.className = 'home-prep-card';
   card.dataset.agendaId = prep.agendaId;
@@ -397,7 +405,7 @@ export function buildPrepCard(
   const isCollapsed = collapsedAgendaIds.has(prep.agendaId);
   const visibleActions = prep.openActions.slice(0, MAX_PREP_DISPLAY_ITEMS).map((action) => ({
     action,
-    overdue: action.overdue === true || (action.overdue === undefined && isPrepActionOverdueLocal(action.dueDate, nowMs)),
+    overdue: isPrepActionOverdueForUi(action, renderNowMs),
   }));
   const visibleDecisions = prep.decisions.slice(0, MAX_PREP_DISPLAY_ITEMS);
   const overdueCount = visibleActions.filter((entry) => entry.overdue).length;
@@ -560,7 +568,7 @@ export function buildPrepCard(
   let copyOpSeq = 0;
   copyBtn.addEventListener('click', () => {
     const seq = ++copyOpSeq;
-    const text = formatHomePrepForCopyLocal(prep, nowMs);
+    const text = formatHomePrepForCopyLocal(prep, getNow());
     const write = onCopyPrep ?? defaultCopyPrepText;
     let copyPromise: Promise<void>;
     try {
@@ -661,6 +669,7 @@ function renderUpcoming(
   prev: UpcomingRenderResult | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
   nowMs: number,
+  prepClock: number | (() => number) = nowMs,
 ): UpcomingRenderResult {
   const section = elements.upcomingSection;
   const list = elements.upcomingList;
@@ -739,7 +748,7 @@ function renderUpcoming(
     li.appendChild(meta);
     li.appendChild(btn);
     if (ev.prep) {
-      const prepCard = buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc, nowMs, onCopyPrep);
+      const prepCard = buildPrepCard(ev.prep, collapsedAgendaIds, onOpenPrepMeeting, doc, prepClock, onCopyPrep);
       li.appendChild(prepCard);
       if (refocusTarget === null && focusedPrepToggleId !== null && ev.prep.agendaId === focusedPrepToggleId) {
         refocusTarget = findButtonByDataset(prepCard, 'prepToggleId', focusedPrepToggleId);
@@ -1123,6 +1132,33 @@ export interface HomeApplier {
   hasRecentMeetings(): boolean;
 }
 
+const SIGNED_IN_ORG_RE = /^Đã đăng nhập \((.+?)\)(?:,|$)/;
+
+function extractSignedInOrg(statusLines: readonly string[]): string | null {
+  for (const line of statusLines) {
+    const match = SIGNED_IN_ORG_RE.exec(line.trim());
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
+function isDisconnectedHomeState(state: HomeViewState): boolean {
+  if (state.icon === 'signed-out') return true;
+  for (const action of state.primaryActions) {
+    if (action.id === 'sign-in' || action.id === 'cancel-sign-in') return true;
+  }
+  for (const action of state.secondaryActions) {
+    if (action.id === 'sign-in' || action.id === 'cancel-sign-in') return true;
+  }
+  for (const line of state.statusLines) {
+    const trimmed = line.trim();
+    if (trimmed === 'Chưa đăng nhập' || trimmed === 'Đang chờ bạn đăng nhập trên trình duyệt') {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function createHomeApplier(
   elements: HomeDomElements,
   handlers: ((id: string) => void) | HomeCallbacks,
@@ -1140,6 +1176,7 @@ export function createHomeApplier(
   let activeRecentFilter: HomeRecentFilterId = 'all';
   let latestRecentItems: readonly HomeRecentMeeting[] = [];
   let latestRecentRefreshing = false;
+  let lastSignedInOrg: string | null = null;
   const collapsedAgendaIds = new Set<string>();
 
   const onSelectRecentFilter = (nextFilter: HomeRecentFilterId): void => {
@@ -1160,6 +1197,36 @@ export function createHomeApplier(
   const apply = ((state: HomeViewState | null): void => {
     if (!state) return;
     latestState = state;
+    const disconnected = isDisconnectedHomeState(state);
+    const nextOrg = disconnected ? null : extractSignedInOrg(state.statusLines);
+    const switchedAccount =
+      !disconnected && nextOrg !== null && lastSignedInOrg !== null && nextOrg !== lastSignedInOrg;
+    if (disconnected) {
+      lastSignedInOrg = null;
+      activeRecentFilter = 'all';
+      collapsedAgendaIds.clear();
+      prevUpcoming = null;
+    } else if (switchedAccount) {
+      lastSignedInOrg = nextOrg;
+      activeRecentFilter = 'all';
+      collapsedAgendaIds.clear();
+      prevUpcoming = null;
+    } else if (nextOrg !== null) {
+      lastSignedInOrg = nextOrg;
+    }
+
+    if (!state.agendaEnabled) {
+      collapsedAgendaIds.clear();
+    } else if (collapsedAgendaIds.size > 0) {
+      const activeAgendaIds = new Set<string>();
+      for (const ev of state.upcomingEvents) {
+        if (ev.prep) activeAgendaIds.add(ev.prep.agendaId);
+      }
+      for (const id of collapsedAgendaIds) {
+        if (!activeAgendaIds.has(id)) collapsedAgendaIds.delete(id);
+      }
+    }
+
     if (elements.dot) elements.dot.dataset.state = state.icon;
     // Pause polite live announcements while the 1-second recording timer ticks so screen readers are not spammed.
     if (elements.statusSection) {
@@ -1190,6 +1257,7 @@ export function createHomeApplier(
       prevUpcoming,
       doc,
       now(),
+      now,
     );
     latestRecentItems = state.recentMeetings ?? [];
     latestRecentRefreshing = Boolean(state.recentRefreshing);
@@ -1208,18 +1276,22 @@ export function createHomeApplier(
     prevSecondaryKey = renderButtons(elements.secondaryBox, state.secondaryActions, callbacks.onAction, prevSecondaryKey, doc);
   }) as HomeApplier;
 
-  apply.tickCountdowns = (tickNowMs: number = now()): boolean => {
+  apply.tickCountdowns = (tickNowMs?: number): boolean => {
     if (!latestState || !latestState.agendaEnabled || latestState.upcomingEvents.length === 0) return false;
     if (!prevUpcoming || prevUpcoming.rows.length === 0) return false;
 
+    const hasExplicitNow = tickNowMs !== undefined;
+    const effectiveNowMs = hasExplicitNow ? tickNowMs : now();
+    const prepClock: number | (() => number) = hasExplicitNow ? effectiveNowMs : now;
+
     const hasPrep = latestState.upcomingEvents.some((ev) => ev.prep !== undefined);
-    const nextVnDay = hasPrep ? vietnamDateKeyLocal(tickNowMs) : null;
+    const nextVnDay = hasPrep ? vietnamDateKeyLocal(effectiveNowMs) : null;
     if (hasPrep && nextVnDay !== prevUpcoming.vnDay) {
       const updatedState: HomeViewState = {
         ...latestState,
         upcomingEvents: latestState.upcomingEvents.map((ev) => {
-          const countdown = formatUpcomingCountdownLocal(ev.startsAt, ev.endsAt, tickNowMs);
-          const imminent = isImminentLocal(ev.startsAt, tickNowMs);
+          const countdown = formatUpcomingCountdownLocal(ev.startsAt, ev.endsAt, effectiveNowMs);
+          const imminent = isImminentLocal(ev.startsAt, effectiveNowMs);
           return {
             ...ev,
             ...(imminent ? { imminent: true } : { imminent: undefined }),
@@ -1237,15 +1309,16 @@ export function createHomeApplier(
         collapsedAgendaIds,
         prevUpcoming,
         doc,
-        tickNowMs,
+        effectiveNowMs,
+        prepClock,
       );
       return true;
     }
 
     let changed = false;
     for (const row of prevUpcoming.rows) {
-      const countdown = formatUpcomingCountdownLocal(row.event.startsAt, row.event.endsAt, tickNowMs);
-      const imminent = isImminentLocal(row.event.startsAt, tickNowMs);
+      const countdown = formatUpcomingCountdownLocal(row.event.startsAt, row.event.endsAt, effectiveNowMs);
+      const imminent = isImminentLocal(row.event.startsAt, effectiveNowMs);
       const nextBadgeKey = JSON.stringify({ countdown, imminent });
       if (nextBadgeKey === row.badgeKey) continue;
       row.badgeKey = nextBadgeKey;
@@ -1354,6 +1427,7 @@ export function createVisibilityCountdownTicker(options: CountdownTickerOptions)
 
 export interface HomeKeyboardShortcutEvent {
   readonly key: string;
+  readonly keyCode?: number;
   readonly ctrlKey?: boolean;
   readonly metaKey?: boolean;
   readonly altKey?: boolean;
@@ -1375,7 +1449,15 @@ export interface HomeKeyboardShortcutOptions {
 /** Wires Desktop Home keyboard triage shortcuts outside editable fields: Cmd/Ctrl+R or F5 refresh, 1-4 recent filter pills (#9855). */
 export function bindHomeKeyboardShortcuts(options: HomeKeyboardShortcutOptions): () => void {
   return options.addKeydownListener((event) => {
-    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.key === 'Process' ||
+      event.repeat
+    ) {
+      return;
+    }
     if (isEditableKeyboardTarget(event.target ?? null)) return;
 
     const isRefresh =
@@ -1477,6 +1559,29 @@ export function bootHomeUi(): void {
     bindDisclosureToggle({ toggle: permsToggle, body: macPermsBody, label: 'Quyền ghi âm macOS' });
   }
 
+  let disposed = false;
+  const inFlightIpc = new Set<string>();
+  const runGuardedIpc = (key: string, invoke: () => Promise<unknown> | undefined): void => {
+    if (disposed || inFlightIpc.has(key)) return;
+    inFlightIpc.add(key);
+    let pending: Promise<unknown> | undefined;
+    try {
+      pending = invoke();
+    } catch {
+      inFlightIpc.delete(key);
+      return;
+    }
+    if (!pending || typeof pending.then !== 'function') {
+      inFlightIpc.delete(key);
+      return;
+    }
+    void Promise.resolve(pending)
+      .catch(() => undefined)
+      .finally(() => {
+        inFlightIpc.delete(key);
+      });
+  };
+
   const applyState = createHomeApplier(
     {
       dot,
@@ -1497,36 +1602,36 @@ export function bootHomeUi(): void {
     },
     {
       onAction: (id) => {
-        void bridge.homeAction(id);
+        runGuardedIpc(`action:${id}`, () => bridge.homeAction(id));
       },
       onRecordEvent: (eventId) => {
-        void bridge.homeRecordEvent(eventId);
+        runGuardedIpc(`record-event:${eventId}`, () => bridge.homeRecordEvent(eventId));
       },
       onOpenPrepMeeting: (meetingId) => {
-        void bridge.homeOpenPrepMeeting?.(meetingId);
+        runGuardedIpc(`open-prep:${meetingId}`, () => bridge.homeOpenPrepMeeting?.(meetingId));
       },
       onOpenRecentMeeting: (meetingId) => {
-        void bridge.homeOpenRecentMeeting(meetingId);
+        runGuardedIpc(`open-recent:${meetingId}`, () => bridge.homeOpenRecentMeeting(meetingId));
       },
       onRequestMacMic: () => {
-        void bridge.homeRequestMacMic();
+        runGuardedIpc('request-mac-mic', () => bridge.homeRequestMacMic());
       },
       onOpenMacSettings: (target) => {
-        void bridge.homeOpenMacSettings(target);
+        runGuardedIpc(`open-mac-settings:${target}`, () => bridge.homeOpenMacSettings(target));
       },
     },
     document,
   );
 
   upcomingRefresh?.addEventListener('click', () => {
-    void bridge.homeRefreshAgenda();
+    runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
   });
   recentRefresh?.addEventListener('click', () => {
-    if (recentRefresh.getAttribute('aria-disabled') === 'true') return;
-    void bridge.homeRefreshRecent?.();
+    if (recentRefresh.getAttribute?.('aria-disabled') === 'true') return;
+    runGuardedIpc('refresh-recent', () => bridge.homeRefreshRecent?.());
   });
   permsRefresh?.addEventListener('click', () => {
-    void bridge.homeRefreshPermissions();
+    runGuardedIpc('refresh-permissions', () => bridge.homeRefreshPermissions());
   });
 
   const countdownTicker = createVisibilityCountdownTicker({
@@ -1566,9 +1671,9 @@ export function bootHomeUi(): void {
     },
     isFilterBarVisible: isRecentFilterBarVisible,
     onRefresh: () => {
-      void bridge.homeRefreshAgenda();
+      runGuardedIpc('refresh-agenda', () => bridge.homeRefreshAgenda());
       if (recentRefresh?.getAttribute?.('aria-disabled') !== 'true') {
-        void bridge.homeRefreshRecent?.();
+        runGuardedIpc('refresh-recent', () => bridge.homeRefreshRecent?.());
       }
     },
     onSelectFilter: (filter) => {
@@ -1578,12 +1683,17 @@ export function bootHomeUi(): void {
 
   let receivedPushedState = false;
   const disposeHomeState = bridge.onHomeState((state) => {
+    if (disposed) return;
     receivedPushedState = true;
     applyState(state);
     countdownTicker.sync();
   });
 
   const cleanup = (): void => {
+    if (disposed) return;
+    disposed = true;
+    window.removeEventListener?.('beforeunload', cleanup);
+    window.removeEventListener?.('pagehide', cleanup);
     countdownTicker.dispose();
     disposeShortcuts();
     disposeHomeState?.();
@@ -1591,13 +1701,20 @@ export function bootHomeUi(): void {
   window.addEventListener?.('beforeunload', cleanup, { once: true });
   window.addEventListener?.('pagehide', cleanup, { once: true });
 
-  void bridge.homeInit().then((state) => {
-    if (!receivedPushedState) {
+  let initPromise: Promise<HomeViewState | null>;
+  try {
+    initPromise = Promise.resolve(bridge.homeInit());
+  } catch {
+    initPromise = Promise.resolve(null);
+  }
+  void initPromise
+    .then((state) => {
+      if (disposed || receivedPushedState || !state) return;
       applyState(state);
       countdownTicker.sync();
-    }
-    heading?.focus();
-  });
+      heading?.focus();
+    })
+    .catch(() => undefined);
 }
 
 if (typeof document !== 'undefined') {

@@ -16,6 +16,7 @@ import {
   type MeetingRecordingScope,
   type MeetingRecordingSnapshot,
   type QueuedMeetingRecording,
+  RecordingQueueUnreadableError,
 } from './recording-queue.ts';
 
 // A file no entry names might be a recording held in memory when the app was killed: it gets this long before it goes.
@@ -68,19 +69,30 @@ export interface RecordingSweeper {
   run(): Promise<RecordingSweepResult>;
 }
 
-// What the queue does with an entry it dropped on its own (an uploaded one cut to make room): its file goes, unless an entry of any account still names it, or the queue cannot be read
-// to tell. Runs after the store call that reported it, never inside it.
+// What the queue does with an entry it dropped on its own (an uploaded one cut to make room): its file goes, unless an entry of any account still names it, a recording held in
+// memory names it, the queue cannot be read to tell, or a recording is being made or sent (#9994: the file then waits for the orphan sweep). Only a file in the app's own storage is
+// ever deleted. Runs after the store call that reported it, never inside it.
 export function createDroppedFileCleaner(deps: {
   snapshot(): Promise<MeetingRecordingSnapshot>;
   deleteFile(uri: string): Promise<void>;
+  heldUris?: () => readonly string[];
+  isBusy?: () => boolean;
 }): (items: readonly QueuedMeetingRecording[]) => void {
   return (items) => {
     void (async () => {
+      if (deps.isBusy?.()) return;
       const snapshot = await deps.snapshot();
       if (!snapshot.readable) return;
       const named = new Set(snapshot.names.map(fileKeyOf));
+      for (const { items: scoped } of snapshot.scopes) for (const item of scoped) if (item.uri) named.add(fileKeyOf(item.uri));
+      for (const uri of deps.heldUris?.() ?? []) named.add(fileKeyOf(uri));
       for (const item of items) {
-        if (item.uri && !named.has(fileKeyOf(item.uri))) await deps.deleteFile(item.uri).catch(() => undefined);
+        if (!item.uri || !isSafeLocalReceiptUri(item.uri) || named.has(fileKeyOf(item.uri))) continue;
+        // A recording may have started, or been held, while the queue was read.
+        const key = fileKeyOf(item.uri);
+        if (deps.isBusy?.()) return;
+        if ((deps.heldUris?.() ?? []).some((uri) => fileKeyOf(uri) === key)) continue;
+        await deps.deleteFile(item.uri).catch(() => undefined);
       }
     })().catch(() => undefined);
   };
@@ -123,8 +135,16 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
       if (running || deps.isBusy()) return { ...result, skipped: true };
       running = true;
       try {
-        // A queue that cannot be read (the secure store locked) is not an empty one: nothing is judged, and the next start asks again.
-        const scopes = await deps.store.listScopes();
+        // A queue that cannot be read (the secure store locked) is not an empty one: nothing is judged, the run is not recorded (a gap longer than the retention still counts
+        // as one on the run after it, #9994), and the next start asks again.
+        let scopes: MeetingRecordingScope[];
+        try {
+          scopes = await deps.store.listScopes({ requireReadable: true });
+        } catch (error) {
+          if (!(error instanceof RecordingQueueUnreadableError)) throw error;
+          log('recording sweep skipped: the queue cannot be read');
+          return { ...result, skipped: true };
+        }
         const state = await deps.store.sweepState(now());
         // A gap longer than the retention since the last sweep is a phone that was off for long, or a clock that jumped ahead: this run expires nothing, and the next one counts again.
         const gap = state.lastSweepAt === null ? 0 : now() - state.lastSweepAt;
@@ -141,7 +161,8 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
           if (expiredEntries.length === 0) return;
           // One look at the whole queue for all of them: a file any entry of any account still names stays, and so does every file when the queue cannot be read to tell.
           const after = await deps.store.snapshot();
-          const stillNamed = new Set(after.names.map(fileKeyOf));
+          // A recording held in memory for a retry keeps its file too (#9994).
+          const stillNamed = new Set([...after.names.map(fileKeyOf), ...deps.heldUris().map(fileKeyOf)]);
           for (const { items } of after.scopes) for (const item of items) if (item.uri) stillNamed.add(fileKeyOf(item.uri));
           for (const item of expiredEntries) {
             if (item.uri && after.readable && !stillNamed.has(fileKeyOf(item.uri))) await removeFile(item.uri);

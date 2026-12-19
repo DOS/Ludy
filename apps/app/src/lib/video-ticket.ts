@@ -24,6 +24,7 @@ export interface VideoElementLike {
   ended: boolean;
   play(): Promise<void> | void;
   addEventListener(type: 'loadedmetadata', listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener?(type: 'loadedmetadata', listener: () => void): void;
 }
 
 export interface VideoTicketPlayerDeps {
@@ -61,9 +62,20 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
   let refreshing: Promise<void> | null = null;
   let errorsInARow = 0;
   let errorTimes: number[] = [];
+  let swapSeq = 0;
+  let pendingSwapCleanup: (() => void) | null = null;
   const now = deps.now ?? (() => Date.now());
 
+  const clearPendingSwap = () => {
+    if (pendingSwapCleanup) {
+      const cleanup = pendingSwapCleanup;
+      pendingSwapCleanup = null;
+      cleanup();
+    }
+  };
+
   const schedule = (ticket: VideoTicket) => {
+    if (stopped) return;
     if (timer !== null) clearTimer(timer);
     timer = setTimer(() => void refresh(), Math.max(1, ticket.expiresInSeconds) * REFRESH_AT_FRACTION * 1000);
   };
@@ -75,19 +87,33 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
       try {
         const next = await deps.fetchTicket();
         if (stopped) return;
+        clearPendingSwap();
+        const seq = ++swapSeq;
         const el = deps.element();
         if (el) {
           const at = el.currentTime;
           const wasPlaying = !el.paused && !el.ended;
-          el.src = deps.urlFor(next.ticket);
-          el.addEventListener(
-            'loadedmetadata',
-            () => {
-              el.currentTime = at;
-              if (wasPlaying) void Promise.resolve(el.play()).catch(() => undefined);
-            },
-            { once: true },
-          );
+          let handled = false;
+          const onLoadedMetadata = () => {
+            if (pendingSwapCleanup === cleanup) pendingSwapCleanup = null;
+            if (handled || stopped || seq !== swapSeq) return;
+            handled = true;
+            cleanup();
+            el.currentTime = at;
+            if (wasPlaying) void Promise.resolve(el.play()).catch(() => undefined);
+          };
+          const cleanup = () => {
+            el.removeEventListener?.('loadedmetadata', onLoadedMetadata);
+          };
+          pendingSwapCleanup = cleanup;
+          el.addEventListener('loadedmetadata', onLoadedMetadata, { once: true });
+          try {
+            el.src = deps.urlFor(next.ticket);
+          } catch (srcError) {
+            swapSeq += 1;
+            clearPendingSwap();
+            throw srcError;
+          }
         }
         schedule(next);
       } catch (error) {
@@ -101,7 +127,9 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
 
   return {
     async start() {
+      if (stopped) return '';
       const first = await deps.fetchTicket();
+      if (stopped) return '';
       schedule(first);
       return deps.urlFor(first.ticket);
     },
@@ -121,6 +149,8 @@ export function createVideoTicketPlayer(deps: VideoTicketPlayerDeps): VideoTicke
     },
     stop() {
       stopped = true;
+      swapSeq += 1;
+      clearPendingSwap();
       if (timer !== null) clearTimer(timer);
       timer = null;
     },

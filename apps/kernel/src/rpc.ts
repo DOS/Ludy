@@ -10,6 +10,8 @@ import { SepayError, TingeeError, sandboxBankFeed, type BankFeedProvider } from 
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
+import { listeningHookKeyHash } from './social-listening-webhook.ts';
+import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
@@ -83,11 +85,17 @@ import {
   type ScheduleReading,
   type ScheduleWindow,
   type SchedulingReader,
+  type SocialListeningAiTriageCheckResult,
+  type SocialListeningAiTriageInput,
   type SocialWriter,
   type WriterChannel,
 } from '@ludy/agent';
 import { CAPABILITIES, isProvider as isSocialProvider, strictestAltTextLimit } from '@ludy/mod-social/contract';
-import { channelNotAllowed, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
+import {
+  SOCIAL_LISTENING_BINDING_PROVIDER,
+  type SocialListeningSource,
+} from '@ludy/kernel-contract';
+import { channelNotAllowed, maskSecretHint, periodSummaryInput, voiceNotes, type BrandVoice, type PeriodSummaryData } from '@ludy/mod-social';
 import {
   TAX_LOOKUP_QUOTA_WARN_PERCENT,
   TAX_LOOKUP_TIMEOUT_MS,
@@ -145,7 +153,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectRetainerAdvisorInputs, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -402,6 +410,7 @@ import { prepareProjectBudgetHealthBrief, projectBudgetHealthAi } from './projec
 import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from './project-portfolio-brief-ai.ts';
 import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
+import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
 import { prepareProjectGoalCheckinDraft, projectGoalCheckinAi } from './project-goal-checkin-ai.ts';
 import {
   prepareProjectCustomFieldFillSuggestions,
@@ -475,7 +484,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -485,6 +494,7 @@ import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
+import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
@@ -499,7 +509,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -637,6 +647,8 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     brief?: (facts: BriefFacts) => Promise<BriefResult>;
     // Vy's "Tuần này" on Home (#3257), through the same endpoint and the same budget meter.
     weekly?: (facts: WeeklyFacts) => Promise<WeeklyResult>;
+    // Uy's structured triage for BYO social listening items (#9894), through the same endpoint and budget meter.
+    triageListening?: (input: SocialListeningAiTriageInput) => Promise<SocialListeningAiTriageCheckResult>;
   };
 
 // A stored file as the vision reads take it: the row's reference, hash and recorded size.
@@ -1290,6 +1302,10 @@ export function createRpcHandler(
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
+  const financeTaxCalendarBriefAi = taxCalendarBriefAi(
+    conversationReader?.taxCalendarBrief ? { taxCalendarBrief: conversationReader.taxCalendarBrief.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
   const financeTaxRiskExplanationDraftAi = taxRiskExplanationDraftAi(
     conversationReader?.draftTaxRiskExplanation
       ? { draftTaxRiskExplanation: conversationReader.draftTaxRiskExplanation.bind(conversationReader) }
@@ -1303,6 +1319,66 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const monthEndReportCache = new MonthEndReportCache();
+  const loadEnrichedTaxCalendarHub = (
+    orgId: string,
+    actor: UserActor,
+    input: TaxCalendarHubInput,
+  ): Promise<TaxCalendarHubOut> => {
+    const horizon = input.horizon ?? '90d';
+    const fctCadence = input.fctCadence ?? 'per_occurrence';
+    const scopeKey = `${horizon}:${input.year ?? ''}:${fctCadence}`;
+    return monthEndReportCache.getOrCompute(
+      {
+        kind: 'tax_calendar_hub',
+        orgId,
+        userId: actor.userId,
+        legalEntityId: input.legalEntityId,
+        month: scopeKey,
+      },
+      async () => {
+        const hub = await runtime.query<TaxCalendarHubOut>('finance.tax_calendar.hub', input, { actor, orgId });
+        if (hub.entityKind === 'household') return hub;
+        const openMonths = [
+          ...new Set(
+            hub.items
+              .filter((item) => item.filingStatus === 'not_filed' && item.daysLeft <= 90 && /^\d{4}-\d{2}$/.test(item.period))
+              .map((item) => item.period),
+          ),
+        ].slice(0, 2);
+        if (openMonths.length === 0) return hub;
+        await runtime.query('finance.explain.access', { legalEntityId: hub.legalEntityId }, { actor, orgId });
+        const riskByPeriod = new Map<string, TaxCalendarRiskPeriodCounts>();
+        const audits = await Promise.all(
+          openMonths.map(async (month) => {
+            try {
+              const audit = await monthEndReportCache.getOrCompute(
+                { kind: 'tax_risk_audit', orgId, userId: actor.userId, legalEntityId: hub.legalEntityId, month },
+                () => runtime.query<TaxRiskAuditReport>('finance.tax_risk_audit.period', { month, legalEntityId: hub.legalEntityId }, { actor, orgId }),
+              );
+              return { month, audit };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        for (const entry of audits) {
+          if (!entry) continue;
+          const totalFindings = entry.audit.counts.high + entry.audit.counts.medium + entry.audit.counts.low;
+          riskByPeriod.set(entry.month, {
+            hardBlockers: entry.audit.counts.hardBlockers,
+            nonHardFindings: Math.max(0, totalFindings - entry.audit.counts.hardBlockers),
+          });
+        }
+        return applyRiskBlockersToHub(hub, riskByPeriod);
+      },
+      () =>
+        runtime.query(
+          'finance.explain.access',
+          input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId },
+          { actor, orgId },
+        ),
+    );
+  };
   // The finance coworker's note on the year-end checklist (#5283): the same reader and model, a budget of its own; told which items are open and can be done now, and no count or date.
   const financeYearEndAi = yearEndAi(conversationReader?.yearEndNote ? { yearEndNote: conversationReader.yearEndNote.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's plain-words explanation of the 02/CNKD-TNCN-QTT worksheet (#5293): the same reader and model, a budget of its own; told strictly non-PII worksheet facts.
@@ -1883,6 +1959,15 @@ export function createRpcHandler(
       ? {
           projectCashGapBrief:
             conversationReader.projectCashGapBrief.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectRetainerAdvisorCoworker = projectRetainerAdvisorAi(
+    conversationReader?.projectRetainerAdvisor
+      ? {
+          projectRetainerAdvisor:
+            conversationReader.projectRetainerAdvisor.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -2803,7 +2888,13 @@ export function createRpcHandler(
         inOrg(context, (orgId, actor) => runtime.execute('kernel.proposal_policy.save', input, { actor, orgId })),
       ),
       taxProfile: os.org.taxProfile.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.tax_profile.get', {}, { actor, orgId }))),
-      setTaxProfile: os.org.setTaxProfile.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.tax_profile.save', input, { actor, orgId }))),
+      setTaxProfile: os.org.setTaxProfile.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const result = await runtime.execute<TaxProfile & { since: string | null }>('kernel.tax_profile.save', input, { actor, orgId });
+          monthEndReportCache.invalidate(orgId);
+          return result;
+        }),
+      ),
       // The VAT return's done mark goes through finance when it is on (#1400): finance.vat.return_mark records the
       // return as filed, with Ludy's own figures, and writes the same done mark in the same transaction, so the next
       // period's [22] has a [43] to start from.
@@ -2818,9 +2909,12 @@ export function createRpcHandler(
               { period: mark.period, done, ...(mark.legalEntityId !== undefined ? { legalEntityId: mark.legalEntityId } : {}) },
               { actor, orgId },
             );
+            monthEndReportCache.invalidate(orgId, undefined, mark.legalEntityId);
             return { ...mark, done };
           }
-          return runtime.execute(done ? 'kernel.tax_obligation.done' : 'kernel.tax_obligation.undo', mark, { actor, orgId });
+          await runtime.execute(done ? 'kernel.tax_obligation.done' : 'kernel.tax_obligation.undo', mark, { actor, orgId });
+          monthEndReportCache.invalidate(orgId, undefined, mark.legalEntityId);
+          return { ...mark, done };
         }),
       ),
       audit: os.org.audit.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.audit.list', input, { actor, orgId }))),
@@ -2987,6 +3081,7 @@ export function createRpcHandler(
         update: os.hr.workLocations.update.handler(hrCommand('hr.workLocation.update')),
         archive: os.hr.workLocations.archive.handler(hrCommand('hr.workLocation.archive')),
         setManager: os.hr.workLocations.setManager.handler(hrCommand('hr.workLocation.setManager')),
+        summary: os.hr.workLocations.summary.handler(hrQuery('hr.branch.summary.get')),
       },
       employee: {
         contractPdf: os.hr.employee.contractPdf.handler(hrQuery('hr.employee.contract_pdf')),
@@ -3312,6 +3407,7 @@ export function createRpcHandler(
               generateShiftCoverageBrief(shiftCoverageAi, shiftCoveragePorts(orgId, actor), orgId, actor.userId, input),
             ),
           ),
+          branchGaps: os.hr.shifts.coverage.branchGaps.handler(hrQuery('hr.shift.coverage.branchGaps')),
         },
         openSlots: {
           list: os.hr.shifts.openSlots.list.handler(hrQuery('hr.shift.open_slot.list')),
@@ -6257,6 +6353,125 @@ export function createRpcHandler(
         update: os.social.feeds.update.handler(socialCommand('social.feed.update')),
         remove: os.social.feeds.remove.handler(socialCommand('social.feed.remove')),
       },
+      listening: {
+        sources: {
+          list: os.social.listening.sources.list.handler(socialQuery('social.listening.source.list')),
+          create: os.social.listening.sources.create.handler(({ context, input }) =>
+            inSocial(context, async (orgId, actor) => {
+              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+              if (role !== 'owner' && role !== 'admin') {
+                throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được nguồn theo dõi');
+              }
+              if (input.kind === 'webhook') {
+                const broker = channels?.broker;
+                if (!broker || broker.id === 'none') {
+                  throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+                }
+                const sourceId = randomUUID();
+                const hookKey = randomBytes(24).toString('base64url');
+                const signingSecret = randomBytes(32).toString('hex');
+                const sealed = broker.seal(signingSecret, {
+                  orgId,
+                  provider: SOCIAL_LISTENING_BINDING_PROVIDER,
+                  externalAccountId: sourceId,
+                });
+                const created = await runtime.execute<{ source: SocialListeningSource }>(
+                  'social.listening.source.create',
+                  {
+                    ...input,
+                    id: sourceId,
+                    hookKeyHash: listeningHookKeyHash(hookKey),
+                    secretHint: maskSecretHint(signingSecret),
+                    sealedSecret: {
+                      keyId: sealed.keyId,
+                      envelopeBase64: sealed.envelope.toString('base64'),
+                    },
+                  },
+                  { actor, orgId },
+                );
+                return {
+                  source: created.source,
+                  webhookPath: `/api/social/listening/webhook/${hookKey}`,
+                  signingSecret,
+                };
+              }
+              const created = await runtime.execute<{ source: SocialListeningSource }>(
+                'social.listening.source.create',
+                input,
+                { actor, orgId },
+              );
+              return {
+                source: created.source,
+                webhookPath: null,
+                signingSecret: null,
+              };
+            }),
+          ),
+          update: os.social.listening.sources.update.handler(socialCommand('social.listening.source.update')),
+          rotateSecret: os.social.listening.sources.rotateSecret.handler(({ context, input }) =>
+            inSocial(context, async (orgId, actor) => {
+              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+              if (role !== 'owner' && role !== 'admin') {
+                throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới xoay được khóa ký');
+              }
+              const broker = channels?.broker;
+              if (!broker || broker.id === 'none') {
+                throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối (CREDENTIAL_KEY)');
+              }
+              const hookKey = randomBytes(24).toString('base64url');
+              const signingSecret = randomBytes(32).toString('hex');
+              const sealed = broker.seal(signingSecret, {
+                orgId,
+                provider: SOCIAL_LISTENING_BINDING_PROVIDER,
+                externalAccountId: input.id,
+              });
+              const rotated = await runtime.execute<{ source: SocialListeningSource }>(
+                'social.listening.source.rotate_secret',
+                {
+                  id: input.id,
+                  hookKeyHash: listeningHookKeyHash(hookKey),
+                  secretHint: maskSecretHint(signingSecret),
+                  sealedSecret: {
+                    keyId: sealed.keyId,
+                    envelopeBase64: sealed.envelope.toString('base64'),
+                  },
+                },
+                { actor, orgId },
+              );
+              return {
+                source: rotated.source,
+                webhookPath: `/api/social/listening/webhook/${hookKey}`,
+                signingSecret,
+              };
+            }),
+          ),
+          remove: os.social.listening.sources.remove.handler(socialCommand('social.listening.source.remove')),
+          testEvent: os.social.listening.sources.testEvent.handler(socialCommand('social.listening.source.test_event')),
+        },
+        items: {
+          list: os.social.listening.items.list.handler(socialQuery('social.listening.item.list')),
+          summary: os.social.listening.items.summary.handler(socialQuery('social.listening.item.summary')),
+          triage: os.social.listening.items.triage.handler(socialCommand('social.listening.item.triage')),
+          triageAi: os.social.listening.items.triageAi.handler(({ context, input }) =>
+            inSocial(context, async (orgId, actor) => {
+              const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+              if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+                throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể chạy phân loại AI');
+              }
+              return runSocialListeningAiTriage({
+                runtime,
+                orgId,
+                actor,
+                itemId: input.id,
+                triager: socialWriter?.triageListening ?? null,
+                budget: drafts,
+              });
+            }),
+          ),
+          linkParty: os.social.listening.items.linkParty.handler(socialCommand('social.listening.item.link_party')),
+          createFollowupTask: os.social.listening.items.createFollowupTask.handler(socialCommand('social.listening.item.create_followup_task')),
+        },
+      },
       savedViews: {
         list: os.social.savedViews.list.handler(socialQuery('social.saved_view.list')),
         save: os.social.savedViews.save.handler(socialCommand('social.saved_view.save')),
@@ -7642,6 +7857,32 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => runtime.query('finance.document_request.by_bank_lines', input, { actor, orgId })),
       ),
     },
+    financeBalanceConfirmations: {
+      create: os.financeBalanceConfirmations.create.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.create', input, { actor, orgId })),
+      ),
+      linkRotate: os.financeBalanceConfirmations.linkRotate.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.link_rotate', input, { actor, orgId })),
+      ),
+      linkRevoke: os.financeBalanceConfirmations.linkRevoke.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.link_revoke', input, { actor, orgId })),
+      ),
+      cancel: os.financeBalanceConfirmations.cancel.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.cancel', input, { actor, orgId })),
+      ),
+      markSent: os.financeBalanceConfirmations.markSent.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.mark_sent', input, { actor, orgId })),
+      ),
+      triageDispute: os.financeBalanceConfirmations.triageDispute.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.balance_confirmation.triage_dispute', input, { actor, orgId })),
+      ),
+      list: os.financeBalanceConfirmations.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.balance_confirmation.list', input, { actor, orgId })),
+      ),
+      get: os.financeBalanceConfirmations.get.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.query('finance.balance_confirmation.get', input, { actor, orgId })),
+      ),
+    },
     journalVoucher: {
       prepare: os.journalVoucher.prepare.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.journal_voucher.prepare', input, { actor, orgId })),
@@ -8022,9 +8263,11 @@ export function createRpcHandler(
       ),
       taxFilingReceipts: {
         record: os.financeMonthEnd.taxFilingReceipts.record.handler(({ context, input }) =>
-          inFinance(context, (orgId, actor) =>
-            runtime.execute<TaxFilingReceiptRecordResult>('finance.tax_filing_receipt.record', input, { actor, orgId }),
-          ),
+          inFinance(context, async (orgId, actor) => {
+            const result = await runtime.execute<TaxFilingReceiptRecordResult>('finance.tax_filing_receipt.record', input, { actor, orgId });
+            monthEndReportCache.invalidate(orgId, input.period, input.legalEntityId);
+            return result;
+          }),
         ),
         list: os.financeMonthEnd.taxFilingReceipts.list.handler(({ context, input }) =>
           inFinance(context, (orgId, actor) =>
@@ -8434,15 +8677,30 @@ export function createRpcHandler(
         }),
       ),
       fctUpsert: os.financeTax.fctUpsert.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute<FctAssessmentViewContract>('finance.fct.upsert', rest, { actor, orgId, idempotencyKey });
+          const result = await runtime.execute<FctAssessmentViewContract>('finance.fct.upsert', rest, { actor, orgId, idempotencyKey });
+          monthEndReportCache.invalidate(orgId, undefined, result.legalEntityId);
+          return result;
         }),
       ),
       fctVoid: os.financeTax.fctVoid.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => {
+        inFinance(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
-          return runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
+          const result = await runtime.execute<FctVoidResultContract>('finance.fct.void', rest, { actor, orgId, idempotencyKey });
+          monthEndReportCache.invalidate(orgId, undefined, input.legalEntityId);
+          return result;
+        }),
+      ),
+      taxCalendarHub: os.financeTax.taxCalendarHub.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => loadEnrichedTaxCalendarHub(orgId, actor, input)),
+      ),
+      taxCalendarBrief: os.financeTax.taxCalendarBrief.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...hubInput } = input;
+          const enriched = await loadEnrichedTaxCalendarHub(orgId, actor, hubInput as TaxCalendarHubInput);
+          const briefAi = await withKillSwitchOff(runtime, { actor, orgId }, financeTaxCalendarBriefAi);
+          return explainTaxCalendarBrief(briefAi, orgId, actor.userId, enriched, lang ?? 'vi');
         }),
       ),
     },
@@ -11886,6 +12144,22 @@ export function createRpcHandler(
         getStatus: os.projects.retainer.getStatus.handler(projectsQuery('projects.retainer.status')),
         updateConfig: os.projects.retainer.updateConfig.handler(projectsCommand('projects.retainer.update_config')),
         rolloverCycle: os.projects.retainer.rolloverCycle.handler(projectsCommand('projects.retainer.rollover_cycle')),
+        advisor: os.projects.retainer.advisor.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectRetainerAdvisorInputs>(
+              'projects.retainer.advisor_inputs',
+              input.projectId ? { projectId: input.projectId } : {},
+              { actor, orgId },
+            );
+            return prepareProjectRetainerAdvisor(
+              projectRetainerAdvisorCoworker,
+              orgId,
+              actor.userId,
+              source,
+              input.language ?? 'vi',
+            );
+          }),
+        ),
       },
       expenses: {
         list: os.projects.expenses.list.handler(projectsQuery('projects.expense.list')),

@@ -39,9 +39,9 @@ test('a transcript file is imported with the consent step and its lines are stor
     await expect(dialog.getByTestId('transcript-file-ready')).toHaveCount(0);
     await fileInput.setInputFiles({ name: 'ghi-chu.csv', mimeType: 'text/csv', buffer: Buffer.from('x') });
     await expect(dialog.getByText('Chỉ nhận tệp .vtt, .srt, .txt, .docx hoặc .pdf.')).toBeVisible();
-    // With the consent step done, a refused file still blocks the form: it must never make a meeting with no transcript.
-    await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-    await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+    // Under default standard policy (#9908), no consent box is shown, and a refused file still blocks the form.
+    await expect(dialog.locator('#consent-method')).toHaveCount(0);
+    await expect(dialog.locator('#consent-agreed')).toHaveCount(0);
     await dialog.getByLabel('Tiêu đề cuộc họp').fill('Cuộc họp không được tạo');
     await expect(dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' })).toBeDisabled();
     await expect(fileInput).toHaveAttribute('aria-invalid', 'true');
@@ -58,7 +58,7 @@ test('a transcript file is imported with the consent step and its lines are stor
     await expect(dialog.getByLabel('Tiêu đề cuộc họp')).toBeEnabled();
   });
 
-  await test.step('the consent step was done, so the form can be sent and the meeting is made', async () => {
+  await test.step('standard policy submits in 1 click and records told_at_start consent (#9908)', async () => {
     const submit = dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' });
     await expect(submit).toBeEnabled();
     await submit.click();
@@ -124,8 +124,7 @@ test('imports .srt and .txt transcript files with estimated timestamps when none
     await dialog.getByLabel(/tệp chép lời có sẵn/i).setInputFiles({ name: 'bien_ban.srt', mimeType: 'text/plain', buffer: Buffer.from(SRT, 'utf8') });
     await expect(dialog.getByTestId('transcript-file-ready')).toContainText('Đọc được 2 lượt nói');
     await expect(dialog.getByLabel('Tiêu đề cuộc họp')).toHaveValue('bien ban');
-    await dialog.getByLabel('Hình thức thông báo').selectOption('told_at_start');
-    await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+    await expect(dialog.locator('#consent-method')).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' }).click();
     await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/, { timeout: 60_000 });
     const srtMeetingId = /\/meetings\/([0-9a-f-]{36})$/.exec(page.url())?.[1] as string;
@@ -149,8 +148,7 @@ test('imports .srt and .txt transcript files with estimated timestamps when none
     await dialog.getByLabel(/tệp chép lời có sẵn/i).setInputFiles({ name: 'ghi_chep.txt', mimeType: 'text/plain', buffer: Buffer.from(TXT, 'utf8') });
     await expect(dialog.getByTestId('transcript-file-ready')).toContainText('Đọc được 3 lượt nói');
     await expect(dialog.getByTestId('transcript-file-ready')).toContainText('Tệp không có mốc giờ nên Ludy ước lượng thời điểm theo độ dài lời nói.');
-    await dialog.getByLabel('Hình thức thông báo').selectOption('in_invite');
-    await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+    await expect(dialog.locator('#consent-method')).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' }).click();
     await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/, { timeout: 60_000 });
     const txtMeetingId = /\/meetings\/([0-9a-f-]{36})$/.exec(page.url())?.[1] as string;
@@ -212,8 +210,10 @@ test('strict consent policy removes told_at_start and refuses oral consent on tr
   expect(await refused.text()).toContain('CONSENT_METHOD_NOT_ALLOWED');
 
   await dialog.getByLabel(/tệp chép lời có sẵn/i).setInputFiles({ name: 'hop_van_ban.txt', mimeType: 'text/plain', buffer: Buffer.from(TXT, 'utf8') });
+  await expect(dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' })).toBeDisabled();
   await dialog.getByLabel('Hình thức thông báo').selectOption('in_writing');
   await dialog.getByRole('checkbox', { name: /Tôi xác nhận đã thông báo/ }).click();
+  await expect(dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' })).toBeEnabled();
   await dialog.getByRole('button', { name: 'Tạo cuộc họp và mã hóa tệp' }).click();
   await expect(page).toHaveURL(/\/meetings\/[0-9a-f-]{36}$/, { timeout: 60_000 });
   const createdId = /\/meetings\/([0-9a-f-]{36})$/.exec(page.url())?.[1] as string;

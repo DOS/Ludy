@@ -21,18 +21,29 @@ export const BODY_STALL_TIMEOUT_MS = 60 * 1000;
 export const BODY_DEADLINE_MS = 300 * 1000;
 
 const MEDIA_UPLOAD_PATH = /^\/api\/meetings\/[0-9a-fA-F-]{36}\/media$/;
-const SOCIAL_VIDEO_UPLOAD_QUERY = /^\/api\/files\?(?:[^#]*&)?purpose=social(?:&|$)/;
 const RAW_SOCIAL_VIDEO_CONTENT_TYPE = /^(?:video\/(?:mp4|quicktime)|application\/octet-stream)(?:;|$)/i;
 
 const hasBody = (req: IncomingMessage): boolean => req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length'] ?? 0) > 0;
+
+// Matches POST /api/files?purpose=social using Hono's first-param query semantics so duplicate params like
+// ?purpose=other&purpose=social cannot bypass the non-media body deadline (#9818).
+const isSocialVideoUploadUrl = (url: string): boolean => {
+  const q = url.indexOf('?');
+  if (q === -1 || url.slice(0, q) !== '/api/files') return false;
+  const hash = url.indexOf('#', q + 1);
+  // Keep the single leading '?' so URLSearchParams strips only that delimiter and does not accept '??purpose=social'.
+  const query = hash === -1 ? url.slice(q) : url.slice(q, hash);
+  return new URLSearchParams(query).get('purpose') === 'social';
+};
 
 // Routes that may take the raised request timeout (meeting media uploads and raw streamed Social video uploads, #2780, #414).
 // The raw request path and Content-Type: multipart/form-data (which buffers via parseBody) and bare /api/files stay under BODY_DEADLINE_MS.
 export const isMediaUpload = (req: Pick<IncomingMessage, 'method' | 'url'> & { headers?: IncomingMessage['headers'] }): boolean => {
   if (req.method !== 'POST' || !req.url) return false;
-  const path = req.url.split('?')[0] ?? '';
+  const q = req.url.indexOf('?');
+  const path = q === -1 ? req.url : req.url.slice(0, q);
   if (MEDIA_UPLOAD_PATH.test(path)) return true;
-  if (!SOCIAL_VIDEO_UPLOAD_QUERY.test(req.url)) return false;
+  if (!isSocialVideoUploadUrl(req.url)) return false;
   const contentType = req.headers?.['content-type'];
   return typeof contentType === 'string' && RAW_SOCIAL_VIDEO_CONTENT_TYPE.test(contentType);
 };

@@ -275,6 +275,101 @@ async function loadPartyDocumentsForOpenInvoices(
   };
 }
 
+export async function computePartyBalanceConfirmationSnapshot(
+  ctx: QueryContext,
+  input: PartyBalanceConfirmationInput,
+): Promise<PartyBalanceConfirmation> {
+  const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+  const party = await resolveKeptParty(ctx, input.partyId);
+
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select(['id', 'name', 'tax_code', 'is_default'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirstOrThrow();
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['name', 'tax_code', 'address', 'base_currency'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirstOrThrow();
+
+  const activity = await loadPartyActivity(ctx, legalEntityId, party.id, input.asOfDate);
+  const hasReceivableActivity = activity.has_ar_lines || activity.has_sales_doc;
+  const hasPayableActivity = activity.has_ap_lines || activity.has_purchase_doc;
+  const role = derivePartyRole({ hasReceivableActivity, hasPayableActivity });
+  const accountCode = resolveConfirmationAccount(input.accountCode, {
+    hasReceivableActivity,
+    hasPayableActivity,
+    receivableClosing: activity.ar_closing ?? '0',
+    payableClosing: activity.ap_closing ?? '0',
+  });
+
+  const totals = await loadAccountTotals(ctx, legalEntityId, party.id, accountCode, input.fromDate, input.asOfDate);
+  const balanceSummary = computeBalanceSummary({
+    openingDebit: totals.opening_debit,
+    openingCredit: totals.opening_credit,
+    periodDebit: totals.period_debit,
+    periodCredit: totals.period_credit,
+    closingDebit: totals.closing_debit,
+    closingCredit: totals.closing_credit,
+  });
+
+  const closingDec = new Decimal(balanceSummary.closingBalance);
+  const hasNormalBalance = accountCode === '131' ? closingDec.greaterThan(0) : closingDec.lessThan(0);
+
+  const { openInvoices, unlinkedBalance } = hasNormalBalance
+    ? buildConfirmationOpenInvoices({
+        accountCode,
+        closingBalance: balanceSummary.closingBalance,
+        asOfDate: input.asOfDate,
+        ...(await loadPartyDocumentsForOpenInvoices(ctx, legalEntityId, party.id, accountCode, input.asOfDate)),
+      })
+    : { openInvoices: [], unlinkedBalance: '0' };
+
+  const entityTaxCode = entityRow.tax_code ?? (entityRow.is_default ? tenant.tax_code : null);
+  const entityAddress = entityRow.is_default ? tenant.address : null;
+
+  const { signatures, wording } = buildConfirmationWording({
+    accountCode,
+    fromDate: input.fromDate,
+    asOfDate: input.asOfDate,
+    entityName: entityRow.name,
+    partyName: party.name,
+  });
+
+  return {
+    legalEntityId,
+    accountCode,
+    fromDate: input.fromDate,
+    asOfDate: input.asOfDate,
+    currency: tenant.base_currency,
+    entity: {
+      id: entityRow.id,
+      name: entityRow.name,
+      taxCode: entityTaxCode,
+      address: entityAddress,
+    },
+    party: {
+      id: party.id,
+      name: party.name,
+      taxCode: party.tax_code,
+      address: party.address,
+      role,
+    },
+    summary: {
+      openingBalance: balanceSummary.openingBalance,
+      periodDebit: balanceSummary.periodDebit,
+      periodCredit: balanceSummary.periodCredit,
+      closingBalance: balanceSummary.closingBalance,
+      unlinkedBalance,
+    },
+    openInvoices,
+    signatures,
+    wording,
+  };
+}
+
 export const partyBalanceConfirmation = defineCommand({
   name: 'finance.party.balance_confirmation',
   input: zPartyBalanceConfirmationInput,
@@ -282,104 +377,19 @@ export const partyBalanceConfirmation = defineCommand({
   sideEffect: 'none',
   access: EDITORS,
   handler: async (ctx, input: PartyBalanceConfirmationInput): Promise<PartyBalanceConfirmation> => {
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const party = await resolveKeptParty(ctx, input.partyId);
-
-    const entityRow = await ctx.trx
-      .selectFrom('ludy_kernel.legal_entity')
-      .select(['id', 'name', 'tax_code', 'is_default'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', legalEntityId)
-      .executeTakeFirstOrThrow();
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['name', 'tax_code', 'address', 'base_currency'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-
-    const activity = await loadPartyActivity(ctx, legalEntityId, party.id, input.asOfDate);
-    const hasReceivableActivity = activity.has_ar_lines || activity.has_sales_doc;
-    const hasPayableActivity = activity.has_ap_lines || activity.has_purchase_doc;
-    const role = derivePartyRole({ hasReceivableActivity, hasPayableActivity });
-    const accountCode = resolveConfirmationAccount(input.accountCode, {
-      hasReceivableActivity,
-      hasPayableActivity,
-      receivableClosing: activity.ar_closing ?? '0',
-      payableClosing: activity.ap_closing ?? '0',
-    });
-
-    const totals = await loadAccountTotals(ctx, legalEntityId, party.id, accountCode, input.fromDate, input.asOfDate);
-    const balanceSummary = computeBalanceSummary({
-      openingDebit: totals.opening_debit,
-      openingCredit: totals.opening_credit,
-      periodDebit: totals.period_debit,
-      periodCredit: totals.period_credit,
-      closingDebit: totals.closing_debit,
-      closingCredit: totals.closing_credit,
-    });
-
-    const closingDec = new Decimal(balanceSummary.closingBalance);
-    const hasNormalBalance = accountCode === '131' ? closingDec.greaterThan(0) : closingDec.lessThan(0);
-
-    const { openInvoices, unlinkedBalance } = hasNormalBalance
-      ? buildConfirmationOpenInvoices({
-          accountCode,
-          closingBalance: balanceSummary.closingBalance,
-          asOfDate: input.asOfDate,
-          ...(await loadPartyDocumentsForOpenInvoices(ctx, legalEntityId, party.id, accountCode, input.asOfDate)),
-        })
-      : { openInvoices: [], unlinkedBalance: '0' };
-
-    const entityTaxCode = entityRow.tax_code ?? (entityRow.is_default ? tenant.tax_code : null);
-    const entityAddress = entityRow.is_default ? tenant.address : null;
-
-    const { signatures, wording } = buildConfirmationWording({
-      accountCode,
-      fromDate: input.fromDate,
-      asOfDate: input.asOfDate,
-      entityName: entityRow.name,
-      partyName: party.name,
-    });
+    const confirmation = await computePartyBalanceConfirmationSnapshot(ctx, input);
+    const { closingBalance } = confirmation.summary;
 
     ctx.audit({
-      legal_entity_id: legalEntityId,
-      party_id: party.id,
-      account_code: accountCode,
-      from_date: input.fromDate,
-      as_of_date: input.asOfDate,
-      closing_balance: balanceSummary.closingBalance,
-      open_invoice_count: openInvoices.length,
+      legal_entity_id: confirmation.legalEntityId,
+      party_id: confirmation.party.id,
+      account_code: confirmation.accountCode,
+      from_date: confirmation.fromDate,
+      as_of_date: confirmation.asOfDate,
+      closing_balance: closingBalance,
+      open_invoice_count: confirmation.openInvoices.length,
     });
 
-    return {
-      legalEntityId,
-      accountCode,
-      fromDate: input.fromDate,
-      asOfDate: input.asOfDate,
-      currency: tenant.base_currency,
-      entity: {
-        id: entityRow.id,
-        name: entityRow.name,
-        taxCode: entityTaxCode,
-        address: entityAddress,
-      },
-      party: {
-        id: party.id,
-        name: party.name,
-        taxCode: party.tax_code,
-        address: party.address,
-        role,
-      },
-      summary: {
-        openingBalance: balanceSummary.openingBalance,
-        periodDebit: balanceSummary.periodDebit,
-        periodCredit: balanceSummary.periodCredit,
-        closingBalance: balanceSummary.closingBalance,
-        unlinkedBalance,
-      },
-      openInvoices,
-      signatures,
-      wording,
-    };
+    return confirmation;
   },
 });

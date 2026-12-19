@@ -46,16 +46,12 @@ const SEALED_STORES = [
   'ludy_kernel.meeting_platform_credential.envelope',
   'ludy_meetings.chat_channel_target.envelope',
   'ludy_social.chat_alert_target.envelope',
+  // #9894 (graduated from Step 0 #10002): CredentialBroker-sealed BYO social listening webhook signing secrets (definer-only table; pinned in social-listening-webhook.db.test.ts).
+  'ludy_social.listening_source_secret.envelope',
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
-  'ludy_social.listening_source_secret.envelope': {
-    issue: '#9894',
-    expires: '2027-07-31',
-    reason: 'Step 0 pre-registration for CredentialBroker-sealed BYO social listening webhook signing secrets (definer-only table; Slice 1 graduates or pins tests)',
-  },
-};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;

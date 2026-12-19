@@ -6153,9 +6153,36 @@ export const zSignKycConfirmInput: z.ZodType<SignKycConfirmInput, SignKycConfirm
 // Slice 5c (#4441): Read-only MCP inputs, scoped org API keys, and /api/v1/sign/*
 // ---------------------------------------------------------------------------
 
-export const SIGN_API_KEY_SCOPES = ['sign:read', 'sign:draft'] as const;
+export const SIGN_API_KEY_SCOPES = ['sign:read', 'sign:draft', 'sign:send'] as const;
 export const zSignApiKeyScope = z.enum(SIGN_API_KEY_SCOPES);
 export type SignApiKeyScope = z.infer<typeof zSignApiKeyScope>;
+
+export const SIGN_EMBED_ORIGINS_MAX = 10;
+export const SIGN_EMBED_ORIGIN_RE =
+  /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?$/;
+
+/** Validates and normalizes an HTTPS-only iframe embed origin (no wildcards, paths, queries, or credentials). */
+export function normalizeSignEmbedOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 255 || /[\s\p{Cc}*?#]/u.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') return null;
+  if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') return null;
+  const origin = parsed.origin.toLowerCase();
+  if (origin !== trimmed.toLowerCase()) return null;
+  if (!SIGN_EMBED_ORIGIN_RE.test(origin)) return null;
+  if (parsed.port !== '') {
+    if (parsed.port.startsWith('0')) return null;
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  return origin;
+}
 
 export type SignApiKeyRecord = {
     id: string;
@@ -6203,7 +6230,7 @@ export type SignApiKeyCreateInput = {
   };
 export const zSignApiKeyCreateInput: z.ZodType<SignApiKeyCreateInput, SignApiKeyCreateInput> = z.strictObject({
   name: z.string().trim().min(1).max(120).refine(hasNoNul, 'NUL characters are not permitted'),
-  scopes: z.array(zSignApiKeyScope).min(1).max(2),
+  scopes: z.array(zSignApiKeyScope).min(1).max(3),
   expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 
@@ -6898,6 +6925,9 @@ export type SignBrandingSettings = {
     footerText: string | null;
     defaultEmailGreeting: string | null;
     hideLudyBadge: boolean;
+    embedEnabled: boolean;
+    embedAllowedOrigins: string[];
+    apiDirectSendEnabled: boolean;
     version: number;
     updatedAt: string;
   };
@@ -6908,6 +6938,9 @@ export const zSignBrandingSettings: z.ZodType<SignBrandingSettings, SignBranding
   footerText: z.string().nullable(),
   defaultEmailGreeting: z.string().nullable(),
   hideLudyBadge: z.boolean(),
+  embedEnabled: z.boolean(),
+  embedAllowedOrigins: z.array(z.string()),
+  apiDirectSendEnabled: z.boolean(),
   version: z.number().int(),
   updatedAt: z.string(),
 });
@@ -6928,6 +6961,9 @@ export const zSignBrandingSaveInput = z.strictObject({
   footerText: z.string().max(SIGN_BRAND_FOOTER_TEXT_MAX * 2).nullable().optional(),
   defaultEmailGreeting: z.string().max(SIGN_BRAND_GREETING_MAX * 2).nullable().optional(),
   hideLudyBadge: z.boolean().default(false),
+  embedEnabled: z.boolean().optional(),
+  embedAllowedOrigins: z.array(z.string().max(255)).max(SIGN_EMBED_ORIGINS_MAX).optional(),
+  apiDirectSendEnabled: z.boolean().optional(),
   idempotencyKey: zId.optional(),
 });
 export type SignBrandingSaveInput = z.infer<typeof zSignBrandingSaveInput>;

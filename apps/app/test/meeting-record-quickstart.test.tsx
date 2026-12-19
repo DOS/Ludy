@@ -52,6 +52,8 @@ const state = vi.hoisted(() => ({
   agendaEnabled: true,
   agendaEvents: [] as AgendaEvent[],
   agendaError: null as unknown,
+  consentPolicy: 'standard' as 'standard' | 'strict',
+  createError: null as unknown,
   agendaListCalls: 0,
   agendaLinkCalls: [] as Array<{ agendaId: string; meetingId: string }>,
   createCalls: [] as Array<Record<string, unknown>>,
@@ -173,7 +175,7 @@ vi.mock('../src/lib/api.ts', async () => {
               queryFn: async () => {
                 if (route.startsWith('ai.')) state.aiCalls += 1;
                 if (route === 'meetingPlatform.recordings') return [];
-                if (route === 'meetings.consentPolicy.get') return { policy: 'standard' };
+                if (route === 'meetings.consentPolicy.get') return { policy: state.consentPolicy };
                 if (route === 'me.get') return { userId: 'u1' };
                 if (route === 'org.get') {
                   return { id: `org-${state.slug}`, name: state.slug, slug: state.slug, role: state.role, permissions: [], members: [] };
@@ -211,6 +213,11 @@ vi.mock('../src/lib/api.ts', async () => {
             const route = path.join('.');
             if (route === 'meetings.create') {
               state.createCalls.push(input);
+              if (state.createError) {
+                const err = state.createError;
+                state.createError = null;
+                throw err;
+              }
               return { meetingId: CREATED_MEETING };
             }
             if (route === 'meetings.agenda.link') {
@@ -364,6 +371,8 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
     state.agendaEnabled = true;
     state.agendaEvents = [];
     state.agendaError = null;
+    state.consentPolicy = 'standard';
+    state.createError = null;
     state.agendaListCalls = 0;
     state.agendaLinkCalls = [];
     state.createCalls = [];
@@ -420,7 +429,7 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
     };
   }
 
-  it('fills VI and EN quick titles in one click on /meetings/record while keeping consent unchecked', async () => {
+  it('fills VI and EN quick titles in one click on /meetings/record (1-click ready under standard, unchecked consent under strict)', async () => {
     const { container } = await mountNode(<MeetingRecordPage />, 'vi');
     const quickBtn = container.querySelector('[data-testid="record-quick-title"]');
     expect(quickBtn).not.toBeNull();
@@ -435,7 +444,9 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
 
     const titleInput = container.querySelector('#record-title')!;
     expect(titleInput.value).toMatch(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
-    expect(isCheckboxChecked(container, 'record-consent-agreed')).toBe(false);
+    expect(container.querySelector('#record-consent-agreed')).toBeNull();
+    const startBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.meetings.record.start)!;
+    expect(startBtn.disabled).toBe(false);
     expect(state.aiCalls).toBe(0);
 
     await domHarness.teardownScopedDom();
@@ -448,10 +459,25 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
       clickNode(enBtn);
     });
     expect(enMounted.container.querySelector('#record-title')!.value).toMatch(/^Meeting \d{2}:\d{2} \d{2}\/\d{2}$/);
-    expect(isCheckboxChecked(enMounted.container, 'record-consent-agreed')).toBe(false);
+    expect(enMounted.container.querySelector('#record-consent-agreed')).toBeNull();
+
+    // Strict policy: quick title fills title while keeping the mandatory written-consent box unchecked.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    state.consentPolicy = 'strict';
+    const strictMounted = await mountNode(<MeetingRecordPage />, 'vi');
+    await waitUntil(() => strictMounted.container.querySelector('#record-consent-agreed') !== null, 'strict consent rendered');
+    await act(async () => {
+      clickNode(strictMounted.container.querySelector('[data-testid="record-quick-title"]')!);
+    });
+    expect(isCheckboxChecked(strictMounted.container, 'record-consent-agreed')).toBe(false);
+    const strictStartBtn = strictMounted.container
+      .querySelectorAll('button')
+      .find((b) => b.textContent.trim() === viMessages.meetings.record.start)!;
+    expect(strictStartBtn.disabled).toBe(true);
   });
 
-  it('fills VI and EN quick titles on NewMeetingFormPanel (/meetings upload form) without bypassing consent', async () => {
+  it('fills VI and EN quick titles on NewMeetingFormPanel (1-click ready under standard; strict blocks until written consent)', async () => {
     const { container } = await mountNode(
       <NewMeetingFormPanel onClose={() => undefined} onCreated={() => undefined} />,
       'vi',
@@ -466,9 +492,9 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
       clickNode(quickBtn!);
     });
     expect(container.querySelector('#meeting-title')!.value).toMatch(/^Cuộc họp \d{2}:\d{2} \d{2}\/\d{2}$/);
-    expect(isCheckboxChecked(container, 'consent-agreed')).toBe(false);
+    expect(container.querySelector('#consent-agreed')).toBeNull();
     const submitBtn = container.querySelector('button[type="submit"]');
-    expect(submitBtn?.disabled).toBe(true);
+    expect(submitBtn?.disabled).toBe(false);
 
     await domHarness.teardownScopedDom();
     state.queryClient.clear();
@@ -481,8 +507,80 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
       clickNode(enMounted.container.querySelector('[data-testid="new-meeting-quick-title"]')!);
     });
     expect(enMounted.container.querySelector('#meeting-title')!.value).toMatch(/^Meeting \d{2}:\d{2} \d{2}\/\d{2}$/);
-    expect(isCheckboxChecked(enMounted.container, 'consent-agreed')).toBe(false);
+    expect(enMounted.container.querySelector('#consent-agreed')).toBeNull();
     expect(state.aiCalls).toBe(0);
+
+    // Strict policy: quick title keeps consent unchecked and submit disabled until written consent is confirmed.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    state.consentPolicy = 'strict';
+    const strictMounted = await mountNode(
+      <NewMeetingFormPanel onClose={() => undefined} onCreated={() => undefined} />,
+      'vi',
+    );
+    await waitUntil(() => strictMounted.container.querySelector('#consent-agreed') !== null, 'strict consent box rendered');
+    await act(async () => {
+      clickNode(strictMounted.container.querySelector('[data-testid="new-meeting-quick-title"]')!);
+    });
+    expect(isCheckboxChecked(strictMounted.container, 'consent-agreed')).toBe(false);
+    expect(strictMounted.container.querySelector('button[type="submit"]')?.disabled).toBe(true);
+    await act(async () => {
+      setSelectValue(strictMounted.container.querySelector('#consent-method')!, 'in_writing');
+      tickConsentCheckbox(strictMounted.container, 'consent-agreed');
+    });
+    expect(strictMounted.container.querySelector('button[type="submit"]')?.disabled).toBe(false);
+  });
+
+  it('reveals strict consent box immediately after 422 CONSENT_METHOD_NOT_ALLOWED on NewMeetingFormPanel and /meetings/record upload (#9908)', async () => {
+    const { container } = await mountNode(
+      <NewMeetingFormPanel onClose={() => undefined} onCreated={() => undefined} />,
+      'vi',
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="new-meeting-quick-title"]')!);
+    });
+    expect(container.querySelector('#consent-agreed')).toBeNull();
+
+    // Admin flips policy to strict mid-session; next submit gets 422 CONSENT_METHOD_NOT_ALLOWED.
+    state.consentPolicy = 'strict';
+    state.createError = Object.assign(new Error('written consent required'), { code: 'CONSENT_METHOD_NOT_ALLOWED', status: 422 });
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await Promise.resolve();
+    });
+    await waitUntil(() => container.querySelector('#consent-method') !== null, 'strict consent box revealed after 422');
+    const strictOptions = container
+      .querySelector('#consent-method')!
+      .querySelectorAll('option')
+      .map((o) => o.value);
+    expect(strictOptions).toEqual(['', 'in_invite', 'in_writing', 'in_call_chat']);
+    expect(isCheckboxChecked(container, 'consent-agreed')).toBe(false);
+    expect(container.querySelector('button[type="submit"]')?.disabled).toBe(true);
+    expect(state.createCalls[0]).toMatchObject({ consentMethod: 'told_at_start' });
+
+    // Same fail-closed 422 refresh on /meetings/record file upload.
+    await domHarness.teardownScopedDom();
+    state.queryClient.clear();
+    state.consentPolicy = 'standard';
+    const rec = await mountNode(<MeetingRecordPage />, 'vi');
+    await act(async () => {
+      clickNode(rec.container.querySelector('[data-testid="record-quick-title"]')!);
+      clickNode(rec.container.querySelector('[data-testid="record-mode-upload"]')!);
+    });
+    const fileInput = rec.container.querySelector('[data-testid="record-upload-audio"]')!;
+    (fileInput as unknown as { files: File[] }).files = [new File(['bytes'], 'call.m4a', { type: 'audio/mp4' })];
+    await act(async () => {
+      fileInput.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+    });
+    state.consentPolicy = 'strict';
+    state.createError = Object.assign(new Error('written consent required'), { code: 'CONSENT_METHOD_NOT_ALLOWED', status: 422 });
+    await act(async () => {
+      clickNode(rec.container.querySelector('[data-testid="record-upload-submit"]')!);
+      await Promise.resolve();
+    });
+    await waitUntil(() => rec.container.querySelector('#record-consent-method') !== null, 'strict consent revealed on record upload');
+    expect(isCheckboxChecked(rec.container, 'record-consent-agreed')).toBe(false);
+    expect(rec.container.querySelector('[data-testid="record-upload-submit"]')?.disabled).toBe(true);
   });
 
   it('renders up to 5 upcoming unrecorded calendar events when idle, binds title + agendaId, clears cleanly, and never auto-checks consent', async () => {
@@ -514,14 +612,14 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
       expect(chip!.className).toContain('pointer-coarse:min-h-11');
     }
 
-    // Clicking event 1 prefills title + binds agendaId while keeping consent unchecked.
+    // Clicking event 1 prefills title + binds agendaId with consent box hidden under default standard policy.
     await act(async () => {
       clickNode(container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_1}"]`)!);
     });
     expect(container.querySelector('#record-title')!.value).toBe('Họp giao ban sáng');
     expect(container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_1}"]`)!.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-testid="record-agenda-selected"]')).not.toBeNull();
-    expect(isCheckboxChecked(container, 'record-consent-agreed')).toBe(false);
+    expect(container.querySelector('#record-consent-agreed')).toBeNull();
 
     // Quick-title overwrites title and clears agenda linkage cleanly (no stale badge mismatch).
     await act(async () => {
@@ -552,11 +650,9 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
     });
     expect(container.querySelector('[data-testid="record-agenda-selected"]')).toBeNull();
 
-    // Selecting event 2, confirming consent, and starting recording passes agendaId matching ?agendaId= semantics.
+    // Selecting event 2 enables 1-click Start recording passing told_at_start + agendaId matching ?agendaId= semantics.
     await act(async () => {
       clickNode(container.querySelector(`[data-testid="record-agenda-chip-${AGENDA_2}"]`)!);
-      setSelectValue(container.querySelector('#record-consent-method')!, 'told_at_start');
-      tickConsentCheckbox(container);
     });
     const startBtn = container.querySelectorAll('button').find((b) => b.textContent.trim() === viMessages.meetings.record.start)!;
     expect(startBtn.disabled).toBe(false);
@@ -567,6 +663,7 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
     expect(state.startCalls).toHaveLength(1);
     expect(state.startCalls[0]).toMatchObject({
       title: 'Demo khách Minh Khang',
+      consentMethod: 'told_at_start',
       prefill: expect.objectContaining({ agendaId: AGENDA_2 }),
     });
 
@@ -692,7 +789,7 @@ describe('MeetingRecordPage & NewMeetingFormPanel quick-start parity (#9655)', (
       clickNode(chip);
     });
     expect(container.querySelector('#record-title')!.value).toBe(viMessages.meetings.agenda.untitled);
-    expect(isCheckboxChecked(container, 'record-consent-agreed')).toBe(false);
+    expect(container.querySelector('#record-consent-agreed')).toBeNull();
   });
 
   it('keeps new bilingual VI/EN copy concise, WCAG 2.5.3 Label-in-Name compliant, and free of em dashes', () => {

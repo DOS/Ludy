@@ -39,6 +39,63 @@ describe('which lines are cues', () => {
     expect(cue?.title).toBe('gửi báo giá cho khách');
   });
 
+  it('extracts every spoken cue in a single transcript line, in order', () => {
+    const separated = findVoiceCues(
+      [{ seconds: 42.9, text: 'Vy ơi, ghi lại gọi khách cho anh Nam. Vy ơi, ghi lại gửi hợp đồng cho chị Lan, hạn thứ Sáu.' }],
+      PEOPLE,
+      DAY,
+    );
+    expect(separated).toEqual({
+      cues: [
+        { seconds: 42, title: 'gọi khách', who: 'anh Nam', whoUserId: 'u-nam', when: '', whenDate: null },
+        { seconds: 42, title: 'gửi hợp đồng', who: 'chị Lan', whoUserId: 'u-lan', when: 'thứ Sáu', whenDate: '2026-11-27' },
+      ],
+      empty: 0,
+    });
+
+    const commaJoined = findVoiceCues(
+      [{ seconds: 50, text: 'Vy, note call client A, Hey Vy, note send invoice for Hung by Friday' }],
+      PEOPLE,
+      DAY,
+    );
+    expect(commaJoined.cues).toEqual([
+      { seconds: 50, title: 'call client A', who: '', whoUserId: null, when: '', whenDate: null },
+      { seconds: 50, title: 'send invoice', who: 'Hung', whoUserId: 'u-hung', when: 'Friday', whenDate: '2026-11-27' },
+    ]);
+  });
+
+  it('does not truncate on English honorific abbreviations, while keeping normal sentence endings', () => {
+    expect(one('Vy, note call Mr. Nam by Friday')).toEqual({
+      seconds: 10,
+      title: 'call Mr. Nam',
+      who: '',
+      whoUserId: null,
+      when: 'Friday',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy, note email Ms. Lan and Mrs. Hoa by tomorrow. Ignore this next sentence.')).toMatchObject({
+      title: 'email Ms. Lan and Mrs. Hoa',
+      when: 'tomorrow',
+      whenDate: '2026-11-26',
+    });
+    expect(one('Vy, note call DR. Hung and mr. Nam. Follow up later.')).toMatchObject({
+      title: 'call DR. Hung and mr. Nam',
+      when: '',
+      whenDate: null,
+    });
+    expect(one('Vy, note send contract for Dr. Tuấn by Friday')).toMatchObject({
+      title: 'send contract',
+      who: 'Dr. Tuấn',
+      whoUserId: null,
+      when: 'Friday',
+      whenDate: '2026-11-27',
+    });
+    // Word-boundary check: words merely ending in "dr" or "mr" still end the sentence.
+    expect(one('Vy, note check addr. Ignore this next sentence.')).toMatchObject({
+      title: 'check addr',
+    });
+  });
+
   it('is not a cue when Vy is a person, is only mentioned, or no verb follows', () => {
     for (const text of [
       'Anh Vy ghi lại biên bản giúp tôi',
@@ -102,6 +159,51 @@ describe('the owner', () => {
   it('leaves a long "cho ..." phrase in the title: it is not a name', () => {
     expect(one('Vy ơi, ghi lại làm báo cáo cho buổi họp với khách hàng lớn vào cuối tuần này')).toMatchObject({ who: '', whoUserId: null });
   });
+
+  it('scans past earlier non-owner "cho" phrases to find a later owner clause', () => {
+    expect(one('Vy ơi, ghi lại gửi báo giá cho khách, giao cho anh Nam, hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'gửi báo giá cho khách',
+      who: 'anh Nam',
+      whoUserId: 'u-nam',
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, ghi lại gửi báo giá cho khách giao cho anh Nam hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'gửi báo giá cho khách',
+      who: 'anh Nam',
+      whoUserId: 'u-nam',
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, nhắc anh Nam gửi báo giá cho khách')).toMatchObject({
+      title: 'gửi báo giá cho khách',
+      who: 'anh Nam',
+      whoUserId: 'u-nam',
+    });
+    expect(one('Vy ơi, ghi lại gửi hợp đồng cho anh Tuấn, giao cho chị Lan, hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'gửi hợp đồng cho anh Tuấn',
+      who: 'chị Lan',
+      whoUserId: 'u-lan',
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, nhắc anh Nam gửi báo giá cho anh Tuấn')).toMatchObject({
+      title: 'gửi báo giá cho anh Tuấn',
+      who: 'anh Nam',
+      whoUserId: 'u-nam',
+    });
+    expect(one('Vy, note send proposal for Mr. Smith, for Lan by Friday')).toEqual({
+      seconds: 10,
+      title: 'send proposal for Mr. Smith',
+      who: 'Lan',
+      whoUserId: 'u-lan',
+      when: 'Friday',
+      whenDate: '2026-11-27',
+    });
+  });
 });
 
 describe('the due date', () => {
@@ -145,6 +247,62 @@ describe('the due date', () => {
   it('does not read a long phrase after "trước" as a due clause', () => {
     expect(one('Vy ơi, ghi lại làm xong hợp đồng trước khi khách gửi lại bản chỉnh sửa cuối cùng')).toMatchObject({ when: '' });
   });
+
+  it('scans past earlier non-date keywords to extract and strip a later due clause', () => {
+    expect(one('Vy ơi, ghi lại kiểm tra hạn mức thẻ, hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'kiểm tra hạn mức thẻ',
+      who: '',
+      whoUserId: null,
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, ghi lại kiểm tra hạn mức thẻ hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'kiểm tra hạn mức thẻ',
+      who: '',
+      whoUserId: null,
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, ghi lại gửi bản nháp trước cho chị Lan hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'gửi bản nháp trước',
+      who: 'chị Lan',
+      whoUserId: 'u-lan',
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy, note send report by email for Lan by Friday')).toEqual({
+      seconds: 10,
+      title: 'send report by email',
+      who: 'Lan',
+      whoUserId: 'u-lan',
+      when: 'Friday',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, ghi lại chuẩn bị sự kiện thứ Sáu, hạn tuần sau')).toMatchObject({
+      title: 'chuẩn bị sự kiện thứ Sáu',
+      when: 'tuần sau',
+      whenDate: null,
+    });
+    expect(one('Vy ơi, ghi lại gia hạn gói 12 tháng, hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'gia hạn gói 12 tháng',
+      who: '',
+      whoUserId: null,
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+    expect(one('Vy ơi, ghi lại trả trước 50%, hạn thứ Sáu')).toEqual({
+      seconds: 10,
+      title: 'trả trước 50%',
+      who: '',
+      whoUserId: null,
+      when: 'thứ Sáu',
+      whenDate: '2026-11-27',
+    });
+  });
 });
 
 describe('a cue with no title of its own', () => {
@@ -158,6 +316,10 @@ describe('a cue with no title of its own', () => {
   it('skips a cue with nothing to write down and nothing before it, and counts it', () => {
     expect(findVoiceCues(lines('Vy ơi, ghi lại việc này'), PEOPLE, DAY)).toEqual({ cues: [], empty: 1 });
     expect(findVoiceCues(lines('Vy ơi, ghi lại', 'Vy ơi, ghi lại việc này cho anh Nam'), PEOPLE, DAY)).toEqual({ cues: [], empty: 2 });
+    expect(findVoiceCues(lines('Chào mọi người', 'Vy ơi, ghi lại gọi khách. Vy ơi, ghi lại việc này'), PEOPLE, DAY)).toEqual({
+      cues: [{ seconds: 15, title: 'gọi khách', who: '', whoUserId: null, when: '', whenDate: null }],
+      empty: 1,
+    });
   });
 });
 
@@ -181,5 +343,8 @@ describe('the cap', () => {
   it('reads at most as many cues as one click may draft', () => {
     const many = Array.from({ length: VOICE_CUES_MAX + 20 }, (_, i) => ({ seconds: i, text: `Vy ơi, ghi lại việc số ${i}` }));
     expect(findVoiceCues(many, PEOPLE, DAY).cues).toHaveLength(VOICE_CUES_MAX);
+
+    const packedLine = Array.from({ length: VOICE_CUES_MAX + 5 }, (_, i) => `Vy ơi, ghi lại việc ${i}.`).join(' ');
+    expect(findVoiceCues([{ seconds: 5, text: packedLine }], PEOPLE, DAY).cues).toHaveLength(VOICE_CUES_MAX);
   });
 });

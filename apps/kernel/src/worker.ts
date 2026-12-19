@@ -1768,6 +1768,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             opsAlert('[projects-portal-cleanup] ALERT the nightly client portal OTP cleanup failed; the error is in the worker log', error);
           });
       }
+      if (deps.runtime.installed('social')) {
+        await (async () => {
+          let totalDeleted = 0;
+          for (let page = 0; page < 20; page += 1) {
+            const { rows } = await sql<{ deleted: number }>`SELECT ludy_social.listening_items_purge_expired(90, 500) AS deleted`.execute(
+              deps.workerDb,
+            );
+            const deleted = Number(rows[0]?.deleted ?? 0);
+            totalDeleted += deleted;
+            if (deleted < 500) break;
+          }
+          if (totalDeleted > 0) console.log(`[social-listening-retention] deleted=${totalDeleted}`);
+        })().catch((error: unknown) => {
+          opsAlert('[social-listening-retention] ALERT the nightly purge of expired listening items failed; the error is in the worker log', error);
+        });
+      }
       if (deps.runtime.installed('notes')) {
         await sweepNoteShareOtpCleanup({ runtime: deps.runtime, workerDb: deps.workerDb })
           .then((res) => {
@@ -5519,6 +5535,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryDelay: 30,
                   retryBackoff: true,
                 });
+              }
+              // Counterparty reported a balance confirmation discrepancy (#9888, Wave 5B-1): run autonomous deterministic Ly triage (zero auto-booking).
+              if (finance && row.type === 'finance.balance_confirmation.disputed') {
+                const requestId =
+                  typeof row.payload.requestId === 'string'
+                    ? row.payload.requestId
+                    : typeof row.payload.request_id === 'string'
+                      ? row.payload.request_id
+                      : null;
+                if (requestId) {
+                  await deps.runtime.execute(
+                    'finance.balance_confirmation.triage_dispute',
+                    { requestId },
+                    {
+                      actor: { type: 'system', component: 'finance.balance_confirmation' },
+                      orgId: row.org_id,
+                      idempotencyKey: `balance_confirm_triage:${row.event_id}`,
+                    },
+                  );
+                }
               }
               // An ad account linked, or a refresh asked for (ADR-0040, #2217): its sync reads the platform.
               if (ads && deps.channels?.adPlatforms && Object.keys(deps.channels.adPlatforms).length > 0 && (row.type === 'ads.account.linked' || row.type === 'ads.sync.requested')) {

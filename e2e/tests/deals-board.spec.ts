@@ -134,8 +134,10 @@ test('a member adds deals, moves them between stages and the board keeps its ord
   });
 
   await test.step('dragging a card to Won closes it, and a card dragged before another takes its place', async () => {
+    await page.waitForTimeout(300);
     await drag(page, column('Mới').getByTestId('deal-card').filter({ hasText: 'Gói kế toán năm' }), column('Thắng'));
     await expect.poll(() => titles('Thắng')).toEqual(['Gói kế toán năm']);
+    await page.waitForTimeout(300);
     await drag(page, column('Mới').getByTestId('deal-card').filter({ hasText: 'Báo cáo tài chính' }), column('Báo giá').getByTestId('deal-card').filter({ hasText: 'Tư vấn thuế' }), { x: 20, y: 4 });
     await expect.poll(() => titles('Báo giá')).toEqual(['Báo cáo tài chính', 'Tư vấn thuế']);
   });
@@ -163,7 +165,7 @@ test('a member adds deals, moves them between stages and the board keeps its ord
     exec(`SET session_replication_role = replica;
        UPDATE ludy_crm.deal SET version = version + 1 WHERE title = 'Tư vấn thuế'`);
     await page.getByRole('combobox', { name: 'Giai đoạn của cơ hội Tư vấn thuế' }).selectOption({ label: 'Thương lượng' });
-    await expect(page.getByText('vừa được người khác sửa')).toBeVisible();
+    await expect(page.getByText('vừa được người khác sửa').first()).toBeVisible();
     await expect.poll(() => titles('Báo giá')).toContain('Tư vấn thuế');
   });
 

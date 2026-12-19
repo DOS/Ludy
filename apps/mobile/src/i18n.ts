@@ -13,6 +13,7 @@ import { HR_SELF_GROWTH_MESSAGES } from './screens/hr/i18n-self-growth.ts';
 import { HR_SHIFTS_MESSAGES } from './screens/hr/i18n-shifts.ts';
 import { HR_TEAM_MESSAGES } from './screens/hr/i18n-team.ts';
 import { HR_TRIPS_ADVANCE_MESSAGES } from './screens/hr/i18n-trips-advance.ts';
+import { TEAMWORK_MESSAGES_EN, TEAMWORK_MESSAGES_VI } from './screens/teamwork/i18n-teamwork.ts';
 
 export const LOCALES = ['vi', 'en'] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -614,6 +615,7 @@ const vi = {
   'meetings.record.projectPickerLabel': 'Gắn dự án (tùy chọn)',
   'meetings.record.partyPickerLabel': 'Gắn khách hàng (tùy chọn)',
   'meetings.record.pickerNone': 'Không chọn',
+  'meetings.record.setupHeading': 'Thông tin cuộc họp',
   'meetings.record.consentHeading': 'Xác nhận thông báo trước khi ghi âm',
   'meetings.record.noticeLabel': 'Nội dung thông báo chuẩn (đọc hoặc gửi cho người tham gia):',
   'meetings.record.strictPolicyNote': 'Tổ chức này bật chính sách chặt chẽ: chỉ chấp nhận thông báo bằng văn bản (trong lời mời, văn bản hoặc khung chat), không dùng thông báo nói đầu buổi.',
@@ -2586,9 +2588,9 @@ const vi = {
   'meetings.admin.tabTemplates': 'Mẫu',
   'meetings.admin.settings.title': 'Cài đặt cuộc họp',
   'meetings.admin.settings.subtitle': 'Thời gian lưu trữ, chính sách đồng ý và ký số.',
-  'meetings.admin.settings.consentPolicy': 'Chính sách ghi âm',
-  'meetings.admin.settings.consentPolicy.standard': 'Tiêu chuẩn (báo cho người tham gia)',
-  'meetings.admin.settings.consentPolicy.strict': 'Nghiêm ngặt (tắt nếu bị từ chối)',
+  'meetings.admin.settings.consentPolicy': 'Chính sách thông báo ghi âm',
+  'meetings.admin.settings.consentPolicy.standard': 'Tiêu chuẩn (mặc định)',
+  'meetings.admin.settings.consentPolicy.strict': 'Chặt chẽ',
   'meetings.admin.settings.minutesEsign': 'Ký số biên bản',
   'meetings.admin.settings.minutesEsign.on': 'Bật',
   'meetings.admin.settings.minutesEsign.off': 'Tắt',
@@ -2627,7 +2629,8 @@ const vi = {
   'meetings.admin.settings.errorInvalid': 'Cài đặt không hợp lệ.',
   'meetings.admin.templates.view': 'Xem',
   'meetings.admin.settings.retentionNote': 'Thời gian lưu trữ chỉ áp dụng cho các cuộc họp mới. Đối với Video, không thể chọn thời gian lưu trữ dài hơn Âm thanh.',
-  'meetings.admin.settings.strictNote': 'Chính sách nghiêm ngặt (strict) yêu cầu xác nhận ghi âm bằng văn bản, trong thư mời, hoặc trong chat, và chặn việc chỉ thông báo bằng miệng ở đầu cuộc họp (cho các cuộc họp mới).',
+  'meetings.admin.settings.standardNote': 'Tiêu chuẩn (mặc định): ghi âm 1 chạm theo Điều khoản sử dụng, không hiện hộp xác nhận trước mỗi cuộc họp.',
+  'meetings.admin.settings.strictNote': 'Chặt chẽ: bắt buộc hiện hộp xác nhận thông báo bằng văn bản (lời mời, văn bản hoặc khung chat) trước mỗi lần ghi âm mới.',
   'meetings.admin.settings.esignNote': 'Tắt ký số biên bản sẽ chặn tạo yêu cầu ký số cho các cuộc họp mới mà không ảnh hưởng tới các biên bản cũ.',
   'meetings.admin.templates.validationEmpty': 'Tên mẫu và tên mục không được để trống.',
   'meetings.admin.templates.validationDuplicate': 'Tên mục không được trùng nhau.',
@@ -2716,6 +2719,7 @@ const vi = {
   ...HR_TEAM_MESSAGES.vi,
   ...HR_TRIPS_ADVANCE_MESSAGES.vi,
   ...HR_PAYROLL_CLOSE_MESSAGES.vi,
+  ...TEAMWORK_MESSAGES_VI,
 } as const;
 
 export type MessageKey = keyof typeof vi;
@@ -3316,6 +3320,7 @@ const en: Record<MessageKey, string> = {
   'meetings.record.projectPickerLabel': 'Link project (optional)',
   'meetings.record.partyPickerLabel': 'Link customer (optional)',
   'meetings.record.pickerNone': 'None',
+  'meetings.record.setupHeading': 'Meeting details',
   'meetings.record.consentHeading': 'Pre-recording consent confirmation',
   'meetings.record.noticeLabel': 'Standard recording notice (read aloud or share with participants):',
   'meetings.record.strictPolicyNote': 'This organization enforces a strict policy: only written consent methods (invitation, written notice, or chat) are allowed; spoken notice at start is disabled.',
@@ -5288,8 +5293,8 @@ const en: Record<MessageKey, string> = {
   'meetings.admin.tabTemplates': 'Templates',
   'meetings.admin.settings.title': 'Meeting settings',
   'meetings.admin.settings.subtitle': 'Retention, consent policy, and e-signatures.',
-  'meetings.admin.settings.consentPolicy': 'Consent policy',
-  'meetings.admin.settings.consentPolicy.standard': 'Standard',
+  'meetings.admin.settings.consentPolicy': 'Recording consent policy',
+  'meetings.admin.settings.consentPolicy.standard': 'Standard (default)',
   'meetings.admin.settings.consentPolicy.strict': 'Strict',
   'meetings.admin.settings.minutesEsign': 'Minutes e-sign',
   'meetings.admin.settings.minutesEsign.on': 'On',
@@ -5329,7 +5334,8 @@ const en: Record<MessageKey, string> = {
   'meetings.admin.settings.errorInvalid': 'Invalid settings.',
   'meetings.admin.templates.view': 'View',
   'meetings.admin.settings.retentionNote': 'Retention periods only apply to future meetings. Video retention cannot exceed Audio retention.',
-  'meetings.admin.settings.strictNote': 'Strict consent requires written, calendar invite, or in-call chat consent, and blocks "told at start" consent for new meetings.',
+  'meetings.admin.settings.standardNote': 'Standard (default): 1-click recording covered by the Terms of Service, with no consent box before each meeting.',
+  'meetings.admin.settings.strictNote': 'Strict: shows a mandatory written-consent box (invite, written notice, or in-call chat) before every new recording.',
   'meetings.admin.settings.esignNote': 'Disabling e-sign prevents creating new envelopes but does not affect existing or signed envelopes.',
   'meetings.admin.templates.validationEmpty': 'Template name and section titles cannot be empty.',
   'meetings.admin.templates.validationDuplicate': 'Section titles must be unique.',
@@ -5418,6 +5424,7 @@ const en: Record<MessageKey, string> = {
   ...HR_TEAM_MESSAGES.en,
   ...HR_TRIPS_ADVANCE_MESSAGES.en,
   ...HR_PAYROLL_CLOSE_MESSAGES.en,
+  ...TEAMWORK_MESSAGES_EN,
 };
 
 export const MESSAGES: Record<Locale, Record<MessageKey, string>> = { vi, en };
