@@ -189,6 +189,18 @@ function syncPermissionActionButtonsDisabled(busy: boolean): void {
     if (busy) btn.setAttribute('aria-busy', 'true');
     else btn.removeAttribute?.('aria-busy');
   }
+  const clipperToggle = document.getElementById('clipper-toggle') as HTMLInputElement | null;
+  if (clipperToggle) {
+    const activeScopeKey = captureDrafts.activeKey();
+    const sep = activeScopeKey ? activeScopeKey.indexOf('\u0000') : -1;
+    const activeNotesBusy =
+      activeScopeKey && sep > 0
+        ? captureDrafts.get(activeScopeKey.slice(0, sep), activeScopeKey.slice(sep + 1)).busy
+        : false;
+    clipperToggle.disabled = busy || starting || activeNotesBusy;
+    if (busy) clipperToggle.setAttribute('aria-busy', 'true');
+    else clipperToggle.removeAttribute?.('aria-busy');
+  }
 }
 
 function syncAccountControlsDisabled(busy: boolean): void {
@@ -236,7 +248,8 @@ function resetStartInFlight(): void {
 }
 let activePanelTab: 'meetings' | 'notes' = 'meetings';
 let confirmDiscardId: string | null = null;
-let discardBusyId: string | null = null;
+let discardOpSeq = 0;
+const inFlightDiscardIds = new Set<string>();
 let retryBusyId: string | null = null;
 let retryOpSeq = 0;
 const inFlightRetryIds = new Set<string>();
@@ -271,6 +284,8 @@ const verifiedLegacyChecked = new Set<string>();
 const verifiedLegacyInFlight = new Set<string>();
 const recentCheckedKeys = new Set<string>();
 const recentRefreshingAccounts = new Set<string>();
+const recentManualRefreshingAccounts = new Set<string>();
+const pendingForceRecentRefresh = new Set<string>();
 let recentRefreshSeq = 0;
 let recentCopyOpSeq = 0;
 let activeRecentAccountKey: string | null = null;
@@ -311,6 +326,8 @@ function resetAgendaState(): void {
 function resetRecentRefreshState(): void {
   recentCheckedKeys.clear();
   recentRefreshingAccounts.clear();
+  recentManualRefreshingAccounts.clear();
+  pendingForceRecentRefresh.clear();
   recentRefreshSeq += 1;
   recentCopyOpSeq += 1;
   activeRecentAccountKey = null;
@@ -378,7 +395,8 @@ const concurrency = createPopupConcurrency();
 
 function resetDiscardState(): void {
   confirmDiscardId = null;
-  discardBusyId = null;
+  inFlightDiscardIds.clear();
+  discardOpSeq += 1;
   retryBusyId = null;
   retryOpSeq += 1;
 }
@@ -687,7 +705,7 @@ function recordingBanner(
         };
         const nextEntries = await appendSessionLiveNote(chrome.storage.session, recording.meetingId, entry);
         if (opSeq !== liveNoteOpSeq || liveNotesMeetingId !== recording.meetingId) {
-          if (liveNotesMeetingId === null) await clearSessionLiveNotes(chrome.storage.session);
+          if (liveNotesMeetingId === null) await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
           return;
         }
         liveNotesEntries = nextEntries;
@@ -1151,6 +1169,8 @@ async function signIn(state: State, withAgenda = false): Promise<void> {
       resetRecentRefreshState();
       resetLinkTargetsState(true);
       resetDiscardState();
+      resetLiveNoteState();
+      await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
       resetMeetingDraftIsolation();
       await saveState(area, next);
       notice = '';
@@ -1288,6 +1308,7 @@ async function signedInView(
   onMount.push(() => {
     if (accountOpBusy) syncAccountControlsDisabled(true);
     if (signInBusy) syncSignInButtonsDisabled(true);
+    if (permissionActionBusy) syncPermissionActionButtonsDisabled(true);
   });
 
   let me: Me | null = null;
@@ -1655,7 +1676,8 @@ async function notesView(
     type: 'checkbox',
     id: 'clipper-toggle',
     checked: clipperOn,
-    disabled: notesBusy,
+    disabled: notesBusy || permissionActionBusy || starting,
+    'aria-busy': permissionActionBusy ? 'true' : undefined,
   });
   clipperToggle.addEventListener('change', () => void toggleWebClipper(clipperToggle.checked, state.apiAddress, orgId));
 
@@ -1723,27 +1745,67 @@ async function notesView(
 }
 
 async function toggleWebClipper(enable: boolean, apiAddress: string, orgId: string): Promise<void> {
-  notice = '';
-  await activeTab.captureBaseline(chrome.permissions);
-  const scopeState = captureDrafts.get(apiAddress, orgId);
-  scopeState.status = '';
-  if (enable) {
-    // Only asks Chrome for activeTab + scripting on this explicit toggle click.
-    const granted = await chrome.permissions.request({ permissions: [...WEB_CLIPPER_PERMISSIONS] }).catch(() => false);
-    activeTab.onWebClipperToggled(true, granted);
-    const latest = await loadState(area);
-    await saveState(area, withFeature(latest, 'clipper', granted));
-    if (!granted) notice = T.clipperPermissionDenied;
-  } else {
-    const current = await loadState(area);
-    const remove = permissionsToRemove('clipper', current.enabled);
-    if (remove.length > 0) await chrome.permissions.remove({ permissions: remove }).catch(() => false);
-    await activeTab.onPermissionsRemoved(remove, chrome.permissions);
-    activeTab.onWebClipperToggled(false, false);
-    scopeState.draft.sourceUrl = null;
-    await saveState(area, withFeature(await loadState(area), 'clipper', false));
+  if (permissionActionBusy || starting) {
+    const toggleEl = document.getElementById('clipper-toggle') as HTMLInputElement | null;
+    if (toggleEl) toggleEl.checked = !enable;
+    return;
   }
-  await render();
+  permissionActionBusy = true;
+  syncPermissionActionButtonsDisabled(true);
+  const expectedKey = `${apiAddress}\u0000${orgId}`;
+  let beforeScope: ActiveAccountScope | null = null;
+  const isStillActiveOrg = (after: ActiveAccountScope | null): boolean =>
+    after !== null
+      ? after.apiAddress === apiAddress &&
+        after.orgId === orgId &&
+        (beforeScope === null || sameActiveAccountScope(beforeScope, after))
+      : captureDrafts.activeKey() === expectedKey;
+  try {
+    beforeScope = await readActiveAccountScope();
+    if (beforeScope !== null && (beforeScope.apiAddress !== apiAddress || beforeScope.orgId !== orgId)) {
+      return;
+    }
+    notice = '';
+    await activeTab.captureBaseline(chrome.permissions);
+    const scopeState = captureDrafts.get(apiAddress, orgId);
+    scopeState.status = '';
+    if (enable) {
+      // Only asks Chrome for activeTab + scripting on this explicit toggle click.
+      const granted = await chrome.permissions.request({ permissions: [...WEB_CLIPPER_PERMISSIONS] }).catch(() => false);
+      activeTab.onWebClipperToggled(true, granted);
+      const latest = await loadState(area);
+      await saveState(area, withFeature(latest, 'clipper', granted));
+      const afterScope = await readActiveAccountScope();
+      if (!granted && isStillActiveOrg(afterScope)) notice = T.clipperPermissionDenied;
+    } else {
+      const current = await loadState(area);
+      const remove = permissionsToRemove('clipper', current.enabled);
+      if (remove.length > 0) await chrome.permissions.remove({ permissions: remove }).catch(() => false);
+      await activeTab.onPermissionsRemoved(remove, chrome.permissions);
+      activeTab.onWebClipperToggled(false, false);
+      const latest = await loadState(area);
+      const latestAcc = activeAccount(latest);
+      const afterScope: ActiveAccountScope = {
+        appAddress: latest.appAddress,
+        apiAddress: latest.apiAddress,
+        orgId: latestAcc?.orgId ?? null,
+        tokenId: latestAcc?.tokenId ?? null,
+      };
+      if (isStillActiveOrg(afterScope)) {
+        scopeState.draft.sourceUrl = null;
+      }
+      await saveState(area, withFeature(latest, 'clipper', false));
+    }
+  } catch {
+    const afterScope = await readActiveAccountScope();
+    if (isStillActiveOrg(afterScope)) {
+      notice = enable ? T.clipperPermissionDenied : T.clipFailed;
+    }
+  } finally {
+    permissionActionBusy = false;
+    syncPermissionActionButtonsDisabled(false);
+    await render().catch(() => undefined);
+  }
 }
 
 async function clipCurrentPage(state: State, orgId: string, token: string, action: 'save' | 'fill'): Promise<void> {
@@ -1951,7 +2013,8 @@ async function meetingsView(
               class: 'live-call-redetect',
               id: 'live-redetect',
               'aria-label': T.liveRedetectLabel,
-              ...(redetectBusy ? { disabled: true, 'aria-busy': 'true' } : {}),
+              ...(redetectBusy || starting ? { disabled: true } : {}),
+              ...(redetectBusy ? { 'aria-busy': 'true' } : {}),
               onclick: () => void redetectMeetingTitle(),
             },
             redetectBusy ? T.liveRedetecting : T.liveRedetect,
@@ -2403,6 +2466,8 @@ function setRecentRefreshButtonState(refreshing: boolean): boolean {
   const btn = document.getElementById('recent-refresh') as HTMLButtonElement | null;
   if (!btn) return false;
   btn.disabled = refreshing;
+  if (refreshing) btn.setAttribute('aria-busy', 'true');
+  else btn.removeAttribute?.('aria-busy');
   btn.textContent = refreshing ? T.recentRefreshing : T.recentRefresh;
   return true;
 }
@@ -2421,44 +2486,78 @@ async function refreshRecentMeetings(
     orgId: me.orgId,
     tokenId: me.tokenId,
   });
-  if (!accountKey || recentRefreshingAccounts.has(accountKey)) return;
+  if (!accountKey) return;
+  if (recentRefreshingAccounts.has(accountKey)) {
+    if (forceAll && !recentManualRefreshingAccounts.has(accountKey)) {
+      pendingForceRecentRefresh.add(accountKey);
+      setRecentRefreshButtonState(true);
+    }
+    return;
+  }
 
   // Every entry not yet asked in this popup, a finished one too: a deleted or expired meeting answers 404 and its entry goes (#8861).
-  const targets = recentMeetingsToCheck(items, accountKey, recentCheckedKeys, forceAll);
-  if (targets.length === 0) return;
+  const initialTargets = recentMeetingsToCheck(items, accountKey, recentCheckedKeys, forceAll);
+  if (initialTargets.length === 0) return;
 
   const seq = ++recentRefreshSeq;
   recentRefreshingAccounts.add(accountKey);
-  if (forceAll) setRecentRefreshButtonState(true);
+  let didForceAll = forceAll;
+  if (forceAll) {
+    recentManualRefreshingAccounts.add(accountKey);
+    setRecentRefreshButtonState(true);
+  }
 
   const client = createClient(state.apiAddress, token);
   let anyChanged = false;
-  const queue = [...targets];
 
-  const worker = async (): Promise<void> => {
-    while (queue.length > 0) {
-      if (seq !== recentRefreshSeq) return;
-      const item = queue.shift();
-      if (!item) return;
-      const result = await client.extensionMeetingStatus(item.meetingId, {
-        signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
-      });
-      if (seq !== recentRefreshSeq) return;
-      if (result.state === 'found' || result.state === 'not_found') {
-        recentCheckedKeys.add(`${accountKey}|${item.meetingId}`);
+  const runPass = async (targets: readonly RecentMeetingEntry[]): Promise<void> => {
+    const queue = [...targets];
+    const worker = async (): Promise<void> => {
+      while (queue.length > 0) {
+        if (seq !== recentRefreshSeq) return;
+        const item = queue.shift();
+        if (!item) return;
+        let result: Awaited<ReturnType<typeof client.extensionMeetingStatus>>;
+        try {
+          result = await client.extensionMeetingStatus(item.meetingId, {
+            signal: AbortSignal.timeout(CONFIG_DISCOVERY_TIMEOUT_MS),
+          });
+        } catch {
+          continue;
+        }
+        if (seq !== recentRefreshSeq) return;
+        if (result.state === 'found' || result.state === 'not_found') {
+          recentCheckedKeys.add(`${accountKey}|${item.meetingId}`);
+        }
+        if (await applyRecentMeetingServerStatus(area, accountKey, item.meetingId, result).catch(() => false)) {
+          anyChanged = true;
+        }
       }
-      if (await applyRecentMeetingServerStatus(area, accountKey, item.meetingId, result).catch(() => false)) anyChanged = true;
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
   };
 
   try {
-    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, worker));
+    let targets: readonly RecentMeetingEntry[] = initialTargets;
+    while (targets.length > 0) {
+      await runPass(targets);
+      if (seq !== recentRefreshSeq || activeRecentAccountKey !== accountKey) break;
+      if (!pendingForceRecentRefresh.delete(accountKey)) break;
+      didForceAll = true;
+      recentManualRefreshingAccounts.add(accountKey);
+      setRecentRefreshButtonState(true);
+      const latestItems = await loadRecentMeetings(area, accountKey).catch(() => [] as RecentMeetingEntry[]);
+      if (seq !== recentRefreshSeq || activeRecentAccountKey !== accountKey) break;
+      targets = recentMeetingsToCheck(latestItems, accountKey, recentCheckedKeys, true);
+    }
   } finally {
-    recentRefreshingAccounts.delete(accountKey);
     if (seq === recentRefreshSeq) {
+      recentRefreshingAccounts.delete(accountKey);
+      recentManualRefreshingAccounts.delete(accountKey);
+      pendingForceRecentRefresh.delete(accountKey);
       if (anyChanged) {
         void render();
-      } else if (!setRecentRefreshButtonState(false) && forceAll) {
+      } else if (!setRecentRefreshButtonState(false) && didForceAll) {
         void render();
       }
     }
@@ -2487,9 +2586,11 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
   onMount.push(() => {
     activeRecentAccountKey = accountKey;
     void refreshRecentMeetings(state, me, token, items, false);
-    setRecentRefreshButtonState(recentRefreshingAccounts.has(accountKey));
+    setRecentRefreshButtonState(
+      recentManualRefreshingAccounts.has(accountKey) || pendingForceRecentRefresh.has(accountKey),
+    );
   });
-  const refreshing = recentRefreshingAccounts.has(accountKey);
+  const refreshing = recentManualRefreshingAccounts.has(accountKey) || pendingForceRecentRefresh.has(accountKey);
 
   const copyStatusEl = h('p', {
     class: 'note recent-copy-status',
@@ -2677,7 +2778,7 @@ async function recentMeetingsView(state: State, me: Me, token: string, onMount: 
                   type: 'button',
                   class: 'btn-outline btn-sm',
                   id: 'recent-refresh',
-                  ...(refreshing ? { disabled: true } : {}),
+                  ...(refreshing ? { disabled: true, 'aria-busy': 'true' } : {}),
                   onclick: () => void refreshRecentMeetings(state, me, token, items, true),
                 },
                 refreshing ? T.recentRefreshing : T.recentRefresh,
@@ -3184,7 +3285,7 @@ async function turnOn(): Promise<void> {
 }
 
 async function redetectMeetingTitle(): Promise<void> {
-  if (redetectBusy) return;
+  if (redetectBusy || starting) return;
   const seq = ++redetectOpSeq;
   redetectBusy = true;
   redetectStatus = '';
@@ -3197,13 +3298,13 @@ async function redetectMeetingTitle(): Promise<void> {
   cachedRoomTitle = null;
   try {
     const tabs = (await chrome.tabs?.query?.({ active: true, currentWindow: true }).catch(() => [])) ?? [];
-    if (seq !== redetectOpSeq) return;
+    if (seq !== redetectOpSeq || starting) return;
     const tab = tabs[0];
     const extracted = await extractLiveMeetingTitle(tab, {
       permissions: chrome.permissions,
       scripting: chrome.scripting,
     });
-    if (seq !== redetectOpSeq) return;
+    if (seq !== redetectOpSeq || starting) return;
     const detected = detectActiveMeetingTab(tab);
     if (detected && tab?.id !== undefined && tab.url) {
       cachedRoomTitle = { key: `${tab.id}\0${tab.url}`, title: extracted };
@@ -3230,10 +3331,17 @@ async function redetectMeetingTitle(): Promise<void> {
       redetectStatus = T.liveRedetectNotFound;
       redetectStatusTone = 'warn';
     }
+  } catch {
+    if (seq === redetectOpSeq && !starting) {
+      redetectStatus = T.liveRedetectNotFound;
+      redetectStatusTone = 'warn';
+    }
   } finally {
     if (seq === redetectOpSeq) {
       redetectBusy = false;
-      await render();
+      if (!starting) {
+        await render().catch(() => undefined);
+      }
     }
   }
 }
@@ -3316,6 +3424,14 @@ async function startRecording(): Promise<void> {
     startBtn.textContent = T.starting;
     startBtn.setAttribute('aria-busy', 'true');
   }
+  const redetectBtn = document.getElementById('live-redetect') as HTMLButtonElement | null;
+  if (redetectBtn) {
+    redetectBtn.disabled = true;
+    redetectBtn.removeAttribute?.('aria-busy');
+    redetectBtn.textContent = T.liveRedetect;
+  }
+  const clipperToggle = document.getElementById('clipper-toggle') as HTMLInputElement | null;
+  if (clipperToggle) clipperToggle.disabled = true;
   let shouldRender = true;
   let revealStrictFocus = false;
   try {
@@ -3535,6 +3651,8 @@ async function togglePauseRecording(wantPaused: boolean): Promise<void> {
 async function stopRecording(): Promise<void> {
   if (stopping || pauseBusy) return;
   stopping = true;
+  liveNoteOpSeq += 1;
+  liveNoteBusy = false;
   notice = T.uploading;
   const pauseBtn = document.getElementById('pause-recording') as HTMLButtonElement | null;
   const stopBtn = document.getElementById('stop-recording') as HTMLButtonElement | null;
@@ -3569,7 +3687,7 @@ async function stopRecording(): Promise<void> {
   }
   if (reply?.ok || (reply && !reply.ok && reply.reason === 'idle')) {
     resetLiveNoteState();
-    await clearSessionLiveNotes(chrome.storage.session);
+    await clearSessionLiveNotes(chrome.storage.session).catch(() => undefined);
   }
   if (reply?.ok) {
     const staleRec = (await area.get(RECORDING_KEY).catch(() => ({}) as Record<string, unknown>))[RECORDING_KEY] as RecordingState | undefined;
@@ -3666,20 +3784,40 @@ async function verifyLegacyPending(candidates: RecordingMeta[], state: State, me
   await enqueueFlush();
 }
 
-async function confirmDiscardRecording(client: ReturnType<typeof createClient>, meta: RecordingMeta): Promise<void> {
-  if (discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
-  discardBusyId = meta.id;
-  await render();
+async function confirmDiscardRecording(
+  state: State,
+  me: Me,
+  client: ReturnType<typeof createClient>,
+  meta: RecordingMeta,
+): Promise<void> {
+  if (inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
+  const opSeq = discardOpSeq;
+  inFlightDiscardIds.add(meta.id);
   try {
+    await render();
+    if (opSeq !== discardOpSeq) return;
     await reportEnded(client, meta);
     await store.remove(meta.id);
     await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
   } catch {
     // Keep recovery graceful so IndexedDB errors do not strand disabled confirmation buttons.
   } finally {
-    if (discardBusyId === meta.id) discardBusyId = null;
-    if (confirmDiscardId === meta.id) confirmDiscardId = null;
-    await render();
+    if (opSeq === discardOpSeq) {
+      inFlightDiscardIds.delete(meta.id);
+      const latestState = await loadState(area).catch(() => null);
+      const currentAcc = latestState ? latestState.accounts[me.orgId] : undefined;
+      const sameActiveOrg =
+        latestState !== null &&
+        currentAcc !== undefined &&
+        latestState.appAddress === state.appAddress &&
+        latestState.apiAddress === state.apiAddress &&
+        activeAccount(latestState)?.orgId === me.orgId &&
+        (currentAcc.tokenId === undefined || currentAcc.tokenId === me.tokenId);
+      if (opSeq === discardOpSeq && sameActiveOrg) {
+        if (confirmDiscardId === meta.id) confirmDiscardId = null;
+        await render().catch(() => undefined);
+      }
+    }
   }
 }
 
@@ -3689,7 +3827,7 @@ async function retryPendingRecording(
   client: ReturnType<typeof createClient>,
   meta: RecordingMeta,
 ): Promise<void> {
-  if (retryBusyId !== null || discardBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
+  if (retryBusyId !== null || inFlightDiscardIds.has(meta.id) || inFlightRetryIds.has(meta.id)) return;
   const opSeq = ++retryOpSeq;
   retryBusyId = meta.id;
   inFlightRetryIds.add(meta.id);
@@ -3789,7 +3927,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       h('h2', {}, T.pending),
       ...idle.map((meta) => {
         const isConfirming = confirmDiscardId === meta.id;
-        const isBusy = discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id);
+        const isBusy = inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id);
         const actions = isConfirming
           ? h(
               'div',
@@ -3804,7 +3942,8 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   {
                     class: 'btn-danger btn-sm',
                     disabled: isBusy,
-                    onclick: () => void confirmDiscardRecording(client, meta),
+                    'aria-busy': isBusy ? 'true' : undefined,
+                    onclick: () => void confirmDiscardRecording(state, me, client, meta),
                   },
                   T.discardConfirmAction,
                 ),
@@ -3815,6 +3954,7 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                     id: `pending-confirm-cancel-${meta.id}`,
                     disabled: isBusy,
                     onclick: () => {
+                      if (inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
                       confirmDiscardId = null;
                       void render().then(() => document.getElementById(`pending-discard-${meta.id}`)?.focus());
                     },
@@ -3842,8 +3982,9 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   class: 'btn-outline btn-sm',
                   id: `pending-discard-${meta.id}`,
                   disabled: isBusy,
+                  'aria-busy': isBusy ? 'true' : undefined,
                   onclick: () => {
-                    if (discardBusyId === meta.id || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
+                    if (inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
                     confirmDiscardId = meta.id;
                     void render().then(() => document.getElementById(`pending-confirm-cancel-${meta.id}`)?.focus());
                   },
