@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for live meeting tab detection, bounded room title extraction, background green badge lifecycle,
 // seamless permission upgrades, and Language/Visibility pickers in the Ludy Chrome extension.
+import { runInNewContext } from 'node:vm';
 import { MEETING_LANGUAGES as CONTRACT_LANGUAGES, MEETING_VISIBILITIES as CONTRACT_VISIBILITIES, zMeetingCreate } from '@ludy/kernel-contract';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createClient, type Client } from '../src/api.ts';
@@ -20,6 +21,7 @@ import {
   diagnoseActiveTabCapture,
   extractLiveMeetingTitle,
   meetingPlatformLabel,
+  requiredHostOriginForDetected,
   scrapeLiveMeetingTitle,
 } from '../src/meeting-detect.ts';
 import { resolveLiveBannerDetail } from '../src/meeting-prefill.ts';
@@ -103,8 +105,28 @@ describe('detectActiveMeetingTab & platform labels', () => {
       roomCode: null,
       url: 'https://teams.microsoft.com/v2/',
     });
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/?meetingJoin=true' })).toEqual({
+      platform: 'teams',
+      roomCode: null,
+      url: 'https://teams.microsoft.com/v2/',
+    });
+    expect(detectActiveMeetingTab({ url: 'https://teams.live.com/v2/?MEETINGJOIN=TRUE' })).toEqual({
+      platform: 'teams',
+      roomCode: null,
+      url: 'https://teams.live.com/v2/',
+    });
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/V2/?foo=1&MeetingJoin=%20True%20' })).toEqual({
+      platform: 'teams',
+      roomCode: null,
+      url: 'https://teams.microsoft.com/V2/',
+    });
     // Teams chat, calendar, and bare home routes must NOT be flagged as live calls.
     expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/?meetingJoin=false' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/?meetingJoin=1' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/?other=true' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/chat?meetingJoin=true' })).toBeNull();
+    expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/?meetingJoin=true' })).toBeNull();
     expect(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/' })).toBeNull();
     expect(detectActiveMeetingTab({ url: 'https://teams.live.com/v2/' })).toBeNull();
     expect(detectActiveMeetingTab({ url: 'http://meet.google.com/upq-uhaz-ibm' })).toBeNull();
@@ -158,6 +180,51 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
     expect(cleanExtractedRoomTitle('teams', 'Q4 Sync | Microsoft Teams')).toBe('Q4 Sync');
     expect(cleanExtractedRoomTitle('teams', 'Microsoft Teams')).toBeNull();
     expect(cleanExtractedRoomTitle('google_meet', 123)).toBeNull();
+  });
+
+  it('strips Unicode bidi/zero-width format chars and truncates without splitting UTF-16 surrogates (#10149)', () => {
+    // Strips bidi overrides, isolates, LRM/RLM, zero-width chars, BOM, and word joiner.
+    expect(cleanExtractedRoomTitle('google_meet', '\u202EBD\u200B Meeting\u2069\uFEFF\u2060')).toBe('BD Meeting');
+    expect(cleanExtractedRoomTitle('google_meet', '\u200E7:59 PM\u200F | \u2066Q4 Review\u2069')).toBe('Q4 Review');
+    expect(cleanExtractedRoomTitle('google_meet', '\u200E10:30\u200F - \u200E11:00\u200F')).toBeNull();
+    expect(cleanExtractedRoomTitle('google_meet', '\u200E7:59 PM\u200E')).toBeNull();
+    expect(cleanExtractedRoomTitle('google_meet', '\u200B\u200C\u200D\u200E\u200F\u202A\u202E\u2060\u2066\u2069\uFEFF')).toBeNull();
+
+    // Disguised generic titles and room codes are still rejected after stripping \p{Cf}.
+    for (const disguised of [
+      '\u200BMeet',
+      'Google\u200C Meet',
+      '\uFEFFReady to join?',
+      'abc-\u200Bdefg-hij',
+      '7:59 PM | upq-\u200Duhaz-ibm',
+      '\u202Eupq-uhaz-ibm\u202C',
+    ]) {
+      expect(cleanExtractedRoomTitle('google_meet', disguised)).toBeNull();
+    }
+    expect(cleanExtractedRoomTitle('zoom', '\u200BZoom')).toBeNull();
+    expect(cleanExtractedRoomTitle('teams', '\u200BMicrosoft Teams')).toBeNull();
+    expect(cleanExtractedRoomTitle('teams', 'Chat\u200B | Alice | Microsoft Teams')).toBeNull();
+
+    // Surrogate-safe truncation at 200 UTF-16 units never emits lone surrogates.
+    const splitEmoji = cleanExtractedRoomTitle('google_meet', `${'A'.repeat(199)}\uD83D\uDE80tail`);
+    expect(splitEmoji).toBe('A'.repeat(199));
+    expect(splitEmoji!.isWellFormed()).toBe(true);
+
+    const exactEmoji = cleanExtractedRoomTitle('zoom', `${'A'.repeat(198)}\uD83D\uDE80tail`);
+    expect(exactEmoji).toBe(`${'A'.repeat(198)}\uD83D\uDE80`);
+    expect(exactEmoji).toHaveLength(200);
+    expect(exactEmoji!.isWellFormed()).toBe(true);
+
+    const allEmoji = cleanExtractedRoomTitle('teams', '\uD83D\uDE80'.repeat(120));
+    expect(allEmoji).toHaveLength(200);
+    expect(allEmoji!.isWellFormed()).toBe(true);
+
+    const trailingSpaceCut = cleanExtractedRoomTitle('google_meet', `${'A'.repeat(199)} tail`);
+    expect(trailingSpaceCut).toBe('A'.repeat(199));
+
+    const loneSurrogateInput = cleanExtractedRoomTitle('google_meet', 'Sprint \uD800 Review');
+    expect(loneSurrogateInput).not.toBeNull();
+    expect(loneSurrogateInput!.isWellFormed()).toBe(true);
   });
 
   it('resolves live banner detail using extracted title first, then tab title, then room code', () => {
@@ -428,6 +495,110 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
       ],
     });
     expect(scrapeLiveMeetingTitle('google_meet')).toBe('Q3 Roadmap Review');
+
+    // 6. Localized Google Meet clocks containing \u200E/\u200F, disguised generic/code strings, and surrogate-safe truncation (#10149).
+    installDoc({
+      '[data-meeting-title]': [
+        makeRich({ attrs: { 'data-meeting-title': '\u200BMeet' } }),
+        makeRich({ attrs: { 'data-meeting-title': 'abc-\u200Bdefg-hij' } }),
+      ],
+      'span, div, p, button': [
+        makeRich({ tagName: 'SPAN', text: '\u200E14:05\u200F \u00b7 \u202ESprint Planning\u202C' }),
+      ],
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Sprint Planning');
+
+    // Sibling clock container with LRM/RLM markers inside clock and divider.
+    installDoc({
+      'span, div, p, button': [
+        makeRich({
+          text: '\u200E10:30 AM\u200E|\u2066Client Kickoff\u2069',
+          children: [
+            makeRich({ tagName: 'SPAN', text: '\u200E10:30 AM\u200E' }),
+            makeRich({ tagName: 'SPAN', text: '\u200E|\u200F' }),
+            makeRich({ tagName: 'SPAN', text: '\u2066Client Kickoff\u2069' }),
+          ],
+        }),
+      ],
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Client Kickoff');
+
+    // Leaf clock node with \u200E/\u200F and nextElementSibling chain.
+    const bidiTitleSib = makeRich({ tagName: 'SPAN', text: '\u200BHọp sản phẩm Q4\u202E' });
+    const bidiSepSib = makeRich({ tagName: 'SPAN', text: '\u200E\u00b7\u200F', nextElementSibling: bidiTitleSib });
+    const bidiClockLeaf = makeRich({ tagName: 'SPAN', text: '\u200E14:00 CH\u200F', nextElementSibling: bidiSepSib });
+    installDoc({ 'span, div, p, button': [bidiClockLeaf] });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Họp sản phẩm Q4');
+
+    // Truncating at 200 UTF-16 units inside scrapeLiveMeetingTitle never leaves unpaired surrogates.
+    const longEmojiTitle = `${'B'.repeat(199)}\uD83D\uDE80extra`;
+    installDoc({ '[data-meeting-title]': [makeRich({ attrs: { 'data-meeting-title': longEmojiTitle } })] });
+    const scrapedMeetLong = scrapeLiveMeetingTitle('google_meet');
+    expect(scrapedMeetLong).toBe('B'.repeat(199));
+    expect(scrapedMeetLong!.isWellFormed()).toBe(true);
+
+    installDoc(
+      { '[data-testid="meeting-topic"], .meeting-topic, #meeting-topic, [class*="meeting-info"] h1, [class*="meeting-info"] h2, h1, h2, [role="heading"]': [makeRich({ text: longEmojiTitle })] },
+      'Zoom Workplace',
+    );
+    const scrapedZoomLong = scrapeLiveMeetingTitle('zoom');
+    expect(scrapedZoomLong).toBe('B'.repeat(199));
+    expect(scrapedZoomLong!.isWellFormed()).toBe(true);
+
+    installDoc(
+      { '[data-tid="call-title"], [data-tid="meeting-title"], [data-tid="meeting-header-title"], [data-tid="title"], h1, h2, [role="heading"]': [makeRich({ text: longEmojiTitle })] },
+      'Microsoft Teams',
+    );
+    const scrapedTeamsLong = scrapeLiveMeetingTitle('teams');
+    expect(scrapedTeamsLong).toBe('B'.repeat(199));
+    expect(scrapedTeamsLong!.isWellFormed()).toBe(true);
+
+    // 7. scrapeLiveMeetingTitle remains 100% self-contained when serialized via func.toString() and executed in an isolated VM context.
+    const serialized = scrapeLiveMeetingTitle.toString();
+    for (const outerSymbol of [
+      'FORMAT_CHARS',
+      'CONTROL_CHARS',
+      'TITLE_MAX',
+      'normalizeRoomText',
+      'truncateRoomText',
+      'MEET_CODE_RE',
+      'CLOCK_ONLY_RE',
+      'CLOCK_RANGE_RE',
+      'CLOCK_SEP_RE',
+      'GENERIC_MEET_TITLES',
+      'GENERIC_ZOOM_TITLES',
+      'GENERIC_TEAMS_TITLES',
+      'MEETINGS_OPTIONAL_HOST_PERMISSIONS',
+    ]) {
+      expect(serialized).not.toContain(outerSymbol);
+    }
+
+    // 8. Parity check: cleanExtractedRoomTitle and scrapeLiveMeetingTitle agree on bidi, disguised codes, lone surrogates, and 200-unit emoji truncation.
+    const parityCases: Array<{ platform: 'google_meet' | 'zoom' | 'teams'; raw: string }> = [
+      { platform: 'google_meet', raw: '\u202EBD\u200B Meeting\u2069\uFEFF' },
+      { platform: 'google_meet', raw: '\u200BMeet' },
+      { platform: 'google_meet', raw: 'abc-\u200Bdefg-hij' },
+      { platform: 'google_meet', raw: 'Sprint \uD800 Review' },
+      { platform: 'google_meet', raw: `${'C'.repeat(199)}\uD83D\uDE80tail` },
+      { platform: 'google_meet', raw: `${'C'.repeat(198)}\uD83D\uDE80tail` },
+      { platform: 'zoom', raw: `${'Z'.repeat(199)}\uD83D\uDE80 - Zoom Workplace` },
+      { platform: 'teams', raw: `Meet | \u200E${'T'.repeat(199)}\uD83D\uDE80 | Microsoft Teams` },
+    ];
+    for (const { platform, raw } of parityCases) {
+      installDoc({}, raw);
+      expect(scrapeLiveMeetingTitle(platform)).toBe(cleanExtractedRoomTitle(platform, raw));
+    }
+    const isolatedFn = runInNewContext(`(${serialized})`, {
+      window: { innerWidth: 1280, innerHeight: 800 },
+      document: {
+        title: 'Meet - upq-uhaz-ibm',
+        querySelectorAll: (sel: string) =>
+          sel === 'span, div, p, button'
+            ? [makeRich({ tagName: 'SPAN', text: '\u200E9:15 AM\u200F | \u202EBoard Sync\u202C' })]
+            : [],
+      },
+    }) as (platform: 'google_meet' | 'zoom' | 'teams') => string | null;
+    expect(isolatedFn('google_meet')).toBe('Board Sync');
   });
 
   it('diagnoseActiveTabCapture classifies meeting, capturable, restricted, and unknown tabs accurately (#9840)', () => {
@@ -490,6 +661,133 @@ describe('room title sanitization, DOM scraping & banner detail', () => {
         scripting: { executeScript: async () => [{ result: '  7:59 PM | BD\u0000 Meeting  ' }] },
       }),
     ).toBe('BD Meeting');
+  });
+
+  it('checks only the active tab pinned origin and guards invalid tab.id and non-array executeScript results (#10149)', async () => {
+    expect(requiredHostOriginForDetected(detectActiveMeetingTab({ url: 'https://meet.google.com/upq-uhaz-ibm' })!)).toBe('https://meet.google.com/*');
+    expect(requiredHostOriginForDetected(detectActiveMeetingTab({ url: 'https://zoom.us/j/987654321' })!)).toBe('https://*.zoom.us/*');
+    expect(requiredHostOriginForDetected(detectActiveMeetingTab({ url: 'https://us02web.zoom.us/wc/81234567890/join' })!)).toBe('https://*.zoom.us/*');
+    expect(requiredHostOriginForDetected(detectActiveMeetingTab({ url: 'https://teams.microsoft.com/v2/?meetingJoin=true' })!)).toBe('https://teams.microsoft.com/*');
+    expect(requiredHostOriginForDetected(detectActiveMeetingTab({ url: 'https://teams.live.com/v2/?MEETINGJOIN=TRUE' })!)).toBe('https://teams.live.com/*');
+    // Rejects mismatched platform/host, non-https, port, credentials, and unknown hosts.
+    expect(requiredHostOriginForDetected({ platform: 'zoom', roomCode: null, url: 'https://meet.google.com/upq-uhaz-ibm' })).toBeNull();
+    expect(requiredHostOriginForDetected({ platform: 'google_meet', roomCode: null, url: 'http://meet.google.com/upq-uhaz-ibm' })).toBeNull();
+    expect(requiredHostOriginForDetected({ platform: 'google_meet', roomCode: null, url: 'https://meet.google.com:8443/upq-uhaz-ibm' })).toBeNull();
+    expect(requiredHostOriginForDetected({ platform: 'google_meet', roomCode: null, url: 'https://user:pass@meet.google.com/upq-uhaz-ibm' })).toBeNull();
+    expect(requiredHostOriginForDetected({ platform: 'zoom', roomCode: null, url: 'https://notzoom.us/j/987654321' })).toBeNull();
+
+    // Succeeds on Google Meet when ONLY https://meet.google.com/* + scripting are granted (Zoom/Teams revoked).
+    const checkedOriginLists: string[][] = [];
+    const grantedOnlyMeet = new Set(['https://meet.google.com/*']);
+    const meetResult = await extractLiveMeetingTitle(
+      { id: 12, url: 'https://meet.google.com/upq-uhaz-ibm' },
+      {
+        permissions: {
+          contains: async ({ permissions = [], origins = [] }) => {
+            if (origins.length > 0) checkedOriginLists.push([...origins]);
+            return permissions.every((p) => p === 'scripting') && origins.every((o) => grantedOnlyMeet.has(o));
+          },
+        },
+        scripting: { executeScript: async () => [{ result: 'BD Meeting' }] },
+      },
+    );
+    expect(meetResult).toBe('BD Meeting');
+    expect(checkedOriginLists).toEqual([['https://meet.google.com/*']]);
+
+    // Succeeds on root zoom.us when ONLY https://*.zoom.us/* + scripting are granted.
+    const zoomOrigins: string[][] = [];
+    const grantedOnlyZoom = new Set(['https://*.zoom.us/*']);
+    const zoomResult = await extractLiveMeetingTitle(
+      { id: 0, url: 'https://zoom.us/j/987654321' },
+      {
+        permissions: {
+          contains: async ({ permissions = [], origins = [] }) => {
+            if (origins.length > 0) zoomOrigins.push([...origins]);
+            return permissions.every((p) => p === 'scripting') && origins.every((o) => grantedOnlyZoom.has(o));
+          },
+        },
+        scripting: { executeScript: async () => [{ result: 'Board Sync' }] },
+      },
+    );
+    expect(zoomResult).toBe('Board Sync');
+    expect(zoomOrigins).toEqual([['https://*.zoom.us/*']]);
+
+    // Fails closed when only an unrelated meeting origin is granted.
+    let ranWrongOrigin = false;
+    expect(
+      await extractLiveMeetingTitle(
+        { id: 15, url: 'https://teams.microsoft.com/v2/?meetingJoin=true' },
+        {
+          permissions: {
+            contains: async ({ permissions = [], origins = [] }) =>
+              permissions.every((p) => p === 'scripting') && origins.every((o) => o === 'https://teams.live.com/*'),
+          },
+          scripting: {
+            executeScript: async () => {
+              ranWrongOrigin = true;
+              return [{ result: 'Q4 Sync' }];
+            },
+          },
+        },
+      ),
+    ).toBeNull();
+    expect(ranWrongOrigin).toBe(false);
+
+    // Rejects invalid tab.id (TAB_ID_NONE = -1, negative, fractional, NaN, Infinity) without querying permissions or injecting.
+    for (const badId of [-1, -42, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      let calledPerms = false;
+      let calledScript = false;
+      expect(
+        await extractLiveMeetingTitle(
+          { id: badId, url: 'https://meet.google.com/upq-uhaz-ibm' },
+          {
+            permissions: {
+              contains: async () => {
+                calledPerms = true;
+                return true;
+              },
+            },
+            scripting: {
+              executeScript: async () => {
+                calledScript = true;
+                return [{ result: 'Should Not Run' }];
+              },
+            },
+          },
+        ),
+      ).toBeNull();
+      expect(calledPerms).toBe(false);
+      expect(calledScript).toBe(false);
+    }
+
+    // Guards non-array executeScript returns and synchronous permission throws without throwing.
+    for (const badReturn of [null, undefined, {}, 'unexpected', []]) {
+      expect(
+        await extractLiveMeetingTitle(
+          { id: 9, url: 'https://meet.google.com/upq-uhaz-ibm' },
+          {
+            permissions: { contains: async () => true },
+            scripting: {
+              executeScript: async () => badReturn as unknown as Array<{ result?: unknown }>,
+            },
+          },
+        ),
+      ).toBeNull();
+    }
+
+    expect(
+      await extractLiveMeetingTitle(
+        { id: 9, url: 'https://meet.google.com/upq-uhaz-ibm' },
+        {
+          permissions: {
+            contains: () => {
+              throw new Error('permissions API unavailable');
+            },
+          },
+          scripting: { executeScript: async () => [{ result: 'BD Meeting' }] },
+        },
+      ),
+    ).toBeNull();
   });
 });
 
