@@ -244,6 +244,14 @@ export const socialListeningContract = {
         spiked: z.boolean(),
       }),
     ),
+    scanNow: oc.input(z.strictObject({ id: zId })).output(
+      z.strictObject({
+        inserted: z.number().int().min(0),
+        urgent: z.number().int().min(0),
+        paused: z.boolean(),
+        error: z.string().nullable(),
+      }),
+    ),
   },
   items: {
     list: oc.input(zSocialListeningItemsListInput).output(

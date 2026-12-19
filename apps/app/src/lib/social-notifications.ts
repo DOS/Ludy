@@ -8,7 +8,7 @@ export const DIGEST_KIND = 'weekly_digest' satisfies NotificationKind;
 export type InAppKind = Exclude<NotificationKind, typeof DIGEST_KIND>;
 export const NOTIFICATION_KINDS: readonly InAppKind[] = SOCIAL_NOTIFICATION_KINDS.filter((k): k is InAppKind => k !== DIGEST_KIND);
 
-export type NotificationTarget = { to: 'post'; postId: string } | { to: 'channels' } | { to: 'feeds' } | { to: 'compose'; channelId: string } | { to: 'mine' } | { to: 'attention' };
+export type NotificationTarget = { to: 'post'; postId: string } | { to: 'channels' } | { to: 'feeds' } | { to: 'listening' } | { to: 'compose'; channelId: string } | { to: 'mine' } | { to: 'attention' };
 
 // What an item opens: its post, or the channels page for a channel that needs connecting again or a publishing hold.
 export function notificationTarget(item: { kind: NotificationKind; postId: string | null; connectionId?: string | null }): NotificationTarget | null {
@@ -24,8 +24,8 @@ export function notificationTarget(item: { kind: NotificationKind; postId: strin
   if (item.kind === 'assigned') return { to: 'mine' };
   // Many late posts failed together (#3462): the posts that need a person.
   if (item.kind === 'failed') return { to: 'attention' };
-  // Urgent social listening complaint or negative spike (#9894; Slice 2 adds dedicated listening route).
-  if (item.kind === 'listening_urgent') return { to: 'attention' };
+  // Urgent social listening complaint or negative spike (#9894).
+  if (item.kind === 'listening_urgent') return { to: 'listening' };
   return null;
 }
 

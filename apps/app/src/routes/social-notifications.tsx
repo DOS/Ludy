@@ -159,6 +159,7 @@ export function SocialNotificationsPage() {
     if (target?.to === 'post') void navigate({ to: '/$slug/social/$id', params: { slug, id: target.postId } });
     else if (target?.to === 'channels') void navigate({ to: '/$slug/social/channels', params: { slug } });
     else if (target?.to === 'feeds') void navigate({ to: '/$slug/social/feeds', params: { slug } });
+    else if (target?.to === 'listening') void navigate({ to: '/$slug/social/listening', params: { slug }, search: { sentiment: 'urgent_complaint' } });
     else if (target?.to === 'compose') void navigate({ to: '/$slug/social/new', params: { slug }, search: { channel: target.channelId } });
     else if (target?.to === 'mine') void navigate({ to: '/$slug/social', params: { slug }, search: { assignee: 'me' } });
     else if (target?.to === 'attention') void navigate({ to: '/$slug/social', params: { slug }, search: { tab: 'attention' } });

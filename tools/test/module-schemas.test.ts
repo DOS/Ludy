@@ -187,6 +187,7 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'apps/kernel/src/meetings-morning.ts': { modules: ['meetings'], why: "the 5 minute sweep of the opt-in morning notice of the day's meetings (#3955): the worker-only crove_meetings definer that lists the members due, worked and scheduled only when meetings is installed (worker.ts)" },
   'apps/kernel/src/meetings-retention.ts': { modules: ['meetings'], why: "the nightly shred of meeting audio, video and text and the sweep of their objects, the shred references and their replay (#2579): the worker-only crove_meetings definers, worked, timed and replayed only when meetings is installed (worker.ts, kernel.ts)" },
   'apps/kernel/src/feeds.ts': { modules: ['social'], why: 'the RSS feed sweep, timed only when social is installed (worker.ts)' },
+  'apps/kernel/src/social-listening-worker.ts': { modules: ['social'], why: 'the social listening RSS and owned-mention monitor sweep (#9894 Slice 2), calling worker-only ludy_social.listening_sources_due and timed only when social is installed (worker.ts)' },
   'apps/kernel/src/hr-careers-http.ts': {
     modules: ['hr'],
     why: 'the orgless opt-in public careers portal opening list and application routes (ludy_hr.public_careers_* definers, #5383), registered only when hr is installed (http.ts)',
