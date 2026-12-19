@@ -199,6 +199,14 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/hr/kiosk/status':
+    'paired shared-device HR kiosk status heartbeat (POST only, #10095 Stage 38B S38B-2): authenticated solely by revocable SHA-256-hashed device token in x-ludy-kiosk-token header or POST JSON body (never URL query), gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg (org_app_on + entitlement -> opaque 404), 30/min per-IP and per-device-hash rate limits, 2 KiB cap, no-store/no-referrer/nosniff/noindex headers, updates last_seen_at and returns zero-PII device/branch metadata',
+  '/api/hr/kiosk/qr':
+    'paired shared-device HR kiosk rotating QR token issuer (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + public_kiosk_issue_qr + isHrAllowedForOrg -> opaque 404, 30/min per-IP and per-device-hash rate limits, 2 KiB cap, no-store/no-referrer/nosniff/noindex headers, returns current and next lqr1.* rotating QR tokens without exposing hmac_key',
+  '/api/hr/kiosk/punch':
+    'paired shared-device HR kiosk online PIN punch (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 20/min per-IP and per-device-hash rate limits, 2 KiB cap, Node scrypt + timingSafeEqual (dummy scrypt on miss), 5-fail/15m lockout, idempotent attendance_log write via public_kiosk_pin_punch, and strictly masked zero-PII confirmation',
+  '/api/hr/kiosk/offline-sync':
+    'paired shared-device HR kiosk offline punch batch sync (POST only, #10095 Stage 38B S38B-2): authenticated solely by x-ludy-kiosk-token header or POST JSON body, gated via ludy_hr.public_kiosk_resolve_device + isHrAllowedForOrg -> opaque 404, 10/min per-IP and per-device-hash rate limits, 32 KiB cap, <= 50 items, optional scrypt PIN verification in tab memory, idempotent enqueue into ludy_hr.kiosk_offline_punch (review_status = pending) via public_kiosk_offline_enqueue without direct attendance_log writes',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
