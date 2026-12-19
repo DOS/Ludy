@@ -59,8 +59,12 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
+  // #10094 (Stage 38B, Step 0): per-branch/org 32-byte HMAC secret for rotating attendance QR (lqr1.*) and salted-scrypt employee kiosk PIN credentials:
+  // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_hr.branch_qr_secret',
   // #7123 / #7126 (Stage 15 HR): sealed Telegram/Slack webhook target envelope for HR chat notifications: reached only by definers, RLS enabled, no login role grant. Its table landed in Stage 15, which removed it from PENDING_TABLES.
   'ludy_hr.chat_channel_target',
+  'ludy_hr.employee_kiosk_pin',
   // #5425 (Stage 8D): per-survey HMAC participation marks, anonymous pulse eNPS responses, and per-survey HMAC secrets:
   // reached only by definers with RLS enabled and zero login role grants. Their tables landed in #5425, which removed them from PENDING_TABLES.
   'ludy_hr.pulse_participation',
@@ -204,6 +208,11 @@ const PENDING_TABLES = new Set<string>([
   // #7040 (Multiple warehouses, Build 14b; Refs #2525): ludy_finance.stock_warehouse graduated to active RLS checks in Step 1.
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
+  // #10094 (Stage 38B, Step 0): branch rotating QR secrets (MACHINERY), employee kiosk PINs (MACHINERY), paired kiosk devices (apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false), and offline kiosk punches (same + tenant INSERT false). Land before their tables.
+  'ludy_hr.branch_qr_secret',
+  'ludy_hr.employee_kiosk_pin',
+  'ludy_hr.kiosk_device',
+  'ludy_hr.kiosk_offline_punch',
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
   // Stage 18 HR (#7863, #7864): shift_open_claim and shift_open_slot graduated to active RLS checks in S18-1.
@@ -328,6 +337,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.interview_scorecard', () => 'false'], // HR, as above.
   ['ludy_hr.job_offer', () => 'false'], // HR, as above.
   ['ludy_hr.job_opening', () => 'false'], // HR, as above.
+  ['ludy_hr.kiosk_device', () => 'false'], // HR Stage 38B (#10094): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin and branch-manager kiosk device management runs only in a user context.
+  ['ludy_hr.kiosk_offline_punch', () => 'false'], // HR Stage 38B (#10094): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin and branch-manager offline punch review runs only in a user context.
   ['ludy_hr.kpi_commission_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_carryover_entry', () => 'false'], // HR, as above.
   ['ludy_hr.leave_request', () => 'false'], // HR, as above.
@@ -599,6 +610,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.interview_scorecard', 'false'],
   ['ludy_hr.job_offer', 'false'],
   ['ludy_hr.job_opening', 'false'],
+  ['ludy_hr.kiosk_device', 'false'],
+  ['ludy_hr.kiosk_offline_punch', 'false'],
   ['ludy_hr.kpi_commission_entry', 'false'],
   ['ludy_hr.leave_carryover_entry', 'false'],
   ['ludy_hr.leave_request', 'false'],
@@ -1050,6 +1063,9 @@ const hrShiftTemplateCode = () => `SHIFT_${String(++hrShiftTemplateSeq).padStart
 // Stage 38A multi-branch work locations (#9861): unique branch codes per entity across seeded and probed rows.
 let hrWorkLocationSeq = 0;
 const hrWorkLocationCode = () => `LOC_${String(++hrWorkLocationSeq).padStart(4, '0')}`;
+// Stage 38B employee kiosk codes (#10094): unique per (org_id, legal_entity_id) across seeded and probed rows.
+let hrKioskCodeSeq = 0;
+const hrKioskCode = () => `K${String(++hrKioskCodeSeq).padStart(4, '0')}`;
 let hrShiftDateSeq = 0;
 const hrShiftDate = () => new Date(Date.UTC(2026, 0, 1 + hrShiftDateSeq++)).toISOString().slice(0, 10);
 // A pay run (#2531) is unique per entity and month: each seeded one takes the next month from January 2000.
@@ -5184,6 +5200,18 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #10094 (Stage 38B, Step 0): per-branch/org 32-byte HMAC secret for rotating anti-buddy-punch attendance QR (lqr1.*). Definer-only, in MACHINERY (RLS enabled, zero login-role grants). active='false' avoids partial active unique index collisions across multiple matrix rows. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.branch_qr_secret': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        hmac_key: `\\x${hex64()}`,
+        rotation_seconds: 30,
+        active: 'false',
+      },
+    }),
+  },
   // #5420 (Stage 8A): post-trip expense line of a business trip (owner/admin, linked self employee in a user context; system and agent contexts read and write none).
   'ludy_hr.business_trip_expense': {
     update: { set: 'updated_at = updated_at' },
@@ -5501,6 +5529,23 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #10094 (Stage 38B, Step 0): salted-scrypt employee kiosk PIN credentials (16-byte pin_salt, scrypt hex64 pin_hash, lockout counters). Definer-only, in MACHINERY (RLS enabled, zero login-role grants). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.employee_kiosk_pin': {
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          kiosk_code: hrKioskCode(),
+          pin_salt: `\\x${randomBytes(16).toString('hex')}`,
+          pin_hash: hex64(),
+        },
+      };
+    },
+  },
   // #6515 (Stage 11C, S11-3): employee self-service profile and payroll bank change requests (owner/admin and linked member in a user context; system, agent, MCP, and member_vy contexts read and write none).
   'ludy_hr.employee_profile_change_request': {
     update: { set: 'updated_at = updated_at' },
@@ -5617,6 +5662,47 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   'ludy_hr.job_opening': {
     update: { set: 'title = title' },
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), title: 'RLS matrix opening' } }),
+  },
+  // #10094 (Stage 38B, Step 0): paired shared-device kiosk registration (SHA-256 token_sha256 only; owner/admin or is_active_location_manager in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.kiosk_device': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        device_name: 'RLS matrix kiosk',
+        token_sha256: hex64(),
+      },
+    }),
+  },
+  // #10094 (Stage 38B, Step 0): offline kiosk punch staging queue awaiting manager approval (owner/admin or is_active_location_manager SELECT/UPDATE in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false, tenant INSERT false via definer only). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.kiosk_offline_punch': {
+    update: { set: 'updated_at = updated_at' },
+    noInsertControl: 'rows are inserted only by the paired kiosk SECURITY DEFINER (ludy_hr.public_kiosk_offline_enqueue); tenant INSERT is closed (#10094)',
+    make: (o) => {
+      const device = randomUUID();
+      const employee = randomUUID();
+      const now = new Date().toISOString();
+      return {
+        setup: [
+          { table: 'ludy_hr.kiosk_device', values: { org_id: o.id, id: device, device_name: 'RLS matrix kiosk', token_sha256: hex64() } },
+          { table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          kiosk_device_id: device,
+          employee_id: employee,
+          client_punch_id: randomUUID(),
+          punch_kind: 'check_in',
+          device_recorded_at: now,
+          server_received_at: now,
+          clock_skew_seconds: 0,
+          pin_verified: 'true',
+          review_status: 'pending',
+        },
+      };
+    },
   },
   // #5424 (Stage 8C): KPI bonus or sales commission entry per employee and month (owners and admins in a user context; system and agent contexts read and write none).
   'ludy_hr.kpi_commission_entry': {

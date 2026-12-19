@@ -49,7 +49,85 @@ interface PendingEntry {
 // #9888 (Wave 5B-1): ludy_finance.balance_confirmation_public_view and balance_confirmation_public_respond graduated to CHECKED.
 // #9930 (Wave 34B Slice 100): ludy_sign.api_key_send_envelope and public_embed_frame_ancestors graduated to CHECKED.
 // #9894 (Slice 1): ludy_social.listening_webhook_lookup and listening_webhook_ingest graduated to CHECKED.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
+  {
+    fn: 'ludy_hr.public_kiosk_resolve_device(text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk device token_sha256 resolver enforcing org_app_on(org_id, hr); S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_hr.public_kiosk_touch_device(uuid,uuid)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk heartbeat updating last_seen_at with org_app_on(org_id, hr); S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_hr.public_kiosk_issue_qr(uuid,uuid)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk rotating lqr1.* token issuer with org_app_on(org_id, hr) without exposing hmac_key; S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_hr.public_kiosk_pin_lookup(uuid,uuid,text)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk employee PIN salt/hash lookup for server-side scrypt check with org_app_on(org_id, hr); S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_hr.public_kiosk_pin_record_failure(uuid,uuid,uuid)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk PIN failure counter and 5-fail/15m lockout updater with org_app_on(org_id, hr); S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_hr.public_kiosk_pin_punch(uuid,uuid,uuid,text,text,timestamp with time zone)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk online PIN attendance_log writer with org_app_on(org_id, hr); S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+  {
+    fn: 'ludy_hr.public_kiosk_offline_enqueue(uuid,uuid,uuid,text,text,timestamp with time zone,boolean)',
+    app: 'hr',
+    mode: 'direct',
+    entitlement: 'edge_entitlement',
+    callerFile: 'hr-kiosk-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#10095 (Stage 38B S38B-2 paired kiosk idempotent offline punch enqueue into kiosk_offline_punch with org_app_on(org_id, hr); S38B-2 PR pending)',
+    expires: '2027-07-31',
+  },
+];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -57,6 +135,46 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
+  [
+    'ludy_hr.rotating_qr_get_or_create(uuid,uuid,uuid,integer)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin or active branch manager); only reachable after Runtime enforces MODULE_OFF and HR entitlement; reads or creates active branch_qr_secret and returns rotating lqr1.* tokens without exposing hmac_key (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 branch rotating QR get-or-create definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.rotating_qr_rotate(uuid,uuid,uuid,integer)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin or active branch manager); only reachable after Runtime enforces MODULE_OFF and HR entitlement; rotates branch_qr_secret hmac_key without exposing secret bytes (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 branch rotating QR secret rotation definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.verify_rotating_attendance_qr(uuid,uuid,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and HR entitlement; verifies lqr1.* rotating QR token in +/-1 window via pg_catalog-only HMAC without exposing branch_qr_secret (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 pure-SQL rotating attendance QR verification definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.kiosk_pin_list_meta(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin or active branch manager); only reachable after Runtime enforces MODULE_OFF and HR entitlement; lists safe employee_kiosk_pin metadata without exposing pin_salt or pin_hash (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 kiosk PIN safe metadata list definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.kiosk_pin_upsert(uuid,uuid,uuid,text,bytea,text)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin, branch manager, or linked self employee); only reachable after Runtime enforces MODULE_OFF and HR entitlement; upserts salted-scrypt employee_kiosk_pin credentials (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 employee kiosk PIN upsert definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.kiosk_pin_clear(uuid,uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin or active branch manager, or employee.erase keeping duty); only reachable after Runtime enforces MODULE_OFF and HR entitlement (or runsWhenOff keeping duty); deletes employee_kiosk_pin row (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 employee kiosk PIN clear/erase definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.kiosk_pin_unlock(uuid,uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin or active branch manager); only reachable after Runtime enforces MODULE_OFF and HR entitlement; resets failed_attempts and locked_until on employee_kiosk_pin (#10094)',
+    { reason: '#10094 (Stage 38B S38B-1 employee kiosk PIN unlock definer, S38B-1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.kiosk_pin_anomaly_stats(uuid,uuid,date,date)',
+    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin or active branch manager); only reachable after Runtime enforces MODULE_OFF and HR entitlement; reads aggregate employee_kiosk_pin failure/lockout stats for Ly without exposing pin_salt or pin_hash (#10095)',
+    { reason: '#10095 (Stage 38B S38B-2 Ly kiosk PIN failure burst aggregate definer, S38B-2 PR pending)', expires: '2027-07-31' },
+  ],
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -1404,6 +1522,9 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         } else if (entry.callerFile === 'hr-preboarding-http.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = bareName === 'public_preboarding_resolve_org' ? /\bisHrAllowedForOrg\s*\(/ : /\bresolvePreboardingOrg\s*\(/;
+        } else if (entry.callerFile === 'hr-kiosk-http.ts') {
+          expect(src).toMatch(appOnRe);
+          blockGateRe = bareName === 'public_kiosk_resolve_device' ? /\bisHrAllowedForOrg\s*\(/ : /\b(?:resolveKioskDevice|isHrAllowedForOrg)\s*\(/;
         } else if (entry.callerFile === 'projects-github-webhook.ts') {
           expect(src).toMatch(appOnRe);
           blockGateRe = appOnRe;
