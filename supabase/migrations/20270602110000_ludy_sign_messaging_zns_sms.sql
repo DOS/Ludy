@@ -282,7 +282,7 @@ CREATE POLICY messaging_delivery_update ON ludy_sign.messaging_delivery
         FROM ludy_kernel.tenant_member m
         WHERE m.org_id = messaging_delivery.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin', 'member')
+          AND m.role IN ('owner', 'admin')
       )
     )
   )
@@ -296,7 +296,7 @@ CREATE POLICY messaging_delivery_update ON ludy_sign.messaging_delivery
         FROM ludy_kernel.tenant_member m
         WHERE m.org_id = messaging_delivery.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin', 'member')
+          AND m.role IN ('owner', 'admin')
       )
     )
   );
@@ -314,7 +314,7 @@ CREATE POLICY messaging_delivery_delete ON ludy_sign.messaging_delivery
         FROM ludy_kernel.tenant_member m
         WHERE m.org_id = messaging_delivery.org_id
           AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-          AND m.role IN ('owner', 'admin', 'member')
+          AND m.role IN ('owner', 'admin')
       )
     )
   );
@@ -1339,6 +1339,219 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_sign.public_record_view(text, text, text)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_sign.public_record_view(text, text, text) TO ludy_app;
+
+-- ---------------------------------------------------------------------------
+-- 5b. Update ludy_sign.public_verify_otp(text, text, text, text) to record
+--     otpChannel ('email' | 'zns' | 'sms_byo_webhook') in signer_otp_verified
+--     hash-chained signing_event for transparent audit certificates (#10247).
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION ludy_sign.public_verify_otp(
+  p_token_sha256 text,
+  p_code text,
+  p_ip_hash text DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.date_trunc('milliseconds', pg_catalog.clock_timestamp());
+  v_lookup record;
+  v_env record;
+  v_signer record;
+  v_tok record;
+  v_tenant record;
+  v_otp record;
+  v_otp_verified boolean := false;
+  v_cand_hash text;
+  v_next integer;
+  v_locked boolean;
+  v_ip_hash text;
+  v_actor_label text;
+  v_delivery_channel text;
+  v_otp_channel text := 'email';
+BEGIN
+  IF p_token_sha256 IS NULL OR p_token_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RETURN NULL;
+  END IF;
+
+  IF p_code IS NULL OR p_code !~ '^[0-9]{6}$' THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'status', 'validation_error',
+      'message', 'OTP code must be 6 digits'
+    );
+  END IF;
+
+  SELECT tok.id AS token_id, tok.org_id, tok.envelope_id, tok.signer_id
+  INTO v_lookup
+  FROM ludy_sign.signing_token tok
+  WHERE tok.token_sha256 = p_token_sha256;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  -- Canonical lock order: envelope -> signer -> signing_token -> signing_otp.
+  SELECT e.id, e.status, e.expires_at, e.source_sha256
+  INTO v_env
+  FROM ludy_sign.envelope e
+  WHERE e.org_id = v_lookup.org_id
+    AND e.id = v_lookup.envelope_id
+  FOR SHARE;
+
+  SELECT s.id, s.signer_role, s.email, s.name, s.require_email_otp, s.status
+  INTO v_signer
+  FROM ludy_sign.signer s
+  WHERE s.org_id = v_lookup.org_id
+    AND s.envelope_id = v_lookup.envelope_id
+    AND s.id = v_lookup.signer_id
+  FOR UPDATE;
+
+  SELECT tok.id, tok.expires_at, tok.used_at, tok.revoked_at
+  INTO v_tok
+  FROM ludy_sign.signing_token tok
+  WHERE tok.org_id = v_lookup.org_id
+    AND tok.id = v_lookup.token_id
+  FOR UPDATE;
+
+  SELECT t.status
+  INTO v_tenant
+  FROM ludy_kernel.tenant t
+  WHERE t.org_id = v_lookup.org_id;
+
+  IF v_tenant.status IS DISTINCT FROM 'active'
+     OR NOT ludy_kernel.org_app_on(v_lookup.org_id, 'sign')
+     OR v_tok.revoked_at IS NOT NULL
+     OR v_tok.used_at IS NOT NULL
+     OR v_tok.expires_at <= v_now
+     OR v_signer.signer_role = 'cc'
+     OR v_signer.status NOT IN ('pending', 'viewed')
+     OR v_env.status NOT IN ('sent', 'in_progress')
+     OR (v_env.expires_at IS NOT NULL AND v_env.expires_at <= v_now) THEN
+    RETURN NULL;
+  END IF;
+
+  v_otp_verified := ludy_sign.public_otp_verified_at_for_token(v_lookup.org_id, v_signer.id, v_tok.id) IS NOT NULL;
+  IF NOT v_signer.require_email_otp OR v_otp_verified THEN
+    RETURN pg_catalog.jsonb_build_object('ok', true, 'locked', false, 'attemptsRemaining', 5);
+  END IF;
+
+  SELECT o.id, o.otp_sha256, o.expires_at, o.attempts, o.invalidated_at
+  INTO v_otp
+  FROM ludy_sign.signing_otp o
+  WHERE o.org_id = v_lookup.org_id
+    AND o.signer_id = v_signer.id
+    AND o.signing_token_id = v_tok.id
+    AND o.verified_at IS NULL
+  ORDER BY o.created_at DESC, o.id DESC
+  LIMIT 1
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'locked', false, 'attemptsRemaining', 0);
+  END IF;
+
+  IF v_otp.invalidated_at IS NOT NULL OR v_otp.attempts >= 5 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'locked', true, 'attemptsRemaining', 0);
+  END IF;
+
+  IF v_otp.expires_at <= v_now THEN
+    UPDATE ludy_sign.signing_otp
+    SET invalidated_at = v_now
+    WHERE org_id = v_lookup.org_id
+      AND id = v_otp.id;
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'locked', false, 'attemptsRemaining', 0, 'expired', true);
+  END IF;
+
+  IF v_otp.otp_sha256 IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object(
+      'ok', false,
+      'locked', false,
+      'attemptsRemaining', GREATEST(0, 5 - v_otp.attempts),
+      'notReady', true
+    );
+  END IF;
+
+  v_cand_hash := pg_catalog.encode(
+    pg_catalog.sha256(
+      pg_catalog.convert_to('crove:sign:otp:v1:' || v_signer.id::text || ':' || v_otp.id::text || ':' || p_code, 'UTF8')
+    ),
+    'hex'
+  );
+
+  IF v_cand_hash = v_otp.otp_sha256 THEN
+    UPDATE ludy_sign.signing_otp
+    SET verified_at = v_now
+    WHERE org_id = v_lookup.org_id
+      AND id = v_otp.id;
+
+    UPDATE ludy_sign.signer
+    SET otp_verified_at = v_now,
+        updated_at = v_now
+    WHERE org_id = v_lookup.org_id
+      AND id = v_signer.id;
+
+    SELECT d.channel
+    INTO v_delivery_channel
+    FROM ludy_sign.messaging_delivery d
+    WHERE d.org_id = v_lookup.org_id
+      AND d.otp_id = v_otp.id
+    ORDER BY d.created_at DESC
+    LIMIT 1;
+
+    IF v_delivery_channel = 'zns' THEN
+      v_otp_channel := 'zns';
+    ELSIF v_delivery_channel = 'sms' THEN
+      v_otp_channel := 'sms_byo_webhook';
+    ELSE
+      v_otp_channel := 'email';
+    END IF;
+
+    v_ip_hash := ludy_sign.public_keyed_ip_hash(v_lookup.org_id, p_ip_hash);
+    v_actor_label := COALESCE(NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(COALESCE(v_signer.email, v_signer.name), '[[:cntrl:]]+', ' ', 'g')), ''), 'Signer');
+    v_actor_label := pg_catalog.left(v_actor_label, 254);
+
+    PERFORM ludy_sign.public_append_event(
+      v_lookup.org_id,
+      v_env.id,
+      v_signer.id,
+      'signer_otp_verified',
+      'signer',
+      v_actor_label,
+      v_env.source_sha256,
+      pg_catalog.jsonb_build_object('otpId', v_otp.id::text, 'attempts', v_otp.attempts, 'otpChannel', v_otp_channel),
+      v_ip_hash,
+      p_user_agent,
+      v_now
+    );
+
+    RETURN pg_catalog.jsonb_build_object(
+      'ok', true,
+      'locked', false,
+      'attemptsRemaining', GREATEST(0, 5 - v_otp.attempts)
+    );
+  END IF;
+
+  v_next := v_otp.attempts + 1;
+  v_locked := v_next >= 5;
+  UPDATE ludy_sign.signing_otp
+  SET attempts = v_next,
+      invalidated_at = CASE WHEN v_locked THEN v_now ELSE NULL END
+  WHERE org_id = v_lookup.org_id
+    AND id = v_otp.id;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'ok', false,
+    'locked', v_locked,
+    'attemptsRemaining', GREATEST(0, 5 - v_next)
+  );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_sign.public_verify_otp(text, text, text, text)
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_sign.public_verify_otp(text, text, text, text) TO ludy_app;
 
 -- ---------------------------------------------------------------------------
 -- 6. pg-boss queues for least-privilege ZNS & BYO SMS delivery

@@ -27,6 +27,7 @@ import {
   type QueryContext,
 } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { assertCanAccessEnvelopeRow } from './hr-visibility.ts';
 import { signManifest } from './manifest.ts';
 import type { SignCommandList, SignQueryList } from './shared.ts';
 
@@ -78,7 +79,7 @@ async function assertHumanOwnerOrAdmin(ctx: CommandContext): Promise<string> {
   return ctx.actor.userId;
 }
 
-async function assertHumanMemberWriter(ctx: CommandContext): Promise<string> {
+async function assertHumanMemberWriter(ctx: CommandContext): Promise<{ userId: string; role: 'owner' | 'admin' | 'member' }> {
   assertHumanUser(ctx);
   const member = await ctx.trx
     .selectFrom('ludy_kernel.tenant_member')
@@ -89,7 +90,7 @@ async function assertHumanMemberWriter(ctx: CommandContext): Promise<string> {
   if (!member || (member.role !== 'owner' && member.role !== 'admin' && member.role !== 'member')) {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có quyền chỉnh sửa mới gửi được thông báo ký kết');
   }
-  return ctx.actor.userId;
+  return { userId: ctx.actor.userId, role: member.role };
 }
 
 async function readMessagingSettingsView(
@@ -458,17 +459,18 @@ const signEnvelopePushNotice = defineCommand({
   access: 'user',
   writes: [SIGN_MESSAGING_DELIVERY_INSERT_WRITE],
   handler: async (ctx, input): Promise<SignEnvelopePushNoticeResult> => {
-    const userId = await assertHumanMemberWriter(ctx);
+    const { userId, role } = await assertHumanMemberWriter(ctx);
 
     const envelope = await ctx.trx
       .selectFrom('ludy_sign.envelope')
-      .select(['id', 'title', 'status', 'source_kind', 'expires_at'])
+      .select(['id', 'title', 'status', 'source_kind', 'created_by', 'expires_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.envelopeId)
       .executeTakeFirst();
     if (!envelope) {
       throw new DomainError('SIGN_ENVELOPE_NOT_FOUND', 404, 'Không tìm thấy hồ sơ ký');
     }
+    assertCanAccessEnvelopeRow({ actor: ctx.actor, role }, envelope, 'Không tìm thấy hồ sơ ký');
     if (SIGN_MESSAGING_EXCLUDED_SOURCE_KINDS.has(envelope.source_kind)) {
       throw new DomainError(
         'SIGN_MESSAGING_CONFIDENTIAL_EXCLUDED',

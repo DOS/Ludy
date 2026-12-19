@@ -3085,12 +3085,18 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         ctx,
       );
     });
-    if (wakeBroker && wakeBroker.id !== 'none') {
-      await boss.work<SignMessagingDeliverJob>(QUEUES.signSmsDeliver, { batchSize: 1 }, async ([job]) => {
-        if (!job) return;
-        await runSignSmsDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data);
-      });
-    }
+    await boss.work<SignMessagingDeliverJob>(QUEUES.signSmsDeliver, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      if (!wakeBroker || wakeBroker.id === 'none') {
+        await deps.runtime.execute(
+          'sign.messaging.delivery_settle',
+          { deliveryId: job.data.deliveryId, status: 'failed', errorCode: 'SMS_NOT_CONFIGURED', onlyUnclaimed: true },
+          { actor: { type: 'system', component: 'sign.messaging.sms' }, orgId: job.data.orgId },
+        );
+        return;
+      }
+      await runSignSmsDelivery({ runtime: deps.runtime, broker: wakeBroker }, job.data);
+    });
   }
 
   // Post-seal eSign independent hash anchoring (ADR-0069, #9230): two-stage worker mirroring sign-hook.
