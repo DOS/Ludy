@@ -207,6 +207,8 @@ const PUBLIC: Record<string, string> = {
     'external Email API v1 transactional send (#10368, Slice 1 graduated from Step 0 #10378): Bearer unified org API key hashed via SHA-256, enforces email:send scope, org_app_on + entitlement opaque 404, Idempotency-Key, verified sender domain policy, atomic daily cap, and suppression check',
   '/api/v1/email/messages/:id':
     'external Email API v1 message status lookup (#10368, Slice 1 graduated from Step 0 #10378): Bearer unified org API key hashed via SHA-256, enforces email:read scope, org_app_on + entitlement opaque 404, and restricts reads strictly to source = email.api_v1 rows in the key org without raw payload or PII',
+  '/api/projects/portal/change-order/decide':
+    'public Projects client portal scope change order decision (#10401, Wave 33B Slice 1, graduated from Step 0 #10407): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + per-token-hash (10/min) rate limits before bodyLimit(8192), writes exclusively via ludy_projects.portal_change_order_decide with tainted = true, and never mutates project budget, hours, target dates, or milestones directly',
   '/api/v1/email/contacts/upsert':
     'external Email API v1 contact upsert (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, optional Idempotency-Key, per-IP + per-key rate limits, 64 KB cap, and upserts CRM party + normalized email contact_point via ludy_email.api_v1_contact_upsert',
   '/api/v1/email/subscriptions':
@@ -220,10 +222,7 @@ const PUBLIC: Record<string, string> = {
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
-const PENDING: Record<string, string> = {
-  '/api/projects/portal/change-order/decide':
-    'public Projects client portal scope change order decision (#10401, Wave 33B Slice 1 Step 0): POST JSON with 43-char 256-bit capability token in x-portal-token header (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional x-ludy-portal-session or cookie OTP verification when allowed_emails is set, per-IP (10/min) + per-token-hash (10/min) rate limits, 8 KiB body cap, writes exclusively via ludy_projects.portal_change_order_decide with tainted = true, and never mutates project budget, hours, target dates, or milestones directly',
-};
+const PENDING: Record<string, string> = {};
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
 const WEB_DIST = mkdtempSync(join(tmpdir(), 'ludy-route-coverage-'));

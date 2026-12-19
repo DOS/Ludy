@@ -39,6 +39,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'project_automation_rule',
       'project_automation_run',
       'project_calendar_feed',
+      'project_change_order',
       'project_column',
       'project_comms_attachment',
       'project_comms_bookmark',
@@ -164,6 +165,12 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_what_to_improve).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_handover_pack.retro_action_items).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_handover_pack.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.title).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.description).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.decision_note).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.decided_by_name).toBe('pii');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.status).toBe('internal');
+    expect(projectsManifest.tables.ludy_projects.project_change_order.tainted).toBe('internal');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.title).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.description).toBe('pii');
     expect(projectsManifest.tables.ludy_projects.project_triage_item.decline_reason).toBe('pii');
@@ -204,6 +211,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       { type: 'projects.project_automation_rule', table: 'project_automation_rule', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_automation_run', table: 'project_automation_run', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_calendar_feed', table: 'project_calendar_feed', legalEntityScoped: false, audit: 'command' },
+      { type: 'projects.project_change_order', table: 'project_change_order', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_attachment', table: 'project_comms_attachment', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_bookmark', table: 'project_comms_bookmark', legalEntityScoped: false, audit: 'command' },
       { type: 'projects.project_comms_channel', table: 'project_comms_channel', legalEntityScoped: false, audit: 'command' },
@@ -231,7 +239,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 185 commands and 112 queries with consistent module prefix', () => {
+  it('exports all 216 commands and 139 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -250,6 +258,12 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.calendar_feed.rotate',
       'projects.calendar_feed.upsert',
       'projects.capacity.upsert',
+      'projects.change_order.apply',
+      'projects.change_order.cancel',
+      'projects.change_order.create',
+      'projects.change_order.record_internal_decision',
+      'projects.change_order.send_to_portal',
+      'projects.change_order.update',
       'projects.column.create',
       'projects.column.delete',
       'projects.column.init_defaults',
@@ -460,6 +474,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.budget.retainer_rollover',
       'projects.calendar_feed.get',
       'projects.cash_gap.brief_inputs',
+      'projects.change_order.get',
+      'projects.change_order.list',
       'projects.comms.ai_digest_source',
       'projects.comms.attachment.download_meta',
       'projects.comms.attachment.list',
@@ -606,7 +622,11 @@ describe('@ludy/mod-projects (#2591)', () => {
       ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('external');
-      } else if (command.name === 'projects.roadmap.board.create' || command.name === 'projects.roadmap.board.update') {
+      } else if (
+        command.name === 'projects.roadmap.board.create' ||
+        command.name === 'projects.roadmap.board.update' ||
+        command.name === 'projects.change_order.apply'
+      ) {
         expect(command.risk).toBe('R2');
         expect(command.sideEffect).toBe('internal');
       } else {

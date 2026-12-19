@@ -40,7 +40,7 @@ export function BooksHealthCard({ slug }: { slug: string }) {
   }
 
   const data = query.data;
-  const { score, band, priorityHint, items } = data;
+  const { score, band, priorityHint, items, receivedPendingReview, overdueCount } = data;
 
   const bandColor = band === 'healthy' ? 'bg-primary' : band === 'attention' ? 'bg-warning' : 'bg-destructive';
   const bandText = band === 'healthy' ? 'text-primary' : band === 'attention' ? 'text-warning' : 'text-destructive';
@@ -110,6 +110,34 @@ export function BooksHealthCard({ slug }: { slug: string }) {
               </Link>
             );
           })}
+          {receivedPendingReview > 0 && (
+            <Link
+              to="/$slug/bank"
+              params={{ slug }}
+              search={{ month: data.month, docRequests: 'open' }}
+              data-testid="books-health-doc-req-received"
+              className="inline-flex min-h-11 items-center justify-center rounded-md border border-warning/30 bg-warning/10 px-4 text-sm font-medium text-warning transition-colors hover:bg-warning/15 dark:border-warning/40 dark:bg-warning/15 dark:text-foreground dark:hover:bg-warning/20"
+            >
+              {t('receivedPendingReview')}
+              <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                {receivedPendingReview}
+              </span>
+            </Link>
+          )}
+          {overdueCount > 0 && (
+            <Link
+              to="/$slug/bank"
+              params={{ slug }}
+              search={{ month: data.month, docRequests: 'open' }}
+              data-testid="books-health-doc-req-overdue"
+              className="inline-flex min-h-11 items-center justify-center rounded-md border border-destructive/30 bg-destructive/10 px-4 text-sm font-medium text-destructive transition-colors hover:bg-destructive/15 dark:border-destructive/40 dark:bg-destructive/15 dark:text-foreground dark:hover:bg-destructive/25"
+            >
+              {t('overdueCount')}
+              <span className="ml-2 rounded-full border border-current/20 px-2 py-0.5 text-xs tabular-nums">
+                {overdueCount}
+              </span>
+            </Link>
+          )}
         </div>
       </div>
     </Card>
