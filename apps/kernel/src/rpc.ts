@@ -35,7 +35,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailTemplateLocale, EmailTopicList, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -3221,6 +3221,44 @@ export function createRpcHandler(
       hrMinutesAttach: {
         get: os.org.hrMinutesAttach.get.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.org.hr_minutes_attach.get', {}, { actor, orgId }))),
         set: os.org.hrMinutesAttach.set.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.org.set_hr_minutes_attach', input, { actor, orgId }))),
+      },
+      apiKeys: {
+        list: os.org.apiKeys.list.handler(({ context }) =>
+          inOrg(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Only workspace owners and admins can view API keys');
+            return runtime.query<OrgApiKeyListResult>('kernel.api_key.list', {}, { actor, orgId });
+          }),
+        ),
+        create: os.org.apiKeys.create.handler(({ context, input }) =>
+          inOrg(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Only workspace owners and admins can create API keys');
+            const secret = `ludy_ak_${randomBytes(32).toString('base64url')}`;
+            const keyPrefix = secret.slice(0, 16);
+            const keySha256 = sha256Hex(secret);
+            const apiKey = await runtime.execute<OrgApiKeyRecord>(
+              'kernel.api_key.create',
+              {
+                name: input.name,
+                keyPrefix,
+                keySha256,
+                scopes: input.scopes,
+                expiresAt: input.expiresAt ?? null,
+              },
+              { actor, orgId },
+            );
+            return { apiKey, secret };
+          }),
+        ),
+        revoke: os.org.apiKeys.revoke.handler(({ context, input }) =>
+          inOrg(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Only workspace owners and admins can revoke API keys');
+            return runtime.execute<OrgApiKeyRecord>('kernel.api_key.revoke', input, {
+              actor,
+              orgId,
+              ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            });
+          }),
+        ),
       },
     },
     hr: {

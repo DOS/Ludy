@@ -57,7 +57,7 @@ export function allowedMergeFieldsFor(kind: EmailTemplateKind, slot: EmailTempla
 function scanMergeFields(
   value: string,
   path: string,
-  allowed: ReadonlySet<string>,
+  allowed: ReadonlySet<string> | null,
   issues: EmailTemplateLintIssue[],
 ): void {
   let idx = 0;
@@ -107,14 +107,15 @@ function scanMergeFields(
       continue;
     }
     const token = inner.trim();
-    if (!/^[a-z0-9_]+$/.test(token) || token !== inner) {
+    const tokenRe = allowed === null ? /^[a-zA-Z0-9_]{1,40}$/ : /^[a-z0-9_]+$/;
+    if (!tokenRe.test(token) || token !== inner) {
       issues.push({
         code: 'MALFORMED_MERGE_FIELD',
         severity: 'error',
         path,
         detail: `Invalid merge field syntax "{{${inner}}}"`,
       });
-    } else if (!allowed.has(token)) {
+    } else if (allowed !== null && !allowed.has(token)) {
       issues.push({
         code: 'UNKNOWN_MERGE_FIELD',
         severity: 'error',
@@ -129,8 +130,8 @@ function scanMergeFields(
 export function isSafeTemplateUrlPattern(raw: string, protocols: readonly string[] = ['https:', 'http:']): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  if (/^\{\{[a-z0-9_]+\}\}$/.test(trimmed)) return true;
-  const substituted = trimmed.replace(/\{\{[a-z0-9_]+\}\}/g, 'https://example.test');
+  if (/^\{\{[a-zA-Z0-9_]{1,40}\}\}$/.test(trimmed)) return true;
+  const substituted = trimmed.replace(/\{\{[a-zA-Z0-9_]{1,40}\}\}/g, 'https://example.test');
   try {
     const parsed = new URL(substituted);
     if (!protocols.includes(parsed.protocol)) return false;
@@ -154,8 +155,8 @@ function isShortenerHostname(hostname: string): boolean {
 
 export function isLinkShortenerUrl(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed || /^\{\{[a-z0-9_]+\}\}$/.test(trimmed)) return false;
-  const substituted = trimmed.replace(/\{\{[a-z0-9_]+\}\}/g, 'placeholder');
+  if (!trimmed || /^\{\{[a-zA-Z0-9_]{1,40}\}\}$/.test(trimmed)) return false;
+  const substituted = trimmed.replace(/\{\{[a-zA-Z0-9_]{1,40}\}\}/g, 'placeholder');
   try {
     const parsed = new URL(substituted);
     return isShortenerHostname(parsed.hostname);
@@ -202,7 +203,7 @@ function scanShortenersInText(value: string, path: string, issues: EmailTemplate
 
 function checkShortenerUrlField(url: string, path: string, issues: EmailTemplateLintIssue[]): void {
   if (isLinkShortenerUrl(url)) {
-    const host = new URL(url.trim().replace(/\{\{[a-z0-9_]+\}\}/g, 'placeholder')).hostname.toLowerCase();
+    const host = new URL(url.trim().replace(/\{\{[a-zA-Z0-9_]{1,40}\}\}/g, 'placeholder')).hostname.toLowerCase();
     issues.push({
       code: 'LINK_SHORTENER',
       severity: 'warning',
@@ -239,7 +240,7 @@ function isAllCapsSubject(subject: string): boolean {
   while (/^\[(?:qc|ad)\]/i.test(stripped)) {
     stripped = stripped.slice(4).trimStart();
   }
-  const withoutPrefixes = stripped.replace(/\{\{[a-z0-9_]+\}\}/g, ' ');
+  const withoutPrefixes = stripped.replace(/\{\{[a-zA-Z0-9_]{1,40}\}\}/g, ' ');
   const letters = withoutPrefixes.match(/\p{L}/gu);
   if (!letters || letters.length < 3) return false;
   const joined = letters.join('');
@@ -296,7 +297,7 @@ function isImageOnlyBlocks(blocks: readonly EmailBlock[]): boolean {
 
 function remoteImageHost(raw: string): string {
   try {
-    return new URL(raw.trim().replace(/\{\{[a-z0-9_]+\}\}/g, 'x')).hostname || 'an outside server';
+    return new URL(raw.trim().replace(/\{\{[a-zA-Z0-9_]{1,40}\}\}/g, 'x')).hostname || 'an outside server';
   } catch {
     return 'an outside server';
   }
@@ -313,7 +314,12 @@ export function lintEmailContent(input: {
   campaignDeliveryChecks?: boolean;
 }): EmailTemplateLintIssue[] {
   const issues: EmailTemplateLintIssue[] = [];
-  const allowed = new Set(allowedMergeFieldsFor(input.kind, input.slot));
+  // Custom transactional API templates (kind='transactional', slot=null) accept arbitrary safe {{var}} placeholders
+  // matching ^[a-zA-Z0-9_]{1,40}$; built-in slots and campaigns enforce strict allowlists.
+  const allowed =
+    input.kind === 'transactional' && input.slot === null
+      ? null
+      : new Set(allowedMergeFieldsFor(input.kind, input.slot));
 
   scanMergeFields(input.subject, 'subject', allowed, issues);
   scanShortenersInText(input.subject, 'subject', issues);

@@ -1996,6 +1996,7 @@ export interface EmailMarketingSettingTable {
   click_tracking_enabled: Generated<boolean>;
   open_tracking_enabled: Generated<boolean>;
   monthly_send_cap: number | null;
+  api_daily_send_cap: Generated<number>;
 }
 
 /** ludy_email.sender_domain */
@@ -2135,6 +2136,7 @@ export interface EmailTemplateTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   ai_drafted: ColumnType<boolean, boolean | undefined, NotGranted>;
+  api_slug: string | null;
 }
 
 /** ludy_email.template_version */

@@ -1,0 +1,1060 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Self-contained HTTP edge and PostgreSQL 17 security invariants for unified org API keys
+// (`ludy_kernel.api_key`) and External Email API v1 (`/api/v1/email/*`, #10368):
+//   - Edge-generated `ludy_ak_<base64url>` secrets via `/api/rpc/org/apiKeys/create`: owner/admin RBAC only,
+//     fresh MFA (<= 5 min) required when aal2, SHA-256 stored in `ludy_kernel.api_key` (definer-only),
+//     zero cleartext secret in Postgres, audit_event, or idempotency_key.
+//   - Query-string `?token=`, `?api_key=`, `?apiKey=`, `?access_token=`, `?key=` rejected with
+//     `400 EMAIL_QUERY_TOKEN_FORBIDDEN` before auth; `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
+//     `X-Content-Type-Options: nosniff` on every response.
+//   - Missing/malformed/unknown/revoked/expired Bearer key -> `401 UNAUTHENTICATED` + `WWW-Authenticate: Bearer`.
+//   - Scope separation: `email:send` vs `email:read` (`403 FORBIDDEN` when missing required scope).
+//   - App-off (`ludy_kernel.org_app_on('email') = false`, without touching `last_used_at`) and unentitled
+//     billing -> opaque `404 NOT_FOUND`.
+//   - `POST /api/v1/email/send`: custom transactional templates (`api_slug` and `templateId`), inline structured
+//     `text` and `blocks`, zero raw HTML (`422 RAW_HTML_FORBIDDEN`), deterministic linting blocking `UNSAFE_URL`
+//     and `PROMOTIONAL_IN_TRANSACTIONAL`, verified org sender domain enforcement in production, Idempotency-Key
+//     deduplication (`202` + `Idempotency-Replayed: true`, `409 IDEMPOTENCY_CONFLICT`), suppression handling,
+//     O(1) per-org daily send cap (`429 DAILY_CAP_EXCEEDED`), and HTML-escaped worker rendering.
+//   - `GET /api/v1/email/messages/:id`: returns status + delivery events for owning org's `email.api_v1` rows,
+//     `404` for foreign org rows, non-API rows, unknown UUIDs, and invalid UUIDs.
+//   - Per-IP and per-key `RateLimiter` (`429 RATE_LIMITED` + `Retry-After`) and `ludy_kernel.org_purge` cleanup.
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SignJWT } from 'jose';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, type Db } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import {
+  Runtime,
+  contentGeneration,
+  sha256Hex,
+  type BlobStore,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import { emailCommands, emailQueries } from '@ludy/mod-email';
+import { createAuthenticator } from '../../src/auth.ts';
+import { loadConfig } from '../../src/config.ts';
+import { EMAIL_API_V1_TEMPLATE, emailApiV1MailTemplate } from '../../src/email-api-v1-mail.ts';
+import { createHttpApp } from '../../src/http.ts';
+import { orgPurgeCommand, runOrgPurge } from '../../src/org-purge.ts';
+import { RateLimiter } from '../../src/rate-limit.ts';
+import { createSessionStatusSource } from '../../src/sessions.ts';
+import {
+  createDbClient,
+  createDbPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const SECRET = 'test-only-jwt-secret-email-api-v1-inv-0123456789';
+const ISSUER = 'ludy-auth';
+const suite = ADMIN ? describe : describe.skip;
+
+class MemoryStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) {
+    this.blobs.set(key, bytes);
+    return contentGeneration(sha256Hex(bytes));
+  }
+  async get(key: string) {
+    const found = this.blobs.get(key);
+    if (!found) throw new Error(`missing blob: ${key}`);
+    return found;
+  }
+  async delete(key: string) {
+    this.blobs.delete(key);
+  }
+}
+
+interface Account {
+  subject: string;
+  email: string;
+  session: string;
+  userId: string;
+}
+
+function assertNoStoreHeaders(res: Response) {
+  expect(res.headers.get('cache-control')).toBe('no-store');
+  expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+}
+
+suite('External Email API v1 `/api/v1/email/*` and unified org API key invariants (#10368)', () => {
+  const dbName = `ludy_test_email_api_v1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let tmpWebDist = '';
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  let pool: pg.Pool | undefined;
+  let workerPool: pg.Pool | undefined;
+  let workerDb!: Db;
+  let runtime!: Runtime;
+  let workerRuntime!: Runtime;
+  let app!: ReturnType<typeof createHttpApp>;
+  let appProd!: ReturnType<typeof createHttpApp>;
+  let appUnentitled!: ReturnType<typeof createHttpApp>;
+  let appTightRate!: ReturnType<typeof createHttpApp>;
+  let appTightIp!: ReturnType<typeof createHttpApp>;
+  const store = new MemoryStore();
+
+  const owner: Account = { subject: randomUUID(), email: 'owner@email-v1.test', session: randomUUID(), userId: '' };
+  const adminUser: Account = { subject: randomUUID(), email: 'admin@email-v1.test', session: randomUUID(), userId: '' };
+  const member: Account = { subject: randomUUID(), email: 'member@email-v1.test', session: randomUUID(), userId: '' };
+  const viewer: Account = { subject: randomUUID(), email: 'viewer@email-v1.test', session: randomUUID(), userId: '' };
+  const foreignOwner: Account = { subject: randomUUID(), email: 'foreign@email-v1.test', session: randomUUID(), userId: '' };
+
+  let orgA = { orgId: '', slug: '' };
+  let orgB = { orgId: '', slug: '' };
+
+  let sendOnlySecret = '';
+  let readOnlySecret = '';
+  let fullScopeSecret = '';
+  let fullScopeKeyId = '';
+  let orgBFullSecret = '';
+
+  const asUser = (who: Account): UserActor => ({
+    type: 'user',
+    userId: who.userId,
+    sessionId: who.session,
+    aal: 'aal1',
+  });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  async function jwtFor(
+    who: Account,
+    opts?: { aal?: 'aal1' | 'aal2'; mfaAt?: number | null },
+  ): Promise<string> {
+    const aal = opts?.aal ?? 'aal1';
+    const payload: Record<string, unknown> = {
+      role: 'authenticated',
+      email: who.email,
+      session_id: who.session,
+      aal,
+      is_anonymous: false,
+    };
+    if (typeof opts?.mfaAt === 'number') {
+      payload.amr = [{ method: 'totp', timestamp: opts.mfaAt }];
+    }
+    return new SignJWT(payload)
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject(who.subject)
+      .setIssuer(ISSUER)
+      .setAudience('authenticated')
+      .setIssuedAt()
+      .setExpirationTime('15m')
+      .sign(new TextEncoder().encode(SECRET));
+  }
+
+  async function rpc<T = Record<string, unknown>>(
+    path: string,
+    who: Account,
+    input: unknown,
+    slug = orgA.slug,
+    opts?: { aal?: 'aal1' | 'aal2'; mfaAt?: number | null },
+  ): Promise<{ status: number; body: T }> {
+    const res = await app.request(`/api/rpc/${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await jwtFor(who, opts)}`,
+        'content-type': 'application/json',
+        'x-ludy-org': slug,
+      },
+      body: JSON.stringify(input === undefined ? {} : { json: input }),
+    });
+    const raw = (await res.json().catch(() => null)) as ({ json?: unknown } & Record<string, unknown>) | null;
+    return { status: res.status, body: (raw && 'json' in raw ? raw.json : raw) as T };
+  }
+
+  async function apiGet(
+    path: string,
+    bearer?: string,
+    targetApp = app,
+    ip = '198.51.100.40',
+  ): Promise<Response> {
+    const headers: Record<string, string> = { 'x-forwarded-for': ip, 'user-agent': 'EmailApiV1Inv/1.0' };
+    if (bearer !== undefined) headers.authorization = bearer;
+    return targetApp.request(path, { method: 'GET', headers });
+  }
+
+  async function apiPost(
+    path: string,
+    body: unknown,
+    opts?: {
+      bearer?: string;
+      idempotencyKey?: string;
+      targetApp?: ReturnType<typeof createHttpApp>;
+      ip?: string;
+    },
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'x-forwarded-for': opts?.ip ?? '198.51.100.40',
+      'user-agent': 'EmailApiV1Inv/1.0',
+    };
+    if (opts?.bearer !== undefined) headers.authorization = opts.bearer;
+    if (opts?.idempotencyKey !== undefined) headers['idempotency-key'] = opts.idempotencyKey;
+    return (opts?.targetApp ?? app).request(path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+  }
+
+  beforeAll(async () => {
+    tmpWebDist = mkdtempSync(join(tmpdir(), 'ludy-email-api-v1-'));
+    writeFileSync(join(tmpWebDist, 'index.html'), '<!doctype html><html><body>Ludy</body></html>', 'utf8');
+
+    const root = new pg.Client({ connectionString: ADMIN as string });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.query(`REVOKE TEMPORARY ON DATABASE ${dbName} FROM PUBLIC`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'email-v1-app-pw', ludy_worker: 'email-v1-worker-pw' }, dbIds);
+
+    const login = (u: string, pw: string) => {
+      const url = new URL(adminUrl);
+      url.username = dbIds ? dbIds.roleName(u) : u;
+      url.password = pw;
+      return url.toString();
+    };
+
+    const appUrl = login('ludy_app', 'email-v1-app-pw');
+    const workerUrl = login('ludy_worker', 'email-v1-worker-pw');
+
+    pool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
+    workerPool = createDbPool({ connectionString: workerUrl, max: 3 }, dbIds);
+
+    const appDb = createDb(pool);
+    workerDb = createDb(workerPool);
+
+    runtime = new Runtime(appDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') })
+      .register({ commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: emailCommands, queries: emailQueries });
+
+    workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS })
+      .register({ commands: [...kernelCommands, orgPurgeCommand({ store })], queries: kernelQueries({ inboundDomain: null }) })
+      .register({ commands: emailCommands, queries: emailQueries });
+
+    const localConfig = loadConfig({
+      DATABASE_URL: appUrl,
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'off',
+      PUBLIC_URL: 'http://localhost:8080',
+      MAIL_PROVIDER: 'smtp',
+      SMTP_FROM: 'Ludy Local <noreply@local.example>',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: tmpWebDist,
+      TRUSTED_PROXY_HOPS: '1',
+    });
+
+    const prodConfig = loadConfig({
+      DATABASE_URL: appUrl,
+      AUTH_JWT_SECRET: SECRET,
+      AUTH_ISSUER: ISSUER,
+      AUTH_SESSION_CHECK: 'db',
+      PUBLIC_URL: 'https://api.example.com',
+      MAIL_PROVIDER: 'smtp',
+      SMTP_FROM: 'Ludy Prod <noreply@example.com>',
+      MIGRATIONS_DIR: MIGRATIONS,
+      WEB_DIST: tmpWebDist,
+      TRUSTED_PROXY_HOPS: '1',
+    });
+
+    const authenticate = createAuthenticator(localConfig, appDb);
+
+    app = createHttpApp({
+      config: localConfig,
+      runtime,
+      store,
+      authenticate,
+      pool,
+      aiEnabled: false,
+      billing: { entitlements: async () => ['full'] },
+    });
+
+    appProd = createHttpApp({
+      config: prodConfig,
+      runtime,
+      store,
+      authenticate,
+      pool,
+      aiEnabled: false,
+      billing: { entitlements: async () => ['full'] },
+    });
+
+    appUnentitled = createHttpApp({
+      config: localConfig,
+      runtime,
+      store,
+      authenticate,
+      pool,
+      aiEnabled: false,
+      billing: { entitlements: async () => [] },
+    });
+
+    appTightRate = createHttpApp({
+      config: localConfig,
+      runtime,
+      store,
+      authenticate,
+      pool,
+      aiEnabled: false,
+      billing: { entitlements: async () => ['full'] },
+      emailApiV1Limits: {
+        ip: new RateLimiter({ perMinute: 100 }),
+        key: new RateLimiter({ perMinute: 1 }),
+      },
+    });
+
+    appTightIp = createHttpApp({
+      config: localConfig,
+      runtime,
+      store,
+      authenticate,
+      pool,
+      aiEnabled: false,
+      billing: { entitlements: async () => ['full'] },
+      emailApiV1Limits: {
+        ip: new RateLimiter({ perMinute: 1 }),
+        key: new RateLimiter({ perMinute: 100 }),
+      },
+    });
+
+    for (const acc of [owner, adminUser, member, viewer, foreignOwner]) {
+      acc.userId = await upsertIdentity(appDb, {
+        issuer: ISSUER,
+        subject: acc.subject,
+        email: acc.email,
+        name: acc.email,
+      });
+    }
+
+    orgA = await createOrg(runtime, asUser(owner), 'Cong ty Email API A');
+    orgB = await createOrg(runtime, asUser(foreignOwner), 'Cong ty Email API B');
+
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+        [orgA.orgId, adminUser.userId, member.userId, viewer.userId],
+      ),
+    );
+  }, 180_000);
+
+  afterAll(async () => {
+    await pool?.end();
+    await workerPool?.end();
+    if (tmpWebDist) rmSync(tmpWebDist, { recursive: true, force: true });
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('mints ludy_ak_* keys at the RPC edge for owners/admins with MFA step-up and zero cleartext secret persistence', async () => {
+    for (const denied of [member, viewer]) {
+      const createRes = await rpc('org/apiKeys/create', denied, { name: 'Denied Key', scopes: ['email:send'] });
+      expect(createRes.status).toBe(403);
+      const listRes = await rpc('org/apiKeys/list', denied, {});
+      expect(listRes.status).toBe(403);
+    }
+
+    const sendCreated = await rpc<{ apiKey: { id: string; keyPrefix: string; scopes: string[] }; secret: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Send Only Key', scopes: ['email:send'] },
+    );
+    expect(sendCreated.status).toBe(200);
+    expect(sendCreated.body.secret).toMatch(/^ludy_ak_[A-Za-z0-9_-]{32,64}$/);
+    expect(sendCreated.body.apiKey.keyPrefix).toBe(sendCreated.body.secret.slice(0, 16));
+    expect(sendCreated.body.apiKey.scopes).toEqual(['email:send']);
+    sendOnlySecret = sendCreated.body.secret;
+
+    const readCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      adminUser,
+      { name: 'Read Only Key', scopes: ['email:read'] },
+    );
+    expect(readCreated.status).toBe(200);
+    readOnlySecret = readCreated.body.secret;
+
+    const fullCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      adminUser,
+      { name: 'Full Email Key', scopes: ['email:send', 'email:read'] },
+    );
+    expect(fullCreated.status).toBe(200);
+    fullScopeSecret = fullCreated.body.secret;
+    fullScopeKeyId = fullCreated.body.apiKey.id;
+
+    const orgBCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      foreignOwner,
+      { name: 'Org B Full Key', scopes: ['email:send', 'email:read'] },
+      orgB.slug,
+    );
+    expect(orgBCreated.status).toBe(200);
+    orgBFullSecret = orgBCreated.body.secret;
+
+    await admin(async (c) => {
+      const stored = await c.query<{ key_sha256: string }>(
+        'SELECT key_sha256 FROM ludy_kernel.api_key WHERE org_id = $1 AND id = $2',
+        [orgA.orgId, fullScopeKeyId],
+      );
+      expect(stored.rows[0]?.key_sha256).toBe(sha256Hex(fullScopeSecret));
+
+      const auditLeak = await c.query(
+        `SELECT 1 FROM ludy_kernel.audit_event WHERE org_id = $1 AND detail::text LIKE $2`,
+        [orgA.orgId, `%${fullScopeSecret.slice(16)}%`],
+      );
+      expect(auditLeak.rowCount).toBe(0);
+
+      const idemLeak = await c.query(
+        `SELECT 1 FROM ludy_kernel.idempotency_key WHERE org_id = $1 AND response::text LIKE $2`,
+        [orgA.orgId, `%${fullScopeSecret.slice(16)}%`],
+      );
+      expect(idemLeak.rowCount).toBe(0);
+    });
+
+    const listed = await rpc<{ items: Array<{ id: string; keyPrefix: string }> }>('org/apiKeys/list', owner, {});
+    expect(listed.status).toBe(200);
+    expect(listed.body.items).toHaveLength(3);
+    expect(JSON.stringify(listed.body)).not.toContain(fullScopeSecret);
+    expect(JSON.stringify(listed.body)).not.toContain(sha256Hex(fullScopeSecret));
+
+    // Fresh MFA (<= 5 min) required when caller is aal2; revocation stays immediate even on stale aal2.
+    const nowS = Math.floor(Date.now() / 1000);
+    const staleMissingAmr = await rpc<{ code?: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Stale Missing AMR', scopes: ['email:read'] },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: null },
+    );
+    expect(staleMissingAmr.status).toBe(403);
+    expect(staleMissingAmr.body).toMatchObject({ code: 'STEP_UP_REQUIRED' });
+
+    const staleExpiredMfa = await rpc<{ code?: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Stale Expired MFA', scopes: ['email:read'] },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS - 600 },
+    );
+    expect(staleExpiredMfa.status).toBe(403);
+    expect(staleExpiredMfa.body).toMatchObject({ code: 'STEP_UP_REQUIRED' });
+
+    const freshMfaCreated = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Fresh MFA Key', scopes: ['email:read'] },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS },
+    );
+    expect(freshMfaCreated.status).toBe(200);
+
+    const revokedImmediate = await rpc<{ id: string; revokedAt: string | null }>(
+      'org/apiKeys/revoke',
+      owner,
+      { apiKeyId: freshMfaCreated.body.apiKey.id },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: nowS - 600 },
+    );
+    expect(revokedImmediate.status).toBe(200);
+    expect(revokedImmediate.body.revokedAt).toBeTruthy();
+
+    // Revoked key is immediately rejected with 401.
+    const revokedAuthRes = await apiGet(
+      `/api/v1/email/messages/${randomUUID()}`,
+      `Bearer ${freshMfaCreated.body.secret}`,
+    );
+    expect(revokedAuthRes.status).toBe(401);
+    expect(revokedAuthRes.headers.get('www-authenticate')).toBe('Bearer');
+    assertNoStoreHeaders(revokedAuthRes);
+  });
+
+  it('rejects query credentials, bad/expired tokens, wrong scopes, disabled app, and unentitled orgs cleanly', async () => {
+    for (const q of ['token=abc', 'api_key=abc', 'apiKey=abc', 'access_token=abc', 'key=abc']) {
+      const res = await apiGet(`/api/v1/email/messages/${randomUUID()}?${q}`, `Bearer ${fullScopeSecret}`);
+      expect(res.status).toBe(400);
+      assertNoStoreHeaders(res);
+      expect(await res.json()).toMatchObject({ code: 'EMAIL_QUERY_TOKEN_FORBIDDEN' });
+    }
+
+    for (const badAuth of [undefined, 'Basic abc', 'Bearer ludy_sk_not_email_key', `Bearer ludy_ak_${'A'.repeat(43)}`]) {
+      const res = await apiGet(`/api/v1/email/messages/${randomUUID()}`, badAuth);
+      expect(res.status).toBe(401);
+      expect(res.headers.get('www-authenticate')).toBe('Bearer');
+      assertNoStoreHeaders(res);
+    }
+
+    // Scope separation: email:read cannot send, email:send cannot read.
+    const readTryingSend = await apiPost(
+      '/api/v1/email/send',
+      { to: 'buyer@example.com', subject: 'Scope test', text: 'Should fail' },
+      { bearer: `Bearer ${readOnlySecret}`, idempotencyKey: 'scope-send-1' },
+    );
+    expect(readTryingSend.status).toBe(403);
+    assertNoStoreHeaders(readTryingSend);
+
+    const sendTryingRead = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${sendOnlySecret}`);
+    expect(sendTryingRead.status).toBe(403);
+    assertNoStoreHeaders(sendTryingRead);
+
+    // Unentitled billing -> opaque 404.
+    const unentitledRes = await apiGet(
+      `/api/v1/email/messages/${randomUUID()}`,
+      `Bearer ${fullScopeSecret}`,
+      appUnentitled,
+    );
+    expect(unentitledRes.status).toBe(404);
+    assertNoStoreHeaders(unentitledRes);
+
+    // App off -> opaque 404 without updating last_used_at.
+    const tempKeyRes = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'App Off Check Key', scopes: ['email:read'] },
+    );
+    expect(tempKeyRes.status).toBe(200);
+
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.tenant
+            SET apps_off = ARRAY['email']::text[],
+                apps_version = apps_version + 1
+          WHERE org_id = $1`,
+        [orgA.orgId],
+      ),
+    );
+    try {
+      const appOffRes = await apiGet(
+        `/api/v1/email/messages/${randomUUID()}`,
+        `Bearer ${tempKeyRes.body.secret}`,
+      );
+      expect(appOffRes.status).toBe(404);
+      assertNoStoreHeaders(appOffRes);
+
+      const lastUsed = await admin(async (c) =>
+        (
+          await c.query<{ last_used_at: Date | null }>(
+            'SELECT last_used_at FROM ludy_kernel.api_key WHERE org_id = $1 AND id = $2',
+            [orgA.orgId, tempKeyRes.body.apiKey.id],
+          )
+        ).rows[0]?.last_used_at,
+      );
+      expect(lastUsed).toBeNull();
+    } finally {
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_kernel.tenant
+              SET apps_off = '{}'::text[],
+                  apps_version = apps_version + 1
+            WHERE org_id = $1`,
+          [orgA.orgId],
+        ),
+      );
+    }
+
+    // Expired key -> 401.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.api_key SET expires_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, tempKeyRes.body.apiKey.id],
+      ),
+    );
+    const expiredRes = await apiGet(
+      `/api/v1/email/messages/${randomUUID()}`,
+      `Bearer ${tempKeyRes.body.secret}`,
+    );
+    expect(expiredRes.status).toBe(401);
+  });
+
+  it('enforces templates, linting, verified domain policy, idempotency, worker escaping, suppression, daily cap, and tenant isolation', async () => {
+    // 1. Missing Idempotency-Key -> 400.
+    const missingIdem = await apiPost(
+      '/api/v1/email/send',
+      { to: 'customer@example.com', subject: 'Hello', text: 'Order confirmed.' },
+      { bearer: `Bearer ${fullScopeSecret}` },
+    );
+    expect(missingIdem.status).toBe(400);
+    expect(await missingIdem.json()).toMatchObject({ code: 'IDEMPOTENCY_KEY_REQUIRED' });
+
+    // 2. Raw HTML forbidden -> 422 RAW_HTML_FORBIDDEN.
+    const rawHtmlRes = await apiPost(
+      '/api/v1/email/send',
+      { to: 'customer@example.com', subject: 'Bad', html: '<p>raw</p>' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'raw-html-1' },
+    );
+    expect(rawHtmlRes.status).toBe(422);
+    expect(await rawHtmlRes.json()).toMatchObject({ code: 'RAW_HTML_FORBIDDEN' });
+
+    // 3. Unsafe URL and promotional blocks rejected on transactional API.
+    const unsafeUrlRes = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'customer@example.com',
+        subject: 'Action required',
+        blocks: [{ type: 'button', label: 'Verify', url: 'javascript:alert(1)' }],
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'unsafe-url-1' },
+    );
+    expect(unsafeUrlRes.status).toBe(422);
+    expect(await unsafeUrlRes.json()).toMatchObject({ code: 'UNSAFE_URL' });
+
+    const placeholderUrlRes = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'customer@example.com',
+        subject: 'Action required',
+        blocks: [{ type: 'button', label: 'Verify', url: '{{verify_url}}' }],
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'placeholder-url-1' },
+    );
+    expect(placeholderUrlRes.status).toBe(422);
+    expect(await placeholderUrlRes.json()).toMatchObject({ code: 'UNSAFE_URL' });
+
+    const promoBlockRes = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'customer@example.com',
+        subject: 'Receipt',
+        blocks: [
+          { type: 'text', text: 'Thanks for your order.', tone: 'normal' },
+          { type: 'promo', title: 'Flash sale', body: '50% off today' },
+        ],
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'promo-block-1' },
+    );
+    expect(promoBlockRes.status).toBe(422);
+    expect(await promoBlockRes.json()).toMatchObject({ code: 'PROMOTIONAL_IN_TRANSACTIONAL' });
+
+    // 4. Production deployment without a verified org sender domain -> 422 SENDER_DOMAIN_REQUIRED.
+    const prodNoDomain = await apiPost(
+      '/api/v1/email/send',
+      { to: 'customer@example.com', subject: 'Prod check', text: 'Hello from prod' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'prod-nodomain-1', targetApp: appProd },
+    );
+    expect(prodNoDomain.status).toBe(422);
+    expect(await prodNoDomain.json()).toMatchObject({ code: 'SENDER_DOMAIN_REQUIRED' });
+
+    // 5. Local SMTP fallback queues a transactional mail_message and deduplicates via Idempotency-Key.
+    // Literal {{keep_me}} tokens in inline text must survive worker rendering without double substitution.
+    const inlinePayload = {
+      to: 'customer@example.com',
+      subject: 'Order #1001 confirmed',
+      text: 'Your order #1001 has been confirmed. Ref {{keep_me}}.',
+      replyTo: 'support@acme-test.example',
+    };
+    const sent1 = await apiPost('/api/v1/email/send', inlinePayload, {
+      bearer: `Bearer ${fullScopeSecret}`,
+      idempotencyKey: 'idem-order-1001',
+    });
+    expect(sent1.status).toBe(202);
+    assertNoStoreHeaders(sent1);
+    expect(sent1.headers.get('idempotency-replayed')).toBeNull();
+    const body1 = (await sent1.json()) as { messageId: string; status: string; suppressed: boolean; queuedAt: string };
+    expect(body1.status).toBe('queued');
+    expect(body1.suppressed).toBe(false);
+    expect(body1.messageId).toBeTruthy();
+
+    const inlineQueuedRow = await admin(async (c) =>
+      (
+        await c.query<{ subject: string; payload: Record<string, unknown> }>(
+          'SELECT subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, body1.messageId],
+        )
+      ).rows[0]!,
+    );
+    const inlineRendered = await emailApiV1MailTemplate.render({
+      orgId: orgA.orgId,
+      messageId: body1.messageId,
+      subject: inlineQueuedRow.subject,
+      payload: inlineQueuedRow.payload,
+      publicUrl: 'http://localhost:3000',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: async () => {
+        throw new Error('Unexpected execute call during inline API v1 template render');
+      },
+    });
+    expect(inlineRendered).not.toBeNull();
+    expect(inlineRendered!.text).toContain('Ref {{keep_me}}.');
+    expect(inlineRendered!.html).toContain('Ref {{keep_me}}.');
+
+    // Exact replay -> 202 + Idempotency-Replayed: true + same messageId.
+    const replay1 = await apiPost('/api/v1/email/send', inlinePayload, {
+      bearer: `Bearer ${fullScopeSecret}`,
+      idempotencyKey: 'idem-order-1001',
+    });
+    expect(replay1.status).toBe(202);
+    expect(replay1.headers.get('idempotency-replayed')).toBe('true');
+    const replayBody1 = (await replay1.json()) as { messageId: string };
+    expect(replayBody1.messageId).toBe(body1.messageId);
+
+    // Conflicting payload with same Idempotency-Key -> 409 IDEMPOTENCY_CONFLICT.
+    const conflict1 = await apiPost(
+      '/api/v1/email/send',
+      { ...inlinePayload, subject: 'Different subject' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'idem-order-1001' },
+    );
+    expect(conflict1.status).toBe(409);
+    expect(await conflict1.json()).toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+
+    // 6. Custom transactional template (`api_slug`): unpublished -> 422, published -> 202 with variable escaping.
+    const createdTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        apiSlug: 'order-receipt',
+        locale: 'en',
+        name: 'Order receipt API',
+        subject: 'Receipt {{order_code}} for {{customer_name}}',
+        preheader: 'Total {{amount}}',
+        blocks: [
+          { type: 'heading', text: 'Hi {{customer_name}}', level: 1 },
+          { type: 'text', text: 'Order {{order_code}} total {{amount}}.', tone: 'normal' },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const unpublishedSend = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'buyer@example.com',
+        templateSlug: 'order-receipt',
+        variables: { order_code: 'ORD-9', customer_name: 'An', amount: '500000 VND' },
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'tpl-unpub-1' },
+    );
+    expect(unpublishedSend.status).toBe(422);
+    expect(await unpublishedSend.json()).toMatchObject({ code: 'EMAIL_TEMPLATE_NOT_PUBLISHED' });
+
+    await runtime.execute(
+      'email.template.publish',
+      { id: createdTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    // Custom API template whose body consists solely of a custom {{var}} must publish without CHECK violation.
+    const varOnlyTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        apiSlug: 'var-only-notice',
+        locale: 'en',
+        name: 'Var-only notice',
+        subject: '{{headline}}',
+        preheader: '',
+        blocks: [{ type: 'text', text: '{{only_var}}', tone: 'normal' }],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.template.publish',
+      { id: varOnlyTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    // Seed a verified sender domain for Org A (starts pending per b_sender_domain_guard, then verified)
+    // and verify production send uses `<fromLocalPart>@<verifiedDomain>`.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, 'mail.acme-test.example', 'pending', $2, 'ludy1', $3, $4)`,
+        [orgA.orgId, 'a'.repeat(32), 'A'.repeat(128), owner.userId],
+      );
+      await c.query('ALTER TABLE ludy_email.sender_domain DISABLE TRIGGER b_sender_domain_guard');
+      try {
+        await c.query(
+          `UPDATE ludy_email.sender_domain
+              SET status = 'verified',
+                  txt_ok = true,
+                  spf_ok = true,
+                  dkim_ok = true,
+                  dmarc_present = true,
+                  verified_at = now(),
+                  checked_at = now()
+            WHERE org_id = $1 AND domain = 'mail.acme-test.example'`,
+          [orgA.orgId],
+        );
+      } finally {
+        await c.query('ALTER TABLE ludy_email.sender_domain ENABLE ALWAYS TRIGGER b_sender_domain_guard');
+      }
+    });
+
+    const tplSent = await apiPost(
+      '/api/v1/email/send',
+      {
+        to: 'buyer@example.com',
+        fromLocalPart: 'billing',
+        fromName: 'Acme Billing',
+        templateSlug: 'order-receipt',
+        variables: {
+          order_code: 'ORD-42',
+          customer_name: '<script>alert("xss")</script>',
+          amount: '1,250,000 VND',
+        },
+      },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'tpl-prod-1', targetApp: appProd },
+    );
+    expect(tplSent.status).toBe(202);
+    const tplBody = (await tplSent.json()) as { messageId: string; status: string };
+    expect(tplBody.status).toBe('queued');
+
+    // Verify stored mail_message row and deterministic HTML-escaped worker rendering.
+    const queuedRow = await admin(async (c) =>
+      (
+        await c.query<{
+          source: string;
+          template_key: string;
+          subject: string;
+          payload: Record<string, unknown>;
+        }>(
+          'SELECT source, template_key, subject, payload FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2',
+          [orgA.orgId, tplBody.messageId],
+        )
+      ).rows[0]!,
+    );
+    expect(queuedRow.source).toBe('email.api_v1');
+    expect(queuedRow.template_key).toBe(EMAIL_API_V1_TEMPLATE);
+    expect(queuedRow.payload.fromAddress).toBe('billing@mail.acme-test.example');
+    expect(queuedRow.payload.fromName).toBe('Acme Billing');
+
+    const rendered = await emailApiV1MailTemplate.render({
+      orgId: orgA.orgId,
+      messageId: tplBody.messageId,
+      subject: queuedRow.subject,
+      payload: queuedRow.payload,
+      publicUrl: 'https://api.example.com',
+      inboundAddress: null,
+      brand: 'Ludy',
+      execute: async () => {
+        throw new Error('Unexpected execute call during API v1 template render');
+      },
+    });
+    expect(rendered).not.toBeNull();
+    expect(rendered!.fromAddress).toBe('billing@mail.acme-test.example');
+    expect(rendered!.html).not.toContain('<script>');
+    expect(rendered!.html).toContain('&lt;script&gt;');
+    expect(rendered!.text).toContain('ORD-42');
+
+    // 7. Suppressed recipient returns 202 { status: 'suppressed', suppressed: true } without consuming daily cap.
+    const suppressedEmail = 'bounced@example.com';
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+         VALUES ($1, ludy_kernel.mail_address_hash($2), 'all', 'hard_bounce')`,
+        [orgA.orgId, suppressedEmail],
+      ),
+    );
+
+    const usageBeforeSuppressed = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT COALESCE(SUM(sent_count), 0)::text AS n FROM ludy_email.api_daily_usage WHERE org_id = $1`,
+            [orgA.orgId],
+          )
+        ).rows[0]!.n,
+      ),
+    );
+    expect(usageBeforeSuppressed).toBe(2);
+
+    const suppRes = await apiPost(
+      '/api/v1/email/send',
+      { to: suppressedEmail, subject: 'Suppressed check', text: 'Should be suppressed' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'supp-1' },
+    );
+    expect(suppRes.status).toBe(202);
+    expect(await suppRes.json()).toMatchObject({ status: 'suppressed', suppressed: true });
+
+    const usageAfterSuppressed = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ n: string }>(
+            `SELECT COALESCE(SUM(sent_count), 0)::text AS n FROM ludy_email.api_daily_usage WHERE org_id = $1`,
+            [orgA.orgId],
+          )
+        ).rows[0]!.n,
+      ),
+    );
+    expect(usageAfterSuppressed).toBe(2);
+
+    // 8. Per-org daily send cap: lower cap to 3 -> 3rd send succeeds, 4th send returns 429 DAILY_CAP_EXCEEDED.
+    await runtime.execute(
+      'email.marketing_setting.update',
+      { apiDailySendCap: 3 },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const capOk = await apiPost(
+      '/api/v1/email/send',
+      { to: 'cap3@example.com', templateId: createdTpl.id, variables: { order_code: 'ORD-43', customer_name: 'Binh', amount: '100 VND' } },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'cap-3' },
+    );
+    expect(capOk.status).toBe(202);
+
+    const capExceeded = await apiPost(
+      '/api/v1/email/send',
+      { to: 'cap4@example.com', subject: 'Over cap', text: 'Should be 429' },
+      { bearer: `Bearer ${fullScopeSecret}`, idempotencyKey: 'cap-4' },
+    );
+    expect(capExceeded.status).toBe(429);
+    expect(capExceeded.headers.get('retry-after')).toBeTruthy();
+    expect(await capExceeded.json()).toMatchObject({ code: 'DAILY_CAP_EXCEEDED' });
+
+    // 9. GET /api/v1/email/messages/:id returns status + events for owning org's email.api_v1 row only.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.mail_event (org_id, message_id, provider, provider_event_id, kind, occurred_at, detail)
+         VALUES ($1, $2, 'resend', 'evt-delivered-1', 'delivered', now(), '{}'::jsonb)`,
+        [orgA.orgId, tplBody.messageId],
+      ),
+    );
+
+    const statusOk = await apiGet(`/api/v1/email/messages/${tplBody.messageId}`, `Bearer ${readOnlySecret}`);
+    expect(statusOk.status).toBe(200);
+    assertNoStoreHeaders(statusOk);
+    const statusBody = (await statusOk.json()) as {
+      message: { id: string; status: string; events: Array<{ kind: string; occurredAt: string }> };
+    };
+    expect(statusBody.message.id).toBe(tplBody.messageId);
+    expect(statusBody.message.status).toBe('queued');
+    expect(statusBody.message.events).toHaveLength(1);
+    expect(statusBody.message.events[0]!.kind).toBe('delivered');
+
+    // Cross-tenant isolation: Org B key cannot read Org A's message.
+    const crossTenant = await apiGet(`/api/v1/email/messages/${tplBody.messageId}`, `Bearer ${orgBFullSecret}`);
+    expect(crossTenant.status).toBe(404);
+
+    // Invalid UUID and unknown UUID -> 404.
+    expect((await apiGet('/api/v1/email/messages/not-a-uuid', `Bearer ${readOnlySecret}`)).status).toBe(404);
+    expect((await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`)).status).toBe(404);
+
+    // Non-email.api_v1 mail_message in same org -> 404 (cannot inspect internal auth/sign mail).
+    const internalMsgId = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.mail_message (
+             org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status
+           )
+           VALUES ($1, 'transactional', 'sign.envelope.send', 'sign.invite', 'internal@example.com',
+                   ludy_kernel.mail_address_hash('internal@example.com'), 'Internal invite', '{}'::jsonb,
+                   '<' || gen_random_uuid()::text || '@ludy.local>', 'queued')
+           RETURNING id`,
+          [orgA.orgId],
+        )
+      ).rows[0]!.id,
+    );
+    expect((await apiGet(`/api/v1/email/messages/${internalMsgId}`, `Bearer ${readOnlySecret}`)).status).toBe(404);
+  });
+
+  it('enforces per-key and per-IP rate limits and cleans up api_key + api_daily_usage on org_purge', async () => {
+    const k1 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightRate, '198.51.100.71');
+    expect(k1.status).toBe(404);
+    const k2 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightRate, '198.51.100.71');
+    expect(k2.status).toBe(429);
+    expect(k2.headers.get('retry-after')).toBeTruthy();
+    expect(await k2.json()).toMatchObject({ code: 'RATE_LIMITED' });
+
+    const ip1 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightIp, '198.51.100.72');
+    expect(ip1.status).toBe(404);
+    const ip2 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightIp, '198.51.100.72');
+    expect(ip2.status).toBe(429);
+    expect(ip2.headers.get('retry-after')).toBeTruthy();
+
+    // Verify ludy_kernel.org_purge cleanly deletes an org holding ludy_kernel.api_key and ludy_email.api_daily_usage rows.
+    const purgeOrg = await createOrg(runtime, asUser(owner), 'Cong ty Purge Email API');
+    const purgeKey = await rpc<{ apiKey: { id: string }; secret: string }>(
+      'org/apiKeys/create',
+      owner,
+      { name: 'Purge Key', scopes: ['email:send'] },
+      purgeOrg.slug,
+    );
+    expect(purgeKey.status).toBe(200);
+
+    const purgeSend = await apiPost(
+      '/api/v1/email/send',
+      { to: 'purge@example.com', subject: 'Purge usage seed', text: 'Seed daily usage row' },
+      { bearer: `Bearer ${purgeKey.body.secret}`, idempotencyKey: 'purge-seed-1' },
+    );
+    expect(purgeSend.status).toBe(202);
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1", [purgeOrg.orgId]);
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}'::jsonb)`,
+        [
+          purgeOrg.orgId,
+          new Date(Date.now() - 40 * dayMs),
+          owner.userId,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await c.query('COMMIT');
+    });
+
+    const purgeLogs: string[] = [];
+    const purgeCode = await runOrgPurge(
+      { runtime: workerRuntime, minDays: 30, log: (l) => purgeLogs.push(l), error: (l) => purgeLogs.push(l) },
+      [purgeOrg.orgId, '--reason', 'Owner offboarded email api v1 test org'],
+    );
+    expect(purgeCode, purgeLogs.join('\n')).toBe(0);
+
+    const remaining = await admin(async (c) => {
+      const keys = Number(
+        (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.api_key WHERE org_id = $1', [purgeOrg.orgId]))
+          .rows[0]!.n,
+      );
+      const usage = Number(
+        (
+          await c.query<{ n: string }>(
+            'SELECT count(*)::text AS n FROM ludy_email.api_daily_usage WHERE org_id = $1',
+            [purgeOrg.orgId],
+          )
+        ).rows[0]!.n,
+      );
+      return { keys, usage };
+    });
+    expect(remaining).toEqual({ keys: 0, usage: 0 });
+  });
+});
