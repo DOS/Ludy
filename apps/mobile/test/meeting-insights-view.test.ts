@@ -970,7 +970,10 @@ describe('MeetingInsightsView hardening (#10742)', () => {
   it('detects loadWeekQuery auth revocation, clears drafts/feedback/cache, and scopes remove invalidations by userId', async () => {
     const mock = makeFullMockClient({
       remove: async () => {
-        throw Object.assign(new Error('Not found'), { status: 404, code: 'NOT_FOUND' });
+        throw Object.assign(new Error('Not found'), {
+          status: 404,
+          code: 'TRACKER_TERM_NOT_FOUND',
+        });
       },
     });
     runtimeMock.client = mock.client;

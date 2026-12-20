@@ -100,16 +100,34 @@ type QueryReasonError = Error & {
 
 const TRACKER_INPUT_MAX_RAW_UNITS = 1024;
 const TRACKER_INPUT_MAX_CODE_POINTS = TRACKER_TERM_MAX_LENGTH * 3;
+const TRACKER_INPUT_MAX_TRAILING_MARKS = 8;
+
+function takeCodePoints(input: string, maxCodePoints: number, maxTrailingMarks = 0): string {
+  let count = 0;
+  let trailingMarks = 0;
+  let endIndex = 0;
+  for (const ch of input) {
+    if (count >= maxCodePoints) {
+      if (trailingMarks < maxTrailingMarks && /\p{M}/u.test(ch)) {
+        trailingMarks += 1;
+        endIndex += ch.length;
+        continue;
+      }
+      break;
+    }
+    count += 1;
+    endIndex += ch.length;
+  }
+  return endIndex === input.length ? input : input.slice(0, endIndex);
+}
 
 export function normalizeTrackerInput(raw: string): string {
   const boundedRaw =
     raw.length > TRACKER_INPUT_MAX_RAW_UNITS
-      ? Array.from(raw).slice(0, TRACKER_INPUT_MAX_RAW_UNITS).join('')
+      ? takeCodePoints(raw, TRACKER_INPUT_MAX_RAW_UNITS, TRACKER_INPUT_MAX_TRAILING_MARKS)
       : raw;
   const nfc = boundedRaw.normalize('NFC');
-  const codePoints = Array.from(nfc);
-  if (codePoints.length <= TRACKER_INPUT_MAX_CODE_POINTS) return nfc;
-  return codePoints.slice(0, TRACKER_INPUT_MAX_CODE_POINTS).join('');
+  return takeCodePoints(nfc, TRACKER_INPUT_MAX_CODE_POINTS);
 }
 
 function formatWeekOffsetLabel(weeksBack: number): string {
