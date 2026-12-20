@@ -17,7 +17,7 @@ import {
 import type { Database } from '@ludy/db';
 import { zIntakeApproveBatchInput, zIntakeBatchSpotCheck } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext } from '@ludy/kernel-runtime';
-import { approveIntakeBatch, buildIntakeApproveBatchAuditDetail } from '../src/intake.ts';
+import { approveIntakeBatch } from '../src/intake.ts';
 
 const ORG_ID = '11111111-1111-4111-8111-000000000001';
 const ENTITY_ID = '11111111-1111-4111-8111-000000000002';
@@ -395,45 +395,5 @@ describe('finance.intake.approve_batch spot-check enforcement and audit trail (#
       ).toHaveLength(0);
       expect(audits, tc.label).toHaveLength(0);
     }
-  });
-
-  it('builds clean audit detail objects with and without spot-check metadata', () => {
-    const ids = makeItemIds(2);
-    expect(
-      buildIntakeApproveBatchAuditDetail({
-        batchId: BATCH_ID,
-        approvedCount: 2,
-        batchCompleted: false,
-        spotCheck: null,
-      }),
-    ).toEqual({
-      entity_type: 'finance.intake_batch',
-      batch_id: BATCH_ID,
-      approved_count: 2,
-      batch_completed: false,
-    });
-
-    expect(
-      buildIntakeApproveBatchAuditDetail({
-        batchId: BATCH_ID,
-        approvedCount: 2,
-        batchCompleted: true,
-        spotCheck: {
-          spotCheckedIds: [ids[0]!],
-          spotCheckSampleSize: 1,
-          spotCheckTotalCount: 2,
-          spotCheckSampleRate: '0.20',
-        },
-      }),
-    ).toEqual({
-      entity_type: 'finance.intake_batch',
-      batch_id: BATCH_ID,
-      approved_count: 2,
-      batch_completed: true,
-      spotCheckedIds: [ids[0]!],
-      spotCheckSampleSize: 1,
-      spotCheckTotalCount: 2,
-      spotCheckSampleRate: '0.20',
-    });
   });
 });

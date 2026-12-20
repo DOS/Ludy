@@ -646,28 +646,6 @@ export const reclassifyIntakeItem = defineCommand({
   },
 });
 
-export function buildIntakeApproveBatchAuditDetail(params: {
-  batchId: string;
-  approvedCount: number;
-  batchCompleted: boolean;
-  spotCheck: BatchSpotCheckAuditRecord | null;
-}): Record<string, unknown> {
-  return {
-    entity_type: 'finance.intake_batch',
-    batch_id: params.batchId,
-    approved_count: params.approvedCount,
-    batch_completed: params.batchCompleted,
-    ...(params.spotCheck
-      ? {
-          spotCheckedIds: params.spotCheck.spotCheckedIds,
-          spotCheckSampleSize: params.spotCheck.spotCheckSampleSize,
-          spotCheckTotalCount: params.spotCheck.spotCheckTotalCount,
-          spotCheckSampleRate: params.spotCheck.spotCheckSampleRate,
-        }
-      : {}),
-  };
-}
-
 export const approveIntakeBatch = defineCommand({
   name: 'finance.intake.approve_batch',
   risk: 'R1',
@@ -816,14 +794,20 @@ export const approveIntakeBatch = defineCommand({
     }
 
     const batchCompleted = !remaining && approvedIds.length > 0;
-    ctx.audit(
-      buildIntakeApproveBatchAuditDetail({
-        batchId: batch.id,
-        approvedCount: approvedIds.length,
-        batchCompleted,
-        spotCheck: validatedSpotCheck,
-      }),
-    );
+    ctx.audit({
+      entity_type: 'finance.intake_batch',
+      batch_id: batch.id,
+      approved_count: approvedIds.length,
+      batch_completed: batchCompleted,
+      ...(validatedSpotCheck
+        ? {
+            spotCheckedIds: validatedSpotCheck.spotCheckedIds,
+            spotCheckSampleSize: validatedSpotCheck.spotCheckSampleSize,
+            spotCheckTotalCount: validatedSpotCheck.spotCheckTotalCount,
+            spotCheckSampleRate: validatedSpotCheck.spotCheckSampleRate,
+          }
+        : {}),
+    });
 
     return {
       batchId: batch.id,
