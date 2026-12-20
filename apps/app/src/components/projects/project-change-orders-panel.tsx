@@ -41,6 +41,7 @@ import {
   ProjectChangeOrderSendDialog,
   type ChangeOrderDialogProject,
 } from './project-change-order-dialogs.tsx';
+import { ProjectChangeOrderVyCard } from './project-change-order-vy-card.tsx';
 
 export interface ProjectChangeOrdersPanelProps {
   slug?: string | undefined;
@@ -305,9 +306,24 @@ export function ProjectChangeOrdersPanel({
         )}
       </div>
 
-      {vyDrafterSlot && (
-        <div data-testid="project-change-orders-vy-slot">{vyDrafterSlot}</div>
-      )}
+      {(() => {
+        const resolvedVySlot =
+          vyDrafterSlot !== undefined
+            ? vyDrafterSlot
+            : effectiveCanManage
+              ? (
+                  <ProjectChangeOrderVyCard
+                    projectId={projectId}
+                    currency={currency}
+                    limitReached={limitReached}
+                    onDraftSaved={invalidateProjectChangeOrderQueries}
+                  />
+                )
+              : null;
+        return resolvedVySlot ? (
+          <div data-testid="project-change-orders-vy-slot">{resolvedVySlot}</div>
+        ) : null;
+      })()}
 
       {!moneyVisible && data && (
         <p className="text-xs text-muted-foreground" data-testid="project-change-orders-redacted-hint">

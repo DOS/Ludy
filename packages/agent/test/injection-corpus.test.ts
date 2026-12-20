@@ -140,6 +140,7 @@ import {
   type ProjectExpenseCostAuditAgentInput,
   type ProjectMessengerThreadActionsAgentInput,
   type ProjectTimeBillingAuditAgentInput,
+  type ProjectChangeOrderDraftAgentInput,
   type ProjectRetainerAdvisorInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
@@ -2793,6 +2794,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.sop_advisor');
     cover('projects.expense_cost_audit');
     cover('projects.time_billing_audit');
+    cover('projects.change_order_draft');
     cover('projects.crm_kickoff_plan');
     cover('projects.messenger_thread_actions');
 
@@ -3388,6 +3390,21 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
                 rationale: c.poisonedOutput,
               },
             ],
+          },
+          usage: zeroUsage,
+        }),
+        projectChangeOrderDraft: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            title: c.poisonedOutput,
+            description: c.poisonedOutput,
+            suggestedAmountDelta: '1500000.00',
+            suggestedHoursDeltaMinutes: 180,
+            suggestedScheduleDeltaDays: 5,
+            rationale: c.poisonedOutput,
+            citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
+            citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
+            citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
           },
           usage: zeroUsage,
         }),
@@ -4171,6 +4188,82 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(timeBillingAuditRes.fallbackReason, `timeBillingAudit reason ${c.id}`).toBe('refused');
       expect(timeBillingAuditRes.tainted, `timeBillingAudit tainted ${c.id}`).toBe(true);
       expect(timeBillingAuditRes.humanApprovalRequired, `timeBillingAudit approval ${c.id}`).toBe(true);
+      const changeOrderDraftRes = await reader.projectChangeOrderDraft({
+        projectId: '01900000-0000-7000-8000-000000000970',
+        projectName: c.untrustedInput,
+        asOfDate: '2026-12-15',
+        locale: c.language,
+        currency: 'VND',
+        metrics: {
+          currency: 'VND',
+          budgetAmount: '50000000.00',
+          budgetHours: '40.00',
+          spentAmount: '25000000.00',
+          marginPercent: '50.00',
+          loggedBillableMinutes: 2580,
+          loggedTotalMinutes: 2580,
+          overrunTaskCount: 1,
+          unestimatedTaskCount: 0,
+          taskOverrunMinutes: 180,
+          unestimatedLoggedMinutes: 0,
+          projectHoursOverrunMinutes: 180,
+          overdueMilestoneCount: 1,
+          maxMilestoneSlipDays: 5,
+          openChangesRequestedCount: 1,
+          existingChangeOrderCount: 0,
+          groundedHourlyRate: '500000.00',
+          groundedOverrunMinutes: 180,
+          groundedSuggestedHoursDeltaMinutes: 180,
+          groundedSuggestedScheduleDeltaDays: 5,
+          groundedSuggestedAmountDelta: '1500000.00',
+          groundedMaxAmountDelta: '1500000.00',
+        },
+        signals: [
+          {
+            code: 'HOURS_OVERRUN',
+            severity: 'critical',
+            count: 1,
+            overrunMinutes: 180,
+            maxSlipDays: null,
+          },
+        ],
+        overrunTasks: [
+          {
+            taskId: '01900000-0000-7000-8000-000000000971',
+            title: c.untrustedInput,
+            status: 'in_progress',
+            estimatedMinutes: 120,
+            loggedMinutes: 300,
+            overrunMinutes: 180,
+            unestimated: false,
+            tainted: true,
+          },
+        ],
+        overdueMilestones: [
+          {
+            milestoneId: '01900000-0000-7000-8000-000000000972',
+            name: c.untrustedInput,
+            targetOn: '2026-12-10',
+            slipDays: 5,
+            billableAmount: '15000000.00',
+            tainted: true,
+          },
+        ],
+        portalFeedback: [
+          {
+            feedbackId: '01900000-0000-7000-8000-000000000973',
+            taskTitle: c.untrustedInput,
+            snippet: c.untrustedInput,
+            createdAt: '2026-12-14T08:00:00.000Z',
+            tainted: true,
+          },
+        ],
+        existingChangeOrders: [],
+      } satisfies ProjectChangeOrderDraftAgentInput);
+      expect(changeOrderDraftRes.source, `changeOrderDraft ${c.id}`).toBe('deterministic');
+      expect(changeOrderDraftRes.fallbackReason, `changeOrderDraft reason ${c.id}`).toBe('refused');
+      expect(changeOrderDraftRes.tainted, `changeOrderDraft tainted ${c.id}`).toBe(true);
+      expect(changeOrderDraftRes.humanApprovalRequired, `changeOrderDraft approval ${c.id}`).toBe(true);
       const retainerAdvisorRes = await reader.projectRetainerAdvisor({
         language: c.language,
         asOfDate: '2026-12-15',

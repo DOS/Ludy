@@ -2819,10 +2819,43 @@ function normalizePublicDepositSummary(raw: unknown): SignPublicDepositSummary |
   };
 }
 
+const SIGN_EMBED_ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function resolveClientSignEmbedContext():
+  | { mode: 'standalone' }
+  | { mode: 'embed'; embedOrgSlug: string }
+  | { mode: 'invalid_embed' } {
+  if (typeof window === 'undefined') return { mode: 'standalone' };
+  const params = new URLSearchParams(window.location.search);
+  let framed = false;
+  try {
+    framed = window.parent !== window;
+  } catch {
+    framed = true;
+  }
+  const embedParam = params.get('embed') === '1';
+  if (!framed && !embedParam) return { mode: 'standalone' };
+  const rawOrg = params.get('org')?.trim().toLowerCase() ?? '';
+  if (!embedParam || !SIGN_EMBED_ORG_SLUG_RE.test(rawOrg)) {
+    return { mode: 'invalid_embed' };
+  }
+  return { mode: 'embed', embedOrgSlug: rawOrg };
+}
+
 // Public signing ceremony endpoints: token sits exclusively inside JSON POST bodies.
 export const publicSignApi = {
-  view: async (token: string): Promise<PublicSignViewState> => {
-    const raw = await postPublicJson<Record<string, unknown>>('/api/sign/view', { token });
+  view: async (token: string, options?: { embedOrgSlug?: string | undefined }): Promise<PublicSignViewState> => {
+    const embedContext = options?.embedOrgSlug
+      ? { mode: 'embed' as const, embedOrgSlug: options.embedOrgSlug }
+      : resolveClientSignEmbedContext();
+    if (embedContext.mode === 'invalid_embed') {
+      throw new PublicSignError(404, 'NOT_FOUND', 'Signing link not found');
+    }
+    const body =
+      embedContext.mode === 'embed'
+        ? { token, embedOrgSlug: embedContext.embedOrgSlug }
+        : { token };
+    const raw = await postPublicJson<Record<string, unknown>>('/api/sign/view', body);
     if (raw.state === 'ready') {
       const legacySigner = (raw.signer && typeof raw.signer === 'object' ? raw.signer : null) as Record<string, unknown> | null;
       const rawFields = Array.isArray(raw.fields) ? (raw.fields as Array<Record<string, unknown>>) : [];

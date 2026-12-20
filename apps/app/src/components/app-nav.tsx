@@ -594,6 +594,7 @@ export function ShellNav({
         { key: 'topics', label: t('engageSidebar.emailTopics'), icon: 'declarations', search: { tab: 'topics' }, testId: 'sidebar-engage-email-topics' },
         { key: 'domains', label: t('engageSidebar.emailDomains'), icon: 'signVerify', search: { tab: 'domains' }, testId: 'sidebar-engage-email-domains' },
         { key: 'messages', label: t('engageSidebar.emailMessages'), icon: 'documents', search: { tab: 'messages' }, testId: 'sidebar-engage-email-messages' },
+        { key: 'api', label: t('engageSidebar.emailApi'), icon: 'reports', search: { tab: 'api' }, testId: 'sidebar-engage-email-api' },
       ];
       const hrPayrollItems: ReadonlyArray<{
         key: HrPayrollSubItem;

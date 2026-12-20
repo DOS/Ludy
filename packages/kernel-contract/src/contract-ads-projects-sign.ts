@@ -25,6 +25,8 @@ import {
   zProjectChangeOrderRecordInternalDecisionInput,
   zProjectChangeOrderSendToPortalInput,
   zProjectChangeOrderUpdateInput,
+  zProjectChangeOrderVyDraftInput,
+  zProjectChangeOrderVyDraftResult,
 } from './projects-change-orders.ts';
 import {
   zProjectCommsAttachmentDeleteInput,
@@ -752,6 +754,8 @@ import {
   zEmailAudienceList,
   zEmailAudienceListInput,
   zEmailAudienceMembersAddResult,
+  zEmailApiUsageOverviewInput,
+  zEmailApiUsageOverviewResult,
   zEmailAudienceMembersMutateCall,
   zEmailAudienceMembersRemoveResult,
   zEmailAudiencePreviewCountInput,
@@ -880,6 +884,7 @@ export const emailContract = {
   archiveTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplateSummary),
   deleteTemplate: oc.input(zEmailTemplateRefCall).output(z.strictObject({ deleted: z.literal(true) })),
   messages: oc.input(zEmailMessageListInput).output(zEmailMessageListResult),
+  apiUsageOverview: oc.input(zEmailApiUsageOverviewInput).output(zEmailApiUsageOverviewResult),
   revokeUnsubscribeToken: oc.input(zEmailUnsubscribeTokenRevokeCall).output(zEmailUnsubscribeTokenRevokeResult),
   audiences: oc.input(zEmailAudienceListInput).output(zEmailAudienceList),
   audience: oc.input(zEmailAudienceGetInput).output(zEmailAudienceDetail),
@@ -1888,6 +1893,9 @@ export const projectsContract = {
     cancel: oc
       .input(zProjectChangeOrderCancelInput.extend({ idempotencyKey: zId }))
       .output(zProjectChangeOrderMutateResult),
+    vyDraft: oc
+      .input(zProjectChangeOrderVyDraftInput)
+      .output(zProjectChangeOrderVyDraftResult),
   },
 };
 

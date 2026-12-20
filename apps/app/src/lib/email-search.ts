@@ -11,6 +11,7 @@ export const EMAIL_TABS = [
   'import',
   'domains',
   'messages',
+  'api',
 ] as const;
 
 export type EmailTab = (typeof EMAIL_TABS)[number];
