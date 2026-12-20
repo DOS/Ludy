@@ -1714,7 +1714,7 @@ export const notesVyWikiSopAuditInputs = defineQuery({
   }),
   access: WRITERS,
   handler: async (ctx, input): Promise<NotesWikiSopAuditInputs> => {
-    const userId = userOf(ctx.actor);
+    userOf(ctx.actor);
     if (!(await hasWholeOrgScope(ctx.trx))) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên phạm vi toàn tổ chức mới kiểm tra được Wiki & SOP dùng chung');
     }
@@ -1736,43 +1736,35 @@ export const notesVyWikiSopAuditInputs = defineQuery({
       notebookName = nb.name;
     }
 
-    // Evaluate org/member AI gate using the same checks as notesVyStatus without leaking private state.
+    // Evaluate org/module AI gate aligned 1:1 with RuntimeMeter's org + 'notes' module accounting
+    // (kernel.ai.budget.reserve_member / record_member use agent_id = null for shared-org @Vy advisors).
     let aiAllowed = false;
     let aiStopped = false;
     let aiBudgetSpent = false;
     if (ctx.installed(MODULE)) {
-      const [vyUseRes, agentRow] = await Promise.all([
-        sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx),
-        ctx.trx
-          .selectFrom('ludy_kernel.agent')
-          .select(['id', 'status'])
-          .where('org_id', '=', ctx.orgId)
-          .where('kind', '=', 'member_vy')
-          .where('member_user_id', '=', userId)
-          .executeTakeFirst(),
-      ]);
-      const vyEnabled = vyUseRes.rows[0]?.ok === true && (!agentRow || agentRow.status === 'active');
-      if (vyEnabled) {
-        aiAllowed = true;
-        const agentId = agentRow?.id ?? null;
-        const [stoppedRes, budgetRes] = await Promise.all([
-          sql<{ stopped: boolean }>`
-            SELECT ludy_kernel.global_kill_switch_on('ai') OR EXISTS (
+      const { rows } = await sql<{
+        vy_allowed: boolean;
+        ai_stopped: boolean;
+        budget_spent: boolean;
+      }>`
+        SELECT
+          ludy_kernel.ctx_vy_use() AS vy_allowed,
+          (
+            ludy_kernel.global_kill_switch_on('ai')
+            OR EXISTS (
               SELECT 1 FROM ludy_kernel.kill_switch k
                WHERE k.org_id = ${ctx.orgId}::uuid
                  AND k.released_at IS NULL
-                 AND (
-                   k.scope = 'org'
-                   OR (k.scope = 'module' AND k.target = ${MODULE})
-                   OR (${agentId}::uuid IS NOT NULL AND k.scope = 'agent' AND k.target = ${agentId}::text)
-                 )
-            ) AS stopped`.execute(ctx.trx),
-          sql<{ spent: boolean }>`
-            SELECT ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${MODULE}, ${agentId}::uuid) AS spent`
-            .execute(ctx.trx),
-        ]);
-        aiStopped = stoppedRes.rows[0]?.stopped === true;
-        aiBudgetSpent = budgetRes.rows[0]?.spent === true;
+                 AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = ${MODULE}))
+            )
+          ) AS ai_stopped,
+          ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, ${MODULE}, NULL::uuid) AS budget_spent`
+        .execute(ctx.trx);
+      const gate = rows[0];
+      if (gate?.vy_allowed === true) {
+        aiAllowed = true;
+        aiStopped = gate.ai_stopped === true;
+        aiBudgetSpent = gate.budget_spent === true;
       }
     }
 
@@ -1823,8 +1815,7 @@ export const notesVyWikiSopAuditInputs = defineQuery({
             .where('pn.visibility', '=', 'org')
             .where('pn.doc_kind', '=', 'sop')
             .where('pn.sop_status', '=', 'active')
-            .where('pn.deleted_at', 'is', null)
-            .where('pn.archived_at', 'is', null),
+            .where('pn.deleted_at', 'is', null),
         ),
       );
     }
@@ -1940,7 +1931,6 @@ export const notesVyWikiSopAuditInputs = defineQuery({
           .where('n.doc_kind', '=', 'sop')
           .where('n.sop_status', '=', 'active')
           .where('n.deleted_at', 'is', null)
-          .where('n.archived_at', 'is', null)
           .orderBy('i.position', 'asc')
           .orderBy('i.id', 'asc')
           .limit(NOTE_WIKI_SOP_AUDIT_PACKS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX)
