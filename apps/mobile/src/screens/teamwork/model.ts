@@ -48,7 +48,7 @@ export type TodayListApiResult = Awaited<ReturnType<LudyClient['today']['list']>
 export type PortfolioOverviewApiResult = Awaited<ReturnType<LudyClient['projects']['portfolioOverview']>>;
 export type PortalLinkListApiResult = Awaited<ReturnType<LudyClient['projects']['portal']['linkList']>>;
 
-export type TeamworkSubTab = 'my-work' | 'projects' | 'sop' | 'alerts' | 'quick-capture';
+export type TeamworkSubTab = 'my-work' | 'projects' | 'approvals' | 'sop' | 'alerts' | 'quick-capture';
 export type MyWorkSectionKey = CachedTodoDueGroup;
 
 export const MAX_PORTAL_ALERT_PROJECTS = 6;
