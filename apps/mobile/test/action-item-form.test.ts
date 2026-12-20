@@ -803,9 +803,11 @@ describe('ActionItemForm Requirement 2: sanitized labels, deduped attendees, and
     expect(chips[3]?.props['label']).not.toContain(USER_ORPHAN);
     expect(chips[3]?.props['selected']).toBe(true);
 
-    // User can clear the orphaned assignee by tapping Unassigned.
+    // User can clear the orphaned assignee by tapping Unassigned, or pick a normalized attendee ID.
     pressElement(chips[0]);
     expect(onChangeWhoUserId).toHaveBeenCalledWith(null);
+    pressElement(chips[1]);
+    expect(onChangeWhoUserId).toHaveBeenCalledWith(USER_1);
 
     driver.unmount();
   });

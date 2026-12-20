@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Accessible inline form for creating or editing a draft meeting action item on mobile (issue #9501, Slice 3i, #10554).
 
-import { useEffect, useMemo, useRef } from 'react';
-import { Text, TextInput, type TextInputInstance, View } from 'react-native';
+import { type ComponentRef, useEffect, useMemo, useRef } from 'react';
+import { Text, TextInput, View } from 'react-native';
 import { t } from '../../runtime.ts';
 import { Banner, Body, ChoiceChip, PrimaryButton, SecondaryButton } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
@@ -293,9 +293,9 @@ export function ActionItemForm(props: ActionItemFormProps) {
 
   const actionLockRef = useRef(false);
   const epochRef = useRef(0);
-  const whoInputRef = useRef<TextInputInstance | null>(null);
-  const whenInputRef = useRef<TextInputInstance | null>(null);
-  const whenDateInputRef = useRef<TextInputInstance | null>(null);
+  const whoInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const whenInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const whenDateInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
 
   const liveStateRef = useRef({
     busy,
