@@ -734,6 +734,49 @@ describe('SupplierVietQrSheet DOM flows (#10712)', () => {
     });
   });
 
+  it('clears QR data and refreshes queries when handover fails with terminal eligibility errors (e.g. cancelled or account changed)', async () => {
+    testState.handoverHandler = async () => {
+      throw Object.assign(new Error('Khoản chi không còn ở trạng thái đã duyệt'), {
+        code: 'SUPPLIER_PAYMENT_NOT_APPROVED',
+        status: 409,
+      });
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SupplierVietQrSheet open payment={BASE_PAYMENT} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushAsync();
+
+    const rootNode = container as unknown as FakeDomNode;
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-svg"]')).not.toBeNull();
+
+    const confirmBtn = rootNode.querySelector('[data-testid="supplier-vietqr-confirm-handover"]') as FakeDomNode | null;
+    await act(async () => {
+      confirmBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    await flushAsync();
+
+    // Invalidated QR and bank details must be wiped immediately so user cannot scan a cancelled/changed payment.
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-svg"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-account-number"]')).toBeNull();
+    expect(rootNode.querySelector('[data-testid="supplier-vietqr-error"]')?.textContent).toContain('không còn ở trạng thái đã duyệt');
+    expect(testState.invalidateCalls).toHaveLength(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
   it('copyTextWithFallback returns false cleanly when both Clipboard API and execCommand are unavailable', async () => {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
     delete (globalThis.document as unknown as Record<string, unknown>).execCommand;

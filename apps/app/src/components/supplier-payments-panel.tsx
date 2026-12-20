@@ -4,7 +4,6 @@
 // (by its id, never a holder, a number or an amount); a payment that already has a file asks for a confirmation before a second one is made, and that confirmation is audited.
 // An approved payment can be cancelled with a reason (#7272, finance.supplier_payment.cancel, R2); a payment stopped because the supplier's account changed is listed so it can be asked for again.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { QrCode } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SupplierPayment } from '@ludy/kernel-contract';
@@ -186,8 +185,7 @@ export function SupplierPaymentsPanel({ names, legalEntityId }: { names: Readonl
                     setVietQrTarget({ payment: p, supplierName: names.get(p.partyId) ?? '' });
                   }}
                 >
-                  <QrCode aria-hidden="true" className="size-4" />
-                  <span>{t('vietqr.open')}</span>
+                  {t('vietqr.open')}
                 </Button>
               )}
               <PaymentCancel

@@ -3,21 +3,19 @@
 // Non-custodial and 100% deterministic with AI off (zero AI buttons or coworker drawers per DESIGN.md 1.1 / #1210).
 // Sensitive bank/QR details are fetched imperatively via `client.supplierPayment.vietqr` (never stored in React Query cache)
 // and cleared immediately on close, payment switch, legal entity switch, or unmount.
-import { Check, Copy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SupplierPayment, SupplierPaymentVietQr } from '@ludy/kernel-contract';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { HEAVY_ICON_STROKE } from '@ludy/ui/components/icon-defaults';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import { scrollBehavior } from '../lib/media.ts';
 import { copyText } from '../lib/minutes-link.ts';
 import { safeQrSvgPath } from '../lib/qr-svg.ts';
 import { StepUpDialog } from './two-factor.tsx';
-import { CodeText, MoneyText, PeekSheet, Spinner } from './ui.tsx';
+import { CardSkeleton, CodeText, MoneyText, PeekSheet } from './ui.tsx';
 
 type BlockedKind = 'hold' | 'unsupported_bank' | 'currency';
 
@@ -27,7 +25,18 @@ type StepUpPending =
 
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left';
 
-export function errorCodeOf(error: unknown): string | null {
+// Server refusals meaning the payment or its pinned account is no longer eligible to pay:
+// hide the unsealed QR immediately and refresh the list rather than leaving stale bank details on screen.
+const TERMINAL_HANDOVER_CODES = new Set([
+  'SUPPLIER_PAYMENT_NOT_APPROVED',
+  'SUPPLIER_PAYMENT_ACCOUNT_CHANGED',
+  'SUPPLIER_PAYMENT_ACCOUNT_ERASED',
+  'SUPPLIER_PAYMENT_DOCUMENT',
+  'SUPPLIER_PAYMENT_AMOUNT_MISMATCH',
+  'SUPPLIER_PAYMENT_NOT_FOUND',
+]);
+
+function errorCodeOf(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
   const direct = (error as { code?: unknown }).code;
   if (typeof direct === 'string' && direct !== '') return direct;
@@ -119,35 +128,15 @@ function VietQrCopyRow({
   hintTestId?: string | undefined;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
-
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) clearTimeout(timerRef.current);
-    },
-    [],
-  );
 
   useEffect(() => {
     setStatus('idle');
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
   }, [value]);
 
   const handleCopy = async () => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
     const ok = await copyTextWithFallback(value, containerRef.current);
     setStatus(ok ? 'copied' : 'failed');
-    timerRef.current = setTimeout(() => {
-      setStatus('idle');
-      timerRef.current = null;
-    }, 2500);
   };
 
   return (
@@ -170,12 +159,7 @@ function VietQrCopyRow({
             void handleCopy();
           }}
         >
-          {status === 'copied' ? (
-            <Check aria-hidden="true" strokeWidth={HEAVY_ICON_STROKE} className="size-4 text-success" />
-          ) : (
-            <Copy aria-hidden="true" className="size-4" />
-          )}
-          <span>{status === 'copied' ? copiedLabel : copyLabel}</span>
+          {status === 'copied' ? copiedLabel : copyLabel}
         </Button>
       </div>
       {/* Live region lives outside the button so screen readers reliably announce copy outcomes. */}
@@ -196,7 +180,7 @@ function VietQrCopyRow({
   );
 }
 
-export interface SupplierVietQrSheetProps {
+interface SupplierVietQrSheetProps {
   open: boolean;
   payment: SupplierPayment | null;
   supplierName: string;
@@ -348,6 +332,17 @@ export function SupplierVietQrSheet({
         setBlockedKind(blocked);
         return;
       }
+      const code = errorCodeOf(error);
+      if (code !== null && TERMINAL_HANDOVER_CODES.has(code)) {
+        setVietQrData(null);
+        setLoadError(error);
+        try {
+          await queryClient.invalidateQueries({ queryKey: orpc.supplierPayment.key() });
+        } catch {
+          // Ignore cache refresh errors after clearing invalid QR data.
+        }
+        return;
+      }
       setHandoverError(error);
     } finally {
       if (mountedRef.current && requestSeqRef.current === seq) {
@@ -460,9 +455,11 @@ export function SupplierVietQrSheet({
         data-testid="supplier-vietqr-sheet"
       >
         {loading && (
-          <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/20 p-4" role="status" data-testid="supplier-vietqr-loading">
-            <Spinner />
-            <p className="text-sm text-muted-foreground">{t('loading')}</p>
+          <div className="space-y-3" data-testid="supplier-vietqr-loading">
+            <CardSkeleton />
+            <p className="text-xs text-muted-foreground" role="status" aria-live="polite">
+              {t('loading')}
+            </p>
           </div>
         )}
 
@@ -532,7 +529,7 @@ export function SupplierVietQrSheet({
             <Alert variant="destructive" data-testid="supplier-vietqr-error">
               <AlertDescription className="space-y-3">
                 <p>{errorMessage(loadError)}</p>
-                {payment && (
+                {payment && !TERMINAL_HANDOVER_CODES.has(errorCodeOf(loadError) ?? '') && (
                   <Button
                     type="button"
                     variant="outline"
