@@ -29,6 +29,8 @@ vi.mock('../src/lib/api.ts', async () => {
   };
 });
 
+import type { OrgApiKeyRotatedBannerMeta } from '../src/components/org-api-keys-card.tsx';
+
 const { OrgApiKeysView, buildEmailApiCurlExample, computeOrgApiKeyExpiresAt } = await import(
   '../src/components/org-api-keys-card.tsx'
 );
@@ -54,6 +56,8 @@ function makeKey(overrides: Partial<OrgApiKeyRecord> = {}): OrgApiKeyRecord {
     expiresAt: '2027-06-01T00:00:00.000Z',
     revokedAt: null,
     lastUsedAt: '2026-12-19T10:00:00.000Z',
+    requestCount: 42,
+    rotatedFromId: null,
     createdAt: '2026-12-18T08:00:00.000Z',
     updatedAt: '2026-12-19T10:00:00.000Z',
     ...overrides,
@@ -66,7 +70,9 @@ function renderKeys(
   items: readonly OrgApiKeyRecord[],
   opts?: {
     createdSecret?: string | null;
+    rotatedBannerMeta?: OrgApiKeyRotatedBannerMeta | null;
     createError?: unknown;
+    rotateError?: unknown;
     apiOrigin?: string;
   },
 ): string {
@@ -82,11 +88,16 @@ function renderKeys(
           role={role}
           items={items}
           createdSecret={opts?.createdSecret ?? null}
+          rotatedBannerMeta={opts?.rotatedBannerMeta ?? null}
           createError={opts?.createError ?? null}
+          rotateError={opts?.rotateError ?? null}
           apiOrigin={opts?.apiOrigin ?? 'https://mail.selfhosted.example'}
           onCreate={() => {}}
+          onRotate={() => {}}
           onStepUpVerified={() => {}}
           onStepUpCancel={() => {}}
+          onRotateStepUpVerified={() => {}}
+          onRotateStepUpCancel={() => {}}
           onDismissSecret={() => {}}
           onRevoke={() => {}}
         />
@@ -169,10 +180,60 @@ describe('OrgApiKeysView (Settings > Connections, #10368)', () => {
   });
 
   it('renders StepUpPrompt on STEP_UP_REQUIRED and hides it otherwise', () => {
-    const cleanHtml = renderKeys('en', 'owner', [], { createError: null });
+    const cleanHtml = renderKeys('en', 'owner', [], { createError: null, rotateError: null });
     expect(cleanHtml).not.toContain('data-testid="org-api-key-step-up"');
+    expect(cleanHtml).not.toContain('data-testid="org-api-key-rotate-step-up"');
 
     const stepUpHtml = renderKeys('en', 'owner', [], { createError: { code: 'STEP_UP_REQUIRED' } });
     expect(stepUpHtml).toContain('data-testid="org-api-key-step-up"');
+
+    const rotateStepUpHtml = renderKeys('en', 'owner', [], { rotateError: { code: 'STEP_UP_REQUIRED' } });
+    expect(rotateStepUpHtml).toContain('data-testid="org-api-key-rotate-step-up"');
+  });
+
+  it('renders requestCount telemetry, rotation lineage, expiry badges, and active-only Rotate buttons (#10876)', () => {
+    const soonIso = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString();
+    const expiredIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const activeSoon = makeKey({
+      id: '01950000-0000-7000-8000-000000000120',
+      name: 'Expiring Worker',
+      expiresAt: soonIso,
+      requestCount: 1280,
+      rotatedFromId: '01950000-0000-7000-8000-000000000119',
+    });
+    const expiredKey = makeKey({
+      id: '01950000-0000-7000-8000-000000000121',
+      name: 'Old Expired Key',
+      expiresAt: expiredIso,
+      requestCount: 19,
+    });
+    const revokedKey = makeKey({
+      id: '01950000-0000-7000-8000-000000000122',
+      name: 'Revoked Key',
+      revokedAt: '2026-12-18T12:00:00.000Z',
+      requestCount: 7,
+    });
+    const rotatedSecret = `ludy_ak_${'r'.repeat(40)}`;
+
+    for (const locale of ['vi', 'en'] as const) {
+      const html = renderKeys(locale, 'owner', [activeSoon, expiredKey, revokedKey], {
+        createdSecret: rotatedSecret,
+        rotatedBannerMeta: { previousExpiresAt: '2026-12-21T10:00:00.000Z', previousRevokedAt: null },
+      });
+      expect(html).toContain('data-testid="org-api-key-secret-banner"');
+      expect(html).toContain(rotatedSecret);
+      expect(html).toContain(catalog(locale).settings.apiKeys.rotatedBannerTitle);
+      expect(html).toContain(`data-testid="org-api-key-requests-${activeSoon.id}"`);
+      expect(html).toContain(locale === 'vi' ? '1.280' : '1,280');
+      expect(html).toContain(`data-testid="org-api-key-rotated-badge-${activeSoon.id}"`);
+      expect(html).toContain(`data-testid="org-api-key-status-${activeSoon.id}"`);
+      expect(html).toContain(catalog(locale).settings.apiKeys.expiringSoonBadge);
+      expect(html).toContain(catalog(locale).settings.apiKeys.expiredBadge);
+      expect(html).toContain(catalog(locale).settings.apiKeys.revokedBadge);
+      // Rotate button is offered only on active non-expired keys
+      expect(html).toContain(`data-testid="org-api-key-rotate-btn-${activeSoon.id}"`);
+      expect(html).not.toContain(`data-testid="org-api-key-rotate-btn-${expiredKey.id}"`);
+      expect(html).not.toContain(`data-testid="org-api-key-rotate-btn-${revokedKey.id}"`);
+    }
   });
 });

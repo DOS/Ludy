@@ -36,7 +36,7 @@ import {
   validateSignaturePngBase64,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignDepositProfileContract, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -3374,6 +3374,26 @@ export function createRpcHandler(
               { actor, orgId },
             );
             return { apiKey, secret };
+          }),
+        ),
+        rotate: os.org.apiKeys.rotate.handler(({ context, input }) =>
+          inOrg(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Only workspace owners and admins can rotate API keys');
+            const secret = `ludy_ak_${randomBytes(32).toString('base64url')}`;
+            const keyPrefix = secret.slice(0, 16);
+            const keySha256 = sha256Hex(secret);
+            const rotated = await runtime.execute<{ apiKey: OrgApiKeyRecord; previousKey: OrgApiKeyRecord }>(
+              'kernel.api_key.rotate',
+              {
+                apiKeyId: input.apiKeyId,
+                keyPrefix,
+                keySha256,
+                graceWindow: input.graceWindow,
+                expiresAt: input.expiresAt ?? null,
+              },
+              { actor, orgId },
+            );
+            return { apiKey: rotated.apiKey, previousKey: rotated.previousKey, secret };
           }),
         ),
         revoke: os.org.apiKeys.revoke.handler(({ context, input }) =>
@@ -12091,6 +12111,17 @@ export function createRpcHandler(
             const { idempotencyKey, ...rest } = input;
             return runtime.execute<EmailWebhookPingResult>(
               'email.webhook.ping',
+              rest,
+              { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+            );
+          }),
+        ),
+        replay: os.email.webhooks.replay.handler(({ context, input }) =>
+          inEmail(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới gửi lại được webhook email');
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute<EmailWebhookReplayResult>(
+              'email.webhook.replay',
               rest,
               { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
             );

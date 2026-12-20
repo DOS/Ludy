@@ -912,6 +912,8 @@ import {
   zEmailWebhookPingInput,
   zEmailWebhookPingResult,
   zEmailWebhookRecord,
+  zEmailWebhookReplayInput,
+  zEmailWebhookReplayResult,
   zEmailWebhookRotateSecretInput,
   zEmailWebhookUpdateInput,
   zEmailWebhookWithSecretResult,
@@ -1003,6 +1005,7 @@ export const emailContract = {
     rotateSecret: oc.input(zEmailWebhookRotateSecretInput).output(zEmailWebhookWithSecretResult),
     delete: oc.input(zEmailWebhookDeleteInput).output(zEmailWebhookDeleteResult),
     ping: oc.input(zEmailWebhookPingInput).output(zEmailWebhookPingResult),
+    replay: oc.input(zEmailWebhookReplayInput).output(zEmailWebhookReplayResult),
   },
 };
 

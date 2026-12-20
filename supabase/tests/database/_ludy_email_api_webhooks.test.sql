@@ -4,7 +4,7 @@
 -- PII-minimal payload CHECK, source/contact isolation, 7-day circuit breaker, and
 -- org_purge cleanup; issue #10370).
 -- Protected gate file (`_*.test.sql`). Runs as superuser inside a rolled-back transaction.
-SELECT plan(29);
+SELECT plan(41);
 
 -- ---------------------------------------------------------------------------
 -- 1. Machinery tables: structure, RLS enabled, zero policies, zero runtime grants
@@ -308,6 +308,157 @@ SELECT ok(
   (SELECT NOT enabled AND paused_reason = 'failing' FROM ludy_email.webhook_endpoint WHERE org_id = current_setting('test.o_a')::uuid AND id = '00000000-0000-7000-8000-000000000201'),
   '7-day consecutive failure circuit breaker auto-pauses endpoint with paused_reason = failing'
 );
+
+-- ---------------------------------------------------------------------------
+-- 5b. Dead-letter status filtering and safe manual replay (#10876)
+-- ---------------------------------------------------------------------------
+SELECT has_column('ludy_email', 'webhook_delivery', 'replayed_from_id', 'ludy_email.webhook_delivery has replayed_from_id column');
+
+SELECT ok(
+  pg_catalog.has_function_privilege('ludy_app', 'ludy_email.webhook_deliveries_list(uuid, integer, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.webhook_deliveries_list(uuid, integer, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.webhook_deliveries_list(uuid, integer, text)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.webhook_deliveries_list(uuid, integer, text)', 'EXECUTE')
+  AND pg_catalog.has_function_privilege('ludy_app', 'ludy_email.webhook_replay(uuid)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('public', 'ludy_email.webhook_replay(uuid)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_tenant', 'ludy_email.webhook_replay(uuid)', 'EXECUTE')
+  AND NOT pg_catalog.has_function_privilege('ludy_worker', 'ludy_email.webhook_replay(uuid)', 'EXECUTE'),
+  'webhook_deliveries_list(3-arg) and webhook_replay are executable by ludy_app only'
+);
+
+-- Switch superuser context to Org A owner to verify admin definers
+SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+  'v', 1,
+  'org', current_setting('test.o_a')::uuid,
+  'actor', 'user',
+  'user', current_setting('test.u_a')::uuid,
+  'role', 'owner',
+  'le_scope', pg_catalog.jsonb_build_array('*'),
+  'flags', '[]'::jsonb
+));
+
+SELECT ok(
+  pg_catalog.jsonb_array_length(
+    ludy_email.webhook_deliveries_list('00000000-0000-7000-8000-000000000201'::uuid, 50, 'failed')
+  ) = 1
+  AND (
+    ludy_email.webhook_deliveries_list('00000000-0000-7000-8000-000000000201'::uuid, 50, 'failed') -> 0 ->> 'id'
+  ) = current_setting('test.fail_del_id')
+  AND (
+    ludy_email.webhook_deliveries_list('00000000-0000-7000-8000-000000000201'::uuid, 50, 'failed') -> 0 ? 'replayedFromId'
+  ),
+  'webhook_deliveries_list(3-arg) filters strictly to failed deliveries'
+);
+
+SELECT ok(
+  pg_catalog.jsonb_array_length(
+    ludy_email.webhook_deliveries_list('00000000-0000-7000-8000-000000000201'::uuid, 50, 'dropped')
+  ) >= 1
+  AND NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.jsonb_array_elements(
+      ludy_email.webhook_deliveries_list('00000000-0000-7000-8000-000000000201'::uuid, 50, 'dropped')
+    ) AS e
+    WHERE e ->> 'status' <> 'dropped'
+  ),
+  'webhook_deliveries_list(3-arg) filters strictly to dropped deliveries'
+);
+
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_deliveries_list('00000000-0000-7000-8000-000000000201'::uuid, 50, 'bogus')
+$$, '22023', 'EMAIL_WEBHOOK_INVALID', 'webhook_deliveries_list(3-arg) rejects unknown status');
+
+-- Endpoint is currently circuit-broken/disabled -> replay refuses with EMAIL_WEBHOOK_DISABLED
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid)
+$$, '22023', 'EMAIL_WEBHOOK_DISABLED', 'webhook_replay refuses disabled or circuit-broken endpoint');
+
+-- Re-enable endpoint for replay tests
+UPDATE ludy_email.webhook_endpoint
+   SET enabled = true,
+       paused_reason = NULL,
+       failing_since = NULL,
+       consecutive_failures = 0
+ WHERE org_id = current_setting('test.o_a')::uuid
+   AND id = '00000000-0000-7000-8000-000000000201';
+
+SELECT set_config(
+  'test.replay1',
+  ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid)::text,
+  true
+);
+
+SELECT ok(
+  (current_setting('test.replay1')::jsonb ->> 'id') <> current_setting('test.fail_del_id')
+  AND (current_setting('test.replay1')::jsonb ->> 'status') = 'queued'
+  AND (current_setting('test.replay1')::jsonb ->> 'replayedFromId') = current_setting('test.fail_del_id')
+  AND (current_setting('test.replay1')::jsonb -> 'payload' ->> 'eventId') = (current_setting('test.replay1')::jsonb ->> 'id')
+  AND (current_setting('test.replay1')::jsonb -> 'payload' ->> 'eventType') = 'email.unsubscribed',
+  'webhook_replay enqueues a fresh queued delivery with new eventId and replayedFromId lineage'
+);
+
+SELECT ok(
+  (SELECT status = 'failed' AND replayed_from_id IS NULL FROM ludy_email.webhook_delivery WHERE org_id = current_setting('test.o_a')::uuid AND id = current_setting('test.fail_del_id')::uuid),
+  'webhook_replay preserves the original failed delivery row unmutated'
+);
+
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_replay((current_setting('test.replay1')::jsonb ->> 'id')::uuid)
+$$, '22023', 'EMAIL_WEBHOOK_REPLAY_NOT_FAILED', 'webhook_replay refuses non-failed delivery');
+
+-- Insert a failed delivery with NULL payload_json to verify payload presence guard
+INSERT INTO ludy_email.webhook_delivery (org_id, id, endpoint_id, event_type, status, payload_json)
+VALUES (
+  current_setting('test.o_a')::uuid,
+  '00000000-0000-7000-8000-000000000299',
+  '00000000-0000-7000-8000-000000000201',
+  'ping',
+  'failed',
+  NULL
+);
+
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_replay('00000000-0000-7000-8000-000000000299'::uuid)
+$$, '22023', 'EMAIL_WEBHOOK_REPLAY_NO_PAYLOAD', 'webhook_replay refuses failed delivery with NULL payload');
+
+-- Trigger 9 more replays (total 10 in 1 minute) then verify 11th hits EMAIL_WEBHOOK_REPLAY_RATE_LIMITED
+DO $$
+DECLARE
+  i integer;
+BEGIN
+  FOR i IN 2..10 LOOP
+    PERFORM ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid);
+  END LOOP;
+END $$;
+
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid)
+$$, '22023', 'EMAIL_WEBHOOK_REPLAY_RATE_LIMITED', 'webhook_replay enforces 10 replays per minute per org cap');
+
+-- Agent context (ctx_agent_id IS NOT NULL) is rejected with 42501
+SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+  'v', 1,
+  'org', current_setting('test.o_a')::uuid,
+  'actor', 'user',
+  'user', current_setting('test.u_a')::uuid,
+  'agent', '00000000-0000-7000-8000-000000000999'::uuid,
+  'role', 'owner',
+  'le_scope', pg_catalog.jsonb_build_array('*'),
+  'flags', '[]'::jsonb
+));
+
+SELECT throws_ok($$
+  SELECT ludy_email.webhook_replay(current_setting('test.fail_del_id')::uuid)
+$$, '42501', 'EMAIL_WEBHOOK_FORBIDDEN', 'webhook_replay refuses agent callers');
+
+-- Restore system context before org_purge
+SELECT ludy_kernel.ctx_write(pg_catalog.jsonb_build_object(
+  'v', 1,
+  'org', current_setting('test.o_a')::uuid,
+  'actor', 'system',
+  'le_scope', pg_catalog.jsonb_build_array('*'),
+  'flags', '[]'::jsonb
+));
 
 -- ---------------------------------------------------------------------------
 -- 6. org_purge deletes webhook_delivery and webhook_endpoint cleanly

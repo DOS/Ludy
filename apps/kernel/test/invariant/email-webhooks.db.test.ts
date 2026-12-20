@@ -22,7 +22,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookRecord, EmailWebhookWithSecretResult } from '@ludy/kernel-contract';
+import type {
+  EmailWebhookDeliveriesResult,
+  EmailWebhookListResult,
+  EmailWebhookRecord,
+  EmailWebhookReplayResult,
+  EmailWebhookWithSecretResult,
+} from '@ludy/kernel-contract';
 import {
   CredentialVault,
   Runtime,
@@ -509,6 +515,180 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
       expect(rows.rows[0]?.payload_json.contactId).toBe(apiCpId);
       expect(rows.rows[0]?.payload_json.topicId).toBe(topicId);
     });
+  });
+
+  it('supports dead-letter status filtering and MFA-gated manual webhook replay with rate caps (#10876)', async () => {
+    // Locate Org A's active endpoint and mark its email.delivered delivery as failed (502)
+    let endpointId = '';
+    let failedDeliveryId = '';
+    await withAdmin(async (c) => {
+      const ep = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_email.webhook_endpoint WHERE org_id = $1 ORDER BY created_at ASC LIMIT 1`,
+        [orgA.orgId],
+      );
+      endpointId = ep.rows[0]!.id;
+
+      const del = await c.query<{ id: string }>(
+        `UPDATE ludy_email.webhook_delivery
+            SET status = 'failed', attempts = 5, last_code = 502, handed_at = now()
+          WHERE org_id = $1 AND endpoint_id = $2 AND event_type = 'email.delivered'
+          RETURNING id`,
+        [orgA.orgId, endpointId],
+      );
+      failedDeliveryId = del.rows[0]!.id;
+    });
+
+    // Status filter returns only matching deliveries with PII-minimal payload and replayedFromId
+    const failedOnly = await rpc<EmailWebhookDeliveriesResult>('email/webhooks/deliveries', ownerA, {
+      endpointId,
+      limit: 20,
+      status: 'failed',
+    });
+    expect(failedOnly.status).toBe(200);
+    expect(failedOnly.body.items).toHaveLength(1);
+    expect(failedOnly.body.items[0]!.id).toBe(failedDeliveryId);
+    expect(failedOnly.body.items[0]!.status).toBe('failed');
+    expect(failedOnly.body.items[0]!.replayedFromId).toBeNull();
+    expect(failedOnly.body.items[0]!.payload?.eventType).toBe('email.delivered');
+    expect(JSON.stringify(failedOnly.body.items[0]!.payload)).not.toContain('buyer-wh@example.test');
+
+    const droppedOnly = await rpc<EmailWebhookDeliveriesResult>('email/webhooks/deliveries', ownerA, {
+      endpointId,
+      limit: 20,
+      status: 'dropped',
+    });
+    expect(droppedOnly.status).toBe(200);
+    expect(droppedOnly.body.items.length).toBeGreaterThanOrEqual(1);
+    expect(droppedOnly.body.items.every((d) => d.status === 'dropped')).toBe(true);
+
+    // Member, MCP actor, and foreign org cannot replay
+    const memberReplay = await rpc('email/webhooks/replay', memberA, { deliveryId: failedDeliveryId });
+    expect(memberReplay.status).toBe(403);
+
+    await expect(
+      runtime.execute(
+        'email.webhook.replay',
+        { deliveryId: failedDeliveryId },
+        {
+          actor: {
+            ...asUser(ownerA),
+            mcp: { grantId: randomUUID(), clientId: 'mcp-test-client', clientName: 'MCP Test', scopes: ['email:write'] },
+          },
+          orgId: orgA.orgId,
+        },
+      ),
+    ).rejects.toThrow();
+
+    const foreignReplay = await rpc(
+      'email/webhooks/replay',
+      ownerB,
+      { deliveryId: failedDeliveryId },
+      orgB.slug,
+      { aal: 'aal2' },
+    );
+    expect(foreignReplay.status).toBe(404);
+
+    // Stale aal2 MFA is rejected with 403 STEP_UP_REQUIRED
+    const staleAt = Math.floor(Date.now() / 1000) - 600;
+    const staleReplay = await rpc(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: failedDeliveryId },
+      orgA.slug,
+      { aal: 'aal2', mfaAt: staleAt },
+    );
+    expect(staleReplay.status).toBe(403);
+
+    // Disabled endpoint refuses replay with 409 EMAIL_WEBHOOK_DISABLED
+    const disableRes = await rpc<EmailWebhookRecord>(
+      'email/webhooks/update',
+      ownerA,
+      {
+        endpointId,
+        url: 'https://hooks.example.test/a1',
+        events: ['email.delivered', 'email.bounced', 'email.complained', 'email.unsubscribed'],
+        enabled: false,
+      },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(disableRes.status).toBe(200);
+
+    const disabledReplay = await rpc(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: failedDeliveryId },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(disabledReplay.status).toBe(409);
+
+    // Re-enable endpoint, replay succeeds with fresh aal2 and queues a brand-new row
+    const reenableRes = await rpc<EmailWebhookRecord>(
+      'email/webhooks/update',
+      ownerA,
+      {
+        endpointId,
+        url: 'https://hooks.example.test/a1',
+        events: ['email.delivered', 'email.bounced', 'email.complained', 'email.unsubscribed'],
+        enabled: true,
+      },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(reenableRes.status).toBe(200);
+
+    const replayed = await rpc<EmailWebhookReplayResult>(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: failedDeliveryId },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(replayed.status).toBe(200);
+    expect(replayed.body.delivery.id).not.toBe(failedDeliveryId);
+    expect(replayed.body.delivery.status).toBe('queued');
+    expect(replayed.body.delivery.replayedFromId).toBe(failedDeliveryId);
+    expect(replayed.body.delivery.payload?.eventId).toBe(replayed.body.delivery.id);
+    expect(replayed.body.delivery.payload?.eventType).toBe('email.delivered');
+
+    // Original failed row stays untouched; replaying the new queued row returns 409
+    await withAdmin(async (c) => {
+      const orig = await c.query<{ status: string; replayed_from_id: string | null }>(
+        `SELECT status, replayed_from_id FROM ludy_email.webhook_delivery WHERE org_id = $1 AND id = $2`,
+        [orgA.orgId, failedDeliveryId],
+      );
+      expect(orig.rows[0]).toEqual({ status: 'failed', replayed_from_id: null });
+    });
+
+    const nonFailedReplay = await rpc(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: replayed.body.delivery.id },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(nonFailedReplay.status).toBe(409);
+
+    // 10 replays per minute cap -> 9 more succeed, 11th returns 429 EMAIL_WEBHOOK_REPLAY_RATE_LIMITED
+    for (let i = 2; i <= 10; i++) {
+      const r = await rpc<EmailWebhookReplayResult>(
+        'email/webhooks/replay',
+        ownerA,
+        { deliveryId: failedDeliveryId },
+        orgA.slug,
+        { aal: 'aal2' },
+      );
+      expect(r.status).toBe(200);
+    }
+    const eleventh = await rpc(
+      'email/webhooks/replay',
+      ownerA,
+      { deliveryId: failedDeliveryId },
+      orgA.slug,
+      { aal: 'aal2' },
+    );
+    expect(eleventh.status).toBe(429);
   });
 
   it('cleans up webhook_delivery and webhook_endpoint rows during org_purge', async () => {

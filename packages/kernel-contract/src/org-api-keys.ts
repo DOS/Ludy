@@ -9,6 +9,10 @@ export const zOrgApiKeyScope = z.enum(ORG_API_KEY_SCOPES);
 
 export const ORG_API_KEY_MAX_ACTIVE = 50;
 
+export const ORG_API_KEY_GRACE_WINDOWS = ['immediate', '24h', '72h'] as const;
+export type OrgApiKeyGraceWindow = (typeof ORG_API_KEY_GRACE_WINDOWS)[number];
+export const zOrgApiKeyGraceWindow = z.enum(ORG_API_KEY_GRACE_WINDOWS);
+
 export const zOrgApiKeyRecord = z.strictObject({
   id: zId,
   name: z.string(),
@@ -18,6 +22,8 @@ export const zOrgApiKeyRecord = z.strictObject({
   expiresAt: z.iso.datetime({ offset: true }).nullable(),
   revokedAt: z.iso.datetime({ offset: true }).nullable(),
   lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
+  requestCount: z.number().int().min(0),
+  rotatedFromId: zId.nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   updatedAt: z.iso.datetime({ offset: true }),
 });
@@ -43,6 +49,20 @@ export const zOrgApiKeyCreateResult = z.strictObject({
   secret: z.string().regex(/^ludy_ak_[A-Za-z0-9_-]{32,64}$/),
 });
 export type OrgApiKeyCreateResult = z.infer<typeof zOrgApiKeyCreateResult>;
+
+export const zOrgApiKeyRotateInput = z.strictObject({
+  apiKeyId: zId,
+  graceWindow: zOrgApiKeyGraceWindow.default('24h'),
+  expiresAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export type OrgApiKeyRotateInput = z.infer<typeof zOrgApiKeyRotateInput>;
+
+export const zOrgApiKeyRotateResult = z.strictObject({
+  apiKey: zOrgApiKeyRecord,
+  previousKey: zOrgApiKeyRecord,
+  secret: z.string().regex(/^ludy_ak_[A-Za-z0-9_-]{32,64}$/),
+});
+export type OrgApiKeyRotateResult = z.infer<typeof zOrgApiKeyRotateResult>;
 
 export const zOrgApiKeyRevokeInput = z.strictObject({
   apiKeyId: zId,

@@ -83,6 +83,7 @@ function makeDelivery(overrides: Partial<EmailWebhookDeliveryRecord> = {}): Emai
       status: 'delivered',
       messageId: '01950000-0000-7000-8000-000000000230',
     },
+    replayedFromId: null,
     ...overrides,
   };
 }
@@ -94,8 +95,9 @@ function renderWebhooks(
   opts?: {
     brokerAvailable?: boolean;
     deliveries?: readonly EmailWebhookDeliveryRecord[];
+    selectedStatus?: 'queued' | 'sent' | 'failed' | 'dropped' | null;
     revealedSecret?: { webhookUrl: string; secret: string; hint: string } | null;
-    stepUpAction?: 'create' | 'update' | 'rotate' | 'delete' | 'ping' | null;
+    stepUpAction?: 'create' | 'update' | 'rotate' | 'delete' | 'ping' | 'replay' | null;
   },
 ): string {
   const qc = new QueryClient();
@@ -111,8 +113,11 @@ function renderWebhooks(
           list={{ items: [...items], brokerAvailable: opts?.brokerAvailable ?? true }}
           deliveries={opts?.deliveries ?? []}
           selectedEndpointId={null}
+          selectedStatus={opts?.selectedStatus ?? null}
           revealedSecret={opts?.revealedSecret ?? null}
           stepUpAction={opts?.stepUpAction ?? null}
+          onSelectStatus={() => {}}
+          onReplay={() => {}}
         />
       </IntlProvider>
     </QueryClientProvider>,
@@ -177,13 +182,75 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
     }
   });
 
-  it('renders StepUpPrompt on create/update/rotate/delete/ping step-up and hides it otherwise', () => {
+  it('renders StepUpPrompt on create/update/rotate/delete/ping/replay step-up and hides it otherwise', () => {
     const clean = renderWebhooks('en', 'owner', [], { stepUpAction: null });
     expect(clean).not.toContain('data-testid="email-webhooks-step-up"');
 
-    for (const action of ['create', 'update', 'rotate', 'delete', 'ping'] as const) {
+    for (const action of ['create', 'update', 'rotate', 'delete', 'ping', 'replay'] as const) {
       const prompted = renderWebhooks('en', 'owner', [], { stepUpAction: action });
       expect(prompted).toContain('data-testid="email-webhooks-step-up"');
+    }
+  });
+
+  it('renders dead-letter status filter chips, inspect toggle, replayed badge, and endpoint-aware Replay actions (#10876)', () => {
+    const activeEp = makeEndpoint();
+    const pausedEp = makeEndpoint({
+      id: '01950000-0000-7000-8000-000000000211',
+      url: 'https://hooks.paused.example/email',
+      enabled: false,
+      pausedReason: 'failing',
+    });
+    const failedActive = makeDelivery({
+      id: '01950000-0000-7000-8000-000000000221',
+      endpointId: activeEp.id,
+      status: 'failed',
+      attempts: 5,
+      lastCode: 502,
+    });
+    const failedPaused = makeDelivery({
+      id: '01950000-0000-7000-8000-000000000222',
+      endpointId: pausedEp.id,
+      status: 'failed',
+      attempts: 5,
+      lastCode: 503,
+    });
+    const replayedQueued = makeDelivery({
+      id: '01950000-0000-7000-8000-000000000223',
+      endpointId: activeEp.id,
+      status: 'queued',
+      attempts: 0,
+      lastCode: null,
+      replayedFromId: failedActive.id,
+    });
+
+    for (const locale of ['vi', 'en'] as const) {
+      const html = renderWebhooks(locale, 'owner', [activeEp, pausedEp], {
+        selectedStatus: 'failed',
+        deliveries: [failedActive, failedPaused, replayedQueued],
+      });
+      expect(html).toContain('data-testid="email-webhook-delivery-status-filters"');
+      for (const chip of ['all', 'failed', 'queued', 'sent', 'dropped']) {
+        expect(html).toContain(`data-testid="email-webhook-status-filter-${chip}"`);
+      }
+      const failedChipTag = html.match(/<button[^>]+data-testid="email-webhook-status-filter-failed"[^>]*>/)?.[0] ?? '';
+      expect(failedChipTag).toContain('aria-pressed="true"');
+
+      // Inspect button on all deliveries + Replayed badge on replayed row
+      expect(html).toContain(`data-testid="email-webhook-delivery-inspect-${failedActive.id}"`);
+      expect(html).toContain(`data-testid="email-webhook-delivery-replayed-${replayedQueued.id}"`);
+
+      // Replay button only on failed rows; disabled when endpoint is paused/disabled
+      const activeReplayTag =
+        html.match(new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedActive.id}"[^>]*>`))?.[0] ?? '';
+      expect(activeReplayTag).not.toBe('');
+      expect(activeReplayTag).not.toContain('disabled=""');
+
+      const pausedReplayTag =
+        html.match(new RegExp(`<button[^>]+data-testid="email-webhook-delivery-replay-${failedPaused.id}"[^>]*>`))?.[0] ?? '';
+      expect(pausedReplayTag).not.toBe('');
+      expect(pausedReplayTag).toContain('disabled=""');
+
+      expect(html).not.toContain(`data-testid="email-webhook-delivery-replay-${replayedQueued.id}"`);
     }
   });
 });

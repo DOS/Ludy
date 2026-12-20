@@ -4,11 +4,12 @@
 // one-time secret reveal with 24h dual-secret rotation grace, test ping, 7-day circuit-breaker notice,
 // and PII-minimal delivery history. Works completely with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   EMAIL_WEBHOOK_EVENT_TYPES,
   type EmailWebhookDeliveryRecord,
+  type EmailWebhookDeliveryStatus,
   type EmailWebhookEventType,
   type EmailWebhookListResult,
   type EmailWebhookRecord,
@@ -44,7 +45,18 @@ const EVENT_I18N_KEY: Record<
   'email.unsubscribed': 'unsubscribed',
 };
 
-export type EmailWebhookStepUpAction = 'create' | 'update' | 'rotate' | 'delete' | 'ping';
+export type EmailWebhookStepUpAction = 'create' | 'update' | 'rotate' | 'delete' | 'ping' | 'replay';
+
+const DELIVERY_STATUS_FILTERS: ReadonlyArray<{
+  value: EmailWebhookDeliveryStatus | null;
+  labelKey: 'deliveryFilterAll' | 'deliveryFilterFailed' | 'deliveryFilterQueued' | 'deliveryFilterSent' | 'deliveryFilterDropped';
+}> = [
+  { value: null, labelKey: 'deliveryFilterAll' },
+  { value: 'failed', labelKey: 'deliveryFilterFailed' },
+  { value: 'queued', labelKey: 'deliveryFilterQueued' },
+  { value: 'sent', labelKey: 'deliveryFilterSent' },
+  { value: 'dropped', labelKey: 'deliveryFilterDropped' },
+];
 
 export interface EmailWebhooksViewProps {
   role: string | null | undefined;
@@ -52,11 +64,13 @@ export interface EmailWebhooksViewProps {
   deliveries: readonly EmailWebhookDeliveryRecord[];
   deliveriesError?: unknown;
   selectedEndpointId: string | null;
+  selectedStatus?: EmailWebhookDeliveryStatus | null;
   revealedSecret: { webhookUrl: string; secret: string; hint: string } | null;
   busyAction?: string | null;
   stepUpAction?: EmailWebhookStepUpAction | null;
   createSuccessVersion?: number;
   onSelectEndpoint?: (endpointId: string | null) => void;
+  onSelectStatus?: (status: EmailWebhookDeliveryStatus | null) => void;
   onDismissSecret?: () => void;
   onStepUpVerified?: () => void;
   onStepUpCancel?: () => void;
@@ -69,6 +83,7 @@ export interface EmailWebhooksViewProps {
   }) => void;
   onRotateSecret?: (webhook: EmailWebhookRecord) => void;
   onPing?: (webhook: EmailWebhookRecord) => void;
+  onReplay?: (delivery: EmailWebhookDeliveryRecord) => void;
   onDelete?: (webhook: EmailWebhookRecord) => void;
 }
 
@@ -78,11 +93,13 @@ export function EmailWebhooksView({
   deliveries,
   deliveriesError = null,
   selectedEndpointId,
+  selectedStatus = null,
   revealedSecret,
   busyAction = null,
   stepUpAction = null,
   createSuccessVersion = 0,
   onSelectEndpoint,
+  onSelectStatus,
   onDismissSecret,
   onStepUpVerified,
   onStepUpCancel,
@@ -90,6 +107,7 @@ export function EmailWebhooksView({
   onUpdate,
   onRotateSecret,
   onPing,
+  onReplay,
   onDelete,
 }: EmailWebhooksViewProps) {
   const t = useTranslations('settings.emailWebhooks');
@@ -104,6 +122,13 @@ export function EmailWebhooksView({
   const [editEnabled, setEditEnabled] = useState(true);
   const [deletingTarget, setDeletingTarget] = useState<EmailWebhookRecord | null>(null);
   const [rotatingTarget, setRotatingTarget] = useState<EmailWebhookRecord | null>(null);
+  const [expandedDeliveryId, setExpandedDeliveryId] = useState<string | null>(null);
+
+  const webhooksById = useMemo(() => {
+    const map = new Map<string, EmailWebhookRecord>();
+    for (const wh of list?.items ?? []) map.set(wh.id, wh);
+    return map;
+  }, [list?.items]);
 
   useEffect(() => {
     if (createSuccessVersion > 0) {
@@ -162,7 +187,9 @@ export function EmailWebhooksView({
             ? t('stepUpDelete')
             : stepUpAction === 'ping'
               ? t('stepUpPing')
-              : null;
+              : stepUpAction === 'replay'
+                ? t('stepUpReplay')
+                : null;
 
   return (
     <div className="space-y-4" data-testid="email-webhooks-section">
@@ -533,6 +560,30 @@ export function EmailWebhooksView({
             ) : null}
           </div>
           <CardDescription className="text-xs">{t('deliveriesSubtitle')}</CardDescription>
+          <div
+            role="group"
+            aria-label={t('deliveryFilterGroupLabel')}
+            className="flex flex-wrap items-center gap-2 pt-2"
+            data-testid="email-webhook-delivery-status-filters"
+          >
+            {DELIVERY_STATUS_FILTERS.map((chip) => {
+              const active = selectedStatus === chip.value;
+              return (
+                <Button
+                  key={chip.value ?? 'all'}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'secondary' : 'outline'}
+                  aria-pressed={active}
+                  className="min-h-11"
+                  onClick={() => onSelectStatus?.(chip.value)}
+                  data-testid={`email-webhook-status-filter-${chip.value ?? 'all'}`}
+                >
+                  {t(chip.labelKey)}
+                </Button>
+              );
+            })}
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           {deliveriesError ? (
@@ -552,41 +603,137 @@ export function EmailWebhooksView({
                     <TableHead>{t('deliveryColCode')}</TableHead>
                     <TableHead>{t('deliveryColAttempts')}</TableHead>
                     <TableHead>{t('deliveryColTime')}</TableHead>
+                    <TableHead>{t('deliveryColActions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {deliveries.map((d) => (
-                    <TableRow
-                      key={d.id}
-                      data-testid={`email-webhook-delivery-row-${d.id}`}
-                    >
-                      <TableCell className="py-2.5 font-mono text-xs text-foreground">
-                        {d.eventType === 'ping' ? t('pingEventLabel') : t(`events.${EVENT_I18N_KEY[d.eventType]}`)}
-                      </TableCell>
-                      <TableCell className="py-2.5">
-                        <Badge
-                          variant={
-                            d.status === 'sent'
-                              ? 'success'
-                              : d.status === 'failed'
-                                ? 'destructive'
-                                : d.status === 'dropped'
-                                  ? 'secondary'
-                                  : 'outline'
-                          }
-                        >
-                          {t(`deliveryStatuses.${d.status}`)}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
-                        {d.lastCode !== null ? String(d.lastCode) : '-'}
-                      </TableCell>
-                      <TableCell className="py-2.5 text-xs text-muted-foreground tabular-nums">{d.attempts}</TableCell>
-                      <TableCell className="py-2.5 text-xs text-muted-foreground">
-                        {f.dateTime(d.sentAt ?? d.createdAt)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {deliveries.map((d) => {
+                    const isExpanded = expandedDeliveryId === d.id;
+                    const parentWebhook = webhooksById.get(d.endpointId);
+                    const endpointDisabled = parentWebhook ? !parentWebhook.enabled : false;
+                    const payloadText = d.payload ? JSON.stringify(d.payload, null, 2) : null;
+                    return (
+                      <Fragment key={d.id}>
+                        <TableRow data-testid={`email-webhook-delivery-row-${d.id}`}>
+                          <TableCell className="py-2.5 font-mono text-xs text-foreground">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>
+                                {d.eventType === 'ping' ? t('pingEventLabel') : t(`events.${EVENT_I18N_KEY[d.eventType]}`)}
+                              </span>
+                              {d.replayedFromId ? (
+                                <Badge variant="outline" data-testid={`email-webhook-delivery-replayed-${d.id}`}>
+                                  {t('replayedBadge')}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-2.5">
+                            <Badge
+                              variant={
+                                d.status === 'sent'
+                                  ? 'success'
+                                  : d.status === 'failed'
+                                    ? 'destructive'
+                                    : d.status === 'dropped'
+                                      ? 'secondary'
+                                      : 'outline'
+                              }
+                            >
+                              {t(`deliveryStatuses.${d.status}`)}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="py-2.5 font-mono text-xs text-muted-foreground">
+                            {d.lastCode !== null ? String(d.lastCode) : '-'}
+                          </TableCell>
+                          <TableCell className="py-2.5 text-xs text-muted-foreground tabular-nums">{d.attempts}</TableCell>
+                          <TableCell className="py-2.5 text-xs text-muted-foreground">
+                            {f.dateTime(d.sentAt ?? d.createdAt)}
+                          </TableCell>
+                          <TableCell className="py-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="min-h-11"
+                                aria-expanded={isExpanded}
+                                aria-controls={isExpanded ? `email-webhook-delivery-payload-${d.id}` : undefined}
+                                onClick={() => setExpandedDeliveryId(isExpanded ? null : d.id)}
+                                data-testid={`email-webhook-delivery-inspect-${d.id}`}
+                              >
+                                {isExpanded ? t('hidePayloadButton') : t('inspectPayloadButton')}
+                              </Button>
+                              {d.status === 'failed' ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="min-h-11"
+                                  disabled={endpointDisabled || !brokerAvailable || d.payload === null}
+                                  loading={busyAction === `replay:${d.id}`}
+                                  onClick={() => onReplay?.(d)}
+                                  data-testid={`email-webhook-delivery-replay-${d.id}`}
+                                >
+                                  {t('replayButton')}
+                                </Button>
+                              ) : null}
+                            </div>
+                            {d.status === 'failed' && endpointDisabled ? (
+                              <p
+                                className="mt-1 text-right text-xs text-muted-foreground"
+                                data-testid={`email-webhook-delivery-replay-hint-${d.id}`}
+                              >
+                                {t('replayDisabledEndpointHint')}
+                              </p>
+                            ) : null}
+                          </TableCell>
+                        </TableRow>
+                        {isExpanded ? (
+                          <TableRow
+                            id={`email-webhook-delivery-payload-${d.id}`}
+                            data-testid={`email-webhook-delivery-payload-${d.id}`}
+                          >
+                            <TableCell colSpan={6} className="bg-muted/20 p-3">
+                              <div className="space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-xs font-medium text-foreground">{t('payloadTitle')}</span>
+                                  {payloadText ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="min-h-11"
+                                      onClick={() => {
+                                        void navigator.clipboard
+                                          ?.writeText(payloadText)
+                                          .then(() => {
+                                            toast(t('payloadCopiedToast'));
+                                          })
+                                          .catch(() => {});
+                                      }}
+                                      data-testid={`email-webhook-delivery-copy-${d.id}`}
+                                    >
+                                      {t('copyPayloadButton')}
+                                    </Button>
+                                  ) : null}
+                                </div>
+                                {payloadText ? (
+                                  <pre
+                                    className="overflow-x-auto rounded-md border border-border bg-background p-3 font-mono text-xs text-foreground"
+                                    data-testid={`email-webhook-delivery-json-${d.id}`}
+                                  >
+                                    {payloadText}
+                                  </pre>
+                                ) : (
+                                  <p className="text-xs text-muted-foreground">{t('payloadUnavailable')}</p>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ) : null}
+                      </Fragment>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -632,6 +779,7 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
   const t = useTranslations('settings.emailWebhooks');
   const canManage = canManageEmailWebhooks(role);
   const [selectedEndpointId, setSelectedEndpointId] = useState<string | null>(null);
+  const [selectedStatus, setSelectedStatus] = useState<EmailWebhookDeliveryStatus | null>(null);
   const [revealedSecret, setRevealedSecret] = useState<{
     webhookUrl: string;
     secret: string;
@@ -645,6 +793,7 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
     ...orpc.email.webhooks.deliveries.queryOptions({
       input: {
         ...(selectedEndpointId ? { endpointId: selectedEndpointId } : {}),
+        ...(selectedStatus ? { status: selectedStatus } : {}),
         limit: 30,
       },
     }),
@@ -769,6 +918,27 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
     }),
   );
 
+  const replayMutation = useMutation(
+    orpc.email.webhooks.replay.mutationOptions({
+      onMutate: (vars) => {
+        setBusyAction(`replay:${vars.deliveryId}`);
+      },
+      onSuccess: async () => {
+        setStepUpAction(null);
+        toast(t('replayedToast'));
+        await invalidateAll();
+      },
+      onError: (err) => {
+        if (isStepUpRequired(err)) {
+          setStepUpAction('replay');
+        } else {
+          toast(errorMessage(err), 'error');
+        }
+      },
+      onSettled: () => setBusyAction(null),
+    }),
+  );
+
   const deleteMutation = useMutation(
     orpc.email.webhooks.delete.mutationOptions({
       onMutate: (vars) => {
@@ -797,17 +967,20 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
   const resetUpdate = updateMutation.reset;
   const resetRotate = rotateMutation.reset;
   const resetPing = pingMutation.reset;
+  const resetReplay = replayMutation.reset;
   const resetDelete = deleteMutation.reset;
   useEffect(() => {
     setRevealedSecret(null);
     setSelectedEndpointId(null);
+    setSelectedStatus(null);
     setStepUpAction(null);
     resetCreate();
     resetUpdate();
     resetRotate();
     resetPing();
+    resetReplay();
     resetDelete();
-  }, [slug, resetCreate, resetUpdate, resetRotate, resetPing, resetDelete]);
+  }, [slug, resetCreate, resetUpdate, resetRotate, resetPing, resetReplay, resetDelete]);
 
   if (!canManage) {
     return (
@@ -842,6 +1015,8 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       deleteMutation.mutate(deleteMutation.variables);
     } else if (action === 'ping' && pingMutation.variables) {
       pingMutation.mutate(pingMutation.variables);
+    } else if (action === 'replay' && replayMutation.variables) {
+      replayMutation.mutate(replayMutation.variables);
     }
   };
 
@@ -852,6 +1027,7 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
     rotateMutation.reset();
     deleteMutation.reset();
     pingMutation.reset();
+    replayMutation.reset();
   };
 
   return (
@@ -861,11 +1037,13 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       deliveries={deliveriesQuery.data?.items ?? []}
       deliveriesError={deliveriesQuery.error ?? null}
       selectedEndpointId={selectedEndpointId}
+      selectedStatus={selectedStatus}
       revealedSecret={revealedSecret}
       busyAction={busyAction}
       stepUpAction={stepUpAction}
       createSuccessVersion={createSuccessVersion}
       onSelectEndpoint={setSelectedEndpointId}
+      onSelectStatus={setSelectedStatus}
       onDismissSecret={() => setRevealedSecret(null)}
       onStepUpVerified={handleStepUpVerified}
       onStepUpCancel={handleStepUpCancel}
@@ -873,6 +1051,12 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       onUpdate={(input) => updateMutation.mutate(input)}
       onRotateSecret={(wh) => rotateMutation.mutate({ endpointId: wh.id })}
       onPing={(wh) => pingMutation.mutate({ endpointId: wh.id })}
+      onReplay={(delivery) =>
+        replayMutation.mutate({
+          deliveryId: delivery.id,
+          idempotencyKey: crypto.randomUUID(),
+        })
+      }
       onDelete={(wh) => deleteMutation.mutate({ endpointId: wh.id })}
     />
   );

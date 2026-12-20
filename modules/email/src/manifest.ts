@@ -106,6 +106,7 @@ export const emailManifest = defineModule({
         'last_code',
         'handed_at',
         'sent_at',
+        'replayed_from_id',
         'created_at',
       ]),
       webhook_endpoint: columns(
