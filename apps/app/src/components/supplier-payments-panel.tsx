@@ -4,13 +4,15 @@
 // (by its id, never a holder, a number or an amount); a payment that already has a file asks for a confirmation before a second one is made, and that confirmation is audited.
 // An approved payment can be cancelled with a reason (#7272, finance.supplier_payment.cancel, R2); a payment stopped because the supplier's account changed is listed so it can be asked for again.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { QrCode } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { SupplierPayment } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { PaymentConfirm } from './supplier-payment-confirm.tsx';
+import { SupplierVietQrSheet } from './supplier-vietqr-sheet.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
 import { ErrorText, Field, LoadError } from './ui.tsx';
 import { apiFetch, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
@@ -77,12 +79,31 @@ export function PaymentCancel({ payment, name, onCancelled, defaultOpen = false 
   );
 }
 
-export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, string> }) {
+export function SupplierPaymentsPanel({ names, legalEntityId }: { names: ReadonlyMap<string, string>; legalEntityId?: string | undefined }) {
   const t = useTranslations('vendors.payments');
   const f = useFormat();
+  const org = useQuery(orpc.org.get.queryOptions());
+  // Fail closed: only verified owners and admins can see or open VietQR scan-to-pay.
+  const canScanVietQr = org.data?.role === 'owner' || org.data?.role === 'admin';
   const list = useQuery(orpc.supplierPayment.list.queryOptions({ input: {} }));
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [reexport, setReexport] = useState(false);
+  const [vietQrTarget, setVietQrTarget] = useState<{ payment: SupplierPayment; supplierName: string } | null>(null);
+  const vietQrTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const prevEntityRef = useRef(legalEntityId);
+  useEffect(() => {
+    if (prevEntityRef.current !== legalEntityId) {
+      prevEntityRef.current = legalEntityId;
+      setVietQrTarget(null);
+    }
+  }, [legalEntityId]);
+  useEffect(() => {
+    if (!canScanVietQr) setVietQrTarget(null);
+  }, [canScanVietQr]);
+  const resolveVietQrTrigger = useCallback(
+    () => (vietQrTriggerRef.current?.isConnected ? vietQrTriggerRef.current : null),
+    [],
+  );
   const download = useMutation({
     mutationFn: async (again: boolean) => {
       const ids = [...picked].join(',');
@@ -151,17 +172,37 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
                 {refusal?.code === 'SUPPLIER_PAYMENT_ALREADY_EXPORTED' && refusal.exportedAt !== null ? ` ${t('earlier', { when: f.dateTime(refusal.exportedAt) })}` : ''}
               </p>
             )}
-            <PaymentCancel
-              payment={p}
-              name={names.get(p.partyId) ?? ''}
-              onCancelled={(id) => {
-                // A cancelled payment leaves the list: it must not stay picked for the next bank file.
-                setPicked((cur) => new Set([...cur].filter((x) => x !== id)));
-                download.reset();
-                setReexport(false);
-              }}
-            />
-            <PaymentConfirm payment={p} name={names.get(p.partyId) ?? ''} />
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              {canScanVietQr && p.currency.trim().toUpperCase() === 'VND' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="mt-1 min-h-11"
+                  aria-label={t('vietqr.openOf', { name: names.get(p.partyId) ?? p.partyId })}
+                  data-testid="supplier-payment-vietqr"
+                  onClick={(event) => {
+                    vietQrTriggerRef.current = event.currentTarget;
+                    setVietQrTarget({ payment: p, supplierName: names.get(p.partyId) ?? '' });
+                  }}
+                >
+                  <QrCode aria-hidden="true" className="size-4" />
+                  <span>{t('vietqr.open')}</span>
+                </Button>
+              )}
+              <PaymentCancel
+                payment={p}
+                name={names.get(p.partyId) ?? ''}
+                onCancelled={(id) => {
+                  // A cancelled payment leaves the list: it must not stay picked for the next bank file or open in VietQR.
+                  setPicked((cur) => new Set([...cur].filter((x) => x !== id)));
+                  setVietQrTarget((cur) => (cur?.payment.id === id ? null : cur));
+                  download.reset();
+                  setReexport(false);
+                }}
+              />
+              <PaymentConfirm payment={p} name={names.get(p.partyId) ?? ''} />
+            </div>
           </li>
         ))}
       </ul>
@@ -195,6 +236,17 @@ export function SupplierPaymentsPanel({ names }: { names: ReadonlyMap<string, st
       )}
       {stepUp && <StepUpPrompt action={t('stepUp')} onVerified={() => download.mutate(reexport)} onCancel={() => download.reset()} />}
       {download.error && !stepUp && refused === null && <ErrorText>{errorMessage(download.error)}</ErrorText>}
+      {canScanVietQr && (
+        <SupplierVietQrSheet
+          open={vietQrTarget !== null}
+          payment={vietQrTarget?.payment ?? null}
+          supplierName={vietQrTarget?.supplierName ?? ''}
+          legalEntityId={legalEntityId}
+          onClose={() => setVietQrTarget(null)}
+          returnFocus={resolveVietQrTrigger}
+          finalFocus={() => resolveVietQrTrigger() ?? true}
+        />
+      )}
     </section>
   );
 }
