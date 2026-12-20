@@ -9,6 +9,7 @@ import {
   matchesSupplierPaymentMemo,
   resolveSupplierBankForVietQr,
 } from '../src/index.ts';
+import { supplierPaymentVietQrConfirmHandover } from '../src/supplier-payment-vietqr.ts';
 
 const PAYMENT_ID = '0194a3b2-c1d0-7000-8000-000000000001';
 
@@ -83,10 +84,22 @@ describe('buildSupplierPaymentVietQrMemo and matchesSupplierPaymentMemo', () => 
     expect(matchesSupplierPaymentMemo('CK TTHDSUPPLIER0001234567890', 'INV2026SUPPLIER0001234567890', PAYMENT_ID)).toBe(true);
     expect(matchesSupplierPaymentMemo('Thanh toan hoa don HD-2026/0045', 'HD-2026/0045', PAYMENT_ID)).toBe(true);
     expect(matchesSupplierPaymentMemo('IBFT TTHDHDDB009', 'HĐ-ĐB 009', PAYMENT_ID)).toBe(true);
+    // Raw invoice fallback folds Vietnamese diacritics on both invoiceNumber and description.
+    expect(matchesSupplierPaymentMemo('Thanh toan hoa don HD-DB 009', 'HĐ-ĐB 009', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('CK HOA DON 01 NCC', 'HÓA ĐƠN 01', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('Thanh toán hóa đơn HĐ-ĐB 009', 'HD-DB 009', PAYMENT_ID)).toBe(true);
+    // Punctuation-only invoice falls back to TTHD<paymentId> and never matches bare punctuation.
+    expect(matchesSupplierPaymentMemo('IBFT TTHD0194A3B2C1D0', '---', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('CK --- 123', '---', PAYMENT_ID)).toBe(false);
     // Strict non-alphanumeric boundary prevents a short memo from falsely matching a longer invoice memo.
     expect(matchesSupplierPaymentMemo('IBFT TTHD12345', '1', PAYMENT_ID)).toBe(false);
     expect(matchesSupplierPaymentMemo('IBFT TTHD12345', '123', PAYMENT_ID)).toBe(false);
     expect(matchesSupplierPaymentMemo('Chuyen khoan khac 999999', 'HD-2026/0045', PAYMENT_ID)).toBe(false);
+  });
+
+  it('declares R3 internal risk on supplierPaymentVietQrConfirmHandover for runtime MFA & agent-denial parity', () => {
+    expect(supplierPaymentVietQrConfirmHandover.risk).toBe('R3');
+    expect(supplierPaymentVietQrConfirmHandover.sideEffect).toBe('internal');
   });
 
   it('produces valid EMVCo / NAPAS 247 payloads via vietQrForBank with valid CRC-16/CCITT-FALSE', () => {

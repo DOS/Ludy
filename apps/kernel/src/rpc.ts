@@ -9318,9 +9318,10 @@ export function createRpcHandler(
         context.resHeaders?.set('cache-control', 'private, no-store');
         return inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.vietqr.get', input, { actor, orgId }));
       }),
-      confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) =>
-        inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId })),
-      ),
+      confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) => {
+        context.resHeaders?.set('cache-control', 'private, no-store');
+        return inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId }));
+      }),
     },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>

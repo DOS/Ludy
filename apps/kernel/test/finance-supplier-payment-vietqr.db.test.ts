@@ -622,7 +622,12 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       expect(allowed.paymentId).toBe(paymentB.id);
     });
 
-    // Without RLS (superuser role), the handler's own `entity_allowed` check still refuses `paymentA` with opaque 404.
+    // Without RLS (superuser role), the handler's own `entity_allowed` check still refuses `paymentA` with opaque 404
+    // across VietQR read, bank_file.get, and bank_file.export (P2-C parity).
+    const bankFileGet = financeQueries.find((q) => q.name === 'finance.supplier_payment.bank_file.get');
+    const bankFileExport = financeCommands.find((c) => c.name === 'finance.supplier_payment.bank_file.export');
+    expect(bankFileGet).toBeDefined();
+    expect(bankFileExport).toBeDefined();
     await adminDb.transaction().execute(async (trx) => {
       await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
         'v', 1,
@@ -637,7 +642,35 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       await expect(
         supplierPaymentVietQrGet.handler(makeScopedCtx(trx), { paymentId: paymentA.id }),
       ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_NOT_FOUND', status: 404 });
+
+      await expect(
+        bankFileGet!.handler(makeScopedCtx(trx) as never, { paymentIds: [paymentA.id] } as never),
+      ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_NOT_FOUND', status: 404 });
+
+      const exportCtx = {
+        ...makeScopedCtx(trx),
+        audit: () => {},
+        emit: () => {},
+        now: new Date(),
+        idempotencyKey: randomUUID(),
+        proposalId: null,
+      };
+      await expect(
+        bankFileExport!.handler(exportCtx as never, { paymentIds: [paymentA.id], rows: 1, currency: 'VND' } as never),
+      ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_NOT_FOUND', status: 404 });
     });
+
+    // P2-C: bank_file.export also enforces `a.party_id = p.party_id` even if the account's party_id were tampered.
+    const partyOrg = await org(false);
+    const partyAcc = await addAccount(partyOrg, 'Vietcombank', NUMBER);
+    const partyPay = await approvePayment(partyOrg, await invoice(partyOrg));
+    await released(partyOrg, partyPay.id);
+    const otherPartyId = randomUUID();
+    await admin((c) => c.query("INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'NCC khác')", [partyOrg.orgId, otherPartyId]));
+    await unguarded((c) => c.query('UPDATE ludy_finance.supplier_bank_account SET party_id = $3 WHERE org_id = $1 AND id = $2', [partyOrg.orgId, partyAcc.id, otherPartyId]));
+    expect(
+      await refusalOf(execute(partyOrg, 'finance.supplier_payment.bank_file.export', { paymentIds: [partyPay.id], rows: 1, currency: 'VND' })),
+    ).toMatchObject({ code: 'SUPPLIER_PAYMENT_ACCOUNT_CHANGED', status: 409, paymentId: partyPay.id });
 
     // 4. Database ENABLE ALWAYS trigger (`b_legal_entity`) blocks cross-entity reassignment of purchase_document even under replica role.
     await expect(
@@ -739,12 +772,26 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
     expect(isValidVietQrCrc(body.json.qrPayload)).toBe(true);
     expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [httpOrg.orgId, payment.id]))[0]?.export_count).toBe(0);
 
-    // Explicit handover confirmation without MFA -> 403 STEP_UP_REQUIRED.
-    expect((await postHandover(false, { paymentId: payment.id })).status).toBe(403);
+    // Explicit handover confirmation without MFA -> 403 STEP_UP_REQUIRED and Cache-Control: private, no-store (P2-A & P2-B).
+    const handoverNoMfa = await postHandover(false, { paymentId: payment.id });
+    expect(handoverNoMfa.status).toBe(403);
+    expect(handoverNoMfa.headers.get('cache-control')).toBe('private, no-store');
 
-    // Explicit handover confirmation with fresh MFA -> 200 OK, stamps export_count = 1 and first_exported_at (zero Excel export).
+    // R3 runtime guard refuses agent actors on confirm_handover before reaching the handler.
+    expect(
+      await refusalOf(
+        rt.execute(
+          'finance.supplier_payment.vietqr.confirm_handover',
+          { paymentId: payment.id },
+          { actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() }, orgId: httpOrg.orgId, idempotencyKey: randomUUID() },
+        ),
+      ),
+    ).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Explicit handover confirmation with fresh MFA -> 200 OK, Cache-Control: private, no-store, stamps export_count = 1 and first_exported_at (zero Excel export).
     const handoverRes = await postHandover(true, { paymentId: payment.id });
     expect(handoverRes.status).toBe(200);
+    expect(handoverRes.headers.get('cache-control')).toBe('private, no-store');
     expect(await handoverRes.json()).toEqual({ json: { paymentId: payment.id, marked: true } });
     const marked = (
       await rows<{ export_count: number; first_exported_day: string | null }>(
@@ -787,5 +834,42 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
     ]);
     expect([raceA.status, raceB.status].sort()).toEqual([200, 409]);
     expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [httpOrg.orgId, racingPayment.id]))[0]?.export_count).toBe(1);
+
+    // P2-E: SQL ORDER BY prefilter + JS matcher fold Vietnamese diacritics on raw invoice numbers and support fallback TTHD<paymentId>.
+    const diacriticPayment = await approvePayment(httpOrg, await invoice(httpOrg, { total: '2100000', invoiceNumber: 'HÓA ĐƠN 01' }));
+    await released(httpOrg, diacriticPayment.id);
+    await execute(httpOrg, 'finance.supplier_payment.vietqr.confirm_handover', { paymentId: diacriticPayment.id });
+    const diaDay = (
+      await rows<{ day: string }>(
+        "SELECT (first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS day FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2",
+        [httpOrg.orgId, diacriticPayment.id],
+      )
+    )[0]?.day as string;
+    const [diaLine] = await rows<{ id: string }>(
+      `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, counterparty_account)
+       VALUES ($1, $2, '1121', $3, 1, $4, 'Thanh toan HOA DON 01', '-2100000', $5, $6) RETURNING id`,
+      [httpOrg.orgId, defaultEntityId, randomUUID(), diaDay, `FT${randomUUID().slice(0, 8)}`, NUMBER_DIGITS],
+    );
+    const diaMatch = await rt.query<BankSupplierMatch>('finance.bank.supplier_match', { bankLineId: diaLine?.id as string }, { actor: user(httpOwner), orgId: httpOrg.orgId });
+    expect(diaMatch.candidates[0]).toMatchObject({ paymentId: diacriticPayment.id, reason: 'amount_note' });
+
+    const fallbackPayment = await approvePayment(httpOrg, await invoice(httpOrg, { total: '2150000', invoiceNumber: '---' }));
+    await released(httpOrg, fallbackPayment.id);
+    const fallbackQr = await vietqrOf(httpOrg, fallbackPayment.id, httpOwner, 'fresh');
+    expect(fallbackQr.memo).toBe(`TTHD${fallbackPayment.id.replace(/-/g, '').toUpperCase().slice(0, 12)}`);
+    await execute(httpOrg, 'finance.supplier_payment.vietqr.confirm_handover', { paymentId: fallbackPayment.id });
+    const fbDay = (
+      await rows<{ day: string }>(
+        "SELECT (first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS day FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2",
+        [httpOrg.orgId, fallbackPayment.id],
+      )
+    )[0]?.day as string;
+    const [fbLine] = await rows<{ id: string }>(
+      `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, counterparty_account)
+       VALUES ($1, $2, '1121', $3, 1, $4, $5, '-2150000', $6, $7) RETURNING id`,
+      [httpOrg.orgId, defaultEntityId, randomUUID(), fbDay, `NAPAS247 ${fallbackQr.memo}`, `FT${randomUUID().slice(0, 8)}`, NUMBER_DIGITS],
+    );
+    const fbMatch = await rt.query<BankSupplierMatch>('finance.bank.supplier_match', { bankLineId: fbLine?.id as string }, { actor: user(httpOwner), orgId: httpOrg.orgId });
+    expect(fbMatch.candidates[0]).toMatchObject({ paymentId: fallbackPayment.id, reason: 'amount_note' });
   });
 });
