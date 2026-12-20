@@ -4,7 +4,7 @@
 // "Gỡ liên kết") or, for a booking with none, the open deals the coworker suggests for the guest by a fixed rule on their email and phone (no model call): nothing is linked until
 // a person presses "Liên kết". On a confirmed booking that has not ended and has a deal, "Chuẩn bị cuộc hẹn" opens Dy's brief (#3115). Only people who read bookings see any of it; the server shows each person the bookings they may read.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useParams } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { BookingItem, FilterAst, MeetingBrief } from '@ludy/kernel-contract';
@@ -17,6 +17,7 @@ import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { visitorTimeZone } from '../lib/booking.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import { whenOf } from '../routes/booking-page.tsx';
 
@@ -100,7 +101,7 @@ function MeetingBriefPanel({ booking }: { booking: BookingItem }) {
   const when = whenOf({ start: booking.startsAt, end: booking.endsAt }, zone, locale);
   return (
     <div className="space-y-1" data-testid="booking-brief">
-      <Button size="sm" variant="outline" aria-expanded={open} aria-label={t(open ? 'closeOf' : 'buttonOf', { when })} data-testid="booking-brief-open" onClick={() => setOpen((o) => !o)}>
+      <Button size="sm" variant="outline" className={PHONE_TARGET} aria-expanded={open} aria-label={t(open ? 'closeOf' : 'buttonOf', { when })} data-testid="booking-brief-open" onClick={() => setOpen((o) => !o)}>
         {open ? t('close') : t('button')}
       </Button>
       {open &&
@@ -160,6 +161,7 @@ function ManualDealPicker({
         type="button"
         size="sm"
         variant="outline"
+        className={PHONE_TARGET}
         aria-expanded={false}
         aria-label={t('pickOpenOf', { when })}
         data-testid="booking-deal-pick-open"
@@ -193,7 +195,7 @@ function ManualDealPicker({
           className="min-w-40 flex-1"
           data-testid="booking-deal-pick-search"
         />
-        <Button type="button" size="sm" variant="ghost" onClick={close} data-testid="booking-deal-pick-close">
+        <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={close} data-testid="booking-deal-pick-close">
           {t('pickCancel')}
         </Button>
       </div>
@@ -241,8 +243,10 @@ function ManualDealPicker({
 }
 
 // The deal of a booking on the "Lịch hẹn" screen: its title, stage and "Gỡ liên kết"; or Dy's suggestions with "Liên kết" and a manual org-deal picker, each a person's click.
-export function BookingDeal({ booking, canEdit = true }: { booking: BookingItem; canEdit?: boolean }) {
+export function BookingDeal({ booking, slug, canEdit = true }: { booking: BookingItem; slug?: string | undefined; canEdit?: boolean }) {
   const t = useTranslations('bookings.deal');
+  const params = useParams({ strict: false }) as { slug?: string } | undefined;
+  const orgSlug = slug ?? params?.slug;
   const { locale } = useLocaleSetting();
   const [zone] = useState(visitorTimeZone);
   const link = useMutation(orpc.crm.bookings.linkDeal.mutationOptions({ onSuccess: refreshBookings }));
@@ -251,10 +255,22 @@ export function BookingDeal({ booking, canEdit = true }: { booking: BookingItem;
   if (!booking.deal && !canEdit) return null;
   const when = whenOf({ start: booking.startsAt, end: booking.endsAt }, zone, locale);
   return (
-    <div className="mt-2 space-y-1" data-testid="booking-deal">
+    <div className="mt-2 space-y-1.5" data-testid="booking-deal">
       {booking.deal ? (
-        <p className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground" data-testid="booking-deal-linked">
-          <span>{t('linked', { title: booking.deal.title })}</span>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="booking-deal-linked">
+          {orgSlug ? (
+            <Link
+              to="/$slug/deals/$dealId"
+              params={{ slug: orgSlug, dealId: booking.deal.id }}
+              search={{}}
+              className={`font-medium text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
+              data-testid="booking-deal-detail-link"
+            >
+              {t('linked', { title: booking.deal.title })}
+            </Link>
+          ) : (
+            <span>{t('linked', { title: booking.deal.title })}</span>
+          )}
           <Badge variant="outline">{booking.deal.stage}</Badge>
           {booking.deal.source === 'page' && (
             <Badge variant="outline" data-testid="booking-deal-via-link">
@@ -265,6 +281,7 @@ export function BookingDeal({ booking, canEdit = true }: { booking: BookingItem;
             <Button
               size="sm"
               variant="ghost"
+              className={PHONE_TARGET}
               loading={unlink.isPending}
               aria-label={t('unlinkOf', { title: booking.deal.title })}
               data-testid="booking-deal-unlink"
@@ -273,7 +290,7 @@ export function BookingDeal({ booking, canEdit = true }: { booking: BookingItem;
               {t('unlink')}
             </Button>
           )}
-        </p>
+        </div>
       ) : (
         <>
           {booking.dealSuggestions.map((s) => (
@@ -287,6 +304,7 @@ export function BookingDeal({ booking, canEdit = true }: { booking: BookingItem;
               <Button
                 size="sm"
                 variant="outline"
+                className={PHONE_TARGET}
                 loading={link.isPending && link.variables?.dealId === s.id}
                 disabled={link.isPending}
                 aria-label={t('linkOf', { title: s.title })}
@@ -346,6 +364,7 @@ export function DealBookings({ deal, canEdit }: { deal: { id: string; title: str
               <Button
                 size="sm"
                 variant="ghost"
+                className={PHONE_TARGET}
                 loading={unlink.isPending && unlink.variables?.bookingId === b.id}
                 aria-label={t('unlinkFrom', { when: whenOf({ start: b.startsAt, end: b.endsAt }, zone, locale) })}
                 data-testid="deal-booking-unlink"
@@ -364,7 +383,7 @@ export function DealBookings({ deal, canEdit }: { deal: { id: string; title: str
       <div className="flex flex-wrap items-center gap-2">
         {/* Names the deal: on the board this panel sits above every card, so the heading is what says whose bookings these are. */}
         <h3 className="text-sm font-medium text-foreground">{t('panelTitle', { title: deal.title })}</h3>
-        <Button size="sm" variant="outline" onClick={() => setBooking((o) => !o)} aria-expanded={booking} data-testid="deal-book">
+        <Button size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setBooking((o) => !o)} aria-expanded={booking} data-testid="deal-book">
           {t('book')}
         </Button>
       </div>
