@@ -486,7 +486,7 @@ describe('MeetingQuickShareTrigger & Sheet (#8747, #10614)', () => {
     const fullBtnTag = /<button[^>]*data-testid="quick-share-copy-format-full"[^>]*>/.exec(html)?.[0] ?? '';
     expect(fullBtnTag).toContain('min-h-11 sm:min-h-0');
 
-    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    const ids = [...html.matchAll(/\s+id="([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -515,10 +515,10 @@ describe('MeetingQuickShareTrigger & Sheet (#8747, #10614)', () => {
         />
       </>,
     );
-    const zaloIds = [...zaloPairHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    const zaloIds = [...zaloPairHtml.matchAll(/\s+id="([^"]+)"/g)].map((m) => m[1]);
     expect(zaloIds.length).toBeGreaterThanOrEqual(2);
     expect(new Set(zaloIds).size).toBe(zaloIds.length);
-    const previewIds = [...zaloPairHtml.matchAll(/\bid="(quick-share-[^"]+-copy-preview)"/g)].map((m) => m[1]);
+    const previewIds = [...zaloPairHtml.matchAll(/\s+id="(quick-share-[^"]+-copy-preview)"/g)].map((m) => m[1]);
     expect(previewIds).toHaveLength(2);
     expect(previewIds[0]).not.toBe(previewIds[1]);
 
@@ -546,7 +546,7 @@ describe('MeetingQuickShareTrigger & Sheet (#8747, #10614)', () => {
         />
       </>,
     );
-    const emailIds = [...emailPairHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    const emailIds = [...emailPairHtml.matchAll(/\s+id="([^"]+)"/g)].map((m) => m[1]);
     expect(emailIds).toHaveLength(2);
     expect(new Set(emailIds).size).toBe(2);
   });
