@@ -35,7 +35,6 @@ import { z } from 'zod';
 
 const WRITERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
-const ELIGIBLE_ASSIGNEE_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 function requireHumanUser(ctx: Pick<CommandContext, 'actor'>): string {
   if (ctx.actor.type !== 'user') {
@@ -92,13 +91,13 @@ async function validateSopNotes(
   const noteIds = items.map((i) => i.noteId);
   const notes = await trx
     .selectFrom('ludy_notes.note')
-    .select(['id', 'visibility', 'doc_kind', 'deleted_at'])
+    .select(['id', 'visibility', 'doc_kind', 'sop_status', 'deleted_at'])
     .where('org_id', '=', orgId)
     .where('id', 'in', noteIds)
     .execute();
   const validIds = new Set(
     notes
-      .filter((n) => n.visibility === 'org' && n.doc_kind === 'sop' && n.deleted_at === null)
+      .filter((n) => n.visibility === 'org' && n.doc_kind === 'sop' && n.sop_status === 'active' && n.deleted_at === null)
       .map((n) => n.id),
   );
   for (const id of noteIds) {
@@ -106,7 +105,7 @@ async function validateSopNotes(
       throw new DomainError(
         'SOP_ONBOARDING_ITEM_SOP_ORG_ONLY',
         422,
-        'Mọi mục trong bộ SOP hội nhập phải là quy trình SOP dùng chung với tổ chức và chưa bị xóa',
+        'Mọi mục trong bộ SOP hội nhập phải là quy trình SOP dùng chung đang hiệu lực và chưa bị xóa',
       );
     }
   }
@@ -169,6 +168,7 @@ async function loadPackItemsByPack(
     .where('i.pack_id', 'in', [...packIds])
     .where('n.visibility', '=', 'org')
     .where('n.doc_kind', '=', 'sop')
+    .where('n.sop_status', '=', 'active')
     .where('n.deleted_at', 'is', null)
     .orderBy('i.position', 'asc')
     .orderBy('i.id', 'asc')
@@ -573,17 +573,36 @@ export const sopOnboardingPackAssign = defineCommand({
     }
 
     const uniqueUserIds = [...new Set(input.assigneeUserIds)];
-    const validMembers = await ctx.trx
-      .selectFrom('ludy_kernel.tenant_member')
-      .select(['user_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', 'in', uniqueUserIds)
-      .where('role', 'in', [...ELIGIBLE_ASSIGNEE_ROLES])
-      .execute();
+    const { rows: validMembers } = await sql<{ user_id: string }>`
+      SELECT m.user_id
+      FROM ludy_kernel.tenant_member m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.user_id = ANY(${uniqueUserIds}::uuid[])
+        AND m.role IN ('owner', 'admin', 'member')
+        AND (
+          m.role = 'owner'
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ludy_kernel.role_assignment ra
+            WHERE ra.org_id = m.org_id
+              AND ra.user_id = m.user_id
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.role_assignment ra
+            WHERE ra.org_id = m.org_id
+              AND ra.user_id = m.user_id
+              AND ra.legal_entity_id IS NULL
+          )
+        )`.execute(ctx.trx);
     const validSet = new Set(validMembers.map((m) => m.user_id));
     for (const uid of uniqueUserIds) {
       if (!validSet.has(uid)) {
-        throw new DomainError('SOP_ONBOARDING_ASSIGNEE_INVALID', 422, 'Chỉ có thể giao bộ SOP hội nhập cho thành viên đang thuộc tổ chức');
+        throw new DomainError(
+          'SOP_ONBOARDING_ASSIGNEE_INVALID',
+          422,
+          'Chỉ có thể giao bộ SOP hội nhập cho thành viên có phạm vi toàn tổ chức',
+        );
       }
     }
 

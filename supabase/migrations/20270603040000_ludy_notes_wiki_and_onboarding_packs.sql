@@ -63,7 +63,7 @@ CREATE POLICY notebook_share_link_read ON ludy_notes.notebook_share_link
     )
   );
 
--- Insert policy: human user context only (never agents or system); author of the shared notebook or whole-org owner/admin.
+-- Insert policy: human user context only (never agents or system); whole-org notebook author or whole-org owner/admin.
 DROP POLICY IF EXISTS notebook_share_link_insert ON ludy_notes.notebook_share_link;
 CREATE POLICY notebook_share_link_insert ON ludy_notes.notebook_share_link
   AS RESTRICTIVE FOR INSERT TO ludy_tenant
@@ -71,6 +71,7 @@ CREATE POLICY notebook_share_link_insert ON ludy_notes.notebook_share_link
     (SELECT ludy_kernel.ctx_actor_type()) = 'user'
     AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
     AND created_by = (SELECT ludy_kernel.ctx_user_id())
+    AND '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
     AND EXISTS (
       SELECT 1
       FROM ludy_notes.notebook nb
@@ -88,15 +89,12 @@ CREATE POLICY notebook_share_link_insert ON ludy_notes.notebook_share_link
                 AND m.role IN ('owner', 'admin', 'member')
             )
           )
-          OR (
-            '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
-            AND EXISTS (
-              SELECT 1
-              FROM ludy_kernel.tenant_member m
-              WHERE m.org_id = notebook_share_link.org_id
-                AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-                AND m.role IN ('owner', 'admin')
-            )
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_kernel.tenant_member m
+            WHERE m.org_id = notebook_share_link.org_id
+              AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+              AND m.role IN ('owner', 'admin')
           )
         )
     )
@@ -220,7 +218,8 @@ CREATE TRIGGER b_notebook_share_link_org_only
   ON ludy_notes.notebook_share_link
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.notebook_share_link_org_only();
 
--- Auto-revoke all active Wiki share links whenever a shared notebook is switched back to private.
+-- Auto-revoke all active Wiki share links and detach Client Portal wiki guides whenever a shared notebook is switched back to private.
+-- migration-lint: cross-module #10619 clears ludy_projects.portal_link.wiki_notebook_id when a shared notebook turns private so revocation is permanent
 CREATE OR REPLACE FUNCTION ludy_notes.notebook_share_link_auto_revoke()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -235,6 +234,12 @@ BEGIN
      WHERE org_id = NEW.org_id
        AND notebook_id = NEW.id
        AND revoked_at IS NULL;
+
+    UPDATE ludy_projects.portal_link
+       SET wiki_notebook_id = NULL,
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND wiki_notebook_id = NEW.id;
   END IF;
   RETURN NULL;
 END $$;
@@ -402,6 +407,7 @@ CREATE POLICY sop_onboarding_pack_update ON ludy_notes.sop_onboarding_pack
   WITH CHECK (
     (SELECT ludy_kernel.ctx_actor_type()) = 'user'
     AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+    AND updated_by = (SELECT ludy_kernel.ctx_user_id())
     AND '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
     AND EXISTS (
       SELECT 1
@@ -464,6 +470,12 @@ CREATE POLICY sop_onboarding_pack_item_read ON ludy_notes.sop_onboarding_pack_it
   AS RESTRICTIVE FOR SELECT TO ludy_tenant
   USING (
     (SELECT ludy_kernel.ctx_agent_id()) IS NULL
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_notes.sop_onboarding_pack p
+      WHERE p.org_id = sop_onboarding_pack_item.org_id
+        AND p.id = sop_onboarding_pack_item.pack_id
+    )
     AND EXISTS (
       SELECT 1
       FROM ludy_notes.note n
@@ -533,7 +545,7 @@ CREATE POLICY sop_onboarding_pack_item_delete ON ludy_notes.sop_onboarding_pack_
     )
   );
 
--- Enforce that every SOP onboarding pack item references a live shared ('org') SOP note and cap items at 50 per pack.
+-- Enforce that every SOP onboarding pack item references an active live shared ('org') SOP note and cap items at 50 per pack.
 CREATE OR REPLACE FUNCTION ludy_notes.sop_onboarding_pack_item_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -543,6 +555,7 @@ AS $$
 DECLARE
   v_vis text;
   v_kind text;
+  v_sop_status text;
   v_deleted timestamptz;
   v_count integer;
 BEGIN
@@ -560,14 +573,14 @@ BEGIN
     AND p.id = NEW.pack_id
   FOR UPDATE;
 
-  SELECT n.visibility, n.doc_kind, n.deleted_at
-    INTO v_vis, v_kind, v_deleted
+  SELECT n.visibility, n.doc_kind, n.sop_status, n.deleted_at
+    INTO v_vis, v_kind, v_sop_status, v_deleted
     FROM ludy_notes.note n
    WHERE n.org_id = NEW.org_id
      AND n.id = NEW.note_id
      FOR SHARE;
 
-  IF NOT FOUND OR v_vis <> 'org' OR v_kind <> 'sop' OR v_deleted IS NOT NULL THEN
+  IF NOT FOUND OR v_vis <> 'org' OR v_kind <> 'sop' OR v_sop_status <> 'active' OR v_deleted IS NOT NULL THEN
     RAISE EXCEPTION 'SOP_ONBOARDING_ITEM_SOP_ORG_ONLY' USING ERRCODE = '23514';
   END IF;
 
@@ -604,6 +617,44 @@ CREATE TRIGGER b_sop_onboarding_pack_item_guard
   AFTER INSERT OR UPDATE OF pack_id, note_id, position, required
   ON ludy_notes.sop_onboarding_pack_item
   FOR EACH ROW EXECUTE FUNCTION ludy_notes.sop_onboarding_pack_item_guard();
+
+-- Prune pack items automatically when a referenced note leaves shared ('org') SOP status or is trashed,
+-- so hidden items never occupy the 50-item cap or resurrect if the note is re-shared later.
+CREATE OR REPLACE FUNCTION ludy_notes.sop_onboarding_pack_item_prune()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.visibility <> 'org' OR NEW.doc_kind <> 'sop' OR NEW.deleted_at IS NOT NULL THEN
+    DELETE FROM ludy_notes.sop_onboarding_pack_item
+     WHERE org_id = NEW.org_id
+       AND note_id = NEW.id;
+  END IF;
+  RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION ludy_notes.sop_onboarding_pack_item_prune()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%')
+      AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_notes.sop_onboarding_pack_item_prune() FROM %I', r.rolname);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS z_sop_onboarding_pack_item_prune ON ludy_notes.note;
+CREATE TRIGGER z_sop_onboarding_pack_item_prune
+  AFTER UPDATE OF visibility, doc_kind, deleted_at
+  ON ludy_notes.note
+  FOR EACH ROW EXECUTE FUNCTION ludy_notes.sop_onboarding_pack_item_prune();
 
 CREATE TABLE IF NOT EXISTS ludy_notes.sop_onboarding_assignment (
   org_id uuid NOT NULL REFERENCES ludy_kernel.tenant (org_id) ON DELETE CASCADE,
@@ -888,7 +939,23 @@ BEGIN
    AND u.disabled_at IS NULL
   WHERE tm.org_id = v_link.org_id
     AND tm.user_id = v_link.created_by
-    AND tm.role IN ('owner', 'admin', 'member');
+    AND tm.role IN ('owner', 'admin', 'member')
+    AND (
+      tm.role = 'owner'
+      OR NOT EXISTS (
+        SELECT 1
+        FROM ludy_kernel.role_assignment ra
+        WHERE ra.org_id = v_link.org_id
+          AND ra.user_id = v_link.created_by
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ludy_kernel.role_assignment ra
+        WHERE ra.org_id = v_link.org_id
+          AND ra.user_id = v_link.created_by
+          AND ra.legal_entity_id IS NULL
+      )
+    );
   IF NOT FOUND THEN
     RETURN;
   END IF;
@@ -910,7 +977,6 @@ BEGIN
       RETURN QUERY SELECT pg_catalog.jsonb_build_object(
         'requiresEmailOtp', true,
         'org', pg_catalog.left(v_org_name, 200),
-        'notebookName', pg_catalog.left(v_notebook_name, 120),
         'expiresAt', CASE
           WHEN v_link.expires_at IS NOT NULL
             THEN pg_catalog.to_char(v_link.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
@@ -1947,6 +2013,83 @@ ALTER TABLE ludy_projects.portal_link
 GRANT UPDATE (wiki_notebook_id)
   ON ludy_projects.portal_link TO ludy_tenant;
 
+-- Enforce that attaching a Wiki notebook to a Client Portal requires a shared ('org') notebook
+-- and, in user context, a whole-org notebook author or whole-org owner/admin (matching notebook_share_link_insert).
+-- migration-lint: cross-module #10619 adds ludy_projects.portal_link_wiki_notebook_guard trigger function enforcing org-notebook publish rights
+CREATE OR REPLACE FUNCTION ludy_projects.portal_link_wiki_notebook_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_vis text;
+  v_author uuid;
+  v_actor_type text;
+  v_user_id uuid;
+BEGIN
+  IF NEW.wiki_notebook_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+  IF TG_OP = 'UPDATE' AND NEW.wiki_notebook_id IS NOT DISTINCT FROM OLD.wiki_notebook_id THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT nb.visibility, nb.author_user_id
+    INTO v_vis, v_author
+    FROM ludy_notes.notebook nb
+   WHERE nb.org_id = NEW.org_id
+     AND nb.id = NEW.wiki_notebook_id
+     FOR SHARE;
+  IF NOT FOUND OR v_vis <> 'org' THEN
+    RAISE EXCEPTION 'PORTAL_WIKI_NOTEBOOK_INVALID' USING ERRCODE = '23514';
+  END IF;
+
+  v_actor_type := ludy_kernel.ctx_actor_type();
+  IF v_actor_type = 'user' THEN
+    v_user_id := ludy_kernel.ctx_user_id();
+    IF NOT ('*' = ANY ((ludy_kernel.ctx_le_scope())::text[])) THEN
+      RAISE EXCEPTION 'PORTAL_WIKI_NOTEBOOK_FORBIDDEN' USING ERRCODE = '23514';
+    END IF;
+    IF v_author IS DISTINCT FROM v_user_id
+       AND NOT EXISTS (
+         SELECT 1
+         FROM ludy_kernel.tenant_member m
+         WHERE m.org_id = NEW.org_id
+           AND m.user_id = v_user_id
+           AND m.role IN ('owner', 'admin')
+       ) THEN
+      RAISE EXCEPTION 'PORTAL_WIKI_NOTEBOOK_FORBIDDEN' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$;
+-- migration-lint: cross-module #10619 revokes EXECUTE on ludy_projects.portal_link_wiki_notebook_guard from non-owner roles
+REVOKE ALL ON FUNCTION ludy_projects.portal_link_wiki_notebook_guard()
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_worker, ludy_definer_tenant;
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT rolname
+    FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%')
+      AND rolname <> current_user
+  LOOP
+    -- migration-lint: cross-module #10619 revokes EXECUTE on ludy_projects.portal_link_wiki_notebook_guard from all ludy/crove roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_projects.portal_link_wiki_notebook_guard() FROM %I', r.rolname);
+  END LOOP;
+END $$;
+
+-- migration-lint: cross-module #10619 drops existing b_portal_link_wiki_notebook_guard trigger on ludy_projects.portal_link
+DROP TRIGGER IF EXISTS b_portal_link_wiki_notebook_guard ON ludy_projects.portal_link;
+-- migration-lint: cross-module #10619 installs b_portal_link_wiki_notebook_guard trigger on ludy_projects.portal_link
+CREATE TRIGGER b_portal_link_wiki_notebook_guard
+  AFTER INSERT OR UPDATE OF wiki_notebook_id
+  ON ludy_projects.portal_link
+  FOR EACH ROW EXECUTE FUNCTION ludy_projects.portal_link_wiki_notebook_guard();
+
 -- migration-lint: cross-module #10619 extends ludy_projects.portal_link_open_v2 with optional read-only wikiGuide from ludy_notes
 CREATE OR REPLACE FUNCTION ludy_projects.portal_link_open_v2(
   p_token_hash text,
@@ -2674,8 +2817,8 @@ BEGIN
   ) co;
 
   -- Client Portal embedded Wiki guide (#10619): populated strictly when wiki_notebook_id is set,
-  -- Notes app is active for the org, and the notebook has visibility = 'org' (<= 50 live org pages, depth 0..4, zero author IDs).
-  IF v_link.wiki_notebook_id IS NOT NULL AND ludy_kernel.org_app_on(v_link.org_id, 'notes') THEN
+  -- portal creator has whole-org scope, Notes app is active for the org, and the notebook has visibility = 'org' (<= 50 live org pages, depth 0..4, zero author IDs).
+  IF v_link.wiki_notebook_id IS NOT NULL AND v_creator_whole_org AND ludy_kernel.org_app_on(v_link.org_id, 'notes') THEN
     SELECT nb.name
       INTO v_wiki_nb_name
       FROM ludy_notes.notebook nb

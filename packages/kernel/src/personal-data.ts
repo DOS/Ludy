@@ -38,8 +38,8 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
   NOTEBOOK_STACK_MAX,
-  SOP_ONBOARDING_PACK_DESCRIPTION_MAX,
-  SOP_ONBOARDING_PACK_ROLE_LABEL_MAX,
+  SOP_ONBOARDING_PACK_DESC_MAX,
+  SOP_ONBOARDING_PACK_ROLE_MAX,
   SOP_ONBOARDING_PACK_TITLE_MAX,
   PROJECT_AUTOMATION_DECISION_NOTE_MAX,
   PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX,
@@ -6662,6 +6662,7 @@ export const personalDataErase = defineCommand({
                  )
                ELSE t.section_heading
              END,
+             updated_by = COALESCE(${ctx.actor.type === 'user' ? ctx.actor.userId : null}::uuid, t.updated_by),
              updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
         FROM ludy_notes.note_comment o
        WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid
@@ -6694,8 +6695,8 @@ export const personalDataErase = defineCommand({
                  NULLIF(
                    pg_catalog.btrim(
                      CASE
-                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_DESCRIPTION_MAX}::int
-                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_DESCRIPTION_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_DESC_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_DESC_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
                        ELSE ${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}
                      END
                    ),
@@ -6708,8 +6709,8 @@ export const personalDataErase = defineCommand({
                  NULLIF(
                    pg_catalog.btrim(
                      CASE
-                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_ROLE_LABEL_MAX}::int
-                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_ROLE_LABEL_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_ROLE_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_ROLE_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
                        ELSE ${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}
                      END
                    ),
@@ -6717,6 +6718,7 @@ export const personalDataErase = defineCommand({
                  )
                ELSE t.role_label
              END,
+             updated_by = COALESCE(${ctx.actor.type === 'user' ? ctx.actor.userId : null}::uuid, t.updated_by),
              updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
         FROM ludy_notes.sop_onboarding_pack o
        WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid

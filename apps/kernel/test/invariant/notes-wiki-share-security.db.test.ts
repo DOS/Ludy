@@ -62,6 +62,13 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
   let emptyEntitlementRuntime: Runtime;
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
 
   async function adminQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(
     text: string,
@@ -86,13 +93,16 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
     try {
       await client.query('BEGIN');
       if (actor.type === 'user') {
-        const token = mintContextToken(process.env.LUDY_CONTEXT_TOKEN_KEY ?? '', {
-          userId: actor.userId,
-          orgId,
-          sessionId: null,
-          aal: 'aal1',
-          mfaAt: null,
-        });
+        const token = mintContextToken(
+          process.env.LUDY_CONTEXT_TOKEN_KEY ?? process.env.CROVE_CONTEXT_TOKEN_KEY ?? '',
+          {
+            userId: actor.userId,
+            orgId,
+            sessionId: null,
+            aal: 'aal1',
+            mfaAt: null,
+          },
+        );
         await client.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, token]);
       } else {
         await client.query('SELECT ludy_kernel.enter_agent_context($1::uuid, $2::uuid, $3::uuid)', [
@@ -172,25 +182,55 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
     const owner = await person('owner');
     const memberA = await person('member-a');
     const memberB = await person('member-b');
+    const limitedMember = await person('limited-member');
     const viewer = await person('viewer');
 
     const { orgId } = await createOrg(runtime, asUser(owner), `Wiki Inv Org ${tag}`);
 
     await adminQuery(
       `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-       VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
-      [orgId, memberA, memberB, viewer],
+       VALUES ($1, $2, 'member'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'viewer')`,
+      [orgId, memberA, memberB, limitedMember, viewer],
     );
-
-    const agentId = randomUUID();
-    const runId = randomUUID();
+    const defaultEntity = await adminQuery<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default`,
+      [orgId],
+    );
+    const defaultEntityId = defaultEntity.rows[0]?.id;
+    if (!defaultEntityId) throw new Error('expected default legal_entity');
     await adminQuery(
-      `INSERT INTO ludy_kernel.agent (org_id, id, handle, name, kind, status)
-       VALUES ($1, $2, $3, 'Test Agent', 'gm', 'active')`,
-      [orgId, agentId, `vy-${tag}`],
+      `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+       VALUES ($1, $2, 'external_accountant', $3, $4)`,
+      [orgId, limitedMember, defaultEntityId, owner],
     );
 
-    return { owner, memberA, memberB, viewer, orgId, agentId, runId };
+    const installed = await runtime.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner), orgId },
+    );
+    await runtime.execute(
+      'kernel.task.create',
+      { title: 'Wiki security probe', assigneePositionId: installed.positionId },
+      { actor: asUser(owner), orgId },
+    );
+    const started = await workerRuntime.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installed.agentId },
+      { actor: SYSTEM, orgId },
+    );
+    if (!started.runId) throw new Error('expected agent run to start');
+
+    return {
+      owner,
+      memberA,
+      memberB,
+      limitedMember,
+      viewer,
+      orgId,
+      agentId: installed.agentId,
+      runId: started.runId,
+    };
   }
 
   beforeAll(async () => {
@@ -302,7 +342,7 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
   });
 
   it('refuses private notebooks via command and SQL trigger, auto-revokes on visibility flip, and filters private/archived/trashed/deep pages', async () => {
-    const { owner, orgId } = await seedOrg();
+    const { owner, limitedMember, orgId } = await seedOrg();
 
     const privateNb = await runtime.execute<NotebookWritten>(
       'notes.notebook.create',
@@ -361,12 +401,34 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
       { title: 'Depth 4', body: 'D4', visibility: 'org', notebookId: sharedNb.notebookId, parentNoteId: level3.noteId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    // Insert depth 5 via admin SQL (command caps depth; SQL view must also enforce depth <= 4).
-    await adminQuery(
-      `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, notebook_id, parent_note_id, title, body)
-       VALUES ($1, $2, 'org', $3, $4, 'Depth 5 Hidden', 'Too deep')`,
-      [orgId, owner, sharedNb.notebookId, level4.noteId],
+    // Direct SQL trigger b_note_wiki_integrity refuses depth 5 (22023).
+    await expect(
+      adminQuery(
+        `INSERT INTO ludy_notes.note (org_id, author_user_id, visibility, notebook_id, parent_note_id, title, body)
+         VALUES ($1, $2, 'org', $3, $4, 'Depth 5 Hidden', 'Too deep')`,
+        [orgId, owner, sharedNb.notebookId, level4.noteId],
+      ),
+    ).rejects.toMatchObject({ code: '22023' });
+
+    // LE-scoped author cannot publish a whole-org wiki share link (command returns 403 FORBIDDEN).
+    const limitedNb = await runtime.execute<NotebookWritten>(
+      'notes.notebook.create',
+      { name: 'Limited Scoped Nb', visibility: 'org' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
+    await adminQuery(`UPDATE ludy_notes.notebook SET author_user_id = $1 WHERE id = $2`, [
+      limitedMember,
+      limitedNb.notebookId,
+    ]);
+    expect(
+      await catchDomain(() =>
+        runtime.execute(
+          'notes.notebook_share_link.create',
+          { notebookId: limitedNb.notebookId },
+          { actor: asUser(limitedMember), orgId },
+        ),
+      ),
+    ).toMatchObject({ status: 403 });
 
     // Private note inside shared notebook, archived note, trashed note, and child of archived note.
     await runtime.execute<NoteWritten>(
@@ -391,8 +453,8 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     await runtime.execute(
-      'notes.note.update',
-      { noteId: archivedNote.noteId, revision: archivedNote.revision, archived: true },
+      'notes.note.archive',
+      { noteId: archivedNote.noteId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     const trashedNote = await runtime.execute<NoteWritten>(
@@ -539,7 +601,9 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
       body: JSON.stringify({ token: wikiLink.token }),
     });
     expect(crossSessionRes.status).toBe(200);
-    expect(await crossSessionRes.json()).toMatchObject({ requiresEmailOtp: true });
+    const crossSessionJson = (await crossSessionRes.json()) as Record<string, unknown>;
+    expect(crossSessionJson).toMatchObject({ requiresEmailOtp: true });
+    expect(crossSessionJson.notebookName).toBeUndefined();
 
     // 4. Legitimate OTP verify sets HttpOnly SameSite=Lax cookie scoped to Path=/api/notes/wiki.
     const otpReq = await http.request('/api/notes/wiki/otp/request', {
@@ -623,7 +687,7 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
   });
 
   it('enforces Portal wikiGuide security: rejects private notebooks, excludes private/archived/trashed pages, and strips when Notes is off or unentitled', async () => {
-    const { owner, orgId } = await seedOrg();
+    const { owner, memberA, orgId } = await seedOrg();
 
     const privateNb = await runtime.execute<NotebookWritten>(
       'notes.notebook.create',
@@ -635,7 +699,7 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
       { name: 'Client Onboarding Guide', visibility: 'org' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await runtime.execute<NoteWritten>(
+    const welcomeNote = await runtime.execute<NoteWritten>(
       'notes.note.create',
       { title: 'Welcome Guide', body: 'Step 1', visibility: 'org', notebookId: sharedNb.notebookId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
@@ -668,9 +732,43 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
       ),
     ).toMatchObject({ code: 'PORTAL_WIKI_NOTEBOOK_INVALID', status: 422 });
 
+    // Non-author plain member cannot attach another user's org notebook to a portal link (403 + SQL trigger 23514).
+    expect(
+      await catchDomain(() =>
+        runtime.execute(
+          'projects.portal.link.create',
+          {
+            projectId: proj.projectId,
+            label: 'Unauthorized Wiki Portal',
+            tokenHash: sha256Hex(randomBytes(32).toString('base64url')),
+            wikiNotebookId: sharedNb.notebookId,
+          },
+          { actor: asUser(memberA), orgId, idempotencyKey: randomUUID() },
+        ),
+      ),
+    ).toMatchObject({ status: 403 });
+
+    const memberPortal = await runtime.execute<ProjectPortalLinkMutateResult>(
+      'projects.portal.link.create',
+      {
+        projectId: proj.projectId,
+        label: 'Member Plain Portal',
+        tokenHash: sha256Hex(randomBytes(32).toString('base64url')),
+      },
+      { actor: asUser(memberA), orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      inSqlContext(appPool, orgId, { type: 'user', userId: memberA }, (c) =>
+        c.query(`UPDATE ludy_projects.portal_link SET wiki_notebook_id = $1 WHERE id = $2`, [
+          sharedNb.notebookId,
+          memberPortal.link.id,
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+
     // Attach shared notebook to portal link.
     const portalToken = randomBytes(32).toString('base64url');
-    await runtime.execute<ProjectPortalLinkMutateResult>(
+    const createdPortal = await runtime.execute<ProjectPortalLinkMutateResult>(
       'projects.portal.link.create',
       {
         projectId: proj.projectId,
@@ -721,13 +819,27 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
     expect(appOffRes.status).toBe(200);
     expect(((await appOffRes.json()) as { wikiGuide: unknown }).wikiGuide).toBeNull();
 
-    // Re-enable Notes, flip notebook to private via SQL (simulating unshare), verify wikiGuide strips to null.
+    // Re-enable Notes, unshare note, and flip notebook to private -> auto-detaches portal_link.wiki_notebook_id and strips wikiGuide.
     await runtime.execute(
       'kernel.org.set_app',
       { module: 'notes', enabled: true },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await adminQuery(`UPDATE ludy_notes.notebook SET visibility = 'private' WHERE id = $1`, [sharedNb.notebookId]);
+    await runtime.execute(
+      'notes.note.set_visibility',
+      { noteId: welcomeNote.noteId, visibility: 'private' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await runtime.execute(
+      'notes.notebook.update',
+      { notebookId: sharedNb.notebookId, revision: sharedNb.revision, visibility: 'private' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const detachedRow = await adminQuery<{ wiki_notebook_id: string | null }>(
+      `SELECT wiki_notebook_id FROM ludy_projects.portal_link WHERE id = $1`,
+      [createdPortal.link.id],
+    );
+    expect(detachedRow.rows[0]?.wiki_notebook_id).toBeNull();
     const privFlipRes = await http.request('/api/projects/portal/view', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -738,7 +850,7 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
   });
 
   it('enforces Onboarding SOP Packs RLS, role gates, agent isolation, and SOP-only trigger guards', async () => {
-    const { owner, memberA, memberB, viewer, orgId, agentId, runId } = await seedOrg();
+    const { owner, memberA, memberB, limitedMember, viewer, orgId, agentId, runId } = await seedOrg();
 
     const regularNote = await runtime.execute<NoteWritten>(
       'notes.note.create',
@@ -801,6 +913,31 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
+    // Reject assigning to an LE-scoped member (who cannot read/acknowledge whole-org SOPs).
+    expect(
+      await catchDomain(() =>
+        runtime.execute(
+          'notes.onboarding_pack.assign',
+          { packId: pack.id, assigneeUserIds: [limitedMember] },
+          { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+        ),
+      ),
+    ).toMatchObject({ code: 'SOP_ONBOARDING_ASSIGNEE_INVALID', status: 422 });
+
+    // Inactive pack items are hidden from plain members under SQL RLS.
+    const { pack: inactivePack } = await runtime.execute<SopOnboardingPackWritten>(
+      'notes.onboarding_pack.create',
+      { title: 'Draft Pack', active: false, items: [{ noteId: orgSop.noteId, required: true }] },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const memberBInactiveItems = await inSqlContext(appPool, orgId, { type: 'user', userId: memberB }, (c) =>
+      c.query(`SELECT id FROM ludy_notes.sop_onboarding_pack_item WHERE org_id = $1 AND pack_id = $2`, [
+        orgId,
+        inactivePack.id,
+      ]),
+    );
+    expect(memberBInactiveItems.rows).toHaveLength(0);
+
     // Direct SQL trigger rejects inserting a non-SOP item.
     await expect(
       adminQuery(
@@ -822,20 +959,20 @@ suite('invariant (#10619): Notes multi-page wiki share, portal wikiGuide, and SO
     );
     expect(memberAAssignments.rows).toHaveLength(1);
 
-    // Agent context reads 0 rows from all 4 user-facing tables and is rejected on INSERT.
+    // Agent context (via ludy_worker) reads 0 rows from all 4 user-facing tables and is rejected on INSERT.
     for (const table of [
       'ludy_notes.notebook_share_link',
       'ludy_notes.sop_onboarding_pack',
       'ludy_notes.sop_onboarding_pack_item',
       'ludy_notes.sop_onboarding_assignment',
     ]) {
-      const agentRead = await inSqlContext(appPool, orgId, { type: 'agent', agentId, runId }, (c) =>
+      const agentRead = await inSqlContext(workerPool, orgId, { type: 'agent', agentId, runId }, (c) =>
         c.query(`SELECT count(*)::int AS n FROM ${table}`),
       );
       expect(agentRead.rows[0]?.n, `agent read ${table}`).toBe(0);
     }
     await expect(
-      inSqlContext(appPool, orgId, { type: 'agent', agentId, runId }, (c) =>
+      inSqlContext(workerPool, orgId, { type: 'agent', agentId, runId }, (c) =>
         c.query(
           `INSERT INTO ludy_notes.sop_onboarding_pack (org_id, title, created_by, updated_by)
            VALUES ($1, 'Agent Pack', $2, $2)`,

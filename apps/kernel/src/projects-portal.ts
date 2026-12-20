@@ -241,8 +241,7 @@ export async function portalView(
 ): Promise<ProjectPortalPublicView | null> {
   const input = zPortalViewInput.safeParse(body);
   if (!input.success) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
-  if (!orgId) {
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token))) {
     return null;
   }
   const tokenHash = sha256Hex(input.data.token);
@@ -257,8 +256,11 @@ export async function portalView(
   if (page === null) return null;
   const parsed = zProjectPortalPublicView.safeParse(page);
   if (!parsed.success) return null;
-  if (!parsed.data.requiresEmailOtp && parsed.data.wikiGuide && !(await runtime.appEntitled(orgId, 'notes'))) {
-    return { ...parsed.data, wikiGuide: null };
+  if (!parsed.data.requiresEmailOtp && parsed.data.wikiGuide) {
+    const orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
+    if (!orgId || !(await runtime.appEntitled(orgId, 'notes'))) {
+      return { ...parsed.data, wikiGuide: null };
+    }
   }
   return parsed.data;
 }

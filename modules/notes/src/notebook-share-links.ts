@@ -107,6 +107,7 @@ export const notebookShareLinkList = defineQuery({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('notebook_id', '=', notebook.id)
+      .orderBy(sql`revoked_at IS NULL AND (expires_at IS NULL OR expires_at > pg_catalog.now())`, 'desc')
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .limit(50)
@@ -145,14 +146,14 @@ export const notebookShareLinkCreate = defineCommand({
       );
     }
 
+    const wholeOrg = await hasWholeOrgScope(ctx.trx);
     const isAuthor = notebook.author_user_id === userId;
-    const isWholeOrgManager =
-      (ctx.role === 'owner' || ctx.role === 'admin') && (await hasWholeOrgScope(ctx.trx));
-    if (!isAuthor && !isWholeOrgManager) {
+    const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+    if (!wholeOrg || (!isAuthor && !isManager)) {
       throw new DomainError(
         'FORBIDDEN',
         403,
-        'Chỉ tác giả sổ tay hoặc quản trị viên tổ chức mới tạo được liên kết chia sẻ Wiki',
+        'Chỉ tác giả sổ tay hoặc quản trị viên toàn tổ chức mới tạo được liên kết chia sẻ Wiki',
       );
     }
 

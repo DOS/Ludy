@@ -96,7 +96,6 @@ export type NotebookSharePublicPage = z.infer<typeof zNotebookSharePublicPage>;
 export const zNotebookSharePublicOtpGateView = z.strictObject({
   requiresEmailOtp: z.literal(true),
   org: z.string().max(200),
-  notebookName: z.string().max(120),
   expiresAt: z.string().nullable(),
 });
 export type NotebookSharePublicOtpGateView = z.infer<typeof zNotebookSharePublicOtpGateView>;

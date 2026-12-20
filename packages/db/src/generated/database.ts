@@ -7874,59 +7874,6 @@ export interface NotesNoteShareLinkTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_notes.notebook_share_link */
-export interface NotesNotebookShareLinkTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  notebook_id: ColumnType<string, string, NotGranted>;
-  token_hash: ColumnType<string, string, NotGranted>;
-  require_otp: Generated<boolean>;
-  allowed_emails: string[] | null;
-  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  created_by: ColumnType<string, string, NotGranted>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_notes.sop_onboarding_assignment */
-export interface NotesSopOnboardingAssignmentTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  pack_id: ColumnType<string, string, NotGranted>;
-  assignee_user_id: ColumnType<string, string, NotGranted>;
-  assigned_by: ColumnType<string, string, NotGranted>;
-  due_on: ColumnType<string | null, string | null | undefined, string | null>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_notes.sop_onboarding_pack */
-export interface NotesSopOnboardingPackTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  title: string;
-  description: string | null;
-  role_label: string | null;
-  active: Generated<boolean>;
-  created_by: ColumnType<string, string, NotGranted>;
-  updated_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_notes.sop_onboarding_pack_item */
-export interface NotesSopOnboardingPackItemTable {
-  org_id: ColumnType<string, string, NotGranted>;
-  id: ColumnType<string, string | undefined, NotGranted>;
-  pack_id: ColumnType<string, string, NotGranted>;
-  note_id: ColumnType<string, string, NotGranted>;
-  position: Generated<number>;
-  required: Generated<boolean>;
-  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
 /** ludy_notes.note */
 export interface NotesNoteTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7992,6 +7939,21 @@ export interface NotesNoteVersionTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_notes.notebook_share_link */
+export interface NotesNotebookShareLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  notebook_id: ColumnType<string, string, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  require_otp: Generated<boolean>;
+  allowed_emails: string[] | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.notebook */
 export interface NotesNotebookTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8003,6 +7965,44 @@ export interface NotesNotebookTable {
   pinned: Generated<boolean>;
   sort_key: Generated<string>;
   revision: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_assignment */
+export interface NotesSopOnboardingAssignmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  assignee_user_id: ColumnType<string, string, NotGranted>;
+  assigned_by: ColumnType<string, string, NotGranted>;
+  due_on: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_pack_item */
+export interface NotesSopOnboardingPackItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  position: Generated<number>;
+  required: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_pack */
+export interface NotesSopOnboardingPackTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  title: string;
+  description: string | null;
+  role_label: string | null;
+  active: Generated<boolean>;
+  created_by: ColumnType<string, string, NotGranted>;
+  updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

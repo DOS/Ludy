@@ -200,9 +200,12 @@ const PORTAL_LINK_SELECT = [
 ] as const;
 
 async function assertPortalWikiNotebookValid(
-  ctx: Pick<CommandContext, 'query'>,
+  ctx: Pick<CommandContext, 'actor' | 'role' | 'trx' | 'query'>,
   notebookId: string,
 ): Promise<void> {
+  if (ctx.actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới đính kèm được sổ tay Wiki vào cổng khách hàng');
+  }
   const res = await ctx.query('notes.notebook.list', {});
   if (res.status === 'not_installed') {
     throw new DomainError(
@@ -212,13 +215,26 @@ async function assertPortalWikiNotebookValid(
     );
   }
   const notebooks =
-    (res.value as { notebooks?: ReadonlyArray<{ id?: string; visibility?: string }> } | null)?.notebooks ?? [];
+    (res.value as { notebooks?: ReadonlyArray<{ id?: string; visibility?: string; authorUserId?: string }> } | null)
+      ?.notebooks ?? [];
   const matched = notebooks.find((nb) => nb.id === notebookId && nb.visibility === 'org');
   if (!matched) {
     throw new DomainError(
       'PORTAL_WIKI_NOTEBOOK_INVALID',
       422,
       'Chỉ có thể đính kèm sổ tay dùng chung với tổ chức làm tài liệu hướng dẫn trên cổng khách hàng',
+    );
+  }
+  const { rows: scopeRows } = await sql<{ whole: boolean }>`
+    SELECT ('*' = ANY ((ludy_kernel.ctx_le_scope())::text[])) AS whole`.execute(ctx.trx);
+  const wholeOrg = scopeRows[0]?.whole === true;
+  const isAuthor = matched.authorUserId === ctx.actor.userId;
+  const isManager = ctx.role === 'owner' || ctx.role === 'admin';
+  if (!wholeOrg || (!isAuthor && !isManager)) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ tác giả sổ tay hoặc quản trị viên toàn tổ chức mới đính kèm sổ tay Wiki vào cổng khách hàng',
     );
   }
 }

@@ -319,7 +319,9 @@ suite('Wave 34D Slice 1 (#10619): Multi-page wiki share, portal wikiGuide, and o
       body: JSON.stringify({ token: otpLink.token }),
     });
     expect(gateRes.status).toBe(200);
-    expect(await gateRes.json()).toMatchObject({ requiresEmailOtp: true, notebookName: 'Product Playbook' });
+    const gateJson = (await gateRes.json()) as Record<string, unknown>;
+    expect(gateJson).toMatchObject({ requiresEmailOtp: true });
+    expect(gateJson.notebookName).toBeUndefined();
 
     // Unlisted email gets identical { sent: true } without queueing mail.
     const strangerReq = await http.request('/api/notes/wiki/otp/request', {
@@ -452,7 +454,7 @@ suite('Wave 34D Slice 1 (#10619): Multi-page wiki share, portal wikiGuide, and o
       { name: 'Portal Client Guide', visibility: 'org' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await app.execute<NoteWritten>(
+    const howWeWorkNote = await app.execute<NoteWritten>(
       'notes.note.create',
       { title: 'How We Work', body: 'Weekly updates every Friday.', visibility: 'org', notebookId: nb.notebookId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
@@ -502,21 +504,34 @@ suite('Wave 34D Slice 1 (#10619): Multi-page wiki share, portal wikiGuide, and o
     expect(res2.status).toBe(200);
     expect(((await res2.json()) as { wikiGuide: unknown }).wikiGuide).toBeNull();
 
-    // Re-attach, then flip notebook to private -> kernel.org.export.snapshot scrubs wiki_notebook_id to null!
+    // Re-attach, unshare note, and force a stale private wiki_notebook_id via replica mode ->
+    // kernel.org.export.snapshot defense-in-depth scrubs wiki_notebook_id to null!
     await app.execute<ProjectPortalLinkMutateResult>(
       'projects.portal.link.update',
       { portalLinkId: created.link.id, wikiNotebookId: nb.notebookId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
-    await admin((c) => c.query(`UPDATE ludy_notes.notebook SET visibility = 'private' WHERE id = $1`, [nb.notebookId]));
+    await app.execute(
+      'notes.note.set_visibility',
+      { noteId: howWeWorkNote.noteId, visibility: 'private' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_notes.notebook SET visibility = 'private' WHERE id = $1`, [nb.notebookId]);
+      await c.query('COMMIT');
+    });
 
     const exportedPortalLinks: Array<Record<string, unknown>> = [];
     await worker.stream(
       'kernel.org.export.snapshot',
       { table: 'projects.portal_link' },
-      { actor: SYSTEM, orgId },
+      { actor: { type: 'system', component: 'org-export' }, orgId },
       async (raw) => {
-        exportedPortalLinks.push(JSON.parse(raw) as Record<string, unknown>);
+        for (const line of (raw as { lines: string[] }).lines) {
+          exportedPortalLinks.push(JSON.parse(line) as Record<string, unknown>);
+        }
       },
     );
     const exportedLink = exportedPortalLinks.find((r) => r.id === created.link.id);
