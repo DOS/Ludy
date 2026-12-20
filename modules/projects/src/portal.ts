@@ -307,7 +307,7 @@ async function assertPortalPaymentBankValid(
           FROM ludy_kernel.role_assignment ra
           WHERE ra.org_id = ${ctx.orgId}::uuid
             AND ra.user_id = ${linkCreatorUserId}::uuid
-            AND ra.legal_entity_id = ${matched.legalEntityId}::uuid
+            AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = ${matched.legalEntityId}::uuid)
         )
       ) AS allowed`.execute(ctx.trx);
     if (rows[0]?.allowed !== true) {

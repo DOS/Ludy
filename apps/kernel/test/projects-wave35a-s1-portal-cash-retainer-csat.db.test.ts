@@ -41,7 +41,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { resolveRetainerPeriodWindow, vietQrForBank } from '@ludy/l10n-vn';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { financeCommands, financeManifest, financeQueries } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
@@ -279,7 +279,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       queries: [...kernelQueries({ inboundDomain: 'in.w35a.test' }), ...financeQueries, ...projectsQueries],
     });
     rtNoFinance = new Runtime(db, {
-      manifests: TEST_MANIFESTS.filter((m) => m.name !== 'finance'),
+      manifests: TEST_MANIFESTS.filter((t) => t !== financeManifest.tables),
     }).register({
       commands: [...kernelCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: 'in.w35a.test' }), ...projectsQueries],

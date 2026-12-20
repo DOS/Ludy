@@ -667,8 +667,7 @@ BEGIN
 
   SELECT l.* INTO v_link
   FROM ludy_projects.portal_link l
-  WHERE l.token_hash = p_token_hash
-  FOR SHARE;
+  WHERE l.token_hash = p_token_hash;
 
   IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= pg_catalog.now() THEN
     RETURN;

@@ -41090,10 +41090,7 @@ export const vi = {
       PORTAL_WIKI_NOTES_UNAVAILABLE: 'Hãy bật ứng dụng Ghi chú trước khi gắn sổ tay cẩm nang vào cổng khách hàng',
       PORTAL_PAYMENT_FINANCE_UNAVAILABLE: 'Hãy bật ứng dụng Tài chính trước khi chọn tài khoản ngân hàng cho cổng khách hàng',
       PORTAL_PAYMENT_BANK_INVALID: 'Tài khoản ngân hàng đã chọn không tồn tại hoặc nằm ngoài phạm vi pháp nhân của bạn',
-      PORTAL_CSAT_DISABLED: 'Cổng khách hàng này chưa bật tính năng đánh giá bàn giao',
       PORTAL_CSAT_NOT_FOUND: 'Không tìm thấy đánh giá khách hàng này',
-      CSAT_ALREADY_SUBMITTED: 'Bạn đã gửi đánh giá cho hạng mục này rồi',
-      CSAT_LIMIT_REACHED: 'Liên kết cổng khách hàng đã đạt giới hạn tối đa 50 lượt đánh giá',
       SOP_ONBOARDING_PACK_NOT_FOUND: 'Không tìm thấy bộ SOP hội nhập này',
       SOP_ONBOARDING_PACKS_LIMIT: 'Tổ chức đã đạt giới hạn tối đa 100 bộ SOP hội nhập',
       SOP_ONBOARDING_PACK_ITEMS_LIMIT: 'Mỗi bộ SOP hội nhập chỉ chứa tối đa 50 tài liệu SOP',
@@ -47400,6 +47397,10 @@ export const vi = {
         daily_brief_status: 'Kiểm tra trạng thái AI và hạn mức cho bản tin ngày trên di động',
       },
       portal: {
+        csat: {
+          list: 'Xem danh sách đánh giá bàn giao (CSAT) từ cổng khách hàng',
+          resolve: 'Cập nhật trạng thái xử lý đánh giá thấp từ cổng khách hàng',
+        },
         doc_request: {
           create: 'Tạo yêu cầu tài liệu cho khách hàng trên cổng khách hàng',
           delete: 'Xóa yêu cầu tài liệu khỏi cổng khách hàng',
@@ -47426,6 +47427,7 @@ export const vi = {
           update: 'Cập nhật thiết lập liên kết cổng khách hàng',
         },
         otp_mail_data: 'Chuẩn bị dữ liệu email gửi mã xác thực OTP cho cổng khách hàng (hệ thống)',
+        payment_bank_options: 'Xem danh sách tài khoản ngân hàng nhận thanh toán cho cổng khách hàng',
         status_draft_source: 'Đọc danh sách hạng mục và phản hồi cổng khách hàng để Vy gợi ý bản nháp cập nhật',
         task: {
           add: 'Thêm công việc vào danh sách chia sẻ của cổng khách hàng',

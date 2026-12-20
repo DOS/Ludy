@@ -41065,10 +41065,7 @@ export const en = {
       PORTAL_WIKI_NOTES_UNAVAILABLE: 'Enable the Notes app before attaching a wiki guide to a client portal.',
       PORTAL_PAYMENT_FINANCE_UNAVAILABLE: 'Enable the Finance app before selecting a receiving bank account for a client portal.',
       PORTAL_PAYMENT_BANK_INVALID: 'The selected bank account does not exist or is outside your legal-entity scope.',
-      PORTAL_CSAT_DISABLED: 'Handover CSAT ratings are not enabled for this client portal.',
       PORTAL_CSAT_NOT_FOUND: 'This client CSAT rating was not found.',
-      CSAT_ALREADY_SUBMITTED: 'A CSAT rating has already been submitted for this target.',
-      CSAT_LIMIT_REACHED: 'This client portal link has reached the maximum of 50 CSAT ratings.',
       SOP_ONBOARDING_PACK_NOT_FOUND: 'This SOP onboarding pack was not found.',
       SOP_ONBOARDING_PACKS_LIMIT: 'This organization has reached the maximum of 100 SOP onboarding packs.',
       SOP_ONBOARDING_PACK_ITEMS_LIMIT: 'An SOP onboarding pack can contain at most 50 SOP documents.',
@@ -47375,6 +47372,10 @@ export const en = {
         daily_brief_status: 'Check AI availability and budget status for the mobile daily brief',
       },
       portal: {
+        csat: {
+          list: 'List client portal handover and milestone CSAT ratings',
+          resolve: 'Update low-rating CSAT recovery status on a project',
+        },
         doc_request: {
           create: 'Create a client document request on a client portal link',
           delete: 'Delete a client document request from a client portal link',
@@ -47401,6 +47402,7 @@ export const en = {
           update: 'Update client portal link settings',
         },
         otp_mail_data: 'Prepare a client portal OTP verification email message (system)',
+        payment_bank_options: 'List receiving bank account options for client portal VietQR payments',
         status_draft_source: 'Read allowlisted portal deliverables and feedback for Vy status drafting',
         task: {
           add: 'Add a task to a client portal link allowlist',

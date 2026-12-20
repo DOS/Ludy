@@ -348,7 +348,8 @@ export function buildPortalVietQrMemo(invoiceRef: string | null, milestoneId: st
     const candidate = refCleaned.startsWith('LDY') ? refCleaned.slice(0, 25) : `LDY${refCleaned.slice(0, 22)}`;
     if (VIETQR_MEMO_PATTERN.test(candidate)) return candidate;
   }
-  const idPart = milestoneId.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
+  const idClean = milestoneId.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const idPart = idClean.slice(-12);
   return `LDY${idPart || 'PAY'}`;
 }
 
@@ -397,8 +398,10 @@ function enrichPortalPaymentStrip(
       }
     }
 
+    const intentPaidSameCurrency =
+      rawIntent?.status === 'paid' && rawIntent.currency.trim().toUpperCase() === mCurrency;
     const diff = billedDec.minus(effectiveCollectedDec);
-    const remainingDec = rawIntent?.status === 'paid' || !diff.gt(0) ? new Decimal(0) : diff;
+    const remainingDec = intentPaidSameCurrency || !diff.gt(0) ? new Decimal(0) : diff;
 
     if (mCurrency === stripCurrency) {
       totalBilled = totalBilled.plus(billedDec);
