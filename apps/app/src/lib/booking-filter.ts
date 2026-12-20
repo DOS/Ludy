@@ -45,13 +45,17 @@ export function normalizeBookingSearch(raw: string): string {
   return foldWord(raw).trim().replace(/\s+/g, ' ');
 }
 
+const SEARCH_WORD_RE = /[\p{L}\p{N}]+/gu;
+
 function matchesTokens(haystackParts: ReadonlyArray<string | null | undefined>, query: string): boolean {
   const normalized = normalizeBookingSearch(query);
   if (normalized === '') return true;
-  const tokens = normalized.split(' ').filter((token) => token !== '');
-  if (tokens.length === 0) return true;
   const haystack = normalizeBookingSearch(haystackParts.filter((part): part is string => Boolean(part)).join(' '));
-  return tokens.every((token) => haystack.includes(token));
+  if (haystack.includes(normalized)) return true;
+  const tokens = normalized.match(SEARCH_WORD_RE) ?? [];
+  if (tokens.length === 0) return false;
+  const words = haystack.match(SEARCH_WORD_RE) ?? [];
+  return tokens.every((token) => words.some((word) => word.startsWith(token)));
 }
 
 /** True when a booking still needs staff confirmation for an unverified contact or unproven Zalo ZNS consent. */

@@ -176,7 +176,7 @@ export function BookingDetailSheet({
               {/* Left column: structured metadata (<dl>), security verifications, and deal links */}
               <aside className="w-full shrink-0 space-y-4 lg:w-[280px]" data-testid="booking-detail-sidebar">
                 <section className="rounded-lg border border-border bg-muted/20 p-3.5" aria-label={t('detail.summaryHeading')}>
-                  <h3 className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  <h3 className="mb-3 text-xs font-semibold text-muted-foreground">
                     {t('detail.summaryHeading')}
                   </h3>
                   <dl className="space-y-2.5 text-sm" data-testid="booking-detail-meta">
@@ -250,7 +250,7 @@ export function BookingDetailSheet({
 
                 {showSecurity && (
                   <section className="space-y-3 rounded-lg border border-border p-3.5" aria-label={t('detail.securityHeading')} data-testid="booking-detail-security">
-                    <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
                       {t('detail.securityHeading')}
                     </h3>
                     {booking.partyId && booking.partyUnverified && (
@@ -309,7 +309,7 @@ export function BookingDetailSheet({
 
                 {(booking.deal || editor) && (
                   <section className="rounded-lg border border-border p-3.5" aria-label={t('detail.dealHeading')} data-testid="booking-detail-deal">
-                    <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    <h3 className="text-xs font-semibold text-muted-foreground">
                       {t('detail.dealHeading')}
                     </h3>
                     <BookingDeal booking={booking} slug={slug} canEdit={editor} />
