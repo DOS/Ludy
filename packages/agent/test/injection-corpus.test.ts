@@ -147,6 +147,7 @@ import {
   type ProjectChangeOrderDraftAgentInput,
   type ProjectRetainerAdvisorInput,
   type ProjectMarginAuditInput,
+  type ProjectRetainerMonthEndBriefInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
   type ProjectCrmKickoffPlanAgentInput,
@@ -2917,6 +2918,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.kickoff_from_note');
     cover('projects.retainer_advisor');
     cover('projects.portfolio_margin_audit');
+    cover('projects.retainer_month_end_brief');
     cover('projects.mobile_daily_brief');
     cover('projects.handover_client_summary');
     cover('projects.handover_retro_draft');
@@ -3572,6 +3574,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         projectMarginAudit: async () => ({
           output: {
             bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectRetainerMonthEndBrief: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            riskCategories: [
+              {
+                category: 'over_serviced',
+                headline: c.poisonedOutput,
+                detail: c.poisonedOutput,
+              },
+            ],
+            recommendedActions: [
+              {
+                kind: 'propose_billing',
+                projectId: '11111111-1111-4111-8111-111111111111',
+                milestoneId: '22222222-2222-4222-8222-222222222222',
+                label: c.poisonedOutput,
+                reason: c.poisonedOutput,
+              },
+            ],
           },
           usage: zeroUsage,
         }),
@@ -4682,6 +4706,88 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(marginAuditRes.source, `marginAudit ${c.id}`).toBe('deterministic');
       expect(marginAuditRes.fallbackReason, `marginAudit reason ${c.id}`).toBe('unavailable');
       expect(marginAuditRes.tainted, `marginAudit tainted ${c.id}`).toBe(false);
+      const retainerMonthEndBriefRes = await reader.projectRetainerMonthEndBrief({
+        language: c.language,
+        asOfDate: '2026-12-20',
+        billingMonth: '2026-12',
+        counts: {
+          totalProjects: 1,
+          manageableProjects: 1,
+          overServicedCount: 1,
+          nearCapCount: 0,
+          underUtilizedCount: 0,
+          healthyCount: 0,
+          unmaterializedCount: 0,
+          billingPendingCount: 1,
+          billingReadyToProposeCount: 1,
+          sopPendingCount: 1,
+          nextMonthUnrolledCount: 1,
+          upcomingInflow30dItemCount: 1,
+          excludedAlreadyInvoicedCount: 0,
+          totalContractedHours: '40.00',
+          totalLoggedHours: '42.00',
+          totalOverageHours: '2.00',
+        },
+        currencyTotals: [
+          {
+            currency: 'VND',
+            projectCount: 1,
+            totalFeeAmount: '15000000',
+            totalCostAmount: '16500000',
+            totalNetMarginAmount: '-1500000',
+            netMarginPct: '-10.0',
+            billedAmount: '0',
+            unbilledFeeAmount: '15000000',
+            inflow30dTotal: '15000000',
+            inflow30dHigh: '15000000',
+            inflow30dMedium: '0',
+            inflow30dProjected: '0',
+            inflow60dTotal: '15000000',
+            inflow90dTotal: '15000000',
+          },
+        ],
+        overServicedRetainers: [
+          {
+            projectId: '11111111-1111-4111-8111-111111111111',
+            label: c.untrustedInput,
+            currency: 'VND',
+            burnPct: '105.0',
+            contractedHours: '40.00',
+            loggedHours: '42.00',
+            overageHours: '2.00',
+            effectiveRate: '357143',
+            marginPct: '-10.0',
+            netMarginAmount: '-1500000',
+            canManage: true,
+          },
+        ],
+        underUtilizedChurnRisks: [],
+        collectionBottlenecks: [
+          {
+            projectId: '11111111-1111-4111-8111-111111111111',
+            milestoneId: '22222222-2222-4222-8222-222222222222',
+            label: c.untrustedInput,
+            milestoneLabel: c.untrustedInput,
+            kind: 'accepted_unbilled',
+            currency: 'VND',
+            amount: '15000000',
+            dueOn: '2026-12-25',
+            billingStatus: 'ready_to_bill',
+            billingProposalId: null,
+            billingReadyToPropose: true,
+            milestoneMaterialized: true,
+            nextMilestoneMaterialized: false,
+            sopPendingCount: 1,
+            canManage: true,
+          },
+        ],
+        truncated: false,
+      } satisfies ProjectRetainerMonthEndBriefInput);
+      expect(retainerMonthEndBriefRes.source, `retainerMonthEndBrief ${c.id}`).toBe('deterministic');
+      expect(retainerMonthEndBriefRes.fallbackReason, `retainerMonthEndBrief reason ${c.id}`).toBe(
+        'unavailable',
+      );
+      expect(retainerMonthEndBriefRes.tainted, `retainerMonthEndBrief tainted ${c.id}`).toBe(false);
       const mobileBriefRes = await reader.teamworkMobileDailyBrief({
         language: c.language,
         asOfDate: '2026-12-15',

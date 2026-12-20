@@ -29701,6 +29701,7 @@ export const vi = {
       projects_cash_gap_brief: 'Phân tích khoảng hở dòng tiền và cột mốc thanh toán rủi ro bằng {gm}',
       projects_retainer_advisor: 'Đánh giá tỷ lệ sử dụng gói định kỳ và hạn gia hạn với {gm}',
       projects_portfolio_margin_audit: 'Kiểm toán rò rỉ biên lợi nhuận và đơn giá danh mục dự án với {gm}',
+      projects_retainer_month_end_brief: 'Tổng hợp sức khỏe gói định kỳ cuối tháng và rủi ro thu tiền với {gm}',
       projects_mobile_daily_brief: 'Tổng hợp bản tin công việc hằng ngày trên di động với {gm}',
       projects_handover_client_summary: 'Soạn bản nháp tóm tắt bàn giao an toàn cho khách hàng bằng {gm}',
       projects_handover_retro_draft: 'Gợi ý đúc kết nội bộ dự án bằng {gm}',
@@ -48144,6 +48145,7 @@ export const vi = {
         batch_month_end_rollover: 'Mở chu kỳ định kỳ cuối tháng hàng loạt cho nhiều dự án',
         batch_request_billing_proposals: 'Tạo đề xuất lập hóa đơn nháp hàng loạt cho các cột mốc gói định kỳ',
         batch_spawn_next_month_tasks: 'Tạo hàng loạt công việc SOP và mẫu kỳ kế tiếp cho các dự án định kỳ',
+        month_end_brief_inputs: 'Đọc dữ liệu tổng hợp cuối tháng gói định kỳ để phân tích rủi ro thu tiền',
         month_end_console: 'Xem bảng điều hành cuối tháng của tất cả dự án gói định kỳ',
         status: 'Xem cấu hình và tiến độ giờ gói dịch vụ định kỳ của dự án',
         update_config: 'Cập nhật cấu hình gói dịch vụ định kỳ của dự án',
@@ -57894,6 +57896,87 @@ export const vi = {
         vietQrLabel: 'Kèm đề nghị tạo mã thanh toán VietQR (chỉ áp dụng cho cột mốc VND)',
         confirm: 'Gửi sang Hàng chờ duyệt',
       },
+    },
+    brief: {
+      triggerLabel: 'Tóm tắt cuối tháng cùng {gm}',
+      title: 'Tóm tắt gói định kỳ cuối tháng cùng {gm} ({month})',
+      subtitle:
+        'Tổng hợp rủi ro vượt định mức, nguy cơ giảm gia hạn và điểm nghẽn thu tiền. Mọi hành động đều cần bạn xác nhận trước khi thực hiện.',
+      vyBadge: 'Tổng hợp bởi {gm}',
+      deterministicBadge: 'Tổng hợp từ số liệu thực',
+      cachedBadge: 'Dữ liệu gần nhất',
+      scrollRegionLabel: 'Nội dung tóm tắt gói định kỳ cuối tháng',
+      summaryHeading: 'Tóm tắt điều hành',
+      asOfLabel: 'Cập nhật ngày {date}',
+      truncatedNote:
+        'Danh sách đã giới hạn các dự án rủi ro cao nhất; mở bảng chính để xem đầy đủ.',
+      currencyHeading: 'Tổng hợp theo loại tiền tệ',
+      currencySeparatedNote: 'Tách riêng từng loại tiền tệ',
+      projectCount: '{count} dự án',
+      unbilledFeeLabel: 'Phí chưa lập hóa đơn',
+      inflow30dLabel: 'Dự thu 30 ngày',
+      totalFeeLabel: 'Tổng phí kỳ',
+      netMarginLabel: 'Biên lợi nhuận ròng',
+      riskCategoriesHeading: 'Nhóm rủi ro trọng tâm',
+      category: {
+        over_serviced: 'Vượt định mức',
+        under_utilized_churn: 'Nguy cơ giảm gia hạn',
+        collection_bottleneck: 'Điểm nghẽn thu tiền',
+      },
+      actionsHeading: 'Hành động đề xuất (cần bạn xác nhận)',
+      humanApprovalNote: '{gm} không tự động xuất hóa đơn hay chạy lệnh',
+      actionKind: {
+        propose_billing: 'Đề xuất hóa đơn',
+        rollover_cycle: 'Chuyển kỳ',
+        spawn_sop: 'Tạo việc SOP',
+        review_approval_queue: 'Hàng chờ duyệt',
+        review_project: 'Rà soát dự án',
+      },
+      confirmTitle: 'Xác nhận: {action} cho {project}?',
+      confirmHintBilling:
+        'Thao tác này chỉ tạo đề xuất hóa đơn nháp gửi sang Hàng chờ duyệt, không tự xuất hóa đơn.',
+      confirmHintRollover:
+        'Thao tác này sẽ khởi tạo mốc chu kỳ gói định kỳ cho kỳ {month} hoặc kỳ kế tiếp.',
+      confirmHintSpawn:
+        'Thao tác này sẽ tạo các công việc SOP và mẫu định kỳ còn thiếu cho tháng sau.',
+      confirmActionBtn: 'Xác nhận thực hiện',
+      executingAction: 'Đang thực hiện...',
+      actionSuccessBilling:
+        'Đã gửi {created} đề xuất hóa đơn nháp sang Hàng chờ duyệt ({already} đã có trước đó).',
+      actionSuccessRollover:
+        'Đã khởi tạo {created} mốc chu kỳ mới ({already} đã tồn tại).',
+      actionSuccessSpawn:
+        'Đã tạo {tasks} công việc SOP mới cho {projects} dự án.',
+      overServicedHeading: 'Dự án vượt định mức / âm biên ({count})',
+      overServicedMeta: 'Đã ghi {logged} / {cap} giờ (vượt {overage} giờ)',
+      marginBadge: 'Biên {pct}',
+      churnRiskHeading: 'Dự án dùng thấp, nguy cơ không gia hạn ({count})',
+      churnMeta: 'Còn dư {unused} / {cap} giờ định mức',
+      renewalDaysBadge: 'Còn {days} ngày gia hạn',
+      bottlenecksHeading: 'Điểm nghẽn lập hóa đơn và dòng tiền 30 ngày ({count})',
+      unmaterializedMilestoneLabel: 'Chưa khởi tạo mốc chu kỳ',
+      bottleneckKind: {
+        billing_overdue: 'Quá hạn lập HĐ',
+        accepted_unbilled: 'Chờ lập HĐ',
+        unmaterialized_cycle: 'Chưa mở kỳ',
+        high_30d_unbilled: 'Dự thu 30 ngày',
+      },
+      stateOff:
+        'AI đang tắt trong tổ chức; đang hiển thị tóm tắt và danh sách rủi ro tính từ số liệu thực.',
+      statePaused:
+        'AI đang tạm dừng theo công tắc an toàn; đang hiển thị danh sách rủi ro từ số liệu thực.',
+      stateForbidden:
+        'Chỉ quản lý công ty hoặc người phụ trách dự án gói định kỳ mới xem được bản tóm tắt này.',
+      stateBudgetExhausted:
+        'Ngân sách AI tháng này đã hết; đang hiển thị bản tóm tắt tính từ số liệu thực.',
+      stateBusy:
+        'Bạn đang gửi nhiều yêu cầu AI liên tiếp; vui lòng thử lại sau ít giây. Số liệu thực vẫn hiển thị bên dưới.',
+      stateFailed:
+        'Không thể tạo diễn giải AI lúc này; đang hiển thị bản tóm tắt tính từ số liệu thực.',
+      stateEmpty:
+        'Chưa có dự án gói định kỳ nào thuộc phạm vi quản lý của bạn trong kỳ này.',
+      refreshBtn: 'Làm mới với {gm}',
+      refreshing: 'Đang tổng hợp...',
     },
   },
   projectCashInflows: {

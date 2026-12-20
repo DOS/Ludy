@@ -272,6 +272,8 @@ export const AI_FEATURES = {
   'projects.retainer_advisor': 'projects',
   // Vy's on-demand Portfolio Margin Leak & Rate-Card Advisor (#10694, Wave 34B Slice 3): read-only, manager-only, <<< >>> fenced project/client labels, per-currency decimal.js totals, anonymous M1..M6 utilization hotspots, summaryNumbersOutside + link/injection/currency guards, 100% deterministic VI/EN fallback.
   'projects.portfolio_margin_audit': 'projects',
+  // Vy's on-demand Month-End Retainer Health & Collection Risk Brief (#10898, Wave 35D Slice 3): read-only, manager-only, <<< >>> fenced project/milestone labels, strict projectId/milestoneId allowlist and action-eligibility grounding, per-currency decimal.js totals, 100% deterministic VI/EN fallback; all writes require human confirmation.
+  'projects.retainer_month_end_brief': 'projects',
   // Vy's on-demand Mobile Daily Teamwork Brief (#10137, Wave 31A Slice 3): read-only, caller-scoped My Work + manager-gated Today risk counts, <<< >>> fenced titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
   'projects.mobile_daily_brief': 'projects',
   // Vy's client-safe handover narrative drafter (#10195, Wave 31C Slice 3): strictly client-safe snapshot only (structurally excludes internal margin, expenses, retro, private notes, from_meeting titles), <<< >>> fenced text, leak refusal + deterministic AI-off fallback; draft-only, zero DB writes.
