@@ -27,7 +27,7 @@ import { addNoindexMeta } from '../lib/minutes-link.ts';
 import { extractMarkdownHeadings, type NoteTocHeading } from '../lib/note-toc.ts';
 import {
   buildWikiPageTree,
-  foldVietnameseText,
+  createPublicWikiLinkPageLookup,
   loadPublicWikiShareView,
   requestPublicWikiShareOtp,
   resolveWikiPageNeighbors,
@@ -158,17 +158,9 @@ export function PublicWikiView({
   );
 
   const intraWikiLinkResolver = useMemo<WikiLinkResolver>(() => {
-    const byFoldedTitle = new Map<string, NotebookSharePublicPage>();
-    for (const page of tree.flatOrder) {
-      const folded = foldVietnameseText(page.title);
-      if (folded && !byFoldedTitle.has(folded)) {
-        byFoldedTitle.set(folded, page);
-      }
-    }
+    const lookupPage = createPublicWikiLinkPageLookup(tree.flatOrder, tree.byId);
     return (target) => {
-      const matched =
-        (target.noteId ? tree.byId.get(target.noteId) : undefined) ??
-        byFoldedTitle.get(foldVietnameseText(target.title));
+      const matched = lookupPage(target);
       if (!matched) return null;
       return {
         label: matched.title.trim() || t('untitled'),

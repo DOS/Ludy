@@ -26,7 +26,7 @@ const MAX_CACHED_DELIVERABLE_ALERTS = 20;
 const MAX_CACHED_RETAINER_ALERTS = 20;
 const MAX_CACHED_OVERLOAD_ALERTS = 10;
 const MAX_CACHED_ONBOARDING_PACKS = 20;
-const MAX_CACHED_ONBOARDING_ITEMS_PER_PACK = 25;
+const MAX_CACHED_ONBOARDING_ITEMS_PER_PACK = 50;
 const MAX_CACHED_ONBOARDING_ALERTS = 25;
 const MAX_TITLE_LEN = 300;
 const MAX_TAG_LEN = 40;
@@ -487,21 +487,34 @@ function parseCachedOnboardingSopPack(raw: unknown): CachedOnboardingSopPack | n
   ) {
     return null;
   }
-  const items = Array.isArray(pack.items)
+  const parsedAll = Array.isArray(pack.items)
     ? pack.items
-        .slice(0, MAX_CACHED_ONBOARDING_ITEMS_PER_PACK)
+        .slice(0, MAX_CACHED_ONBOARDING_ITEMS_PER_PACK * 2)
         .map(parseCachedOnboardingSopItem)
         .filter((item): item is CachedOnboardingSopItem => item !== null)
     : [];
-  const totalItems = items.length;
-  const requiredItems = items.filter((i) => i.required).length;
-  const acknowledgedCount = items.filter((i) => i.status === 'acknowledged').length;
-  const requiredAcknowledgedCount = items.filter(
+  const items =
+    parsedAll.length <= MAX_CACHED_ONBOARDING_ITEMS_PER_PACK
+      ? parsedAll
+      : [
+          ...parsedAll.filter((item) => item.status !== 'acknowledged'),
+          ...parsedAll.filter((item) => item.status === 'acknowledged'),
+        ]
+          .slice(0, MAX_CACHED_ONBOARDING_ITEMS_PER_PACK)
+          .sort((a, b) => a.position - b.position);
+  const totalItems = parsedAll.length;
+  const requiredItems = parsedAll.filter((i) => i.required).length;
+  const acknowledgedCount = parsedAll.filter((i) => i.status === 'acknowledged').length;
+  const requiredAcknowledgedCount = parsedAll.filter(
     (i) => i.required && i.status === 'acknowledged',
   ).length;
-  const outdatedCount = items.filter((i) => i.status === 'outdated').length;
-  const pendingCount = items.filter((i) => i.status === 'pending').length;
-  const completed = items.every((i) => !i.required || i.status === 'acknowledged');
+  const outdatedCount = parsedAll.filter((i) => i.status === 'outdated').length;
+  const pendingCount = parsedAll.filter((i) => i.status === 'pending').length;
+  const wasInputTruncated = Array.isArray(pack.items) && pack.items.length > parsedAll.length;
+  const completed =
+    !wasInputTruncated &&
+    (pack.completed !== false) &&
+    parsedAll.every((i) => !i.required || i.status === 'acknowledged');
   return {
     assignmentId: pack.assignmentId.trim().slice(0, 128),
     packId: pack.packId.trim().slice(0, 128),

@@ -20,6 +20,7 @@ import {
 } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
 import { apiErrorFromResponse } from './errors.ts';
+import { normalizeWikiTitle } from './notes.ts';
 
 const memoryWikiShareSessions = new Map<string, string>();
 const WIKI_SHARE_SESSION_STORAGE_PREFIX = 'ludy.wiki_share.session.v1:';
@@ -417,5 +418,47 @@ export function resolveWikiPageNeighbors<T extends { id: string }>(
   return {
     prev: idx > 0 ? (flatOrder[idx - 1] ?? null) : null,
     next: idx + 1 < flatOrder.length ? (flatOrder[idx + 1] ?? null) : null,
+  };
+}
+
+/**
+ * Resolves [[title]] / [[title|id]] links within a public wiki or portal guide:
+ * 1) Exact page ID when present,
+ * 2) Accent-preserving normalized title (matching Notes' normalizeWikiTitle),
+ * 3) Unambiguous diacritic-folded fallback only when a single page matches.
+ */
+export function createPublicWikiLinkPageLookup<T extends Pick<WikiPageLike, 'id' | 'title'>>(
+  flatOrder: readonly T[],
+  byId: ReadonlyMap<string, T>,
+): (target: { noteId?: string | null | undefined; title: string }) => T | undefined {
+  const byExactTitle = new Map<string, T>();
+  const byFoldedTitle = new Map<string, T | null>();
+  for (const page of flatOrder) {
+    const exact = normalizeWikiTitle(page.title.normalize('NFC'));
+    if (exact && !byExactTitle.has(exact)) {
+      byExactTitle.set(exact, page);
+    }
+    const folded = foldVietnameseText(page.title);
+    if (folded) {
+      if (!byFoldedTitle.has(folded)) {
+        byFoldedTitle.set(folded, page);
+      } else {
+        byFoldedTitle.set(folded, null);
+      }
+    }
+  }
+  return (target) => {
+    if (target.noteId) {
+      const exactById = byId.get(target.noteId);
+      if (exactById) return exactById;
+    }
+    const exactKey = normalizeWikiTitle(target.title.normalize('NFC'));
+    if (exactKey) {
+      const exactMatch = byExactTitle.get(exactKey);
+      if (exactMatch) return exactMatch;
+    }
+    const foldedKey = foldVietnameseText(target.title);
+    if (!foldedKey) return undefined;
+    return byFoldedTitle.get(foldedKey) ?? undefined;
   };
 }
