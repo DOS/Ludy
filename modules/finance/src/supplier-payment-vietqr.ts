@@ -103,8 +103,8 @@ export function buildSupplierPaymentVietQrMemo(invoiceNumber: string | null | un
 
 /**
  * Checks whether a bank statement description matches a supplier payment's invoice number either verbatim
- * (case-insensitive) or via the deterministic VietQR memo tag (`TTHD...`), including punctuated or
- * length-compacted invoice numbers.
+ * (case-insensitive) or via the deterministic VietQR memo token (`TTHD...`) bounded by non-alphanumeric
+ * delimiters (so a short memo like `TTHD1` never matches `TTHD12345`).
  */
 export function matchesSupplierPaymentMemo(
   description: string,
@@ -115,10 +115,11 @@ export function matchesSupplierPaymentMemo(
   if (rawInvoice !== '' && description.toLowerCase().includes(rawInvoice.toLowerCase())) {
     return true;
   }
-  const normalizedDesc = normalizeTagSegment(description);
-  if (normalizedDesc === '') return false;
+  const foldedDesc = foldVietnamese(description).toUpperCase();
+  if (foldedDesc.trim() === '') return false;
   const memo = buildSupplierPaymentVietQrMemo(invoiceNumber, paymentId);
-  return normalizedDesc.includes(memo);
+  const tokenPattern = new RegExp(`(?<![A-Z0-9])${memo}(?![A-Z0-9])`);
+  return tokenPattern.test(foldedDesc);
 }
 
 interface VietQrCandidate {

@@ -77,11 +77,15 @@ describe('buildSupplierPaymentVietQrMemo and matchesSupplierPaymentMemo', () => 
     expect(empty).toMatch(VIETQR_MEMO_PATTERN);
   });
 
-  it('matches returning bank statement descriptions across verbatim, punctuated, and compacted VietQR memos', () => {
+  it('matches returning bank statement descriptions across verbatim, punctuated, and compacted VietQR memos with strict token boundaries', () => {
     expect(matchesSupplierPaymentMemo('IBFT TTHD0000123 FT2610', '0000123', PAYMENT_ID)).toBe(true);
     expect(matchesSupplierPaymentMemo('CT DI: TTHDHD20260045 NAPAS247', 'HD-2026/0045', PAYMENT_ID)).toBe(true);
     expect(matchesSupplierPaymentMemo('CK TTHDSUPPLIER0001234567890', 'INV2026SUPPLIER0001234567890', PAYMENT_ID)).toBe(true);
     expect(matchesSupplierPaymentMemo('Thanh toan hoa don HD-2026/0045', 'HD-2026/0045', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('IBFT TTHDHDDB009', 'HĐ-ĐB 009', PAYMENT_ID)).toBe(true);
+    // Strict non-alphanumeric boundary prevents a short memo from falsely matching a longer invoice memo.
+    expect(matchesSupplierPaymentMemo('IBFT TTHD12345', '1', PAYMENT_ID)).toBe(false);
+    expect(matchesSupplierPaymentMemo('IBFT TTHD12345', '123', PAYMENT_ID)).toBe(false);
     expect(matchesSupplierPaymentMemo('Chuyen khoan khac 999999', 'HD-2026/0045', PAYMENT_ID)).toBe(false);
   });
 

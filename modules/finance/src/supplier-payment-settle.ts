@@ -38,11 +38,12 @@ import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { voucherTitle } from './domain/cash-voucher.ts';
 import { matchesAccountHash } from './supplier-bank-account.ts';
 import { matchesSupplierPaymentMemo } from './supplier-payment-vietqr.ts';
-import { normalizeTagSegment } from './domain/vietqr-collection.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const SETTLE_ACCOUNT = '331';
 const WHOLE_VND = /^[0-9]{1,15}$/;
+const SUPPLIER_MATCH_CANDIDATES_MAX = 20;
+const SUPPLIER_MATCH_BATCH_ROWS = 1000;
 
 type PaymentRow = {
   id: string;
@@ -235,7 +236,6 @@ export const bankSupplierMatch = defineQuery({
     const wantedText = wanted.toFixed();
     if (!wanted.isInteger() || !WHOLE_VND.test(wantedText)) return none;
     if (((await bankLineStates(ctx, [line.id])).get(line.id)?.status ?? 'open') !== 'open') return none;
-    const normalizedDesc = normalizeTagSegment(line.description);
     const { rows } = await sql<{
       id: string;
       party_id: string;
@@ -260,23 +260,30 @@ export const bankSupplierMatch = defineQuery({
          AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = p.org_id AND q.command = ${SUPPLIER_PAYMENT_SETTLE_COMMAND} AND q.status = 'pending'
                            AND pg_catalog.lower(q.payload->'supplierPayment'->>'paymentId') = p.id::text)
-       ORDER BY (
-         (d.invoice_number IS NOT NULL AND d.invoice_number <> '' AND pg_catalog.strpos(pg_catalog.lower(${line.description}), pg_catalog.lower(d.invoice_number)) > 0)
-         OR (d.invoice_number IS NOT NULL AND ${normalizedDesc} <> '' AND pg_catalog.regexp_replace(pg_catalog.upper(d.invoice_number), '[^A-Z0-9]+', '', 'g') <> ''
-             AND pg_catalog.strpos(${normalizedDesc}, 'TTHD' || pg_catalog.right(pg_catalog.regexp_replace(pg_catalog.upper(d.invoice_number), '[^A-Z0-9]+', '', 'g'), 21)) > 0)
-       ) DESC, p.exported_at DESC, p.id
-       LIMIT 20`.execute(ctx.trx);
+       ORDER BY p.exported_at DESC, p.id
+       LIMIT ${SUPPLIER_MATCH_BATCH_ROWS}`.execute(ctx.trx);
     const matchedRows = rows.filter((r) => money(r.amount).equals(wanted));
-    const candidates: BankSupplierCandidate[] = matchedRows.map((r) => ({
-      paymentId: r.id,
-      partyId: r.party_id,
-      partyName: r.party_name ?? '',
-      invoiceNumber: r.invoice_number ?? '',
-      amount: money(r.amount).toFixed(),
-      exportedAt: new Date(r.exported_at).toISOString(),
-      reason: matchesSupplierPaymentMemo(line.description, r.invoice_number, r.id) ? 'amount_note' : 'amount',
-    }));
-    candidates.sort((a, b) => Number(b.reason === 'amount_note') - Number(a.reason === 'amount_note'));
+    const ranked = matchedRows
+      .map((r) => ({
+        id: r.id,
+        exportedAtMs: new Date(r.exported_at).getTime(),
+        candidate: {
+          paymentId: r.id,
+          partyId: r.party_id,
+          partyName: r.party_name ?? '',
+          invoiceNumber: r.invoice_number ?? '',
+          amount: money(r.amount).toFixed(),
+          exportedAt: new Date(r.exported_at).toISOString(),
+          reason: (matchesSupplierPaymentMemo(line.description, r.invoice_number, r.id) ? 'amount_note' : 'amount') as 'amount' | 'amount_note',
+        },
+      }))
+      .sort(
+        (a, b) =>
+          Number(b.candidate.reason === 'amount_note') - Number(a.candidate.reason === 'amount_note') ||
+          b.exportedAtMs - a.exportedAtMs ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+    const candidates: BankSupplierCandidate[] = ranked.slice(0, SUPPLIER_MATCH_CANDIDATES_MAX).map((r) => r.candidate);
     const matchCount = matchedRows.length > 0 ? Math.max(matchedRows.length, matchedRows[0]?.total_matches ?? 0) : 0;
     const hasBeneficiaryAccount = accountDigits(line.counterpartyAccount) !== null;
     const ambiguous = !hasBeneficiaryAccount && matchCount >= 2;
@@ -295,9 +302,6 @@ export async function refuseSupplierPaymentReversal(ctx: QueryContext, entry: { 
      WHERE v.org_id = ${ctx.orgId}::uuid AND v.id = ${entry.source_id}::uuid AND v.supplier_payment_id IS NOT NULL`.execute(ctx.trx);
   if (rows[0]) throw new DomainError('SUPPLIER_PAYMENT_PAID', 409, 'Chứng từ này ghi sổ một khoản chi nhà cung cấp đã chi nên không đảo được', { paymentId: rows[0].payment_id });
 }
-
-const SUPPLIER_MATCH_CANDIDATES_MAX = 20;
-const SUPPLIER_MATCH_BATCH_ROWS = 1000;
 
 // Batched lookup of approved supplier payments across up to BANK_SUPPLIER_MATCH_BATCH_MAX open money-out lines (#8170).
 // Loads candidate supplier payments once per request instead of per line; results match finance.bank.supplier_match.

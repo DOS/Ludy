@@ -683,32 +683,29 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       defaultEntityId,
     };
     await addAccount(httpOrg, 'Vietcombank', NUMBER);
-    const payment = await approvePayment(httpOrg, await invoice(httpOrg, { total: '3200000', invoiceNumber: 'HDHTTP01', dueDate: null }));
+    const payment = await approvePayment(httpOrg, await invoice(httpOrg, { total: '3200000', invoiceNumber: 'HD-HTTP/01', dueDate: null }));
     await released(httpOrg, payment.id);
 
-    // Without MFA -> 403 STEP_UP_REQUIRED and still Cache-Control: private, no-store.
-    const noMfaRes = await app.request('/api/rpc/supplierPayment/vietqr', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${await makeToken(false)}`,
-        'x-ludy-org': httpOrg.slug,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ json: { paymentId: payment.id } }),
-    });
+    const postVietQr = async (mfa: boolean, payload: { paymentId: string; reexport?: boolean }) =>
+      app.request('/api/rpc/supplierPayment/vietqr', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await makeToken(mfa)}`,
+          'x-ludy-org': httpOrg.slug,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ json: payload }),
+      });
+
+    // Without MFA -> 403 STEP_UP_REQUIRED and still Cache-Control: private, no-store, with export_count untouched.
+    const noMfaRes = await postVietQr(false, { paymentId: payment.id });
     expect(noMfaRes.status).toBe(403);
     expect(noMfaRes.headers.get('cache-control')).toBe('private, no-store');
+    expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [httpOrg.orgId, payment.id]))[0]?.export_count).toBe(0);
 
-    // With fresh MFA -> 200 OK, valid VietQR payload, dueDate null, Cache-Control: private, no-store.
-    const okRes = await app.request('/api/rpc/supplierPayment/vietqr', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${await makeToken(true)}`,
-        'x-ludy-org': httpOrg.slug,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ json: { paymentId: payment.id } }),
-    });
+    // With fresh MFA -> 200 OK, valid VietQR payload, dueDate null, Cache-Control: private, no-store,
+    // AND hand-over marker stamped (export_count = 1, first_exported_at set) with zero Excel export.
+    const okRes = await postVietQr(true, { paymentId: payment.id });
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get('cache-control')).toBe('private, no-store');
     const body = (await okRes.json()) as { json: SupplierPaymentVietQr };
@@ -719,9 +716,49 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       amount: '3200000',
       currency: 'VND',
       memo: 'TTHDHDHTTP01',
-      invoiceNumber: 'HDHTTP01',
+      invoiceNumber: 'HD-HTTP/01',
       dueDate: null,
     });
     expect(isValidVietQrCrc(body.json.qrPayload)).toBe(true);
+    const marked = (
+      await rows<{ export_count: number; first_exported_day: string | null }>(
+        "SELECT export_count, (first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS first_exported_day FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2",
+        [httpOrg.orgId, payment.id],
+      )
+    )[0];
+    expect(marked?.export_count).toBe(1);
+    expect(marked?.first_exported_day).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/);
+
+    // Second QR issuance without `reexport: true` is refused (409 SUPPLIER_PAYMENT_ALREADY_EXPORTED) to block accidental double payment.
+    const secondRefused = await postVietQr(true, { paymentId: payment.id });
+    expect(secondRefused.status).toBe(409);
+    expect(secondRefused.headers.get('cache-control')).toBe('private, no-store');
+    expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [httpOrg.orgId, payment.id]))[0]?.export_count).toBe(1);
+
+    // Explicit `reexport: true` succeeds and increments export_count to 2.
+    const secondConfirmed = await postVietQr(true, { paymentId: payment.id, reexport: true });
+    expect(secondConfirmed.status).toBe(200);
+    expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [httpOrg.orgId, payment.id]))[0]?.export_count).toBe(2);
+
+    // Returning bank statement line for this QR-only payment (ZERO Excel export!) auto-matches immediately as `amount_note`.
+    const [qrOnlyLine] = await rows<{ id: string }>(
+      `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, counterparty_account)
+       VALUES ($1, $2, '1121', $3, 1, $4, $5, '-3200000', $6, $7) RETURNING id`,
+      [httpOrg.orgId, defaultEntityId, randomUUID(), marked?.first_exported_day as string, `NAPAS247 IBFT ${body.json.memo}`, `FT${randomUUID().slice(0, 8)}`, NUMBER_DIGITS],
+    );
+    const qrMatch = await rt.query<BankSupplierMatch>('finance.bank.supplier_match', { bankLineId: qrOnlyLine?.id as string }, { actor: user(httpOwner), orgId: httpOrg.orgId });
+    expect(qrMatch.candidates[0]).toMatchObject({ paymentId: payment.id, reason: 'amount_note' });
+    const qrBatchMatch = await rt.query<BankSupplierMatches>('finance.bank.supplier_matches', { bankLineIds: [qrOnlyLine?.id as string] }, { actor: user(httpOwner), orgId: httpOrg.orgId });
+    expect(qrBatchMatch.matches[0]?.candidates[0]).toMatchObject({ paymentId: payment.id, reason: 'amount_note' });
+
+    // Racing two concurrent first-time QR requests for a fresh payment yields one 200 and one 409.
+    const racingPayment = await approvePayment(httpOrg, await invoice(httpOrg, { total: '1800000', invoiceNumber: 'HD-RACE/02' }));
+    await released(httpOrg, racingPayment.id);
+    const [raceA, raceB] = await Promise.all([
+      postVietQr(true, { paymentId: racingPayment.id }),
+      postVietQr(true, { paymentId: racingPayment.id }),
+    ]);
+    expect([raceA.status, raceB.status].sort()).toEqual([200, 409]);
+    expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [httpOrg.orgId, racingPayment.id]))[0]?.export_count).toBe(1);
   });
 });
