@@ -1267,6 +1267,12 @@ export async function executeSopPlaybookRun(
     }
 
     // Idempotent duplicate run_key check: return existing run without creating duplicate milestones or tasks.
+    // When the recurring scheduler triggers `sched:<id>:<periodKey>`, also treat an existing month-end
+    // retainer ops run (`retainer-ops:<periodKey>`) as already completed for that period so a `month_end`
+    // or mid-month scheduled playbook never double-spawns next-month tasks.
+    const scheduledPeriodKey = isSystem ? extractScheduledPeriodLabel(runKey) : null;
+    const candidateRunKeys =
+      scheduledPeriodKey !== null ? [runKey, `retainer-ops:${scheduledPeriodKey}`] : [runKey];
     const existingRun = await ctx.trx
       .selectFrom('ludy_projects.sop_playbook_run')
       .select([
@@ -1284,7 +1290,9 @@ export async function executeSopPlaybookRun(
       ])
       .where('org_id', '=', ctx.orgId)
       .where('playbook_id', '=', playbook.id)
-      .where('run_key', '=', runKey)
+      .where('run_key', 'in', candidateRunKeys)
+      .orderBy('started_at', 'desc')
+      .limit(1)
       .executeTakeFirst();
 
     if (existingRun) {

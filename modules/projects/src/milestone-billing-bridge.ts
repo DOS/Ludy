@@ -350,15 +350,29 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
   },
 });
 
-export async function executeMilestoneRequestBillingProposal(
+export interface MilestoneBillingProposalCoreResult {
+  projectId: string;
+  updatedRow: MilestoneRow;
+  proposalId: string;
+  reused: boolean;
+}
+
+export async function executeMilestoneRequestBillingProposalCore(
   ctx: CommandContext,
   input: (typeof zProjectMilestoneRequestBillingProposalInput)['_output'],
-  options: { skipAudit?: boolean } = {},
-): Promise<ProjectMilestoneRequestBillingProposalResult> {
+  options: {
+    skipAudit?: boolean;
+    preloadedProject?: ProjectRow;
+    skipClientPartyCheck?: boolean;
+  } = {},
+): Promise<MilestoneBillingProposalCoreResult> {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
-    assertCanManage(ctx, project, userId);
-    assertNotArchived(project);
+    const project =
+      options.preloadedProject ?? (await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share'));
+    if (!options.preloadedProject) {
+      assertCanManage(ctx, project, userId);
+      assertNotArchived(project);
+    }
 
     const current = (await ctx.trx
       .selectFrom('ludy_projects.project_milestone')
@@ -395,7 +409,7 @@ export async function executeMilestoneRequestBillingProposal(
 
     const resolvedClientPartyId =
       input.clientPartyId !== undefined ? input.clientPartyId : project.client_party_id;
-    if (resolvedClientPartyId) {
+    if (resolvedClientPartyId && !options.skipClientPartyCheck) {
       await assertClientPartyExists(ctx.trx, ctx.orgId, resolvedClientPartyId);
     }
 
@@ -447,17 +461,11 @@ export async function executeMilestoneRequestBillingProposal(
             .returning(MILESTONE_SELECT_COLUMNS)
             .executeTakeFirstOrThrow()) as MilestoneRow;
         }
-        const [countsById, milestoneBillingSummary] = await Promise.all([
-          loadMilestoneTaskCounts(ctx.trx, ctx.orgId, project.id, [updatedRow.id]),
-          loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id),
-        ]);
-        const milestone = toMilestoneView(updatedRow, countsById.get(updatedRow.id), true);
         return {
-          milestone,
+          projectId: project.id,
+          updatedRow,
           proposalId: existingProposal.id,
-          proposalStatus: 'pending',
           reused: true,
-          milestoneBillingSummary,
         };
       }
     }
@@ -533,16 +541,10 @@ export async function executeMilestoneRequestBillingProposal(
       .returning(MILESTONE_SELECT_COLUMNS)
       .executeTakeFirstOrThrow()) as MilestoneRow;
 
-    const [countsById, milestoneBillingSummary] = await Promise.all([
-      loadMilestoneTaskCounts(ctx.trx, ctx.orgId, project.id, [updatedRow.id]),
-      loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, project.id),
-    ]);
-    const milestone = toMilestoneView(updatedRow, countsById.get(updatedRow.id), true);
-
     if (!options.skipAudit) {
       ctx.audit({
         projectId: project.id,
-        milestoneId: milestone.id,
+        milestoneId: updatedRow.id,
         proposalId: inserted.id,
         vatRate,
         createPaymentIntent: Boolean(input.createPaymentIntent),
@@ -551,7 +553,7 @@ export async function executeMilestoneRequestBillingProposal(
     }
     await ctx.emit('projects.milestone.billing_proposal_requested', {
       projectId: project.id,
-      milestoneId: milestone.id,
+      milestoneId: updatedRow.id,
       proposalId: inserted.id,
     });
     await ctx.activity(
@@ -562,12 +564,31 @@ export async function executeMilestoneRequestBillingProposal(
     );
 
     return {
-      milestone,
+      projectId: project.id,
+      updatedRow,
       proposalId: inserted.id,
-      proposalStatus: 'pending',
       reused: false,
-      milestoneBillingSummary,
     };
+}
+
+export async function executeMilestoneRequestBillingProposal(
+  ctx: CommandContext,
+  input: (typeof zProjectMilestoneRequestBillingProposalInput)['_output'],
+  options: { skipAudit?: boolean } = {},
+): Promise<ProjectMilestoneRequestBillingProposalResult> {
+  const core = await executeMilestoneRequestBillingProposalCore(ctx, input, options);
+  const [countsById, milestoneBillingSummary] = await Promise.all([
+    loadMilestoneTaskCounts(ctx.trx, ctx.orgId, core.projectId, [core.updatedRow.id]),
+    loadProjectMilestoneBillingSummary(ctx.trx, ctx.orgId, core.projectId),
+  ]);
+  const milestone = toMilestoneView(core.updatedRow, countsById.get(core.updatedRow.id), true);
+  return {
+    milestone,
+    proposalId: core.proposalId,
+    proposalStatus: 'pending',
+    reused: core.reused,
+    milestoneBillingSummary,
+  };
 }
 
 export const projectMilestoneRequestBillingProposal = defineCommand({

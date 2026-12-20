@@ -876,7 +876,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                               checked={allVisibleSelected}
                               onCheckedChange={toggleSelectAll}
                               aria-label={t('selection.selectAll')}
-                              disabled={allSelectableIds.length === 0}
+                              disabled={allSelectableIds.length === 0 || isStaleMonthData}
                             />
                           </TableHead>
                         )}
@@ -907,6 +907,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                                   checked={checked}
                                   disabled={
                                     !row.canManage ||
+                                    isStaleMonthData ||
                                     (!checked && selectedIds.size >= PROJECT_RETAINER_OPS_BATCH_MAX)
                                   }
                                   onCheckedChange={() => toggleRow(row.projectId)}

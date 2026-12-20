@@ -924,5 +924,62 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
       billingProposalId: null,
       billingReadyToPropose: true,
     });
+
+    // 11. Regression: month_end playbook whose next_run_on is still in current month must NOT double-spawn
+    //     when batch_spawn_next_month_tasks runs early for next month and the system worker later fires for next month!
+    const { playbook: monthEndPb } = await exec<{ playbook: { id: string } }>(
+      orgId,
+      owner.userId,
+      'projects.sop_playbook.create',
+      {
+        name: 'P2 Month-End Close SOP',
+        projectId: p2,
+        cadence: 'month_end',
+        scheduleConfig: { autoRun: true, monthEndLeadWorkingDays: 0 },
+        steps: [{ title: 'Close monthly books', relativeWorkingDays: 1 }],
+      },
+    );
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.sop_playbook
+         SET next_run_on = '2026-05-29'::date
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, monthEndPb.id],
+      );
+    });
+    const earlyMonthEndSpawn = await exec<ProjectRetainerBatchSpawnNextMonthTasksResult>(
+      orgId,
+      owner.userId,
+      'projects.retainer.batch_spawn_next_month_tasks',
+      { billingMonth: '2026-05', projectIds: [p2] },
+    );
+    expect(earlyMonthEndSpawn.totalPlaybooksRun).toBe(1);
+    expect(earlyMonthEndSpawn.totalTasksCreated).toBe(1);
+
+    // Simulate scheduled worker later reaching 2026-06 for this same month_end playbook
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.sop_playbook
+         SET next_run_on = '2026-06-30'::date
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, monthEndPb.id],
+      );
+    });
+    const workerDedupRun = await rt.execute<{ created: boolean; deduplicated: boolean; taskIds: string[] }>(
+      'projects.sop_playbook.run_now',
+      {
+        playbookId: monthEndPb.id,
+        runKey: `sched:${monthEndPb.id}:2026-06`,
+        baseDateOn: '2026-06-30',
+      },
+      {
+        actor: { type: 'system', component: 'worker:projects-sop-playbook' },
+        orgId,
+        idempotencyKey: randomUUID(),
+      },
+    );
+    expect(workerDedupRun.created).toBe(false);
+    expect(workerDedupRun.deduplicated).toBe(true);
+    expect(workerDedupRun.taskIds).toEqual([]);
   });
 });

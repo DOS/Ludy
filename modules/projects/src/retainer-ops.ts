@@ -56,7 +56,7 @@ import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { allocateProjectTaskNumbers } from './github.ts';
 import { syncTaskLabels } from './labels.ts';
 import { projectsManifest } from './manifest.ts';
-import { executeMilestoneRequestBillingProposal } from './milestone-billing-bridge.ts';
+import { executeMilestoneRequestBillingProposalCore } from './milestone-billing-bridge.ts';
 import {
   addOneIsoDay,
   buildClonedTemplateTaskTitle,
@@ -1658,6 +1658,7 @@ interface BatchBillingMilestoneMeta {
   id: string;
   project_id: string;
   status: string;
+  retainer_period_key: string | null;
   billable_amount: string | null;
   billing_currency: ProjectBudgetCurrency;
   billing_status: ProjectMilestoneBillingStatus;
@@ -1718,11 +1719,32 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       );
     }
 
-    // 3. Pre-validate every parent project atomically (RBAC + non-archived) with FOR SHARE locks.
+    // 3. Pre-validate every parent project atomically (RBAC + non-archived) with FOR SHARE locks,
+    //    and batch-validate all non-null client_party_ids in one query so an erased party skips gracefully.
+    const projectsById = new Map<string, ProjectRow>();
+    const clientPartyIdsToCheck = new Set<string>();
     for (const projectId of sortedProjectIds) {
       const project = await loadProject(ctx.trx, ctx.orgId, projectId, 'share');
       assertCanManage(ctx, project, userId);
       assertNotArchived(project);
+      projectsById.set(projectId, project);
+      if (project.client_party_id !== null) {
+        clientPartyIdsToCheck.add(project.client_party_id);
+      }
+    }
+
+    const validClientPartyIds = new Set<string>();
+    if (clientPartyIdsToCheck.size > 0) {
+      const liveParties = await ctx.trx
+        .selectFrom('ludy_kernel.party')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', Array.from(clientPartyIdsToCheck))
+        .where('erased_at', 'is', null)
+        .execute();
+      for (const party of liveParties) {
+        validClientPartyIds.add(party.id);
+      }
     }
 
     // 4. Re-query and lock all requested milestones FOR UPDATE in canonical ascending (project_id, id) order
@@ -1733,6 +1755,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
         'id',
         'project_id',
         'status',
+        'retainer_period_key',
         'billable_amount',
         'billing_currency',
         'billing_status',
@@ -1757,6 +1780,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
     const items: ProjectRetainerBatchRequestBillingProposalsItem[] = [];
 
     for (const milestone of orderedMilestones) {
+      const project = projectsById.get(milestone.project_id)!;
       if (milestone.status === 'archived') {
         skippedCount += 1;
         items.push({
@@ -1767,7 +1791,12 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
         });
         continue;
       }
-      if (milestone.billable_amount === null || money(milestone.billable_amount).lessThanOrEqualTo(ZERO)) {
+      if (
+        milestone.retainer_period_key === null ||
+        milestone.billable_amount === null ||
+        money(milestone.billable_amount).lessThanOrEqualTo(ZERO) ||
+        (project.client_party_id !== null && !validClientPartyIds.has(project.client_party_id))
+      ) {
         skippedCount += 1;
         items.push({
           milestoneId: milestone.id,
@@ -1794,7 +1823,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       }
 
       try {
-        const res = await executeMilestoneRequestBillingProposal(
+        const res = await executeMilestoneRequestBillingProposalCore(
           ctx,
           {
             projectId: milestone.project_id,
@@ -1803,7 +1832,11 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
             createPaymentIntent:
               milestone.billing_currency === 'VND' ? Boolean(input.createPaymentIntent) : false,
           },
-          { skipAudit: true },
+          {
+            skipAudit: true,
+            preloadedProject: project,
+            skipClientPartyCheck: true,
+          },
         );
         const status: ProjectRetainerBatchBillingItemStatus = res.reused ? 'already_proposed' : 'created';
         if (res.reused) alreadyProposedCount += 1;
