@@ -416,8 +416,12 @@ describe('MeetingAsk StrictMode DOM hardening (issue 10820)', () => {
     state.askHandler = async () => sampleAnswer('ok');
     const { container, render } = mountStrict(<MeetingAsk slug="acme" />);
     await render();
+    // Force a value no option carries, as a tampered DOM would: the select stays on "all" and no window is sent.
+    const select = container.querySelector('[data-testid="meeting-ask-window"]');
+    if (!select) throw new Error('missing select');
     await act(async () => {
-      setSelectValue(container.querySelector('[data-testid="meeting-ask-window"]'), '__proto__');
+      valueSetter.call(select, '__proto__');
+      select.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
     });
     await act(async () => {
       typeTextarea(container.querySelector(INPUT), 'Chiết khấu hợp đồng năm?');

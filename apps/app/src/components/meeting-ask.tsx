@@ -22,6 +22,7 @@ import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availabi
 import { isImeComposing } from '../lib/ime.ts';
 import {
   ASK_BUDGET_LOW_PERCENT,
+  ASK_CLOCK_MAX_SECONDS,
   ASK_COPY_FEEDBACK_MS,
   copyText,
   defaultFormatDate,
@@ -37,6 +38,7 @@ const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK_FAILED', 'ASK_UNPARSABLE', 'ASK_TOO_LONG', 'ASK_NOTHING', 'ASK_BUSY'] as const;
 const ASK_STARTERS = getAskStarters('all');
 // Control and format characters (zero-width, bidi, BOM) and lone surrogates; tab, line feed and carriage return stay (#10820).
+// ZWJ is a format character too, so an emoji sequence splits into its parts; harmless for a question.
 const INVISIBLE_CHARS = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Cs}]/gu;
 
 /** The question as it is checked and sent: invisible characters removed, Vietnamese NFD composed to NFC, outer spaces trimmed (#10820). */
@@ -88,7 +90,8 @@ export function failureKey(code: string | null): (typeof KNOWN_FAILURES)[number]
 function Chip({ slug, source }: { slug: string; source: MeetingSearchHit }) {
   const t = useTranslations('meetings.ask');
   const f = useFormat();
-  const time = clock(typeof source.startSeconds === 'number' && Number.isFinite(source.startSeconds) && source.startSeconds > 0 ? source.startSeconds : 0);
+  const seconds = typeof source.startSeconds === 'number' && Number.isFinite(source.startSeconds) && source.startSeconds > 0 ? source.startSeconds : 0;
+  const time = clock(Math.min(ASK_CLOCK_MAX_SECONDS, seconds));
   let date = '';
   if (defaultFormatDate(source.heldAt) !== '') {
     try {
