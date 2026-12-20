@@ -12,10 +12,11 @@ import { useOrgPermissions } from '../lib/permissions.ts';
 
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
-import { CoworkerChatPanel } from '../components/coworker-chat-drawer.tsx';
+import { CoworkerChatPanel, type CoworkerChatStarterPrompt } from '../components/coworker-chat-drawer.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { todayPath } from '../lib/today.ts';
+import { getVyDockSuggestions } from '../lib/vy-floating-dock.ts';
 import { HR_WATCH_ID_PREFIX, hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
 
 function mapTaskStatus(status: string): TaskStatus {
@@ -28,6 +29,7 @@ function mapTaskStatus(status: string): TaskStatus {
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
+  const tDock = useTranslations('nav.vyDock');
   const coworkerNames = useCoworkerNames();
   const gmName = coworkerNames.gm;
   const tFeed = useTranslations('hrEmployees.actionFeed');
@@ -36,7 +38,9 @@ export function VyWorkspacePage() {
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
   const me = useQuery(orpc.me.get.queryOptions());
-  const orgId = me.data?.orgs.find((o) => o.slug === slug)?.orgId ?? '';
+  const orgEntry = me.data?.orgs.find((o) => o.slug === slug);
+  const orgId = orgEntry?.orgId ?? '';
+  const roleHere = orgEntry?.role;
   
   const { orgDetail, canUseVy } = useOrgPermissions(Boolean(orgId));
   const permissionsLoaded = orgDetail.isSuccess;
@@ -63,12 +67,23 @@ export function VyWorkspacePage() {
 
   // Ly's HR watches (#9729): deterministic, zero model calls, scoped by the server to owners, admins and L1 managers.
   useModulesVersion();
-  let hrInstalled = false;
+  let modules: readonly string[] = [];
   try {
-    hrInstalled = installedModules().includes('hr');
+    modules = installedModules();
   } catch {
-    hrInstalled = false;
+    modules = [];
   }
+  const hrInstalled = modules.includes('hr');
+  const starterPrompts: readonly CoworkerChatStarterPrompt[] = getVyDockSuggestions({
+    pathname: `/${slug}/vy`,
+    appId: null,
+    modules,
+    role: roleHere,
+  }).map((item) => ({
+    id: item.id,
+    label: tDock(item.labelKey as never),
+    prompt: tDock(item.promptKey as never),
+  }));
   const hrFeedQuery = useQuery({
     ...orpc.hr.today.actionFeed.queryOptions({ input: { windowDays: 30 } }),
     enabled: Boolean(orgId) && hrInstalled,
@@ -138,17 +153,23 @@ export function VyWorkspacePage() {
   const handleStart = openTask;
 
   return (
-    <div className="flex flex-col lg:flex-row h-full overflow-hidden bg-background">
+    <div
+      data-testid="vy-workspace-page"
+      className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden bg-background md:h-[calc(100dvh-3rem)] lg:flex-row"
+    >
       {/* Main chat / stream area */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <PageHeader title={t('title', { name: gmName })} />
-        
-        <div className="flex-1 overflow-y-auto p-4 flex flex-col">
-          <div className="text-center text-sm text-muted-foreground mt-10 mb-6">
-            {t('activeStatus', { name: gmName })}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="shrink-0 border-b border-border/80 px-4 pt-4 md:px-6">
+          <div className="mx-auto w-full max-w-4xl">
+            <PageHeader
+              title={t('title', { name: gmName })}
+              subtitle={t('activeStatus', { name: gmName })}
+            />
           </div>
-          
-          <div className="flex-1 max-w-4xl mx-auto w-full flex flex-col justify-end">
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 md:px-6">
+          <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col">
             {orgId ? (
               <CoworkerChatPanel
                 key={orgId}
@@ -159,6 +180,8 @@ export function VyWorkspacePage() {
                 permissionsLoaded={permissionsLoaded}
                 aiMeter={aiMeter.data}
                 embedded={true}
+                layout="workspace"
+                starterPrompts={starterPrompts}
                 hideComposer={false}
               />
             ) : null}

@@ -8,7 +8,7 @@ import type { AiMeter } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { buildQuickCreateItems } from '../src/lib/quick-create.ts';
-import { canUseVy, resolveVyDrawerStatus, showTopBarAiPill } from '../src/lib/vy.ts';
+import { canUseVy, isVyWorkspacePath, resolveVyDrawerStatus, showTopBarAiPill } from '../src/lib/vy.ts';
 
 const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
 
@@ -142,6 +142,22 @@ describe('vy helpers', () => {
     expect(showTopBarAiPill({ aiOn: true, state: 'ok', percent: null })).toBe(false);
     expect(showTopBarAiPill(meterOk)).toBe(true);
     expect(showTopBarAiPill(meterStop)).toBe(true);
+  });
+
+  it('detects /vy workspace paths accurately including encoded slugs and legacy /o prefix (#10720)', () => {
+    expect(isVyWorkspacePath('/acme/vy')).toBe(true);
+    expect(isVyWorkspacePath('/acme/vy/')).toBe(true);
+    expect(isVyWorkspacePath('/acme/vy/threads/123')).toBe(true);
+    expect(isVyWorkspacePath('/o/acme/vy')).toBe(true);
+    expect(isVyWorkspacePath('/my%20org/vy?tab=1')).toBe(true);
+    expect(isVyWorkspacePath('/acme/VY')).toBe(true);
+    expect(isVyWorkspacePath('/vy/vy')).toBe(true);
+
+    expect(isVyWorkspacePath('/acme/overview')).toBe(false);
+    expect(isVyWorkspacePath('/acme/vy-notes')).toBe(false);
+    expect(isVyWorkspacePath('/vy')).toBe(false);
+    expect(isVyWorkspacePath('/vy/overview')).toBe(false);
+    expect(isVyWorkspacePath('/login')).toBe(false);
   });
 });
 
@@ -351,5 +367,61 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(innerSvg(markDefault)).not.toBe('');
     expect(innerSvg(logoHtml)).toBe(innerSvg(markDefault));
     expect(innerSvg(phoneHtml)).toBe(innerSvg(markDefault));
+  });
+
+  it('hides top-bar and phone-header Vy drawer buttons on /vy while keeping them on other screens (#10720)', () => {
+    const vyTopBarHtml = render(
+      'vi',
+      <GlobalTopBar
+        canViewAiBudgets={true}
+        slug="acme"
+        pathname="/acme/vy"
+        hasSecondary={false}
+        secondaryCollapsed={true}
+        onOpenPalette={() => undefined}
+        paletteKeys="Ctrl K"
+        quickCreateItems={[]}
+        vyOpen={false}
+        onOpenVy={() => undefined}
+        canUseVy
+        gmName="Vy"
+        unreadNotices={null}
+        aiMeter={meterOk}
+        orgs={[{ orgId: '1', slug: 'acme', name: 'Acme' }]}
+        email="owner@example.com"
+      />,
+    );
+    expect(vyTopBarHtml).not.toContain('data-testid="topbar-vy-btn"');
+    expect(vyTopBarHtml).toContain('data-testid="topbar-notifications-link"');
+    expect(vyTopBarHtml).toContain('data-testid="account-menu-trigger"');
+
+    const hiddenPhoneHtml = render(
+      'vi',
+      <PhoneHeader
+        slug="acme"
+        orgName="Acme"
+        attention={false}
+        onOpenMenu={() => undefined}
+        onOpenPalette={() => undefined}
+        onOpenVy={() => undefined}
+        hideVyTrigger
+        gmName="Vy"
+      />,
+    );
+    expect(hiddenPhoneHtml).not.toContain('data-testid="phone-vy-btn"');
+
+    const visiblePhoneHtml = render(
+      'vi',
+      <PhoneHeader
+        slug="acme"
+        orgName="Acme"
+        attention={false}
+        onOpenMenu={() => undefined}
+        onOpenPalette={() => undefined}
+        onOpenVy={() => undefined}
+        gmName="Vy"
+      />,
+    );
+    expect(visiblePhoneHtml).toContain('data-testid="phone-vy-btn"');
   });
 });

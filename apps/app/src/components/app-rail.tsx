@@ -7,6 +7,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { ADMIN_ITEMS, isSettingsPath, TOP_ITEMS, type AppId, type InstalledApp } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
 import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { isVyWorkspacePath } from '../lib/vy.ts';
 
 export interface AppRailProps {
   variant?: 'desktop' | 'drawer';
@@ -15,8 +16,9 @@ export interface AppRailProps {
   currentAppId: AppId | null;
   badges: Partial<Record<string, number | string | null>>;
   appDots: Partial<Record<string, boolean>>;
-  vyOpen: boolean;
-  onOpenVy: () => void;
+  vyOpen?: boolean | undefined;
+  onOpenVy?: (() => void) | undefined;
+  onNavigate?: (() => void) | undefined;
   canUseVy: boolean;
   gmName: string;
 }
@@ -28,8 +30,7 @@ export function AppRail({
   currentAppId,
   badges,
   appDots,
-  vyOpen,
-  onOpenVy,
+  onNavigate,
   canUseVy,
   gmName,
 }: AppRailProps) {
@@ -41,6 +42,7 @@ export function AppRail({
   const isDrawer = variant === 'drawer';
   const isCollapsed = isDrawer ? true : collapsed;
   const encodedSlug = encodeURIComponent(slug);
+  const isVyCurrent = isVyWorkspacePath(pathname);
   const settingsSelected = currentAppId === null && isSettingsPath(pathname);
 
   const appSwitcherLabel = (id: AppId) => (id === 'sign' ? t('appNames.sign') : t(`apps.${id}`));
@@ -99,26 +101,28 @@ export function AppRail({
           <Tooltip>
             <TooltipTrigger
               render={
-                <button
-                  type="button"
-                  onClick={onOpenVy}
-                  aria-expanded={vyOpen}
+                <Link
+                  to="/$slug/vy"
+                  params={{ slug }}
+                  data-testid="rail-vy-link"
+                  aria-current={isVyCurrent ? 'page' : undefined}
                   aria-label={gmName}
+                  onClick={onNavigate}
                   className={cn(
                     'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                     itemSizeClass,
-                    vyOpen ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
+                    isVyCurrent ? 'bg-primary/15 text-primary' : 'text-muted-foreground',
                   )}
                 >
                   <NavIcon
                     name="appAi"
                     className={cn(
                       'size-5 shrink-0 transition-colors motion-reduce:transition-none',
-                      vyOpen ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
+                      isVyCurrent ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
                     )}
                   />
                   {!isCollapsed && <span className="truncate text-sm font-medium">{gmName}</span>}
-                </button>
+                </Link>
               }
             />
             {!isDrawer && isCollapsed && <TooltipContent side="right">{gmName}</TooltipContent>}
@@ -139,6 +143,7 @@ export function AppRail({
                     params={{ slug }}
                     aria-current={isSelected ? 'page' : undefined}
                     aria-label={label}
+                    onClick={onNavigate}
                     className={cn(
                       'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,
@@ -191,6 +196,7 @@ export function AppRail({
                     params={{ slug }}
                     aria-current={selected ? 'page' : undefined}
                     aria-label={fullAriaLabel}
+                    onClick={onNavigate}
                     className={cn(
                       'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,

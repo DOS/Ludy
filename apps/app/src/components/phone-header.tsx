@@ -21,6 +21,7 @@ export function PhoneHeader({
   onOpenPalette,
   onOpenVy,
   vyOpen = false,
+  hideVyTrigger = false,
   gmName,
   quickCreateItems,
   onOpenQuickCapture,
@@ -34,6 +35,7 @@ export function PhoneHeader({
   onOpenPalette: () => void;
   onOpenVy?: (() => void) | undefined;
   vyOpen?: boolean | undefined;
+  hideVyTrigger?: boolean | undefined;
   gmName?: string | undefined;
   quickCreateItems?: readonly QuickCreateItem[] | undefined;
   onOpenQuickCapture?: (() => void) | undefined;
@@ -82,7 +84,7 @@ export function PhoneHeader({
           {slug ? brandName() : <Logo />}
         </span>
       )}
-      {slug && onOpenVy && (
+      {slug && onOpenVy && !hideVyTrigger && (
         <button
           type="button"
           onClick={onOpenVy}

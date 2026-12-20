@@ -66,7 +66,7 @@ import { useScrollRoom } from '../lib/scroll-room.ts';
 import { SAFETY_POLL_MS, pollEvery, useInvalidationStream, useStreamLive } from '../lib/stream-hook.ts';
 import { totalMessengerUnread } from '../lib/messenger.ts';
 import { unreadLabel } from '../lib/social-notifications.ts';
-import { canUseVy as hasVyPermission } from '../lib/vy.ts';
+import { canUseVy as hasVyPermission, isVyWorkspacePath } from '../lib/vy.ts';
 import {
   getVyDockSuggestions,
   isVyDockHiddenPath,
@@ -182,6 +182,9 @@ export function OrgLayout() {
   const desktopSidebarRef = useRef<HTMLElement>(null);
   const secondarySidebarRef = useRef<HTMLDivElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const isVyWorkspace = isVyWorkspacePath(pathname);
+  const isVyWorkspaceRef = useRef(isVyWorkspace);
+  isVyWorkspaceRef.current = isVyWorkspace;
   const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
   const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
@@ -191,7 +194,14 @@ export function OrgLayout() {
     setVyBgStatus({ running: false, label: null });
   }, [slug]);
   useEffect(() => {
+    if (isVyWorkspace) {
+      setVyDrawerOpen(false);
+      setVyPrompt(null);
+    }
+  }, [isVyWorkspace]);
+  useEffect(() => {
     const onOpenVy = (event: Event) => {
+      if (isVyWorkspaceRef.current) return;
       const detail = (event as CustomEvent<OpenVyDrawerDetail>).detail;
       setVyPrompt(detail?.prompt?.trim() ? detail.prompt.trim() : null);
       setVyDrawerOpen(true);
@@ -360,7 +370,7 @@ export function OrgLayout() {
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
     staleTime: 15_000,
   });
-  const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && Boolean(org) });
+  const vyToday = useQuery({ ...orpc.today.list.queryOptions(), enabled: vyDrawerOpen && !isVyWorkspace && Boolean(org) });
   const canUseVy = hasVyPermission(orgDetail.data?.permissions);
   const canViewAiBudgets = agentPermissions(roleHere).budgets;
   const gmName = vyToday.data?.coworkers.gm ?? COWORKER_ROSTER.gm;
@@ -877,9 +887,10 @@ export function OrgLayout() {
           paletteKeys={paletteKeys}
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
-          vyOpen={vyDrawerOpen}
+          vyOpen={vyDrawerOpen && !isVyWorkspace}
           canViewAiBudgets={canViewAiBudgets}
           onOpenVy={() => {
+            if (isVyWorkspace) return;
             setVyPrompt(null);
             setVyDrawerOpen((prev) => !prev);
           }}
@@ -896,12 +907,17 @@ export function OrgLayout() {
           attention={menuBadges.inbox !== null}
           onOpenMenu={() => setMenuOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
-          onOpenVy={() => {
-            setVyPrompt(null);
-            setVyDrawerOpen(true);
-          }}
-          vyOpen={vyDrawerOpen}
-                    gmName={gmName}
+          onOpenVy={
+            isVyWorkspace
+              ? undefined
+              : () => {
+                  setVyPrompt(null);
+                  setVyDrawerOpen(true);
+                }
+          }
+          vyOpen={vyDrawerOpen && !isVyWorkspace}
+          hideVyTrigger={isVyWorkspace}
+          gmName={gmName}
           quickCreateItems={quickCreateItems}
           onOpenQuickCapture={canQuickCapture ? () => setQuickCaptureOpen(true) : undefined}
         />
@@ -914,11 +930,6 @@ export function OrgLayout() {
           currentAppId={screenApp ?? null}
           badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
           appDots={{ marketing: unread !== null }}
-          vyOpen={vyDrawerOpen}
-          onOpenVy={() => {
-            setVyPrompt(null);
-            setVyDrawerOpen((prev) => !prev);
-          }}
           canUseVy={canUseVy}
           gmName={gmName}
         />
@@ -950,12 +961,7 @@ export function OrgLayout() {
                 currentAppId={screenApp ?? null}
                 badges={{ documents: menuBadges.inbox ?? null, social: menuBadges.social ?? null, alerts: workUnread ?? null, messenger: messengerUnread ?? null }}
                 appDots={{ marketing: unread !== null }}
-                vyOpen={vyDrawerOpen}
-                onOpenVy={() => {
-                  setMenuOpen(false);
-                  setVyPrompt(null);
-                  setVyDrawerOpen((prev) => !prev);
-                }}
+                onNavigate={() => setMenuOpen(false)}
                 canUseVy={canUseVy}
                 gmName={gmName}
               />
@@ -1006,8 +1012,9 @@ export function OrgLayout() {
           key={org?.orgId}
           orgId={org?.orgId}
           slug={slug}
-          open={vyDrawerOpen}
+          open={vyDrawerOpen && !isVyWorkspace}
           onOpenChange={(open) => {
+            if (isVyWorkspace) return;
             setVyDrawerOpen(open);
             if (!open) setVyPrompt(null);
           }}
