@@ -15,6 +15,11 @@ const testState = vi.hoisted(() => ({
   matchWithFeeCalls: [] as Array<Record<string, unknown>>,
   matchWithFeeError: null as unknown,
   matchWithFeeResult: null as BankMatchWithFeeResult | null,
+  dialogMounts: 0,
+  dialogUnmounts: 0,
+  dialogOpenStates: [] as boolean[],
+  dialogFinalFocus: undefined as unknown,
+  dialogOnOpenChangeComplete: undefined as ((open: boolean) => void) | undefined,
 }));
 
 vi.mock('@tanstack/react-router', () => ({
@@ -77,11 +82,31 @@ vi.mock('../src/lib/api.ts', async () => {
 
 // Stand-in for @ludy/ui Dialog in FakeDomNode (the real Base UI dialog portals to body).
 vi.mock('@ludy/ui/components/dialog', async () => {
-  const { cloneElement, createElement: h, isValidElement } = await import('react');
+  const { cloneElement, createElement: h, isValidElement, useEffect } = await import('react');
   return {
-    Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? h('div', { 'data-mock-dialog': 'open' }, children) : null),
-    DialogContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) =>
-      h('div', { role: 'dialog', 'data-testid': rest['data-testid'] }, children),
+    Dialog: ({
+      open,
+      onOpenChangeComplete,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChangeComplete?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      testState.dialogOpenStates.push(Boolean(open));
+      testState.dialogOnOpenChangeComplete = onOpenChangeComplete;
+      useEffect(() => {
+        testState.dialogMounts += 1;
+        return () => {
+          testState.dialogUnmounts += 1;
+        };
+      }, []);
+      return h('div', { 'data-mock-dialog': open ? 'open' : 'closed' }, open ? children : null);
+    },
+    DialogContent: ({ children, finalFocus, ...rest }: { children?: ReactNode; finalFocus?: unknown } & Record<string, unknown>) => {
+      testState.dialogFinalFocus = finalFocus;
+      return h('div', { role: 'dialog', 'data-testid': rest['data-testid'] }, children);
+    },
     DialogHeader: ({ children }: { children?: ReactNode }) => h('div', null, children),
     DialogTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
     DialogDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
@@ -254,6 +279,7 @@ describe('BankFeeSettlementBanner (#10433)', () => {
       </QueryClientProvider>,
     );
     expect(html).toContain('data-testid="bank-fee-settlement-badge"');
+    expect(html).toContain('h-auto max-w-full whitespace-normal text-left');
     expect(html).toContain('Chênh lệch phí');
     expect(html).toContain('11.000');
     expect(html).toContain('TK 6425');
@@ -302,6 +328,11 @@ describe('BankFeeSettlementDialog DOM interactions (#10433)', () => {
     testState.matchWithFeeCalls.length = 0;
     testState.matchWithFeeError = null;
     testState.matchWithFeeResult = null;
+    testState.dialogMounts = 0;
+    testState.dialogUnmounts = 0;
+    testState.dialogOpenStates.length = 0;
+    testState.dialogFinalFocus = undefined;
+    testState.dialogOnOpenChangeComplete = undefined;
     dom.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
@@ -338,6 +369,14 @@ describe('BankFeeSettlementDialog DOM interactions (#10433)', () => {
     const rootNode = container as unknown as FakeDomNode;
     const formula = rootNode.querySelector('[data-testid="bank-fee-dialog-formula"]');
     expect(formula?.textContent).toBe('Nợ 1121 + Nợ 6425 / Có 131');
+    expect(formula?.className).toContain('h-auto');
+    expect(formula?.className).toContain('max-w-full');
+    expect(formula?.className).toContain('whitespace-normal');
+    expect(formula?.className).toContain('text-left');
+
+    const selectWrapper = rootNode.querySelector('[data-slot="native-select-wrapper"]');
+    expect(selectWrapper?.className).toContain('[&_select]:min-h-11');
+    expect(selectWrapper?.className).not.toMatch(/(?:^|\s)min-h-11(?:\s|$)/);
 
     const select = rootNode.querySelector('[data-testid="bank-fee-account-select"]') as FakeDomNode | null;
     expect(select).not.toBeNull();
@@ -426,6 +465,71 @@ describe('BankFeeSettlementDialog DOM interactions (#10433)', () => {
       root.unmount();
     });
   });
+
+  it('keeps Dialog mounted with finalFocus when candidate clears to null on close (P1-7, #10570)', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const triggerEl = document.createElement('button');
+    document.body.appendChild(triggerEl);
+    const finalFocus = vi.fn(() => triggerEl);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <BankFeeSettlementDialog
+              candidate={AR_CANDIDATE}
+              accounts={ACCOUNTS}
+              open
+              onOpenChange={() => undefined}
+              finalFocus={finalFocus}
+              onSuccess={() => undefined}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(testState.dialogMounts).toBe(1);
+    expect(testState.dialogUnmounts).toBe(0);
+    expect(testState.dialogFinalFocus).toBe(finalFocus);
+
+    // Parent clears candidate to null and sets open=false on close: Dialog must stay mounted
+    // so Base UI can run its close lifecycle and invoke finalFocus.
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <BankFeeSettlementDialog
+              candidate={null}
+              accounts={ACCOUNTS}
+              open={false}
+              onOpenChange={() => undefined}
+              finalFocus={finalFocus}
+              onSuccess={() => undefined}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(testState.dialogMounts).toBe(1);
+    expect(testState.dialogUnmounts).toBe(0);
+    expect(testState.dialogOpenStates.at(-1)).toBe(false);
+    expect(typeof testState.dialogOnOpenChangeComplete).toBe('function');
+
+    await act(async () => {
+      testState.dialogOnOpenChangeComplete?.(false);
+    });
+
+    expect(testState.dialogMounts).toBe(1);
+    expect(testState.dialogUnmounts).toBe(0);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
 });
 
 describe('Inbox VoucherCard net-of-fee preview (#10433)', () => {
@@ -461,6 +565,7 @@ describe('Inbox VoucherCard net-of-fee preview (#10433)', () => {
       </QueryClientProvider>,
     );
     expect(html).toContain('data-testid="voucher-fee-settlement"');
+    expect(html).toContain('h-auto max-w-full whitespace-normal text-left');
     expect(html).toContain('Nợ 1121 + Nợ 6425 / Có 131');
     expect(html).toContain('11.000');
     expect(html).toContain('10.000.000');

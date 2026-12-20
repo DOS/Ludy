@@ -10,7 +10,7 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Spinner as SpinnerIcon } from '@ludy/ui/components/spinner';
 import { Table, TableBody, TableFooter, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { brandName } from '../i18n/brand.ts';
@@ -649,6 +649,7 @@ export interface PeekSheetProps {
   description?: ReactNode | undefined;
   badges?: ReactNode | undefined;
   closeLabel?: string | undefined;
+  finalFocus?: ComponentProps<typeof SheetContent>['finalFocus'] | undefined;
   positionLabel?: string | undefined;
   canPrevious?: boolean | undefined;
   canNext?: boolean | undefined;
@@ -674,6 +675,7 @@ export function PeekSheet({
   description,
   badges,
   closeLabel,
+  finalFocus,
   positionLabel,
   canPrevious = false,
   canNext = false,
@@ -697,6 +699,7 @@ export function PeekSheet({
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
       <SheetContent
         closeLabel={resolvedClose}
+        {...(finalFocus === undefined ? {} : { finalFocus })}
         data-peek-sheet={peekId}
         data-size={size}
         data-testid={testId}

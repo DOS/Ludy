@@ -2,7 +2,7 @@
 // Net-of-fee bank settlement 1-click UI and confirmation dialog (issue #10433, Wave 6B-2).
 // Deterministic core works 100% with AI off; shows a read-only Ly suggestion badge when AI is on
 // (no "Hỏi Ly" / "Ask Ly" buttons or coworker chat drawers per DESIGN.md 1.1 / #1210).
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type ComponentProps } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ALLOWED_BANK_FEE_ACCOUNT_ROOTS,
@@ -120,7 +120,11 @@ export function BankFeeSettlementBanner({
             data-testid="bank-fee-settlement-candidate"
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="warning" className="tabular-nums" data-testid="bank-fee-settlement-badge">
+              <Badge
+                variant="warning"
+                className="h-auto max-w-full whitespace-normal text-left tabular-nums"
+                data-testid="bank-fee-settlement-badge"
+              >
                 {t('badge', { amount: formattedFee, account: candidate.suggestedFeeAccount })}
               </Badge>
               <Badge variant={CONFIDENCE_VARIANT[candidate.confidence]} data-testid="bank-fee-settlement-confidence">
@@ -175,7 +179,7 @@ export function BankFeeSettlementDialog({
   legalEntityId?: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  finalFocus?: () => HTMLElement | boolean;
+  finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'] | undefined;
   onSuccess: (result: BankMatchWithFeeResult, candidate: BankFeeSettlementCandidate) => void;
 }) {
   const t = useTranslations('bank.feeSettlement');
@@ -185,10 +189,20 @@ export function BankFeeSettlementDialog({
   const hintId = useId();
   const errorId = useId();
 
+  const [retainedCandidate, setRetainedCandidate] = useState<BankFeeSettlementCandidate | null>(candidate);
+  const activeCandidate = candidate ?? retainedCandidate;
+  const isOpen = open && candidate !== null;
+
   const [feeAccount, setFeeAccount] = useState(candidate?.suggestedFeeAccount ?? '6425');
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (candidate) {
+      setRetainedCandidate(candidate);
+    }
+  }, [candidate]);
 
   useEffect(() => {
     if (candidate) {
@@ -204,29 +218,28 @@ export function BankFeeSettlementDialog({
     [accounts],
   );
   const feeAccountOptions = useMemo(
-    () => (candidate ? allowedFeeAccounts(accounts, candidate.suggestedFeeAccount) : []),
-    [accounts, candidate],
+    () => (activeCandidate ? allowedFeeAccounts(accounts, activeCandidate.suggestedFeeAccount) : []),
+    [accounts, activeCandidate],
   );
   const previewLines = useMemo(
-    () => (candidate ? buildFeePreviewLines(candidate, feeAccount) : []),
-    [candidate, feeAccount],
+    () => (activeCandidate ? buildFeePreviewLines(activeCandidate, feeAccount) : []),
+    [activeCandidate, feeAccount],
   );
 
-  if (!candidate) return null;
-
-  const invoiceRef = formatInvoiceRef(candidate.invoiceSeries, candidate.invoiceNumber);
-  const formula =
-    candidate.direction === 'ar_net_of_fee'
+  const invoiceRef = activeCandidate ? formatInvoiceRef(activeCandidate.invoiceSeries, activeCandidate.invoiceNumber) : '';
+  const formula = activeCandidate
+    ? activeCandidate.direction === 'ar_net_of_fee'
       ? t('formulaAr', {
-          cashAccount: candidate.bankAccount,
+          cashAccount: activeCandidate.bankAccount,
           feeAccount,
-          controlAccount: candidate.controlAccount,
+          controlAccount: activeCandidate.controlAccount,
         })
       : t('formulaAp', {
-          cashAccount: candidate.bankAccount,
+          cashAccount: activeCandidate.bankAccount,
           feeAccount,
-          controlAccount: candidate.controlAccount,
-        });
+          controlAccount: activeCandidate.controlAccount,
+        })
+    : '';
 
   async function handleConfirm() {
     if (!candidate || submitting) return;
@@ -262,149 +275,162 @@ export function BankFeeSettlementDialog({
 
   return (
     <Dialog
-      open={open}
+      open={isOpen}
       onOpenChange={(next) => {
         if (!submitting) onOpenChange(next);
+      }}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen && candidate === null) {
+          setRetainedCandidate(null);
+        }
       }}
     >
       <DialogContent
         className="sm:max-w-lg"
         closeLabel={common('close')}
-        {...(finalFocus ? { finalFocus } : {})}
+        {...(finalFocus === undefined ? {} : { finalFocus })}
         data-testid="bank-fee-settlement-dialog"
       >
-        <DialogHeader>
-          <DialogTitle>{t('dialogTitle')}</DialogTitle>
-          <DialogDescription>
-            {t('dialogDescription', { invoice: invoiceRef, party: candidate.partyName })}
-          </DialogDescription>
-        </DialogHeader>
+        {activeCandidate ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>{t('dialogTitle')}</DialogTitle>
+              <DialogDescription>
+                {t('dialogDescription', { invoice: invoiceRef, party: activeCandidate.partyName })}
+              </DialogDescription>
+            </DialogHeader>
 
-        <div className="space-y-4 text-sm">
-          <dl className="grid grid-cols-1 gap-2 rounded-md border border-border bg-muted/30 p-3 sm:grid-cols-3">
-            <div>
-              <dt className="text-xs text-subtle-foreground">{t('bankAmountLabel')}</dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-foreground" data-testid="bank-fee-dialog-bank-amount">
-                {f.money(candidate.bankAmount)}
-              </dd>
+            <div className="space-y-4 text-sm">
+              <dl className="grid grid-cols-1 gap-2 rounded-md border border-border bg-muted/30 p-3 sm:grid-cols-3">
+                <div>
+                  <dt className="text-xs text-subtle-foreground">{t('bankAmountLabel')}</dt>
+                  <dd className="mt-0.5 font-medium tabular-nums text-foreground" data-testid="bank-fee-dialog-bank-amount">
+                    {f.money(activeCandidate.bankAmount)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-subtle-foreground">{t('invoiceOpenLabel')}</dt>
+                  <dd className="mt-0.5 font-medium tabular-nums text-foreground" data-testid="bank-fee-dialog-invoice-amount">
+                    {f.money(activeCandidate.invoiceOpenAmount)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-subtle-foreground">
+                    {t('feeAmountLabel', { rate: activeCandidate.feeRatePct })}
+                  </dt>
+                  <dd className="mt-0.5 font-medium tabular-nums text-warning" data-testid="bank-fee-dialog-fee-amount">
+                    {f.money(activeCandidate.feeAmount)}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="space-y-1.5">
+                <label htmlFor={selectId} className="block text-xs font-medium text-foreground">
+                  {t('feeAccountLabel')}
+                </label>
+                <p id={hintId} className="text-xs text-subtle-foreground">
+                  {activeCandidate.feeAccountSource === 'learned' ? t('feeAccountHintLearned') : t('feeAccountHintDefault')}
+                </p>
+                <NativeSelect
+                  id={selectId}
+                  className="w-full [&_select]:min-h-11"
+                  aria-describedby={submitError !== null ? `${hintId} ${errorId}` : hintId}
+                  value={feeAccount}
+                  disabled={submitting}
+                  data-testid="bank-fee-account-select"
+                  onChange={(e) => {
+                    setFeeAccount(e.target.value);
+                    setSubmitError(null);
+                    setIdempotencyKey(crypto.randomUUID());
+                  }}
+                >
+                  {feeAccountOptions.map((acc) => (
+                    <NativeSelectOption key={acc.code} value={acc.code}>
+                      {accountLabel(acc)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-subtle-foreground">{t('journalPreviewTitle')}</p>
+                  <Badge
+                    variant="outline"
+                    className="h-auto max-w-full whitespace-normal text-left font-mono text-xs"
+                    data-testid="bank-fee-dialog-formula"
+                  >
+                    {formula}
+                  </Badge>
+                </div>
+                <Table className="[&_td]:whitespace-normal" data-testid="bank-fee-dialog-journal">
+                  <TableHeader>
+                    <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                      <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                        {t('columnAccount')}
+                      </TableHead>
+                      <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                        {t('columnDebit')}
+                      </TableHead>
+                      <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                        {t('columnCredit')}
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {previewLines.map((line) => (
+                      <TableRow key={`${line.lineNo}-${line.accountCode}`}>
+                        <TableCell className="px-0 py-2 text-foreground">
+                          <span className="font-mono font-medium">{line.accountCode}</span>
+                          {accountNameByCode.get(line.accountCode) ? (
+                            <span className="ml-1 text-xs text-subtle-foreground">
+                              {accountNameByCode.get(line.accountCode)}
+                            </span>
+                          ) : null}
+                          {line.memo ? <p className="text-xs text-subtle-foreground">{line.memo}</p> : null}
+                        </TableCell>
+                        <TableCell className="px-0 py-2 text-right tabular-nums text-foreground">
+                          {isZeroAmount(line.debit) ? '' : f.money(line.debit)}
+                        </TableCell>
+                        <TableCell className="px-0 py-2 text-right tabular-nums text-foreground">
+                          {isZeroAmount(line.credit) ? '' : f.money(line.credit)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <p className="text-xs text-muted-foreground">{t('approvalNotice')}</p>
+
+              {submitError !== null && (
+                <Alert variant="destructive" role="alert" id={errorId} data-testid="bank-fee-settlement-error">
+                  <AlertDescription>{errorMessage(submitError)}</AlertDescription>
+                </Alert>
+              )}
             </div>
-            <div>
-              <dt className="text-xs text-subtle-foreground">{t('invoiceOpenLabel')}</dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-foreground" data-testid="bank-fee-dialog-invoice-amount">
-                {f.money(candidate.invoiceOpenAmount)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-subtle-foreground">
-                {t('feeAmountLabel', { rate: candidate.feeRatePct })}
-              </dt>
-              <dd className="mt-0.5 font-medium tabular-nums text-warning" data-testid="bank-fee-dialog-fee-amount">
-                {f.money(candidate.feeAmount)}
-              </dd>
-            </div>
-          </dl>
 
-          <div className="space-y-1.5">
-            <label htmlFor={selectId} className="block text-xs font-medium text-foreground">
-              {t('feeAccountLabel')}
-            </label>
-            <p id={hintId} className="text-xs text-subtle-foreground">
-              {candidate.feeAccountSource === 'learned' ? t('feeAccountHintLearned') : t('feeAccountHintDefault')}
-            </p>
-            <NativeSelect
-              id={selectId}
-              className="min-h-11 w-full"
-              aria-describedby={submitError !== null ? `${hintId} ${errorId}` : hintId}
-              value={feeAccount}
-              disabled={submitting}
-              data-testid="bank-fee-account-select"
-              onChange={(e) => {
-                setFeeAccount(e.target.value);
-                setSubmitError(null);
-                setIdempotencyKey(crypto.randomUUID());
-              }}
-            >
-              {feeAccountOptions.map((acc) => (
-                <NativeSelectOption key={acc.code} value={acc.code}>
-                  {accountLabel(acc)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-subtle-foreground">{t('journalPreviewTitle')}</p>
-              <Badge variant="outline" className="font-mono text-xs" data-testid="bank-fee-dialog-formula">
-                {formula}
-              </Badge>
-            </div>
-            <Table className="[&_td]:whitespace-normal" data-testid="bank-fee-dialog-journal">
-              <TableHeader>
-                <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
-                  <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
-                    {t('columnAccount')}
-                  </TableHead>
-                  <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
-                    {t('columnDebit')}
-                  </TableHead>
-                  <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
-                    {t('columnCredit')}
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {previewLines.map((line) => (
-                  <TableRow key={`${line.lineNo}-${line.accountCode}`}>
-                    <TableCell className="px-0 py-2 text-foreground">
-                      <span className="font-mono font-medium">{line.accountCode}</span>
-                      {accountNameByCode.get(line.accountCode) ? (
-                        <span className="ml-1 text-xs text-subtle-foreground">
-                          {accountNameByCode.get(line.accountCode)}
-                        </span>
-                      ) : null}
-                      {line.memo ? <p className="text-xs text-subtle-foreground">{line.memo}</p> : null}
-                    </TableCell>
-                    <TableCell className="px-0 py-2 text-right tabular-nums text-foreground">
-                      {isZeroAmount(line.debit) ? '' : f.money(line.debit)}
-                    </TableCell>
-                    <TableCell className="px-0 py-2 text-right tabular-nums text-foreground">
-                      {isZeroAmount(line.credit) ? '' : f.money(line.credit)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-
-          <p className="text-xs text-muted-foreground">{t('approvalNotice')}</p>
-
-          {submitError !== null && (
-            <Alert variant="destructive" role="alert" id={errorId} data-testid="bank-fee-settlement-error">
-              <AlertDescription>{errorMessage(submitError)}</AlertDescription>
-            </Alert>
-          )}
-        </div>
-
-        <DialogFooter className="gap-2">
-          <DialogClose
-            render={
-              <Button type="button" variant="outline" className="min-h-11" disabled={submitting} />
-            }
-          >
-            {common('cancel')}
-          </DialogClose>
-          <Button
-            type="button"
-            className="min-h-11"
-            loading={submitting}
-            disabled={submitting}
-            data-testid="bank-fee-settlement-confirm"
-            onClick={() => void handleConfirm()}
-          >
-            {t('confirm')}
-          </Button>
-        </DialogFooter>
+            <DialogFooter className="gap-2">
+              <DialogClose
+                render={
+                  <Button type="button" variant="outline" className="min-h-11" disabled={submitting} />
+                }
+              >
+                {common('cancel')}
+              </DialogClose>
+              <Button
+                type="button"
+                className="min-h-11"
+                loading={submitting}
+                disabled={submitting}
+                data-testid="bank-fee-settlement-confirm"
+                onClick={() => void handleConfirm()}
+              >
+                {t('confirm')}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : null}
       </DialogContent>
     </Dialog>
   );

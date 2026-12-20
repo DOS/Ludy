@@ -3,19 +3,27 @@
 // covers request listing, status filters, received files & match candidates, 1-click Approve & Match,
 // Zalo reminder copy + fallback, remind/cancel/link RBAC gating, AI-off fallback, and zero "Hoi Ly" UI.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, type ReactNode, type RefObject } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DocumentRequestMatchCandidatesResult,
   DocumentRequestRow,
   FinanceBooksHealthResult,
 } from '@ludy/kernel-contract';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
 const capturedLinks = vi.hoisted(
   () => [] as Array<{ to: string; params?: Record<string, unknown> | undefined; search?: Record<string, unknown> | undefined }>,
 );
+const capturedSheet = vi.hoisted(() => ({
+  finalFocus: undefined as unknown,
+}));
+const mockRpc = vi.hoisted(() => ({
+  approveMatch: vi.fn(),
+  linkRotate: vi.fn(),
+}));
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
@@ -65,11 +73,15 @@ vi.mock('../src/lib/api.ts', async () => {
   const client = new Proxy(
     {},
     {
-      get: () =>
+      get: (_t, namespace: string) =>
         new Proxy(
           {},
           {
-            get: () => vi.fn().mockResolvedValue({ success: true }),
+            get: (_t2, method: string) => {
+              if (namespace === 'financeDocumentRequests' && method === 'approveMatch') return mockRpc.approveMatch;
+              if (namespace === 'financeDocumentRequests' && method === 'linkRotate') return mockRpc.linkRotate;
+              return vi.fn().mockResolvedValue({ success: true });
+            },
           },
         ),
     },
@@ -79,11 +91,19 @@ vi.mock('../src/lib/api.ts', async () => {
 
 vi.mock('@ludy/ui/components/sheet', () => ({
   Sheet: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? <div data-testid="sheet">{children}</div> : null),
-  SheetContent: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => (
-    <div data-testid="sheet-content" {...rest}>
-      {children}
-    </div>
-  ),
+  SheetContent: ({
+    children,
+    finalFocus,
+    closeLabel: _closeLabel,
+    ...rest
+  }: { children: ReactNode; finalFocus?: unknown; closeLabel?: string } & Record<string, unknown>) => {
+    capturedSheet.finalFocus = finalFocus;
+    return (
+      <div data-testid="sheet-content" {...rest}>
+        {children}
+      </div>
+    );
+  },
   SheetHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   SheetBody: ({ children, ...rest }: { children: ReactNode } & Record<string, unknown>) => (
     <div data-slot="sheet-body" {...rest}>
@@ -110,11 +130,19 @@ vi.mock('@ludy/ui/components/alert-dialog', () => ({
   AlertDialogCancel: ({ children }: { children: ReactNode }) => <button type="button">{children}</button>,
 }));
 
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
 const {
   DocumentRequestListPanel,
   buildReminderCopyText,
   copyWithFallback,
   filterDocumentRequests,
+  formatCandidateMatchReason,
   invalidateDocumentRequestQueries,
 } = await import('../src/components/document-request-list-panel.tsx');
 const { BooksHealthCard } = await import('../src/components/books-health-card.tsx');
@@ -273,7 +301,7 @@ function sampleCandidates(
             dateMatch: true,
             taxCodeMatch: true,
             invoiceNumberMatch: true,
-            reason: 'Exact amount and invoice number match',
+            reason: 'Chứng từ tải lên trực tiếp cho dòng sao kê, khớp chính xác số tiền, cùng ngày, trùng số hóa đơn, trùng mã số thuế.',
           },
         ],
       },
@@ -287,6 +315,7 @@ function renderPanel({
   rows = sampleRows,
   candidates,
   canManage = true,
+  triggerRef,
   initialExpandedRequestId = null,
   initialFilter = 'all',
 }: {
@@ -294,10 +323,12 @@ function renderPanel({
   rows?: DocumentRequestRow[];
   candidates?: DocumentRequestMatchCandidatesResult;
   canManage?: boolean;
+  triggerRef?: RefObject<HTMLElement | null> | undefined;
   initialExpandedRequestId?: string | null;
   initialFilter?: 'all' | 'active' | 'completed' | 'cancelled';
 }) {
   capturedLinks.length = 0;
+  capturedSheet.finalFocus = undefined;
   cache.current.clear();
   cache.current.setQueryData(['financeDocumentRequests', 'list'], rows);
   if (candidates) {
@@ -313,6 +344,7 @@ function renderPanel({
           open={true}
           onOpenChange={() => {}}
           canManage={canManage}
+          triggerRef={triggerRef}
           initialExpandedRequestId={initialExpandedRequestId}
           initialFilter={initialFilter}
         />
@@ -435,7 +467,7 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
     expect(html).not.toContain(`data-testid="cancel-request-${REQ_ACTIVE_ID}"`);
   });
 
-  it('renders English locale cleanly without hardcoded Vietnamese text', () => {
+  it('renders English locale cleanly without hardcoded Vietnamese text or server cand.reason leakage (#10570)', () => {
     const html = renderPanel({
       locale: 'en',
       initialExpandedRequestId: REQ_ACTIVE_ID,
@@ -446,9 +478,89 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
     expect(html).toContain('Approve &amp; Match');
     expect(html).toContain('Copy Zalo reminder');
     expect(html).toContain('Cancel request');
+    expect(html).toContain(
+      'Uploaded directly for this bank line, exact amount match, same date, invoice number matches, tax code matches.',
+    );
     expect(html).not.toContain('Theo dõi yêu cầu chứng từ');
     expect(html).not.toContain('Duyệt &amp; Khớp');
+    expect(html).not.toContain('Chứng từ tải lên trực tiếp cho dòng sao kê');
     expect(html).not.toContain('Ask Ly');
+  });
+
+  it('omits aria-controls on collapsed rows and sets it only when expanded (#10570)', () => {
+    const collapsedHtml = renderPanel({ locale: 'vi', initialFilter: 'all', initialExpandedRequestId: null });
+    expect(collapsedHtml).toContain(`data-testid="doc-request-toggle-${REQ_ACTIVE_ID}"`);
+    expect(collapsedHtml).not.toContain(`aria-controls="doc-request-detail-${REQ_ACTIVE_ID}"`);
+
+    const expandedHtml = renderPanel({
+      locale: 'vi',
+      initialFilter: 'all',
+      initialExpandedRequestId: REQ_ACTIVE_ID,
+      candidates: sampleCandidates({ ai: 'off', text: null, fallbackText: null }),
+    });
+    expect(expandedHtml).toContain(`aria-controls="doc-request-detail-${REQ_ACTIVE_ID}"`);
+    expect(expandedHtml).toContain(`id="doc-request-detail-${REQ_ACTIVE_ID}"`);
+    expect(expandedHtml).not.toContain(`aria-controls="doc-request-detail-${REQ_COMPLETED_ID}"`);
+  });
+
+  it('forwards finalFocus from PeekSheet to SheetContent using triggerRef (#10570)', () => {
+    const connectedEl = { isConnected: true } as unknown as HTMLElement;
+    const triggerRef = { current: connectedEl };
+    renderPanel({ locale: 'vi', triggerRef });
+    expect(typeof capturedSheet.finalFocus).toBe('function');
+    const resolveFinalFocus = capturedSheet.finalFocus as () => HTMLElement | boolean;
+    expect(resolveFinalFocus()).toBe(connectedEl);
+
+    triggerRef.current = { isConnected: false } as unknown as HTMLElement;
+    expect(resolveFinalFocus()).toBe(true);
+  });
+
+  it('replaces raw UUID fallback with localized label / partyName when invoice series and number are empty (#10570)', () => {
+    const unnumbered = sampleCandidates({ ai: 'off', text: null, fallbackText: null });
+    unnumbered.items[0]!.candidates[0] = {
+      ...unnumbered.items[0]!.candidates[0]!,
+      invoiceSeries: '',
+      invoiceNumber: '',
+      fileSource: 'general_upload',
+      amountMatch: 'near',
+      amountVariance: '11000',
+      daysDiff: 2,
+      dateMatch: true,
+      taxCodeMatch: false,
+      invoiceNumberMatch: false,
+    };
+
+    const enHtml = renderPanel({ locale: 'en', initialExpandedRequestId: REQ_ACTIVE_ID, candidates: unnumbered });
+    expect(enHtml).toContain('No invoice number');
+    expect(enHtml).toContain('aria-label="Approve and match invoice Cong ty TNHH Minh Phat for line');
+    expect(enHtml).not.toContain(`>${DOC_ID}<`);
+    expect(enHtml).toContain('From general uploaded files, amount variance of');
+    expect(enHtml).toContain('2 days apart.');
+
+    const viHtml = renderPanel({ locale: 'vi', initialExpandedRequestId: REQ_ACTIVE_ID, candidates: unnumbered });
+    expect(viHtml).toContain('Chưa có số hóa đơn');
+    expect(viHtml).not.toContain(`>${DOC_ID}<`);
+    expect(viHtml).toContain('Chứng từ từ thư mục tải lên chung, lệch số tiền');
+    expect(viHtml).toContain('cách 2 ngày.');
+  });
+
+  it('formats manual-check fallback reason when no structured match signals are present (#10570)', () => {
+    const stubT = ((key: string) => key) as unknown as Parameters<typeof formatCandidateMatchReason>[1];
+    expect(
+      formatCandidateMatchReason(
+        {
+          fileSource: 'extracted_books',
+          amountMatch: 'none',
+          amountVariance: '0',
+          daysDiff: 10,
+          dateMatch: false,
+          taxCodeMatch: false,
+          invoiceNumberMatch: false,
+        },
+        stubT,
+        (v) => v,
+      ),
+    ).toBe('matchReasons.manualCheck');
   });
 
   it('filters requests by status and builds reminder copy text with fallback clipboard helper', async () => {
@@ -481,5 +593,105 @@ describe('DocumentRequestListPanel & Books Health badges (Wave 6A-2, #10431)', (
     expect(keys).toContain(JSON.stringify(['bank', 'lines']));
     expect(keys).toContain(JSON.stringify(['bank', 'matchGroups']));
     spy.mockRestore();
+  });
+});
+
+describe('DocumentRequestListPanel banner scrollIntoView (#10570)', () => {
+  const dom = createScopedDomHarness();
+  const scrollCalls: Array<{ testId: string | null; arg: unknown }> = [];
+  let originalScrollIntoView: unknown;
+
+  beforeEach(() => {
+    setActiveLocale('vi');
+    scrollCalls.length = 0;
+    mockRpc.approveMatch.mockReset();
+    mockRpc.linkRotate.mockReset();
+    dom.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+    (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+    originalScrollIntoView = (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
+    (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView = function (
+      this: FakeDomNode,
+      arg?: unknown,
+    ) {
+      scrollCalls.push({ testId: this.getAttribute('data-testid'), arg });
+    };
+  });
+
+  afterEach(async () => {
+    if (originalScrollIntoView === undefined) {
+      delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
+    } else {
+      (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView = originalScrollIntoView;
+    }
+    await dom.teardownScopedDom();
+  });
+
+  it('scrolls approveFeedback and panelError banners into view when they become non-null', async () => {
+    cache.current.clear();
+    cache.current.setQueryData(['financeDocumentRequests', 'list'], sampleRows);
+    cache.current.setQueryData(
+      ['financeDocumentRequests', 'matchCandidates', REQ_ACTIVE_ID],
+      sampleCandidates({ ai: 'off', text: null, fallbackText: null }),
+    );
+    mockRpc.approveMatch
+      .mockResolvedValueOnce({
+        requestId: REQ_ACTIVE_ID,
+        outcome: 'matched',
+        requestCompleted: false,
+      })
+      .mockRejectedValueOnce(new Error('Match failed'));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={cache.current}>
+          <I18nProvider>
+            <DocumentRequestListPanel
+              slug="demo"
+              legalEntityId={ENTITY_ID}
+              open
+              onOpenChange={() => {}}
+              canManage
+              initialExpandedRequestId={REQ_ACTIVE_ID}
+              initialFilter="all"
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const rootNode = container as unknown as FakeDomNode;
+    const approveBtn = rootNode.querySelector(`[data-testid="approve-match-${ITEM_ID}-${DOC_ID}"]`) as FakeDomNode | null;
+    expect(approveBtn).not.toBeNull();
+
+    // First click succeeds -> approveFeedback banner scrolls into view.
+    await act(async () => {
+      approveBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(scrollCalls).toContainEqual({
+      testId: `doc-request-match-feedback-${REQ_ACTIVE_ID}`,
+      arg: { behavior: 'smooth', block: 'nearest' },
+    });
+
+    // Second click rejects -> panelError banner scrolls into view.
+    await act(async () => {
+      approveBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(scrollCalls).toContainEqual({
+      testId: 'doc-request-panel-error',
+      arg: { behavior: 'smooth', block: 'nearest' },
+    });
+
+    await act(async () => {
+      root.unmount();
+    });
   });
 });

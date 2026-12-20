@@ -464,7 +464,11 @@ export function VoucherCard({
         <div className="space-y-2 rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fee-settlement">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-medium text-subtle-foreground">{t('voucherFeeTitle')}</p>
-            <Badge variant="outline" className="font-mono text-xs" data-testid="voucher-fee-formula">
+            <Badge
+              variant="outline"
+              className="h-auto max-w-full whitespace-normal text-left font-mono text-xs"
+              data-testid="voucher-fee-formula"
+            >
               {feeFormula}
             </Badge>
           </div>
