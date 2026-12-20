@@ -263,7 +263,12 @@ BEGIN
     '                    AND e.user_id = (SELECT ludy_kernel.ctx_user_id())'
     '                    AND e.erased_at IS NULL'
     '                    AND e.status = ''active'''
-    '                    AND (staff_expense_policy.work_location_id IS NULL OR e.home_location_id = staff_expense_policy.work_location_id)))'
+    '                    AND (staff_expense_policy.work_location_id IS NULL'
+    '                         OR e.home_location_id = staff_expense_policy.work_location_id'
+    '                         OR EXISTS (SELECT 1 FROM ludy_hr.staff_expense_claim c'
+    '                                    WHERE c.org_id = staff_expense_policy.org_id'
+    '                                      AND c.employee_id = e.id'
+    '                                      AND c.work_location_id = staff_expense_policy.work_location_id))))'
     '))';
 
   EXECUTE 'DROP POLICY IF EXISTS staff_expense_policy_insert ON ludy_hr.staff_expense_policy';
@@ -468,7 +473,6 @@ DECLARE
   v_loc_entity uuid;
   v_loc_archived timestamptz;
   v_dept_entity uuid;
-  v_dept_archived timestamptz;
   v_sole_owner boolean;
   v_is_self boolean;
   v_is_branch_mgr boolean;
@@ -518,12 +522,12 @@ BEGIN
       END IF;
     END IF;
     IF NEW.department_id IS NOT NULL THEN
-      SELECT d.legal_entity_id, d.archived_at
-        INTO v_dept_entity, v_dept_archived
+      SELECT d.legal_entity_id
+        INTO v_dept_entity
         FROM ludy_hr.department d
        WHERE d.org_id = NEW.org_id
          AND d.id = NEW.department_id;
-      IF NOT FOUND OR v_dept_entity IS DISTINCT FROM NEW.legal_entity_id OR v_dept_archived IS NOT NULL THEN
+      IF NOT FOUND OR v_dept_entity IS DISTINCT FROM NEW.legal_entity_id THEN
         RAISE EXCEPTION 'HR_STAFF_EXPENSE_DEPARTMENT_INVALID' USING ERRCODE = '23514';
       END IF;
     END IF;

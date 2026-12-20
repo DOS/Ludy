@@ -678,7 +678,7 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
       o.staffA,
       'hr.self.staff_expense.submit',
       {
-        category: 'other',
+        category: 'utilities_other',
         expenseOn: '2026-10-12',
         amount: '95000',
         vendorName: 'Draft Private Vendor',
@@ -810,9 +810,9 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
     // 1. Direct SQL double-payout mutual exclusion & immutability
     const seededProposalId = randomUUID();
     await adminPool.query(
-      `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
-       VALUES ($1, $2, 'finance.cash_voucher.post', 'finance.cash_voucher.post', 'pending', 'Petty cash voucher test', '{}'::jsonb)`,
-      [o1.orgId, seededProposalId],
+      `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+       VALUES ($1, $2, 'finance.cash_voucher.post', 'finance.cash_voucher.post', 'pending', 'Petty cash voucher test', '{}'::jsonb, ARRAY[$3::uuid], '[]'::jsonb)`,
+      [o1.orgId, seededProposalId, o1.owner],
     );
 
     await withTenantUser(o1.orgId, o1.owner, 'owner', async (client) => {
