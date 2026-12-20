@@ -91,9 +91,9 @@ describe('meeting-cleanup-workbench hardening (#10734)', () => {
       },
       {
         key: 'valid-item',
-        candidate: makeCandidate({ surface: 'transcript_segment.text', kind: 'email', matchText: 'a@b.vn' }),
+        candidate: makeCandidate({ surface: 'transcript_segment.text', kind: 'email', matchText: 'linh@example.org' }),
         speaker: 'Chị Linh',
-        excerptText: 'Email a@b.vn',
+        excerptText: 'Email linh@example.org',
         surfaceLabel: 'Bản ghi',
         kindLabel: 'Email',
       },
