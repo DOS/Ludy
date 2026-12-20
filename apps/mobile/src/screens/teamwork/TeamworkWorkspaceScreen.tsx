@@ -1745,6 +1745,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           : t('teamwork.feedback.completed', { title: todo.title }),
       });
       void myWorkQuery.refetch();
+      void qc.invalidateQueries({ queryKey: ['teamwork', 'vy-eod-wrapup'] });
     } finally {
       setCompletingTodoId(null);
     }
@@ -1879,6 +1880,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }),
       });
       void myWorkQuery.refetch();
+      void qc.invalidateQueries({ queryKey: ['teamwork', 'vy-eod-wrapup'] });
     } finally {
       setReschedulingTodoId(null);
     }
@@ -3990,7 +3992,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               mode: 'portal',
               projectId: context.projectId,
               projectName: context.projectName,
-              canManage: true,
+              canManage: Boolean(context.canManage),
             });
           }}
         />

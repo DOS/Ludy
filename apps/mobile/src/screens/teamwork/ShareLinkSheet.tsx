@@ -138,6 +138,7 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
   activeScopeRef.current = { serverUrl, orgId, orgSlug, userId };
   const isOfflineRef = useRef(isOfflineOrReadOnly);
   isOfflineRef.current = isOfflineOrReadOnly;
+  const wasOfflineRef = useRef(isOfflineOrReadOnly);
   const roleRef = useRef(role);
   roleRef.current = role;
   const targetRef = useRef(target);
@@ -314,6 +315,15 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
     setWikiCanManage(false);
     void loadLinks();
   }, [serverUrl, orgId, orgSlug, userId, targetKey, clearEphemeralLink, loadLinks]);
+
+  // Reload links automatically when recovering from offline/read-only without clearing an active ephemeral link.
+  useEffect(() => {
+    const prevOffline = wasOfflineRef.current;
+    wasOfflineRef.current = isOfflineOrReadOnly;
+    if (prevOffline && !isOfflineOrReadOnly) {
+      void loadLinks();
+    }
+  }, [isOfflineOrReadOnly, loadLinks]);
 
   const handleClose = useCallback(() => {
     clearEphemeralLink();
@@ -913,18 +923,20 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
                       {t('teamwork.share.existingTokenHidden')}
                     </Text>
                   ) : null}
-                  {isLive ? (
+                  {state !== 'revoked' ? (
                     <View style={styles.actionsRow}>
-                      <SecondaryButton
-                        label={
-                          isRotating
-                            ? t('teamwork.share.rotating')
-                            : t('teamwork.share.rotateButton')
-                        }
-                        busy={isRotating}
-                        disabled={isOfflineOrReadOnly || anyMutating}
-                        onPress={() => confirmRotatePortalLink(link)}
-                      />
+                      {isLive ? (
+                        <SecondaryButton
+                          label={
+                            isRotating
+                              ? t('teamwork.share.rotating')
+                              : t('teamwork.share.rotateButton')
+                          }
+                          busy={isRotating}
+                          disabled={isOfflineOrReadOnly || anyMutating}
+                          onPress={() => confirmRotatePortalLink(link)}
+                        />
+                      ) : null}
                       <DangerButton
                         label={
                           isRevoking
@@ -979,7 +991,6 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
           ) : (
             noteLinks.map((link) => {
               const state = deriveShareLinkState(link);
-              const isLive = state === 'live';
               const isRevoking = revokingLinkId === link.id;
               return (
                 <View
@@ -1004,7 +1015,7 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
                       time: formatDateTimeShort(link.createdAt, locale),
                     })}
                   </Text>
-                  {isLive ? (
+                  {state !== 'revoked' ? (
                     <View style={styles.actionsRow}>
                       <DangerButton
                         label={
@@ -1033,7 +1044,6 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
               ) : (
                 wikiLinks.map((link) => {
                   const state = deriveShareLinkState(link);
-                  const isLive = state === 'live';
                   const isRevoking = revokingLinkId === link.id;
                   return (
                     <View
@@ -1058,7 +1068,7 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
                           time: formatDateTimeShort(link.createdAt, locale),
                         })}
                       </Text>
-                      {isLive ? (
+                      {state !== 'revoked' ? (
                         <View style={styles.actionsRow}>
                           <DangerButton
                             label={

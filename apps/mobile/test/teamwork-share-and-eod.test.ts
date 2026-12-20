@@ -703,9 +703,11 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       orgId: ORG_A_ID,
       orgSlug: 'acme-co',
       userId: USER_1_ID,
+      timeZone: 'Asia/Ho_Chi_Minh',
       savedAt: 1_750_000_000_000,
-      hasActiveSeat: true,
       tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
       todos: [
         {
           id: TODO_1_ID,
@@ -962,9 +964,11 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       orgId: ORG_A_ID,
       orgSlug: 'acme-co',
       userId: USER_1_ID,
+      timeZone: 'Asia/Ho_Chi_Minh',
       savedAt: 1_750_000_000_000,
-      hasActiveSeat: true,
       tasksTruncated: false,
+      projectsAvailable: true,
+      noSeatHint: false,
       todos: [],
       tasks: [
         {
