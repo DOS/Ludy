@@ -722,7 +722,7 @@ describe('meeting-analytics-workbench pure helpers (#9766)', () => {
     const nfdLan = 'Chị Lan'.normalize('NFD');
     const talkSpeakers: SpeakerFigure[] = [
       {
-        speaker: 'Invalid NaN',
+        speaker: 'Broken Metric A',
         seconds: Number.NaN,
         share: Number.NaN,
         turns: Number.NaN,
@@ -731,7 +731,7 @@ describe('meeting-analytics-workbench pure helpers (#9766)', () => {
         questionsPer10Min: Number.NaN,
       },
       {
-        speaker: 'Invalid Inf',
+        speaker: 'Broken Metric B',
         seconds: Number.POSITIVE_INFINITY,
         share: Number.POSITIVE_INFINITY,
         turns: -4,
@@ -762,20 +762,20 @@ describe('meeting-analytics-workbench pure helpers (#9766)', () => {
     expect(sortTalkTimeSpeakers(talkSpeakers, 'talkMs').map((s) => s.speaker)).toEqual([
       'Anh Hùng',
       nfdLan,
-      'Invalid Inf',
-      'Invalid NaN',
+      'Broken Metric A',
+      'Broken Metric B',
     ]);
     expect(sortTalkTimeSpeakers(talkSpeakers, 'questions').map((s) => s.speaker)).toEqual([
       'Anh Hùng',
       nfdLan,
-      'Invalid Inf',
-      'Invalid NaN',
+      'Broken Metric A',
+      'Broken Metric B',
     ]);
     expect(sortTalkTimeSpeakers(talkSpeakers, 'turns').map((s) => s.speaker)).toEqual([
       'Anh Hùng',
       nfdLan,
-      'Invalid Inf',
-      'Invalid NaN',
+      'Broken Metric A',
+      'Broken Metric B',
     ]);
 
     // Deterministic index tie-breaking when speakers share the same name and invalid metrics.
@@ -789,8 +789,8 @@ describe('meeting-analytics-workbench pure helpers (#9766)', () => {
     const talkSummary = formatTalkTimeSummary(talkSpeakers, {
       percentsBySpeaker: new Map([
         ['Chị Lan', 62],
-        ['Invalid NaN', Number.NaN],
-        ['Invalid Inf', -15],
+        ['Broken Metric A', Number.NaN],
+        ['Broken Metric B', -15],
       ]),
       formatTime: (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`,
       formatRate: (v) => (v === null ? '-' : String(v)),
@@ -812,8 +812,8 @@ describe('meeting-analytics-workbench pure helpers (#9766)', () => {
     expect(talkLines).toContain('- Anh Hùng: 100% (3:00), 4 lượt, đoạn dài nhất 1:30, 5 câu hỏi');
     expect(talkSummary).not.toContain('-2 mỗi 10 phút');
     // NaN/Infinity/negative values clamp to 0 without emitting NaN% or Infinity.
-    expect(talkLines).toContain('- Invalid NaN: 0% (0:00), 0 lượt, đoạn dài nhất 0:00, 0 câu hỏi');
-    expect(talkLines).toContain('- Invalid Inf: 0% (0:00), 0 lượt, đoạn dài nhất 0:00, 0 câu hỏi');
+    expect(talkLines).toContain('- Broken Metric A: 0% (0:00), 0 lượt, đoạn dài nhất 0:00, 0 câu hỏi');
+    expect(talkLines).toContain('- Broken Metric B: 0% (0:00), 0 lượt, đoạn dài nhất 0:00, 0 câu hỏi');
     expect(talkSummary).not.toContain('NaN');
     expect(talkSummary).not.toContain('Infinity');
 
