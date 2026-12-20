@@ -21834,7 +21834,7 @@ export const vi = {
       capUpdatedToast: 'Đã cập nhật hạn mức gửi Email API hằng ngày.',
       capInvalidError: 'Hãy nhập số nguyên từ 1 đến 1.000.000.',
       countsTitle: 'Tổng quan gửi Email API ({days} ngày qua)',
-      countsScopeNote: 'Chỉ thống kê các thư giao dịch có nguồn External Email API v1, tách biệt hoàn toàn với thư nội bộ, nhân sự, ký số, tài chính và chiến dịch tiếp thị.',
+      countsScopeNote: 'Chỉ thống kê thư giao dịch qua External Email API v1, tách biệt với thư nội bộ, nhân sự, ký số, tài chính và chiến dịch.',
       countTotal: 'Tổng số',
       coworkerReadOnlyBadge: 'Chỉ đọc',
       coworkerScopeDescription: 'Theo dõi sức khỏe gửi Email API ở chế độ chỉ đọc qua công cụ ludy_email_api_messages để cảnh báo bất thường về tỷ lệ trả lại hoặc lỗi gửi.',

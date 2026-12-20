@@ -21813,7 +21813,7 @@ export const en = {
       capUpdatedToast: 'Updated daily Email API send cap.',
       capInvalidError: 'Enter a whole number between 1 and 1,000,000.',
       countsTitle: 'Email API delivery overview (past {days} days)',
-      countsScopeNote: 'Counts strictly cover External Email API v1 transactional sends and exclude internal, HR, eSign, Finance, and marketing campaign mail.',
+      countsScopeNote: 'Strictly covers External Email API v1 transactional sends, separate from internal, HR, eSign, Finance, and campaign mail.',
       countTotal: 'Total',
       coworkerReadOnlyBadge: 'Read-only',
       coworkerScopeDescription: 'Monitors External Email API delivery health in read-only mode via ludy_email_api_messages to surface bounce or delivery failure anomalies.',
