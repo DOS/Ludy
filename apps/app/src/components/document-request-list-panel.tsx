@@ -25,6 +25,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
+import { scrollBehavior } from '../lib/media.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { CoworkerAttribution } from './proposal-surface.tsx';
@@ -123,6 +124,49 @@ function confidenceVariant(
   if (confidence === 'high') return 'success';
   if (confidence === 'medium') return 'warning';
   return 'secondary';
+}
+
+export function formatCandidateMatchReason(
+  cand: Pick<
+    DocumentRequestMatchCandidate,
+    'fileSource' | 'amountMatch' | 'amountVariance' | 'daysDiff' | 'dateMatch' | 'taxCodeMatch' | 'invoiceNumberMatch'
+  >,
+  t: ReturnType<typeof useTranslations<'documentRequestPanel'>>,
+  formatMoney: (value: string) => string,
+): string {
+  const parts: string[] = [];
+  if (cand.fileSource === 'item_upload') {
+    parts.push(t('matchReasons.itemUpload'));
+  } else if (cand.fileSource === 'general_upload') {
+    parts.push(t('matchReasons.generalUpload'));
+  }
+  if (cand.amountMatch === 'exact') {
+    parts.push(t('matchReasons.amountExact'));
+  } else if (cand.amountMatch === 'near') {
+    parts.push(t('matchReasons.amountNear', { variance: formatMoney(cand.amountVariance) }));
+  }
+  if (cand.dateMatch) {
+    const absDays = Math.abs(cand.daysDiff);
+    if (absDays === 0) {
+      parts.push(t('matchReasons.sameDay'));
+    } else if (absDays === 1) {
+      parts.push(t('matchReasons.oneDayApart'));
+    } else {
+      parts.push(t('matchReasons.daysApart', { days: String(absDays) }));
+    }
+  }
+  if (cand.invoiceNumberMatch) {
+    parts.push(t('matchReasons.invoiceNumberMatch'));
+  }
+  if (cand.taxCodeMatch) {
+    parts.push(t('matchReasons.taxCodeMatch'));
+  }
+  if (parts.length === 0) {
+    return t('matchReasons.manualCheck');
+  }
+  const [first, ...rest] = parts;
+  const capitalized = first ? `${first.charAt(0).toUpperCase()}${first.slice(1)}` : '';
+  return rest.length > 0 ? `${capitalized}, ${rest.join(', ')}.` : `${capitalized}.`;
 }
 
 interface RotatedLinkBanner {
@@ -305,7 +349,10 @@ function RequestDetailBody({
                         {item.candidates.map((cand) => {
                           const key = `${item.itemId}:${cand.documentId}`;
                           const isMatching = approvingKey === key;
-                          const invoiceLabel = [cand.invoiceSeries, cand.invoiceNumber].filter(Boolean).join('-') || cand.documentId;
+                          const rawInvoiceRef = [cand.invoiceSeries, cand.invoiceNumber].filter(Boolean).join('-');
+                          const invoiceLabel = rawInvoiceRef || t('unnumberedInvoice');
+                          const approveAriaInvoice = rawInvoiceRef || cand.partyName.trim() || t('unnumberedInvoice');
+                          const localizedReason = formatCandidateMatchReason(cand, t, (value) => f.money(value));
                           return (
                             <li
                               key={cand.documentId}
@@ -326,7 +373,7 @@ function RequestDetailBody({
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                                  <span className="font-mono">{invoiceLabel}</span>
+                                  <span className={rawInvoiceRef ? 'font-mono' : undefined}>{invoiceLabel}</span>
                                   <span className="tabular-nums">{f.date(cand.invoiceDate)}</span>
                                   <MoneyText className="font-medium text-foreground">{f.money(cand.total)}</MoneyText>
                                   <span>
@@ -335,7 +382,12 @@ function RequestDetailBody({
                                       : t('amountNear', { variance: f.money(cand.amountVariance) })}
                                   </span>
                                 </div>
-                                {cand.reason && <p className="break-words text-muted-foreground">{cand.reason}</p>}
+                                <p
+                                  className="break-words text-muted-foreground"
+                                  data-testid={`doc-request-candidate-reason-${cand.documentId}`}
+                                >
+                                  {localizedReason}
+                                </p>
                               </div>
                               {itemActionable && (
                                 <Button
@@ -345,7 +397,7 @@ function RequestDetailBody({
                                   disabled={approvingKey !== null}
                                   loading={isMatching}
                                   aria-label={t('approveMatchFor', {
-                                    invoice: invoiceLabel,
+                                    invoice: approveAriaInvoice,
                                     date: f.date(item.bankDate),
                                   })}
                                   data-testid={`approve-match-${item.itemId}-${cand.documentId}`}
@@ -491,6 +543,27 @@ export function DocumentRequestListPanel({
   const cancelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const rotateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const revokeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelErrorRef = useRef<HTMLDivElement | null>(null);
+  const approveFeedbackRef = useRef<HTMLDivElement | null>(null);
+  const rotatedLinkRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (panelError) {
+      panelErrorRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
+    }
+  }, [panelError]);
+
+  useEffect(() => {
+    if (approveFeedback) {
+      approveFeedbackRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
+    }
+  }, [approveFeedback]);
+
+  useEffect(() => {
+    if (rotatedLink) {
+      rotatedLinkRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
+    }
+  }, [rotatedLink]);
 
   useEffect(() => {
     setExpandedId(initialExpandedRequestId);
@@ -654,12 +727,6 @@ export function DocumentRequestListPanel({
     setRotatedLink(null);
     setApproveFeedback(null);
     onOpenChange(false);
-    const trigger = triggerRef?.current;
-    if (trigger && trigger.isConnected) {
-      queueMicrotask(() => {
-        trigger.focus({ preventScroll: true });
-      });
-    }
   };
 
   const rows = listQuery.data ?? [];
@@ -681,6 +748,7 @@ export function DocumentRequestListPanel({
       <PeekSheet
         open={open}
         onClose={handleClose}
+        finalFocus={() => (triggerRef?.current?.isConnected ? triggerRef.current : true)}
         peekId="document-request-tracking"
         title={t('title')}
         description={t('description')}
@@ -690,7 +758,7 @@ export function DocumentRequestListPanel({
       >
         <div className="space-y-4">
           {panelError && (
-            <Alert variant="destructive" role="alert" data-testid="doc-request-panel-error">
+            <Alert ref={panelErrorRef} variant="destructive" role="alert" data-testid="doc-request-panel-error">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0 break-words">{panelError}</span>
                 <Button
@@ -720,6 +788,7 @@ export function DocumentRequestListPanel({
 
           {approveFeedback && (
             <div
+              ref={approveFeedbackRef}
               role="status"
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs text-foreground"
               data-testid={`doc-request-match-feedback-${approveFeedback.requestId}`}
@@ -746,6 +815,7 @@ export function DocumentRequestListPanel({
 
           {rotatedLink && (
             <div
+              ref={rotatedLinkRef}
               className="space-y-2 rounded-md border border-border bg-muted/40 p-3"
               data-testid="doc-request-panel-rotated-link"
             >
@@ -866,7 +936,7 @@ export function DocumentRequestListPanel({
                         size="sm"
                         className="min-h-11 w-full shrink-0 sm:w-auto"
                         aria-expanded={isExpanded}
-                        aria-controls={detailId}
+                        aria-controls={isExpanded ? detailId : undefined}
                         aria-label={
                           isExpanded
                             ? t('collapseFor', { recipient: row.recipient_name })
