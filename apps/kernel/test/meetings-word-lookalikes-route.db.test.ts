@@ -55,13 +55,14 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     }
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
-  const waitForBlockedLock = async (): Promise<void> => {
+  const waitForBlockedLock = async (blockerPid: number): Promise<void> => {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const waiting = await sqlAdmin<{ waiting: number }>(
         `SELECT count(*)::int AS waiting
-         FROM pg_catalog.pg_locks l
-         JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
-         WHERE a.datname = current_database() AND NOT l.granted`,
+         FROM pg_catalog.pg_stat_activity a
+         WHERE a.datname = current_database()
+           AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))`,
+        [blockerPid],
       );
       if ((waiting.rows[0]?.waiting ?? 0) > 0) return;
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -467,23 +468,25 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     expect(runCountAfter).toBe(runCountBefore);
   });
 
-  it('serializes concurrent word_lookalikes_start per meeting with VY_RUN_BUSY and zero RUN_SUPERSEDED (#10552)', async () => {
-    const meetingId = await seedMeeting({ stage: 'draft' });
+  it('serializes concurrent word_lookalikes_start on the same or different meetings with VY_RUN_BUSY and zero RUN_SUPERSEDED (#10552)', async () => {
+    const meetingA = await seedMeeting({ stage: 'draft' });
+    const meetingB = await seedMeeting({ stage: 'draft' });
     const countBefore = Number(
       (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
     );
 
-    const startCall = () =>
-      runtime.execute<{ meetingId: string; runId: string }>('meetings.transcript.word_lookalikes_start', { meetingId }, { actor: asUser('recorder'), orgId });
-    const settled = await Promise.allSettled([startCall(), startCall()]);
-    const fulfilled = settled.filter((r): r is PromiseFulfilledResult<{ meetingId: string; runId: string }> => r.status === 'fulfilled');
-    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    // Same-meeting concurrent starts serialize: one succeeds, one fails with VY_RUN_BUSY.
+    const startMeeting = (id: string) =>
+      runtime.execute<{ meetingId: string; runId: string }>('meetings.transcript.word_lookalikes_start', { meetingId: id }, { actor: asUser('recorder'), orgId });
+    const settledSame = await Promise.allSettled([startMeeting(meetingA), startMeeting(meetingA)]);
+    const fulfilledSame = settledSame.filter((r): r is PromiseFulfilledResult<{ meetingId: string; runId: string }> => r.status === 'fulfilled');
+    const rejectedSame = settledSame.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
 
-    expect(fulfilled).toHaveLength(1);
-    expect(rejected).toHaveLength(1);
-    expect(rejected[0]?.reason).toMatchObject({ code: 'VY_RUN_BUSY', status: 409 });
+    expect(fulfilledSame).toHaveLength(1);
+    expect(rejectedSame).toHaveLength(1);
+    expect(rejectedSame[0]?.reason).toMatchObject({ code: 'VY_RUN_BUSY', status: 409 });
 
-    const liveRunId = fulfilled[0]!.value.runId;
+    const liveRunId = fulfilledSame[0]!.value.runId;
     try {
       const runs = await sqlAdmin<{ id: string; status: string; error: string | null }>(
         "SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes' ORDER BY started_at DESC",
@@ -494,11 +497,33 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
       expect(runs.rows[0]).toMatchObject({ id: liveRunId, status: 'running' });
 
       // Route wrapper surfaces VY_RUN_BUSY as WORD_LOOKALIKES_BUSY with 0 model calls.
-      const busyAnswer = await runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId, from: 'Crôp', to: 'Crove' });
+      const busyAnswer = await runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId: meetingA, from: 'Crôp', to: 'Crove' });
       expect(busyAnswer).toEqual({ state: 'failed', errorCode: 'WORD_LOOKALIKES_BUSY', suggestions: [], dropped: 0 });
       expect(modelCalls).toBe(0);
     } finally {
       await runtime.execute('kernel.member_vy.run.cancel', { runId: liveRunId }, { actor: asUser('recorder'), orgId });
+    }
+
+    // Cross-meeting concurrent starts by the same recorder also serialize: one succeeds, one fails with VY_RUN_BUSY, zero RUN_SUPERSEDED.
+    const countBeforeCross = Number(
+      (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
+    );
+    const settledCross = await Promise.allSettled([startMeeting(meetingA), startMeeting(meetingB)]);
+    const fulfilledCross = settledCross.filter((r): r is PromiseFulfilledResult<{ meetingId: string; runId: string }> => r.status === 'fulfilled');
+    const rejectedCross = settledCross.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilledCross).toHaveLength(1);
+    expect(rejectedCross).toHaveLength(1);
+    expect(rejectedCross[0]?.reason).toMatchObject({ code: 'VY_RUN_BUSY', status: 409 });
+    const crossRunId = fulfilledCross[0]!.value.runId;
+    try {
+      const runs = await sqlAdmin<{ id: string; status: string; error: string | null }>(
+        "SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes' ORDER BY started_at DESC",
+        [orgId],
+      );
+      expect(runs.rows.length - countBeforeCross).toBe(1);
+      expect(runs.rows.some((r) => r.error === 'RUN_SUPERSEDED')).toBe(false);
+    } finally {
+      await runtime.execute('kernel.member_vy.run.cancel', { runId: crossRunId }, { actor: asUser('recorder'), orgId });
     }
   });
 
@@ -506,18 +531,19 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     const runCountBefore = Number(
       (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
     );
+    const startLockKey = `meetings.word_lookalikes.start:${orgId.toLowerCase()}:${(users.recorder as string).toLowerCase()}`;
 
     // Case 1: recorder transfers while word_lookalikes_start waits on the start advisory lock -> 403 FORBIDDEN on still-readable org meeting.
     const transferredId = await seedMeeting({ stage: 'draft' });
-    const lockKey1 = `meetings.word_lookalikes.start:${orgId.toLowerCase()}:${transferredId.toLowerCase()}`;
     const blocker1 = new pg.Client({ connectionString: adminUrl });
     await blocker1.connect();
     try {
+      const pid1 = (await blocker1.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await blocker1.query('BEGIN');
-      await blocker1.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey1]);
+      await blocker1.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [startLockKey]);
       await blocker1.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferredId, users.otherRecorder]);
       const pending = refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: transferredId }, { actor: asUser('recorder'), orgId }));
-      await waitForBlockedLock();
+      await waitForBlockedLock(pid1);
       await blocker1.query('COMMIT');
       expect(await pending).toMatchObject({ code: 'FORBIDDEN', status: 403 });
     } finally {
@@ -527,18 +553,18 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
 
     // Case 2: text retention expires while word_lookalikes_start waits on the start advisory lock -> 404 MEETING_NOT_FOUND.
     const expiredId = await seedMeeting({ stage: 'draft' });
-    const lockKey2 = `meetings.word_lookalikes.start:${orgId.toLowerCase()}:${expiredId.toLowerCase()}`;
     const blocker2 = new pg.Client({ connectionString: adminUrl });
     await blocker2.connect();
     try {
+      const pid2 = (await blocker2.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await blocker2.query('BEGIN');
-      await blocker2.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey2]);
+      await blocker2.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [startLockKey]);
       await blocker2.query(
-        "UPDATE ludy_meetings.meeting SET text_retention_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2",
+        "UPDATE ludy_meetings.meeting SET text_retention_date = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1) WHERE org_id = $1 AND id = $2",
         [orgId, expiredId],
       );
       const pending = refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: expiredId }, { actor: asUser('recorder'), orgId }));
-      await waitForBlockedLock();
+      await waitForBlockedLock(pid2);
       await blocker2.query('COMMIT');
       expect(await pending).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
     } finally {

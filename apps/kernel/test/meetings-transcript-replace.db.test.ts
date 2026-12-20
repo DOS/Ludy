@@ -71,13 +71,14 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     runtime.query<TranscriptWordMatches>('meetings.transcript.word_matches', { meetingId, from }, { actor: asUser(who), orgId });
   const matchesBatch = (who: string, meetingId: string, tokens: string[]) =>
     runtime.query<TranscriptWordMatchesBatch>('meetings.transcript.word_matches_batch', { meetingId, tokens }, { actor: asUser(who), orgId });
-  const waitForBlockedLock = async (): Promise<void> => {
+  const waitForBlockedLock = async (blockerPid: number): Promise<void> => {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const waiting = await sql<{ waiting: number }>(
         `SELECT count(*)::int AS waiting
-         FROM pg_catalog.pg_locks l
-         JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
-         WHERE a.datname = current_database() AND NOT l.granted`,
+         FROM pg_catalog.pg_stat_activity a
+         WHERE a.datname = current_database()
+           AND $1::int = ANY(pg_catalog.pg_blocking_pids(a.pid))`,
+        [blockerPid],
       );
       if ((waiting[0]?.waiting ?? 0) > 0) return;
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -489,14 +490,15 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     const blocker1 = new pg.Client({ connectionString: adminUrl });
     await blocker1.connect();
     try {
+      const pid1 = (await blocker1.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await blocker1.query('BEGIN');
       await blocker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, expiring.meetingId]);
       await blocker1.query(
-        "UPDATE ludy_meetings.meeting SET text_retention_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2",
+        "UPDATE ludy_meetings.meeting SET text_retention_date = ((now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 1) WHERE org_id = $1 AND id = $2",
         [orgId, expiring.meetingId],
       );
       const pending = refuses(replace('recorder', expiring.meetingId, 'Crôp', 'Crove', expiringChosen));
-      await waitForBlockedLock();
+      await waitForBlockedLock(pid1);
       await blocker1.query('COMMIT');
       expect(await pending).toBe('MEETING_NOT_FOUND');
     } finally {
@@ -512,11 +514,12 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     const blocker2 = new pg.Client({ connectionString: adminUrl });
     await blocker2.connect();
     try {
+      const pid2 = (await blocker2.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0]!.pid;
       await blocker2.query('BEGIN');
       await blocker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, transferred.meetingId]);
       await blocker2.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferred.meetingId, users.other]);
       const pending = refuses(replace('recorder', transferred.meetingId, 'Crôp', 'Crove', transferChosen));
-      await waitForBlockedLock();
+      await waitForBlockedLock(pid2);
       await blocker2.query('COMMIT');
       expect(await pending).toBe('MEETING_NOT_FOUND');
     } finally {

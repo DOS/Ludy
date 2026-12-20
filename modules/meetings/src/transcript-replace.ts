@@ -439,8 +439,10 @@ async function measureLookalikesDraft(
   return { kind: 'ok', bodyBytes };
 }
 
-async function lockWordLookalikesStart(trx: Trx, orgId: string, meetingId: string): Promise<void> {
-  const key = `${WORD_LOOKALIKES_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`;
+async function lockWordLookalikesStart(trx: Trx, orgId: string, userId: string): Promise<void> {
+  // Member-Vy allows one live run per (org, member, feature), so serialize starts per (org, user)
+  // in addition to the per-meeting media lock to prevent same-meeting or cross-meeting RUN_SUPERSEDED races.
+  const key = `${WORD_LOOKALIKES_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${userId.toLowerCase()}`;
   await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
@@ -503,10 +505,10 @@ export const transcriptWordLookalikesStart = defineCommand({
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
     const preMeeting = await readMeetingForReplace(ctx, input.meetingId, now);
     if (preMeeting.recorder_user_id !== userId) throw lookalikesRecorderOnly();
-    // Lock order: media advisory lock -> word-lookalikes start advisory lock -> meeting FOR SHARE.
+    // Lock order: per-meeting media advisory lock -> per-(org, user) word-lookalikes start advisory lock -> meeting FOR SHARE.
     // Revalidate existence, retention against ctx.now, recorder ownership, Vy gates, live runs, and draft size under lock.
     await lockMeetingMedia(ctx, input.meetingId);
-    await lockWordLookalikesStart(ctx.trx, ctx.orgId, input.meetingId);
+    await lockWordLookalikesStart(ctx.trx, ctx.orgId, userId);
     const locked = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
       .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
