@@ -558,12 +558,13 @@ import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entri
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { fctClassifyAi, suggestFctClassifications } from './finance-fct-classify-ai.ts';
+import { capitalizationGuardAi, enrichCapitalizationGuardWithLy } from './finance-capitalization-guard-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, CapitalizationGuardReport, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -1500,6 +1501,12 @@ export function createRpcHandler(
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
   const financeFctClassifyAi = fctClassifyAi(
     conversationReader?.classifyFct ? { classifyFct: conversationReader.classifyFct.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const financeCapitalizationGuardAi = capitalizationGuardAi(
+    conversationReader?.classifyCapitalizationGuard
+      ? { classifyCapitalizationGuard: conversationReader.classifyCapitalizationGuard.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
   const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
@@ -10596,6 +10603,26 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.fixed_asset.end', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      capitalizationGuard: os.fixedAssets.capitalizationGuard.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const raw = input ?? {};
+          const { includeAi, ...queryInput } = raw;
+          const report = await runtime.query<CapitalizationGuardReport>(
+            'finance.fixed_asset.capitalization_guard',
+            queryInput,
+            { actor, orgId },
+          );
+          if (includeAi !== true) return report;
+          const guardAi = await withKillSwitchOff(runtime, { actor, orgId }, financeCapitalizationGuardAi);
+          return enrichCapitalizationGuardWithLy(
+            guardAi,
+            orgId,
+            actor.userId,
+            report,
+            raw.language ?? 'vi',
+          );
         }),
       ),
     },

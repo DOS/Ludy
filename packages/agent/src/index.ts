@@ -57,6 +57,7 @@ export * from './quarter-summary-coworker.ts';
 export * from './cit-estimate.ts';
 export * from './cit-estimate-coworker.ts';
 export * from './fct-classify.ts';
+export * from './capitalization-guard-classify.ts';
 export * from './tax-risk-explanation-draft.ts';
 export * from './owner-tax-brief.ts';
 export * from './opening-invoice-draft.ts';

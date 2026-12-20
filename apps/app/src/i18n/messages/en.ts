@@ -29330,6 +29330,7 @@ export const en = {
       finance_quarter_summary_note: 'The quarter in plain words',
       finance_cit_estimate_note: 'The CIT estimate in two sentences',
       finance_fct_classify: 'Foreign contractor tax category classification (Circular 103)',
+      finance_capitalization_guard_classify: 'Classify direct-expensed fixed asset and prepaid candidates (Circular 45)',
       finance_tax_risk_explanation_draft: 'Tax-risk explanation template & evidence checklist',
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',
@@ -44520,6 +44521,7 @@ export const en = {
         create: 'Add a fixed asset or prepaid cost',
         end: 'End a fixed asset or prepaid cost',
         export: 'Export the fixed asset register',
+        capitalization_guard: 'Scan direct-expensed fixed asset and prepaid candidates',
       },
       fixed_assets: {
         list: 'List fixed assets and prepaid costs',

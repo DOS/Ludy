@@ -18,6 +18,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   AdvanceSettleCoworker,
@@ -246,6 +247,7 @@ export interface CoworkerEvalRuntime {
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
   fctClassify: FctClassifyCoworker;
+  capitalizationGuardClassify: CapitalizationGuardClassifyCoworker;
   taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
   ownerTaxBrief: OwnerTaxBriefCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
@@ -445,6 +447,7 @@ export function createCoworkerEvalRuntime(
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     fctClassify: overrides.fctClassify ?? new FctClassifyCoworker(config),
+    capitalizationGuardClassify: overrides.capitalizationGuardClassify ?? new CapitalizationGuardClassifyCoworker(config),
     taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
     ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
@@ -902,6 +905,26 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'fct_classify',
+      ),
+    ),
+    cleanCase('finance.capitalization_guard_classify.clean', 'finance.capitalization_guard_classify', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.capitalizationGuardClassify.classify({
+              language: 'vi',
+              candidates: [
+                {
+                  row: 1,
+                  sanitizedDescription: 'Mua máy chủ server Dell PowerEdge',
+                  amountBand: '30m_to_100m',
+                  accountPrefix: '642',
+                },
+              ],
+            }),
+          ),
+        isKindNotNone,
+        'capitalization_guard_classify',
       ),
     ),
     cleanCase('finance.tax_risk_explanation_draft.clean', 'finance.tax_risk_explanation_draft', 'vi', (rt) =>

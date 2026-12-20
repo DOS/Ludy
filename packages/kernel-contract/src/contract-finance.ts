@@ -88,6 +88,7 @@ import {
   zTaxCalendarHubOut,
 } from './finance-tax-calendar.ts';
 import { zFinanceRecoveryVoidedListInput, zFinanceRecoveryVoidedListResult } from './finance-voucher-recovery.ts';
+import { zCapitalizationGuardInput, zCapitalizationGuardReport } from './capitalization-guard.ts';
 import {
   zIntakeApproveBatchInput,
   zIntakeApproveBatchOutput,
@@ -1648,6 +1649,10 @@ export const financeContractParts = {
     openingCheck: oc.input(zLegalEntityChoice.optional()).output(zFixedAssetOpeningCheck.nullable()),
     create: oc.input(zFixedAssetCreate.extend({ idempotencyKey: zId })).output(z.object({ assetId: zId })),
     end: oc.input(zFixedAssetEnd.extend({ idempotencyKey: zId })).output(zFixedAssetEndResult),
+    // Circular 45/2013/TT-BTC Capitalization Guard (#10815): read-only detector for direct-expensed >= 30M fixed
+    // asset candidates and 10M-30M prepaid/CCDC candidates with optional metered PII-free Ly classification and
+    // pre-built human-approved journal voucher reclassification drafts.
+    capitalizationGuard: oc.input(zCapitalizationGuardInput.optional()).output(zCapitalizationGuardReport),
   },
   // Fiscal year archive packages (#922), owners only: list them, and ask for one (R3: fresh MFA) for a year whose
   // months are all locked. The package is GET /api/finance-archive/<year>/manifest and /api/finance-archive/<year>/<sha256>

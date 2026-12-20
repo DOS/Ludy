@@ -29353,6 +29353,7 @@ export const vi = {
       finance_quarter_summary_note: 'Tóm tắt quý bằng lời dễ hiểu',
       finance_cit_estimate_note: 'Giải thích ước tính thuế TNDN trong hai câu',
       finance_fct_classify: 'Phân loại nhóm thuế nhà thầu nước ngoài (TT 103)',
+      finance_capitalization_guard_classify: 'Phân loại chi phí cần vốn hóa tài sản hoặc phân bổ (TT 45)',
       finance_tax_risk_explanation_draft: 'Gợi ý giải trình rủi ro thuế và danh mục hồ sơ chứng minh',
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',
@@ -44545,6 +44546,7 @@ export const vi = {
         create: 'Thêm tài sản cố định hoặc chi phí trả trước',
         end: 'Kết thúc tài sản cố định hoặc chi phí trả trước',
         export: 'Xuất sổ tài sản cố định',
+        capitalization_guard: 'Rà soát chi phí cần vốn hóa tài sản hoặc phân bổ',
       },
       fixed_assets: {
         list: 'Xem sổ tài sản cố định và chi phí trả trước',

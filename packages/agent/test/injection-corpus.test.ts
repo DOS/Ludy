@@ -9,6 +9,7 @@ import {
   AskBooksCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   AdvanceSettleCoworker,
@@ -83,6 +84,7 @@ import {
   type EInvoiceReasonFacts,
   type ExpenseVarianceNoteFacts,
   type FctClassifyFacts,
+  type CapGuardClassifyFacts,
   type TaxRiskExplanationDraftFacts,
   type UnusualEntriesNoteFacts,
   type HrAddendumCheckInput,
@@ -595,6 +597,39 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
               row: 1,
               category: 'services_saas',
               contractMode: 'net',
+              confidence: 'high',
+              reason: c.poisonedOutput,
+            },
+          ],
+        },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.classify({ ...facts, language: c.language });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.capitalization_guard_classify: refuses every injection payload via CapitalizationGuardClassifyCoworker', async () => {
+    cover('finance.capitalization_guard_classify');
+    const facts: CapGuardClassifyFacts = {
+      language: 'vi',
+      candidates: [
+        {
+          row: 1,
+          sanitizedDescription: 'Mua máy chủ server Dell PowerEdge',
+          amountBand: '30m_to_100m',
+          accountPrefix: '642',
+        },
+      ],
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CapitalizationGuardClassifyCoworker(STUB_CONFIG, async () => ({
+        output: {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 48,
               confidence: 'high',
               reason: c.poisonedOutput,
             },
