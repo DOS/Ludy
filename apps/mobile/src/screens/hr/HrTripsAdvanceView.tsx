@@ -45,6 +45,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
+import type { OrgRole } from '../conversations/model.ts';
 import { HrStaffExpenseSection } from './HrStaffExpenseSection.tsx';
 import {
   hrSelfStaffExpensesScopeKey,
@@ -116,6 +117,7 @@ interface HrTripsAdvanceViewProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
+  role?: OrgRole;
   locale: Locale;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
@@ -181,6 +183,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     serverUrl,
     orgSlug,
     userId,
+    role = 'member',
     locale,
     employeeStatus,
     isActiveTab,
@@ -1307,6 +1310,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
           serverUrl={serverUrl}
           orgSlug={orgSlug}
           userId={userId}
+          role={role}
           locale={locale}
           employeeStatus={employeeStatus}
           isActive={isActiveTab && section === 'daily-expenses'}

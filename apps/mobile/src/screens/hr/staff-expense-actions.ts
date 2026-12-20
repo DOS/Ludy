@@ -121,8 +121,9 @@ export async function runHrStaffExpenseOcrAutofill(
       return { ok: false, reason: 'offline' };
     }
 
-    const rawUri = params.asset.uri ? params.asset.uri.trim() : null;
-    if (!bytes && !isSafeLocalReceiptUri(rawUri)) {
+    const trimmedUri = typeof params.asset.uri === 'string' ? params.asset.uri.trim() : '';
+    const rawUri = trimmedUri.length > 0 ? trimmedUri : null;
+    if (!bytes && (rawUri === null || !isSafeLocalReceiptUri(rawUri))) {
       return { ok: false, reason: 'receipt-invalid-source' };
     }
     if (rawUri !== null && !isSafeLocalReceiptUri(rawUri)) {

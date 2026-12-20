@@ -933,6 +933,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           serverUrl={serverUrl}
           orgSlug={orgSlug}
           userId={userId}
+          role={role}
           locale={locale}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'trips-advance'}

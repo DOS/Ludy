@@ -70,6 +70,7 @@ import {
   staffExpenseSettlementModeMessageKey,
   staffExpenseStatusBadgeTone,
   staffExpenseStatusMessageKey,
+  summarizeStaffExpensesForMonth,
   wipeReceiptBytesBuffer,
   type HrStaffExpensePolicyView,
   type HrStaffExpenseView,
@@ -307,6 +308,37 @@ describe('Receipt memory-only 5 MiB cap and immediate buffer zeroing', () => {
     );
     expect(failOutcome).toMatchObject({ ok: false, reason: 'rate-limited' });
     expect(failBytes.every((b) => b === 0)).toBe(true);
+
+    // Memory-only bytes with empty URI string must be accepted (no false URI rejection) and zeroed
+    const memOnlyBytes = makeJpegBytes(32);
+    const memOnlyOcr = vi.fn().mockResolvedValue({
+      available: true,
+      reason: 'ok',
+      receiptMeta: {
+        filename: 'memory-only.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 32,
+        sha256: SAMPLE_SHA256,
+      },
+      draft: null,
+      persistedRawImage: false,
+      tainted: true,
+      autoSaved: false,
+    });
+    const memOnlyOutcome = await runHrStaffExpenseOcrAutofill(
+      { client: makeMockClient({ ocrAutofill: memOnlyOcr }) },
+      {
+        asset: {
+          uri: '   ',
+          filename: 'memory-only.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 32,
+          bytes: memOnlyBytes,
+        },
+      },
+    );
+    expect(memOnlyOutcome.ok).toBe(true);
+    expect(memOnlyBytes.every((b) => b === 0)).toBe(true);
   });
 
   it('rejects oversized (>5 MiB), unsafe URI, and invalid magic-byte receipts with zero RPC calls and wipes buffer', async () => {
@@ -745,6 +777,57 @@ describe('Ly deterministic badges and 100% AI-off fallback', () => {
     });
     expect(briefEn.ai).toEqual({ ok: false, reason: 'budget' });
     expect(briefEn.summary).toContain('2026-12');
+
+    // Month-scoped summarization filters out other months and sums using exact BigInt minor units
+    const mixedClaims: HrStaffExpenseView[] = [
+      makeClaim({ id: CLAIM_ID, expenseOn: '2026-12-05', status: 'submitted', amount: '125000.50' }),
+      makeClaim({
+        id: '00000000-0000-4000-8000-000000039b98',
+        expenseOn: '2026-12-18',
+        status: 'submitted',
+        amount: '24999.50',
+      }),
+      makeClaim({
+        id: '00000000-0000-4000-8000-000000039b97',
+        expenseOn: '2026-12-19',
+        status: 'approved',
+        amount: '500000',
+      }),
+      makeClaim({
+        id: '00000000-0000-4000-8000-000000039b96',
+        expenseOn: '2026-11-30',
+        status: 'approved',
+        amount: '999999',
+      }),
+    ];
+    const summarized = summarizeStaffExpensesForMonth(mixedClaims, '2026-12');
+    expect(summarized.claims).toHaveLength(3);
+    expect(summarized.totals).toEqual({
+      draftTotal: '0',
+      submittedTotal: '150000',
+      approvedTotal: '500000',
+      rejectedTotal: '0',
+    });
+
+    // Control chars in receipt filename are stripped cleanly without String.prototype.replaceAll
+    const ctrlReceipt = buildSelfStaffExpenseSubmitInput(
+      {
+        category: 'transport_grab',
+        expenseOn: '2026-12-20',
+        amount: '100000',
+        receipt: {
+          filename: 'bill\u0000\u001b\n.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 512,
+          sha256: SAMPLE_SHA256,
+        },
+      },
+      'vi',
+    );
+    expect(ctrlReceipt.ok).toBe(true);
+    if (ctrlReceipt.ok) {
+      expect(ctrlReceipt.payload.receipt?.filename).toBe('bill.jpg');
+    }
   });
 });
 

@@ -93,7 +93,6 @@ export const HR_STAFF_EXPENSE_STATUSES: readonly HrStaffExpenseStatus[] = [
 ];
 
 export const HR_STAFF_EXPENSE_DEFAULT_VAT_THRESHOLD_VND = '200000';
-export const HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND = '2000000';
 export const HR_STAFF_EXPENSE_VENDOR_MAX = 200;
 export const HR_STAFF_EXPENSE_INVOICE_MAX = 100;
 export const HR_STAFF_EXPENSE_DESCRIPTION_MAX = 1000;
@@ -479,7 +478,8 @@ function sanitizeReceiptMeta(
   receipt: HrStaffExpenseReceiptMeta | null | undefined,
 ): HrStaffExpenseReceiptMeta | undefined {
   if (!receipt) return undefined;
-  const filename = receipt.filename.replaceAll('\u0000', '').trim().slice(0, 255);
+  const rawFilename = typeof receipt.filename === 'string' ? receipt.filename : '';
+  const filename = rawFilename.replace(/\p{Cc}/gu, '').trim().slice(0, 255);
   if (!filename) return undefined;
   if (!RECEIPT_ALLOWED_MIMES.includes(receipt.mimeType)) return undefined;
   if (
@@ -489,7 +489,7 @@ function sanitizeReceiptMeta(
   ) {
     return undefined;
   }
-  const sha = receipt.sha256.trim().toLowerCase();
+  const sha = typeof receipt.sha256 === 'string' ? receipt.sha256.trim().toLowerCase() : '';
   if (!SHA256_HEX_RE.test(sha)) return undefined;
   return {
     filename,
@@ -876,6 +876,48 @@ export function buildDeterministicStaffExpenseChecks(
 /**
  * 100% deterministic fallback brief when AI is off, over budget, rate-limited, or unavailable.
  */
+function formatMinorUnitsToDecimal(minor: bigint): string {
+  const safe = minor < 0n ? 0n : minor;
+  const intPart = safe / 100n;
+  const fracPart = safe % 100n;
+  if (fracPart === 0n) return intPart.toString();
+  const fracStr = fracPart.toString().padStart(2, '0').replace(/0+$/, '');
+  return `${intPart.toString()}.${fracStr}`;
+}
+
+/**
+ * Filters claims to the requested `YYYY-MM` period and sums status totals using exact BigInt
+ * minor units (zero JS floating-point math) for deterministic offline/AI-off fallback briefs.
+ */
+export function summarizeStaffExpensesForMonth(
+  claims: readonly HrStaffExpenseView[],
+  month: string,
+): { claims: HrStaffExpenseView[]; totals: HrStaffExpenseTotals } {
+  const prefix = `${month}-`;
+  const monthClaims = claims.filter((c) => c.expenseOn.startsWith(prefix));
+  let draftMinor = 0n;
+  let submittedMinor = 0n;
+  let approvedMinor = 0n;
+  let rejectedMinor = 0n;
+  for (const claim of monthClaims) {
+    const amountMinor = parseMoneyToMinorUnits(claim.amount);
+    if (amountMinor === null) continue;
+    if (claim.status === 'draft') draftMinor += amountMinor;
+    else if (claim.status === 'submitted') submittedMinor += amountMinor;
+    else if (claim.status === 'approved') approvedMinor += amountMinor;
+    else if (claim.status === 'rejected') rejectedMinor += amountMinor;
+  }
+  return {
+    claims: monthClaims,
+    totals: {
+      draftTotal: formatMinorUnitsToDecimal(draftMinor),
+      submittedTotal: formatMinorUnitsToDecimal(submittedMinor),
+      approvedTotal: formatMinorUnitsToDecimal(approvedMinor),
+      rejectedTotal: formatMinorUnitsToDecimal(rejectedMinor),
+    },
+  };
+}
+
 export function buildDeterministicStaffExpenseBrief(params: {
   legalEntityId: string;
   month: string;

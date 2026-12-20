@@ -34,6 +34,7 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
+import type { OrgRole } from '../conversations/model.ts';
 import { vietnamTodayDate, type HrSelfProfile } from './model.ts';
 import {
   cancelHrSelfStaffExpense,
@@ -47,6 +48,7 @@ import {
 } from './staff-expense-actions.ts';
 import {
   buildSelfStaffExpenseDuplicateTupleKey,
+  canOwnerSettleStaffExpense,
   HR_STAFF_EXPENSE_CATEGORIES,
   HR_STAFF_EXPENSE_DEFAULT_VAT_THRESHOLD_VND,
   HR_STAFF_EXPENSE_DESCRIPTION_MAX,
@@ -82,6 +84,7 @@ export interface HrStaffExpenseSectionProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
+  role?: OrgRole;
   locale: Locale;
   employeeStatus: HrSelfProfile['status'] | null;
   isActive: boolean;
@@ -101,6 +104,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
     serverUrl,
     orgSlug,
     userId,
+    role = 'member',
     locale,
     employeeStatus,
     isActive,
@@ -156,6 +160,9 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
 
   const mountedRef = useRef(true);
   const activeBytesRef = useRef<Uint8Array | null>(null);
+  const editingClaimIdRef = useRef<string | null>(editingClaimId);
+  editingClaimIdRef.current = editingClaimId;
+  const ocrEpochRef = useRef(0);
   const mediaPortRef = useRef(mediaPort);
   mediaPortRef.current = mediaPort;
   const blobPortRef = useRef(blobPort);
@@ -189,11 +196,16 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   }, []);
 
   const clearTransientUiState = useCallback(
-    (resetLocks = false) => {
+    (options?: { resetLocks?: boolean; keepSavedDraftReceipt?: boolean }) => {
+      const resetLocks = options?.resetLocks ?? false;
+      const keepSavedDraftReceipt = options?.keepSavedDraftReceipt ?? false;
+      ocrEpochRef.current += 1;
       wipeActiveReceiptBytes();
-      setReceiptMeta(null);
+      if (!keepSavedDraftReceipt) {
+        setReceiptMeta(null);
+        setOcrSuggested(false);
+      }
       setOcrResult(null);
-      setOcrSuggested(false);
       setOcrFeedback(null);
       setDupCheckState(null);
       setDupAcknowledged(false);
@@ -220,7 +232,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
       setInvoiceNumber('');
       setHasVatInvoice(false);
       setDescription('');
-      clearTransientUiState(resetLocks);
+      clearTransientUiState({ resetLocks });
     },
     [clearTransientUiState],
   );
@@ -246,7 +258,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
         receiptBytes: activeBytesRef.current,
       });
       activeBytesRef.current = null;
-      clearTransientUiState();
+      clearTransientUiState({ keepSavedDraftReceipt: editingClaimIdRef.current !== null });
       setFormError(null);
       setFormSuccess(null);
     }
@@ -263,7 +275,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
         });
         activeBytesRef.current = null;
         if (mountedRef.current) {
-          clearTransientUiState();
+          clearTransientUiState({ keepSavedDraftReceipt: editingClaimIdRef.current !== null });
         }
       }
     });
@@ -296,11 +308,11 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
         });
         activeBytesRef.current = null;
         if (mountedRef.current) {
-          clearTransientUiState(true);
+          resetFullForm('', true);
         }
       }
     });
-  }, [qc, isTenantScopeCurrent, clearTransientUiState]);
+  }, [qc, isTenantScopeCurrent, resetFullForm]);
 
   const employeeEnded = employeeStatus === 'ended';
 
@@ -387,11 +399,20 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   const data = listQuery.data ?? null;
   const workLocations = data?.workLocations ?? [];
   const showBranchPicker = shouldShowBranchPicker(workLocations);
+  const canPickAnyBranch = canOwnerSettleStaffExpense(role);
+  const showBranchSelector = showBranchPicker && canPickAnyBranch;
   const defaultBranchId = data?.homeLocationId ?? '';
 
-  // Auto-select home branch only when branches exist and user has not manually chosen one
+  // Owners/admins can pick any active branch or org-wide; non-admin members are scoped by the
+  // kernel to their active home work location so we resolve policy against defaultBranchId and
+  // omit workLocationId on submit/update to avoid 403 HR_STAFF_EXPENSE_BRANCH_FORBIDDEN.
   const effectiveWorkLocationId = useMemo(() => {
     if (!showBranchPicker) return '';
+    if (!canPickAnyBranch) {
+      return defaultBranchId && workLocations.some((loc) => loc.id === defaultBranchId)
+        ? defaultBranchId
+        : '';
+    }
     if (branchTouched) {
       if (workLocationId === '') return '';
       return workLocations.some((loc) => loc.id === workLocationId) ? workLocationId : '';
@@ -400,7 +421,12 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
       return defaultBranchId;
     }
     return '';
-  }, [showBranchPicker, branchTouched, workLocationId, workLocations, defaultBranchId]);
+  }, [showBranchPicker, canPickAnyBranch, branchTouched, workLocationId, workLocations, defaultBranchId]);
+
+  const homeBranchName = useMemo(() => {
+    if (!effectiveWorkLocationId) return null;
+    return workLocations.find((loc) => loc.id === effectiveWorkLocationId)?.name ?? null;
+  }, [effectiveWorkLocationId, workLocations]);
 
   const effectivePolicy = useMemo(
     () =>
@@ -455,12 +481,15 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   async function handleScanReceipt(source: 'camera' | 'library') {
     if (ocrScanning || busyMode !== null || isReadOnly || employeeEnded) return;
     const callScope = scopeRef.current;
+    const callEpoch = ocrEpochRef.current;
     setOcrScanning(true);
     setOcrFeedback(null);
     setFormError(null);
     try {
       const picked = await pickReceiptForStaffExpense(mediaPortRef.current, source);
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!mountedRef.current || scopeRef.current !== callScope || ocrEpochRef.current !== callEpoch) {
+        return;
+      }
       if (picked.status === 'unavailable') {
         setOcrFeedback({ tone: 'warn', message: t('hr.staffExpenses.ocr.mediaUnavailable') });
         return;
@@ -488,7 +517,9 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
           activeBytesRef.current = acquired;
         },
       });
-      if (!mountedRef.current || scopeRef.current !== callScope) return;
+      if (!mountedRef.current || scopeRef.current !== callScope || ocrEpochRef.current !== callEpoch) {
+        return;
+      }
       if (!outcome.ok) {
         handleFailure(outcome, (msg) => setOcrFeedback({ tone: 'danger', message: msg }));
         return;
@@ -522,6 +553,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   }
 
   function handleClearAttachment() {
+    ocrEpochRef.current += 1;
     wipeActiveReceiptBytes();
     setReceiptMeta(null);
     setOcrResult(null);
@@ -604,7 +636,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
             category,
             expenseOn,
             amount,
-            workLocationId: showBranchPicker ? effectiveWorkLocationId || null : null,
+            workLocationId: showBranchSelector ? effectiveWorkLocationId || null : undefined,
             vendorName: vendorName.trim() || null,
             invoiceNumber: invoiceNumber.trim() || null,
             hasVatInvoice,
@@ -631,7 +663,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
           category,
           expenseOn,
           amount,
-          workLocationId: showBranchPicker ? effectiveWorkLocationId || null : undefined,
+          workLocationId: showBranchSelector ? effectiveWorkLocationId || null : undefined,
           vendorName,
           invoiceNumber,
           hasVatInvoice,
@@ -665,7 +697,8 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   }
 
   function handleStartEditDraft(item: HrStaffExpenseView) {
-    if (busyMode !== null || rowBusyKey !== null || !item.canEditDraft) return;
+    if (ocrScanning || busyMode !== null || rowBusyKey !== null || !item.canEditDraft) return;
+    ocrEpochRef.current += 1;
     wipeActiveReceiptBytes();
     setEditingClaimId(item.id);
     setCategory(item.category);
@@ -928,7 +961,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
           </View>
         </View>
 
-        {showBranchPicker ? (
+        {showBranchSelector ? (
           <View style={{ gap: 6 }}>
             <Text style={[styles.meta, { color: palette.text }]}>
               {t('hr.staffExpenses.form.branchLabel')}
@@ -961,6 +994,10 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
               ))}
             </ScrollView>
           </View>
+        ) : showBranchPicker && homeBranchName ? (
+          <Text style={[styles.meta, { color: palette.muted }]}>
+            {`${t('hr.staffExpenses.form.branchLabel')}: ${homeBranchName}`}
+          </Text>
         ) : null}
 
         <View style={{ gap: 4 }}>
@@ -1217,12 +1254,13 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
           ))}
         </ScrollView>
 
-        {listQuery.isPending ? (
+        {listQuery.isPending ||
+        (listQuery.isError && listQuery.error.message === 'stale-session') ? (
           <View style={{ paddingVertical: 20, alignItems: 'center', gap: 8 }}>
             <ActivityIndicator accessibilityLabel={t('hr.staffExpenses.loading')} />
             <Body tone="muted">{t('hr.staffExpenses.loading')}</Body>
           </View>
-        ) : listQuery.isError && listQuery.error.message !== 'stale-session' ? (
+        ) : listQuery.isError ? (
           <Banner tone="danger">
             <Body tone="danger">
               {t(staffExpenseFailureMessageKey(listQuery.error.reason ?? 'refused'))}
@@ -1329,7 +1367,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
                     {item.canEditDraft ? (
                       <SecondaryButton
                         label={t('hr.staffExpenses.list.editDraftBtn')}
-                        disabled={formLocked || rowBusyKey !== null}
+                        disabled={formLocked || ocrScanning || rowBusyKey !== null}
                         onPress={() => handleStartEditDraft(item)}
                       />
                     ) : null}

@@ -52,6 +52,7 @@ import {
   staffExpenseSettlementModeMessageKey,
   staffExpenseStatusBadgeTone,
   staffExpenseStatusMessageKey,
+  summarizeStaffExpensesForMonth,
   type HrStaffExpenseBriefResult,
   type HrStaffExpenseListResult,
   type HrStaffExpenseStatus,
@@ -127,6 +128,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
   // Owner Ly risk brief state (tainted: true, humanApprovalRequired: true, 100% deterministic fallback)
   const [briefBusy, setBriefBusy] = useState(false);
   const [briefResult, setBriefResult] = useState<HrStaffExpenseBriefResult | null>(null);
+  const [branchAccessConfirmed, setBranchAccessConfirmed] = useState(false);
 
   const mountedRef = useRef(true);
   const isReadOnlyRef = useRef(isReadOnly);
@@ -205,6 +207,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
       setStatusFilter('submitted');
       setSelectedBranchId('');
       setKnownBranches([]);
+      setBranchAccessConfirmed(false);
       setActionError(null);
       setActionSuccess(null);
       clearTransientState(true);
@@ -218,6 +221,7 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
         purgeStaffExpenseApprovalQueries(qc);
         if (mountedRef.current) {
           setKnownBranches([]);
+          setBranchAccessConfirmed(false);
           clearTransientState(true);
         }
       }
@@ -299,6 +303,12 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
   const data = listQuery.data ?? null;
   const items = data?.items ?? [];
 
+  useEffect(() => {
+    if (data !== null) {
+      setBranchAccessConfirmed(true);
+    }
+  }, [data]);
+
   // Merge discovered branches across queries so selecting one branch never hides other branch chips
   useEffect(() => {
     if (items.length === 0) return;
@@ -328,8 +338,13 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
     return null;
   }
 
-  // In branch mode, hide cleanly while probing or when 403 forbidden (non-branch manager).
-  if (mode === 'branch' && (listQuery.isPending || (!listQuery.isError && data === null))) {
+  // In branch mode, hide cleanly while probing before branch access is confirmed or when 403
+  // forbidden (non-branch manager). Once confirmed, stay mounted across filter switches and retries.
+  if (
+    mode === 'branch' &&
+    ((!branchAccessConfirmed && listQuery.isPending) ||
+      (!listQuery.isPending && !listQuery.isError && data === null))
+  ) {
     return null;
   }
 
@@ -516,18 +531,32 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
           onScopeRevoked?.(outcome.reason);
           return;
         }
+        // Fetch unfiltered claims for the target month so the fallback summary matches the
+        // reported period even when the queue is filtered (e.g. submitted-only); if that fails,
+        // summarize only loaded claims matching `currentMonth` using exact BigInt minor units.
+        const monthSnapshot = await loadHrStaffExpensesForApproval(actionDeps, {
+          month: currentMonth,
+          workLocationId: selectedBranchId || undefined,
+          limit: 200,
+        });
+        if (!mountedRef.current || scopeRef.current !== callScope) return;
+        const fallbackData = monthSnapshot.ok
+          ? {
+              claims: monthSnapshot.value.items,
+              totals: monthSnapshot.value.totals,
+              scope: monthSnapshot.value.scope,
+            }
+          : {
+              ...summarizeStaffExpensesForMonth(items, currentMonth),
+              scope: data?.scope ?? 'org',
+            };
         setBriefResult(
           buildDeterministicStaffExpenseBrief({
-            legalEntityId: items[0]?.legalEntityId ?? 'org',
+            legalEntityId: fallbackData.claims[0]?.legalEntityId ?? items[0]?.legalEntityId ?? '',
             month: currentMonth,
-            scope: data?.scope ?? 'org',
-            claims: items,
-            totals: data?.totals ?? {
-              draftTotal: '0',
-              submittedTotal: '0',
-              approvedTotal: '0',
-              rejectedTotal: '0',
-            },
+            scope: fallbackData.scope,
+            claims: fallbackData.claims,
+            totals: fallbackData.totals,
             locale,
             reason: outcome.reason === 'rate-limited' ? 'rate_limited' : 'unavailable',
           }),
@@ -730,12 +759,13 @@ export function HrStaffExpenseApprovalSection(props: HrStaffExpenseApprovalSecti
         </Banner>
       ) : null}
 
-      {listQuery.isPending ? (
+      {listQuery.isPending ||
+      (listQuery.isError && listQuery.error.message === 'stale-session') ? (
         <View style={{ paddingVertical: 16, alignItems: 'center', gap: 8 }}>
           <ActivityIndicator accessibilityLabel={t('hr.staffExpenses.approval.loading')} />
           <Body tone="muted">{t('hr.staffExpenses.approval.loading')}</Body>
         </View>
-      ) : listQuery.isError && listQuery.error.message !== 'stale-session' ? (
+      ) : listQuery.isError ? (
         <Banner tone="danger">
           <Body tone="danger">
             {t(staffExpenseFailureMessageKey(listQuery.error.reason ?? 'refused'))}
