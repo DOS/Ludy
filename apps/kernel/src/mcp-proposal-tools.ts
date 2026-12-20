@@ -7,11 +7,11 @@
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { conversationProposalCommands } from '@ludy/kernel';
-import type { McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
+import type { EmailSequenceStepInput, McpWhatsAppTemplateStatus, McpWriteScopeId, McpZnsStatus, OrderZnsNoticeType, WhatsAppTemplateNoticeType } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { adsEngageProposalCommands } from '@ludy/mod-ads';
 import { crmEngageProposalCommands } from '@ludy/mod-crm';
-import { emailEngageProposalCommands } from '@ludy/mod-email';
+import { assertEmailSequenceProposalStepsValid, emailEngageProposalCommands } from '@ludy/mod-email';
 import { occasionPackApplyApproved, postSubmitApproved, variantScheduleApproved } from '@ludy/mod-social';
 import type { ToolDescriptor } from './mcp-protocol.ts';
 
@@ -247,6 +247,33 @@ const SPECS: readonly ToolSpec[] = [
     module: 'email',
   },
   {
+    command: 'email.sequence.create_approved',
+    tool: 'ludy_email_sequence_draft_propose',
+    title: 'Propose creating a draft Email drip sequence',
+    description:
+      'Proposes creating ONE NEW draft Email drip sequence (name, topicId from ludy_email_topics, optional triggerKind/stopOnReply/stopOnUnsubscribe/utm*, and 1 to 10 contiguous steps numbered 1..N with delayHours, locale, subject, optional preheader, and safe blocks; serialized steps JSON at most 7500 chars with zero blocking lint errors). Every proposed text is untrusted AI-drafted content: approving creates the sequence ONLY in status "draft" with aiDrafted=true and approvedContentHash=null. It NEVER submits, activates, or sends any email: a person must still review, submit, and approve the sequence in Ludy before any contact is enrolled or emailed.' +
+      HOW,
+    module: 'email',
+  },
+  {
+    command: 'email.sequence.pause_approved',
+    tool: 'ludy_email_sequence_pause',
+    title: 'Propose pausing an active Email sequence',
+    description:
+      'Proposes pausing ONE active Email drip sequence (id from ludy_email_sequences where status is "active") as a safety stop to halt pending automated step sends. Only pauses an active sequence; it NEVER resumes, activates, edits, or sends emails. A person must approve this proposal in Ludy, and pausing a sequence that is no longer active is refused at approval.' +
+      HOW,
+    module: 'email',
+  },
+  {
+    command: 'email.campaign.pause_approved',
+    tool: 'ludy_email_campaign_pause',
+    title: 'Propose pausing a scheduled or sending Email campaign',
+    description:
+      'Proposes pausing ONE scheduled or sending Email campaign (id from ludy_email_campaigns where status is "scheduled" or "sending") as a safety stop to halt remaining outbound sends. Only pauses a scheduled or sending campaign; it NEVER resumes, schedules, edits, or sends emails. A person must approve this proposal in Ludy, and pausing a campaign that is not scheduled or sending is refused at approval.' +
+      HOW,
+    module: 'email',
+  },
+  {
     command: 'ads.pause_all_approved',
     tool: 'ludy_ads_pause_all',
     title: 'Propose stopping all ads',
@@ -423,6 +450,9 @@ export function engageProposalTools(runtime: Runtime, actor: UserActor, orgId: s
               }
             }
           }
+        }
+        if (spec.command === 'email.sequence.create_approved') {
+          assertEmailSequenceProposalStepsValid(args.steps as readonly EmailSequenceStepInput[]);
         }
         return await runtime.execute<Record<string, unknown>>(spec.command, { payload: args }, { actor, orgId });
       },

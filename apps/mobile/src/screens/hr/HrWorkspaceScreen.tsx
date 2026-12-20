@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   RefreshControl,
   ScrollView,
   Text,
@@ -68,6 +69,14 @@ import { purgePayslipQueries } from './payslip-gate.ts';
 import { canOpenPeopleDocsSubTab } from './people-docs-model.ts';
 import { hrRecruitingScopeKey } from './recruiting-model.ts';
 import { canOpenSelfGrowthSubTab } from './self-growth-model.ts';
+import {
+  HR_SELF_STAFF_EXPENSES_QUERY_PREFIX,
+  HR_STAFF_EXPENSES_QUERY_PREFIX,
+  hrSelfStaffExpensesScopeKey,
+  hrStaffExpensesScopeKey,
+  purgeSelfStaffExpenseQueries,
+  purgeStaffExpenseApprovalQueries,
+} from './staff-expense-model.ts';
 import { purgeSalaryAdvanceQueries } from './trips-advance-model.ts';
 import {
   canAccessHrSelfService,
@@ -189,7 +198,43 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     setVerifyingMfa(false);
     setMfaFeedback(null);
     setChildRevokedReason(null);
-  }, [serverUrl, orgSlug, userId]);
+    purgeSelfStaffExpenseQueries(qc);
+    purgeStaffExpenseApprovalQueries(qc);
+  }, [serverUrl, orgSlug, userId, qc]);
+
+  useEffect(() => {
+    if (!isActiveTab) {
+      purgeSelfStaffExpenseQueries(qc);
+      purgeStaffExpenseApprovalQueries(qc);
+    }
+  }, [isActiveTab, qc]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        purgeSelfStaffExpenseQueries(qc);
+        purgeStaffExpenseApprovalQueries(qc);
+      }
+    });
+    return () => subscription.remove();
+  }, [qc]);
+
+  useEffect(() => {
+    return session.subscribe(() => {
+      const cur = session.state();
+      const bound = session.boundUserId();
+      const active =
+        cur.status === 'active' &&
+        !cur.readOnly &&
+        cur.serverUrl === serverUrl &&
+        cur.orgSlug === orgSlug &&
+        (!userId || bound === null || bound === userId);
+      if (!active) {
+        purgeSelfStaffExpenseQueries(qc);
+        purgeStaffExpenseApprovalQueries(qc);
+      }
+    });
+  }, [serverUrl, orgSlug, userId, qc]);
 
   const isViewer = !canAccessHrSelfService(role);
 
@@ -208,6 +253,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     qc.removeQueries({ queryKey: ['hr', 'requests', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'trips', serverUrl, orgSlug] });
     qc.removeQueries({ queryKey: ['hr', 'trip-expenses', serverUrl, orgSlug] });
+    purgeSelfStaffExpenseQueries(qc);
+    qc.removeQueries({ queryKey: HR_SELF_STAFF_EXPENSES_QUERY_PREFIX });
+    qc.removeQueries({ queryKey: hrSelfStaffExpensesScopeKey(serverUrl, orgSlug) });
     purgeSalaryAdvanceQueries(qc);
     purgePayrollCloseQueries(qc);
     qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
@@ -241,6 +289,9 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
       qc.removeQueries({ queryKey: hrOpsBranchSummaryScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrOpsBranchGapsScopeKey(serverUrl, orgSlug) });
       qc.removeQueries({ queryKey: hrRecruitingScopeKey(serverUrl, orgSlug) });
+      purgeStaffExpenseApprovalQueries(qc);
+      qc.removeQueries({ queryKey: HR_STAFF_EXPENSES_QUERY_PREFIX });
+      qc.removeQueries({ queryKey: hrStaffExpensesScopeKey(serverUrl, orgSlug) });
     }
   }
 
@@ -472,6 +523,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
     }
     if (!canOpenHrOps && !canOpenTeam) {
       qc.removeQueries({ queryKey: hrKioskOfflinePunchScopeKey(serverUrl, orgSlug) });
+      purgeStaffExpenseApprovalQueries(qc);
     }
     if (subTab === 'hr-ops' && !canOpenHrOps) {
       if (canOpenAttendance) {
@@ -698,9 +750,19 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
               label={t(tabItem.labelKey)}
               selected={subTab === tabItem.id}
               onPress={() => {
+                if (subTab === 'trips-advance' && tabItem.id !== 'trips-advance') {
+                  purgeSelfStaffExpenseQueries(qc);
+                }
                 if (subTab === 'hr-ops' && tabItem.id !== 'hr-ops') {
                   purgePayrollCloseQueries(qc);
                   purgeOpsBranchCostQueries(qc);
+                }
+                if (
+                  (subTab === 'hr-ops' || subTab === 'team') &&
+                  tabItem.id !== 'hr-ops' &&
+                  tabItem.id !== 'team'
+                ) {
+                  purgeStaffExpenseApprovalQueries(qc);
                 }
                 if (tabItem.id !== 'people-docs') {
                   setPendingEmployeeId(null);
@@ -871,6 +933,7 @@ export function HrWorkspaceScreen(props: HrWorkspaceScreenProps) {
           serverUrl={serverUrl}
           orgSlug={orgSlug}
           userId={userId}
+          role={role}
           locale={locale}
           employeeStatus={profile.status}
           isActiveTab={isActiveTab && subTab === 'trips-advance'}

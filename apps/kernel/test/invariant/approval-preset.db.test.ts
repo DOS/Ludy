@@ -320,7 +320,7 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     // 35 (#8311, graduated): the proposal-only twin that fills a contact's missing email or phone from an Inbox thread once a person confirms it (`kernel.party.fill_contact_approved`).
     // 36 (#9795, graduated from step 0 #9801): the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (`crm.whatsapp.template_send_approved`).
     // 37 (#9834, graduated from step 0 #9845): the proposal-only twin that suppresses an opted-out campaign reply sender (`email.reply.suppress_approved`).
-    // 38 (#10763, step 0): the three Email MCP proposal-only twins that propose creating a draft drip sequence (`email.sequence.create_approved`), pausing an active sequence (`email.sequence.pause_approved`), or pausing a scheduled/sending campaign (`email.campaign.pause_approved`); exact conditional pin: 37 until all three are registered, 38 once all three are registered, then pinned to 38 in Step 1.
+    // 38 (#10763, graduated from step 0 #10767): the three Email MCP proposal-only twins that propose creating a draft drip sequence (`email.sequence.create_approved`), pausing an active sequence (`email.sequence.pause_approved`), or pausing a scheduled/sending campaign (`email.campaign.pause_approved`).
     const registeredPolicies = approvalPolicies();
     expect(registeredPolicies.some((p) => p.command === 'kernel.zalo.broadcast_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'kernel.conversation.request_info_approved')).toBe(true);
@@ -331,16 +331,10 @@ suite('approval policy presets on PostgreSQL (#1402)', () => {
     expect(registeredPolicies.some((p) => p.command === 'kernel.party.fill_contact_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'crm.whatsapp.template_send_approved')).toBe(true);
     expect(registeredPolicies.some((p) => p.command === 'email.reply.suppress_approved')).toBe(true);
-    const emailMcpProposalCommands = [
-      'email.sequence.create_approved',
-      'email.sequence.pause_approved',
-      'email.campaign.pause_approved',
-    ] as const;
-    const emailMcpProposalCount = emailMcpProposalCommands.filter((cmd) => registeredPolicies.some((p) => p.command === cmd)).length;
-    expect(emailMcpProposalCount === 0 || emailMcpProposalCount === emailMcpProposalCommands.length).toBe(true);
-    const hasEmailSequenceProposals = emailMcpProposalCount === emailMcpProposalCommands.length;
-    const expectedPolicyVersion = 37 + Number(hasEmailSequenceProposals);
-    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(expectedPolicyVersion);
+    expect(registeredPolicies.some((p) => p.command === 'email.sequence.create_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'email.sequence.pause_approved')).toBe(true);
+    expect(registeredPolicies.some((p) => p.command === 'email.campaign.pause_approved')).toBe(true);
+    expect((approvedAudit as { policy_version?: unknown }).policy_version).toBe(38);
 
     // Back on founder, the owner approves the earlier proposal again (it is in its snapshot), flagged with the version.
     await o.setPreset(asMfa(o.owner), 'founder');

@@ -468,7 +468,7 @@ export function StepUpDialog({
   action: string;
   onVerified: () => Promise<void> | void;
   onCancel: () => void;
-  returnFocus?: () => HTMLElement | null;
+  returnFocus?: () => HTMLElement | boolean | null;
 }) {
   const root = useTranslations();
   const tTwoFactor = useTranslations('twoFactor');
@@ -477,8 +477,15 @@ export function StepUpDialog({
   const factors = useFactors();
   const enrolled = (factors.data?.totp.length ?? 0) > 0;
   // Closing the dialog ends the attempt: a code or an enrollment that finishes afterwards, even once the dialog is open again, must not repeat the refused request
-  // (an approval the person cancelled). Each render hands its form the attempt it belongs to; a cancel moves the counter on.
+  // (an approval the person cancelled or a dialog closed programmatically). Each render hands its form the attempt it belongs to; a cancel or close moves the counter on.
   const attempt = useRef(0);
+  const wasOpenRef = useRef(open);
+  useEffect(() => {
+    if (wasOpenRef.current && !open) {
+      attempt.current += 1;
+    }
+    wasOpenRef.current = open;
+  }, [open]);
   useEffect(
     () => () => {
       attempt.current += 1;
@@ -497,7 +504,13 @@ export function StepUpDialog({
         onCancel();
       }}
     >
-      <DialogContent closeLabel={root('common.close')} finalFocus={() => returnFocus?.() ?? true}>
+      <DialogContent
+        closeLabel={root('common.close')}
+        finalFocus={() => {
+          const target = returnFocus?.();
+          return target === false ? false : (target ?? true);
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{!oauth && factors.isSuccess && !enrolled ? t('enrollTitle') : t('title')}</DialogTitle>
           <DialogDescription>

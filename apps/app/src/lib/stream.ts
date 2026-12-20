@@ -75,9 +75,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
   switch (hint.type) {
     case 'proposal':
       // files.batch: the intake list's files whose proposal still waits (#2009), so their chips follow its decision.
-      // financeCashForecast: approving a supplier payment (a proposal) moves what the cash forecast counts as going out; financeMonthClose counts the proposals that still wait. A cancelled one is read again by the cards' own 60-second reads.
+      // financeCashForecast: approving a supplier payment (a proposal) moves what the cash forecast counts as going out (its explain note follows the forecast facts fingerprint, #10782); financeMonthClose counts the proposals that still wait. A cancelled one is read again by the cards' own 60-second reads.
       // today.contactAttention: Home's contact attention block (#5264) is read again with Home's own list, so it never lags the list it sits beside.
-      return path === 'inbox.list' || path === 'today.list' || path === 'today.contactAttention' || path === 'files.recent' || path === 'files.batch' || (path === 'inbox.get' && inputId(query) === id) || (path === 'financeCashForecast.get' || path === 'financeCashForecast.explain') || path === 'financeMonthClose.get' || path === 'financeMonthClose.explain';
+      return path === 'inbox.list' || path === 'today.list' || path === 'today.contactAttention' || path === 'files.recent' || path === 'files.batch' || (path === 'inbox.get' && inputId(query) === id) || path === 'financeCashForecast.get' || path === 'financeMonthClose.get' || path === 'financeMonthClose.explain';
     case 'file':
     case 'extraction':
       // extraction carries the id of the file whose reading changed. files.batch: a re-read of a file the intake list
@@ -108,9 +108,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeHomeMoney.get' ||
         // Wave 1B-4 (#9223) sales order settlement chips depend on 131 receivables and payments.
         path === 'financeSalesOrders.settlement' ||
-        // The cash forecast reads the same entries (cash, receivables, payables) and the coworker's note on it; the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
+        // The cash forecast reads the same entries (cash, receivables, payables), and its explain note follows the forecast facts fingerprint (#10782); the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
         path === 'financeCashForecast.get' ||
-        path === 'financeCashForecast.explain' ||
         path === 'financeMonthClose.get' ||
         path === 'financeMonthClose.explain' ||
         // The year-end checklist reads the same entries (balances, depreciation, the closing entry, the lock).

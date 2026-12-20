@@ -16,7 +16,7 @@ vi.mock('../src/lib/coworker-names.ts', async (importOriginal) => {
   return { ...original, useCoworkerNames: () => original.DEFAULT_COWORKER_NAMES };
 });
 
-const { EngageProposalCard, EngageProposalHiddenCard } = await import('../src/components/engage-proposal-card.tsx');
+const { EngageProposalCard, EngageProposalHiddenCard, engageApproveKey } = await import('../src/components/engage-proposal-card.tsx');
 
 const engage: EngageProposalView = {
   command: 'kernel.conversation.reply_approved',
@@ -596,6 +596,9 @@ describe('typed renderers on every kind of card (#8200)', () => {
     { kind: 'social.occasion_pack_apply', view: { command: 'social.occasion.pack_apply_approved', about: about(['packPosts', '2\n• Khuyến mãi 8/3 [draft]\n• Quà tặng [scheduled]'], ['packNotes', '1\n• 2027-03-01: Bắt đầu khuyến mãi'], ['packIdeas', '1\n• Quà cho mẹ']), fields: [f('occasion', 'women_day'), f('on', '2027-03-08')] } },
     { kind: 'email.campaign_schedule', view: { command: 'email.campaign.schedule_approved', about: about(['campaign', 'Bản tin tháng 12']), fields: [f('id', U(23))] } },
     { kind: 'email.contact_invite', view: { command: 'email.contact.invite_approved', about: about(['party', 'Nguyễn Thị Lan'], ['partyEmail', 'lan@example.com'], ['campaignTopic', 'Bản tin tháng'], ['customerMessage', 'Gửi tôi bản tin hàng tháng nhé']), fields: [f('partyId', U(33)), f('topicId', U(34)), f('messageId', U(35))] } },
+    { kind: 'email.sequence_create', view: { command: 'email.sequence.create_approved', about: about(['campaignTopic', 'Bản tin tháng'], ['sequenceStepCount', '2']), fields: [f('name', 'Chào mừng khách mới'), f('topicId', U(36)), f('triggerKind', 'topic_subscribed'), f('stopOnReply', 'true'), f('stopOnUnsubscribe', 'true'), f('utmEnabled', 'false'), f('steps', '[{"stepOrder":1,"subject":"Xin chào"}]', true)] } },
+    { kind: 'email.sequence_pause', view: { command: 'email.sequence.pause_approved', about: about(['sequenceName', 'Chào mừng khách mới'], ['sequenceState', 'active'], ['campaignTopic', 'Bản tin tháng'], ['sequenceStepCount', '2']), fields: [f('id', U(37))] } },
+    { kind: 'email.campaign_pause', view: { command: 'email.campaign.pause_approved', about: about(['campaign', 'Bản tin tháng 12'], ['campaignState', 'scheduled']), fields: [f('id', U(38))] } },
     { kind: 'ads.launch_stop', view: { command: 'ads.launch.stop_approved', about: about(['launch', 'Khuyến mãi Tết'], ['launchBudget', '200000.00 VND']), fields: [f('launchId', U(24))] } },
     { kind: 'ads.pause_all', view: { command: 'ads.pause_all_approved', about: [], fields: [] } },
     { kind: 'ads.object_pause', view: { command: 'ads.object.pause_approved', about: about(['launch', 'Khuyến mãi Tết']), fields: [f('launchId', U(25)), f('slot', 'ad_1')] } },
@@ -849,5 +852,69 @@ describe('the occasion pack apply card (#8435)', () => {
     expect(enAi).toContain('Suppress this address from future marketing emails');
     expect(enAi).toContain('Flagged by AI opt-out check');
     expect(enAi).not.toContain(convId);
+  });
+
+  it('renders Email sequence draft-proposal and safety-pause cards with escaped plain text, localized states, and zero coworker chat controls (#10763)', () => {
+    const seqId = '44444444-4444-4444-8444-444444444444';
+    const campId = '55555555-5555-4555-8555-555555555555';
+    const topicId = '66666666-6666-4666-8666-666666666666';
+
+    const draftView: EngageProposalView = {
+      command: 'email.sequence.create_approved',
+      about: [
+        { label: 'campaignTopic', value: 'Bản tin tháng' },
+        { label: 'sequenceStepCount', value: '2' },
+      ],
+      fields: [
+        { key: 'name', value: 'Chào <script>alert(1)</script>', long: false },
+        { key: 'topicId', value: topicId, long: false },
+        { key: 'triggerKind', value: 'topic_subscribed', long: false },
+        { key: 'stopOnReply', value: 'true', long: false },
+        { key: 'steps', value: '[{"stepOrder":1,"subject":"<b>Hi</b>"}]', long: true },
+      ],
+    };
+    const draftVi = render('vi', 'pending', draftView, 'email.sequence_create');
+    expect(draftVi).toContain('Tạo bản nháp chuỗi email chăm sóc mới');
+    expect(draftVi).toContain('Bản tin tháng');
+    expect(draftVi).toContain('Số bước trong chuỗi');
+    expect(draftVi).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(draftVi).toContain('&lt;b&gt;Hi&lt;/b&gt;');
+    expect(draftVi).not.toContain('<script>');
+    expect(draftVi).not.toContain(topicId);
+    expect(draftVi).not.toContain('Hỏi Uy');
+
+    const pauseSeqMissingAbout: EngageProposalView = {
+      command: 'email.sequence.pause_approved',
+      about: [],
+      fields: [{ key: 'id', value: seqId, long: false }],
+    };
+    expect(render('vi', 'pending', pauseSeqMissingAbout, 'email.sequence_pause')).toContain('Mã chuỗi email');
+    expect(render('en', 'pending', pauseSeqMissingAbout, 'email.sequence_pause')).toContain('Sequence id');
+
+    const pauseSeqLive: EngageProposalView = {
+      command: 'email.sequence.pause_approved',
+      about: [
+        { label: 'sequenceName', value: 'Chuỗi chào mừng' },
+        { label: 'sequenceState', value: 'active' },
+        { label: 'sequenceStepCount', value: '3' },
+      ],
+      fields: [{ key: 'id', value: seqId, long: false }],
+    };
+    const pauseSeqVi = render('vi', 'pending', pauseSeqLive, 'email.sequence_pause');
+    expect(pauseSeqVi).toContain('Chuỗi chào mừng');
+    expect(pauseSeqVi).toContain('Đang chạy');
+    expect(pauseSeqVi).not.toContain(seqId);
+    expect(render('en', 'pending', pauseSeqLive, 'email.sequence_pause')).toContain('Active');
+
+    const pauseCampMissingAbout: EngageProposalView = {
+      command: 'email.campaign.pause_approved',
+      about: [],
+      fields: [{ key: 'id', value: campId, long: false }],
+    };
+    expect(render('vi', 'pending', pauseCampMissingAbout, 'email.campaign_pause')).toContain('Mã chiến dịch');
+    expect(render('en', 'pending', pauseCampMissingAbout, 'email.campaign_pause')).toContain('Campaign id');
+    expect(engageApproveKey('email.sequence_create')).toBe('engageApprove.email_sequence_create');
+    expect(engageApproveKey('email.sequence_pause')).toBe('engageApprove.email_sequence_pause');
+    expect(engageApproveKey('email.campaign_pause')).toBe('engageApprove.email_campaign_pause');
   });
 });

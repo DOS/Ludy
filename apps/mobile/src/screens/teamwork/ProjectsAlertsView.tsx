@@ -24,6 +24,7 @@ import {
   type Locale,
 } from '../approvals/format.ts';
 import type {
+  CachedOnboardingSopAlert,
   CachedProjectAlertUrgency,
   CachedProjectAlertsSnapshot,
   CachedProjectDeliverableAlert,
@@ -32,6 +33,7 @@ import type {
   CachedTeamOverloadAlert,
 } from './cache.ts';
 import { countProjectAlerts, formatProjectTodayAlertTitle } from './model.ts';
+import type { TeamworkFeedbackBanner } from './MyWorkMobileView.tsx';
 
 export interface ProjectsAlertsViewProps {
   locale: Locale;
@@ -39,11 +41,14 @@ export interface ProjectsAlertsViewProps {
   isManagerScoped: boolean;
   refreshing: boolean;
   isOfflineOrReadOnly: boolean;
+  acknowledgingSopKey?: string | null | undefined;
+  feedback?: TeamworkFeedbackBanner | null | undefined;
   errorBannerText?: string | null;
   dailyBriefSlot?: ReactNode;
   onRefresh: () => void;
   onOpenApprovals?: () => void;
   onOpenMyWork: () => void;
+  onAcknowledgeSop?: ((item: { noteId: string; title: string; currentRevision: number }) => void) | undefined;
 }
 
 function urgencyTone(urgency: CachedProjectAlertUrgency): 'danger' | 'warn' | 'info' {
@@ -65,11 +70,14 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
     isManagerScoped,
     refreshing,
     isOfflineOrReadOnly,
+    acknowledgingSopKey = null,
+    feedback = null,
     errorBannerText = null,
     dailyBriefSlot,
     onRefresh,
     onOpenApprovals,
     onOpenMyWork,
+    onAcknowledgeSop,
   } = props;
   const palette = usePalette();
 
@@ -88,12 +96,14 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
   const overloadAlerts: CachedTeamOverloadAlert[] = canRenderManagerData
     ? (snapshot?.overloadAlerts ?? [])
     : [];
+  const onboardingSopAlerts: CachedOnboardingSopAlert[] = snapshot?.onboardingSopAlerts ?? [];
 
   const totalAlerts = countProjectAlerts({
     todayAlerts,
     deliverableAlerts,
     retainerAlerts,
     overloadAlerts,
+    onboardingSopAlerts,
   });
 
   function renderTodayCard(alert: CachedProjectTodayAlert) {
@@ -313,6 +323,74 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
     );
   }
 
+  function renderOnboardingSopCard(alert: CachedOnboardingSopAlert) {
+    const key = `${alert.noteId}:${alert.currentRevision}`;
+    const isAcking = acknowledgingSopKey === key;
+    return (
+      <View
+        key={alert.id}
+        style={[
+          styles.card,
+          {
+            backgroundColor: palette.surface,
+            borderColor: alert.status === 'outdated' ? palette.warning : palette.border,
+          },
+        ]}
+      >
+        <View style={styles.actionsRow}>
+          <Badge
+            label={
+              alert.status === 'outdated'
+                ? t('teamwork.onboarding.statusOutdated', { rev: String(alert.currentRevision) })
+                : t('teamwork.onboarding.statusPending')
+            }
+            tone={alert.status === 'outdated' ? 'warn' : 'info'}
+          />
+          {alert.roleLabel ? <Badge label={alert.roleLabel} tone="info" /> : null}
+          <Badge
+            label={
+              alert.required
+                ? t('teamwork.onboarding.requiredBadge')
+                : t('teamwork.onboarding.optionalBadge')
+            }
+            tone={alert.required ? 'warn' : 'info'}
+          />
+        </View>
+        <Text style={[styles.cardTitle, { color: palette.text }]}>{alert.noteTitle}</Text>
+        <View style={styles.row}>
+          <Text style={[styles.meta, { color: palette.muted }]}>{alert.packTitle}</Text>
+          {alert.dueOn ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.onboarding.dueOn', { date: formatDateShort(alert.dueOn, locale) })}
+            </Text>
+          ) : null}
+        </View>
+        {onAcknowledgeSop ? (
+          <PrimaryButton
+            label={
+              isAcking
+                ? t('teamwork.onboarding.acking')
+                : t('teamwork.onboarding.ackButton', { rev: String(alert.currentRevision) })
+            }
+            accessibilityLabel={t('teamwork.onboarding.ackA11y', {
+              rev: String(alert.currentRevision),
+              title: alert.noteTitle,
+            })}
+            busy={isAcking}
+            disabled={isOfflineOrReadOnly || acknowledgingSopKey !== null}
+            onPress={() =>
+              onAcknowledgeSop({
+                noteId: alert.noteId,
+                title: alert.noteTitle,
+                currentRevision: alert.currentRevision,
+              })
+            }
+          />
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <ScrollView
       style={styles.scrollContainer}
@@ -331,6 +409,22 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
         <Banner tone="warn">
           <Body tone="warning">{errorBannerText}</Body>
           <SecondaryButton label={t('teamwork.refresh')} onPress={onRefresh} />
+        </Banner>
+      ) : null}
+
+      {feedback ? (
+        <Banner tone={feedback.tone}>
+          <Body
+            tone={
+              feedback.tone === 'danger'
+                ? 'danger'
+                : feedback.tone === 'warn'
+                  ? 'warning'
+                  : 'normal'
+            }
+          >
+            {feedback.text}
+          </Body>
         </Banner>
       ) : null}
 
@@ -448,6 +542,17 @@ export function ProjectsAlertsView(props: ProjectsAlertsViewProps) {
         </View>
       ) : (
         <>
+          {onboardingSopAlerts.length > 0 ? (
+            <View style={{ gap: 8 }}>
+              <SectionHeading>
+                {t('teamwork.alerts.sectionOnboardingSops', {
+                  count: String(onboardingSopAlerts.length),
+                })}
+              </SectionHeading>
+              {onboardingSopAlerts.map(renderOnboardingSopCard)}
+            </View>
+          ) : null}
+
           {deliverableAlerts.length > 0 ? (
             <View style={{ gap: 8 }}>
               <SectionHeading>

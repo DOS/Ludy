@@ -25,6 +25,9 @@ const MAX_CACHED_TODAY_ALERTS = 30;
 const MAX_CACHED_DELIVERABLE_ALERTS = 20;
 const MAX_CACHED_RETAINER_ALERTS = 20;
 const MAX_CACHED_OVERLOAD_ALERTS = 10;
+const MAX_CACHED_ONBOARDING_PACKS = 20;
+const MAX_CACHED_ONBOARDING_ITEMS_PER_PACK = 50;
+const MAX_CACHED_ONBOARDING_ALERTS = 25;
 const MAX_TITLE_LEN = 300;
 const MAX_TAG_LEN = 40;
 const MAX_TAGS = 10;
@@ -89,6 +92,47 @@ export interface CachedMyWorkTask {
   projectName: string | null;
 }
 
+export type CachedOnboardingSopItemStatus = 'acknowledged' | 'outdated' | 'pending';
+
+export interface CachedOnboardingSopItem {
+  noteId: string;
+  title: string;
+  position: number;
+  required: boolean;
+  currentRevision: number;
+  acknowledgedRevision: number | null;
+  status: CachedOnboardingSopItemStatus;
+}
+
+export interface CachedOnboardingSopPack {
+  assignmentId: string;
+  packId: string;
+  title: string;
+  roleLabel: string | null;
+  dueOn: string | null;
+  totalItems: number;
+  requiredItems: number;
+  acknowledgedCount: number;
+  requiredAcknowledgedCount: number;
+  outdatedCount: number;
+  pendingCount: number;
+  completed: boolean;
+  items: CachedOnboardingSopItem[];
+}
+
+export interface CachedOnboardingSopAlert {
+  id: string;
+  packId: string;
+  packTitle: string;
+  roleLabel: string | null;
+  noteId: string;
+  noteTitle: string;
+  currentRevision: number;
+  required: boolean;
+  status: 'pending' | 'outdated';
+  dueOn: string | null;
+}
+
 export interface CachedMyWorkSnapshot {
   v: 1;
   serverUrl: string;
@@ -102,6 +146,7 @@ export interface CachedMyWorkSnapshot {
   tasksTruncated: boolean;
   projectsAvailable: boolean;
   noSeatHint: boolean;
+  onboardingPacks?: CachedOnboardingSopPack[];
 }
 
 export type CachedProjectAlertUrgency = 'urgent' | 'soon' | 'info';
@@ -178,6 +223,7 @@ export interface CachedProjectAlertsSnapshot {
   deliverableAlerts: CachedProjectDeliverableAlert[];
   retainerAlerts: CachedProjectRetainerAlert[];
   overloadAlerts: CachedTeamOverloadAlert[];
+  onboardingSopAlerts?: CachedOnboardingSopAlert[];
 }
 
 export interface TeamworkCacheScope {
@@ -394,6 +440,128 @@ function parseCachedTask(raw: unknown): CachedMyWorkTask | null {
   };
 }
 
+function isValidOnboardingStatus(value: unknown): value is CachedOnboardingSopItemStatus {
+  return value === 'acknowledged' || value === 'outdated' || value === 'pending';
+}
+
+function parseCachedOnboardingSopItem(raw: unknown): CachedOnboardingSopItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(item.noteId) ||
+    !isNonEmptyString(item.title) ||
+    typeof item.currentRevision !== 'number' ||
+    !Number.isInteger(item.currentRevision) ||
+    item.currentRevision < 1 ||
+    !isValidOnboardingStatus(item.status)
+  ) {
+    return null;
+  }
+  const acknowledgedRevision =
+    typeof item.acknowledgedRevision === 'number' &&
+    Number.isInteger(item.acknowledgedRevision) &&
+    item.acknowledgedRevision >= 1
+      ? item.acknowledgedRevision
+      : null;
+  return {
+    noteId: item.noteId.trim().slice(0, 128),
+    title: truncateText(item.title, MAX_TITLE_LEN),
+    position:
+      typeof item.position === 'number' && Number.isInteger(item.position) && item.position >= 0
+        ? item.position
+        : 0,
+    required: item.required !== false,
+    currentRevision: item.currentRevision,
+    acknowledgedRevision,
+    status: item.status,
+  };
+}
+
+function parseCachedOnboardingSopPack(raw: unknown): CachedOnboardingSopPack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const pack = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(pack.assignmentId) ||
+    !isNonEmptyString(pack.packId) ||
+    !isNonEmptyString(pack.title)
+  ) {
+    return null;
+  }
+  const parsedAll = Array.isArray(pack.items)
+    ? pack.items
+        .slice(0, MAX_CACHED_ONBOARDING_ITEMS_PER_PACK * 2)
+        .map(parseCachedOnboardingSopItem)
+        .filter((item): item is CachedOnboardingSopItem => item !== null)
+    : [];
+  const items =
+    parsedAll.length <= MAX_CACHED_ONBOARDING_ITEMS_PER_PACK
+      ? parsedAll
+      : [
+          ...parsedAll.filter((item) => item.status !== 'acknowledged'),
+          ...parsedAll.filter((item) => item.status === 'acknowledged'),
+        ]
+          .slice(0, MAX_CACHED_ONBOARDING_ITEMS_PER_PACK)
+          .sort((a, b) => a.position - b.position);
+  const totalItems = parsedAll.length;
+  const requiredItems = parsedAll.filter((i) => i.required).length;
+  const acknowledgedCount = parsedAll.filter((i) => i.status === 'acknowledged').length;
+  const requiredAcknowledgedCount = parsedAll.filter(
+    (i) => i.required && i.status === 'acknowledged',
+  ).length;
+  const outdatedCount = parsedAll.filter((i) => i.status === 'outdated').length;
+  const pendingCount = parsedAll.filter((i) => i.status === 'pending').length;
+  const wasInputTruncated = Array.isArray(pack.items) && pack.items.length > parsedAll.length;
+  const completed =
+    !wasInputTruncated &&
+    (pack.completed !== false) &&
+    parsedAll.every((i) => !i.required || i.status === 'acknowledged');
+  return {
+    assignmentId: pack.assignmentId.trim().slice(0, 128),
+    packId: pack.packId.trim().slice(0, 128),
+    title: truncateText(pack.title, 160),
+    roleLabel: isNonEmptyString(pack.roleLabel) ? truncateText(pack.roleLabel, 80) : null,
+    dueOn: isNonEmptyString(pack.dueOn) ? pack.dueOn.trim().slice(0, 16) : null,
+    totalItems,
+    requiredItems,
+    acknowledgedCount,
+    requiredAcknowledgedCount,
+    outdatedCount,
+    pendingCount,
+    completed,
+    items,
+  };
+}
+
+function parseCachedOnboardingSopAlert(raw: unknown): CachedOnboardingSopAlert | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const alert = raw as Record<string, unknown>;
+  if (
+    !isNonEmptyString(alert.id) ||
+    !isNonEmptyString(alert.packId) ||
+    !isNonEmptyString(alert.packTitle) ||
+    !isNonEmptyString(alert.noteId) ||
+    !isNonEmptyString(alert.noteTitle) ||
+    typeof alert.currentRevision !== 'number' ||
+    !Number.isInteger(alert.currentRevision) ||
+    alert.currentRevision < 1 ||
+    (alert.status !== 'pending' && alert.status !== 'outdated')
+  ) {
+    return null;
+  }
+  return {
+    id: alert.id.trim().slice(0, 160),
+    packId: alert.packId.trim().slice(0, 128),
+    packTitle: truncateText(alert.packTitle, 160),
+    roleLabel: isNonEmptyString(alert.roleLabel) ? truncateText(alert.roleLabel, 80) : null,
+    noteId: alert.noteId.trim().slice(0, 128),
+    noteTitle: truncateText(alert.noteTitle, MAX_TITLE_LEN),
+    currentRevision: alert.currentRevision,
+    required: alert.required !== false,
+    status: alert.status,
+    dueOn: isNonEmptyString(alert.dueOn) ? alert.dueOn.trim().slice(0, 16) : null,
+  };
+}
+
 function sanitizeSnapshot(input: Omit<CachedMyWorkSnapshot, 'v'>): CachedMyWorkSnapshot {
   const todos = input.todos
     .slice(0, MAX_CACHED_TODOS)
@@ -403,6 +571,12 @@ function sanitizeSnapshot(input: Omit<CachedMyWorkSnapshot, 'v'>): CachedMyWorkS
     .slice(0, MAX_CACHED_TASKS)
     .map(parseCachedTask)
     .filter((item): item is CachedMyWorkTask => item !== null);
+  const onboardingPacks = Array.isArray(input.onboardingPacks)
+    ? input.onboardingPacks
+        .slice(0, MAX_CACHED_ONBOARDING_PACKS)
+        .map(parseCachedOnboardingSopPack)
+        .filter((item): item is CachedOnboardingSopPack => item !== null)
+    : undefined;
   return {
     v: CACHE_VERSION,
     serverUrl: input.serverUrl.trim(),
@@ -416,12 +590,15 @@ function sanitizeSnapshot(input: Omit<CachedMyWorkSnapshot, 'v'>): CachedMyWorkS
     tasksTruncated: input.tasksTruncated === true,
     projectsAvailable: input.projectsAvailable === true,
     noSeatHint: input.noSeatHint === true,
+    ...(onboardingPacks !== undefined ? { onboardingPacks } : {}),
   };
 }
 
 function fitSnapshotChunks(snapshot: CachedMyWorkSnapshot): string[] {
   let todoLimit = snapshot.todos.length;
   let taskLimit = snapshot.tasks.length;
+  const allPacks = snapshot.onboardingPacks ?? [];
+  let packLimit = allPacks.length;
   while (true) {
     const json = JSON.stringify({
       todos: snapshot.todos.slice(0, todoLimit),
@@ -429,9 +606,16 @@ function fitSnapshotChunks(snapshot: CachedMyWorkSnapshot): string[] {
       tasksTruncated: snapshot.tasksTruncated || taskLimit < snapshot.tasks.length,
       projectsAvailable: snapshot.projectsAvailable,
       noSeatHint: snapshot.noSeatHint,
+      ...(snapshot.onboardingPacks !== undefined
+        ? { onboardingPacks: allPacks.slice(0, packLimit) }
+        : {}),
     });
     const chunks = splitUtf8Chunks(json, MAX_CHUNK_BYTES);
     if (chunks.length <= MAX_CHUNKS) return chunks;
+    if (packLimit > 0) {
+      packLimit = Math.floor(packLimit / 2);
+      continue;
+    }
     if (taskLimit > 0) {
       taskLimit = Math.floor(taskLimit / 2);
       continue;
@@ -447,6 +631,7 @@ function fitSnapshotChunks(snapshot: CachedMyWorkSnapshot): string[] {
         tasksTruncated: snapshot.tasksTruncated,
         projectsAvailable: snapshot.projectsAvailable,
         noSeatHint: snapshot.noSeatHint,
+        ...(snapshot.onboardingPacks !== undefined ? { onboardingPacks: [] } : {}),
       }),
       MAX_CHUNK_BYTES,
     );
@@ -723,6 +908,12 @@ export function sanitizeProjectAlertsSnapshot(
         .map(parseCachedOverloadAlert)
         .filter((item): item is CachedTeamOverloadAlert => item !== null)
     : [];
+  const onboardingSopAlerts = Array.isArray(input.onboardingSopAlerts)
+    ? input.onboardingSopAlerts
+        .slice(0, MAX_CACHED_ONBOARDING_ALERTS)
+        .map(parseCachedOnboardingSopAlert)
+        .filter((item): item is CachedOnboardingSopAlert => item !== null)
+    : undefined;
   return {
     v: CACHE_VERSION,
     serverUrl: input.serverUrl.trim(),
@@ -738,6 +929,7 @@ export function sanitizeProjectAlertsSnapshot(
     deliverableAlerts,
     retainerAlerts,
     overloadAlerts,
+    ...(onboardingSopAlerts !== undefined ? { onboardingSopAlerts } : {}),
   };
 }
 
@@ -746,6 +938,8 @@ function fitAlertsSnapshotChunks(snapshot: CachedProjectAlertsSnapshot): string[
   let deliverableLimit = snapshot.deliverableAlerts.length;
   let retainerLimit = snapshot.retainerAlerts.length;
   let overloadLimit = snapshot.overloadAlerts.length;
+  const allOnboarding = snapshot.onboardingSopAlerts ?? [];
+  let onboardingLimit = allOnboarding.length;
   while (true) {
     const json = JSON.stringify({
       alertsAvailable: snapshot.alertsAvailable,
@@ -754,16 +948,24 @@ function fitAlertsSnapshotChunks(snapshot: CachedProjectAlertsSnapshot): string[
         todayLimit < snapshot.todayAlerts.length ||
         deliverableLimit < snapshot.deliverableAlerts.length ||
         retainerLimit < snapshot.retainerAlerts.length ||
-        overloadLimit < snapshot.overloadAlerts.length,
+        overloadLimit < snapshot.overloadAlerts.length ||
+        onboardingLimit < allOnboarding.length,
       todayAlerts: snapshot.todayAlerts.slice(0, todayLimit),
       deliverableAlerts: snapshot.deliverableAlerts.slice(0, deliverableLimit),
       retainerAlerts: snapshot.retainerAlerts.slice(0, retainerLimit),
       overloadAlerts: snapshot.overloadAlerts.slice(0, overloadLimit),
+      ...(snapshot.onboardingSopAlerts !== undefined
+        ? { onboardingSopAlerts: allOnboarding.slice(0, onboardingLimit) }
+        : {}),
     });
     const chunks = splitUtf8Chunks(json, MAX_CHUNK_BYTES);
     if (chunks.length <= MAX_CHUNKS) return chunks;
     if (overloadLimit > 0) {
       overloadLimit = Math.floor(overloadLimit / 2);
+      continue;
+    }
+    if (onboardingLimit > 0) {
+      onboardingLimit = Math.floor(onboardingLimit / 2);
       continue;
     }
     if (todayLimit > 0) {
@@ -786,6 +988,7 @@ function fitAlertsSnapshotChunks(snapshot: CachedProjectAlertsSnapshot): string[
         deliverableAlerts: [],
         retainerAlerts: [],
         overloadAlerts: [],
+        ...(snapshot.onboardingSopAlerts !== undefined ? { onboardingSopAlerts: [] } : {}),
       }),
       MAX_CHUNK_BYTES,
     );
@@ -926,6 +1129,12 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
       const tasks = body.tasks
         .map(parseCachedTask)
         .filter((item): item is CachedMyWorkTask => item !== null);
+      const onboardingPacks = Array.isArray(body.onboardingPacks)
+        ? body.onboardingPacks
+            .slice(0, MAX_CACHED_ONBOARDING_PACKS)
+            .map(parseCachedOnboardingSopPack)
+            .filter((item): item is CachedOnboardingSopPack => item !== null)
+        : undefined;
       return {
         v: CACHE_VERSION,
         serverUrl: meta.serverUrl,
@@ -939,6 +1148,7 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         tasksTruncated: body.tasksTruncated === true,
         projectsAvailable: body.projectsAvailable === true,
         noSeatHint: body.noSeatHint === true,
+        ...(onboardingPacks !== undefined ? { onboardingPacks } : {}),
       };
     } catch {
       return null;
@@ -992,6 +1202,9 @@ export function createTeamworkCache(store: KeyValue): TeamworkCache {
         deliverableAlerts: body.deliverableAlerts as CachedProjectDeliverableAlert[],
         retainerAlerts: body.retainerAlerts as CachedProjectRetainerAlert[],
         overloadAlerts: body.overloadAlerts as CachedTeamOverloadAlert[],
+        ...(Array.isArray(body.onboardingSopAlerts)
+          ? { onboardingSopAlerts: body.onboardingSopAlerts as CachedOnboardingSopAlert[] }
+          : {}),
       });
     } catch {
       return null;

@@ -65,6 +65,15 @@ export function draftErrors(draft: Draft): Partial<Record<DraftError, true>> {
   return bad;
 }
 
+// Refresh forecast figures and entered items without invalidating `explain` directly (#10782):
+// `<Explanation>` keys off the deterministic facts fingerprint, so it re-fetches once if and only if figures changed.
+async function invalidateCashForecastData(): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: orpc.financeCashForecast.get.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.financeCashForecast.items.key() }),
+  ]);
+}
+
 function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; item: CashForecastItemView | null; onClose: () => void }) {
   const t = useTranslations('financeCashForecast.items');
   const common = useTranslations('common');
@@ -85,7 +94,7 @@ function ItemDialog({ legalEntityId, item, onClose }: { legalEntityId: string; i
         endDate: draft.recurrence === 'once' || draft.endDate === '' ? null : draft.endDate,
       }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.financeCashForecast.key() });
+      await invalidateCashForecastData();
       toast(t('saved'), 'success');
       onClose();
     },
@@ -191,7 +200,7 @@ export function CashForecastItems({ legalEntityId }: { legalEntityId: string }) 
   const remove = useMutation({
     mutationFn: (id: string) => orpc.financeCashForecast.removeItem.call({ id }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: orpc.financeCashForecast.key() });
+      await invalidateCashForecastData();
       toast(t('removed'), 'success');
     },
   });

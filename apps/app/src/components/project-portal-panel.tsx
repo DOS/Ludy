@@ -19,6 +19,7 @@ import {
   PROJECT_PORTAL_UPDATE_BODY_MAX,
   PROJECT_PORTAL_UPDATE_TITLE_MAX,
   vietnamToday,
+  type NotebookSummary,
   type ProjectPortalAiState,
   type ProjectPortalFeedbackItem,
   type ProjectPortalFeedbackVerdict,
@@ -46,6 +47,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { notesInstalled } from './notes-panel.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
 import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
@@ -121,6 +123,8 @@ export function ProjectPortalPanelView({
   initialAllowedEmailsError = null,
   initialFeedbackFilter = 'all',
   initialResolvingFeedbackId = null,
+  sharedNotebooks,
+  notesAvailable = false,
 }: {
   projectId: string;
   projectStatus: ProjectStatus;
@@ -137,6 +141,8 @@ export function ProjectPortalPanelView({
   initialAllowedEmailsError?: string | null | undefined;
   initialFeedbackFilter?: AdminPortalFeedbackFilter | undefined;
   initialResolvingFeedbackId?: string | null | undefined;
+  sharedNotebooks?: readonly NotebookSummary[] | undefined;
+  notesAvailable?: boolean | undefined;
 }) {
   const t = useTranslations('projects.portal.admin');
   const tPublic = useTranslations('projects.portal.public');
@@ -155,7 +161,11 @@ export function ProjectPortalPanelView({
   const [newShowDueDate, setNewShowDueDate] = useState(true);
   const [newAllowFeedback, setNewAllowFeedback] = useState(false);
   const [newAllowedEmailsText, setNewAllowedEmailsText] = useState('');
+  const [newWikiNotebookId, setNewWikiNotebookId] = useState('');
   const [createEmailError, setCreateEmailError] = useState<string | null>(initialCreateEmailError);
+  const [wikiNotebookDraft, setWikiNotebookDraft] = useState(
+    () => data?.links[0]?.wikiNotebookId ?? '',
+  );
 
   const [allowedEmailsDraft, setAllowedEmailsDraft] = useState('');
   const [allowedEmailsError, setAllowedEmailsError] = useState<string | null>(initialAllowedEmailsError);
@@ -230,6 +240,10 @@ export function ProjectPortalPanelView({
   }, [activeLink?.id, allowedEmailsKey]);
 
   useEffect(() => {
+    setWikiNotebookDraft(activeLink?.wikiNotebookId ?? '');
+  }, [activeLink?.id, activeLink?.wikiNotebookId]);
+
+  useEffect(() => {
     setBrandNameOverride(undefined);
     setBrandAccentOverride(undefined);
     setBrandLogoOverride(undefined);
@@ -271,6 +285,7 @@ export function ProjectPortalPanelView({
         setNewShowDueDate(true);
         setNewAllowFeedback(false);
         setNewAllowedEmailsText('');
+        setNewWikiNotebookId('');
         setCreateEmailError(null);
         setCopied(false);
         const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -290,7 +305,15 @@ export function ProjectPortalPanelView({
           'brandAccent' in vars ||
           'brandLogo' in vars ||
           'hideBrandFooter' in vars;
-        toast(isBrandingUpdate ? t('brandingSavedToast') : t('updatedToast'), 'success');
+        const isWikiGuideUpdate = 'wikiNotebookId' in vars;
+        toast(
+          isBrandingUpdate
+            ? t('brandingSavedToast')
+            : isWikiGuideUpdate
+              ? t('wikiGuideUpdatedToast')
+              : t('updatedToast'),
+          'success',
+        );
       },
     }),
   );
@@ -613,6 +636,7 @@ export function ProjectPortalPanelView({
       showDueDate: newShowDueDate,
       allowClientFeedback: newAllowFeedback,
       ...(parsedEmails.emails.length > 0 ? { allowedEmails: parsedEmails.emails } : {}),
+      ...(newWikiNotebookId ? { wikiNotebookId: newWikiNotebookId } : {}),
     });
   };
 
@@ -1015,6 +1039,62 @@ export function ProjectPortalPanelView({
                       </Button>
                     )}
                   </form>
+
+                  {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0) || Boolean(activeLink?.wikiNotebookId)) && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!activeLink) return;
+                        updateLink.mutate({
+                          portalLinkId: activeLink.id,
+                          wikiNotebookId: wikiNotebookDraft || null,
+                          idempotencyKey: crypto.randomUUID(),
+                        });
+                      }}
+                      className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3"
+                      data-testid="portal-wiki-guide-form"
+                    >
+                      <div className="space-y-0.5">
+                        <Label htmlFor="portal-wiki-guide-select">{t('wikiGuideLabel')}</Label>
+                        <p className="text-xs text-muted-foreground">{t('wikiGuideHint')}</p>
+                      </div>
+                      <NativeSelect
+                        id="portal-wiki-guide-select"
+                        data-testid="portal-wiki-guide-select"
+                        value={wikiNotebookDraft}
+                        disabled={!canMutateActive || updateLink.isPending}
+                        onChange={(e) => setWikiNotebookDraft(e.target.value)}
+                        className="min-h-11 md:min-h-9"
+                      >
+                        <NativeSelectOption value="">{t('wikiGuideNoneOption')}</NativeSelectOption>
+                        {wikiNotebookDraft &&
+                          !(sharedNotebooks ?? []).some((nb) => nb.id === wikiNotebookDraft) && (
+                            <NativeSelectOption value={wikiNotebookDraft}>
+                              {t('wikiGuideUnavailableOption')}
+                            </NativeSelectOption>
+                          )}
+                        {(sharedNotebooks ?? []).map((nb) => (
+                          <NativeSelectOption key={nb.id} value={nb.id}>
+                            {nb.name}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      {(sharedNotebooks?.length ?? 0) === 0 && (
+                        <p className="text-xs text-muted-foreground">{t('wikiGuideNoSharedNotebooks')}</p>
+                      )}
+                      {canMutateActive && (
+                        <Button
+                          type="submit"
+                          variant="outline"
+                          className="min-h-11"
+                          data-testid="portal-save-wiki-guide-btn"
+                          disabled={updateLink.isPending}
+                        >
+                          {t('wikiGuideSaveBtn')}
+                        </Button>
+                      )}
+                    </form>
+                  )}
 
                   <form
                     onSubmit={handleSaveBranding}
@@ -2042,6 +2122,7 @@ export function ProjectPortalPanelView({
           if (!open) {
             createLink.reset();
             setCreateEmailError(null);
+            setNewWikiNotebookId('');
           }
         }}
       >
@@ -2113,6 +2194,26 @@ export function ProjectPortalPanelView({
                 <span>{t('allowClientFeedbackLabel')}</span>
               </label>
             </div>
+            {(notesAvailable || (sharedNotebooks && sharedNotebooks.length > 0)) && (
+              <div className="space-y-1.5">
+                <Label htmlFor="portal-create-wiki-guide">{t('wikiGuideLabel')}</Label>
+                <NativeSelect
+                  id="portal-create-wiki-guide"
+                  data-testid="portal-create-wiki-guide"
+                  value={newWikiNotebookId}
+                  onChange={(e) => setNewWikiNotebookId(e.target.value)}
+                  className="min-h-11"
+                >
+                  <NativeSelectOption value="">{t('wikiGuideNoneOption')}</NativeSelectOption>
+                  {(sharedNotebooks ?? []).map((nb) => (
+                    <NativeSelectOption key={nb.id} value={nb.id}>
+                      {nb.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <p className="text-xs text-muted-foreground">{t('wikiGuideHint')}</p>
+              </div>
+            )}
             {Boolean(createLink.error) && (
               <div data-testid="portal-create-link-error">
                 <ErrorText>{errorMessage(createLink.error)}</ErrorText>
@@ -2126,6 +2227,7 @@ export function ProjectPortalPanelView({
                 onClick={() => {
                   createLink.reset();
                   setCreateEmailError(null);
+                  setNewWikiNotebookId('');
                   setCreateOpen(false);
                 }}
               >
@@ -2402,6 +2504,15 @@ export function ProjectPortalPanel({
   onOpenTask?: ((taskId: string) => void) | undefined;
 }) {
   const query = useQuery(orpc.projects.portal.linkList.queryOptions({ input: { projectId } }));
+  const hasNotes = notesInstalled();
+  const notebooksQuery = useQuery({
+    ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
+    enabled: hasNotes,
+  });
+  const sharedNotebooks = useMemo(
+    () => (notebooksQuery.data?.notebooks ?? []).filter((nb) => nb.visibility === 'org'),
+    [notebooksQuery.data?.notebooks],
+  );
   return (
     <ProjectPortalPanelView
       projectId={projectId}
@@ -2411,6 +2522,8 @@ export function ProjectPortalPanel({
       isPending={query.isPending}
       error={query.error}
       tasks={tasks}
+      sharedNotebooks={sharedNotebooks}
+      notesAvailable={hasNotes}
       onRefresh={() => void query.refetch()}
       onOpenTask={onOpenTask}
       renderFeedbackReplyAssist={({ feedback, onInsertDraft }) => (

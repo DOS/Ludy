@@ -1460,12 +1460,41 @@ function BelowFoldSection({
 
 export type HrEmployeesTab = 'directory' | 'records' | 'approvals' | 'settings';
 
+export function resolveEmployeesTabParam(
+  search: string,
+  fallback: HrEmployeesTab = 'directory',
+): HrEmployeesTab {
+  const params = new URLSearchParams(search);
+  const tab = params.get('tab');
+  if (tab === 'directory' || tab === 'records' || tab === 'approvals' || tab === 'settings') {
+    return tab;
+  }
+  if (tab === 'staff_expenses') {
+    return 'approvals';
+  }
+  return fallback;
+}
+
+export function readsStaffExpensesSection(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get('tab') === 'staff_expenses' || params.get('section') === 'staff_expenses';
+}
+
 export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrEmployeesTab } = {}) {
   const t = useTranslations('hrEmployees');
   const tc = useTranslations('common');
   const f = useFormat();
   const signEnabled = useSignAppEnabled();
-  const [activeTab, setActiveTab] = useState<HrEmployeesTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<HrEmployeesTab>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? resolveEmployeesTabParam(window.location.search, initialTab)
+      : initialTab,
+  );
+  const [scrollToStaffExpenses, setScrollToStaffExpenses] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? readsStaffExpensesSection(window.location.search)
+      : false,
+  );
   const org = useQuery(orpc.org.get.queryOptions());
   const owner = org.data?.role === 'owner';
   const manager = owner || org.data?.role === 'admin';
@@ -1664,7 +1693,9 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
     if (orgResetEpoch.epoch === 0) return;
     skipAutoPromoteIdRef.current = null;
     setPinnedEmployeeId(null);
-  }, [orgResetEpoch.epoch]);
+    setScrollToStaffExpenses(false);
+    setActiveTab(initialTab);
+  }, [orgResetEpoch.epoch, initialTab]);
 
   // Gate quick-tab and sub-panel state strictly on employeePeekOpen (peek.open), never peek.selectedId (#9330).
   useEffect(() => {
@@ -1712,6 +1743,12 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
           contracts: target.openContracts,
           bumpFocus: true,
         });
+      } else {
+        const nextTab = resolveEmployeesTabParam(currentSearch, initialTab);
+        setActiveTab(nextTab);
+        if (readsStaffExpensesSection(currentSearch)) {
+          setScrollToStaffExpenses(true);
+        }
       }
     };
     const unsubscribeRouter =
@@ -1725,7 +1762,28 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         window.removeEventListener('popstate', syncSearch);
       }
     };
-  }, [router, stripSearchParams, openEmployeeDetail, closeEmployeePeek]);
+  }, [router, stripSearchParams, openEmployeeDetail, closeEmployeePeek, initialTab]);
+
+  const effectiveTab: HrEmployeesTab =
+    !manager && (activeTab === 'approvals' || activeTab === 'records') ? 'directory' : activeTab;
+
+  useEffect(() => {
+    if (!scrollToStaffExpenses || !manager || effectiveTab !== 'approvals') return;
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hr-staff-expenses-queue');
+    if (!el) return;
+    setScrollToStaffExpenses(false);
+    if (typeof el.scrollIntoView === 'function') {
+      const reduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    }
+    if (typeof el.focus === 'function') {
+      el.focus({ preventScroll: true });
+    }
+  }, [scrollToStaffExpenses, manager, effectiveTab]);
   const lifecycleCount = allRows.filter((row) => hasRenewalAlert(row)).length;
   const expiringCount = allRows.filter((row) => matchesFocusFilter(row, 'expiring')).length;
   const openRenewal = (employeeId: string, mode?: HrContractRenewalMode) => {
@@ -1806,7 +1864,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
       </StatStrip>
 
       <Tabs
-        value={activeTab}
+        value={effectiveTab}
         onValueChange={(next) => startTransition(() => setActiveTab(next as HrEmployeesTab))}
         className="space-y-6"
         data-testid="hr-employees-tabs"
@@ -2129,7 +2187,11 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             <DependentRequestQueue />
             <HrOnboardingReviewQueue />
             <HrOvertimeReviewQueue />
-            <HrStage6bApprovalQueues entities={entities} />
+            <HrStage6bApprovalQueues
+              key={(org.data?.slug ?? observedSlug) || 'default'}
+              entities={entities}
+              orgSlug={org.data?.slug ?? observedSlug}
+            />
             <HrStage11cAdminQueues signEnabled={signEnabled} entities={entities} orgName={org.data?.name ?? null} />
           </TabsContent>
         )}

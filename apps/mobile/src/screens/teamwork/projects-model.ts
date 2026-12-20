@@ -234,6 +234,7 @@ export function toCachedProjectBoardSnapshot(
       }
       return {
         id: task.id,
+        projectTaskId: task.projectTaskId ?? null,
         taskKey: task.taskKey ?? null,
         title: task.title,
         status: task.status,
@@ -358,6 +359,59 @@ export function applyTaskCommentCountIncrement(
             tasks: board.tasks.map((task) =>
               task.id === taskId ? { ...task, commentCount: task.commentCount + 1 } : task,
             ),
+          },
+    ),
+  };
+}
+
+export interface TaskBoardDetailPatch {
+  projectTaskId?: string | null;
+  due?: string | null;
+  stepsDone?: number;
+  stepsTotal?: number;
+  status?: CachedTaskStatus;
+}
+
+export function applyTaskDetailPatchToSnapshot(
+  snapshot: CachedTeamworkProjectsSnapshot,
+  projectId: string,
+  taskId: string,
+  patch: TaskBoardDetailPatch,
+): CachedTeamworkProjectsSnapshot {
+  let working = snapshot;
+  if (patch.status !== undefined) {
+    working = applyTaskStatusPatchToSnapshot(working, projectId, taskId, patch.status).snapshot;
+  }
+  const hasNonStatusField =
+    patch.projectTaskId !== undefined ||
+    patch.due !== undefined ||
+    patch.stepsDone !== undefined ||
+    patch.stepsTotal !== undefined;
+  if (!hasNonStatusField) return working;
+
+  return {
+    ...working,
+    boards: working.boards.map((board) =>
+      board.projectId !== projectId
+        ? board
+        : {
+            ...board,
+            tasks: board.tasks.map((task) => {
+              if (task.id !== taskId) return task;
+              const nextStepsTotal =
+                patch.stepsTotal !== undefined ? Math.max(0, Math.trunc(patch.stepsTotal)) : task.stepsTotal;
+              const nextStepsDone =
+                patch.stepsDone !== undefined
+                  ? Math.min(Math.max(0, Math.trunc(patch.stepsDone)), nextStepsTotal)
+                  : Math.min(task.stepsDone, nextStepsTotal);
+              return {
+                ...task,
+                ...(patch.projectTaskId !== undefined ? { projectTaskId: patch.projectTaskId } : {}),
+                ...(patch.due !== undefined ? { due: patch.due } : {}),
+                stepsDone: nextStepsDone,
+                stepsTotal: nextStepsTotal,
+              };
+            }),
           },
     ),
   };

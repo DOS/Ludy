@@ -22,6 +22,7 @@ import {
   teamworkBriefCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkPhotoController,
   teamworkProjectsCache,
   teamworkSopCache,
   teamworkTimeQueue,
@@ -91,6 +92,7 @@ export default function App() {
         void teamworkProjectsCache.clear();
         void teamworkSopCache.clear();
         void teamworkCaptureQueue.clear();
+        void teamworkPhotoController.clearAll();
         void teamworkTimeQueue.clear();
       }
       previousScope.current = activeScope;
@@ -112,6 +114,7 @@ export default function App() {
         clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+        clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
         clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });

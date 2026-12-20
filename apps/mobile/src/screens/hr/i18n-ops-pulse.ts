@@ -80,6 +80,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.items.kiosk-anomaly-review': 'Cảnh báo bất thường chấm công kiosk cần rà soát',
   'hr.ops.feed.items.chuyen-can-near-miss': 'Nhân sự sát ngưỡng thưởng chuyên cần trong tháng',
   'hr.ops.feed.items.branch-cost-spike': 'Chi nhánh tăng chi phí lương vượt 20% so với tháng trước',
+  'hr.ops.feed.items.staff-expense-pending': 'Khoản đề nghị hoàn ứng chi phí nhân sự chờ duyệt',
+  'hr.ops.feed.items.petty-cash-cap-warning': 'Hạn mức chi phí định kỳ chi nhánh gần hoặc vượt ngưỡng',
 
   'hr.ops.feed.brief.probationOverdue': '{count} nhân sự đã quá hạn kết thúc thử việc (từ {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} nhân sự sắp kết thúc thử việc (hạn gần nhất {date}).',
@@ -106,6 +108,8 @@ const HR_OPS_PULSE_MESSAGES_VI = {
   'hr.ops.feed.brief.kioskAnomalyReview': 'Ly phát hiện {count} dấu hiệu bất thường chấm công kiosk cần rà soát.',
   'hr.ops.feed.brief.chuyenCanNearMiss': 'Có {count} nhân sự sát ngưỡng thưởng chuyên cần trong tháng cần rà soát trước khi chốt lương.',
   'hr.ops.feed.brief.branchCostSpike': 'Có {count} chi nhánh tăng chi phí lương vượt 20% so với tháng trước cần rà soát.',
+  'hr.ops.feed.brief.staffExpensePending': 'Có {count} khoản đề nghị hoàn ứng chi phí nhân sự đang chờ kiểm tra và phê duyệt.',
+  'hr.ops.feed.brief.pettyCashCapWarning': 'Có {count} nhóm hạn mức chi phí tháng tại chi nhánh đạt từ 80% hoặc vượt ngưỡng cảnh báo.',
 
   'hr.ops.exec.title': 'Nhịp đập Nhân sự & Quỹ lương',
   'hr.ops.exec.subtitle': 'Chỉ số điều hành chuẩn xác theo kỳ lương và biến động nhân sự theo phòng ban.',
@@ -272,6 +276,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.items.kiosk-anomaly-review': 'Kiosk attendance anomalies needing review',
   'hr.ops.feed.items.chuyen-can-near-miss': 'Employees near attendance bonus threshold',
   'hr.ops.feed.items.branch-cost-spike': 'Branches with payroll cost up over 20% MoM',
+  'hr.ops.feed.items.staff-expense-pending': 'Staff expense reimbursement claims awaiting approval',
+  'hr.ops.feed.items.petty-cash-cap-warning': 'Branch petty-cash monthly caps approaching or exceeded',
 
   'hr.ops.feed.brief.probationOverdue': '{count} employee(s) have overdue probation end dates (since {date}).',
   'hr.ops.feed.brief.probationUpcoming': '{count} employee(s) finish probation soon (earliest {date}).',
@@ -298,6 +304,8 @@ const HR_OPS_PULSE_MESSAGES_EN: Record<HrOpsPulseMessageKey, string> = {
   'hr.ops.feed.brief.kioskAnomalyReview': 'Ly flagged {count} kiosk attendance anomaly/anomalies for review.',
   'hr.ops.feed.brief.chuyenCanNearMiss': '{count} employee(s) are near the monthly attendance bonus threshold and need review before payroll close.',
   'hr.ops.feed.brief.branchCostSpike': '{count} branch(es) increased payroll cost by more than 20% month-over-month and need review.',
+  'hr.ops.feed.brief.staffExpensePending': '{count} staff expense claim(s) are waiting for review and approval.',
+  'hr.ops.feed.brief.pettyCashCapWarning': '{count} branch petty-cash cap bucket(s) reached at least 80% or exceeded the monthly warning threshold.',
 
   'hr.ops.exec.title': 'Executive HR & Payroll Pulse',
   'hr.ops.exec.subtitle': 'Deterministic headcount, payroll cost, leave liability, and department metrics.',

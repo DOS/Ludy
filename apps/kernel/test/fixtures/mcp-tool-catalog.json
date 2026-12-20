@@ -2162,6 +2162,25 @@
       "outputSchemaSha256": "484f18ab0ef3ac867c6b6560b438b73dfdef0920a0f5d14ff6d4b2ab4b22650b"
     },
     {
+      "name": "ludy_email_campaign_pause",
+      "module": "email",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "id"
+      ],
+      "required": [
+        "id"
+      ],
+      "inputSchemaSha256": "8cf8c25d8fb571c206df83764b1334e1adc850ccf3c7272ddfc4daeee161fe8c",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
       "name": "ludy_email_campaign_results",
       "module": "email",
       "writeScope": null,
@@ -2336,6 +2355,56 @@
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
       "outputSchemaSha256": "537a95e8fbf9d6b00d219f3e2d5e7147a8c1118eb2f78ab32d7307e4f2f295ef"
+    },
+    {
+      "name": "ludy_email_sequence_draft_propose",
+      "module": "email",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "name",
+        "steps",
+        "stopOnReply",
+        "stopOnUnsubscribe",
+        "topicId",
+        "triggerKind",
+        "utmCampaign",
+        "utmContent",
+        "utmEnabled",
+        "utmMedium",
+        "utmSource"
+      ],
+      "required": [
+        "name",
+        "steps",
+        "topicId"
+      ],
+      "inputSchemaSha256": "08d485d6510f27cbc6112c97791562c2a33e029eaced61b7d82c68cf5218be64",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
+    },
+    {
+      "name": "ludy_email_sequence_pause",
+      "module": "email",
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "id"
+      ],
+      "required": [
+        "id"
+      ],
+      "inputSchemaSha256": "8cf8c25d8fb571c206df83764b1334e1adc850ccf3c7272ddfc4daeee161fe8c",
+      "outputSchemaSha256": "6a2710beeaa48f59a51090fd0cef183c79a1cdfb81024d63db444a755920ade3"
     },
     {
       "name": "ludy_email_sequences",

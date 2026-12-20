@@ -182,10 +182,12 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/notes/wiki/view': { app: 'notes', gate: 'sql', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link view gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_link_view / notebook_share_link_open -> opaque 404)' },
   '/api/notes/wiki/otp/request': { app: 'notes', gate: 'sql', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link OTP request gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_otp_request -> opaque 404)' },
   '/api/notes/wiki/otp/verify': { app: 'notes', gate: 'sql', why: '#10619 (Wave 34D Slice 1 public multi-page Wiki share link OTP verify gated in SQL via ludy_notes.public_page_org + runtime.appEntitled + notebook_share_otp_verify -> opaque 404)' },
-  // #10764 (External Email API v1.2, Step 0): pending Step 1 PR moves these 3 email:read discovery routes from 'pending' to 'sql'.
-  '/api/v1/email/templates': { app: 'email', gate: 'pending', why: '#10764 (External Email API v1.2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_templates_list + entitledTo -> opaque 404)' },
-  '/api/v1/email/templates/:id': { app: 'email', gate: 'pending', why: '#10764 (External Email API v1.2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_template_get + entitledTo -> opaque 404)' },
-  '/api/v1/email/domains': { app: 'email', gate: 'pending', why: '#10764 (External Email API v1.2 Step 0: ludy_kernel.api_key_authenticate + ludy_email.api_v1_domains_list + entitledTo -> opaque 404)' },
+  // #10764 (External Email API v1.2, graduated from Step 0 #10766): all 3 email:read discovery routes gate org_app_on('email') + entitledTo('email') -> opaque 404.
+  '/api/v1/email/templates': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_templates_list + entitledTo -> opaque 404)' },
+  '/api/v1/email/templates/:id': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_template_get + entitledTo -> opaque 404)' },
+  '/api/v1/email/domains': { app: 'email', gate: 'sql', why: '#10764 (External Email API v1.2: ludy_kernel.api_key_authenticate + ludy_email.api_v1_domains_list + entitledTo -> opaque 404)' },
+  // #10803 (Projects Wave 35A Slice 1, Step 0): pending Slice 1 PR moves /api/projects/portal/csat from 'pending' to 'sql'.
+  '/api/projects/portal/csat': { app: 'projects', gate: 'pending', why: '#10803 (Wave 35A Slice 1 Step 0: ludy_projects.public_page_org + runtime.appEntitled + portal_csat_submit gate org_app_on + entitlement -> opaque 404)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

@@ -56,7 +56,8 @@ import type { ActiveSmartFilter, SmartFilterFormValue } from '../components/my-w
 import { MY_WORK_LIST_COLOR_DOT, MyWorkToolbar, type MyWorkTab } from '../components/my-work/my-work-toolbar.tsx';
 import { MyWorkInlineDuePopover, MyWorkInlinePriorityPopover } from '../components/my-work/my-work-inline-popovers.tsx';
 import { OverdueReschedulePopover } from '../components/my-work/overdue-reschedule-popover.tsx';
-import { refreshNotes } from '../components/notes-panel.tsx';
+import { notesInstalled, refreshNotes } from '../components/notes-panel.tsx';
+import { MyOnboardingSopCard } from '../components/notes/my-onboarding-sop-card.tsx';
 import { TimeInput } from '../components/time-input.tsx';
 import { TodoPriorityCheckbox } from '../components/todo-priority-checkbox.tsx';
 import { Empty, ErrorText, ListSkeleton } from '../components/ui.tsx';
@@ -4049,6 +4050,9 @@ export function MyWorkPage() {
                 </Link>
               </AlertDescription>
             </Alert>
+          )}
+          {notesInstalled() && role !== 'viewer' && (
+            <MyOnboardingSopCard slug={slug} role={role} />
           )}
           {view === 'upcoming' && (
             <MyWorkDayStrip

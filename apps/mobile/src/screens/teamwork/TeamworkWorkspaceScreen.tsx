@@ -8,12 +8,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ActivityIndicator, AppState, Text, View } from 'react-native';
 import type { TeamworkDeepLinkRoute } from '../../push/deep-link.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
+import type { CapturedReceiptAsset } from '../../platform/media.ts';
 import {
   clientFor,
   session,
   t,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkPhotoController,
   teamworkProjectsCache,
   teamworkSopCache,
   teamworkTimeQueue,
@@ -35,6 +37,9 @@ import type {
   CachedProjectAlertsSnapshot,
 } from './cache.ts';
 import {
+  acknowledgeOnboardingSopOnServer,
+  applyOnboardingSopAcknowledgedToAlertsSnapshot,
+  applyOnboardingSopAcknowledgedToMyWorkSnapshot,
   applyTodoCompletedToSnapshot,
   applyTodoRescheduledToSnapshot,
   canUseTeamwork,
@@ -42,6 +47,7 @@ import {
   countProjectAlerts,
   groupMyWorkItems,
   isOrgManagerRole,
+  loadMyOnboardingPacksFromServer,
   loadMyWorkFromServer,
   loadProjectAlertsFromServer,
   rescheduleMyWorkTodo,
@@ -64,6 +70,7 @@ import type {
 } from './projects-cache.ts';
 import {
   applyTaskCommentCountIncrement,
+  applyTaskDetailPatchToSnapshot,
   applyTaskStatusPatchToSnapshot,
   commentOnProjectTaskOnServer,
   computeToggleTaskStatus,
@@ -77,7 +84,25 @@ import {
   toCachedProjectBoardSnapshot,
   toCachedProjectsListSnapshot,
   type ProjectTaskCommentItem,
+  type TaskBoardDetailPatch,
 } from './projects-model.ts';
+import type { QueuedTaskPhotoItem } from './photo-queue.ts';
+import { TaskDetailSheet } from './TaskDetailSheet.tsx';
+import type { EnqueueTaskPhotoControllerResult } from './task-photo-uploader.ts';
+import {
+  appendChecklistStep,
+  buildOfflineTaskDetail,
+  countChecklistProgress,
+  deleteTaskAttachmentOnServer,
+  dueYmdToIsoDatetime,
+  loadTaskDetailFromServer,
+  toggleChecklistStep,
+  updateTaskChecklistOnServer,
+  updateTaskDueOnServer,
+  updateTaskStatusFromDetailOnServer,
+  type TaskAttachmentItem,
+  type TaskDetailData,
+} from './task-detail-model.ts';
 import {
   MAX_OFFLINE_CAPTURE_ITEMS,
   flushTeamworkCaptureQueue,
@@ -156,6 +181,8 @@ export interface TeamworkWorkspaceScreenProps {
   renderDailyBriefSlot?: (context: { alertCount: number; pendingSyncCount: number }) => ReactNode;
   /** Extension slot reserved for Wave 34C Slice 3 project catch-up header card; core works 100% when omitted. */
   renderProjectCatchupSlot?: ((context: ProjectCatchupSlotContext) => ReactNode) | undefined;
+  /** Optional header action slot reserved for Wave 35C Slice 3; core works 100% when omitted. */
+  renderHeaderActionSlot?: ((context: ProjectCatchupSlotContext) => ReactNode) | undefined;
 }
 
 export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
@@ -178,6 +205,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     dailyBriefSlot,
     renderDailyBriefSlot,
     renderProjectCatchupSlot,
+    renderHeaderActionSlot,
   } = props;
   const palette = usePalette();
   const qc = useQueryClient();
@@ -190,6 +218,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [activeProjectFilterId, setActiveProjectFilterId] = useState<string | null>(null);
   const [cachedSnapshot, setCachedSnapshot] = useState<CachedMyWorkSnapshot | null>(null);
   const [cachedAlerts, setCachedAlerts] = useState<CachedProjectAlertsSnapshot | null>(null);
+  const cachedSnapshotRef = useRef<CachedMyWorkSnapshot | null>(null);
+  cachedSnapshotRef.current = cachedSnapshot;
+  const cachedAlertsRef = useRef<CachedProjectAlertsSnapshot | null>(null);
+  cachedAlertsRef.current = cachedAlerts;
   const [projectsSnapshot, setProjectsSnapshot] = useState<CachedTeamworkProjectsSnapshot | null>(
     null,
   );
@@ -217,14 +249,35 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [completingTodoId, setCompletingTodoId] = useState<string | null>(null);
   const [reschedulingTodoId, setReschedulingTodoId] = useState<string | null>(null);
+  const [acknowledgingSopKey, setAcknowledgingSopKey] = useState<string | null>(null);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [myWorkFeedback, setMyWorkFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [alertsFeedback, setAlertsFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
   const [activeTimer, setActiveTimer] = useState<PersistedActiveTimer | null>(null);
   const [queuedTimeOps, setQueuedTimeOps] = useState<QueuedTimeOperation[]>([]);
+  const [queuedTaskPhotos, setQueuedTaskPhotos] = useState<QueuedTaskPhotoItem[]>([]);
+  const [syncingTaskPhotos, setSyncingTaskPhotos] = useState(false);
+  const [selectedTaskTarget, setSelectedTaskTarget] = useState<{
+    projectId: string;
+    projectName: string;
+    task: CachedProjectBoardTask;
+    canWrite: boolean;
+  } | null>(null);
+  const [taskDetailData, setTaskDetailData] = useState<TaskDetailData | null>(null);
+  const [taskDetailLoading, setTaskDetailLoading] = useState(false);
+  const [taskDetailRefreshing, setTaskDetailRefreshing] = useState(false);
+  const [taskDetailError, setTaskDetailError] = useState<string | null>(null);
+  const [taskDetailNeedsMfa, setTaskDetailNeedsMfa] = useState(false);
+  const [taskDetailConflict, setTaskDetailConflict] = useState(false);
+  const [savingTaskChecklist, setSavingTaskChecklist] = useState(false);
+  const [savingTaskDue, setSavingTaskDue] = useState(false);
+  const [savingTaskStatus, setSavingTaskStatus] = useState(false);
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState<string | null>(null);
+  const [taskDetailFeedback, setTaskDetailFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [startingTimer, setStartingTimer] = useState(false);
   const [stoppingTimer, setStoppingTimer] = useState(false);
   const [submittingTimeLog, setSubmittingTimeLog] = useState(false);
@@ -247,6 +300,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   activeTimerRef.current = activeTimer;
   const queuedTimeOpsRef = useRef<QueuedTimeOperation[]>(queuedTimeOps);
   queuedTimeOpsRef.current = queuedTimeOps;
+  const queuedTaskPhotosRef = useRef<QueuedTaskPhotoItem[]>(queuedTaskPhotos);
+  queuedTaskPhotosRef.current = queuedTaskPhotos;
+  const selectedTaskTargetRef = useRef(selectedTaskTarget);
+  selectedTaskTargetRef.current = selectedTaskTarget;
+  const taskDetailDataRef = useRef<TaskDetailData | null>(taskDetailData);
+  taskDetailDataRef.current = taskDetailData;
+  const taskDetailLoadSeqRef = useRef(0);
+  const taskDetailLoadingRef = useRef(false);
+  taskDetailLoadingRef.current = taskDetailLoading;
+  const taskDetailRefreshingRef = useRef(false);
+  taskDetailRefreshingRef.current = taskDetailRefreshing;
+  const taskDetailNeedsMfaRef = useRef(false);
+  taskDetailNeedsMfaRef.current = taskDetailNeedsMfa;
+  const savingTaskChecklistRef = useRef(false);
+  const savingTaskDueRef = useRef(false);
+  const savingTaskStatusRef = useRef(false);
+  const deletingAttachmentRef = useRef(false);
   const startingTimerRef = useRef(false);
   const stoppingTimerRef = useRef(false);
   const submittingTimeLogRef = useRef(false);
@@ -308,10 +378,34 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setLoadingCommentsTaskIds(new Set());
       setCommentsErrorByTaskId({});
       setProjectsFeedback(null);
+      setMyWorkFeedback(null);
+      setAlertsFeedback(null);
+      setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
       setTimerConflict(null);
       setTimeFeedback(null);
+      setSelectedTaskTarget(null);
+      setTaskDetailData(null);
+      setTaskDetailLoading(false);
+      setTaskDetailRefreshing(false);
+      setTaskDetailError(null);
+      setTaskDetailNeedsMfa(false);
+      setTaskDetailConflict(false);
+      setSavingTaskChecklist(false);
+      setSavingTaskDue(false);
+      setSavingTaskStatus(false);
+      setDeletingAttachmentId(null);
+      setTaskDetailFeedback(null);
+      setSyncingTaskPhotos(false);
+      taskDetailLoadSeqRef.current += 1;
+      taskDetailLoadingRef.current = false;
+      taskDetailRefreshingRef.current = false;
+      taskDetailNeedsMfaRef.current = false;
+      savingTaskChecklistRef.current = false;
+      savingTaskDueRef.current = false;
+      savingTaskStatusRef.current = false;
+      deletingAttachmentRef.current = false;
       startingTimerRef.current = false;
       stoppingTimerRef.current = false;
       submittingTimeLogRef.current = false;
@@ -324,6 +418,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     setQueuedItems([]);
     setActiveTimer(null);
     setQueuedTimeOps([]);
+    setQueuedTaskPhotos([]);
     onPendingCountChangeRef.current?.(0);
 
     if (!allowed || !userId) {
@@ -393,6 +488,14 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               userId,
             })
           : { activeTimer: null, items: [] };
+        const loadedTaskPhotos = resolvedOrg
+          ? await teamworkPhotoController.load({
+              serverUrl,
+              orgId: resolvedOrg,
+              orgSlug,
+              userId,
+            })
+          : [];
 
         if (cancelled) return;
         setVerifiedOrgId(resolvedOrg);
@@ -420,7 +523,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setQueuedItems(loadedQueue);
         setActiveTimer(loadedTimeState.activeTimer);
         setQueuedTimeOps(loadedTimeState.items);
-        onPendingCountChangeRef.current?.(loadedQueue.length + loadedTimeState.items.length);
+        setQueuedTaskPhotos(loadedTaskPhotos);
+        onPendingCountChangeRef.current?.(
+          loadedQueue.length + loadedTimeState.items.length + loadedTaskPhotos.length,
+        );
       } finally {
         if (!cancelled) setHydratingLocal(false);
       }
@@ -440,6 +546,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setSubTab(resolved.subTab);
       if (resolved.subTab === 'projects') {
         setSelectedProjectId(resolved.projectId);
+        setSelectedTaskTarget(null);
         setActiveProjectFilterId(null);
       } else if (resolved.subTab === 'sop') {
         setSelectedSopNoteId(resolved.noteId);
@@ -533,11 +640,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     retry: false,
     queryFn: async () => {
       const startEpoch = teamworkCache.epoch();
-      const outcome = await loadMyWorkFromServer({
-        client,
-        timeZone,
-        onKernelError: (err) => void session.reportKernelError(err),
-      });
+      const [outcome, onboardingOutcome] = await Promise.all([
+        loadMyWorkFromServer({
+          client,
+          timeZone,
+          onKernelError: (err) => void session.reportKernelError(err),
+        }),
+        loadMyOnboardingPacksFromServer({
+          client,
+          onKernelError: (err) => void session.reportKernelError(err),
+        }),
+      ]);
       if (!outcome.ok) {
         if (
           orgId &&
@@ -552,6 +665,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return outcome;
       }
       if (orgId && userId && isScopeStillActive()) {
+        const isPermanentOnboardingError =
+          !onboardingOutcome.ok &&
+          (onboardingOutcome.kind === 'forbidden' ||
+            onboardingOutcome.kind === 'module-disabled' ||
+            onboardingOutcome.kind === 'auth');
+        const prevScopedSnapshot =
+          cachedSnapshotRef.current &&
+          cachedSnapshotRef.current.serverUrl === serverUrl &&
+          cachedSnapshotRef.current.orgId === orgId &&
+          cachedSnapshotRef.current.userId === userId
+            ? cachedSnapshotRef.current
+            : null;
+        const resolvedOnboardingPacks = onboardingOutcome.ok
+          ? onboardingOutcome.value
+          : !isPermanentOnboardingError
+            ? prevScopedSnapshot?.onboardingPacks
+            : undefined;
         const snapshotData = toCachedMyWorkSnapshot({
           serverUrl,
           orgId,
@@ -560,6 +690,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           timeZone,
           savedAt: Date.now(),
           data: outcome.value,
+          ...(resolvedOnboardingPacks !== undefined ? { onboardingPacks: resolvedOnboardingPacks } : {}),
         });
         setCachedSnapshot({ v: 1, ...snapshotData });
         setTodayIso(todayIsoInTimeZone(timeZone));
@@ -605,7 +736,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return outcome;
       }
       if (isScopeStillActive()) {
-        setCachedAlerts(outcome.value);
+        const prevScopedAlerts =
+          cachedAlertsRef.current &&
+          cachedAlertsRef.current.serverUrl === serverUrl &&
+          cachedAlertsRef.current.orgId === orgId &&
+          cachedAlertsRef.current.userId === userId
+            ? cachedAlertsRef.current
+            : null;
+        const mergedAlerts =
+          outcome.partial &&
+          outcome.value.onboardingSopAlerts === undefined &&
+          prevScopedAlerts?.onboardingSopAlerts !== undefined
+            ? {
+                ...outcome.value,
+                onboardingSopAlerts: prevScopedAlerts.onboardingSopAlerts,
+              }
+            : outcome.value;
+        setCachedAlerts(mergedAlerts);
         if (!outcome.partial) {
           const { v: _version, ...withoutVersion } = outcome.value;
           try {
@@ -934,11 +1081,59 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     },
   });
 
-  // Sync combined pending offline count (quick capture + time tracking) to parent tab badge.
-  const totalPendingSyncCount = queuedItems.length + queuedTimeOps.length;
+  // Sync combined pending offline count (quick capture + time tracking + field photo queue) to parent tab badge.
+  const totalPendingSyncCount =
+    queuedItems.length + queuedTimeOps.length + queuedTaskPhotos.length;
   useEffect(() => {
     onPendingCountChangeRef.current?.(totalPendingSyncCount);
   }, [totalPendingSyncCount]);
+
+  // Keep queuedTaskPhotos and currently open task attachments live with controller events.
+  useEffect(() => {
+    if (!allowed || !queueScope) return;
+    let cancelled = false;
+    const unsubQueue = teamworkPhotoController.subscribe(() => {
+      void teamworkPhotoController.load(queueScope).then((items) => {
+        if (!cancelled && isScopeStillActive()) {
+          setQueuedTaskPhotos(items);
+        }
+      });
+    });
+    const unsubUploaded = teamworkPhotoController.subscribeUploaded((event) => {
+      if (cancelled || !isScopeStillActive()) return;
+      const openTarget = selectedTaskTargetRef.current;
+      if (
+        openTarget &&
+        openTarget.projectId === event.projectId &&
+        openTarget.task.id === event.taskId
+      ) {
+        setTaskDetailData((prev) => {
+          if (!prev || prev.taskId !== event.taskId) return prev;
+          const exists = prev.attachments.some((att) => att.id === event.attachment.id);
+          return {
+            ...prev,
+            projectTaskId: prev.projectTaskId ?? event.attachment.projectTaskId,
+            attachments: exists ? prev.attachments : [event.attachment, ...prev.attachments],
+          };
+        });
+        setTaskDetailFeedback({
+          tone: 'info',
+          text: event.reconciledDuplicate
+            ? t('teamwork.photoQueue.feedbackReconciled', {
+                filename: event.attachment.filename,
+              })
+            : t('teamwork.photoQueue.feedbackUploaded', {
+                filename: event.attachment.filename,
+              }),
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubQueue();
+      unsubUploaded();
+    };
+  }, [allowed, queueScope, isScopeStillActive]);
 
   // Cross-week active timer probe: only runs when current week's weeklyGrid reports runningCount === 0
   // and we know an accessible projectId to query `projects.timeSummary` (limit 1).
@@ -1236,12 +1431,33 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const runTaskPhotoDrain = useCallback(
+    async (options: { force: boolean }) => {
+      if (!allowed || isReadOnly || !effectiveOrgId || !userId || !queueScope) return;
+      setSyncingTaskPhotos(true);
+      try {
+        const result = await teamworkPhotoController.drain(queueScope, {
+          force: options.force,
+          isOffline: isReadOnly,
+          isReadOnly,
+        });
+        if (!isScopeStillActive() || result.stoppedReason === 'stale-session') return;
+        setQueuedTaskPhotos(result.items);
+      } finally {
+        if (isScopeStillActive()) {
+          setSyncingTaskPhotos(false);
+        }
+      }
+    },
+    [allowed, isReadOnly, effectiveOrgId, userId, queueScope, isScopeStillActive],
+  );
+
   // Keep a ref to latest queued items so AppState listeners and one-shot reconnect flushes never loop.
   const queuedItemsRef = useRef<QueuedTeamworkCaptureItem[]>(queuedItems);
   queuedItemsRef.current = queuedItems;
   const submittingRef = useRef(false);
 
-  // Auto-flush pending captures once per online scope hydration or when transitioning from offline/read-only to online.
+  // Auto-flush pending captures, time ops, and field photos once per online scope hydration or when transitioning from offline/read-only to online.
   const wasReadOnlyRef = useRef(isReadOnly);
   const autoFlushedScopeRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1255,7 +1471,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const scopeToken = `${serverUrl}|${effectiveOrgId}|${orgSlug}|${userId}`;
     const pendingItems = queuedItemsRef.current;
     const pendingTimeOps = queuedTimeOpsRef.current;
-    if (pendingItems.length === 0 && pendingTimeOps.length === 0) {
+    const pendingPhotos = queuedTaskPhotosRef.current;
+    if (pendingItems.length === 0 && pendingTimeOps.length === 0 && pendingPhotos.length === 0) {
       autoFlushedScopeRef.current = scopeToken;
       return;
     }
@@ -1271,6 +1488,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (pendingTimeOps.length > 0 && (transitionedOnline || hasPendingTime)) {
       void runTimeQueueFlush({ forceRetry: transitionedOnline, showFeedback: false });
     }
+    const hasPendingPhotos = pendingPhotos.some((item) => item.status === 'queued');
+    if (pendingPhotos.length > 0 && (transitionedOnline || hasPendingPhotos)) {
+      void runTaskPhotoDrain({ force: transitionedOnline });
+    }
   }, [
     allowed,
     isReadOnly,
@@ -1281,6 +1502,38 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     hydratingLocal,
     runQueueFlush,
     runTimeQueueFlush,
+    runTaskPhotoDrain,
+  ]);
+
+  // Schedule automatic retry when transient field photo failures back off while online.
+  useEffect(() => {
+    if (!allowed || isReadOnly || !effectiveOrgId || !userId || hydratingLocal || syncingTaskPhotos) {
+      return;
+    }
+    let earliestRetryAt: number | null = null;
+    for (const photo of queuedTaskPhotos) {
+      if (photo.status !== 'queued' || !photo.retryable || photo.nextRetryAt === null) continue;
+      if (earliestRetryAt === null || photo.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = photo.nextRetryAt;
+      }
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, earliestRetryAt - Date.now() + 50);
+    const timer = setTimeout(() => {
+      if (!isScopeStillActive()) return;
+      void runTaskPhotoDrain({ force: false });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    allowed,
+    isReadOnly,
+    effectiveOrgId,
+    userId,
+    hydratingLocal,
+    syncingTaskPhotos,
+    queuedTaskPhotos,
+    isScopeStillActive,
+    runTaskPhotoDrain,
   ]);
 
   // Schedule automatic retry when transient failures (e.g., HTTP 429/503) back off while online.
@@ -1342,6 +1595,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       if (queuedTimeOpsRef.current.some((item) => item.status === 'pending')) {
         void runTimeQueueFlush({ forceRetry: false, showFeedback: false });
       }
+      if (queuedTaskPhotosRef.current.some((item) => item.status === 'queued')) {
+        void runTaskPhotoDrain({ force: false });
+      }
     });
     return () => subscription.remove();
   }, [
@@ -1351,6 +1607,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     userId,
     runQueueFlush,
     runTimeQueueFlush,
+    runTaskPhotoDrain,
     timeZone,
     qc,
     myWorkQueryKey,
@@ -1383,12 +1640,32 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         );
         return;
       }
+      const hadTaskDetailMfa = taskDetailNeedsMfaRef.current;
+      if (hadTaskDetailMfa) {
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        if (selectedTaskTargetRef.current) {
+          setTaskDetailFeedback({
+            tone: 'info',
+            text: t('teamwork.taskDetail.mfaVerifiedRetryHint'),
+          });
+        }
+      }
       await Promise.all([
         myWorkQuery.refetch(),
         alertsQuery.refetch(),
         weeklyTimesheetQuery.refetch(),
         ...(subTab === 'projects' || timeLogOpen ? [projectsListQuery.refetch()] : []),
         ...(subTab === 'projects' && selectedProjectId ? [projectBoardQuery.refetch()] : []),
+        ...(subTab === 'projects' && selectedTaskTargetRef.current
+          ? [
+              loadSelectedTaskDetail(selectedTaskTargetRef.current, {
+                isRefresh: true,
+                preserveFeedback: hadTaskDetailMfa,
+              }),
+            ]
+          : []),
         ...(subTab === 'sop' ? [sopListQuery.refetch()] : []),
         ...(subTab === 'sop' && selectedSopNoteId ? [sopDocQuery.refetch()] : []),
       ]);
@@ -1397,6 +1674,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       if (queuedTimeOps.length > 0) {
         await runTimeQueueFlush({ forceRetry: true, showFeedback: true });
+      }
+      if (queuedTaskPhotosRef.current.length > 0) {
+        await runTaskPhotoDrain({ force: true });
       }
     } finally {
       setVerifyingMfa(false);
@@ -1453,6 +1733,88 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       void myWorkQuery.refetch();
     } finally {
       setCompletingTodoId(null);
+    }
+  }
+
+  async function handleAcknowledgeOnboardingSop(item: {
+    noteId: string;
+    title: string;
+    currentRevision: number;
+  }) {
+    if (isReadOnly || !orgId || !userId) {
+      const msg: TeamworkFeedbackBanner = {
+        tone: 'warn',
+        text: t('teamwork.onboarding.feedbackOffline'),
+      };
+      setMyWorkFeedback(msg);
+      setAlertsFeedback(msg);
+      return;
+    }
+    if (acknowledgingSopKey !== null) return;
+    const key = `${item.noteId}:${item.currentRevision}`;
+    setAcknowledgingSopKey(key);
+    setMyWorkFeedback(null);
+    setAlertsFeedback(null);
+    const startEpoch = teamworkCache.epoch();
+    const startAlertsEpoch = teamworkCache.alertsEpoch();
+    try {
+      const outcome = await acknowledgeOnboardingSopOnServer({
+        client,
+        noteId: item.noteId,
+        revision: item.currentRevision,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return;
+      if (!outcome.ok) {
+        const msg: TeamworkFeedbackBanner =
+          outcome.kind === 'offline'
+            ? { tone: 'warn', text: t('teamwork.onboarding.feedbackOffline') }
+            : outcome.kind === 'mfa'
+              ? { tone: 'danger', text: t('teamwork.error.mfa') }
+              : { tone: 'danger', text: t('teamwork.onboarding.feedbackFailed') };
+        setMyWorkFeedback(msg);
+        setAlertsFeedback(msg);
+        return;
+      }
+
+      const ackedRev = outcome.value.acknowledgedRevision;
+      const latestSnapshot = cachedSnapshotRef.current;
+      if (latestSnapshot) {
+        const nextSnap = applyOnboardingSopAcknowledgedToMyWorkSnapshot(
+          latestSnapshot,
+          item.noteId,
+          ackedRev,
+        );
+        cachedSnapshotRef.current = nextSnap;
+        setCachedSnapshot(nextSnap);
+        const { v: _version, ...withoutVersion } = nextSnap;
+        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch }).catch(() => undefined);
+      }
+      const latestAlerts = cachedAlertsRef.current;
+      if (latestAlerts) {
+        const nextAlerts = applyOnboardingSopAcknowledgedToAlertsSnapshot(
+          latestAlerts,
+          item.noteId,
+          ackedRev,
+        );
+        cachedAlertsRef.current = nextAlerts;
+        setCachedAlerts(nextAlerts);
+        const { v: _version, ...withoutVersion } = nextAlerts;
+        void teamworkCache
+          .saveAlerts(withoutVersion, { expectedEpoch: startAlertsEpoch })
+          .catch(() => undefined);
+      }
+
+      const okMsg: TeamworkFeedbackBanner = {
+        tone: 'info',
+        text: t('teamwork.onboarding.feedbackAcked', { title: item.title }),
+      };
+      setMyWorkFeedback(okMsg);
+      setAlertsFeedback(okMsg);
+      void myWorkQuery.refetch();
+      void alertsQuery.refetch();
+    } finally {
+      setAcknowledgingSopKey((cur) => (cur === key ? null : cur));
     }
   }
 
@@ -2780,6 +3142,707 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     onAlertCountChange?.(alertCount);
   }, [alertCount, onAlertCountChange]);
 
+  const pendingPhotoCountByTaskId = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    for (const item of queuedTaskPhotos) {
+      counts[item.taskId] = (counts[item.taskId] ?? 0) + 1;
+    }
+    return counts;
+  }, [queuedTaskPhotos]);
+
+  const selectedTaskQueuedPhotos = useMemo(() => {
+    if (!selectedTaskTarget) return [];
+    return queuedTaskPhotos.filter(
+      (item) =>
+        item.projectId === selectedTaskTarget.projectId &&
+        item.taskId === selectedTaskTarget.task.id,
+    );
+  }, [queuedTaskPhotos, selectedTaskTarget]);
+
+  const patchBoardCacheForTask = useCallback(
+    (projectId: string, taskId: string, patch: TaskBoardDetailPatch) => {
+      const startEpoch = teamworkProjectsCache.epoch();
+      const prevSnap = projectsSnapshotRef.current;
+      if (prevSnap) {
+        const nextSnap = applyTaskDetailPatchToSnapshot(prevSnap, projectId, taskId, patch);
+        projectsSnapshotRef.current = nextSnap;
+        setProjectsSnapshot(nextSnap);
+        const updatedBoard = nextSnap.boards.find((b) => b.projectId === projectId);
+        if (updatedBoard && effectiveOrgId && userId) {
+          void teamworkProjectsCache
+            .saveBoard(
+              { serverUrl, orgId: effectiveOrgId, orgSlug, userId },
+              updatedBoard,
+              { expectedEpoch: startEpoch },
+            )
+            .catch(() => undefined);
+        }
+      }
+      if (!isReadOnly) {
+        void qc.invalidateQueries({ queryKey: projectBoardQueryKey });
+        void qc.invalidateQueries({ queryKey: projectsListQueryKey });
+        void qc.invalidateQueries({ queryKey: myWorkQueryKey });
+      }
+    },
+    [
+      effectiveOrgId,
+      userId,
+      serverUrl,
+      orgSlug,
+      isReadOnly,
+      qc,
+      projectBoardQueryKey,
+      projectsListQueryKey,
+      myWorkQueryKey,
+    ],
+  );
+
+  const isTaskDetailWriteInFlight = useCallback(
+    () =>
+      savingTaskChecklistRef.current ||
+      savingTaskDueRef.current ||
+      savingTaskStatusRef.current ||
+      deletingAttachmentRef.current,
+    [],
+  );
+
+  const loadSelectedTaskDetail = useCallback(
+    async (
+      target: {
+        projectId: string;
+        projectName: string;
+        task: CachedProjectBoardTask;
+        canWrite: boolean;
+      },
+      options?: { isRefresh?: boolean; preserveFeedback?: boolean; bypassWriteLock?: boolean },
+    ) => {
+      if (!options?.bypassWriteLock && isTaskDetailWriteInFlight()) {
+        return;
+      }
+      const seq = taskDetailLoadSeqRef.current + 1;
+      taskDetailLoadSeqRef.current = seq;
+      if (!options?.preserveFeedback) {
+        setTaskDetailFeedback(null);
+      }
+      setTaskDetailError(null);
+      taskDetailNeedsMfaRef.current = false;
+      setTaskDetailNeedsMfa(false);
+
+      if (isReadOnly || !orgId || !userId) {
+        taskDetailLoadingRef.current = false;
+        taskDetailRefreshingRef.current = false;
+        setTaskDetailLoading(false);
+        setTaskDetailRefreshing(false);
+        setTaskDetailConflict(false);
+        setTaskDetailData((prev) =>
+          prev && prev.taskId === target.task.id
+            ? { ...prev, fromOfflineCache: true }
+            : buildOfflineTaskDetail(target.projectId, target.task),
+        );
+        return;
+      }
+
+      if (options?.isRefresh) {
+        taskDetailRefreshingRef.current = true;
+        setTaskDetailRefreshing(true);
+      } else {
+        taskDetailLoadingRef.current = true;
+        setTaskDetailLoading(true);
+      }
+
+      try {
+        const outcome = await loadTaskDetailFromServer({
+          client,
+          role,
+          projectId: target.projectId,
+          taskId: target.task.id,
+          cachedTask: target.task,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || taskDetailLoadSeqRef.current !== seq) return;
+
+        if (!outcome.ok) {
+          if (outcome.kind === 'offline') {
+            setTaskDetailData((prev) =>
+              prev && prev.taskId === target.task.id
+                ? { ...prev, fromOfflineCache: true }
+                : buildOfflineTaskDetail(target.projectId, target.task),
+            );
+            setTaskDetailError(null);
+            taskDetailNeedsMfaRef.current = false;
+            setTaskDetailNeedsMfa(false);
+          } else {
+            taskDetailNeedsMfaRef.current = outcome.kind === 'mfa';
+            setTaskDetailNeedsMfa(outcome.kind === 'mfa');
+            setTaskDetailError(
+              outcome.kind === 'not-found'
+                ? t('teamwork.taskDetail.notFound')
+                : outcome.kind === 'mfa'
+                  ? t('teamwork.error.mfa')
+                  : outcome.kind === 'forbidden'
+                    ? t('teamwork.error.forbidden')
+                    : outcome.kind === 'auth'
+                      ? t('teamwork.error.auth')
+                      : t('teamwork.taskDetail.loadError'),
+            );
+          }
+          return;
+        }
+
+        setTaskDetailConflict(false);
+        setTaskDetailError(null);
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailData(outcome.value);
+
+        const progress = countChecklistProgress(outcome.value.checklist);
+        if (
+          (outcome.value.projectTaskId &&
+            outcome.value.projectTaskId !== target.task.projectTaskId) ||
+          outcome.value.status !== target.task.status ||
+          outcome.value.due !== target.task.due ||
+          progress.done !== target.task.stepsDone ||
+          progress.total !== target.task.stepsTotal
+        ) {
+          patchBoardCacheForTask(target.projectId, target.task.id, {
+            projectTaskId: outcome.value.projectTaskId,
+            status: outcome.value.status,
+            due: outcome.value.due,
+            stepsDone: progress.done,
+            stepsTotal: progress.total,
+          });
+        }
+      } finally {
+        if (taskDetailLoadSeqRef.current === seq) {
+          taskDetailLoadingRef.current = false;
+          taskDetailRefreshingRef.current = false;
+          setTaskDetailLoading(false);
+          setTaskDetailRefreshing(false);
+        }
+      }
+    },
+    [
+      isTaskDetailWriteInFlight,
+      isReadOnly,
+      orgId,
+      userId,
+      client,
+      role,
+      isScopeStillActive,
+      patchBoardCacheForTask,
+    ],
+  );
+
+  const handleOpenTaskDetail = useCallback(
+    (
+      projectId: string,
+      projectName: string,
+      task: CachedProjectBoardTask,
+      canWrite: boolean,
+    ) => {
+      const target = { projectId, projectName, task, canWrite };
+      setSelectedTaskTarget(target);
+      setTaskDetailConflict(false);
+      setTaskDetailError(null);
+      setTaskDetailNeedsMfa(false);
+      setTaskDetailFeedback(null);
+      setTaskDetailData(buildOfflineTaskDetail(projectId, task));
+      void loadSelectedTaskDetail(target, { isRefresh: false });
+    },
+    [loadSelectedTaskDetail],
+  );
+
+  const handleCloseTaskDetail = useCallback(() => {
+    taskDetailLoadSeqRef.current += 1;
+    setSelectedTaskTarget(null);
+    setTaskDetailData(null);
+    setTaskDetailLoading(false);
+    setTaskDetailRefreshing(false);
+    setTaskDetailError(null);
+    setTaskDetailNeedsMfa(false);
+    setTaskDetailConflict(false);
+    setTaskDetailFeedback(null);
+  }, []);
+
+  const handleReloadTaskDetail = useCallback(() => {
+    const target = selectedTaskTargetRef.current;
+    if (!target) return;
+    void loadSelectedTaskDetail(target, { isRefresh: true });
+    if (!isReadOnly && queuedTaskPhotosRef.current.length > 0) {
+      void runTaskPhotoDrain({ force: true });
+    }
+  }, [loadSelectedTaskDetail, isReadOnly, runTaskPhotoDrain]);
+
+  const handleToggleTaskChecklistStep = useCallback(
+    async (index: number) => {
+      const target = selectedTaskTargetRef.current;
+      const cur = taskDetailDataRef.current;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return;
+      if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
+        setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+        return;
+      }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return;
+      }
+      const nextChecklist = toggleChecklistStep(cur.checklist, index);
+      if (!nextChecklist) return;
+      taskDetailLoadSeqRef.current += 1;
+      savingTaskChecklistRef.current = true;
+      setSavingTaskChecklist(true);
+      setTaskDetailFeedback(null);
+      try {
+        const outcome = await updateTaskChecklistOnServer({
+          client,
+          role,
+          taskId: cur.taskId,
+          checklist: nextChecklist,
+          expectedRevision: cur.revision,
+          crypto: deviceCrypto,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || selectedTaskTargetRef.current?.task.id !== cur.taskId) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'conflict') {
+            setTaskDetailConflict(true);
+          } else if (outcome.kind === 'offline') {
+            setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+          } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
+            setTaskDetailNeedsMfa(true);
+            setTaskDetailError(t('teamwork.error.mfa'));
+          } else {
+            setTaskDetailFeedback({ tone: 'danger', text: t('teamwork.taskDetail.checklistFailed') });
+          }
+          return;
+        }
+        const nextRevision =
+          typeof outcome.value.revision === 'number'
+            ? outcome.value.revision
+            : cur.revision;
+        setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        setTaskDetailData((prev) =>
+          prev && prev.taskId === cur.taskId
+            ? { ...prev, checklist: nextChecklist, revision: nextRevision }
+            : prev,
+        );
+        const progress = countChecklistProgress(nextChecklist);
+        patchBoardCacheForTask(target.projectId, cur.taskId, {
+          stepsDone: progress.done,
+          stepsTotal: progress.total,
+        });
+        setTaskDetailFeedback({ tone: 'info', text: t('teamwork.taskDetail.checklistUpdated') });
+      } finally {
+        savingTaskChecklistRef.current = false;
+        if (isScopeStillActive()) setSavingTaskChecklist(false);
+      }
+    },
+    [
+      isTaskDetailWriteInFlight,
+      isReadOnly,
+      projectsOfflineOrReadOnly,
+      client,
+      role,
+      isScopeStillActive,
+      patchBoardCacheForTask,
+    ],
+  );
+
+  const handleAddTaskChecklistStep = useCallback(
+    async (text: string): Promise<boolean> => {
+      const target = selectedTaskTargetRef.current;
+      const cur = taskDetailDataRef.current;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return false;
+      if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
+        setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+        return false;
+      }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return false;
+      }
+      const appended = appendChecklistStep(cur.checklist, text);
+      if (!appended.ok) return false;
+      taskDetailLoadSeqRef.current += 1;
+      savingTaskChecklistRef.current = true;
+      setSavingTaskChecklist(true);
+      setTaskDetailFeedback(null);
+      try {
+        const outcome = await updateTaskChecklistOnServer({
+          client,
+          role,
+          taskId: cur.taskId,
+          checklist: appended.checklist,
+          expectedRevision: cur.revision,
+          crypto: deviceCrypto,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || selectedTaskTargetRef.current?.task.id !== cur.taskId) {
+          return false;
+        }
+        if (!outcome.ok) {
+          if (outcome.kind === 'conflict') {
+            setTaskDetailConflict(true);
+          } else if (outcome.kind === 'offline') {
+            setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+          } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
+            setTaskDetailNeedsMfa(true);
+            setTaskDetailError(t('teamwork.error.mfa'));
+          } else {
+            setTaskDetailFeedback({ tone: 'danger', text: t('teamwork.taskDetail.checklistFailed') });
+          }
+          return false;
+        }
+        const nextRevision =
+          typeof outcome.value.revision === 'number'
+            ? outcome.value.revision
+            : cur.revision;
+        setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        setTaskDetailData((prev) =>
+          prev && prev.taskId === cur.taskId
+            ? { ...prev, checklist: appended.checklist, revision: nextRevision }
+            : prev,
+        );
+        const progress = countChecklistProgress(appended.checklist);
+        patchBoardCacheForTask(target.projectId, cur.taskId, {
+          stepsDone: progress.done,
+          stepsTotal: progress.total,
+        });
+        setTaskDetailFeedback({ tone: 'info', text: t('teamwork.taskDetail.checklistUpdated') });
+        return true;
+      } finally {
+        savingTaskChecklistRef.current = false;
+        if (isScopeStillActive()) setSavingTaskChecklist(false);
+      }
+    },
+    [
+      isTaskDetailWriteInFlight,
+      isReadOnly,
+      projectsOfflineOrReadOnly,
+      client,
+      role,
+      isScopeStillActive,
+      patchBoardCacheForTask,
+    ],
+  );
+
+  const handleChangeTaskDueYmd = useCallback(
+    async (ymd: string | null): Promise<boolean> => {
+      const target = selectedTaskTargetRef.current;
+      const cur = taskDetailDataRef.current;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return false;
+      if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
+        setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+        return false;
+      }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return false;
+      }
+      const dueIso = ymd === null ? null : dueYmdToIsoDatetime(ymd, timeZone);
+      if (ymd !== null && !dueIso) {
+        setTaskDetailFeedback({ tone: 'danger', text: t('teamwork.taskDetail.dueInvalidDate') });
+        return false;
+      }
+      taskDetailLoadSeqRef.current += 1;
+      savingTaskDueRef.current = true;
+      setSavingTaskDue(true);
+      setTaskDetailFeedback(null);
+      try {
+        const outcome = await updateTaskDueOnServer({
+          client,
+          role,
+          taskId: cur.taskId,
+          dueIso,
+          expectedRevision: cur.revision,
+          crypto: deviceCrypto,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || selectedTaskTargetRef.current?.task.id !== cur.taskId) {
+          return false;
+        }
+        if (!outcome.ok) {
+          if (outcome.kind === 'conflict') {
+            setTaskDetailConflict(true);
+          } else if (outcome.kind === 'offline') {
+            setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+          } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
+            setTaskDetailNeedsMfa(true);
+            setTaskDetailError(t('teamwork.error.mfa'));
+          } else {
+            setTaskDetailFeedback({ tone: 'danger', text: t('teamwork.taskDetail.dueFailed') });
+          }
+          return false;
+        }
+        const savedDue = dueIso;
+        const nextRevision =
+          typeof outcome.value.revision === 'number'
+            ? outcome.value.revision
+            : cur.revision;
+        setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        setTaskDetailData((prev) =>
+          prev && prev.taskId === cur.taskId
+            ? { ...prev, due: savedDue, revision: nextRevision }
+            : prev,
+        );
+        patchBoardCacheForTask(target.projectId, cur.taskId, { due: savedDue });
+        setTaskDetailFeedback({
+          tone: 'info',
+          text:
+            savedDue && ymd
+              ? t('teamwork.taskDetail.dueUpdated', { date: formatDateShort(ymd, locale) })
+              : t('teamwork.taskDetail.dueCleared'),
+        });
+        return true;
+      } finally {
+        savingTaskDueRef.current = false;
+        if (isScopeStillActive()) setSavingTaskDue(false);
+      }
+    },
+    [
+      isTaskDetailWriteInFlight,
+      isReadOnly,
+      projectsOfflineOrReadOnly,
+      timeZone,
+      client,
+      role,
+      isScopeStillActive,
+      patchBoardCacheForTask,
+      locale,
+    ],
+  );
+
+  const handleChangeTaskStatusFromDetail = useCallback(
+    async (status: CachedTaskStatus) => {
+      const target = selectedTaskTargetRef.current;
+      const cur = taskDetailDataRef.current;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return;
+      if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
+        setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+        return;
+      }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return;
+      }
+      taskDetailLoadSeqRef.current += 1;
+      savingTaskStatusRef.current = true;
+      setSavingTaskStatus(true);
+      setTaskDetailFeedback(null);
+      try {
+        const outcome = await updateTaskStatusFromDetailOnServer({
+          client,
+          role,
+          taskId: cur.taskId,
+          status,
+          crypto: deviceCrypto,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || selectedTaskTargetRef.current?.task.id !== cur.taskId) return;
+        if (!outcome.ok) {
+          if (outcome.kind === 'conflict') {
+            setTaskDetailConflict(true);
+          } else if (outcome.kind === 'offline') {
+            setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+          } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
+            setTaskDetailNeedsMfa(true);
+            setTaskDetailError(t('teamwork.error.mfa'));
+          } else {
+            setTaskDetailFeedback({ tone: 'danger', text: t('teamwork.taskDetail.statusFailed') });
+          }
+          return;
+        }
+        setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        setTaskDetailData((prev) =>
+          prev && prev.taskId === cur.taskId ? { ...prev, status } : prev,
+        );
+        patchBoardCacheForTask(target.projectId, cur.taskId, { status });
+        setTaskDetailFeedback({
+          tone: 'info',
+          text: t('teamwork.taskDetail.statusUpdated', {
+            status: t(taskStatusLabelKey(status)),
+          }),
+        });
+        // Await the detail refresh while holding savingTaskStatusRef so the updated server
+        // revision lands before any checklist or due-date edit can fire a stale expectedRevision.
+        await loadSelectedTaskDetail(
+          { ...target, task: { ...target.task, status } },
+          { isRefresh: true, preserveFeedback: true, bypassWriteLock: true },
+        );
+      } finally {
+        savingTaskStatusRef.current = false;
+        if (isScopeStillActive()) setSavingTaskStatus(false);
+      }
+    },
+    [
+      isTaskDetailWriteInFlight,
+      isReadOnly,
+      projectsOfflineOrReadOnly,
+      client,
+      role,
+      isScopeStillActive,
+      patchBoardCacheForTask,
+      loadSelectedTaskDetail,
+    ],
+  );
+
+  const handleCaptureTaskPhoto = useCallback(
+    async (asset: CapturedReceiptAsset): Promise<EnqueueTaskPhotoControllerResult> => {
+      const target = selectedTaskTargetRef.current;
+      const cur = taskDetailDataRef.current;
+      if (!target || !target.canWrite || !queueScope) {
+        return { ok: false, reason: 'invalid_scope' };
+      }
+      const res = await teamworkPhotoController.enqueue(
+        queueScope,
+        {
+          projectId: target.projectId,
+          taskId: target.task.id,
+          projectTaskId: cur?.projectTaskId ?? target.task.projectTaskId ?? null,
+          asset,
+        },
+        {
+          isOffline: isOfflineOrReadOnly || projectsOfflineOrReadOnly,
+          isReadOnly,
+          autoDrain: true,
+        },
+      );
+      if (isScopeStillActive() && res.ok) {
+        setQueuedTaskPhotos(res.items);
+        setTaskDetailFeedback({
+          tone: 'info',
+          text: res.deduplicated
+            ? t('teamwork.photoQueue.feedbackDeduplicated', { filename: res.item.filename })
+            : t('teamwork.photoQueue.feedbackQueued', { filename: res.item.filename }),
+        });
+      }
+      return res;
+    },
+    [
+      queueScope,
+      isOfflineOrReadOnly,
+      projectsOfflineOrReadOnly,
+      isReadOnly,
+      isScopeStillActive,
+    ],
+  );
+
+  const handleRetryQueuedPhoto = useCallback(
+    (itemId: string) => {
+      if (!queueScope) return;
+      void teamworkPhotoController
+        .retryItem(queueScope, itemId, {
+          isOffline: isOfflineOrReadOnly || projectsOfflineOrReadOnly,
+          isReadOnly,
+        })
+        .then((items) => {
+          if (isScopeStillActive()) setQueuedTaskPhotos(items);
+        });
+    },
+    [queueScope, isOfflineOrReadOnly, projectsOfflineOrReadOnly, isReadOnly, isScopeStillActive],
+  );
+
+  const handleRemoveQueuedPhoto = useCallback(
+    (itemId: string) => {
+      if (!queueScope) return;
+      void teamworkPhotoController.removeItem(queueScope, itemId).then((items) => {
+        if (isScopeStillActive()) {
+          setQueuedTaskPhotos(items);
+          setTaskDetailFeedback({ tone: 'info', text: t('teamwork.photoQueue.feedbackRemoved') });
+        }
+      });
+    },
+    [queueScope, isScopeStillActive],
+  );
+
+  const handleDeleteTaskAttachment = useCallback(
+    async (attachment: TaskAttachmentItem) => {
+      const target = selectedTaskTargetRef.current;
+      const cur = taskDetailDataRef.current;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return;
+      if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
+        setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
+        return;
+      }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return;
+      }
+      taskDetailLoadSeqRef.current += 1;
+      deletingAttachmentRef.current = true;
+      setDeletingAttachmentId(attachment.id);
+      setTaskDetailFeedback(null);
+      try {
+        const outcome = await deleteTaskAttachmentOnServer({
+          client,
+          role,
+          projectId: target.projectId,
+          attachmentId: attachment.id,
+          crypto: deviceCrypto,
+          onKernelError: (err) => void session.reportKernelError(err),
+        });
+        if (!isScopeStillActive() || selectedTaskTargetRef.current?.task.id !== target.task.id) {
+          return;
+        }
+        if (!outcome.ok) {
+          if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
+            setTaskDetailNeedsMfa(true);
+            setTaskDetailError(t('teamwork.error.mfa'));
+          } else {
+            setTaskDetailFeedback({
+              tone: outcome.kind === 'offline' ? 'warn' : 'danger',
+              text:
+                outcome.kind === 'offline'
+                  ? t('teamwork.taskDetail.offlineWriteHint')
+                  : t('teamwork.taskDetail.attachmentDeleteFailed'),
+            });
+          }
+          return;
+        }
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        setTaskDetailData((prev) =>
+          prev && prev.taskId === target.task.id
+            ? {
+                ...prev,
+                attachments: prev.attachments.filter((att) => att.id !== attachment.id),
+              }
+            : prev,
+        );
+        setTaskDetailFeedback({
+          tone: 'info',
+          text: t('teamwork.taskDetail.attachmentDeleted', { filename: attachment.filename }),
+        });
+      } finally {
+        deletingAttachmentRef.current = false;
+        if (isScopeStillActive()) {
+          setDeletingAttachmentId((curId) => (curId === attachment.id ? null : curId));
+        }
+      }
+    },
+    [
+      isTaskDetailWriteInFlight,
+      isReadOnly,
+      projectsOfflineOrReadOnly,
+      client,
+      role,
+      isScopeStillActive,
+    ],
+  );
+
   const handleFocusToday = useCallback(() => {
     setSubTab('my-work');
     setActiveProjectFilterId(null);
@@ -3203,6 +4266,43 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               </View>
             </Banner>
           </View>
+        ) : selectedTaskTarget ? (
+          <TaskDetailSheet
+            locale={locale}
+            todayIso={todayIso}
+            timeZone={timeZone}
+            projectName={selectedTaskTarget.projectName}
+            detail={taskDetailData}
+            loading={taskDetailLoading}
+            refreshing={taskDetailRefreshing}
+            errorText={taskDetailError}
+            needsMfa={taskDetailNeedsMfa}
+            verifyingMfa={verifyingMfa}
+            mfaFeedback={mfaFeedback}
+            onVerifyMfa={() => void handleVerifyMfa()}
+            isOfflineOrReadOnly={projectsOfflineOrReadOnly}
+            canWrite={selectedTaskTarget.canWrite}
+            canQueueOfflinePhotos={Boolean(queueScope)}
+            revisionConflict={taskDetailConflict}
+            savingChecklist={savingTaskChecklist}
+            savingDue={savingTaskDue}
+            savingStatus={savingTaskStatus}
+            deletingAttachmentId={deletingAttachmentId}
+            syncingPhotos={syncingTaskPhotos}
+            queuedPhotos={selectedTaskQueuedPhotos}
+            feedback={taskDetailFeedback}
+            onBack={handleCloseTaskDetail}
+            onReload={handleReloadTaskDetail}
+            onToggleChecklistStep={(index) => void handleToggleTaskChecklistStep(index)}
+            onAddChecklistStep={handleAddTaskChecklistStep}
+            onChangeDueYmd={handleChangeTaskDueYmd}
+            onChangeStatus={(status) => void handleChangeTaskStatusFromDetail(status)}
+            onCapturePhoto={handleCaptureTaskPhoto}
+            onRetryQueuedPhoto={handleRetryQueuedPhoto}
+            onRemoveQueuedPhoto={handleRemoveQueuedPhoto}
+            onSyncPhotosNow={() => void runTaskPhotoDrain({ force: true })}
+            onDeleteAttachment={(att) => void handleDeleteTaskAttachment(att)}
+          />
         ) : (
           <ProjectsPulseView
             locale={locale}
@@ -3250,6 +4350,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             feedback={projectsFeedback}
             dailyBriefSlot={resolvedDailyBriefSlot}
             renderProjectCatchupSlot={resolvedProjectCatchupSlot}
+            renderHeaderActionSlot={renderHeaderActionSlot}
+            pendingPhotoCountByTaskId={pendingPhotoCountByTaskId}
             onRefresh={() => {
               if (!isReadOnly) {
                 if (selectedProjectId) {
@@ -3260,18 +4362,24 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                 if (queuedTimeOps.length > 0) {
                   void runTimeQueueFlush({ forceRetry: true, showFeedback: false });
                 }
+                if (queuedTaskPhotos.length > 0) {
+                  void runTaskPhotoDrain({ force: true });
+                }
               }
             }}
             onSelectProject={(projectId) => {
               setProjectsFeedback(null);
+              setSelectedTaskTarget(null);
               setSelectedProjectId(projectId);
             }}
             onBackToProjectsList={() => {
               setProjectsFeedback(null);
+              setSelectedTaskTarget(null);
               setSelectedProjectId(null);
             }}
             onOpenApprovals={onOpenApprovals}
             onOpenTimeLog={handleOpenTimeLog}
+            onOpenTaskDetail={handleOpenTaskDetail}
             onToggleTaskStatus={(projectId, task) =>
               void handleUpdateProjectTaskStatus(
                 projectId,
@@ -3543,6 +4651,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             isManagerScoped={isManagerScoped}
             refreshing={alertsQuery.isRefetching}
             isOfflineOrReadOnly={alertsOfflineOrReadOnly}
+            acknowledgingSopKey={acknowledgingSopKey}
+            feedback={alertsFeedback}
             errorBannerText={
               !isReadOnly &&
               alertsOutcome &&
@@ -3559,6 +4669,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             }}
             onOpenApprovals={onOpenApprovals}
             onOpenMyWork={() => setSubTab('my-work')}
+            onAcknowledgeSop={(item) => void handleAcknowledgeOnboardingSop(item)}
           />
         )
       ) : subTab === 'quick-capture' ? (
@@ -3615,6 +4726,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           activeProjectFilterId={activeProjectFilterId}
           completingTodoId={completingTodoId}
           reschedulingTodoId={reschedulingTodoId}
+          acknowledgingSopKey={acknowledgingSopKey}
           feedback={myWorkFeedback}
           dailyBriefSlot={resolvedDailyBriefSlot}
           onRefresh={() => {
@@ -3640,6 +4752,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onClearProjectFilter={() => setActiveProjectFilterId(null)}
           onCompleteTodo={(todo) => void handleCompleteTodo(todo)}
           onRescheduleTodo={(todo, dueOn) => void handleRescheduleTodo(todo, dueOn)}
+          onAcknowledgeSop={(item) => void handleAcknowledgeOnboardingSop(item)}
         />
       )}
     </View>
