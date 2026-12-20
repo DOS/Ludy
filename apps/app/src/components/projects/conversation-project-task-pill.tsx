@@ -4,14 +4,13 @@
 // Works 100% with AI off; "Mark client notified" strictly records manual follow-up and NEVER auto-sends any customer message.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { SendToTriageDialog } from '../send-to-triage-dialog.tsx';
+import { SendToTriageDialog, useProjectsModuleInstalled } from '../send-to-triage-dialog.tsx';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
-import * as orgModules from '../../lib/org-modules.ts';
 import {
   computeTriageSlaCountdown,
   invalidateTicketLoopQueries,
@@ -24,25 +23,7 @@ import {
 } from '../../lib/project-triage-ticket-loop.ts';
 import { toast } from '../../lib/toast.ts';
 
-const NOOP_SUBSCRIBE = () => () => undefined;
-
-function readInstalledModulesSafe(): string[] {
-  try {
-    const list = orgModules.installedModules?.();
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-export function useProjectsModuleInstalled(): boolean {
-  const snapshot = useSyncExternalStore(
-    typeof orgModules.subscribeOrgModules === 'function' ? orgModules.subscribeOrgModules : NOOP_SUBSCRIBE,
-    () => readInstalledModulesSafe().join(','),
-    () => readInstalledModulesSafe().join(','),
-  );
-  return snapshot.split(',').includes('projects');
-}
+export { useProjectsModuleInstalled };
 
 export interface ConversationProjectTaskPillProps {
   slug: string;
@@ -74,6 +55,8 @@ export function ConversationProjectTaskPill({
     ...orpc.projects.triage.byConversation.queryOptions({ input: { conversationId } }),
     enabled: projectsEnabled && !paused && Boolean(conversationId),
     retry: false,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   });
 
   const markNotifiedMutation = useMutation(

@@ -57,9 +57,18 @@ function readInstalledModulesSafe(): string[] {
   }
 }
 
-function useProjectsModuleInstalled(): boolean {
+function readSubscribeOrgModulesSafe(): (onStoreChange: () => void) => () => void {
+  try {
+    const sub = orgModules.subscribeOrgModules;
+    return typeof sub === 'function' ? sub : NOOP_SUBSCRIBE;
+  } catch {
+    return NOOP_SUBSCRIBE;
+  }
+}
+
+export function useProjectsModuleInstalled(): boolean {
   const snapshot = useSyncExternalStore(
-    typeof orgModules.subscribeOrgModules === 'function' ? orgModules.subscribeOrgModules : NOOP_SUBSCRIBE,
+    readSubscribeOrgModulesSafe(),
     () => readInstalledModulesSafe().join(','),
     () => readInstalledModulesSafe().join(','),
   );
@@ -151,6 +160,7 @@ export function SendToTriageDialog({
   const [createdResult, setCreatedResult] = useState<{ projectId: string; taskId: string | null } | null>(null);
   const initializedOnOpenRef = useRef(false);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
+  const slaDueAtByKeyRef = useRef<{ key: string; value: string | null } | null>(null);
 
   const wasOpenRef = useRef(false);
   const resolvedChannel = useMemo(() => {
@@ -178,6 +188,7 @@ export function SendToTriageDialog({
         const taskId = res.item.linkedTask?.id ?? res.item.acceptedTaskId ?? null;
         setCreatedResult({ projectId: res.item.projectId, taskId });
         idempotencyKeyRef.current = crypto.randomUUID();
+        slaDueAtByKeyRef.current = null;
         invalidateTicketLoopQueries(queryClient);
         onCreated?.(res.item);
         toast(
@@ -197,6 +208,7 @@ export function SendToTriageDialog({
     wasOpenRef.current = false;
     initializedOnOpenRef.current = false;
     idempotencyKeyRef.current = crypto.randomUUID();
+    slaDueAtByKeyRef.current = null;
     resetCreateMutationRef.current();
   }, [sourceId]);
 
@@ -217,6 +229,7 @@ export function SendToTriageDialog({
     setCustomSlaLocal(toDatetimeLocalValue(computeSlaPresetIso('24h')));
     setCreatedResult(null);
     idempotencyKeyRef.current = crypto.randomUUID();
+    slaDueAtByKeyRef.current = null;
     resetCreateMutationRef.current();
   }, [open, defaultTitle, defaultDescription]);
 
@@ -256,7 +269,14 @@ export function SendToTriageDialog({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!projectId || title.trim() === '' || customSlaInvalid) return;
-    const slaDueAt = resolveSlaDueAt();
+    const idempotencyKey = idempotencyKeyRef.current;
+    let slaDueAt: string | null;
+    if (slaDueAtByKeyRef.current?.key === idempotencyKey) {
+      slaDueAt = slaDueAtByKeyRef.current.value;
+    } else {
+      slaDueAt = resolveSlaDueAt();
+      slaDueAtByKeyRef.current = { key: idempotencyKey, value: slaDueAt };
+    }
     createMutation.mutate({
       projectId,
       sourceType,
@@ -272,7 +292,7 @@ export function SendToTriageDialog({
       priority,
       title: title.trim().slice(0, PROJECT_TRIAGE_TITLE_MAX),
       description: description.trim() ? description.trim().slice(0, PROJECT_TRIAGE_DESCRIPTION_MAX) : null,
-      idempotencyKey: idempotencyKeyRef.current,
+      idempotencyKey,
     });
   };
 
