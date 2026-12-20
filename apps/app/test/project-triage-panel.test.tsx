@@ -468,18 +468,18 @@ describe('Wave 35B Slice 2: <ProjectTriagePanel> Channel Filters, SLA & Ready-to
       allChip.dispatchEvent({ type: 'keydown', key: 'ArrowRight', bubbles: true, cancelable: true });
       await flushAsync();
     });
-    expect(globalThis.document.activeElement).toBe(zaloChip);
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(zaloChip);
 
     await act(async () => {
       zaloChip.dispatchEvent({ type: 'keydown', key: 'End', bubbles: true, cancelable: true });
       await flushAsync();
     });
-    expect(globalThis.document.activeElement).toBe(notifyChip);
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(notifyChip);
 
     await act(async () => {
       notifyChip.dispatchEvent({ type: 'keydown', key: 'Home', bubbles: true, cancelable: true });
       await flushAsync();
     });
-    expect(globalThis.document.activeElement).toBe(allChip);
+    expect((globalThis.document as unknown as { activeElement: unknown }).activeElement).toBe(allChip);
   });
 });

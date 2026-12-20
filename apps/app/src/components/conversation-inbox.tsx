@@ -2501,7 +2501,7 @@ export function ConversationThread({
                   )}
                 </div>
               )}
-              {!hideThreadContent && projectsModuleInstalled && (
+              {!hideThreadContent && orgSlug && projectsModuleInstalled && (
                 <ConversationProjectTaskPill
                   slug={orgSlug}
                   conversationId={c.id}
