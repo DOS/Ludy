@@ -253,6 +253,11 @@ const LazyProjectPortfolioGantt = lazy(() =>
     default: m.ProjectPortfolioGantt,
   })),
 );
+const LazyProjectProfitabilityView = lazy(() =>
+  import('../components/projects/project-profitability-view.tsx').then((m) => ({
+    default: m.ProjectProfitabilityView,
+  })),
+);
 const LazyProjectWorkloadPanel = lazy(() =>
   import('../components/project-workload-panel.tsx').then((m) => ({
     default: m.ProjectWorkloadPanel,
@@ -572,10 +577,10 @@ export function ProjectsPage() {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
-  const [projectsViewMode, setProjectsViewMode] = useState<'cards' | 'portfolio' | 'gantt'>(() => {
+  const [projectsViewMode, setProjectsViewMode] = useState<'cards' | 'portfolio' | 'gantt' | 'profitability'>(() => {
     if (typeof window === 'undefined' || !window.location) return 'cards';
     const view = new URLSearchParams(window.location.search).get('view');
-    return view === 'portfolio' || view === 'gantt' ? view : 'cards';
+    return view === 'portfolio' || view === 'gantt' || view === 'profitability' ? view : 'cards';
   });
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>('open');
   const [goalFilter, setGoalFilter] = useState('');
@@ -603,7 +608,7 @@ export function ProjectsPage() {
   const debouncedPortfolioSearch = useDebounced(search.trim(), 200);
   const projectsViewContainerRef = useRef<HTMLDivElement>(null);
 
-  const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt') => {
+  const selectProjectsViewMode = (nextMode: 'cards' | 'portfolio' | 'gantt' | 'profitability') => {
     if (nextMode !== projectsViewMode) {
       const activeInContainer =
         typeof document !== 'undefined' &&
@@ -674,7 +679,7 @@ export function ProjectsPage() {
         ...(debouncedPortfolioSearch ? { search: debouncedPortfolioSearch.slice(0, 120) } : {}),
       },
     }),
-    enabled: workspaceTab === 'projects' && projectsViewMode !== 'cards',
+    enabled: workspaceTab === 'projects' && (projectsViewMode === 'portfolio' || projectsViewMode === 'gantt'),
   });
   const goalsEnabled = goalsSettingsQuery.data?.goalsEnabled ?? query.data?.goalsEnabled === true;
   const canToggleGoals = goalsSettingsQuery.data?.canToggle ?? false;
@@ -957,6 +962,18 @@ export function ProjectsPage() {
                 <ProjectIcon name="calendar" className="size-3.5" />
                 {t('viewSwitcher.gantt')}
               </Button>
+              <Button
+                type="button"
+                variant={projectsViewMode === 'profitability' ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={projectsViewMode === 'profitability'}
+                className="min-h-11 gap-1.5 px-3 text-xs md:min-h-8"
+                onClick={() => selectProjectsViewMode('profitability')}
+                data-testid="projects-view-profitability"
+              >
+                <ProjectIcon name="trendingUp" className="size-3.5" />
+                {t('viewSwitcher.profitability')}
+              </Button>
             </div>
 
             {projectsViewMode === 'cards' && (
@@ -1067,6 +1084,10 @@ export function ProjectsPage() {
                 onSearchChange={setSearch}
                 onIncludeArchivedChange={setPortfolioIncludeArchived}
               />
+            </Suspense>
+          ) : projectsViewMode === 'profitability' ? (
+            <Suspense fallback={<ListSkeleton />}>
+              <LazyProjectProfitabilityView slug={slug} />
             </Suspense>
           ) : query.isPending ? (
             <ListSkeleton />

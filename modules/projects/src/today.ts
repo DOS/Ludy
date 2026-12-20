@@ -17,6 +17,7 @@ import {
   type ProjectBudgetCurrency,
   type ProjectExpenseVoucherHandoffStatus,
   type ProjectHealthStatus,
+  type ProjectMarginStatus,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
   type ProjectRetainerBurnStatus,
@@ -36,8 +37,33 @@ import {
 } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
+import { loadPortfolioProfitabilityData } from './profitability.ts';
 import { loadActiveRetainerHealthBatch } from './retainer.ts';
 import { canManageProject } from './shared.ts';
+
+/**
+ * Canonical set of manager-only Projects Today alert keys (financial, margin, budget, retainer,
+ * OKR, billing, and approval signals). Non-managing members and viewers must never receive these keys.
+ */
+export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
+  'projects.budgetWarning',
+  'projects.budgetExceeded',
+  'projects.costBudgetWarning',
+  'projects.costBudgetExceeded',
+  'projects.marginNegative',
+  'projects.marginThin',
+  'projects.okrSlippingProjects',
+  'projects.milestonePendingAcceptance',
+  'projects.milestoneBillingOverdue',
+  'projects.retainerHoursCapOver',
+  'projects.retainerHoursCapWarning',
+  'projects.retainerRenewalDue',
+  'projects.expensesMissingVoucher',
+  'projects.expensesUnbilledPassthrough',
+  'projects.timesheetPendingApproval',
+  'projects.timeUnbilledStale',
+  'projects.changeOrdersPendingClient',
+]);
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -147,6 +173,13 @@ export interface ProjectTodayOkrSlipRow {
   spentAmount: string;
 }
 
+export interface ProjectTodayProfitabilityRow {
+  projectId: string;
+  ownerUserId: string | null;
+  marginHealth: ProjectMarginStatus;
+  recognizedRevenueAmount?: string | undefined;
+}
+
 export interface ProjectTodayBudgetRow {
   projectId: string;
   ownerUserId: string | null;
@@ -224,6 +257,7 @@ export function projectsTodayItemsOf(
     now: Date;
     totalCount?: number | undefined;
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
+    profitabilityRows?: readonly ProjectTodayProfitabilityRow[] | undefined;
     okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
     milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
     retainerRows?: readonly ProjectTodayRetainerRow[] | undefined;
@@ -242,6 +276,8 @@ export function projectsTodayItemsOf(
   const stuckCutoffMs = nowMs - STUCK_WAITING_DAYS * DAY_MS;
 
   const prioritized: PrioritizedItem[] = [];
+  const negativeMarginProjectIds = new Set<string>();
+  const budgetThinMarginProjectIds = new Set<string>();
 
   for (const budgetRow of options.budgetRows ?? []) {
     if (!canManageProject(role, userId, budgetRow.ownerUserId)) continue;
@@ -277,6 +313,7 @@ export function projectsTodayItemsOf(
               : Math.max(100, rawPctFloor);
           const includeCostMoney = TODAY_AMOUNT_RE.test(marginSummary.totalActualCostAmount);
           if (marginSummary.marginStatus === 'negative') {
+            negativeMarginProjectIds.add(budgetRow.projectId);
             prioritized.push({
               priority: -2,
               sortMs: -costBurnPctInt,
@@ -293,40 +330,45 @@ export function projectsTodayItemsOf(
                 href,
               },
             });
-          } else if (marginSummary.costAlertTier === 'over_100') {
-            prioritized.push({
-              priority: -1,
-              sortMs: -costBurnPctInt,
-              dedupeKey: `budget:${budgetRow.projectId}`,
-              taskId: '',
-              projectId: budgetRow.projectId,
-              item: {
-                kind: 'flag',
-                app: 'projects',
-                id: `cost-over:${budgetRow.projectId}`,
-                title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
-                severity: 'block',
-                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-                href,
-              },
-            });
-          } else if (marginSummary.costAlertTier === 'warning_80') {
-            prioritized.push({
-              priority: 1,
-              sortMs: -costBurnPctInt,
-              dedupeKey: `budget:${budgetRow.projectId}`,
-              taskId: '',
-              projectId: budgetRow.projectId,
-              item: {
-                kind: 'flag',
-                app: 'projects',
-                id: `cost-warn:${budgetRow.projectId}`,
-                title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
-                severity: 'warn',
-                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-                href,
-              },
-            });
+          } else {
+            if (marginSummary.marginStatus === 'thin') {
+              budgetThinMarginProjectIds.add(budgetRow.projectId);
+            }
+            if (marginSummary.costAlertTier === 'over_100') {
+              prioritized.push({
+                priority: -1,
+                sortMs: -costBurnPctInt,
+                dedupeKey: `budget:${budgetRow.projectId}`,
+                taskId: '',
+                projectId: budgetRow.projectId,
+                item: {
+                  kind: 'flag',
+                  app: 'projects',
+                  id: `cost-over:${budgetRow.projectId}`,
+                  title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
+                  severity: 'block',
+                  ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                  href,
+                },
+              });
+            } else if (marginSummary.costAlertTier === 'warning_80') {
+              prioritized.push({
+                priority: 1,
+                sortMs: -costBurnPctInt,
+                dedupeKey: `budget:${budgetRow.projectId}`,
+                taskId: '',
+                projectId: budgetRow.projectId,
+                item: {
+                  kind: 'flag',
+                  app: 'projects',
+                  id: `cost-warn:${budgetRow.projectId}`,
+                  title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
+                  severity: 'warn',
+                  ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                  href,
+                },
+              });
+            }
           }
         }
       }
@@ -380,6 +422,51 @@ export function projectsTodayItemsOf(
           severity: 'warn',
           ...(includeMoney ? { amount: summary.spentAmount, currency: summary.currency } : {}),
           href,
+        },
+      });
+    }
+  }
+
+  // Deterministic 0-LLM PII-free thin-margin alert for managers/project owners (Wave 34B Slice 2, #10648).
+  // Emits numeric project count only (zero project or client names) for active managed projects with
+  // 0 <= marginPct < 20 that are not already emitting projects.marginNegative.
+  {
+    const profByProjectId = new Map<string, ProjectTodayProfitabilityRow>();
+    const thinMarginProjectIds = new Set<string>();
+    for (const profRow of options.profitabilityRows ?? []) {
+      if (!canManageProject(role, userId, profRow.ownerUserId)) continue;
+      profByProjectId.set(profRow.projectId, profRow);
+      if (profRow.marginHealth === 'thin' && !negativeMarginProjectIds.has(profRow.projectId)) {
+        thinMarginProjectIds.add(profRow.projectId);
+      }
+    }
+    for (const projectId of budgetThinMarginProjectIds) {
+      if (negativeMarginProjectIds.has(projectId)) continue;
+      const prof = profByProjectId.get(projectId);
+      if (!prof || prof.marginHealth === 'none' || prof.marginHealth === 'thin') {
+        thinMarginProjectIds.add(projectId);
+        continue;
+      }
+      // If recognized revenue is still 0 (no invoices/billable time logged yet), keep the budget-based thin warning.
+      if (prof.recognizedRevenueAmount !== undefined && money(prof.recognizedRevenueAmount).isZero()) {
+        thinMarginProjectIds.add(projectId);
+      }
+    }
+    if (thinMarginProjectIds.size > 0) {
+      prioritized.push({
+        priority: 1,
+        sortMs: -thinMarginProjectIds.size,
+        dedupeKey: 'margin-thin',
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'margin-thin',
+          title: { key: 'projects.marginThin', params: { count: thinMarginProjectIds.size } },
+          count: thinMarginProjectIds.size,
+          severity: 'warn',
+          href: '/projects?view=profitability',
         },
       });
     }
@@ -1211,6 +1298,7 @@ export const projectsToday = defineQuery({
       portalDocRequestRes,
       timesheetAlertRes,
       changeOrderRes,
+      profitabilityRes,
     ] = await Promise.all([
       base
         .select([
@@ -1756,6 +1844,8 @@ export const projectsToday = defineQuery({
           AND ${isBudgetManagerExpr}
         ORDER BY pco.updated_at ASC, pco.id ASC
         LIMIT ${PROJECT_TODAY_CHANGE_ORDER_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only profitability rows (Wave 34B Slice 2, #10648).
+      loadPortfolioProfitabilityData(ctx, { status: ['active'] }, todayVn),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1882,11 +1972,19 @@ export const projectsToday = defineQuery({
         updatedAt: r.updated_at,
       }));
 
+    const profitabilityRows: ProjectTodayProfitabilityRow[] = profitabilityRes.projects.map((p) => ({
+      projectId: p.projectId,
+      ownerUserId: p.ownerUserId,
+      marginHealth: p.marginHealth,
+      recognizedRevenueAmount: p.recognizedRevenueAmount,
+    }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
       now,
       budgetRows,
+      profitabilityRows,
       okrSlipRows,
       milestoneBillingRows,
       retainerRows,

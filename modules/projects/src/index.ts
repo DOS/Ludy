@@ -12,11 +12,16 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import {
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
   projectsMobileDailyBriefStatus,
   projectsToday,
   type ProjectsMobileDailyBriefStatus,
 } from './today.ts';
-export { projectsMobileDailyBriefStatus, type ProjectsMobileDailyBriefStatus };
+export {
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
+  projectsMobileDailyBriefStatus,
+  type ProjectsMobileDailyBriefStatus,
+};
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
   projectMessengerBridgeCommands,

@@ -873,6 +873,7 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.costBudgetWarning',
       'projects.costBudgetExceeded',
       'projects.marginNegative',
+      'projects.marginThin',
       'projects.okrSlippingProjects',
       'projects.milestonePendingAcceptance',
       'projects.milestoneBillingOverdue',
@@ -907,6 +908,7 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
     expect(isManagerOnlyProjectTodayKey('projects.timesheetPendingApproval')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.timeUnbilledStale')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.changeOrdersPendingClient')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.marginThin')).toBe(true);
 
     const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).sort();
     const enKeys = Object.keys(TEAMWORK_MESSAGES_EN).sort();

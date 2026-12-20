@@ -36,6 +36,7 @@ export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
   'projects.costBudgetWarning',
   'projects.costBudgetExceeded',
   'projects.marginNegative',
+  'projects.marginThin',
   'projects.okrSlippingProjects',
   'projects.milestonePendingAcceptance',
   'projects.milestoneBillingOverdue',

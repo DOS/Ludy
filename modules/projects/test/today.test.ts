@@ -6,13 +6,16 @@ import { TODAY_ITEMS_MAX, todayCoworkerKey, zTodayItems } from '@ludy/kernel-con
 import {
   CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS,
   EXPENSE_MISSING_VOUCHER_STALE_DAYS,
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
   projectsTodayItemsOf,
   STUCK_WAITING_DAYS,
   TIME_UNBILLED_STALE_DAYS,
   TIMESHEET_PENDING_APPROVAL_STALE_DAYS,
+  type ProjectTodayBudgetRow,
   type ProjectTodayChangeOrderRow,
   type ProjectTodayExpenseRow,
   type ProjectTodayPortalDocRequestRow,
+  type ProjectTodayProfitabilityRow,
   type ProjectTodayRow,
   type ProjectTodayTimesheetRow,
 } from '../src/today.ts';
@@ -889,5 +892,109 @@ describe('projects.today pure projection (#2596)', () => {
       changeOrderRows: [coRow({ changeOrderId: taskId(807), ownerUserId: ME })],
     });
     expect(viewerItems).toEqual([]);
+  });
+
+  it('exports MANAGER_ONLY_PROJECT_TODAY_KEYS and emits manager-only projects.marginThin without duplicating marginNegative (Wave 34B S2, #10648)', () => {
+    expect(MANAGER_ONLY_PROJECT_TODAY_KEYS.has('projects.marginThin')).toBe(true);
+    expect(MANAGER_ONLY_PROJECT_TODAY_KEYS.has('projects.marginNegative')).toBe(true);
+    expect(MANAGER_ONLY_PROJECT_TODAY_KEYS.has('projects.taskOverdueDays')).toBe(false);
+
+    const profRow = (over: Partial<ProjectTodayProfitabilityRow> = {}): ProjectTodayProfitabilityRow => ({
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      marginHealth: 'thin',
+      recognizedRevenueAmount: '10000000.0000',
+      ...over,
+    });
+    const budgetRow = (over: Partial<ProjectTodayBudgetRow> = {}): ProjectTodayBudgetRow => ({
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      billingMode: 'fixed_fee',
+      budgetAmount: '10000000',
+      budgetCurrency: 'VND',
+      budgetHours: null,
+      billableMinutes: 0,
+      spentAmount: '0',
+      defaultHourlyCostRate: '500000',
+      laborMinutesTotal: 1020,
+      laborCostAmount: '8500000.0000',
+      expenseTotalAmount: '0',
+      expenseCount: 0,
+      hasExplicitCostRate: false,
+      ...over,
+    });
+
+    // Deduplicates thin margin from both profitability and budget rows into count=1 with href /projects?view=profitability.
+    const thinOwnerItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      budgetRows: [budgetRow()],
+      profitabilityRows: [profRow()],
+    });
+    expect(zTodayItems.safeParse(thinOwnerItems).success).toBe(true);
+    expect(thinOwnerItems).toContainEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'margin-thin',
+      title: { key: 'projects.marginThin', params: { count: 1 } },
+      count: 1,
+      severity: 'warn',
+      href: '/projects?view=profitability',
+    });
+
+    // Never emits projects.marginThin for a project already emitting projects.marginNegative.
+    const negativeOnlyItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'owner',
+      now: NOW,
+      budgetRows: [
+        budgetRow({
+          projectId: PROJECT_ID,
+          laborCostAmount: '12000000.0000',
+        }),
+      ],
+      profitabilityRows: [profRow({ projectId: PROJECT_ID, marginHealth: 'thin' })],
+    });
+    expect(negativeOnlyItems.some((item) => item.title.key === 'projects.marginNegative')).toBe(true);
+    expect(negativeOnlyItems.some((item) => item.title.key === 'projects.marginThin')).toBe(false);
+
+    // Multi-project admin sees aggregated count=2; ordinary non-managing member and viewer see zero.
+    const adminMultiItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      profitabilityRows: [
+        profRow({ projectId: PROJECT_ID, ownerUserId: ME, marginHealth: 'thin' }),
+        profRow({ projectId: PROJECT_2, ownerUserId: OTHER, marginHealth: 'thin' }),
+      ],
+    });
+    expect(adminMultiItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'margin-thin',
+        title: { key: 'projects.marginThin', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?view=profitability',
+      },
+    ]);
+
+    const ordinaryMemberItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      profitabilityRows: [profRow({ projectId: PROJECT_ID, ownerUserId: ME, marginHealth: 'thin' })],
+    });
+    expect(ordinaryMemberItems).toEqual([]);
+
+    const viewerThinItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      profitabilityRows: [profRow({ projectId: PROJECT_ID, ownerUserId: ME, marginHealth: 'thin' })],
+    });
+    expect(viewerThinItems).toEqual([]);
   });
 });

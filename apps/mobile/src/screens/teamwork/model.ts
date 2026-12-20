@@ -157,6 +157,7 @@ const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
   'projects.costBudgetWarning': 'teamwork.alerts.today.costBudgetWarning',
   'projects.costBudgetExceeded': 'teamwork.alerts.today.costBudgetExceeded',
   'projects.marginNegative': 'teamwork.alerts.today.marginNegative',
+  'projects.marginThin': 'teamwork.alerts.today.marginThin',
   'projects.okrSlippingProjects': 'teamwork.alerts.today.okrSlippingProjects',
   'projects.milestonePendingAcceptance': 'teamwork.alerts.today.milestonePendingAcceptance',
   'projects.milestoneBillingOverdue': 'teamwork.alerts.today.milestoneBillingOverdue',
