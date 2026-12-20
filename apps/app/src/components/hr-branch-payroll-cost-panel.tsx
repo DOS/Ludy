@@ -198,8 +198,11 @@ export function HrBranchPayrollCostPanel({
     return null;
   }
 
-  // Zero-setup single-location cleanliness: completely hidden when org has 0 configured branches.
-  if (data && !data.hasBranches) {
+  const canSwitchEntities = !runId && entities.length > 1 && legalEntityIdProp === undefined;
+
+  // Zero-setup single-location cleanliness: completely hidden when org has 0 configured branches
+  // and there is no multi-entity switcher to select another legal entity that may have branches.
+  if (data && !data.hasBranches && !canSwitchEntities) {
     return null;
   }
 
@@ -246,7 +249,7 @@ export function HrBranchPayrollCostPanel({
             variant="outline"
             className={PHONE_TARGET}
             loading={exportXlsx.isPending}
-            disabled={!data || data.branches.length === 0 || exportXlsx.isPending}
+            disabled={!data || !data.hasBranches || data.branches.length === 0 || exportXlsx.isPending}
             onClick={() => exportXlsx.mutate()}
             data-testid="hr-branch-cost-export-btn"
           >
@@ -308,11 +311,13 @@ export function HrBranchPayrollCostPanel({
           </div>
         )}
 
-        {branchCostQ.isPending && dataOverride === undefined ? (
+        {queryEnabled && branchCostQ.isPending ? (
           <TableSkeleton columns={7} rows={3} />
         ) : queryError ? (
           <ErrorText>{errorMessage(queryError)}</ErrorText>
-        ) : !data ? null : (
+        ) : !data ? null : !data.hasBranches ? (
+          <Empty title={t('emptyTitle')} hint={t('emptyHint')} compact />
+        ) : (
           <div className="space-y-4">
             {data.legacySnapshotMissing && (
               <div

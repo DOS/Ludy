@@ -13,16 +13,13 @@ import { DataTable, ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
-const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const REFRESH_ON_MOUNT = {
+  staleTime: 0,
+  refetchOnMount: 'always',
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
-
-const KNOWN_REASON_CODES = new Set([
-  'late_count_exceeded',
-  'early_leave_count_exceeded',
-  'unpaid_leave_exceeded',
-  'min_worked_days_not_met',
-  'missing_checkout',
-]);
 
 export function computeMealCapProgressPct(usedVnd: string, limitVnd: string): number {
   const limit = money(limitVnd);
@@ -56,7 +53,7 @@ export function HrSelfAttendancePayCard({
       input: month ? { month } : {},
     }),
     enabled: enabled && dataOverride === undefined,
-    ...ONCE,
+    ...REFRESH_ON_MOUNT,
   });
 
   if (!enabled && dataOverride === undefined) {
@@ -98,8 +95,22 @@ export function HrSelfAttendancePayCard({
     data.perWorkedDayTotals.mealCapMonthlyLimit,
   );
 
-  const reasonLabel = (code: string): string =>
-    KNOWN_REASON_CODES.has(code) ? t(`reasons.${code}`) : code;
+  const reasonLabel = (code: string): string => {
+    switch (code) {
+      case 'late_count_exceeded':
+        return t('reasons.late_count_exceeded');
+      case 'early_leave_count_exceeded':
+        return t('reasons.early_leave_count_exceeded');
+      case 'unpaid_leave_exceeded':
+        return t('reasons.unpaid_leave_exceeded');
+      case 'min_worked_days_not_met':
+        return t('reasons.min_worked_days_not_met');
+      case 'missing_checkout':
+        return t('reasons.missing_checkout');
+      default:
+        return code;
+    }
+  };
 
   return (
     <Card

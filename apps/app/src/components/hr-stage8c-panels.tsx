@@ -136,8 +136,9 @@ export function computePerWorkedDayAllowancePreview(args: {
   }
 
   const dailyRateDec = money(args.dailyRateStr);
+  const capDec = money(capInfo.cap);
   const exemptTrimmed = args.dailyExemptStr.trim();
-  let dailyExemptRate: string | null = null;
+  let dailyExemptRate: string;
   if (exemptTrimmed !== '') {
     if (!nonNegAmountOk(exemptTrimmed) || money(exemptTrimmed).greaterThan(dailyRateDec)) {
       return {
@@ -153,6 +154,12 @@ export function computePerWorkedDayAllowancePreview(args: {
       };
     }
     dailyExemptRate = exemptTrimmed;
+  } else if (capDec.greaterThan(0)) {
+    // Match backend resolveValidatedAllowanceSplit: omitted taxExemptAmount defaults to min(amount, cap)
+    // for every allowance code with a statutory cap (lunch, phone, transport, uniform).
+    dailyExemptRate = dailyRateDec.lessThanOrEqualTo(capDec) ? args.dailyRateStr : capInfo.cap;
+  } else {
+    dailyExemptRate = '0';
   }
 
   const calc = calculatePerWorkedDayAllowance({

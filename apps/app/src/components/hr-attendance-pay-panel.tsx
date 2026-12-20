@@ -27,7 +27,6 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { DataTable, Empty, ErrorText, LoadError, Notice, TableSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -173,7 +172,6 @@ export function HrAttendancePayPanel({
   const t = useTranslations('hrPayroll.attendancePay');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const financeCoworker = useCoworkerNames().finance;
 
   const [showArchived, setShowArchived] = useState(false);
   const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null);
@@ -695,7 +693,7 @@ export function HrAttendancePayPanel({
                 onClick={handleGenerateBrief}
                 data-testid="hr-attendance-pay-ly-brief-btn"
               >
-                {t('lyBriefActionBtn', { finance: financeCoworker })}
+                {t('lyBriefActionBtn')}
               </Button>
             )}
           </div>
@@ -716,7 +714,7 @@ export function HrAttendancePayPanel({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-foreground">
-                      {t('deterministicChecksTitle', { finance: financeCoworker })}
+                      {t('deterministicChecksTitle')}
                     </span>
                     <Badge variant="outline">{t('deterministicZeroAiBadge')}</Badge>
                   </div>
@@ -746,7 +744,7 @@ export function HrAttendancePayPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-foreground">
-                        {t('lyBriefResultTitle', { finance: financeCoworker })}
+                        {t('lyBriefResultTitle')}
                       </span>
                       <Badge variant="proposal" data-testid="hr-attendance-pay-ly-tainted-badge">
                         {t('lyBriefTaintedBadge')}

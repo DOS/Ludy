@@ -540,6 +540,22 @@ describe('HR Stage 39A Slice 3 Web UI (#10361)', () => {
     expect(capped.exemptAmount).toBe('1100000');
     expect(capped.taxableAmount).toBe('0');
     expect(capped.capExceeded).toBe(false);
+
+    // Non-lunch capped code (phone, statutory cap 1,000,000 VND/month) with blank dailyExemptStr defaults to statutory cap like backend
+    const phoneBlankExempt = computePerWorkedDayAllowancePreview({
+      code: 'phone',
+      dailyRateStr: '50000',
+      dailyExemptStr: '',
+      standardWorkingDaysStr: '26',
+      prorateCapDaysStr: '',
+      refMonth: '2026-12',
+    });
+    expect(phoneBlankExempt.valid).toBe(true);
+    expect(phoneBlankExempt.estimatedMonthlyTotal).toBe('1300000');
+    expect(phoneBlankExempt.capLimit).toBe('1000000');
+    expect(phoneBlankExempt.exemptAmount).toBe('1000000');
+    expect(phoneBlankExempt.taxableAmount).toBe('300000');
+    expect(phoneBlankExempt.capExceeded).toBe(true);
   });
 
   it('renders HrRecurringAllowancesPanel with calcBasis toggle, prorateCapDays, and per-worked-day PIT split preview', () => {
@@ -640,7 +656,7 @@ describe('HR Stage 39A Slice 3 Web UI (#10361)', () => {
     );
     expect(memberHtml).toBe('');
 
-    // Zero configured branches -> completely hidden (zero-setup single-location cleanliness)
+    // Zero configured branches in single-entity org -> completely hidden (zero-setup single-location cleanliness)
     const noBranchesHtml = wrap(
       <HrBranchPayrollCostPanel
         isOwnerOrAdmin={true}
@@ -649,6 +665,21 @@ describe('HR Stage 39A Slice 3 Web UI (#10361)', () => {
       'vi',
     );
     expect(noBranchesHtml).toBe('');
+
+    // Multi-entity org where the currently selected entity has 0 branches keeps entity selector reachable
+    const multiEntityNoBranchesHtml = wrap(
+      <HrBranchPayrollCostPanel
+        isOwnerOrAdmin={true}
+        entitiesOverride={[
+          { id: LE_ID, name: 'Cong ty A' },
+          { id: '00000000-0000-4000-8000-000000000002', name: 'Cong ty B' },
+        ]}
+        dataOverride={{ ...SAMPLE_BRANCH_COST, hasBranches: false, branches: [] }}
+      />,
+      'vi',
+    );
+    expect(multiEntityNoBranchesHtml).toContain('data-testid="hr-branch-cost-entity-select"');
+    expect(multiEntityNoBranchesHtml).toContain('Cong ty B');
 
     // 403 forbidden error -> fail closed
     const forbiddenHtml = wrap(
