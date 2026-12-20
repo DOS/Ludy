@@ -55,8 +55,9 @@ export interface TemplateSuggestMeeting {
 
 // CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime,
 // so honor a valid ctx.now whenever present and fall back to new Date() otherwise.
-export function clockNow(ctx: { now?: Date }): Date {
-  return 'now' in ctx && ctx.now instanceof Date && !Number.isNaN(ctx.now.getTime()) ? ctx.now : new Date();
+export function clockNow(ctx: { now?: Date } | Pick<QueryContext, 'trx' | 'orgId'>): Date {
+  const now = 'now' in ctx ? ctx.now : undefined;
+  return now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
 }
 
 /** Maps a non-null `vyReason(ctx)` refusal to the template-suggest DomainError code and HTTP status (fail closed). */
