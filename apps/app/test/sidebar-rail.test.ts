@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installedApps } from '../src/lib/apps.ts';
+import { isFullBleedWorkspacePath } from '../src/lib/project-nav-prefs.ts';
 import { MODULE_SCREENS } from '@ludy/kernel-contract';
 
 type SidebarRail = typeof import('../src/lib/sidebar-rail.ts');
@@ -168,6 +169,13 @@ describe('hasSecondaryNav (#4519)', () => {
     expect(rail.hasSecondaryNav(null, apps, '/acme/personal-data')).toBe(false);
     expect(rail.hasSecondaryNav('messenger', apps, '/acme/messenger')).toBe(false);
     expect(rail.hasSecondaryNav(null, apps, '/acme/vy')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/acme/vy/threads/1')).toBe(false);
+    expect(rail.hasSecondaryNav(null, apps, '/o/acme/vy')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/vy')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/vy/')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/vy/threads/1')).toBe(true);
+    expect(isFullBleedWorkspacePath('/o/acme/vy')).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/vy-other')).toBe(false);
 
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings')).toBe(true);
     expect(rail.hasSecondaryNav(null, apps, '/acme/settings/members')).toBe(true);

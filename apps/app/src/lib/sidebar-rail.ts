@@ -5,6 +5,9 @@ import { useSyncExternalStore } from 'react';
 import { isSettingsPath, type AppId, type InstalledApp } from './apps.ts';
 import { parseOrgPathname } from './org-path.ts';
 import { isEditableTarget } from './quick-add.ts';
+import { isVyWorkspacePath } from './vy.ts';
+
+export { isVyWorkspacePath };
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'ludy-sidebar-collapsed';
 
@@ -100,7 +103,7 @@ const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy']);
 
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
 export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
-  if (app === 'messenger') return false;
+  if (app === 'messenger' || isVyWorkspacePath(pathname)) return false;
   const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
   if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
   return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);
