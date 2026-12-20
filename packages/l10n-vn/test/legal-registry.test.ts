@@ -91,6 +91,13 @@ describe('Offline bitemporal VN tax-law registry (#10814)', () => {
     const nd123After = resolveLegalCitation('vn/nd/123-2020-cp/art-10', '2025-06-01');
     expect(nd123After?.status).toBe('amended');
     expect(nd123After?.activeCitation?.id).toBe('vn/nd/123-2020-cp/art-10');
+
+    const nd126Before = resolveLegalCitation('vn/nd/126-2020-cp/art-8', '2021-10-15');
+    expect(nd126Before?.status).toBe('effective');
+    expect(nd126Before?.citation.summaryEn).toContain('75%');
+    const nd126After = resolveLegalCitation('vn/nd/126-2020-cp/art-8', '2022-10-30');
+    expect(nd126After?.status).toBe('amended');
+    expect(nd126After?.citation.summaryEn).toContain('80%');
   });
 
   it('lists all citations without date and filters active citations by asOfDate', () => {

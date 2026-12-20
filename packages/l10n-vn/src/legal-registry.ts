@@ -48,6 +48,8 @@ export interface LegalCitation {
   readonly amendedFrom?: string | null;
   readonly amendedById?: LegalCitationId | null;
   readonly predecessorId?: LegalCitationId | null;
+  readonly preAmendmentSummaryVi?: string | null;
+  readonly preAmendmentSummaryEn?: string | null;
 }
 
 export interface ResolvedLegalCitation {
@@ -175,6 +177,8 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
     effectiveFrom: '2013-06-10',
     effectiveTo: null,
     supersededById: null,
+    amendedFrom: '2016-11-28',
+    amendedById: null,
     amendedNoteVi:
       'Bổ sung quy định chi tiết theo Thông tư 147/2016/TT-BTC và Thông tư 28/2017/TT-BTC đối với một số nhóm tài sản đặc thù.',
     amendedNoteEn:
@@ -213,6 +217,8 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
     effectiveFrom: '2020-12-20',
     effectiveTo: null,
     supersededById: null,
+    amendedFrom: '2025-03-27',
+    amendedById: null,
     amendedNoteVi:
       'Sửa đổi một số điểm về bên liên kết theo Nghị định 20/2025/NĐ-CP từ 27/03/2025.',
     amendedNoteEn:
@@ -269,6 +275,10 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
     supersededById: null,
     amendedFrom: '2022-10-30',
     amendedById: null,
+    preAmendmentSummaryVi:
+      'Quy định ban đầu trước 30/10/2022: tổng số thuế TNDN tạm nộp của 03 quý đầu năm không được thấp hơn 75% số thuế TNDN phải nộp theo quyết toán năm (chậm nhất ngày 30/10).',
+    preAmendmentSummaryEn:
+      'Original rule prior to 2022-10-30: cumulative 3-quarter provisional CIT paid by Oct 30 must be at least 75% of annual CIT payable.',
     amendedNoteVi:
       'Sửa đổi ngưỡng tạm nộp 4 quý tối thiểu 80% bởi Nghị định 91/2022/NĐ-CP từ 30/10/2022.',
     amendedNoteEn:
@@ -418,10 +428,25 @@ export function resolveLegalCitation(id: string, asOfDate: string): ResolvedLega
     };
   }
 
+  const effectiveCitation: LegalCitation =
+    citation.amendedFrom !== undefined &&
+    citation.amendedFrom !== null &&
+    asOfDate < citation.amendedFrom &&
+    citation.preAmendmentSummaryVi &&
+    citation.preAmendmentSummaryEn
+      ? {
+          ...citation,
+          summaryVi: citation.preAmendmentSummaryVi,
+          summaryEn: citation.preAmendmentSummaryEn,
+          amendedNoteVi: null,
+          amendedNoteEn: null,
+        }
+      : citation;
+
   return {
-    citation,
+    citation: effectiveCitation,
     status: 'effective',
-    activeCitation: citation,
+    activeCitation: effectiveCitation,
   };
 }
 

@@ -18,6 +18,7 @@ import {
   CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1753,6 +1754,13 @@ function createStubRuntime() {
     ownerTaxBrief: new OwnerTaxBriefCoworker(STUB_CONFIG, async () => ({
       output: {
         note: 'Vui lòng rà soát bảng thuế phải nộp và đối chiếu tờ khai trước khi xác nhận kỳ này.',
+      },
+      usage: zeroUsage,
+    })),
+    supplierRiskSummary: new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 2 cảnh báo rủi ro nhà cung cấp trên 3 chứng từ kỳ 2026-07 với ước tính 1.800.000 VND GTGT và 3.600.000 VND TNDN (tổng 5.400.000 VND).',
       },
       usage: zeroUsage,
     })),

@@ -12,7 +12,7 @@ import {
 } from '../src/index.ts';
 
 const STUB_CONFIG: AiConfig = {
-  baseUrl: 'http://127.0.0.1:1/v1',
+  baseURL: 'http://127.0.0.1:1/v1',
   apiKey: 'test-only',
   model: 'stub-model',
 };
@@ -31,6 +31,7 @@ const SAMPLE_FACTS: SupplierRiskSummaryFacts = {
   totalVatExposureVnd: '2400000',
   totalCitExposureVnd: '4800000',
   totalExposureVnd: '7200000',
+  truncated: false,
   language: 'vi',
 };
 
@@ -39,17 +40,33 @@ describe('finance.supplier_risk_summary (#10814)', () => {
     expect(AI_FEATURES['finance.supplier_risk_summary']).toBe('finance');
   });
 
-  it('sends strictly aggregate counts and VND exposure totals in prompt (zero PII fields)', () => {
+  it('sends strictly allowlisted aggregate count and VND exposure keys in prompt (zero PII fields)', () => {
     const prompt = supplierRiskSummaryPrompt(SAMPLE_FACTS);
-    expect(prompt).toContain('month=2026-07');
-    expect(prompt).toContain('totalFindings=3');
+    const lines = prompt.split('\n').slice(1);
+    const keys = lines.map((line) => line.split('=')[0]);
+    expect(keys).toEqual([
+      'month',
+      'totalFindings',
+      'highCount',
+      'mediumCount',
+      'lowCount',
+      'split5mCount',
+      'roundServiceCount',
+      'deferredOverdueCount',
+      'riskyMstCount',
+      'affectedDocumentCount',
+      'totalVatExposureVnd',
+      'totalCitExposureVnd',
+      'totalExposureVnd',
+      'truncated',
+    ]);
     expect(prompt).toContain('totalVatExposureVnd=2400000');
     expect(prompt).toContain('totalCitExposureVnd=4800000');
     expect(prompt).toContain('totalExposureVnd=7200000');
-    expect(prompt).not.toMatch(/seller|vendor|party|taxCode|mst|description|invoiceNumber/i);
+    expect(prompt).not.toMatch(/vendorName|sellerName|partyId|documentId|invoiceNumber|rawDescription/i);
   });
 
-  it('provides deterministic VI and EN fallback summaries that pass output validation', () => {
+  it('provides deterministic VI and EN fallback summaries (including truncated notice) that pass output validation', () => {
     const viFallback = deterministicSupplierRiskSummaryFallback(SAMPLE_FACTS);
     expect(checkSupplierRiskSummaryOutput(SAMPLE_FACTS, { summary: viFallback })).toEqual({
       kind: 'summary',
@@ -63,7 +80,7 @@ describe('finance.supplier_risk_summary (#10814)', () => {
       summary: enFallback,
     });
 
-    const cleanFacts: SupplierRiskSummaryFacts = {
+    const truncatedFacts: SupplierRiskSummaryFacts = {
       ...SAMPLE_FACTS,
       totalFindings: 0,
       highCount: 0,
@@ -72,15 +89,17 @@ describe('finance.supplier_risk_summary (#10814)', () => {
       roundServiceCount: 0,
       riskyMstCount: 0,
       affectedDocumentCount: 0,
-      totalVatExposureVnd: '0',
-      totalCitExposureVnd: '0',
-      totalExposureVnd: '0',
+      totalVatExposureVnd: '0.00',
+      totalCitExposureVnd: '0.00',
+      totalExposureVnd: '0.00',
+      truncated: true,
     };
-    const cleanFallback = deterministicSupplierRiskSummaryFallback(cleanFacts);
-    expect(checkSupplierRiskSummaryOutput(cleanFacts, { summary: cleanFallback }).kind).toBe('summary');
+    const truncatedVi = deterministicSupplierRiskSummaryFallback(truncatedFacts);
+    expect(truncatedVi).toContain('một phần kỳ');
+    expect(checkSupplierRiskSummaryOutput(truncatedFacts, { summary: truncatedVi }).kind).toBe('summary');
   });
 
-  it('accepts grounded hedged model output and rejects ungrounded numbers, promises, and links', async () => {
+  it('accepts grounded hedged model output and rejects count-as-VND swaps, scaled money words, promises, and links', async () => {
     const good = new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
       output: {
         summary:
@@ -95,9 +114,17 @@ describe('finance.supplier_risk_summary (#10814)', () => {
     expect(res.kind).toBe('summary');
     expect(reported).toBe(112);
 
+    // Rejects swapping a count (3) into a VND currency slot ("3 VND").
     expect(
       checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
-        summary: 'Cần rà soát 99 cảnh báo với rủi ro 999.000.000 VND.',
+        summary: 'Cần rà soát tổng rủi ro 3 VND trong kỳ 2026-07.',
+      }),
+    ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
+
+    // Rejects scaled money words ("2 triệu đồng") even though 2 is a grounded count.
+    expect(
+      checkSupplierRiskSummaryOutput(SAMPLE_FACTS, {
+        summary: 'Cần rà soát rủi ro ước tính 2 triệu đồng trong kỳ 2026-07.',
       }),
     ).toEqual({ kind: 'none', code: 'UNGROUNDED_NUMBER' });
 

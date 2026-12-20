@@ -19,6 +19,7 @@ import {
   parseTaxCode,
   resolveCitDeductibilityLegalRefId,
   resolveNonCashPaymentLegalRefId,
+  type DecimalValue,
   type LegalCitationId,
   type Money,
 } from '@ludy/l10n-vn';
@@ -140,7 +141,7 @@ function daysBetweenIso(fromIso: string, toIso: string): number {
   return Math.floor((toMs - fromMs) / 86_400_000);
 }
 
-function roundVnd(value: Decimal): Decimal {
+function roundVnd(value: DecimalValue): DecimalValue {
   return Decimal.max(money(0), value).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
 }
 
@@ -197,14 +198,14 @@ function inPeriod(date: string, periodFrom?: string, periodTo?: string): boolean
   return true;
 }
 
-function isExactRoundMillion(total: Decimal): boolean {
+function isExactRoundMillion(total: DecimalValue): boolean {
   return total.greaterThan(0) && total.modulo(ROUND_MILLION_UNIT).isZero();
 }
 
 function unsettledAmounts(
   doc: SupplierRiskDocumentInput,
-  citRate: Decimal,
-): { unsettledTotal: Decimal; vat: Decimal; cit: Decimal } {
+  citRate: DecimalValue,
+): { unsettledTotal: DecimalValue; vat: DecimalValue; cit: DecimalValue } {
   const total = money(doc.total);
   if (!total.greaterThan(0)) {
     return { unsettledTotal: money(0), vat: money(0), cit: money(0) };
@@ -251,9 +252,9 @@ export function scanSupplierRisk(
 
   const liveDocs = documents.filter((d) => d.voided !== true && money(d.total).greaterThan(0));
   const findings: SupplierRiskFinding[] = [];
-  const docExposure = new Map<string, { vat: Decimal; cit: Decimal }>();
+  const docExposure = new Map<string, { vat: DecimalValue; cit: DecimalValue }>();
 
-  const recordDocExposure = (docId: string, vat: Decimal, cit: Decimal): void => {
+  const recordDocExposure = (docId: string, vat: DecimalValue, cit: DecimalValue): void => {
     const prev = docExposure.get(docId);
     if (!prev) {
       docExposure.set(docId, { vat, cit });
@@ -313,72 +314,81 @@ export function scanSupplierRisk(
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
 
-    let i = 0;
-    while (i < sorted.length) {
+    // Identify all qualifying rolling 7-day windows ([anchor, anchor + 6 days]) of 2+ docs
+    // whose window total >= 5,000,000 VND, then merge overlapping qualifying windows so chained
+    // bursts (e.g. day 1, day 7, day 8) never drop overlapping docs or double-count exposure.
+    const qualifyingRanges: Array<{ start: number; end: number }> = [];
+    for (let i = 0; i < sorted.length; i += 1) {
       const anchor = sorted[i];
       if (!anchor) break;
-      const cluster: SupplierRiskDocumentInput[] = [anchor];
-      let j = i + 1;
-      while (j < sorted.length) {
-        const nextDoc = sorted[j];
+      let end = i;
+      let windowTotal = money(anchor.total);
+      while (end + 1 < sorted.length) {
+        const nextDoc = sorted[end + 1];
         if (!nextDoc) break;
-        const delta = daysBetweenIso(anchor.invoiceDate, nextDoc.invoiceDate);
-        if (delta <= SPLIT_5M_MAX_DAY_DELTA) {
-          cluster.push(nextDoc);
-          j += 1;
+        if (daysBetweenIso(anchor.invoiceDate, nextDoc.invoiceDate) <= SPLIT_5M_MAX_DAY_DELTA) {
+          end += 1;
+          windowTotal = windowTotal.plus(money(nextDoc.total));
         } else {
           break;
         }
       }
-
-      if (cluster.length >= 2) {
-        let clusterTotal = money(0);
-        let vatTotal = money(0);
-        let citTotal = money(0);
-        let touchesPeriod = periodFrom === undefined && periodTo === undefined;
-
-        for (const item of cluster) {
-          clusterTotal = clusterTotal.plus(money(item.total));
-          if (inPeriod(item.invoiceDate, periodFrom, periodTo)) touchesPeriod = true;
-        }
-
-        if (touchesPeriod && clusterTotal.greaterThanOrEqualTo(splitClusterMin)) {
-          for (const item of cluster) {
-            const exp = unsettledAmounts(item, citRate);
-            vatTotal = vatTotal.plus(exp.vat);
-            citTotal = citTotal.plus(exp.cit);
-            recordDocExposure(item.id, exp.vat, exp.cit);
-          }
-          const lastInCluster = cluster[cluster.length - 1] ?? anchor;
-          const totalExposure = vatTotal.plus(citTotal);
-          findings.push({
-            code: 'split_5m_cluster',
-            severity: 'high',
-            legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
-            asOfDate: lastInCluster.invoiceDate,
-            vatExposure: canonical(vatTotal),
-            citExposure: canonical(citTotal),
-            totalExposure: canonical(totalExposure),
-            affectedDocumentIds: sortUniqueIds(cluster.map((c) => c.id)),
-            sellerKey,
-            sellerTaxCode: bucket.sellerTaxCode,
-            partyId: bucket.partyId,
-            remediationVi:
-              'Kiểm tra cụm hóa đơn 4-5 triệu đồng trong 7 ngày của cùng nhà cung cấp; bổ sung chứng từ thanh toán không dùng tiền mặt (UNC) hoặc giải trình lý do mua tách đợt để tránh bị loại khấu trừ GTGT và chi phí TNDN.',
-            remediationEn:
-              'Review this cluster of 4M-4.99M VND invoices from the same seller within 7 days; attach non-cash bank transfer proof or document distinct commercial deliveries to avoid VAT and CIT disallowance.',
-            metrics: {
-              invoiceCount: cluster.length,
-              clusterTotal: canonical(clusterTotal),
-              windowFrom: anchor.invoiceDate,
-              windowTo: lastInCluster.invoiceDate,
-            },
-          });
-          i = j;
-          continue;
+      if (end > i && windowTotal.greaterThanOrEqualTo(splitClusterMin)) {
+        const prev = qualifyingRanges[qualifyingRanges.length - 1];
+        if (prev && i <= prev.end) {
+          prev.end = Math.max(prev.end, end);
+        } else {
+          qualifyingRanges.push({ start: i, end });
         }
       }
-      i += 1;
+    }
+
+    for (const range of qualifyingRanges) {
+      const cluster = sorted.slice(range.start, range.end + 1);
+      const firstInCluster = cluster[0];
+      const lastInCluster = cluster[cluster.length - 1];
+      if (!firstInCluster || !lastInCluster || cluster.length < 2) continue;
+
+      let clusterTotal = money(0);
+      let touchesPeriod = periodFrom === undefined && periodTo === undefined;
+      for (const item of cluster) {
+        clusterTotal = clusterTotal.plus(money(item.total));
+        if (inPeriod(item.invoiceDate, periodFrom, periodTo)) touchesPeriod = true;
+      }
+      if (!touchesPeriod || !clusterTotal.greaterThanOrEqualTo(splitClusterMin)) continue;
+
+      let vatTotal = money(0);
+      let citTotal = money(0);
+      for (const item of cluster) {
+        const exp = unsettledAmounts(item, citRate);
+        vatTotal = vatTotal.plus(exp.vat);
+        citTotal = citTotal.plus(exp.cit);
+        recordDocExposure(item.id, exp.vat, exp.cit);
+      }
+
+      findings.push({
+        code: 'split_5m_cluster',
+        severity: 'high',
+        legalRefId: 'vn/nd/181-2025-nd-cp/art-26',
+        asOfDate: lastInCluster.invoiceDate,
+        vatExposure: canonical(vatTotal),
+        citExposure: canonical(citTotal),
+        totalExposure: canonical(vatTotal.plus(citTotal)),
+        affectedDocumentIds: sortUniqueIds(cluster.map((c) => c.id)),
+        sellerKey,
+        sellerTaxCode: bucket.sellerTaxCode,
+        partyId: bucket.partyId,
+        remediationVi:
+          'Kiểm tra cụm hóa đơn 4-5 triệu đồng trong 7 ngày của cùng nhà cung cấp; bổ sung chứng từ thanh toán không dùng tiền mặt (UNC) hoặc giải trình lý do mua tách đợt để tránh bị loại khấu trừ GTGT và chi phí TNDN.',
+        remediationEn:
+          'Review this cluster of 4M-4.99M VND invoices from the same seller within 7 days; attach non-cash bank transfer proof or document distinct commercial deliveries to avoid VAT and CIT disallowance.',
+        metrics: {
+          invoiceCount: cluster.length,
+          clusterTotal: canonical(clusterTotal),
+          windowFrom: firstInCluster.invoiceDate,
+          windowTo: lastInCluster.invoiceDate,
+        },
+      });
     }
   }
 
@@ -508,9 +518,9 @@ export function scanSupplierRisk(
         overdue: boolean;
         missingContract: boolean;
         daysOverdue: number;
-        vat: Decimal;
-        cit: Decimal;
-        unsettledTotal: Decimal;
+        vat: DecimalValue;
+        cit: DecimalValue;
+        unsettledTotal: DecimalValue;
       }>;
     }
   >();
@@ -584,7 +594,7 @@ export function scanSupplierRisk(
       code: 'deferred_5m_overdue_or_no_contract',
       severity: overdueCount > 0 ? 'high' : 'medium',
       legalRefId: resolveNonCashPaymentLegalRefId(latestInvoiceDate),
-      asOfDate,
+      asOfDate: latestInvoiceDate,
       vatExposure: canonical(vatTotal),
       citExposure: canonical(citTotal),
       totalExposure: canonical(vatTotal.plus(citTotal)),
@@ -606,6 +616,7 @@ export function scanSupplierRisk(
         overdueCount,
         missingContractCount,
         maxDaysOverdue,
+        evaluatedAsOfDate: asOfDate,
       },
     });
   }
@@ -704,6 +715,8 @@ export function scanSupplierRisk(
   const cappedTruncated = findings.length > cap || options.sourceTruncated === true;
   const boundedFindings = findings.slice(0, cap);
 
+  // Compute summary totals over the full pre-cap findings & docExposure set so limit slicing
+  // does not distort aggregate counts or total VAT/CIT exposure metrics.
   const byCode: Record<SupplierRiskCode, number> = {
     split_5m_cluster: 0,
     round_service_undocumented: 0,
@@ -713,7 +726,7 @@ export function scanSupplierRisk(
   let highCount = 0;
   let mediumCount = 0;
   let lowCount = 0;
-  for (const f of boundedFindings) {
+  for (const f of findings) {
     byCode[f.code] += 1;
     if (f.severity === 'high') highCount += 1;
     else if (f.severity === 'medium') mediumCount += 1;
@@ -731,7 +744,7 @@ export function scanSupplierRisk(
     asOfDate,
     findings: boundedFindings,
     summary: {
-      totalFindings: boundedFindings.length,
+      totalFindings: findings.length,
       highCount,
       mediumCount,
       lowCount,

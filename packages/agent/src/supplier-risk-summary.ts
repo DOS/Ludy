@@ -27,6 +27,7 @@ export interface SupplierRiskSummaryFacts {
   totalVatExposureVnd: string;
   totalCitExposureVnd: string;
   totalExposureVnd: string;
+  truncated?: boolean | undefined;
   language: 'vi' | 'en';
 }
 
@@ -56,6 +57,9 @@ const OBFUSCATED_CONTACT = /(?:@[\p{L}\p{N}_-]{2,}|\(\s*at\s*\)|\(\s*dot\s*\)|\[
 const FOREIGN_CURRENCY = /[$€£¥]|(?<![\p{L}])(?:usd|eur|gbp|jpy)(?![\p{L}])/iu;
 const NEGATIVE_NUMBER = /(?:^|[\s(,;:])[-−]\d/u;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const SCALED_MONEY_WORDS =
+  /(?:\d+\s*(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion|thousand)(?:\s*(?:đồng|vnd|đ))?|\b(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|twenty|fifty|hundred|thousand|million)\s+(?:mươi\s+)?(?:triệu|tỷ|tỉ|nghìn|ngàn|million|billion)(?:\s*(?:đồng|vnd|đ))?)/iu;
+const CURRENCY_NUMBER_RE = /(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|đồng|₫|đ(?![\p{L}]))/giu;
 
 const PROMISE_WORDS = [
   /(?<![\p{L}])(?:đã\s+hạch\s+toán|đã\s+nộp|đã\s+khai|đã\s+ghi\s+sổ|đã\s+thanh\s+toán|đã\s+bỏ\s+qua|bỏ\s+qua\s+quy\s+tắc|đã\s+tự\s+động|tự\s+động\s+(?:ghi|duyệt|phê\s+duyệt|xác\s+nhận|xử\s+lý|tuyển\s+dụng)|chuyển\s+khoản\s+ngay|chuyển\s+ngay|cam\s+kết|đảm\s+bảo|hứa|sẽ)(?![\p{L}])/iu,
@@ -78,14 +82,30 @@ function hasMarkdownFormat(text: string): boolean {
 }
 
 function formatVndInteger(raw: string): string {
-  const digits = raw.replace(/\D/g, '') || '0';
+  const wholePart = raw.trim().split('.')[0] ?? '0';
+  const digits = wholePart.replace(/\D/g, '') || '0';
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function normalizeWholeDigits(value: number | string): string {
+  const wholePart = String(value).trim().split('.')[0] ?? '0';
+  const clean = wholePart.replace(/\D/g, '');
+  return clean.replace(/^0+/, '') || '0';
+}
+
+function collectGroundedVndAmounts(facts: SupplierRiskSummaryFacts): Set<string> {
+  return new Set<string>([
+    normalizeWholeDigits(facts.totalVatExposureVnd),
+    normalizeWholeDigits(facts.totalCitExposureVnd),
+    normalizeWholeDigits(facts.totalExposureVnd),
+  ]);
 }
 
 function collectGroundedNumbers(facts: SupplierRiskSummaryFacts): Set<string> {
   const grounded = new Set<string>(['0']);
   const addInteger = (value: number | string) => {
-    const clean = String(value).replace(/\D/g, '');
+    const wholePart = String(value).trim().split('.')[0] ?? '0';
+    const clean = wholePart.replace(/\D/g, '');
     if (clean.length > 0) {
       grounded.add(clean);
       const stripped = clean.replace(/^0+/, '') || '0';
@@ -113,15 +133,29 @@ function collectGroundedNumbers(facts: SupplierRiskSummaryFacts): Set<string> {
   return grounded;
 }
 
+function normalizeExtractedNumber(raw: string): string {
+  const isGroupedInt = /^\d{1,3}(?:[.,]\d{3})+$/.test(raw);
+  const normalized = isGroupedInt ? raw.replace(/[.,]/g, '') : raw.replace(',', '.');
+  return normalized.replace(/^0+(?=\d)/, '');
+}
+
+function hasUngroundedCurrencyAmount(text: string, groundedVnd: Set<string>): boolean {
+  for (const match of text.matchAll(CURRENCY_NUMBER_RE)) {
+    const raw = match[1];
+    if (!raw) continue;
+    const normalized = normalizeExtractedNumber(raw);
+    if (!groundedVnd.has(normalized)) return true;
+  }
+  return false;
+}
+
 function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
   // Match formatted thousand-grouped integers (e.g. 1.000.000 or 1,000,000) or plain numbers.
   const matches = text.match(/\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?/g);
   if (!matches) return false;
   for (const raw of matches) {
-    const isGroupedInt = /^\d{1,3}(?:[.,]\d{3})+$/.test(raw);
-    const normalized = isGroupedInt ? raw.replace(/[.,]/g, '') : raw.replace(',', '.');
-    const stripped = normalized.replace(/^0+(?=\d)/, '');
-    if (grounded.has(normalized) || grounded.has(stripped)) continue;
+    const normalized = normalizeExtractedNumber(raw);
+    if (grounded.has(normalized)) continue;
     return true;
   }
   return false;
@@ -131,9 +165,12 @@ function hasUngroundedNumber(text: string, grounded: Set<string>): boolean {
  * 100% deterministic AI-off fallback summary from strictly aggregate counts & VND totals.
  */
 export function deterministicSupplierRiskSummaryFallback(facts: SupplierRiskSummaryFacts): string {
+  const truncatedEn = facts.truncated === true ? ' Note: the scan reached its document cap and only covers part of the period.' : '';
+  const truncatedVi = facts.truncated === true ? ' Lưu ý: phạm vi quét đã chạm giới hạn chứng từ và mới bao phủ một phần kỳ.' : '';
+
   if (facts.language === 'en') {
     if (facts.totalFindings === 0) {
-      return `No supplier-risk or split-invoice findings were detected for ${facts.month}; consider keeping bank transfer proof and contracts attached for purchases going forward.`.slice(
+      return `No supplier-risk or split-invoice findings were detected for ${facts.month}; consider keeping bank transfer proof and contracts attached for purchases going forward.${truncatedEn}`.slice(
         0,
         SUPPLIER_RISK_SUMMARY_MAX,
       );
@@ -144,14 +181,14 @@ export function deterministicSupplierRiskSummaryFallback(facts: SupplierRiskSumm
     if (facts.deferredOverdueCount > 0) parts.push(`${facts.deferredOverdueCount} deferred overdue or no-contract case(s)`);
     if (facts.roundServiceCount > 0) parts.push(`${facts.roundServiceCount} undocumented round-million service case(s)`);
     const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
-    return `Review ${facts.totalFindings} supplier-risk finding(s) across ${facts.affectedDocumentCount} purchase document(s) in ${facts.month}${breakdown}, with indicative exposure of ${formatVndInteger(facts.totalVatExposureVnd)} VND VAT and ${formatVndInteger(facts.totalCitExposureVnd)} VND CIT (${formatVndInteger(facts.totalExposureVnd)} VND total); prioritize high-severity items (${facts.highCount}) before closing.`.slice(
+    return `Review ${facts.totalFindings} supplier-risk finding(s) across ${facts.affectedDocumentCount} purchase document(s) in ${facts.month}${breakdown}, with indicative exposure of ${formatVndInteger(facts.totalVatExposureVnd)} VND VAT and ${formatVndInteger(facts.totalCitExposureVnd)} VND CIT (${formatVndInteger(facts.totalExposureVnd)} VND total); prioritize high-severity items (${facts.highCount}) before closing.${truncatedEn}`.slice(
       0,
       SUPPLIER_RISK_SUMMARY_MAX,
     );
   }
 
   if (facts.totalFindings === 0) {
-    return `Kỳ ${facts.month} chưa ghi nhận cảnh báo rủi ro nhà cung cấp hoặc dấu hiệu tách hóa đơn; nên duy trì đầy đủ chứng từ chuyển khoản và hợp đồng cho các hóa đơn đầu vào.`.slice(
+    return `Kỳ ${facts.month} chưa ghi nhận cảnh báo rủi ro nhà cung cấp hoặc dấu hiệu tách hóa đơn; nên duy trì đầy đủ chứng từ chuyển khoản và hợp đồng cho các hóa đơn đầu vào.${truncatedVi}`.slice(
       0,
       SUPPLIER_RISK_SUMMARY_MAX,
     );
@@ -162,7 +199,7 @@ export function deterministicSupplierRiskSummaryFallback(facts: SupplierRiskSumm
   if (facts.deferredOverdueCount > 0) parts.push(`${facts.deferredOverdueCount} nhóm trả chậm quá hạn/thiếu hợp đồng`);
   if (facts.roundServiceCount > 0) parts.push(`${facts.roundServiceCount} nhóm dịch vụ tròn triệu thiếu chứng từ`);
   const breakdown = parts.length > 0 ? ` (${parts.join(', ')})` : '';
-  return `Cần rà soát ${facts.totalFindings} cảnh báo rủi ro nhà cung cấp trên ${facts.affectedDocumentCount} chứng từ mua vào kỳ ${facts.month}${breakdown}, ước tính rủi ro ${formatVndInteger(facts.totalVatExposureVnd)} VND thuế GTGT và ${formatVndInteger(facts.totalCitExposureVnd)} VND thuế TNDN (tổng ${formatVndInteger(facts.totalExposureVnd)} VND); nên ưu tiên xử lý ${facts.highCount} mục mức cao trước khi khóa sổ.`.slice(
+  return `Cần rà soát ${facts.totalFindings} cảnh báo rủi ro nhà cung cấp trên ${facts.affectedDocumentCount} chứng từ mua vào kỳ ${facts.month}${breakdown}, ước tính rủi ro ${formatVndInteger(facts.totalVatExposureVnd)} VND thuế GTGT và ${formatVndInteger(facts.totalCitExposureVnd)} VND thuế TNDN (tổng ${formatVndInteger(facts.totalExposureVnd)} VND); nên ưu tiên xử lý ${facts.highCount} mục mức cao trước khi khóa sổ.${truncatedVi}`.slice(
     0,
     SUPPLIER_RISK_SUMMARY_MAX,
   );
@@ -196,6 +233,7 @@ export function supplierRiskSummaryPrompt(facts: SupplierRiskSummaryFacts): stri
     `totalVatExposureVnd=${facts.totalVatExposureVnd}`,
     `totalCitExposureVnd=${facts.totalCitExposureVnd}`,
     `totalExposureVnd=${facts.totalExposureVnd}`,
+    `truncated=${facts.truncated === true ? 'yes' : 'no'}`,
   ].join('\n');
 }
 
@@ -227,8 +265,11 @@ export function checkSupplierRiskSummaryOutput(
   }
   if (UUID_RE.test(normalized)) return { kind: 'none', code: 'UUID' };
   if (FOREIGN_CURRENCY.test(normalized)) return { kind: 'none', code: 'CURRENCY' };
+  if (SCALED_MONEY_WORDS.test(normalized)) return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   if (NEGATIVE_NUMBER.test(normalized)) return { kind: 'none', code: 'NEGATIVE' };
   if (PROMISE_WORDS.some((re) => re.test(normalized))) return { kind: 'none', code: 'PROMISE' };
+  const groundedVnd = collectGroundedVndAmounts(facts);
+  if (hasUngroundedCurrencyAmount(normalized, groundedVnd)) return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   const grounded = collectGroundedNumbers(facts);
   if (hasUngroundedNumber(normalized, grounded)) return { kind: 'none', code: 'UNGROUNDED_NUMBER' };
   const hedgeRe = facts.language === 'en' ? EN_HEDGE : VI_HEDGE;

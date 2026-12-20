@@ -73,6 +73,7 @@ describe('finance-supplier-risk-ai (#10814)', () => {
       totalVatExposureVnd: '800000',
       totalCitExposureVnd: '1600000',
       totalExposureVnd: '2400000',
+      truncated: false,
       language: 'vi',
     });
   });

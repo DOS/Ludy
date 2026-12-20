@@ -57,6 +57,7 @@ export function buildSupplierRiskSummaryFacts(
     totalVatExposureVnd: scan.summary.totalVatExposure,
     totalCitExposureVnd: scan.summary.totalCitExposure,
     totalExposureVnd: scan.summary.totalExposure,
+    truncated: scan.summary.truncated,
     language,
   };
 }

@@ -100,6 +100,23 @@ describe('Supplier Risk & 5M Split-Invoice Pattern Scanner (#10814)', () => {
       expect(result.findings[0]?.affectedDocumentIds).toEqual(['cm1', 'cm2']);
     });
 
+    it('merges overlapping 7-day clusters (day 1, day 7, day 8) without dropping day 8 or double-counting exposure', () => {
+      const result = scanSupplierRisk(
+        [
+          doc({ id: 'o1', invoiceDate: '2026-07-01', subtotal: '4000000', vatAmount: '400000', total: '4400000' }),
+          doc({ id: 'o2', invoiceDate: '2026-07-07', subtotal: '4000000', vatAmount: '400000', total: '4400000' }),
+          doc({ id: 'o3', invoiceDate: '2026-07-08', subtotal: '4000000', vatAmount: '400000', total: '4400000' }),
+        ],
+        { asOfDate: '2026-07-31', periodFrom: '2026-07-01', periodTo: '2026-07-31' },
+      );
+
+      expect(result.findings).toHaveLength(1);
+      expect(result.findings[0]?.affectedDocumentIds).toEqual(['o1', 'o2', 'o3']);
+      expect(result.findings[0]?.vatExposure).toBe('1200000');
+      expect(result.findings[0]?.citExposure).toBe('2400000');
+      expect(result.summary.totalExposure).toBe('3600000');
+    });
+
     it('groups by partyId fallback when sellerTaxCode is blank', () => {
       const result = scanSupplierRisk(
         [
@@ -295,6 +312,48 @@ describe('Supplier Risk & 5M Split-Invoice Pattern Scanner (#10814)', () => {
       expect(result.findings).toHaveLength(1);
       expect(result.findings[0]?.affectedDocumentIds).toEqual(['pre-20m']);
       expect(result.findings[0]?.legalRefId).toBe('vn/tt/219-2013-btc/art-15');
+      expect(result.findings[0]?.asOfDate).toBe('2025-06-15');
+      expect(result.findings[0]?.metrics['evaluatedAsOfDate']).toBe('2025-06-30');
+    });
+
+    it('keeps summary totals consistent across full findings when limit truncates returned rows', () => {
+      const result = scanSupplierRisk(
+        [
+          doc({
+            id: 'lim-1',
+            sellerTaxCode: '0100000000',
+            invoiceDate: '2026-07-01',
+            dueDate: '2026-07-10',
+            subtotal: '5000000',
+            vatAmount: '500000',
+            total: '5500000',
+            paymentMethod: 'CK',
+            hasVerifiedBankSettlement: false,
+            hasContractOrPoRef: true,
+          }),
+          doc({
+            id: 'lim-2',
+            sellerTaxCode: '0100000001',
+            invoiceDate: '2026-07-02',
+            dueDate: '2026-07-11',
+            subtotal: '6000000',
+            vatAmount: '600000',
+            total: '6600000',
+            paymentMethod: 'CK',
+            hasVerifiedBankSettlement: false,
+            hasContractOrPoRef: true,
+          }),
+        ],
+        { asOfDate: '2026-07-31', periodFrom: '2026-07-01', periodTo: '2026-07-31', limit: 1 },
+      );
+
+      expect(result.findings).toHaveLength(1);
+      expect(result.summary.truncated).toBe(true);
+      expect(result.summary.totalFindings).toBe(2);
+      expect(result.summary.highCount).toBe(2);
+      expect(result.summary.byCode.deferred_5m_overdue_or_no_contract).toBe(2);
+      expect(result.summary.totalVatExposure).toBe('1100000');
+      expect(result.summary.totalCitExposure).toBe('2200000');
     });
   });
 
