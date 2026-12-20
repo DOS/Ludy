@@ -30,6 +30,7 @@ export const APPROVAL_PROJECTS_FETCH_LIMIT = 50;
 export const APPROVAL_TIME_SUMMARY_LIMIT = 50;
 export const MAX_TIMESHEET_PAGES_PER_PROJECT = 4;
 export const APPROVAL_EXPENSES_LIST_LIMIT = 50;
+export const MAX_EXPENSE_PAGES_PER_PROJECT = 4;
 export const APPROVAL_AUTOMATIONS_LIST_LIMIT = 30;
 export const MAX_TIMESHEET_BATCH_SIZE = 200;
 export const MAX_TIMESHEET_REJECTION_NOTE_LEN = 500;
@@ -39,7 +40,31 @@ const MONEY_SCALE_DIGITS = 4;
 const MONEY_SCALE_FACTOR = 10_000n;
 const DECIMAL_INPUT_RE = /^([+-])?(\d+)(?:\.(\d+))?$/;
 const EXCHANGE_RATE_RE = /^\d{1,13}(\.\d{1,10})?$/;
-const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+function isDisallowedControlCode(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    code === 0x0b ||
+    code === 0x0c ||
+    (code >= 0x0e && code <= 0x1f) ||
+    code === 0x7f
+  );
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (isDisallowedControlCode(value.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    out += isDisallowedControlCode(value.charCodeAt(i)) ? ' ' : value[i];
+  }
+  return out;
+}
 
 export type ManagerApprovalsFilter = 'all' | 'timesheets' | 'expenses' | 'automations';
 
@@ -315,7 +340,7 @@ export function normalizeManagerApprovalsError(
 export function validateTimesheetRejectionNote(
   raw: string,
 ): { ok: true; value: string } | { ok: false; reason: 'empty' | 'too_long' | 'control_chars'; max?: number } {
-  if (CONTROL_CHAR_RE.test(raw)) {
+  if (hasControlChars(raw)) {
     return { ok: false, reason: 'control_chars' };
   }
   const trimmed = raw.trim();
@@ -331,7 +356,7 @@ export function validateTimesheetRejectionNote(
 export function validateAutomationDecisionNote(
   raw: string,
 ): { ok: true; value: string | undefined } | { ok: false; reason: 'too_long' | 'control_chars'; max?: number } {
-  if (CONTROL_CHAR_RE.test(raw)) {
+  if (hasControlChars(raw)) {
     return { ok: false, reason: 'control_chars' };
   }
   const trimmed = raw.trim();
@@ -431,13 +456,26 @@ export function expenseLiveStatusLabelKey(status: CachedExpenseEffectiveStatus):
 
 function cleanPlainText(value: unknown, maxLen = 240): string | null {
   if (typeof value !== 'string') return null;
-  const normalized = value
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const normalized = stripControlChars(value).replace(/\s+/g, ' ').trim();
   if (!normalized) return null;
   if (normalized.length <= maxLen) return normalized;
   return `${normalized.slice(0, maxLen - 3)}...`;
+}
+
+export function extractAutomationFullText(
+  payload: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const fullTextFields = ['replyBody', 'body', 'message', 'releaseNotes', 'description'];
+  for (const key of fullTextFields) {
+    const raw = payload[key];
+    if (typeof raw !== 'string') continue;
+    const cleaned = stripControlChars(raw).trim();
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+  }
+  return null;
 }
 
 export function summarizeAutomationPayload(
@@ -606,9 +644,13 @@ async function fetchProjectTimeSummaryPages(
       entries.push(entry);
     }
 
+    const offset = page * APPROVAL_TIME_SUMMARY_LIMIT;
     const hasMore =
-      summary.hasMore === true ||
-      (summary.hasMore === undefined && summary.entries.length >= APPROVAL_TIME_SUMMARY_LIMIT);
+      summary.hasMore !== undefined
+        ? summary.hasMore === true
+        : typeof summary.totalEntries === 'number'
+          ? offset + summary.entries.length < summary.totalEntries
+          : summary.entries.length >= APPROVAL_TIME_SUMMARY_LIMIT;
     if (!hasMore || summary.entries.length === 0) {
       break;
     }
@@ -620,6 +662,77 @@ async function fetchProjectTimeSummaryPages(
   return {
     projectCurrency,
     entries,
+    truncated,
+    pagePartialFailures,
+  };
+}
+
+interface PaginatedExpensesResult {
+  projectCurrency: string | undefined;
+  expenses: ProjectExpensesListApiResult['expenses'];
+  truncated: boolean;
+  pagePartialFailures: number;
+}
+
+async function fetchProjectExpensePages(
+  client: Pick<ManagerApprovalsClient, 'projects'>,
+  projectId: string,
+  onKernelError?: (error: unknown) => void,
+): Promise<PaginatedExpensesResult> {
+  const expenses: ProjectExpensesListApiResult['expenses'] = [];
+  const seenIds = new Set<string>();
+  let projectCurrency: string | undefined;
+  let truncated = false;
+  let pagePartialFailures = 0;
+
+  for (let page = 0; page < MAX_EXPENSE_PAGES_PER_PROJECT; page += 1) {
+    const offset = page * APPROVAL_EXPENSES_LIST_LIMIT;
+    let res: ProjectExpensesListApiResult;
+    try {
+      res = await client.projects.expenses.list({
+        projectId,
+        limit: APPROVAL_EXPENSES_LIST_LIMIT,
+        ...(page > 0 ? { offset } : {}),
+      });
+    } catch (error) {
+      if (page === 0) {
+        throw error;
+      }
+      const mapped = normalizeManagerApprovalsError(error, onKernelError);
+      if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+        throw error;
+      }
+      truncated = true;
+      pagePartialFailures += 1;
+      break;
+    }
+
+    if (projectCurrency === undefined && res.projectCurrency) {
+      projectCurrency = res.projectCurrency;
+    }
+    for (const exp of res.expenses) {
+      if (seenIds.has(exp.id)) continue;
+      seenIds.add(exp.id);
+      expenses.push(exp);
+    }
+
+    const hasMore =
+      res.hasMore !== undefined
+        ? res.hasMore === true
+        : typeof res.totalCount === 'number'
+          ? offset + res.expenses.length < res.totalCount
+          : res.expenses.length >= APPROVAL_EXPENSES_LIST_LIMIT;
+    if (!hasMore || res.expenses.length === 0) {
+      break;
+    }
+    if (page === MAX_EXPENSE_PAGES_PER_PROJECT - 1) {
+      truncated = true;
+    }
+  }
+
+  return {
+    projectCurrency,
+    expenses,
     truncated,
     pagePartialFailures,
   };
@@ -698,6 +811,7 @@ export async function loadManagerApprovalsFromServer(input: {
         projects: [],
         truncated: false,
         timesheetsTruncated: false,
+        expensesTruncated: false,
         totalManageableProjects: 0,
         partialFailureCount: 0,
         timesheets: [],
@@ -713,10 +827,7 @@ export async function loadManagerApprovalsFromServer(input: {
       selected.map(async (project) => {
         const [timeRes, expRes, autoRes] = await Promise.allSettled([
           fetchProjectTimeSummaryPages(input.client, project.id, input.onKernelError),
-          input.client.projects.expenses.list({
-            projectId: project.id,
-            limit: APPROVAL_EXPENSES_LIST_LIMIT,
-          }),
+          fetchProjectExpensePages(input.client, project.id, input.onKernelError),
           input.client.projects.automations.proposalsList({
             projectId: project.id,
             status: 'pending',
@@ -740,6 +851,9 @@ export async function loadManagerApprovalsFromServer(input: {
     if (row.timeRes.status === 'fulfilled') {
       partialFailureCount += row.timeRes.value.pagePartialFailures;
     }
+    if (row.expRes.status === 'fulfilled') {
+      partialFailureCount += row.expRes.value.pagePartialFailures;
+    }
     for (const outcome of [row.timeRes, row.expRes, row.autoRes]) {
       totalPerProjectCalls += 1;
       if (outcome.status === 'fulfilled') {
@@ -759,11 +873,14 @@ export async function loadManagerApprovalsFromServer(input: {
     }
   }
 
+  let anyFinanceDisabled = false;
   const inboxOutcome = inboxSettled[0];
   const pendingInboxById = new Map<string, CachedExpensePendingInboxProposal>();
   if (inboxOutcome && inboxOutcome.status === 'fulfilled') {
     for (const item of inboxOutcome.value) {
       if (item.status !== 'pending') continue;
+      // Only match Finance voucher/journal proposals to project expenses, never unrelated inbox kinds.
+      if (!item.kind.startsWith('finance.')) continue;
       pendingInboxById.set(item.id, {
         id: item.id,
         revision: item.revision,
@@ -777,9 +894,9 @@ export async function loadManagerApprovalsFromServer(input: {
     if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
       return mapped;
     }
-    // Non-org managers or orgs with Finance disabled may get forbidden/module-disabled on inbox.list;
-    // only count unexpected inbox failures as partial failure.
-    if (mapped.kind !== 'forbidden' && mapped.kind !== 'module-disabled') {
+    if (mapped.kind === 'module-disabled') {
+      anyFinanceDisabled = true;
+    } else if (mapped.kind !== 'forbidden') {
       partialFailureCount += 1;
     }
   }
@@ -794,8 +911,9 @@ export async function loadManagerApprovalsFromServer(input: {
     return { ok: false, kind: 'generic', code: null, message: null };
   }
 
-  // Fetch live Finance voucher status only for projects with unbooked/proposed expenses.
-  const projectsNeedingLiveStatus: Array<{
+  // Fetch live Finance voucher status in contract-bounded chunks (<= 50 ids per call)
+  // for projects with unbooked or proposed expenses.
+  const liveStatusBatches: Array<{
     projectId: string;
     expenseIds: string[];
   }> = [];
@@ -808,10 +926,10 @@ export async function loadManagerApprovalsFromServer(input: {
           (e.voucherHandoffStatus === 'none' || e.voucherHandoffStatus === 'proposed'),
       )
       .map((e) => e.id);
-    if (candidateIds.length > 0) {
-      projectsNeedingLiveStatus.push({
+    for (let i = 0; i < candidateIds.length; i += APPROVAL_EXPENSES_LIST_LIMIT) {
+      liveStatusBatches.push({
         projectId: row.project.id,
-        expenseIds: candidateIds,
+        expenseIds: candidateIds.slice(i, i + APPROVAL_EXPENSES_LIST_LIMIT),
       });
     }
   }
@@ -824,10 +942,9 @@ export async function loadManagerApprovalsFromServer(input: {
     }
   >();
 
-  let anyFinanceDisabled = false;
-  if (projectsNeedingLiveStatus.length > 0) {
+  if (liveStatusBatches.length > 0) {
     const liveSettled = await Promise.all(
-      projectsNeedingLiveStatus.map(async (target) => {
+      liveStatusBatches.map(async (target) => {
         try {
           const res = await input.client.projects.expenses.liveFinanceStatus({
             projectId: target.projectId,
@@ -845,10 +962,18 @@ export async function loadManagerApprovalsFromServer(input: {
         if (!item.value.financeEnabled) {
           anyFinanceDisabled = true;
         }
-        liveStatusByProject.set(item.projectId, {
-          financeEnabled: item.value.financeEnabled,
-          byExpenseId: new Map(item.value.items.map((it) => [it.expenseId, it])),
-        });
+        const existing = liveStatusByProject.get(item.projectId);
+        if (existing) {
+          existing.financeEnabled = existing.financeEnabled && item.value.financeEnabled;
+          for (const it of item.value.items) {
+            existing.byExpenseId.set(it.expenseId, it);
+          }
+        } else {
+          liveStatusByProject.set(item.projectId, {
+            financeEnabled: item.value.financeEnabled,
+            byExpenseId: new Map(item.value.items.map((it) => [it.expenseId, it])),
+          });
+        }
       } else {
         const mapped = normalizeManagerApprovalsError(item.error, input.onKernelError);
         if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
@@ -868,6 +993,7 @@ export async function loadManagerApprovalsFromServer(input: {
   const expenses: CachedManagerApprovalExpense[] = [];
   const automations: CachedAutomationProposal[] = [];
   let timesheetsTruncated = false;
+  let expensesTruncated = false;
 
   for (const row of perProjectSettled) {
     const currencyFromTime =
@@ -914,6 +1040,9 @@ export async function loadManagerApprovalsFromServer(input: {
     }
 
     if (row.expRes.status === 'fulfilled') {
+      if (row.expRes.value.truncated) {
+        expensesTruncated = true;
+      }
       const liveForProject = liveStatusByProject.get(row.project.id);
       const financeEnabledForProject = liveForProject ? liveForProject.financeEnabled : !anyFinanceDisabled;
       for (const exp of row.expRes.value.expenses) {
@@ -958,6 +1087,7 @@ export async function loadManagerApprovalsFromServer(input: {
     if (row.autoRes.status === 'fulfilled') {
       for (const proposal of row.autoRes.value.proposals) {
         if (proposal.status !== 'pending') continue;
+        const payloadFullText = extractAutomationFullText(proposal.payload);
         automations.push({
           id: proposal.id,
           projectId: row.project.id,
@@ -970,6 +1100,8 @@ export async function loadManagerApprovalsFromServer(input: {
           title: proposal.title,
           reason: proposal.reason,
           payloadSummary: summarizeAutomationPayload(proposal.actionType, proposal.payload),
+          payloadFullText,
+          payloadTruncated: false,
           tainted: true,
           expiresAt: proposal.expiresAt,
           createdAt: proposal.createdAt,
@@ -997,6 +1129,7 @@ export async function loadManagerApprovalsFromServer(input: {
       projects,
       truncated,
       timesheetsTruncated,
+      expensesTruncated,
       totalManageableProjects: totalManageable,
       partialFailureCount,
       timesheets,

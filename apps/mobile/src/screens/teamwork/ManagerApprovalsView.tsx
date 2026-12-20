@@ -32,9 +32,11 @@ import type {
   CachedSubmittedTimeEntry,
 } from './manager-approvals-cache.ts';
 import {
+  APPROVAL_EXPENSES_LIST_LIMIT,
   APPROVAL_TIME_SUMMARY_LIMIT,
   MAX_APPROVAL_PROJECTS,
   MAX_AUTOMATION_DECISION_NOTE_LEN,
+  MAX_EXPENSE_PAGES_PER_PROJECT,
   MAX_TIMESHEET_PAGES_PER_PROJECT,
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
   automationActionLabelKey,
@@ -102,6 +104,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
   const [autoNoteOpenId, setAutoNoteOpenId] = useState<string | null>(null);
   const [autoNoteById, setAutoNoteById] = useState<Record<string, string>>({});
   const [autoNoteErrorById, setAutoNoteErrorById] = useState<Record<string, string | null>>({});
+  const [expandedPayloadIds, setExpandedPayloadIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const counts = useMemo(() => countManagerApprovalItems(props.snapshot), [props.snapshot]);
   const timesheetGroups = useMemo(
@@ -798,6 +801,18 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     const noteOpen = autoNoteOpenId === proposal.id;
     const noteError = autoNoteErrorById[proposal.id] ?? null;
     const actionLabel = t(automationActionLabelKey(proposal.actionType));
+    const hasExpandableFullText = Boolean(
+      proposal.payloadFullText && proposal.payloadFullText !== proposal.payloadSummary,
+    );
+    const isPayloadExpanded = expandedPayloadIds.has(proposal.id);
+    const requiresFullContentInspection = proposal.actionType === 'send_portal_reply';
+    const blockedByTruncatedPayload = requiresFullContentInspection && proposal.payloadTruncated;
+    const blockedByUnexpandedReply =
+      requiresFullContentInspection && hasExpandableFullText && !isPayloadExpanded;
+    const displayedPayloadText =
+      isPayloadExpanded && proposal.payloadFullText
+        ? proposal.payloadFullText
+        : proposal.payloadSummary;
 
     return (
       <View
@@ -841,7 +856,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           <Text style={[styles.body, { color: palette.text }]}>{proposal.reason}</Text>
         ) : null}
 
-        {proposal.payloadSummary ? (
+        {displayedPayloadText ? (
           <View
             style={{
               padding: 10,
@@ -849,13 +864,47 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
               backgroundColor: palette.background,
               borderWidth: 1,
               borderColor: palette.border,
+              gap: 8,
             }}
           >
             <Text style={[styles.meta, { color: palette.muted }]}>
               {t('teamwork.managerApprovals.automation.payloadHeading')}
             </Text>
-            <Text style={[styles.body, { color: palette.text }]}>{proposal.payloadSummary}</Text>
+            <Text style={[styles.body, { color: palette.text }]}>{displayedPayloadText}</Text>
+            {hasExpandableFullText ? (
+              <View style={styles.actionsRow}>
+                <SecondaryButton
+                  label={
+                    isPayloadExpanded
+                      ? t('teamwork.managerApprovals.automation.hideFullPayload')
+                      : t('teamwork.managerApprovals.automation.showFullPayload')
+                  }
+                  expanded={isPayloadExpanded}
+                  onPress={() =>
+                    setExpandedPayloadIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(proposal.id)) {
+                        next.delete(proposal.id);
+                      } else {
+                        next.add(proposal.id);
+                      }
+                      return next;
+                    })
+                  }
+                />
+              </View>
+            ) : null}
           </View>
+        ) : null}
+
+        {blockedByTruncatedPayload ? (
+          <Body tone="warning">
+            {t('teamwork.managerApprovals.automation.truncatedCannotApproveHint')}
+          </Body>
+        ) : blockedByUnexpandedReply ? (
+          <Body tone="warning">
+            {t('teamwork.managerApprovals.automation.expandBeforeApproveHint')}
+          </Body>
         ) : null}
 
         <Text style={[styles.meta, { color: palette.muted }]}>
@@ -907,7 +956,12 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
               title: proposal.title ?? actionLabel,
             })}
             busy={busy}
-            disabled={props.isOfflineOrReadOnly || busy}
+            disabled={
+              props.isOfflineOrReadOnly ||
+              busy ||
+              blockedByTruncatedPayload ||
+              blockedByUnexpandedReply
+            }
             onPress={() => handleApproveAutomationPress(proposal)}
           />
           <DangerButton
@@ -967,6 +1021,16 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           <Body>
             {t('teamwork.managerApprovals.timesheetsTruncatedBanner', {
               limit: String(APPROVAL_TIME_SUMMARY_LIMIT * MAX_TIMESHEET_PAGES_PER_PROJECT),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {props.snapshot?.expensesTruncated ? (
+        <Banner tone="info">
+          <Body>
+            {t('teamwork.managerApprovals.expensesTruncatedBanner', {
+              limit: String(APPROVAL_EXPENSES_LIST_LIMIT * MAX_EXPENSE_PAGES_PER_PROJECT),
             })}
           </Body>
         </Banner>

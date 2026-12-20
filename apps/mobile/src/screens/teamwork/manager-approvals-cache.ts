@@ -22,6 +22,7 @@ export const MAX_CACHED_APPROVAL_AUTOMATIONS = 60;
 const MAX_TITLE_LEN = 240;
 const MAX_NOTE_LEN = 500;
 const MAX_SUMMARY_LEN = 320;
+const MAX_FULL_PAYLOAD_LEN = 8000;
 const DECIMAL_STRING_RE = /^-?\d+(?:\.\d+)?$/;
 
 export type CachedExpenseEffectiveStatus =
@@ -103,6 +104,8 @@ export interface CachedAutomationProposal {
   title: string | null;
   reason: string | null;
   payloadSummary: string;
+  payloadFullText: string | null;
+  payloadTruncated: boolean;
   tainted: true;
   expiresAt: string | null;
   createdAt: string;
@@ -120,6 +123,7 @@ export interface CachedManagerApprovalsSnapshot {
   projects: CachedManagerApprovalProject[];
   truncated: boolean;
   timesheetsTruncated: boolean;
+  expensesTruncated: boolean;
   totalManageableProjects: number;
   partialFailureCount: number;
   timesheets: CachedSubmittedTimeEntry[];
@@ -190,9 +194,20 @@ function isDecimalString(value: unknown): value is string {
   return typeof value === 'string' && DECIMAL_STRING_RE.test(value.trim());
 }
 
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    const disallowed =
+      code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f) || code === 0x7f;
+    out += disallowed ? ' ' : value[i];
+  }
+  return out;
+}
+
 function truncateText(value: string | null | undefined, max: number): string {
   if (!value) return '';
-  const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim();
+  const cleaned = stripControlChars(value).trim();
   if (cleaned.length <= max) return cleaned;
   return `${cleaned.slice(0, Math.max(1, max - 3))}...`;
 }
@@ -356,6 +371,14 @@ function sanitizeAutomation(raw: unknown): CachedAutomationProposal | null {
   ) {
     return null;
   }
+  const rawFullText = typeof item.payloadFullText === 'string' ? stripControlChars(item.payloadFullText).trim() : '';
+  const fullTextClipped = rawFullText.length > MAX_FULL_PAYLOAD_LEN;
+  const payloadFullText =
+    rawFullText.length === 0
+      ? null
+      : fullTextClipped
+        ? `${rawFullText.slice(0, MAX_FULL_PAYLOAD_LEN - 3)}...`
+        : rawFullText;
   return {
     id: item.id.trim(),
     projectId: item.projectId.trim(),
@@ -371,6 +394,8 @@ function sanitizeAutomation(raw: unknown): CachedAutomationProposal | null {
       typeof item.payloadSummary === 'string' ? item.payloadSummary : '',
       MAX_SUMMARY_LEN,
     ),
+    payloadFullText,
+    payloadTruncated: item.payloadTruncated === true || fullTextClipped,
     tainted: true,
     expiresAt: isNonEmptyString(item.expiresAt) ? item.expiresAt.trim() : null,
     createdAt: item.createdAt.trim(),
@@ -432,6 +457,7 @@ export function sanitizeManagerApprovalsSnapshot(
     projects,
     truncated: obj.truncated === true,
     timesheetsTruncated: obj.timesheetsTruncated === true,
+    expensesTruncated: obj.expensesTruncated === true,
     totalManageableProjects:
       typeof obj.totalManageableProjects === 'number' &&
       Number.isFinite(obj.totalManageableProjects) &&
@@ -553,6 +579,7 @@ function fitToChunkBudget(
   let maxExpenses = candidate.expenses.length;
   let maxAutomations = candidate.automations.length;
   const originalTimesheetCount = candidate.timesheets.length;
+  const originalExpenseCount = candidate.expenses.length;
   while (chunks.length > MAX_CHUNKS && (maxTimesheets > 5 || maxExpenses > 5 || maxAutomations > 5)) {
     maxTimesheets = Math.max(5, Math.floor(maxTimesheets * 0.7));
     maxExpenses = Math.max(5, Math.floor(maxExpenses * 0.7));
@@ -560,9 +587,14 @@ function fitToChunkBudget(
     candidate = {
       ...candidate,
       timesheetsTruncated: candidate.timesheetsTruncated || maxTimesheets < originalTimesheetCount,
+      expensesTruncated: candidate.expensesTruncated || maxExpenses < originalExpenseCount,
       timesheets: candidate.timesheets.slice(0, maxTimesheets),
       expenses: candidate.expenses.slice(0, maxExpenses),
-      automations: candidate.automations.slice(0, maxAutomations),
+      automations: candidate.automations.slice(0, maxAutomations).map((a) =>
+        a.payloadFullText && a.payloadFullText.length > 600
+          ? { ...a, payloadFullText: null, payloadTruncated: true }
+          : a,
+      ),
     };
     chunks = splitUtf8Chunks(JSON.stringify(candidate), MAX_MANAGER_APPROVALS_CACHE_CHUNK_BYTES);
   }
@@ -571,9 +603,16 @@ function fitToChunkBudget(
     candidate = {
       ...candidate,
       timesheetsTruncated: candidate.timesheetsTruncated || originalTimesheetCount > 5,
+      expensesTruncated: candidate.expensesTruncated || originalExpenseCount > 5,
       timesheets: candidate.timesheets.slice(0, 5).map((t) => ({ ...t, note: null })),
       expenses: candidate.expenses.slice(0, 5).map((e) => ({ ...e, note: null, proposalDecisionNote: null })),
-      automations: candidate.automations.slice(0, 5).map((a) => ({ ...a, reason: null, payloadSummary: '' })),
+      automations: candidate.automations.slice(0, 5).map((a) => ({
+        ...a,
+        reason: null,
+        payloadSummary: '',
+        payloadFullText: null,
+        payloadTruncated: a.payloadTruncated || a.payloadFullText !== null || a.payloadSummary.length > 0,
+      })),
     };
     chunks = splitUtf8Chunks(JSON.stringify(candidate), MAX_MANAGER_APPROVALS_CACHE_CHUNK_BYTES);
   }
@@ -720,6 +759,11 @@ export function createTeamworkManagerApprovalsCache(
 
         const prevMeta = parseMeta(await store.get(META_KEY));
         const prevStage = parseStage(await store.get(STAGE_KEY));
+        // Clean up any orphaned chunks from an earlier failed save before replacing STAGE_KEY,
+        // so clear() / privacy wipe never leaves abandoned staging chunks behind.
+        if (prevStage && prevStage.gen !== prevMeta?.gen) {
+          await deleteGenerationChunks(prevStage.gen, prevStage.chunks);
+        }
         const nextGen = Math.max(prevMeta?.gen ?? 0, prevStage?.gen ?? 0) + 1;
 
         const stageRecord: CacheStage = {

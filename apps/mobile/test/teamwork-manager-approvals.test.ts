@@ -17,8 +17,10 @@ import {
   type CachedManagerApprovalsSnapshot,
 } from '../src/screens/teamwork/manager-approvals-cache.ts';
 import {
+  APPROVAL_EXPENSES_LIST_LIMIT,
   APPROVAL_TIME_SUMMARY_LIMIT,
   MAX_APPROVAL_PROJECTS,
+  MAX_EXPENSE_PAGES_PER_PROJECT,
   MAX_TIMESHEET_PAGES_PER_PROJECT,
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
   approveAutomationProposalOnServer,
@@ -27,6 +29,7 @@ import {
   canAccessManagerApprovals,
   createManagerApprovalActionLock,
   decideTimesheetsOnServer,
+  extractAutomationFullText,
   groupSubmittedTimesheets,
   loadManagerApprovalsFromServer,
   proposeExpenseFinanceVoucherOnServer,
@@ -55,7 +58,6 @@ const ORG_B_ID = '01950000-0000-7000-8000-00000000000b';
 const USER_1_ID = '01950000-0000-7000-8000-000000000011';
 const USER_2_ID = '01950000-0000-7000-8000-000000000022';
 const PROJECT_1_ID = '01950000-0000-7000-8000-000000000501';
-const PROJECT_2_ID = '01950000-0000-7000-8000-000000000502';
 const ENTRY_1_ID = '01950000-0000-7000-8000-000000000701';
 const ENTRY_2_ID = '01950000-0000-7000-8000-000000000702';
 const ENTRY_DRAFT_ID = '01950000-0000-7000-8000-000000000703';
@@ -498,7 +500,7 @@ function makeFakeClient(overrides?: {
           (vi.fn(async ({ projectId }) => makeLiveFinanceStatusResult(projectId)) as unknown as ManagerApprovalsClient['projects']['expenses']['liveFinanceStatus']),
         proposeFinanceVoucher:
           overrides?.proposeFinanceVoucher ??
-          (vi.fn(async ({ projectId, expenseId, mode, exchangeRate }) => ({
+          (vi.fn(async ({ projectId, expenseId: _expenseId, mode, exchangeRate }) => ({
             expense: makeExpensesListResult(projectId).expenses[0]!,
             proposalId: PROPOSAL_VOUCHER_ID,
             mode: mode ?? 'cash_voucher',
@@ -557,6 +559,7 @@ function makeCachedSnapshot(
     projects: [{ id: PROJECT_1_ID, name: 'Triển khai bán lẻ Q4', status: 'active', currency: 'VND' }],
     truncated: false,
     timesheetsTruncated: false,
+    expensesTruncated: false,
     totalManageableProjects: 1,
     partialFailureCount: 0,
     timesheets: [
@@ -616,6 +619,8 @@ function makeCachedSnapshot(
         title: 'Gửi phản hồi cho khách hàng',
         reason: 'Khách hàng hỏi tiến độ bàn giao giai đoạn 1',
         payloadSummary: 'Chúng tôi sẽ bàn giao bản dựng vào thứ Sáu tuần này.',
+        payloadFullText: 'Chúng tôi sẽ bàn giao bản dựng vào thứ Sáu tuần này.',
+        payloadTruncated: false,
         tainted: true,
         expiresAt: '2026-12-27T00:00:00.000Z',
         createdAt: '2026-12-20T07:00:00.000Z',
@@ -931,6 +936,128 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
     expect(timeSummaryMock).toHaveBeenCalledTimes(MAX_TIMESHEET_PAGES_PER_PROJECT);
     expect(outcome.value.timesheetsTruncated).toBe(true);
   });
+
+  it('paginates expenses beyond 50 posted rows, caps at MAX_EXPENSE_PAGES_PER_PROJECT, and ignores non-finance inbox IDs', async () => {
+    const baseExpenses = makeExpensesListResult(PROJECT_1_ID);
+    const samplePosted = baseExpenses.expenses[2]!;
+    const sampleUnbooked = baseExpenses.expenses[0]!;
+    const sampleProposed = baseExpenses.expenses[1]!;
+
+    const page0Posted = Array.from({ length: APPROVAL_EXPENSES_LIST_LIMIT }, (_, i) => ({
+      ...samplePosted,
+      id: `01950000-0000-7000-8000-000000d0${i.toString(16).padStart(4, '0')}`,
+      voucherHandoffStatus: 'posted' as const,
+    }));
+    const page1OlderPending = {
+      ...sampleUnbooked,
+      id: '01950000-0000-7000-8000-000000d0fff1',
+      voucherHandoffStatus: 'none' as const,
+    };
+
+    const expensesListMock = vi.fn(async ({ offset = 0 }: { projectId: string; limit?: number; offset?: number }) => {
+      if (offset === 0) {
+        return {
+          ...baseExpenses,
+          expenses: page0Posted,
+          totalCount: APPROVAL_EXPENSES_LIST_LIMIT + 2,
+          hasMore: true,
+        };
+      }
+      return {
+        ...baseExpenses,
+        expenses: [page1OlderPending, sampleProposed],
+        totalCount: APPROVAL_EXPENSES_LIST_LIMIT + 2,
+        hasMore: false,
+      };
+    });
+
+    // Non-finance inbox item sharing the exact same ID must not be matched as a Finance voucher
+    const nonFinanceInbox = vi.fn(async () => [
+      {
+        ...makePendingInboxList()[0]!,
+        kind: 'social.post_publish',
+      },
+    ]) as unknown as ManagerApprovalsClient['inbox']['list'];
+
+    const client = makeFakeClient({
+      expensesList: expensesListMock as unknown as ManagerApprovalsClient['projects']['expenses']['list'],
+      inboxList: nonFinanceInbox,
+    });
+
+    const outcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(expensesListMock).toHaveBeenCalledTimes(2);
+    expect(outcome.value.expensesTruncated).toBe(false);
+    expect(outcome.value.expenses.map((e) => e.id)).toContain(page1OlderPending.id);
+    const matchedProposed = outcome.value.expenses.find((e) => e.id === sampleProposed.id);
+    expect(matchedProposed?.pendingInboxProposal).toBeNull();
+
+    // Cap at MAX_EXPENSE_PAGES_PER_PROJECT and set expensesTruncated = true
+    const infiniteExpensesMock = vi.fn(async ({ offset = 0 }: { projectId: string; limit?: number; offset?: number }) => ({
+      ...baseExpenses,
+      expenses: Array.from({ length: APPROVAL_EXPENSES_LIST_LIMIT }, (_, i) => ({
+        ...samplePosted,
+        id: `01950000-0000-7000-8000-000000d${(offset + i).toString(16).padStart(5, '0')}`,
+        voucherHandoffStatus: 'posted' as const,
+      })),
+      totalCount: 500,
+      hasMore: true,
+    }));
+    const cappedClient = makeFakeClient({
+      expensesList: infiniteExpensesMock as unknown as ManagerApprovalsClient['projects']['expenses']['list'],
+    });
+    const cappedOutcome = await loadManagerApprovalsFromServer({
+      client: cappedClient,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(cappedOutcome.ok).toBe(true);
+    if (!cappedOutcome.ok) return;
+    expect(infiniteExpensesMock).toHaveBeenCalledTimes(MAX_EXPENSE_PAGES_PER_PROJECT);
+    expect(cappedOutcome.value.expensesTruncated).toBe(true);
+  });
+
+  it('preserves full unsliced send_portal_reply text in payloadFullText for human review before approval', async () => {
+    const longReply = `${'A'.repeat(200)} TAIL_COMMITMENT_CLAUSE_2026`;
+    const client = makeFakeClient({
+      proposalsList: vi.fn(async ({ projectId }) => ({
+        projectId,
+        proposals: [
+          {
+            ...makeAutomationProposalsResult(projectId).proposals[0]!,
+            payload: { replyBody: longReply },
+          },
+        ],
+      })) as unknown as ManagerApprovalsClient['projects']['automations']['proposalsList'],
+    });
+
+    const outcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    const item = outcome.value.automations[0]!;
+    expect(item.payloadSummary.length).toBeLessThan(longReply.length);
+    expect(item.payloadFullText).toBe(longReply);
+    expect(item.payloadTruncated).toBe(false);
+    expect(extractAutomationFullText({ replyBody: longReply })).toBe(longReply);
+  });
 });
 
 describe('Timesheets, Project Expenses, Automation actions & single-flight locks', () => {
@@ -1089,6 +1216,7 @@ describe('Timesheets, Project Expenses, Automation actions & single-flight locks
       },
     } as unknown as LudyClient;
     const stepUp: StepUpGate = {
+      confirm: vi.fn(async () => true),
       run: vi.fn(async (_prompt, action) => ({ ok: true as const, value: await action() })),
       reset: vi.fn(),
     };
@@ -1209,6 +1337,8 @@ describe('Encrypted offline cache (scoping, UTF-8 chunking <= 1600 B, epoch guar
       title: `Phản hồi khách hàng số ${i + 1}`,
       reason: 'Kiểm tra giới hạn tách mảnh UTF-8 nhỏ hơn hoặc bằng 1600 byte cho SecureStore',
       payloadSummary: 'Nội dung phản hồi khách hàng bằng tiếng Việt có đầy đủ dấu thanh để kiểm tra kích thước byte.',
+      payloadFullText: null,
+      payloadTruncated: false,
       tainted: true as const,
       expiresAt: null,
       createdAt: '2026-12-20T07:00:00.000Z',
@@ -1259,6 +1389,49 @@ describe('Encrypted offline cache (scoping, UTF-8 chunking <= 1600 B, epoch guar
     const staleSaved = await cache.save(makeCachedSnapshot(), { expectedEpoch: startEpoch });
     expect(staleSaved).toBe(false);
     expect(await cache.load({ serverUrl: SERVER, orgId: ORG_A_ID, userId: USER_1_ID })).toBeNull();
+  });
+
+  it('cleans up previous failed staging chunks before overwriting STAGE_KEY so clear() leaves zero orphans', async () => {
+    const inner = memoryStore();
+    let failOnChunk1 = true;
+    const flakyStore = {
+      getItem: (key: string) => inner.getItem(key),
+      deleteItem: (key: string) => inner.deleteItem(key),
+      setItem: async (key: string, value: string) => {
+        if (failOnChunk1 && key.endsWith('.1')) {
+          throw new Error('simulated SecureStore write failure on chunk 1');
+        }
+        await inner.setItem(key, value);
+      },
+    };
+    const cache = createTeamworkManagerApprovalsCache(flakyStore);
+
+    const largeAutomations = Array.from({ length: 12 }, (_, i) => ({
+      id: `01950000-0000-7000-8000-0000000e${i.toString(16).padStart(4, '0')}`,
+      projectId: PROJECT_1_ID,
+      projectName: 'Dự án kiểm tra dọn rác phân mảnh',
+      taskId: TASK_1_ID,
+      taskKey: `PRJ-${i + 1}`,
+      taskTitle: `Đề xuất kiểm tra lỗi ghi phân mảnh số ${i + 1}`,
+      ruleName: null,
+      actionType: 'send_portal_reply',
+      title: `Phản hồi số ${i + 1}`,
+      reason: 'Kiểm tra dọn rác khi ghi thất bại hai lần liên tiếp',
+      payloadSummary: 'Nội dung đủ dài để buộc phải chia thành ít nhất hai phân mảnh UTF-8 trong SecureStore.',
+      payloadFullText: null,
+      payloadTruncated: false,
+      tainted: true as const,
+      expiresAt: null,
+      createdAt: '2026-12-20T07:00:00.000Z',
+    }));
+
+    // Two consecutive failed saves (each failing after writing chunk 0 under a different generation)
+    expect(await cache.save(makeCachedSnapshot({ automations: largeAutomations }))).toBe(false);
+    expect(await cache.save(makeCachedSnapshot({ automations: largeAutomations }))).toBe(false);
+
+    failOnChunk1 = false;
+    await cache.clear();
+    expect(inner.data.size).toBe(0);
   });
 
   it('wipes teamworkManagerApprovalsCache in wipeLocalMobileData, disconnectDeviceAndWipe, App.tsx, and AccountPrivacyScreen.tsx', async () => {
