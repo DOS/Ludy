@@ -38,6 +38,7 @@ import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { voucherTitle } from './domain/cash-voucher.ts';
 import { matchesAccountHash } from './supplier-bank-account.ts';
 import { matchesSupplierPaymentMemo } from './supplier-payment-vietqr.ts';
+import { foldVietnamese } from './domain/portal-status.ts';
 import { normalizeTagSegment } from './domain/vietqr-collection.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -45,6 +46,10 @@ const SETTLE_ACCOUNT = '331';
 const WHOLE_VND = /^[0-9]{1,15}$/;
 const SUPPLIER_MATCH_CANDIDATES_MAX = 20;
 const SUPPLIER_MATCH_BATCH_ROWS = 1000;
+const VI_FOLD_FROM =
+  'àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴèéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄìíịỉĩÌÍỊỈĨòóọỏõôồốộổỗơờớợởỡÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠùúụủũưừứựửữÙÚỤỦŨƯỪỨỰỬỮỳýỵỷỹỲÝỴỶỸđĐ';
+const VI_FOLD_TO =
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeeeeeeeiiiiiiiiiioooooooooooooooooooooooooooooooooouuuuuuuuuuuuuuuuuuuuuuyyyyyyyyyydd';
 
 type PaymentRow = {
   id: string;
@@ -237,6 +242,7 @@ export const bankSupplierMatch = defineQuery({
     const wantedText = wanted.toFixed();
     if (!wanted.isInteger() || !WHOLE_VND.test(wantedText)) return none;
     if (((await bankLineStates(ctx, [line.id])).get(line.id)?.status ?? 'open') !== 'open') return none;
+    const foldedDesc = foldVietnamese(line.description).toUpperCase();
     const normalizedDesc = normalizeTagSegment(line.description);
     const { rows } = await sql<{
       id: string;
@@ -254,6 +260,17 @@ export const bankSupplierMatch = defineQuery({
           AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id
         LEFT JOIN ludy_finance.purchase_document d ON d.org_id = p.org_id AND d.id = p.purchase_document_id
         LEFT JOIN ludy_kernel.party pa ON pa.org_id = p.org_id AND pa.id = p.party_id
+        CROSS JOIN LATERAL (
+          SELECT
+            pg_catalog.btrim(pg_catalog.regexp_replace(
+              pg_catalog.upper(pg_catalog.translate(pg_catalog.normalize(COALESCE(d.invoice_number, ''), 'NFC'), ${VI_FOLD_FROM}, ${VI_FOLD_TO})),
+              '[[:space:]]+', ' ', 'g'
+            )) AS inv_folded,
+            pg_catalog.regexp_replace(
+              pg_catalog.upper(pg_catalog.translate(pg_catalog.normalize(COALESCE(d.invoice_number, ''), 'NFC'), ${VI_FOLD_FROM}, ${VI_FOLD_TO})),
+              '[^A-Z0-9]+', '', 'g'
+            ) AS inv_clean
+        ) AS norm
        WHERE p.org_id = ${ctx.orgId}::uuid AND p.legal_entity_id = ${line.legalEntityId}::uuid AND p.status = 'approved' AND p.currency = 'VND'
          AND p.exported_at IS NOT NULL AND p.export_count > 0 AND p.first_exported_at IS NOT NULL
          AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
@@ -263,24 +280,15 @@ export const bankSupplierMatch = defineQuery({
          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = p.org_id AND q.command = ${SUPPLIER_PAYMENT_SETTLE_COMMAND} AND q.status = 'pending'
                            AND pg_catalog.lower(q.payload->'supplierPayment'->>'paymentId') = p.id::text)
        ORDER BY (
-         (d.invoice_number IS NOT NULL AND d.invoice_number <> '' AND pg_catalog.strpos(pg_catalog.lower(${line.description}), pg_catalog.lower(d.invoice_number)) > 0)
-         OR (d.invoice_number IS NOT NULL AND ${normalizedDesc} <> ''
-             AND pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g') <> ''
-             AND pg_catalog.strpos(
-               ${normalizedDesc},
-               'TTHD' || CASE
-                 WHEN pg_catalog.length(pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g')) <= 21
-                 THEN pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g')
-                 ELSE pg_catalog.right(
-                   pg_catalog.regexp_replace(
-                     pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g'),
-                     '^0+(?=[0-9])',
-                     ''
-                   ),
-                   21
-                 )
-               END
-             ) > 0)
+         (norm.inv_clean <> '' AND norm.inv_folded <> '' AND ${foldedDesc} <> '' AND pg_catalog.strpos(${foldedDesc}, norm.inv_folded) > 0)
+         OR (${normalizedDesc} <> '' AND pg_catalog.strpos(
+           ${normalizedDesc},
+           'TTHD' || CASE
+             WHEN norm.inv_clean = '' THEN pg_catalog.left(pg_catalog.upper(pg_catalog.replace(p.id::text, '-', '')), 12)
+             WHEN pg_catalog.length(norm.inv_clean) <= 21 THEN norm.inv_clean
+             ELSE pg_catalog.right(pg_catalog.regexp_replace(norm.inv_clean, '^0+(?=[0-9])', ''), 21)
+           END
+         ) > 0)
        ) DESC, p.exported_at DESC, p.id
        LIMIT ${SUPPLIER_MATCH_BATCH_ROWS}`.execute(ctx.trx);
     const matchedRows = rows.filter((r) => money(r.amount).equals(wanted));
