@@ -40357,6 +40357,7 @@ export const en = {
       HR_STAFF_EXPENSE_EMPLOYEE_INACTIVE: 'This employee is inactive or erased and cannot submit or receive staff expense reimbursements',
       HR_STAFF_EXPENSE_ALREADY_SETTLED: 'This expense claim is already linked to another settlement channel and cannot be paid twice',
       HR_STAFF_EXPENSE_FINANCE_UNAVAILABLE: 'Accounting is disabled for this organization, so a cash or bank payment voucher cannot be requested',
+      HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED: 'Could not sync this reimbursement into the open draft payroll run because the employee has no pay line or the reimbursement field was manually overridden',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'The new base wage is below the applicable regional minimum wage',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Only a legal entity that is a household business can have a household profile',
       HOUSEHOLD_PROFILE_METHOD: 'The tax group and the personal income tax method do not fit: group 1 has no method, group 2 is a percentage of revenue or income, group 3 is income',

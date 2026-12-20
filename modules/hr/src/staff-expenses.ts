@@ -2386,6 +2386,15 @@ export const staffExpenseSettlePayroll = defineCommand({
 
     await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, existing.legal_entity_id, targetMonth);
 
+    const existingDraftRun = await ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', existing.legal_entity_id)
+      .where('month', '=', targetMonth)
+      .where('status', '=', 'draft')
+      .executeTakeFirst();
+
     const updated = await ctx.trx
       .updateTable('ludy_hr.staff_expense_claim')
       .set({
@@ -2423,6 +2432,14 @@ export const staffExpenseSettlePayroll = defineCommand({
       .where('id', '=', existing.id)
       .executeTakeFirst();
     const payrollRunId = refreshed?.payroll_run_id ?? null;
+
+    if (existingDraftRun !== undefined && (skippedByManualOverride || payrollRunId === null)) {
+      throw new DomainError(
+        'HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED',
+        409,
+        'Không thể đồng bộ khoản hoàn ứng vào bảng lương nháp (thiếu dòng lương của nhân viên hoặc trường hoàn ứng đang được chỉnh sửa thủ công); hãy kiểm tra bảng lương nháp hoặc quyết toán bằng phiếu chi',
+      );
+    }
 
     ctx.audit({
       claimId: existing.id,
@@ -2802,15 +2819,32 @@ export async function loadStaffExpenseWatchesForScope(
       .executeTakeFirst();
     pendingCount = Number(pendingRow?.total ?? 0);
   } else {
-    const pendingRow = await ctx.trx
+    // Branch managers (member role) cannot read other employees from ludy_hr.payroll_employee directly;
+    // filter active/non-erased employees via shift_visible_employees to match staffExpenseApprove.
+    const pendingRows = await ctx.trx
       .selectFrom('ludy_hr.staff_expense_claim as c')
-      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .select([
+        'c.legal_entity_id',
+        'c.employee_id',
+        sql<number>`pg_catalog.count(*)::int`.as('total'),
+      ])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.status', '=', 'submitted')
       .where('c.work_location_id', 'in', [...opts.managedLocationIds])
       .where(leSql)
-      .executeTakeFirst();
-    pendingCount = Number(pendingRow?.total ?? 0);
+      .groupBy(['c.legal_entity_id', 'c.employee_id'])
+      .execute();
+    if (pendingRows.length > 0) {
+      const visibleIds = await loadShiftVisibleEmployeeNames(
+        ctx.trx,
+        ctx.orgId,
+        pendingRows.map((r) => r.legal_entity_id),
+      );
+      pendingCount = pendingRows.reduce(
+        (sum, r) => (visibleIds.has(r.employee_id) ? sum + Number(r.total ?? 0) : sum),
+        0,
+      );
+    }
   }
 
   // Only aggregate monthly spend if at least one active monthly soft cap policy exists in scope.

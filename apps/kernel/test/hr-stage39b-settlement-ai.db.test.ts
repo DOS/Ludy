@@ -477,6 +477,104 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       },
     );
     expect(money(deptCost.totals.approvedTripExpenses).equals('800000')).toBe(true);
+
+    // Manual override on expenseReimbursement in an open draft run MUST roll back settle_payroll
+    // with 409 HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED and leave the claim unsettled for voucher payout.
+    const overrideClaim = await o.exec<HrStaffExpenseActionResult>(
+      o.staffA,
+      'hr.self.staff_expense.submit',
+      {
+        category: 'delivery_courier',
+        expenseOn: '2026-10-15',
+        amount: '120000',
+        vendorName: 'AhaMove',
+        description: 'Giao hoa don thang 10',
+        receipt: {
+          filename: 'aha-1.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: 'd'.repeat(64),
+        },
+      },
+    );
+    await o.exec<HrStaffExpenseActionResult>(o.branchMgrA, 'hr.staff_expense.approve', {
+      claimId: overrideClaim.claimId,
+    });
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.line.inputs.set', {
+      lineId: lineAfter2.id,
+      inputs: { expenseReimbursement: '999999' },
+    });
+    await expect(
+      o.exec(o.owner, 'hr.staff_expense.settle_payroll', {
+        claimId: overrideClaim.claimId,
+        settlementMonth: '2026-10',
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED' });
+
+    // Confirm overrideClaim was NOT trapped and can still be settled via voucher.
+    const voucherFallback = await o.exec<HrStaffExpenseSettleVoucherResult>(
+      o.owner,
+      'hr.staff_expense.settle_voucher',
+      {
+        claimId: overrideClaim.claimId,
+        voucherType: 'cash_payment',
+      },
+    );
+    expect(voucherFallback.settlementMode).toBe('finance_voucher');
+    expect(voucherFallback.proposalId).toBeTruthy();
+
+    // Employee absent from an already-open draft run MUST also roll back settle_payroll
+    // with 409 HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED and leave the claim unsettled.
+    await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-11' });
+    const empLate = await o.exec<HrWritten>(o.owner, 'hr.payroll.employee.add', {
+      displayName: 'Nhan Vien Moi Thang 11',
+      homeLocationId: o.locA.id,
+      employment: {
+        effectiveFrom: '2026-11-01',
+        contractType: 'indefinite',
+        baseWage: '15000000',
+        region: 'I',
+      },
+    });
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', {
+      employeeId: empLate.employeeId as string,
+      userId: o.branchMgrB,
+    });
+    const lateClaim = await o.exec<HrStaffExpenseActionResult>(
+      o.branchMgrB,
+      'hr.self.staff_expense.submit',
+      {
+        category: 'stationery_supplies',
+        expenseOn: '2026-11-05',
+        amount: '180000',
+        vendorName: 'Nha sach Fahasa',
+        description: 'So tay thang 11',
+        receipt: {
+          filename: 'fahasa-11.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+          sha256: 'e'.repeat(64),
+        },
+      },
+    );
+    await o.exec<HrStaffExpenseActionResult>(o.owner, 'hr.staff_expense.approve', {
+      claimId: lateClaim.claimId,
+    });
+    await expect(
+      o.exec(o.owner, 'hr.staff_expense.settle_payroll', {
+        claimId: lateClaim.claimId,
+        settlementMonth: '2026-11',
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED' });
+
+    const lateList = await o.query<HrStaffExpenseListResult>(o.owner, 'hr.staff_expense.list', {
+      month: '2026-11',
+    });
+    const lateRow = lateList.items.find((i) => i.id === lateClaim.claimId);
+    expect(lateRow).toBeDefined();
+    expect(lateRow!.settlementMode).toBeNull();
+    expect(lateRow!.payrollRunId).toBeNull();
+    expect(lateRow!.settledAt).toBeNull();
   });
 
   it('settles approved claims via Finance VOUCHER_COMMAND proposal, supports human approval, enforces mutual exclusion, and handles Finance apps_off cleanly', async () => {

@@ -40382,6 +40382,7 @@ export const vi = {
       HR_STAFF_EXPENSE_EMPLOYEE_INACTIVE: 'Nhân viên đã nghỉ việc hoặc đã bị xóa dữ liệu cá nhân nên không thể gửi hoặc duyệt hoàn ứng',
       HR_STAFF_EXPENSE_ALREADY_SETTLED: 'Khoản chi này đã được ghi nhận thanh toán theo kênh hoàn ứng khác nên không thể chi trả hai lần',
       HR_STAFF_EXPENSE_FINANCE_UNAVAILABLE: 'Ứng dụng Kế toán đang tắt nên chưa thể tạo phiếu chi quỹ tiền mặt hoặc ngân hàng cho khoản hoàn ứng này',
+      HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED: 'Không thể đồng bộ khoản hoàn ứng vào bảng lương nháp do thiếu dòng lương của nhân viên hoặc trường hoàn ứng đang được chỉnh sửa thủ công',
       HR_RAISE_BELOW_MINIMUM_WAGE: 'Mức lương cơ bản mới thấp hơn mức lương tối thiểu vùng hiện hành',
       HOUSEHOLD_NOT_HOUSEHOLD: 'Chỉ pháp nhân là hộ kinh doanh mới có hồ sơ hộ kinh doanh',
       HOUSEHOLD_PROFILE_METHOD: 'Nhóm thuế và phương pháp tính thuế thu nhập cá nhân không khớp nhau: nhóm 1 không có phương pháp, nhóm 2 theo tỷ lệ trên doanh thu hoặc theo thu nhập, nhóm 3 theo thu nhập',
