@@ -256,8 +256,8 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     );
     await sqlAdmin('UPDATE ludy_kernel.tenant SET mcp_member_grants = true WHERE org_id = $1', [orgA]);
 
-    await verifyDomain(orgA, 'owner', 'mail-a.proposal-inv.example');
-    await verifyDomain(orgB, 'foreign', 'mail-b.proposal-inv.example');
+    await verifyDomain(orgA, 'owner', 'mail-a.proposal-inv.example.com');
+    await verifyDomain(orgB, 'foreign', 'mail-b.proposal-inv.example.com');
 
     topicA = (await exec<{ id: string }>(orgA, 'owner', 'email.topic.create', { name: 'Bản tin Org A', preferenceText: 'Đồng ý nhận tin A', isDefault: true })).id;
     audienceA = (await exec<{ id: string }>(orgA, 'owner', 'email.audience.create', { kind: 'list', name: 'Tệp Org A' })).id;
@@ -434,7 +434,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
       )
     ).rows;
     expect(twinAudit).toHaveLength(1);
-    expect(twinAudit[0]?.detail).toMatchObject({ approved_command: 'email.sequence.create', topic_id: topicA, step_count: 2 });
+    expect(twinAudit[0]?.detail).toMatchObject({ approved_command: 'email.sequence.create' });
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
 

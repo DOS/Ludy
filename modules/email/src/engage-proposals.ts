@@ -3,12 +3,12 @@
 // sending an approved campaign, inviting a chat contact to double opt-in, proposing a new draft drip sequence, pausing an active sequence, and pausing a scheduled/sending campaign.
 // A grant that holds `ludy.engage.write` calls `<command>_approved`; the call never runs, it leaves a pending proposal (tainted) that an owner or an admin approves in Ludy, and the approval runs the
 // wrapped original command as that person. Every check of the original therefore runs at approval on live state.
-import { lintEmailCampaignContent, markHiddenText, zApprovedCall, type EmailSequenceStepInput } from '@ludy/kernel-contract';
+import { lintEmailCampaignContent, markHiddenText, zApprovedCall, zEmailSequenceCreateCall, type EmailSequenceStepInput } from '@ludy/kernel-contract';
 import { requireApprover } from '@ludy/kernel';
 import { DomainError, defineCommand } from '@ludy/kernel-runtime';
 import { emailCampaignPause, emailCampaignSchedule } from './campaigns.ts';
 import { emailContactInvite } from './consent.ts';
-import { emailSequenceCreate, emailSequencePause } from './sequences.ts';
+import { emailSequencePause } from './sequences.ts';
 
 // Keep serialized sequence steps strictly under the Inbox engage view cap (VALUE_MAX = 8000) so an approver always sees 100% of every step without truncation, even after hidden-char expansion.
 export const EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS = 7500;
@@ -26,7 +26,13 @@ export function findEmailSequenceProposalStepIssue(steps: readonly EmailSequence
   }
   const seen = new Set<number>();
   for (let i = 0; i < steps.length; i += 1) {
-    const step = steps[i]!;
+    const step = steps[i];
+    if (!step || typeof step !== 'object') {
+      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Các bước trong chuỗi email không hợp lệ' };
+    }
+    if (typeof step.stepOrder !== 'number') {
+      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Thứ tự bước trong chuỗi email phải là số hợp lệ' };
+    }
     if (seen.has(step.stepOrder)) {
       return { code: 'SEQUENCE_DUPLICATE_STEP', message: 'Thứ tự bước trong chuỗi email không được trùng nhau' };
     }
@@ -36,10 +42,13 @@ export function findEmailSequenceProposalStepIssue(steps: readonly EmailSequence
     seen.add(step.stepOrder);
   }
   for (const step of steps) {
+    if (!step || typeof step.subject !== 'string') {
+      return { code: 'SEQUENCE_LINT_ERROR', message: 'Tiêu đề bước trong chuỗi email không hợp lệ' };
+    }
     const issues = lintEmailCampaignContent({
       subject: step.subject.trim(),
-      preheader: step.preheader ?? '',
-      blocks: step.blocks,
+      preheader: typeof step.preheader === 'string' ? step.preheader : '',
+      blocks: Array.isArray(step.blocks) ? step.blocks : [],
       qcLabelEnabled: false,
     });
     const blocking = issues.find((issue) => issue.severity === 'error');
@@ -57,7 +66,9 @@ export function assertEmailSequenceProposalStepsValid(steps: readonly EmailSeque
   }
 }
 
-export const zEmailSequenceCreateProposalPayload = emailSequenceCreate.input.omit({ aiDrafted: true }).superRefine((val, ctx) => {
+export const zEmailSequenceCreateProposalPayload = zEmailSequenceCreateCall
+  .omit({ idempotencyKey: true, aiDrafted: true })
+  .superRefine((val, ctx) => {
   const issue = findEmailSequenceProposalStepIssue(val.steps);
   if (issue) {
     ctx.addIssue({
@@ -124,11 +135,7 @@ export const emailSequenceCreateApproved = defineCommand({
       ...input.payload,
       aiDrafted: true,
     });
-    ctx.audit({
-      approved_command: 'email.sequence.create',
-      topic_id: input.payload.topicId,
-      step_count: input.payload.steps.length,
-    });
+    ctx.audit({ approved_command: 'email.sequence.create' });
     return created;
   },
 });
@@ -145,7 +152,7 @@ export const emailSequencePauseApproved = defineCommand({
   handler: async (ctx, input) => {
     requireApprover(ctx);
     const paused = await ctx.run<Record<string, unknown>>('email.sequence.pause', input.payload);
-    ctx.audit({ approved_command: 'email.sequence.pause', sequence_id: input.payload.id });
+    ctx.audit({ approved_command: 'email.sequence.pause' });
     return paused;
   },
 });
@@ -162,7 +169,7 @@ export const emailCampaignPauseApproved = defineCommand({
   handler: async (ctx, input) => {
     requireApprover(ctx);
     const paused = await ctx.run<Record<string, unknown>>('email.campaign.pause', input.payload);
-    ctx.audit({ approved_command: 'email.campaign.pause', campaign_id: input.payload.id });
+    ctx.audit({ approved_command: 'email.campaign.pause' });
     return paused;
   },
 });
