@@ -134,27 +134,13 @@ function safeRespond(respond: (response?: unknown) => void, payload: unknown): v
   }
 }
 
-async function safeSetBadgeText(text: string): Promise<void> {
+function safeBadgeCall(invoke: () => Promise<void> | undefined): Promise<void> {
   try {
-    await chrome.action?.setBadgeText?.({ text })?.catch?.(() => undefined);
+    const result = invoke();
+    return result ? result.catch(() => undefined) : Promise.resolve();
   } catch {
-    // Isolate transient chrome.action errors so subsequent badge/title updates still apply.
-  }
-}
-
-async function safeSetBadgeBackgroundColor(color: string): Promise<void> {
-  try {
-    await chrome.action?.setBadgeBackgroundColor?.({ color })?.catch?.(() => undefined);
-  } catch {
-    // Isolate transient chrome.action errors so subsequent badge/title updates still apply.
-  }
-}
-
-async function safeSetTitle(title: string): Promise<void> {
-  try {
-    await chrome.action?.setTitle?.({ title })?.catch?.(() => undefined);
-  } catch {
-    // Isolate transient chrome.action errors so subsequent badge/title updates still apply.
+    // Isolate transient chrome.action errors so sibling badge/title updates still apply.
+    return Promise.resolve();
   }
 }
 
@@ -393,11 +379,11 @@ async function recordUploadedRecentMeetingOnce(input: {
 
 async function applyLostBadge(gen: number): Promise<void> {
   if (gen !== badgeGeneration) return;
-  await safeSetBadgeText('!');
-  if (gen !== badgeGeneration) return;
-  await safeSetBadgeBackgroundColor('#b54708');
-  if (gen !== badgeGeneration) return;
-  await safeSetTitle(T.lostTitle);
+  await Promise.all([
+    safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '!' })),
+    safeBadgeCall(() => chrome.action?.setBadgeBackgroundColor?.({ color: '#b54708' })),
+    safeBadgeCall(() => chrome.action?.setTitle?.({ title: T.lostTitle })),
+  ]);
 }
 
 async function setBadge(state: RecordingState | null, elapsedMs?: number): Promise<void> {
@@ -409,9 +395,10 @@ async function setBadge(state: RecordingState | null, elapsedMs?: number): Promi
       await applyLostBadge(gen);
       return;
     }
-    await safeSetBadgeText('');
-    if (gen !== badgeGeneration) return;
-    await safeSetTitle('Ludy');
+    await Promise.all([
+      safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '' })),
+      safeBadgeCall(() => chrome.action?.setTitle?.({ title: 'Ludy' })),
+    ]);
     if (gen !== badgeGeneration) return;
     if (typeof chrome.tabs?.query === 'function') {
       void refreshLiveMeetingBadge();
@@ -420,19 +407,19 @@ async function setBadge(state: RecordingState | null, elapsedMs?: number): Promi
   }
   const shownMs = isFiniteNonNegative(elapsedMs) ? normalizeZero(elapsedMs) : recordingElapsedMs(state);
   if (state.paused === true) {
-    await safeSetBadgeText('||');
-    if (gen !== badgeGeneration) return;
-    await safeSetBadgeBackgroundColor('#d97706');
-    if (gen !== badgeGeneration) return;
-    await safeSetTitle(`${T.pausedTitle} (${formatClock(shownMs)})`);
+    await Promise.all([
+      safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '||' })),
+      safeBadgeCall(() => chrome.action?.setBadgeBackgroundColor?.({ color: '#d97706' })),
+      safeBadgeCall(() => chrome.action?.setTitle?.({ title: `${T.pausedTitle} (${formatClock(shownMs)})` })),
+    ]);
     return;
   }
-  await safeSetBadgeText('REC');
-  if (gen !== badgeGeneration) return;
-  await safeSetBadgeBackgroundColor('#d92d20');
-  if (gen !== badgeGeneration) return;
   // Keep global badge tooltip title-free so switching accounts never exposes a recording title across members/orgs.
-  await safeSetTitle(`${T.recordingTitle} (${formatClock(shownMs)})`);
+  await Promise.all([
+    safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: 'REC' })),
+    safeBadgeCall(() => chrome.action?.setBadgeBackgroundColor?.({ color: '#d92d20' })),
+    safeBadgeCall(() => chrome.action?.setTitle?.({ title: `${T.recordingTitle} (${formatClock(shownMs)})` })),
+  ]);
 }
 
 async function refreshLiveMeetingBadge(): Promise<void> {
@@ -451,9 +438,10 @@ async function refreshLiveMeetingBadge(): Promise<void> {
 
     const state = readState(readStorageProp(stored, STATE_KEY));
     if (!isMeetingsEnabled(state) || readActiveAccount(state) === null) {
-      await safeSetBadgeText('');
-      if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
-      await safeSetTitle('Ludy');
+      await Promise.all([
+        safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '' })),
+        safeBadgeCall(() => chrome.action?.setTitle?.({ title: 'Ludy' })),
+      ]);
       return;
     }
 
@@ -479,23 +467,29 @@ async function refreshLiveMeetingBadge(): Promise<void> {
     }
     const latestState = readState(readStorageProp(latestStored, STATE_KEY));
     if (!isMeetingsEnabled(latestState) || readActiveAccount(latestState) === null) {
-      await safeSetBadgeText('');
-      if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
-      await safeSetTitle('Ludy');
+      await Promise.all([
+        safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '' })),
+        safeBadgeCall(() => chrome.action?.setTitle?.({ title: 'Ludy' })),
+      ]);
       return;
     }
 
     const detected = detectActiveMeetingTab(tabs[0]);
     if (detected) {
-      await safeSetBadgeText('●');
-      if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
-      await safeSetBadgeBackgroundColor('#16a34a');
-      if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
-      await safeSetTitle(T.detectedBadgeTitle.replace('{platform}', meetingPlatformLabel(detected.platform)));
+      await Promise.all([
+        safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '●' })),
+        safeBadgeCall(() => chrome.action?.setBadgeBackgroundColor?.({ color: '#16a34a' })),
+        safeBadgeCall(() =>
+          chrome.action?.setTitle?.({
+            title: T.detectedBadgeTitle.replace('{platform}', meetingPlatformLabel(detected.platform)),
+          }),
+        ),
+      ]);
     } else {
-      await safeSetBadgeText('');
-      if (baseGen !== badgeGeneration || seq !== liveRefreshSeq) return;
-      await safeSetTitle('Ludy');
+      await Promise.all([
+        safeBadgeCall(() => chrome.action?.setBadgeText?.({ text: '' })),
+        safeBadgeCall(() => chrome.action?.setTitle?.({ title: 'Ludy' })),
+      ]);
     }
   } catch {
     // Never fail the background service worker on transient tab/action errors.
@@ -699,7 +693,7 @@ async function start(request: StartRequest): Promise<StartReply> {
   const hasMeetingsFeature =
     isPlainObject(meFeatures) && Object.hasOwn(meFeatures, 'meetings') && meFeatures.meetings === true;
   const meScopes = me?.scopes;
-  const hasMeetingsScope = Array.isArray(meScopes) ? meScopes.includes('meetings') : true;
+  const hasMeetingsScope = Array.isArray(meScopes) && meScopes.includes('meetings');
   // Never start an unrecoverable recording without a verified owner tokenId and active Meetings entitlement (#4725, #10822).
   if (!me?.tokenId || me.orgId !== account.orgId || !hasMeetingsFeature || !hasMeetingsScope || !offscreenReady) {
     await closeOffscreen();
