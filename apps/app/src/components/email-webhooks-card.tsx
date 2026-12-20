@@ -44,6 +44,8 @@ const EVENT_I18N_KEY: Record<
   'email.unsubscribed': 'unsubscribed',
 };
 
+export type EmailWebhookStepUpAction = 'create' | 'update' | 'rotate' | 'delete' | 'ping';
+
 export interface EmailWebhooksViewProps {
   role: string | null | undefined;
   list: EmailWebhookListResult | null;
@@ -52,7 +54,8 @@ export interface EmailWebhooksViewProps {
   selectedEndpointId: string | null;
   revealedSecret: { webhookUrl: string; secret: string; hint: string } | null;
   busyAction?: string | null;
-  stepUpAction?: 'create' | 'update' | 'rotate' | null;
+  stepUpAction?: EmailWebhookStepUpAction | null;
+  createSuccessVersion?: number;
   onSelectEndpoint?: (endpointId: string | null) => void;
   onDismissSecret?: () => void;
   onStepUpVerified?: () => void;
@@ -78,6 +81,7 @@ export function EmailWebhooksView({
   revealedSecret,
   busyAction = null,
   stepUpAction = null,
+  createSuccessVersion = 0,
   onSelectEndpoint,
   onDismissSecret,
   onStepUpVerified,
@@ -100,6 +104,12 @@ export function EmailWebhooksView({
   const [editEnabled, setEditEnabled] = useState(true);
   const [deletingTarget, setDeletingTarget] = useState<EmailWebhookRecord | null>(null);
   const [rotatingTarget, setRotatingTarget] = useState<EmailWebhookRecord | null>(null);
+
+  useEffect(() => {
+    if (createSuccessVersion > 0) {
+      setNewUrl('');
+    }
+  }, [createSuccessVersion]);
 
   if (!canManage) {
     return (
@@ -131,7 +141,6 @@ export function EmailWebhooksView({
     const trimmed = newUrl.trim();
     if (!trimmed || newEvents.length === 0) return;
     onCreate?.({ url: trimmed, events: newEvents });
-    setNewUrl('');
   };
 
   const beginEdit = (wh: EmailWebhookRecord) => {
@@ -149,7 +158,11 @@ export function EmailWebhooksView({
         ? t('stepUpUpdate')
         : stepUpAction === 'rotate'
           ? t('stepUpRotate')
-          : null;
+          : stepUpAction === 'delete'
+            ? t('stepUpDelete')
+            : stepUpAction === 'ping'
+              ? t('stepUpPing')
+              : null;
 
   return (
     <div className="space-y-4" data-testid="email-webhooks-section">
@@ -625,7 +638,8 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
     hint: string;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [stepUpAction, setStepUpAction] = useState<'create' | 'update' | 'rotate' | null>(null);
+  const [stepUpAction, setStepUpAction] = useState<EmailWebhookStepUpAction | null>(null);
+  const [createSuccessVersion, setCreateSuccessVersion] = useState(0);
 
   const webhooksQuery = useQuery({
     ...orpc.email.webhooks.list.queryOptions({ input: {} }),
@@ -656,6 +670,7 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       },
       onSuccess: async (res) => {
         setStepUpAction(null);
+        setCreateSuccessVersion((v) => v + 1);
         toast(t('createdToast'));
         if (res.secret) {
           setRevealedSecret({
@@ -732,10 +747,17 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
         setBusyAction(`ping:${vars.endpointId}`);
       },
       onSuccess: async () => {
+        setStepUpAction(null);
         toast(t('pingQueuedToast'));
         await invalidateAll();
       },
-      onError: (err) => toast(errorMessage(err), 'error'),
+      onError: (err) => {
+        if (isStepUpRequired(err)) {
+          setStepUpAction('ping');
+        } else {
+          toast(errorMessage(err), 'error');
+        }
+      },
       onSettled: () => setBusyAction(null),
     }),
   );
@@ -746,13 +768,20 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
         setBusyAction(`delete:${vars.endpointId}`);
       },
       onSuccess: async (res) => {
+        setStepUpAction(null);
         toast(t('deletedToast'));
         if (selectedEndpointId === res.endpointId) {
           setSelectedEndpointId(null);
         }
         await invalidateAll();
       },
-      onError: (err) => toast(errorMessage(err), 'error'),
+      onError: (err) => {
+        if (isStepUpRequired(err)) {
+          setStepUpAction('delete');
+        } else {
+          toast(errorMessage(err), 'error');
+        }
+      },
       onSettled: () => setBusyAction(null),
     }),
   );
@@ -760,6 +789,8 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
   const resetCreate = createMutation.reset;
   const resetUpdate = updateMutation.reset;
   const resetRotate = rotateMutation.reset;
+  const resetPing = pingMutation.reset;
+  const resetDelete = deleteMutation.reset;
   useEffect(() => {
     setRevealedSecret(null);
     setSelectedEndpointId(null);
@@ -767,7 +798,9 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
     resetCreate();
     resetUpdate();
     resetRotate();
-  }, [slug, resetCreate, resetUpdate, resetRotate]);
+    resetPing();
+    resetDelete();
+  }, [slug, resetCreate, resetUpdate, resetRotate, resetPing, resetDelete]);
 
   if (!canManage) {
     return (
@@ -798,6 +831,10 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       updateMutation.mutate(updateMutation.variables);
     } else if (action === 'rotate' && rotateMutation.variables) {
       rotateMutation.mutate(rotateMutation.variables);
+    } else if (action === 'delete' && deleteMutation.variables) {
+      deleteMutation.mutate(deleteMutation.variables);
+    } else if (action === 'ping' && pingMutation.variables) {
+      pingMutation.mutate(pingMutation.variables);
     }
   };
 
@@ -806,6 +843,8 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
     createMutation.reset();
     updateMutation.reset();
     rotateMutation.reset();
+    deleteMutation.reset();
+    pingMutation.reset();
   };
 
   return (
@@ -818,6 +857,7 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       revealedSecret={revealedSecret}
       busyAction={busyAction}
       stepUpAction={stepUpAction}
+      createSuccessVersion={createSuccessVersion}
       onSelectEndpoint={setSelectedEndpointId}
       onDismissSecret={() => setRevealedSecret(null)}
       onStepUpVerified={handleStepUpVerified}

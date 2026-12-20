@@ -27470,6 +27470,8 @@ export const vi = {
       stepUpCreate: 'Xác thực hai lớp (2FA) để tạo webhook email',
       stepUpUpdate: 'Xác thực hai lớp (2FA) để cập nhật webhook email',
       stepUpRotate: 'Xác thực hai lớp (2FA) để xoay khóa bí mật webhook email',
+      stepUpDelete: 'Xác thực hai lớp (2FA) để xóa webhook email',
+      stepUpPing: 'Xác thực hai lớp (2FA) để gửi sự kiện kiểm tra webhook email',
       createdToast: 'Đã tạo webhook email',
       updatedToast: 'Đã cập nhật webhook email',
       rotatedToast: 'Đã xoay khóa bí mật webhook',

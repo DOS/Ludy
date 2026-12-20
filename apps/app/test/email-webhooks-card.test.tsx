@@ -95,7 +95,7 @@ function renderWebhooks(
     brokerAvailable?: boolean;
     deliveries?: readonly EmailWebhookDeliveryRecord[];
     revealedSecret?: { webhookUrl: string; secret: string; hint: string } | null;
-    stepUpAction?: 'create' | 'update' | 'rotate' | null;
+    stepUpAction?: 'create' | 'update' | 'rotate' | 'delete' | 'ping' | null;
   },
 ): string {
   const qc = new QueryClient();
@@ -177,11 +177,11 @@ describe('EmailWebhooksView (Settings > Connections, #10370)', () => {
     }
   });
 
-  it('renders StepUpPrompt on create/update/rotate step-up and hides it otherwise', () => {
+  it('renders StepUpPrompt on create/update/rotate/delete/ping step-up and hides it otherwise', () => {
     const clean = renderWebhooks('en', 'owner', [], { stepUpAction: null });
     expect(clean).not.toContain('data-testid="email-webhooks-step-up"');
 
-    for (const action of ['create', 'update', 'rotate'] as const) {
+    for (const action of ['create', 'update', 'rotate', 'delete', 'ping'] as const) {
       const prompted = renderWebhooks('en', 'owner', [], { stepUpAction: action });
       expect(prompted).toContain('data-testid="email-webhooks-step-up"');
     }

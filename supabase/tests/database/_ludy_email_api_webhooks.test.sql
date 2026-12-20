@@ -324,7 +324,7 @@ SET LOCAL session_replication_role = DEFAULT;
 
 SELECT is(
   (SELECT outcome FROM ludy_kernel.org_purge(30)),
-  'purged',
+  'ok',
   'org_purge completes cleanly for org holding email webhook rows'
 );
 

@@ -451,14 +451,21 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
                 ($1, $3, $5, 'email', 'internal-only@example.test', 'user')`,
         [orgA.orgId, apiCpId, nonApiCpId, p1, p2],
       );
-      await c.query(
-        `INSERT INTO ludy_email.subscription (org_id, contact_point_id, topic_id, status)
-         VALUES ($1, $2, $4, 'subscribed'), ($1, $3, $4, 'subscribed')`,
-        [orgA.orgId, apiCpId, nonApiCpId, topicId],
-      );
     });
 
     const userCtx = { actor: asUser(ownerA), orgId: orgA.orgId };
+    // Subscribe both contacts via the normal consent write path (satisfies latest_event_id and b_subscription_guard;
+    // source is member:<ownerA> so nonApiCpId remains non-API-managed).
+    await runtime.execute(
+      'email.subscription.change',
+      { contactPointId: nonApiCpId, topicId, action: 'opt_in', basis: 'in_person' },
+      userCtx,
+    );
+    await runtime.execute(
+      'email.subscription.change',
+      { contactPointId: apiCpId, topicId, action: 'opt_in', basis: 'in_person' },
+      userCtx,
+    );
     await runtime.execute(
       'email.subscription.change',
       { contactPointId: nonApiCpId, topicId, action: 'opt_out', basis: 'in_person' },

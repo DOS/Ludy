@@ -361,6 +361,7 @@ const emailWebhookDelete = defineCommand({
   ],
   handler: async (ctx, input) => {
     assertWebhookAdminUser(ctx, 'delete an email webhook');
+    assertWebhookStepUp(ctx, 'delete an email webhook');
     const { rows } = await sql<{ deleted: boolean }>`
       SELECT ludy_email.webhook_delete(${input.endpointId}::uuid) AS deleted
     `

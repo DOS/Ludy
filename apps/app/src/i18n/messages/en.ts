@@ -27450,6 +27450,8 @@ export const en = {
       stepUpCreate: 'Verify two-factor authentication to create an email webhook',
       stepUpUpdate: 'Verify two-factor authentication to update an email webhook',
       stepUpRotate: 'Verify two-factor authentication to rotate an email webhook secret',
+      stepUpDelete: 'Verify two-factor authentication to delete an email webhook',
+      stepUpPing: 'Verify two-factor authentication to send a test email webhook',
       createdToast: 'Email webhook created',
       updatedToast: 'Email webhook updated',
       rotatedToast: 'Webhook signing secret rotated',

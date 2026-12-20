@@ -26,7 +26,6 @@ import { AUDIENCE_COLS, countSubscribedAudienceCandidates, parseSegmentFilter, t
 import { insertCampaignDraftRow, reviseSentBackCampaignDraftRow } from './campaigns.ts';
 import { performChatOptOut } from './consent.ts';
 import { emailManifest } from './manifest.ts';
-import { EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE } from './webhooks.ts';
 import { insertTemplateDraftRow } from './templates.ts';
 
 // What a person fills in to create a campaign, minus what the runtime supplies (the idempotency key) and what this command decides itself (the AI mark).
@@ -233,7 +232,6 @@ export const mcpEmailOptOut = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
-    EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   ],
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: (ctx, input): Promise<EmailContactOptOutResult> =>

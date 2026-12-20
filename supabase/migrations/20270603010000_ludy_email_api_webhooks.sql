@@ -1134,6 +1134,25 @@ BEGIN
     RAISE EXCEPTION 'EMAIL_WEBHOOK_INVALID' USING ERRCODE = '22023';
   END IF;
 
+  -- Lock the parent endpoint before updating delivery rows to match webhook_update's
+  -- lock ordering (endpoint -> delivery) and prevent deadlocks on concurrent updates.
+  SELECT w.id
+  INTO v_endpoint
+  FROM ludy_email.webhook_endpoint w
+  WHERE w.org_id = v_org
+    AND w.id = (
+      SELECT d.endpoint_id
+      FROM ludy_email.webhook_delivery d
+      WHERE d.org_id = v_org
+        AND d.id = p_id
+        AND d.status = 'queued'
+    )
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
   UPDATE ludy_email.webhook_delivery d
   SET status = CASE p_outcome
         WHEN 'sent' THEN 'sent'
@@ -1144,12 +1163,12 @@ BEGIN
       END,
       payload_json = CASE WHEN p_outcome = 'dropped' THEN NULL ELSE d.payload_json END,
       attempts = d.attempts + CASE WHEN p_outcome IN ('dropped', 'expired') THEN 0 ELSE 1 END,
-      last_code = p_code,
+      last_code = COALESCE(p_code, d.last_code),
       sent_at = CASE WHEN p_outcome = 'sent' THEN v_now ELSE d.sent_at END
   WHERE d.org_id = v_org
     AND d.id = p_id
-    AND d.status = 'queued'
-  RETURNING d.endpoint_id INTO v_endpoint;
+    AND d.endpoint_id = v_endpoint
+    AND d.status = 'queued';
 
   IF NOT FOUND THEN
     RETURN false;

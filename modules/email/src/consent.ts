@@ -244,6 +244,7 @@ export async function appendConsentAndSyncSubscription(
           .where('org_id', '=', ctx.orgId)
           .where('contact_point_id', '=', params.contactPointId)
           .where('topic_id', '=', params.topicId)
+          .forUpdate()
           .executeTakeFirst()
       : undefined;
   const ev = await ctx.trx
@@ -287,7 +288,7 @@ export async function appendConsentAndSyncSubscription(
   if (
     params.action === 'opt_out' &&
     priorSub?.status !== 'unsubscribed' &&
-    (ctx.actor.type === 'user' || ctx.actor.type === 'system')
+    ((ctx.actor.type === 'user' && !ctx.actor.mcp) || ctx.actor.type === 'system')
   ) {
     await enqueueEmailWebhookEvent(ctx, {
       eventType: 'email.unsubscribed',
