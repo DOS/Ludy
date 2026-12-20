@@ -1,14 +1,47 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The cash forecast card of the Tổng quan (#4391), rendered on the server with the API's answers seeded in the cache: the lowest balance is on the card with or without the coworker's note, the three checkpoints
 // are a table with row headers, what the figures leave out and estimate is always said, a negative low point is said in words as well as colour, and the note shows only when it came back used.
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { CashForecast, CashForecastExplanation } from '@ludy/kernel-contract';
+import { EXPENSE_BUDGET_CATEGORIES, type CashForecast, type CashForecastExplanation } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    children,
+    to,
+    params,
+    hash,
+    className,
+    'data-testid': testId,
+  }: {
+    children?: ReactNode;
+    to?: string;
+    params?: Record<string, string>;
+    hash?: string;
+    className?: string;
+    'data-testid'?: string;
+  }) => {
+    let href = to ?? '#';
+    if (params) {
+      for (const [k, v] of Object.entries(params)) href = href.replace(`$${k}`, encodeURIComponent(v));
+    }
+    if (hash) href = `${href}#${hash}`;
+    return (
+      <a href={href} className={className} data-testid={testId}>
+        {children}
+      </a>
+    );
+  },
+}));
 
 vi.mock('../src/lib/api.ts', () => {
   // orpc.<a>.<b>.queryOptions() gives the path as its key; nothing is ever fetched.
@@ -49,13 +82,20 @@ const FORECAST: CashForecast = {
   truncated: false,
 };
 
-function card(data: CashForecast, note: CashForecastExplanation | null = null, locale: 'vi' | 'en' = 'en'): string {
+function card(
+  data: CashForecast,
+  note: CashForecastExplanation | null = null,
+  locale: 'vi' | 'en' = 'en',
+  slug: string | undefined = 'acme',
+  role?: 'owner' | 'admin' | 'member',
+): string {
   const qc = new QueryClient();
   if (note) qc.setQueryData(['financeCashForecast', 'explain', 7], note);
+  if (role) qc.setQueryData(['org', 'get'], { role });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-        <CashForecastView data={data} version={7} />
+        <CashForecastView data={data} version={7} slug={slug} />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -257,5 +297,206 @@ describe('CashForecastView', () => {
     expect(viMessages.financeCashForecast.taxEstimates.toggleHint).toContain('FCT');
     expect(en.financeCashForecast.taxEstimates.toggleHint).toContain('FCT');
     expect(en.financeCashForecast.taxEstimates.lyNote).toContain('FCT');
+  });
+
+  it('renders itemized auto-projected recurring fixed expenses with wrapping badges, decimal totals, and zero UUID/raw-enum leakage (#10611)', () => {
+    const templateIdA = '0195a1b2-c3d4-7000-8000-000000000101';
+    const templateIdB = '0195a1b2-c3d4-7000-8000-000000000102';
+    const withRecurring: CashForecast = {
+      ...FORECAST,
+      recurringExpenses: [
+        { templateId: templateIdA, category: 'rent', period: '2026-12', dueDate: '2026-12-05', amount: '15000000', source: 'recurring_template' },
+        { templateId: templateIdB, category: 'saas_software', period: '2026-12', dueDate: '2026-12-10', amount: '2500000.50', source: 'recurring_template' },
+      ],
+    };
+    const htmlVi = card(withRecurring, null, 'vi');
+    expect(htmlVi).toContain('data-testid="cash-forecast-recurring-expenses"');
+    expect(htmlVi).toContain('Chi phí cố định định kỳ');
+    expect(htmlVi).toContain('tự động dự tính');
+    expect(htmlVi).toContain('h-auto max-w-full whitespace-normal text-left');
+    expect(htmlVi).toContain('Mặt bằng &amp; thuê văn phòng');
+    expect(htmlVi).toContain('Phần mềm &amp; SaaS');
+    expect(htmlVi).toMatch(/data-testid="cash-forecast-recurring-total"[^>]*>[^<]*17[.,]500[.,]000/);
+    expect(htmlVi).toContain('data-testid="cash-forecast-recurring-dedup-note"');
+    expect(htmlVi).not.toContain(templateIdA);
+    expect(htmlVi).not.toContain(templateIdB);
+    expect(htmlVi).not.toContain('saas_software');
+    expect(htmlVi).not.toContain('recurring_template');
+
+    const htmlEn = card(withRecurring, null, 'en');
+    expect(htmlEn).toContain('Recurring fixed expenses');
+    expect(htmlEn).toContain('auto-projected');
+    expect(htmlEn).toContain('Rent &amp; Premises');
+    expect(htmlEn).toContain('SaaS &amp; Software');
+    expect(htmlEn).toContain('17,500,000.5');
+
+    // More than 6 occurrences render an accessible 44px expand toggle.
+    const manyRecurring: CashForecast = {
+      ...FORECAST,
+      recurringExpenses: Array.from({ length: 8 }, (_, idx) => ({
+        templateId: `0195a1b2-c3d4-7000-8000-00000000020${idx}`,
+        category: 'utilities' as const,
+        period: '2026-12',
+        dueDate: day(idx + 1),
+        amount: '1000000',
+        source: 'recurring_template' as const,
+      })),
+      truncated: true,
+    };
+    const manyHtml = card(manyRecurring, null, 'vi');
+    expect(manyHtml.match(/data-testid="cash-forecast-recurring-row"/g)).toHaveLength(6);
+    expect(manyHtml).toContain('data-testid="cash-forecast-recurring-toggle"');
+    expect(manyHtml).toContain('aria-expanded="false"');
+    expect(manyHtml).toContain('min-h-11');
+    expect(manyHtml).toContain('Xem thêm 2 kỳ khác');
+    expect(manyHtml).toContain('data-testid="cash-forecast-recurring-truncated-badge"');
+  });
+
+  it('renders auto-projected payroll & BHXH occurrences and clean all-deduped state (#10611)', () => {
+    const withPayroll: CashForecast = {
+      ...FORECAST,
+      payrollEstimate: {
+        baselinePeriod: '2026-11',
+        payDayOfMonth: 28,
+        monthlyNetPay: '42000000',
+        monthlyStatutoryInsurance: '11500000',
+        monthlyTotal: '53500000',
+        occurrences: [
+          { period: '2026-12', dueDate: '2026-12-28', netPayAmount: '42000000', statutoryInsuranceAmount: '11500000', totalAmount: '53500000', source: 'payroll_estimate' },
+          { period: '2027-01', dueDate: '2027-01-28', netPayAmount: '42000000', statutoryInsuranceAmount: '0', totalAmount: '42000000', source: 'payroll_estimate' },
+          { period: '2027-02', dueDate: '2027-02-28', netPayAmount: '0', statutoryInsuranceAmount: '11500000', totalAmount: '11500000', source: 'payroll_estimate' },
+        ],
+      },
+    };
+    const htmlVi = card(withPayroll, null, 'vi');
+    expect(htmlVi).toContain('data-testid="cash-forecast-payroll-estimate"');
+    expect(htmlVi).toContain('Quỹ lương &amp; BHXH dự kiến');
+    expect(htmlVi).toContain('tự động dự tính');
+    expect(htmlVi).toContain('data-testid="cash-forecast-payroll-baseline"');
+    expect(htmlVi).toContain('2026-11');
+    expect(htmlVi).toMatch(/data-testid="cash-forecast-payroll-total"[^>]*>[^<]*107[.,]000[.,]000/);
+    expect(htmlVi.match(/data-testid="cash-forecast-payroll-row"/g)).toHaveLength(3);
+    expect(htmlVi).toContain('Lương thực lĩnh');
+    expect(htmlVi).toContain('BHXH/BHYT/BHTN/KPCĐ');
+    expect(htmlVi).toContain('data-testid="cash-forecast-payroll-dedup-note"');
+    expect(htmlVi).not.toContain('payroll_estimate');
+
+    const htmlEn = card(withPayroll, null, 'en');
+    expect(htmlEn).toContain('Projected payroll &amp; statutory insurance');
+    expect(htmlEn).toContain('107,000,000');
+
+    // When a baseline exists but all 90-day occurrences were deduplicated (settled / template / manual).
+    const dedupedPayroll: CashForecast = {
+      ...FORECAST,
+      payrollEstimate: {
+        baselinePeriod: '2026-11',
+        payDayOfMonth: 28,
+        monthlyNetPay: '42000000',
+        monthlyStatutoryInsurance: '11500000',
+        monthlyTotal: '53500000',
+        occurrences: [],
+      },
+    };
+    const dedupedHtml = card(dedupedPayroll, null, 'vi');
+    expect(dedupedHtml).toContain('data-testid="cash-forecast-payroll-estimate"');
+    expect(dedupedHtml).toContain('data-testid="cash-forecast-payroll-all-deduped"');
+    expect(dedupedHtml).not.toContain('data-testid="cash-forecast-payroll-row"');
+  });
+
+  it('keeps zero-state clean for a 1-person company with zero templates, zero payroll history, and no cash dip (#10611)', () => {
+    const opcForecast: CashForecast = {
+      ...FORECAST,
+      recurringExpenses: [],
+      payrollEstimate: {
+        baselinePeriod: null,
+        payDayOfMonth: 31,
+        monthlyNetPay: '0',
+        monthlyStatutoryInsurance: '0',
+        monthlyTotal: '0',
+        occurrences: [],
+      },
+      cashDipAlert: null,
+    };
+    const htmlVi = card(opcForecast, { ai: 'off', text: null }, 'vi');
+    expect(htmlVi).not.toContain('cash-forecast-recurring-expenses');
+    expect(htmlVi).not.toContain('cash-forecast-payroll-estimate');
+    expect(htmlVi).not.toContain('cash-forecast-dip-alert');
+    expect(htmlVi).not.toContain('cash-forecast-explanation');
+    expect(htmlVi).toContain('data-testid="cash-forecast-low"');
+  });
+
+  it('renders the 30-day cash-dip warning banner with role="alert", obligations breakdown, and 44px deep-links deterministically with AI off (#10611)', () => {
+    const dipForecast: CashForecast = {
+      ...CROSSING,
+      cashDipAlert: {
+        date: '2026-12-22',
+        projectedBalance: '-18500000',
+        shortfall: '18500000',
+        obligations: {
+          payroll: '53500000',
+          tax: '12000000',
+          total: '65500000',
+        },
+        actionLinks: ['overdue_ar', 'ap_batch'],
+      },
+    };
+    const htmlVi = card(dipForecast, { ai: 'off', text: null }, 'vi', 'acme');
+    expect(htmlVi).toContain('role="alert"');
+    expect(htmlVi).toContain('data-testid="cash-forecast-dip-alert"');
+    expect(htmlVi).toContain('Cảnh báo thiếu hụt tiền mặt trong 30 ngày tới');
+    expect(htmlVi).toMatch(/18[.,]500[.,]000/);
+    expect(htmlVi).toContain('data-testid="cash-forecast-dip-obligations"');
+    expect(htmlVi).toMatch(/65[.,]500[.,]000/);
+    expect(htmlVi).toMatch(/53[.,]500[.,]000/);
+    expect(htmlVi).toMatch(/12[.,]000[.,]000/);
+    expect(htmlVi).toContain('data-testid="cash-forecast-dip-link-overdue-ar"');
+    expect(htmlVi).toContain('href="/acme/payment-reminders"');
+    expect(htmlVi).toContain('Nhắc thu nợ quá hạn');
+    expect(htmlVi).toContain('data-testid="cash-forecast-dip-link-ap-batch"');
+    expect(htmlVi).toContain('href="/acme/vendors#supplier-payable"');
+    expect(htmlVi).toContain('Lên lịch trả nhà cung cấp');
+    expect(htmlVi).toContain('min-h-11');
+    expect(htmlVi).not.toContain('cash-forecast-explanation');
+
+    // Optional read-only Ly note renders alongside when AI is on, without any chat CTA.
+    const htmlWithAi = card(dipForecast, { ai: 'used', text: 'Số dư chạm đáy sau kỳ lương và thuế.' }, 'vi', 'acme');
+    expect(htmlWithAi).toContain('data-testid="cash-forecast-dip-alert"');
+    expect(htmlWithAi).toContain('data-testid="cash-forecast-explanation"');
+    expect(htmlWithAi).toContain('Số dư chạm đáy sau kỳ lương và thuế.');
+    expect(htmlWithAi).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    // Clean rendering when no actionLinks and zero payroll/tax obligations.
+    const bareDip: CashForecast = {
+      ...CROSSING,
+      cashDipAlert: {
+        date: '2026-12-18',
+        projectedBalance: '-1500000',
+        shortfall: '1500000',
+        obligations: { payroll: '0', tax: '0', total: '0' },
+        actionLinks: [],
+      },
+    };
+    const bareHtml = card(bareDip, null, 'en', 'acme');
+    expect(bareHtml).toContain('data-testid="cash-forecast-dip-alert"');
+    expect(bareHtml).toContain('30-day cash-dip warning');
+    expect(bareHtml).not.toContain('cash-forecast-dip-obligations');
+    expect(bareHtml).not.toContain('cash-forecast-dip-link-overdue-ar');
+    expect(bareHtml).not.toContain('cash-forecast-dip-link-ap-batch');
+
+    // Non-manager members do not see the manager-only #supplier-payable AP deep-link.
+    const memberHtml = card(dipForecast, null, 'vi', 'acme', 'member');
+    expect(memberHtml).toContain('data-testid="cash-forecast-dip-link-overdue-ar"');
+    expect(memberHtml).not.toContain('cash-forecast-dip-link-ap-batch');
+  });
+
+  it('keeps Wave 6C-1B VI/EN i18n keys in 1:1 parity and enforces DESIGN.md 1.1 no-Ly-chat rule (#10611, #1210)', () => {
+    expect(Object.keys(viMessages.financeCashForecast.dipAlert).sort()).toEqual(Object.keys(en.financeCashForecast.dipAlert).sort());
+    expect(Object.keys(viMessages.financeCashForecast.autoOutflows).sort()).toEqual(Object.keys(en.financeCashForecast.autoOutflows).sort());
+    expect(Object.keys(viMessages.financeCashForecast.autoOutflows.categories).sort()).toEqual([...EXPENSE_BUDGET_CATEGORIES].sort());
+    expect(Object.keys(en.financeCashForecast.autoOutflows.categories).sort()).toEqual([...EXPENSE_BUDGET_CATEGORIES].sort());
+
+    const srcPath = resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/cash-forecast-card.tsx');
+    const src = readFileSync(srcPath, 'utf8');
+    expect(src).not.toMatch(/Hỏi Ly|Ask Ly/i);
   });
 });
