@@ -3,6 +3,11 @@
 // viewer-role helper extraction, and lazy-loaded heavy modals/drawers.
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {},
+}));
+
 import {
   getSharedPdfCacheRefCount,
   loadPdfDocument,
