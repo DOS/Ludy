@@ -6,11 +6,13 @@
 import type { LudyClient } from '@ludy/client';
 import type { QueryClient } from '@tanstack/react-query';
 import type { MessageKey } from '../../i18n.ts';
-import { formatMoney, isZeroMoney, type Locale } from '../approvals/format.ts';
+import { formatMoney, isPositiveMoney, isZeroMoney, type Locale } from '../approvals/format.ts';
 import { readErrorCodeAndStatus } from '../approvals/model.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import {
+  canAccessHrSelfService,
   classifyHrActionError,
+  formatDecimalString,
   hrFailureMessageKey,
   type HrActionFailureReason,
 } from './model.ts';
@@ -53,8 +55,33 @@ export type HrPayrollVietQrList = Awaited<
 export type HrPayrollVietQrItem = HrPayrollVietQrList['items'][number];
 export type HrPayrollVietQrStatus = HrPayrollVietQrItem['status'];
 
+export type HrBranchPayrollCostResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['branchCost']['get']>
+>;
+export type HrBranchPayrollCostRow = HrBranchPayrollCostResult['branches'][number];
+export type HrBranchFloaterTransferRow = HrBranchPayrollCostResult['floaterTransfers'][number];
+export type HrAttendancePayDeterministicCheck =
+  HrBranchPayrollCostResult['deterministicChecks'][number];
+
+export type HrAttendancePayPreviewResult = Awaited<
+  ReturnType<LudyClient['hr']['payroll']['attendancePay']['preview']>
+>;
+export type HrAttendancePayPreviewRow = HrAttendancePayPreviewResult['rows'][number];
+
+export type HrSelfAttendancePayResult = Awaited<
+  ReturnType<LudyClient['hr']['self']['attendancePay']['get']>
+>;
+export type HrSelfAttendanceBonusStatus = NonNullable<
+  HrSelfAttendancePayResult['attendanceBonus']
+>;
+export type HrSelfPerWorkedDayAllowance =
+  HrSelfAttendancePayResult['perWorkedDayAllowances'][number];
+
 export const HR_PAYROLL_CLOSE_QUERY_PREFIX = ['hr', 'payroll-close'] as const;
 export const HR_PAYROLL_VIETQR_QUERY_PREFIX = ['hr', 'payroll-vietqr'] as const;
+export const HR_BRANCH_PAYROLL_COST_QUERY_PREFIX = ['hr', 'branch-payroll-cost'] as const;
+export const HR_ATTENDANCE_PAY_QUERY_PREFIX = ['hr', 'attendance-pay'] as const;
+export const HR_SELF_ATTENDANCE_PAY_QUERY_PREFIX = ['hr', 'self-attendance-pay'] as const;
 export const HR_PAYROLL_RUNS_DEFAULT_LIMIT = 24;
 export const HR_PAYROLL_RUNS_MAX_LIMIT = 120;
 
@@ -128,11 +155,54 @@ export function hrPayrollVietQrQueryKey(
   return ['hr', 'payroll-vietqr', serverUrl, orgSlug, userId ?? '', runId] as const;
 }
 
+export function hrBranchPayrollCostQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  runId: string,
+  month: string,
+  legalEntityId?: string | null,
+) {
+  return [
+    'hr',
+    'branch-payroll-cost',
+    serverUrl,
+    orgSlug,
+    userId ?? '',
+    runId,
+    month,
+    legalEntityId ?? '',
+  ] as const;
+}
+
+export function hrAttendancePayPreviewQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  runId: string,
+) {
+  return ['hr', 'attendance-pay', 'preview', serverUrl, orgSlug, userId ?? '', runId] as const;
+}
+
+export function hrSelfAttendancePayScopeKey(serverUrl: string, orgSlug: string) {
+  return ['hr', 'self-attendance-pay', serverUrl, orgSlug] as const;
+}
+
+export function hrSelfAttendancePayQueryKey(
+  serverUrl: string,
+  orgSlug: string,
+  userId: string | null,
+  month: string,
+) {
+  return ['hr', 'self-attendance-pay', serverUrl, orgSlug, userId ?? '', month] as const;
+}
+
 type PayrollCloseQueryClientPort = Pick<QueryClient, 'removeQueries'> &
   Partial<Pick<QueryClient, 'cancelQueries'>>;
 
 /**
- * Cancels in-flight requests and purges all memory-only payroll-close and VietQR caches.
+ * Cancels in-flight requests and purges all memory-only payroll-close, VietQR,
+ * actual branch payroll cost, and attendance-pay caches.
  * Must be invoked on Hide, tab leave, pill switch, backgrounding, org switch, and session lock.
  */
 export function purgePayrollCloseQueries(qc: PayrollCloseQueryClientPort): void {
@@ -142,8 +212,16 @@ export function purgePayrollCloseQueries(qc: PayrollCloseQueryClientPort): void 
   void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
     () => undefined,
   );
+  void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX })).catch(
+    () => undefined,
+  );
+  void Promise.resolve(qc.cancelQueries?.({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX })).catch(
+    () => undefined,
+  );
   qc.removeQueries({ queryKey: HR_PAYROLL_CLOSE_QUERY_PREFIX });
   qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
+  qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
+  qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
 }
 
 export function createPayrollCloseGate(deps: {
@@ -448,4 +526,191 @@ export function buildVietQrShareText(params: {
     labels.disclaimer,
   ];
   return lines.join('\n');
+}
+
+export function buildBranchPayrollCostInput(params?: {
+  runId?: string | null;
+  month?: string | null;
+  legalEntityId?: string | null;
+  lang?: Locale;
+}):
+  | {
+      ok: true;
+      payload: { runId?: string; month?: string; legalEntityId?: string; lang: Locale };
+    }
+  | { ok: false; reason: 'invalid-month' } {
+  const runId = params?.runId?.trim() ?? '';
+  const rawMonth = params?.month?.trim() ?? '';
+  if (rawMonth.length > 0 && !isValidPayrollMonth(rawMonth)) {
+    return { ok: false, reason: 'invalid-month' };
+  }
+  const legalEntityId = params?.legalEntityId?.trim() ?? '';
+  const lang: Locale = params?.lang === 'en' ? 'en' : 'vi';
+  return {
+    ok: true,
+    payload: {
+      ...(runId ? { runId } : {}),
+      ...(rawMonth ? { month: rawMonth } : {}),
+      ...(legalEntityId ? { legalEntityId } : {}),
+      lang,
+    },
+  };
+}
+
+export function buildAttendancePayPreviewInput(
+  runId: string,
+): { ok: true; payload: { runId: string } } | { ok: false; reason: 'invalid-run-id' } {
+  return buildPayrollRunIdInput(runId);
+}
+
+export function buildSelfAttendancePayInput(params?: {
+  month?: string | null;
+}): { ok: true; payload: { month?: string } } | { ok: false; reason: 'invalid-month' } {
+  const rawMonth = params?.month?.trim() ?? '';
+  if (!rawMonth) {
+    return { ok: true, payload: {} };
+  }
+  if (!isValidPayrollMonth(rawMonth)) {
+    return { ok: false, reason: 'invalid-month' };
+  }
+  return { ok: true, payload: { month: rawMonth } };
+}
+
+/**
+ * Formats a signed percentage decimal-string delta without converting through JS `number`.
+ */
+export function formatSignedPercentDelta(
+  raw: string | null | undefined,
+  locale: Locale = 'vi',
+): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isNegative = trimmed.startsWith('-');
+  const unsigned = isNegative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+  if (isZeroMoney(unsigned)) {
+    return '0%';
+  }
+  const formatted = formatDecimalString(unsigned, locale);
+  if (!formatted) return null;
+  return isNegative ? `-${formatted}%` : `+${formatted}%`;
+}
+
+export function isPositiveDecimalString(raw: string | null | undefined): boolean {
+  return isPositiveMoney(raw);
+}
+
+export function isNonZeroDecimalString(raw: string | null | undefined): boolean {
+  return Boolean(raw && !isZeroMoney(raw));
+}
+
+/**
+ * Automatically hides the Actual Branch Payroll Cost card when the organization has 0 branches.
+ */
+export function shouldShowBranchPayrollCostCard(
+  data: HrBranchPayrollCostResult | null | undefined,
+): data is HrBranchPayrollCostResult {
+  return Boolean(data && data.hasBranches);
+}
+
+/**
+ * Cleanly hides the employee self-service attendance pay card when neither an active
+ * attendance bonus policy nor any per-worked-day allowance applies.
+ */
+export function shouldShowSelfAttendancePayCard(
+  data: HrSelfAttendancePayResult | null | undefined,
+): data is HrSelfAttendancePayResult {
+  return Boolean(data && (data.attendanceBonus !== null || data.perWorkedDayAllowances.length > 0));
+}
+
+/**
+ * Strictly gates self-service attendance pay queries to linked STAFF_ROLES (never viewer, never unlinked).
+ */
+export function canQuerySelfAttendancePay(params: {
+  role: OrgRole;
+  employeeLinked: boolean;
+  isReadOnly: boolean;
+  isActive: boolean;
+}): boolean {
+  return (
+    canAccessHrSelfService(params.role) &&
+    params.employeeLinked &&
+    !params.isReadOnly &&
+    params.isActive
+  );
+}
+
+export type AttendancePayReadinessStatus = 'synced' | 'pending_sync' | 'attention';
+
+export interface AttendancePayReadinessSummary {
+  status: AttendancePayReadinessStatus;
+  tone: 'success' | 'warn' | 'danger';
+  employeeCount: number;
+  qualifiedCount: number;
+  forfeitedCount: number;
+  nearMissCount: number;
+  changedLineCount: number;
+  manualOverrideCount: number;
+  mealPitCapExceededCount: number;
+  checks: readonly HrAttendancePayDeterministicCheck[];
+}
+
+export function resolveAttendancePayReadiness(
+  preview: HrAttendancePayPreviewResult,
+): AttendancePayReadinessSummary {
+  const { totals, deterministicChecks } = preview;
+  const hasCriticalCheck = deterministicChecks.some((c) => c.severity === 'critical');
+  const hasWarnCheck = deterministicChecks.some((c) => c.severity === 'warn');
+
+  let status: AttendancePayReadinessStatus = 'synced';
+  let tone: 'success' | 'warn' | 'danger' = 'success';
+
+  if (totals.changedLineCount > 0) {
+    status = 'pending_sync';
+    tone = hasCriticalCheck ? 'danger' : 'warn';
+  } else if (
+    totals.nearMissCount > 0 ||
+    totals.mealPitCapExceededCount > 0 ||
+    hasCriticalCheck ||
+    hasWarnCheck
+  ) {
+    status = 'attention';
+    tone = hasCriticalCheck ? 'danger' : 'warn';
+  }
+
+  return {
+    status,
+    tone,
+    employeeCount: totals.employeeCount,
+    qualifiedCount: totals.qualifiedCount,
+    forfeitedCount: totals.forfeitedCount,
+    nearMissCount: totals.nearMissCount,
+    changedLineCount: totals.changedLineCount,
+    manualOverrideCount: totals.manualOverrideCount,
+    mealPitCapExceededCount: totals.mealPitCapExceededCount,
+    checks: deterministicChecks,
+  };
+}
+
+export function formatDeterministicCheckSummary(
+  check: HrAttendancePayDeterministicCheck,
+  locale: Locale,
+): string {
+  return locale === 'en' ? check.summaryEn : check.summaryVi;
+}
+
+export function deterministicCheckTone(
+  severity: HrAttendancePayDeterministicCheck['severity'],
+): 'info' | 'warn' | 'danger' {
+  if (severity === 'critical') return 'danger';
+  if (severity === 'warn') return 'warn';
+  return 'info';
+}
+
+export function resolveSelfAttendanceBonusTone(
+  bonus: HrSelfAttendanceBonusStatus,
+): 'success' | 'warn' | 'danger' {
+  if (bonus.qualified && !bonus.nearMiss) return 'success';
+  if (bonus.nearMiss) return 'warn';
+  return 'danger';
 }
