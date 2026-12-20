@@ -2111,29 +2111,47 @@ export const projectsToday = defineQuery({
         }
       }
       try {
-        type SignEnvelopeListResult = {
-          items: ReadonlyArray<{
-            id: string;
-            status: string;
-            sourceId: string | null;
-            sentAt: string | null;
-            updatedAt: string;
-          }>;
+        type SignEnvelopeListItem = {
+          id: string;
+          status: string;
+          sourceId: string | null;
+          sentAt: string | null;
+          updatedAt: string;
         };
-        // Query only open unsigned statuses ('sent' and 'in_progress') so completed/voided history never crowds out overdue envelopes.
-        const [sentRes, inProgressRes] = await Promise.all([
-          ctx.query<SignEnvelopeListResult>('sign.envelope.list', {
-            sourceKind: 'project_acceptance',
-            status: 'sent',
-            limit: 100,
-          }),
-          ctx.query<SignEnvelopeListResult>('sign.envelope.list', {
-            sourceKind: 'project_acceptance',
-            status: 'in_progress',
-            limit: 100,
-          }),
+        type SignEnvelopeListResult = {
+          items: ReadonlyArray<SignEnvelopeListItem>;
+          hasMore?: boolean;
+        };
+        const ESIGN_PAGE_LIMIT = 100;
+        const ESIGN_MAX_PAGES = 10;
+        const matchedIds = new Set<string>();
+        const fetchOpenStatus = async (status: 'sent' | 'in_progress'): Promise<SignEnvelopeListItem[]> => {
+          const collected: SignEnvelopeListItem[] = [];
+          for (let page = 0; page < ESIGN_MAX_PAGES; page += 1) {
+            if (matchedIds.size >= linkedByEnvelopeId.size) break;
+            const res = await ctx.query<SignEnvelopeListResult>('sign.envelope.list', {
+              sourceKind: 'project_acceptance',
+              status,
+              limit: ESIGN_PAGE_LIMIT,
+              offset: page * ESIGN_PAGE_LIMIT,
+            });
+            if (res.status !== 'ok') break;
+            for (const env of res.value.items) {
+              if (linkedByEnvelopeId.has(env.id)) {
+                matchedIds.add(env.id);
+                collected.push(env);
+              }
+            }
+            if (!res.value.hasMore || res.value.items.length < ESIGN_PAGE_LIMIT) break;
+          }
+          return collected;
+        };
+        // Query only open unsigned statuses ('sent' and 'in_progress'), paginating up to 1,000 per status while stopping early once all linked envelopes are covered.
+        const [sentItems, inProgressItems] = await Promise.all([
+          fetchOpenStatus('sent'),
+          fetchOpenStatus('in_progress'),
         ]);
-        const openEnvelopes = [...sentRes.items, ...inProgressRes.items];
+        const openEnvelopes = [...sentItems, ...inProgressItems];
         esignUnsignedRows = openEnvelopes.flatMap((env) => {
           if (env.status !== 'sent' && env.status !== 'in_progress') return [];
           const linked = linkedByEnvelopeId.get(env.id);

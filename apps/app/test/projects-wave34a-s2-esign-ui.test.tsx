@@ -39,6 +39,7 @@ const rpcControls = vi.hoisted(() => ({
   coEsignStatusCalls: 0,
   coSyncCalls: [] as Array<Record<string, unknown>>,
   coSyncResponse: null as Record<string, unknown> | null,
+  handoverListResult: null as ProjectHandoverPackListResult | null,
   handoverEsignStatusResult: null as ProjectHandoverPackEsignStatusResult | null,
   handoverEsignStatusCalls: 0,
   handoverSyncCalls: [] as Array<Record<string, unknown>>,
@@ -118,7 +119,8 @@ vi.mock('../src/lib/api.ts', async () => {
     new Proxy(() => undefined, {
       get(_target, prop: string) {
         if (prop === 'queryOptions') {
-          return ({ input }: { input?: unknown } = {}) => ({
+          return ({ input, ...rest }: { input?: unknown; [k: string]: unknown } = {}) => ({
+            ...rest,
             queryKey: ['orpc', ...path, input ?? {}],
             queryFn: async () => {
               const fullPath = path.join('.');
@@ -136,6 +138,15 @@ vi.mock('../src/lib/api.ts', async () => {
                     projectId: PROJECT_ID,
                     signActive: true,
                     items: [],
+                  }
+                );
+              }
+              if (fullPath === 'projects.handoverPack.list') {
+                return (
+                  rpcControls.handoverListResult ?? {
+                    projectId: PROJECT_ID,
+                    canManage: true,
+                    packs: [],
                   }
                 );
               }
@@ -528,6 +539,7 @@ afterEach(async () => {
   rpcControls.coEsignStatusCalls = 0;
   rpcControls.coSyncCalls = [];
   rpcControls.coSyncResponse = null;
+  rpcControls.handoverListResult = null;
   rpcControls.handoverEsignStatusResult = null;
   rpcControls.handoverEsignStatusCalls = 0;
   rpcControls.handoverSyncCalls = [];
@@ -537,13 +549,13 @@ afterEach(async () => {
 });
 
 async function mountInDom(node: ReactNode): Promise<FakeDomNode> {
-  const { document: fakeDoc } = domHarness.installScopedDom();
-  (fakeDoc as unknown as Record<string, unknown>).oninput = null;
-  (fakeDoc as unknown as Record<string, unknown>).onchange = null;
-  const container = fakeDoc.createElement('div') as unknown as FakeDomNode;
-  fakeDoc.body.appendChild(container as unknown as Node);
+  const body = domHarness.installScopedDom();
+  (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+  (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+  const container = globalThis.document.createElement('div') as unknown as FakeDomNode;
+  body.appendChild(container);
   const root = createRoot(container as unknown as HTMLElement);
-  domHarness.trackRoot(root);
+  domHarness.setMountedRoot(root);
   await act(async () => {
     root.render(node);
     await flushAsync();
@@ -978,6 +990,7 @@ describe('Wave 34A Slice 2: 1-Click eSign Handoff, Polling, Client Portal & i18n
       canManage: true,
       packs: [pack],
     };
+    rpcControls.handoverListResult = listData;
 
     // Private project -> strictly hidden, 0 esignStatus queries
     const cPrivate = await mountInDom(
@@ -1094,7 +1107,7 @@ describe('Wave 34A Slice 2: 1-Click eSign Handoff, Polling, Client Portal & i18n
       updates: [
         {
           id: '0190c4a1-0000-7000-8000-000000000778',
-          title: '[Handover] Website Revamp',
+          title: 'Client Handover Pack: Website Revamp',
           bodyMd: 'Completed handover summary.',
           publishedAt: '2026-12-19T06:00:00.000Z',
         },
@@ -1132,7 +1145,7 @@ describe('Wave 34A Slice 2: 1-Click eSign Handoff, Polling, Client Portal & i18n
     expect(html).toContain('data-testid="portal-change-orders-esign-verify-link"');
     expect(html).toContain('Latest project eSign certificate: Signed acceptance package');
     expect(html).toContain('href="/-/sign/verify#code=CERT-PORTAL-99"');
-    expect(html).toContain('referrerpolicy="no-referrer"');
+    expect(html).toMatch(/referrerpolicy="no-referrer"/i);
     expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('data-testid="client-portal-handover-esign-bar"');
     expect(html).toContain('data-testid="client-portal-handover-esign-link"');

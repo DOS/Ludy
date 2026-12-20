@@ -177,13 +177,18 @@ function liveOrgSlug(): string | null {
   return captureCurrentOrg();
 }
 
+function currentCacheEpoch(): number {
+  const qc = readApiBinding('queryClient');
+  return qc ? getCacheEpoch(qc) : 0;
+}
+
 function isSameOrgAndEpoch(pinnedOrg: string | null, originEpoch: number): boolean {
   if (pinnedOrg !== null) {
     const live = liveOrgSlug();
     if (live !== null && live !== pinnedOrg) return false;
     if (!isSameOrgContext(pinnedOrg) && live !== null) return false;
   }
-  return getCacheEpoch(readApiBinding('queryClient')) === originEpoch;
+  return currentCacheEpoch() === originEpoch;
 }
 
 function assertSameOrgAndEpoch(pinnedOrg: string | null, originEpoch: number): void {
@@ -319,7 +324,7 @@ export async function performChangeOrderEsignHandoff({
     throw new Error('Private projects cannot link eSign envelopes');
   }
   const pinnedOrg = slug || liveOrgSlug() || null;
-  const originEpoch = getCacheEpoch(readApiBinding('queryClient'));
+  const originEpoch = currentCacheEpoch();
   assertSameOrgAndEpoch(pinnedOrg, originEpoch);
 
   const attempt = givenAttempt ?? createChangeOrderEsignHandoffAttempt();
@@ -637,7 +642,7 @@ export function ProjectChangeOrderEsignDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
-      <DialogContent className="max-w-lg" data-testid="change-order-esign-dialog">
+      <DialogContent className="max-w-lg" closeLabel={t('cancelBtn')} data-testid="change-order-esign-dialog">
         <DialogHeader>
           <DialogTitle>{t('title', { code: changeOrder.code })}</DialogTitle>
           <DialogDescription>{t('desc')}</DialogDescription>
@@ -761,7 +766,7 @@ export function ProjectChangeOrderEsignDialog({
             <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
               <Checkbox
                 checked={markSent}
-                disabled={submitting}
+                disabled={submitting || pdfLocked}
                 onCheckedChange={(checked) => setMarkSent(checked === true)}
                 data-testid="co-esign-mark-sent-checkbox"
               />
@@ -938,7 +943,7 @@ export async function performHandoverEsignHandoff({
     throw new Error('Private projects cannot link eSign envelopes');
   }
   const pinnedOrg = slug || liveOrgSlug() || null;
-  const originEpoch = getCacheEpoch(readApiBinding('queryClient'));
+  const originEpoch = currentCacheEpoch();
   assertSameOrgAndEpoch(pinnedOrg, originEpoch);
 
   const attempt = givenAttempt ?? createHandoverEsignHandoffAttempt();
@@ -1216,7 +1221,7 @@ export function ProjectHandoverEsignDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
-      <DialogContent className="max-w-lg" data-testid="handover-esign-dialog">
+      <DialogContent className="max-w-lg" closeLabel={t('cancelBtn')} data-testid="handover-esign-dialog">
         <DialogHeader>
           <DialogTitle>{t('title')}</DialogTitle>
           <DialogDescription>{t('desc')}</DialogDescription>
