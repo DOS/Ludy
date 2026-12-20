@@ -539,7 +539,7 @@ function asSupportedProjectCurrency(raw: string): ProjectBudgetCurrency | null {
 }
 
 // Read-only cross-module consumption via ctx.query('projects.cash_forecast.upcoming_inflows') with summaryOnly: true.
-// Zero imports from modules/projects and zero SQL on ludy_projects.* (#10863).
+// Zero imports from modules/projects and zero direct Projects-schema SQL (#10863).
 async function loadProjectCashInflows(
   ctx: QueryContext,
   today: string,
