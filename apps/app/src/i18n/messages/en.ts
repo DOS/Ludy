@@ -1308,7 +1308,7 @@ export const en = {
       payrollNetOnly: 'Net pay {net}',
       payrollInsuranceOnly: 'Statutory insurance {insurance}',
       payrollDedupNote: 'Automatically deducts already-settled amounts, recurring payroll templates, and manual items to prevent double-counting.',
-      payrollAllDeduped: 'Payroll & insurance occurrences in the next 90 days were deduplicated because they are already settled, covered by a recurring template, or entered manually (latest baseline {period}: {monthly}/month).',
+      payrollAllDeduped: 'Payroll & insurance in the next 90 days were deduplicated against settled or entered items (baseline {period}: {monthly}/month).',
       truncatedNote: 'The books exceed one forecast read limit, so this auto-projected breakdown may be partial.',
       categories: {
         rent: 'Rent & Premises',

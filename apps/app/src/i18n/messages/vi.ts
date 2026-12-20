@@ -1330,7 +1330,7 @@ export const vi = {
       payrollNetOnly: 'Lương thực lĩnh {net}',
       payrollInsuranceOnly: 'BHXH/BHYT/BHTN/KPCĐ {insurance}',
       payrollDedupNote: 'Đã tự trừ phần lương và BHXH đã chi trong kỳ, mẫu chi định kỳ và khoản bạn tự nhập để tránh tính trùng.',
-      payrollAllDeduped: 'Các kỳ lương và BHXH trong 90 ngày tới đã được loại trùng vì đã thanh toán, có mẫu chi định kỳ hoặc bạn đã tự nhập (mốc gần nhất kỳ {period}: {monthly}/tháng).',
+      payrollAllDeduped: 'Các kỳ lương và BHXH trong 90 ngày tới đã được loại trùng với khoản đã chi hoặc đã nhập (kỳ {period}: {monthly}/tháng).',
       truncatedNote: 'Sổ sách vượt giới hạn đọc của một lần dự báo nên danh sách khoản tự động dự tính có thể chưa đầy đủ.',
       categories: {
         rent: 'Mặt bằng & thuê văn phòng',
