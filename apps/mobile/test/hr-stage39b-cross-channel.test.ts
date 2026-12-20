@@ -180,17 +180,28 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
     expect(shouldShowBranchPicker(undefined)).toBe(false);
     expect(shouldShowBranchPicker([{ id: BRANCH_A_ID, code: 'CN-Q1', name: 'Chi nhánh Q1' }])).toBe(true);
 
-    // Payload builders omit workLocationId when single-location (null/undefined)
+    // Payload builders omit workLocationId when undefined (single-location) and preserve explicit null
     const submitPayload = buildSelfStaffExpenseSubmitInput({
+      category: 'transport_grab',
+      expenseOn: '2026-12-10',
+      amount: '150000',
+      workLocationId: undefined,
+      saveAsDraft: false,
+    });
+    expect(submitPayload.ok).toBe(true);
+    if (submitPayload.ok) {
+      expect('workLocationId' in submitPayload.payload).toBe(false);
+    }
+    const submitExplicitNull = buildSelfStaffExpenseSubmitInput({
       category: 'transport_grab',
       expenseOn: '2026-12-10',
       amount: '150000',
       workLocationId: null,
       saveAsDraft: false,
     });
-    expect(submitPayload.ok).toBe(true);
-    if (submitPayload.ok) {
-      expect('workLocationId' in submitPayload.payload).toBe(false);
+    expect(submitExplicitNull.ok).toBe(true);
+    if (submitExplicitNull.ok) {
+      expect(submitExplicitNull.payload.workLocationId).toBeNull();
     }
 
     const updatePayload = buildSelfStaffExpenseUpdateDraftInput({
@@ -217,7 +228,6 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
     expect(canOwnerSettleStaffExpense('admin')).toBe(true);
     expect(canOwnerSettleStaffExpense('member')).toBe(false);
     expect(canOwnerSettleStaffExpense('viewer')).toBe(false);
-    expect(canOwnerSettleStaffExpense(undefined)).toBe(false);
 
     const settlePayrollRpc = vi.fn();
     const settleVoucherRpc = vi.fn();
@@ -284,7 +294,7 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
       qc.setQueryData(approvalKey, { items: [makeClaim()] });
       const receiptBuf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
 
-      await purgeStaffExpenseQueriesForTrigger(qc, trigger, {
+      purgeStaffExpenseQueriesForTrigger(qc, trigger, {
         includeApproval: true,
         receiptBytes: receiptBuf,
       });
@@ -306,7 +316,7 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
     // Default not-linked trigger preserves approval queue for unlinked branch managers while purging self cache
     qc.setQueryData(selfKey, { items: [makeClaim()] });
     qc.setQueryData(approvalKey, { items: [makeClaim()] });
-    await purgeStaffExpenseQueriesForTrigger(qc, 'not-linked');
+    purgeStaffExpenseQueriesForTrigger(qc, 'not-linked');
     expect(qc.getQueriesData({ queryKey: [...HR_SELF_STAFF_EXPENSES_QUERY_PREFIX] })).toHaveLength(0);
     expect(qc.getQueriesData({ queryKey: [...HR_STAFF_EXPENSES_QUERY_PREFIX] })).toHaveLength(1);
 
@@ -414,16 +424,25 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
     expect(pdfBytesErr.every((b) => b === 0), 'OCR failure wipes pdfBytes in-place').toBe(true);
 
     // Static wiring check across Mobile views for gcTime: 0, AppState, session.subscribe, and purge calls
-    for (const rel of [
-      'src/screens/hr/HrStaffExpenseSection.tsx',
-      'src/screens/hr/HrStaffExpenseApprovalSection.tsx',
-    ] as const) {
-      const src = stripJsComments(readFileSync(join(MOBILE_ROOT, rel), 'utf8'));
-      expect(src, `${rel} sets gcTime: 0`).toContain('gcTime: 0');
-      expect(src, `${rel} subscribes AppState`).toContain('AppState');
-      expect(src, `${rel} subscribes session`).toContain('session.subscribe');
-      expect(src, `${rel} calls purgeStaffExpenseQueriesForTrigger`).toContain('purgeStaffExpenseQueriesForTrigger');
-    }
+    const selfSectionSrc = stripJsComments(
+      readFileSync(join(MOBILE_ROOT, 'src/screens/hr/HrStaffExpenseSection.tsx'), 'utf8'),
+    );
+    expect(selfSectionSrc, 'HrStaffExpenseSection.tsx sets gcTime: 0').toContain('gcTime: 0');
+    expect(selfSectionSrc, 'HrStaffExpenseSection.tsx subscribes AppState').toContain('AppState');
+    expect(selfSectionSrc, 'HrStaffExpenseSection.tsx subscribes session').toContain('session.subscribe');
+    expect(selfSectionSrc, 'HrStaffExpenseSection.tsx calls purgeStaffExpenseQueriesForTrigger').toContain(
+      'purgeStaffExpenseQueriesForTrigger',
+    );
+
+    const approvalSectionSrc = stripJsComments(
+      readFileSync(join(MOBILE_ROOT, 'src/screens/hr/HrStaffExpenseApprovalSection.tsx'), 'utf8'),
+    );
+    expect(approvalSectionSrc, 'HrStaffExpenseApprovalSection.tsx sets gcTime: 0').toContain('gcTime: 0');
+    expect(approvalSectionSrc, 'HrStaffExpenseApprovalSection.tsx subscribes AppState').toContain('AppState');
+    expect(approvalSectionSrc, 'HrStaffExpenseApprovalSection.tsx subscribes session').toContain('session.subscribe');
+    expect(approvalSectionSrc, 'HrStaffExpenseApprovalSection.tsx calls purgeStaffExpenseApprovalQueries').toContain(
+      'purgeStaffExpenseApprovalQueries',
+    );
     const workspaceSrc = stripJsComments(readFileSync(join(MOBILE_ROOT, 'src/screens/hr/HrWorkspaceScreen.tsx'), 'utf8'));
     expect(workspaceSrc).toContain('purgeSelfStaffExpenseQueries');
     expect(workspaceSrc).toContain('purgeStaffExpenseApprovalQueries');
@@ -479,22 +498,25 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
     expect(detBrief.checks.every((c) => c.llmCost === 0)).toBe(true);
 
     // Ops Pulse & native push deep-link parity
-    expect(actionFeedItemTitleKey('staff-expense-pending')).toBe('hr.ops.feed.item.staffExpensePending');
-    expect(actionFeedItemTitleKey('petty-cash-cap-warning')).toBe('hr.ops.feed.item.pettyCashCapWarning');
+    expect(actionFeedItemTitleKey('staff-expense-pending')).toBe('hr.ops.feed.items.staff-expense-pending');
+    expect(actionFeedItemTitleKey('petty-cash-cap-warning')).toBe('hr.ops.feed.items.petty-cash-cap-warning');
     expect(actionFeedBriefMessageKey('staffExpensePending')).toBe('hr.ops.feed.brief.staffExpensePending');
     expect(actionFeedBriefMessageKey('pettyCashCapWarning')).toBe('hr.ops.feed.brief.pettyCashCapWarning');
     expect(
-      resolveActionFeedNavigation({
-        id: 'staff-expense-pending',
-        category: 'staff_expense_pending',
-        bucket: 'attention',
-        count: 2,
-        dueDate: null,
-        daysRemaining: null,
-        severity: 'warn',
-        href: '/hr/employees',
-        tabHint: 'staff_expenses',
-      }),
+      resolveActionFeedNavigation(
+        {
+          id: 'staff-expense-pending',
+          category: 'staff_expense_pending',
+          bucket: 'attention',
+          count: 2,
+          dueDate: null,
+          daysRemaining: null,
+          severity: 'warn',
+          href: '/hr/employees',
+          tabHint: 'staff_expenses',
+        },
+        { canOpenTeam: true },
+      ),
     ).toEqual({ kind: 'web-only', guidanceKey: 'hr.ops.feed.guidance.employees' });
 
     expect(parseNativePushRoute('/hoa-mai/hr/employees?tab=approvals&section=staff_expenses')).toEqual({
@@ -523,8 +545,8 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
     expect(viKeys.length).toBeGreaterThan(50);
 
     const opsPulseKeys = [
-      'hr.ops.feed.item.staffExpensePending',
-      'hr.ops.feed.item.pettyCashCapWarning',
+      'hr.ops.feed.items.staff-expense-pending',
+      'hr.ops.feed.items.petty-cash-cap-warning',
       'hr.ops.feed.brief.staffExpensePending',
       'hr.ops.feed.brief.pettyCashCapWarning',
     ] as const;

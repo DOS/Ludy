@@ -315,7 +315,7 @@ function collectLeafStrings(obj: unknown, prefix = '', out = new Map<string, str
 }
 
 function extractPlaceholders(text: string): string[] {
-  return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]!))].sort();
+  return [...new Set([...text.matchAll(/\{([a-zA-Z0-9_]+)(?:,[^}]+)?\}/g)].map((m) => m[1]!))].sort();
 }
 
 function renderHtml(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
@@ -615,11 +615,18 @@ describe('HR Stage 39B S39B-5 Web cross-channel verification (#10654)', () => {
         </QueryClientProvider>,
       );
     });
-    for (let i = 0; i < 20; i += 1) {
+    const findStaffExpenseListError = () =>
+      state.qc
+        .getQueryCache()
+        .findAll({ queryKey: ['hr', 'staffExpense', 'list'] })
+        .some((q) => q.state.status === 'error');
+    for (let i = 0; i < 30; i += 1) {
+      if (findStaffExpenseListError()) break;
       await act(async () => {
         await Promise.resolve();
       });
     }
+    expect(findStaffExpenseListError()).toBe(true);
     expect(container403.querySelector('#hr-branch-staff-expenses-queue')).toBeNull();
     expect(container403.querySelector('[data-testid="hr-staff-expense-queue-error"]')).toBeNull();
     expect(state.queriedKeys).not.toContain('hr.payroll.runs.list');
@@ -878,9 +885,9 @@ describe('HR Stage 39B S39B-5 Web cross-channel verification (#10654)', () => {
     expect(hrWatchHref(pendingWatch)).toBe('/hr/employees?tab=approvals&section=staff_expenses');
     expect(hrWatchHref(capWarningWatch)).toBe('/hr/employees?tab=approvals&section=staff_expenses');
     expect(hrWatchHref(branchPendingWatch)).toBe('/hr/my?tab=staff_expenses');
-    expect(resolveEmployeesTabParam({ tab: 'staff_expenses' })).toBe('approvals');
-    expect(readsStaffExpensesSection({ tab: 'approvals', section: 'staff_expenses' })).toBe(true);
-    expect(resolveHrMyTabParam({ tab: 'staff_expenses' })).toBe('pay');
+    expect(resolveEmployeesTabParam('?tab=staff_expenses')).toBe('approvals');
+    expect(readsStaffExpensesSection('?tab=approvals&section=staff_expenses')).toBe(true);
+    expect(resolveHrMyTabParam('?tab=staff_expenses')).toBe('pay');
     expect(safeHrHref('//evil.example/hr/employees?tab=staff_expenses')).toBeNull();
     expect(safeHrHref('/hr/../employees')).toBeNull();
     expect(safeHrHref('javascript:alert(1)')).toBeNull();

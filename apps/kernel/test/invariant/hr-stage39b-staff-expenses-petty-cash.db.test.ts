@@ -691,7 +691,7 @@ suite(
         });
       }
 
-      // 1f. DELETE false even for owner on both tables
+      // 1f. No DELETE grant for ludy_tenant + delete-guard triggers reject direct DELETE outside org_purge
       await withTenantCtx(
         { v: 1, org: orgA.orgId, actor: 'user', user: orgA.owner, role: 'owner', le_scope: ['*'], flags: [] },
         async (client) => {
@@ -700,17 +700,44 @@ suite(
             `DELETE FROM ludy_hr.staff_expense_policy WHERE id = $1`,
             [polA.policyId],
             { code: '42501' },
-            'owner delete staff_expense_policy',
+            'tenant role has no DELETE grant on staff_expense_policy',
           );
           await expectSqlRejects(
             client,
             `DELETE FROM ludy_hr.staff_expense_claim WHERE id = $1`,
             [claimA.claimId],
             { code: '42501' },
-            'owner delete staff_expense_claim',
+            'tenant role has no DELETE grant on staff_expense_claim',
           );
         },
       );
+      const delGuardClient = await adminPool.connect();
+      let delGuardBroken = false;
+      try {
+        await delGuardClient.query('BEGIN');
+        await expectSqlRejects(
+          delGuardClient,
+          `DELETE FROM ludy_hr.staff_expense_policy WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, polA.policyId],
+          { code: '42501', message: /HR_STAFF_EXPENSE_POLICY_DELETE_FORBIDDEN/ },
+          'staff_expense_policy_delete_guard blocks delete outside org_purge',
+        );
+        await expectSqlRejects(
+          delGuardClient,
+          `DELETE FROM ludy_hr.staff_expense_claim WHERE org_id = $1 AND id = $2`,
+          [orgA.orgId, claimA.claimId],
+          { code: '42501', message: /HR_STAFF_EXPENSE_CLAIM_DELETE_FORBIDDEN/ },
+          'staff_expense_claim_delete_guard blocks delete outside org_purge',
+        );
+        await delGuardClient.query('ROLLBACK');
+      } catch (err) {
+        await delGuardClient.query('ROLLBACK').catch(() => {
+          delGuardBroken = true;
+        });
+        throw err;
+      } finally {
+        delGuardClient.release(delGuardBroken);
+      }
 
       // 1g. Full ludy_kernel.org_purge(integer) cleanup of Org A while preserving Org B
       const dayMs = 24 * 60 * 60 * 1000;
@@ -1434,14 +1461,24 @@ suite(
       const frozenStatuses = ['approved', 'paid', 'closed'] as const;
       for (const frozenStatus of frozenStatuses) {
         if (frozenStatus !== 'approved') {
-          await adminPool.query(`ALTER TABLE ludy_hr.payroll_run DISABLE TRIGGER frozen_row`);
+          const freezeClient = await adminPool.connect();
+          let freezeBroken = false;
           try {
-            await adminPool.query(
+            await freezeClient.query('BEGIN');
+            await freezeClient.query(`ALTER TABLE ludy_hr.payroll_run DISABLE TRIGGER frozen_row`);
+            await freezeClient.query(
               `UPDATE ludy_hr.payroll_run SET status = $2 WHERE org_id = $1 AND id = $3`,
               [o.orgId, frozenStatus, octRun.runId],
             );
+            await freezeClient.query(`ALTER TABLE ludy_hr.payroll_run ENABLE ALWAYS TRIGGER frozen_row`);
+            await freezeClient.query('COMMIT');
+          } catch (err) {
+            await freezeClient.query('ROLLBACK').catch(() => {
+              freezeBroken = true;
+            });
+            throw err;
           } finally {
-            await adminPool.query(`ALTER TABLE ludy_hr.payroll_run ENABLE ALWAYS TRIGGER frozen_row`);
+            freezeClient.release(freezeBroken);
           }
         }
 
@@ -1600,7 +1637,7 @@ suite(
           WHERE org_id = $1 AND id = $2`,
         [o.orgId, empAId],
       );
-      await o.exec(o.owner, 'hr.payroll.employee.erase', { employeeId: empAId });
+      await o.exec(o.owner, 'hr.payroll.employee.erase', { employeeId: empAId }, asMfa(o.owner));
 
       // Verify exact post-erasure column state across all 4 claims
       const rows = (
