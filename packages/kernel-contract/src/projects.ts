@@ -6632,3 +6632,213 @@ export const zProjectPortfolioUtilizationResult = z.object({
   truncated: z.boolean(),
 });
 export type ProjectPortfolioUtilizationResult = z.infer<typeof zProjectPortfolioUtilizationResult>;
+
+// Wave 34B Slice 3 (#10694): On-demand, manager-only, metered @Vy Margin Leak & Rate-Card Advisor.
+export const PROJECT_PORTFOLIO_MARGIN_AUDIT_CURRENCIES_MAX = 3;
+export const PROJECT_PORTFOLIO_MARGIN_AUDIT_RETAINERS_MAX = 8;
+export const PROJECT_PORTFOLIO_MARGIN_AUDIT_WIP_MAX = 8;
+export const PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX = 8;
+export const PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX = 6;
+
+const PROJECT_PORTFOLIO_MARGIN_AUDIT_STATES = [
+  'used',
+  'off',
+  'paused',
+  'forbidden',
+  'budget',
+  'busy',
+  'unavailable',
+  'empty',
+] as const;
+export type ProjectPortfolioMarginAuditState = (typeof PROJECT_PORTFOLIO_MARGIN_AUDIT_STATES)[number];
+
+const refineMarginAuditWindow = <
+  T extends { fromOn?: string | undefined; toOn?: string | undefined },
+>(
+  schema: z.ZodType<T>,
+) =>
+  schema
+    .refine((v) => (v.fromOn === undefined) === (v.toOn === undefined), {
+      message: 'Provide both fromOn and toOn together, or omit both',
+      path: ['toOn'],
+    })
+    .refine((v) => v.fromOn === undefined || v.toOn === undefined || v.toOn >= v.fromOn, {
+      message: 'toOn must be on or after fromOn',
+      path: ['toOn'],
+    })
+    .refine(
+      (v) => {
+        if (v.fromOn === undefined || v.toOn === undefined) return true;
+        const calendarDays =
+          Math.round(
+            (Date.parse(`${v.toOn}T00:00:00Z`) - Date.parse(`${v.fromOn}T00:00:00Z`)) / 86_400_000,
+          ) + 1;
+        return calendarDays <= PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS;
+      },
+      {
+        message: `date range must be at most ${PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS} calendar days`,
+        path: ['toOn'],
+      },
+    );
+
+export const zProjectPortfolioMarginAuditInputsQueryInput = refineMarginAuditWindow(
+  z.strictObject({
+    fromOn: zCalendarDate.optional(),
+    toOn: zCalendarDate.optional(),
+    includeArchived: z.boolean().optional(),
+    currency: zProjectBudgetCurrency.optional(),
+  }),
+);
+export type ProjectPortfolioMarginAuditInputsQueryInput = z.input<
+  typeof zProjectPortfolioMarginAuditInputsQueryInput
+>;
+
+export const zProjectPortfolioMarginAuditInput = refineMarginAuditWindow(
+  z.strictObject({
+    fromOn: zCalendarDate.optional(),
+    toOn: zCalendarDate.optional(),
+    includeArchived: z.boolean().optional(),
+    currency: zProjectBudgetCurrency.optional(),
+    language: z.enum(['vi', 'en']).optional(),
+  }),
+);
+export type ProjectPortfolioMarginAuditInput = z.input<typeof zProjectPortfolioMarginAuditInput>;
+
+const zProjectPortfolioMarginAuditCounts = z.object({
+  managedProjectCount: z.number().int().nonnegative(),
+  negativeMarginProjectCount: z.number().int().nonnegative(),
+  thinMarginProjectCount: z.number().int().nonnegative(),
+  overServicedRetainerCount: z.number().int().nonnegative(),
+  unbilledWipProjectCount: z.number().int().nonnegative(),
+  overloadedMemberCount: z.number().int().nonnegative(),
+  underutilizedMemberCount: z.number().int().nonnegative(),
+  teamBillableUtilizationPct: z.string().nullable(),
+});
+export type ProjectPortfolioMarginAuditCounts = z.infer<typeof zProjectPortfolioMarginAuditCounts>;
+
+const zProjectPortfolioMarginAuditCurrencyTotal = z.object({
+  currency: zProjectBudgetCurrency,
+  projectCount: z.number().int().nonnegative(),
+  healthyCount: z.number().int().nonnegative(),
+  thinCount: z.number().int().nonnegative(),
+  negativeCount: z.number().int().nonnegative(),
+  noneCount: z.number().int().nonnegative(),
+  billedRevenueAmount: z.string(),
+  unbilledWipAmount: z.string(),
+  recognizedRevenueAmount: z.string(),
+  laborCostAmount: z.string(),
+  directExpenseAmount: z.string(),
+  totalCostAmount: z.string(),
+  netProfitAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  effectiveHourlyRate: z.string().nullable(),
+});
+export type ProjectPortfolioMarginAuditCurrencyTotal = z.infer<
+  typeof zProjectPortfolioMarginAuditCurrencyTotal
+>;
+
+const zProjectPortfolioMarginAuditOverServicedRetainer = z.object({
+  projectName: z.string(),
+  clientLabel: z.string().nullable(),
+  currency: zProjectBudgetCurrency,
+  retainerHoursCap: z.string().nullable(),
+  billableLoggedHours: z.string(),
+  totalLoggedHours: z.string(),
+  retainerHoursUsedPct: z.string().nullable(),
+  recognizedRevenueAmount: z.string(),
+  totalCostAmount: z.string(),
+  netProfitAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+  effectiveHourlyRate: z.string().nullable(),
+});
+export type ProjectPortfolioMarginAuditOverServicedRetainer = z.infer<
+  typeof zProjectPortfolioMarginAuditOverServicedRetainer
+>;
+
+const zProjectPortfolioMarginAuditUnbilledWipDrain = z.object({
+  projectName: z.string(),
+  clientLabel: z.string().nullable(),
+  currency: zProjectBudgetCurrency,
+  unbilledWipAmount: z.string(),
+  unbilledTimeAmount: z.string(),
+  unbilledExpenseAmount: z.string(),
+  unbilledMilestonesAmount: z.string(),
+  billedRevenueAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+});
+export type ProjectPortfolioMarginAuditUnbilledWipDrain = z.infer<
+  typeof zProjectPortfolioMarginAuditUnbilledWipDrain
+>;
+
+const zProjectPortfolioMarginAuditLowRateClient = z.object({
+  clientLabel: z.string().nullable(),
+  currency: zProjectBudgetCurrency,
+  projectCount: z.number().int().nonnegative(),
+  recognizedRevenueAmount: z.string(),
+  unbilledWipAmount: z.string(),
+  totalCostAmount: z.string(),
+  netProfitAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  effectiveHourlyRate: z.string().nullable(),
+});
+export type ProjectPortfolioMarginAuditLowRateClient = z.infer<
+  typeof zProjectPortfolioMarginAuditLowRateClient
+>;
+
+const zProjectPortfolioMarginAuditUtilizationHotspot = z.object({
+  memberLabel: z.string(),
+  status: z.enum(PROJECT_PORTFOLIO_UTILIZATION_STATUSES),
+  availableCapacityHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  totalLoggedHours: z.string(),
+  billableUtilizationPct: z.string().nullable(),
+  totalUtilizationPct: z.string().nullable(),
+  billableRatioPct: z.string().nullable(),
+});
+export type ProjectPortfolioMarginAuditUtilizationHotspot = z.infer<
+  typeof zProjectPortfolioMarginAuditUtilizationHotspot
+>;
+
+export const zProjectPortfolioMarginAuditResult = z.object({
+  asOfDate: zLocalDate,
+  fromOn: zLocalDate.nullable(),
+  toOn: zLocalDate.nullable(),
+  utilizationFromOn: zLocalDate,
+  utilizationToOn: zLocalDate,
+  language: z.enum(['vi', 'en']),
+  aiState: z.enum(PROJECT_PORTFOLIO_MARGIN_AUDIT_STATES),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.boolean(),
+  title: z.string(),
+  bullets: z.array(z.string()),
+  markdown: z.string(),
+  counts: zProjectPortfolioMarginAuditCounts,
+  currencyTotals: z.array(zProjectPortfolioMarginAuditCurrencyTotal).max(
+    PROJECT_PORTFOLIO_MARGIN_AUDIT_CURRENCIES_MAX,
+  ),
+  overServicedRetainers: z
+    .array(zProjectPortfolioMarginAuditOverServicedRetainer)
+    .max(PROJECT_PORTFOLIO_MARGIN_AUDIT_RETAINERS_MAX),
+  unbilledWipDrains: z
+    .array(zProjectPortfolioMarginAuditUnbilledWipDrain)
+    .max(PROJECT_PORTFOLIO_MARGIN_AUDIT_WIP_MAX),
+  lowRateClients: z
+    .array(zProjectPortfolioMarginAuditLowRateClient)
+    .max(PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX),
+  utilizationHotspots: z
+    .array(zProjectPortfolioMarginAuditUtilizationHotspot)
+    .max(PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX),
+  includesPrivateProjects: z.boolean(),
+  truncated: z.boolean(),
+});
+export type ProjectPortfolioMarginAuditResult = z.infer<typeof zProjectPortfolioMarginAuditResult>;

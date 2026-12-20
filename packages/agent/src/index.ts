@@ -96,6 +96,7 @@ export * from './project-portfolio-brief.ts';
 export * from './project-okr-risk-brief.ts';
 export * from './project-cash-gap-brief.ts';
 export * from './project-retainer-advisor.ts';
+export * from './project-margin-audit.ts';
 export * from './project-sop-advisor.ts';
 export * from './project-expense-cost-audit.ts';
 export * from './project-messenger-thread-actions.ts';

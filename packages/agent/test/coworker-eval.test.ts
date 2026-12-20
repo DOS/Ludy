@@ -660,6 +660,15 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectMarginAudit: async () => ({
+      output: {
+        bullets: [
+          'Danh mục 2 dự án ghi nhận 1 dự án biên âm với doanh thu 20.000.000 VND, lãi ròng -2.000.000 VND (-10%) và đơn giá thực tế 400.000 VND/giờ.',
+          'Dự án Vận hành SME của Công ty Minh An dùng 42/40 giờ (105%), còn 5.000.000 VND chưa lập hóa đơn và thành viên M1 đang quá tải ở mức 115%.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
     teamworkMobileDailyBrief: async () => ({
       output: {
         bullets: [

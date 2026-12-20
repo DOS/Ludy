@@ -65,9 +65,20 @@ import {
 import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { Empty, ListSkeleton, LoadError } from '../ui.tsx';
 
+export interface ProjectProfitabilityAdvisorSlotContext {
+  canViewFinancials: boolean;
+  fromOn?: string | undefined;
+  toOn?: string | undefined;
+  currency?: ProjectBudgetCurrency | undefined;
+  includeArchived: boolean;
+}
+
 interface ProjectProfitabilityViewProps {
   slug: string;
-  advisorSlot?: ReactNode | undefined;
+  advisorSlot?:
+    | ReactNode
+    | ((context: ProjectProfitabilityAdvisorSlotContext) => ReactNode)
+    | undefined;
   todayVnOverride?: string | undefined;
 }
 
@@ -317,10 +328,14 @@ export function ProjectProfitabilityView({
       tableMode === 'clients'
         ? buildClientsProfitabilityCsv(filteredClients, csvLabels)
         : buildProjectsProfitabilityCsv(filteredProjects, csvLabels);
+    const filenameSuffix =
+      profWindow.fromOn !== undefined && profWindow.toOn !== undefined
+        ? `${profWindow.fromOn}-${profWindow.toOn}`
+        : todayVn;
     const filename =
       tableMode === 'clients'
-        ? `ludy-client-profitability-${todayVn}.csv`
-        : `ludy-project-profitability-${todayVn}.csv`;
+        ? `ludy-client-profitability-${filenameSuffix}.csv`
+        : `ludy-project-profitability-${filenameSuffix}.csv`;
     downloadProfitabilityCsv(csv, filename);
   };
 
@@ -369,10 +384,22 @@ export function ProjectProfitabilityView({
     return <ListSkeleton />;
   }
 
+  const renderedAdvisorSlot =
+    typeof advisorSlot === 'function'
+      ? advisorSlot({
+          canViewFinancials,
+          ...(profWindow.fromOn !== undefined && profWindow.toOn !== undefined
+            ? { fromOn: profWindow.fromOn, toOn: profWindow.toOn }
+            : {}),
+          ...(currencyFilter !== 'all' ? { currency: currencyFilter } : {}),
+          includeArchived,
+        })
+      : advisorSlot;
+
   return (
     <div className="space-y-6" data-testid="project-profitability-view">
-      {advisorSlot !== undefined && advisorSlot !== null && (
-        <div data-testid="profitability-advisor-slot">{advisorSlot}</div>
+      {renderedAdvisorSlot !== undefined && renderedAdvisorSlot !== null && (
+        <div data-testid="profitability-advisor-slot">{renderedAdvisorSlot}</div>
       )}
 
       {isViewerBlocked ? (

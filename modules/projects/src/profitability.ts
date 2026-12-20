@@ -8,16 +8,30 @@ import type { MemberRole } from '@ludy/db';
 import {
   DEFAULT_TIME_ZONE,
   PROJECT_LIST_LIMIT,
+  PROJECT_PORTFOLIO_MARGIN_AUDIT_CURRENCIES_MAX,
+  PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX,
+  PROJECT_PORTFOLIO_MARGIN_AUDIT_RETAINERS_MAX,
+  PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX,
+  PROJECT_PORTFOLIO_MARGIN_AUDIT_WIP_MAX,
   PROJECT_PORTFOLIO_UTILIZATION_BUCKET_LIMIT,
+  PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS,
   PROJECT_PORTFOLIO_UTILIZATION_MEMBER_LIMIT,
   PROJECT_WORKLOAD_DEFAULT_WEEKLY_MINUTES,
   vietnamToday,
+  zProjectPortfolioMarginAuditInputsQueryInput,
   zProjectPortfolioProfitabilityInput,
   zProjectPortfolioUtilizationInput,
   zonedInstant,
   type HrWorkloadApprovedLeave,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
+  type ProjectMarginStatus,
+  type ProjectPortfolioMarginAuditCounts,
+  type ProjectPortfolioMarginAuditCurrencyTotal,
+  type ProjectPortfolioMarginAuditLowRateClient,
+  type ProjectPortfolioMarginAuditOverServicedRetainer,
+  type ProjectPortfolioMarginAuditUnbilledWipDrain,
+  type ProjectPortfolioMarginAuditUtilizationHotspot,
   type ProjectPortfolioProfitabilityInput,
   type ProjectPortfolioProfitabilityResult,
   type ProjectPortfolioUtilizationResult,
@@ -28,8 +42,10 @@ import {
   type ProjectWorkloadHrSyncStatus,
 } from '@ludy/kernel-contract';
 import {
+  Decimal,
   computePortfolioProfitability,
   computePortfolioUtilization,
+  money,
   type ProjectProfitabilityProjectInput,
   type ProjectUtilizationMemberInput,
 } from '@ludy/l10n-vn';
@@ -515,13 +531,24 @@ function makeEmptyUtilizationResult(params: {
   };
 }
 
-export const projectsPortfolioUtilization = defineQuery({
-  name: 'projects.portfolio.utilization',
-  input: zProjectPortfolioUtilizationInput,
-  access: READERS,
-  handler: async (ctx, input): Promise<ProjectPortfolioUtilizationResult> => {
+interface PortfolioUtilizationQueryInput {
+  fromOn?: string | undefined;
+  toOn?: string | undefined;
+  projectId?: string | undefined;
+  status?: ProjectStatus[] | undefined;
+  includeArchived?: boolean | undefined;
+}
+
+/**
+ * Shared loader for `projects.portfolio.utilization` and `projects.portfolio.margin_audit_inputs`
+ * so both reuse the exact same caller-RLS batched SQL and decimal.js utilization engine.
+ */
+async function loadPortfolioUtilizationData(
+  ctx: QueryContext,
+  input: PortfolioUtilizationQueryInput,
+  asOfDate: string,
+): Promise<ProjectPortfolioUtilizationResult> {
     const userId = userOf(ctx.actor);
-    const asOfDate = vietnamToday(new Date());
     const fromOn = input.fromOn ?? addLocalDays(asOfDate, -DEFAULT_UTILIZATION_LOOKBACK_DAYS);
     const toOn = input.toOn ?? asOfDate;
 
@@ -799,10 +826,417 @@ export const projectsPortfolioUtilization = defineQuery({
       })),
       truncated: projectsTruncated || membersTruncated || bucketsTruncated,
     };
+}
+
+export const projectsPortfolioUtilization = defineQuery({
+  name: 'projects.portfolio.utilization',
+  input: zProjectPortfolioUtilizationInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPortfolioUtilizationResult> => {
+    const asOfDate = vietnamToday(new Date());
+    return loadPortfolioUtilizationData(ctx, input, asOfDate);
+  },
+});
+
+export interface ProjectPortfolioMarginAuditInputs {
+  asOfDate: string;
+  fromOn: string | null;
+  toOn: string | null;
+  utilizationFromOn: string;
+  utilizationToOn: string;
+  counts: ProjectPortfolioMarginAuditCounts;
+  currencyTotals: ProjectPortfolioMarginAuditCurrencyTotal[];
+  overServicedRetainers: ProjectPortfolioMarginAuditOverServicedRetainer[];
+  unbilledWipDrains: ProjectPortfolioMarginAuditUnbilledWipDrain[];
+  lowRateClients: ProjectPortfolioMarginAuditLowRateClient[];
+  utilizationHotspots: ProjectPortfolioMarginAuditUtilizationHotspot[];
+  includesPrivateProjects: boolean;
+  aiAllowed: boolean;
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+  truncated: boolean;
+}
+
+const AUDIT_LABEL_MAX_CHARS = 120;
+
+function clampAuditLabel(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const normalized = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+  return normalized.length > AUDIT_LABEL_MAX_CHARS
+    ? normalized.slice(0, AUDIT_LABEL_MAX_CHARS).trim()
+    : normalized;
+}
+
+function resolveAuditUtilizationWindow(
+  fromOn: string | null,
+  toOn: string | null,
+  asOfDate: string,
+): { fromOn: string; toOn: string } {
+  if (fromOn !== null && toOn !== null) {
+    const calendarDays =
+      Math.round((Date.parse(`${toOn}T00:00:00Z`) - Date.parse(`${fromOn}T00:00:00Z`)) / 86_400_000) + 1;
+    if (calendarDays <= PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS) {
+      return { fromOn, toOn };
+    }
+    return { fromOn: addLocalDays(toOn, -DEFAULT_UTILIZATION_LOOKBACK_DAYS), toOn };
+  }
+  return { fromOn: addLocalDays(asOfDate, -DEFAULT_UTILIZATION_LOOKBACK_DAYS), toOn: asOfDate };
+}
+
+function marginHealthSeverityRank(health: ProjectMarginStatus): number {
+  switch (health) {
+    case 'negative':
+      return 0;
+    case 'thin':
+      return 1;
+    case 'healthy':
+      return 2;
+    case 'none':
+      return 3;
+  }
+}
+
+function currencyOrderRank(currency: ProjectBudgetCurrency): number {
+  if (currency === 'VND') return 0;
+  if (currency === 'USD') return 1;
+  return 2;
+}
+
+function utilizationHotspotRank(status: string): number {
+  switch (status) {
+    case 'overloaded':
+      return 0;
+    case 'high':
+      return 1;
+    case 'underutilized':
+      return 2;
+    case 'optimal':
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+function compareNullableDecimalAsc(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return money(a).comparedTo(money(b));
+}
+
+function compareNullableDecimalDesc(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return money(b).comparedTo(money(a));
+}
+
+/**
+ * Wave 34B Slice 3 (#10694): Bounded, manager-only, PII-free & UUID-free inputs for `@Vy` Margin Leak
+ * & Rate-Card Advisor (`projects.portfolio_margin_audit`). Reuses `loadPortfolioProfitabilityData`
+ * and `loadPortfolioUtilizationData` with zero duplicate math, and reads AI kill-switch & budget
+ * status inside the same transaction.
+ */
+export const projectsPortfolioMarginAuditInputs = defineQuery({
+  name: 'projects.portfolio.margin_audit_inputs',
+  input: zProjectPortfolioMarginAuditInputsQueryInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectPortfolioMarginAuditInputs> => {
+    const { rows: metaRows } = await sql<{
+      today_vn: string;
+      ai_stopped: boolean;
+      budget_spent: boolean;
+    }>`
+      SELECT
+        pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM-DD') AS today_vn,
+        (
+          ludy_kernel.global_kill_switch_on('ai')
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.kill_switch k
+             WHERE k.org_id = ${ctx.orgId}::uuid
+               AND k.released_at IS NULL
+               AND (k.scope = 'org' OR (k.scope = 'module' AND k.target = 'projects'))
+          )
+        ) AS ai_stopped,
+        ludy_kernel.ai_budget_exhausted(${ctx.orgId}::uuid, 'projects', NULL::uuid) AS budget_spent`.execute(ctx.trx);
+
+    const meta = metaRows[0];
+    const asOfDate = meta?.today_vn ?? vietnamToday(new Date());
+    const fromOn = input.fromOn ?? null;
+    const toOn = input.toOn ?? null;
+    const utilWindow = resolveAuditUtilizationWindow(fromOn, toOn, asOfDate);
+    const aiStopped = meta?.ai_stopped === true;
+    const aiBudgetSpent = meta?.budget_spent === true;
+
+    const makeEmpty = (aiAllowed: boolean, truncated = false): ProjectPortfolioMarginAuditInputs => ({
+      asOfDate,
+      fromOn,
+      toOn,
+      utilizationFromOn: utilWindow.fromOn,
+      utilizationToOn: utilWindow.toOn,
+      counts: {
+        managedProjectCount: 0,
+        negativeMarginProjectCount: 0,
+        thinMarginProjectCount: 0,
+        overServicedRetainerCount: 0,
+        unbilledWipProjectCount: 0,
+        overloadedMemberCount: 0,
+        underutilizedMemberCount: 0,
+        teamBillableUtilizationPct: null,
+      },
+      currencyTotals: [],
+      overServicedRetainers: [],
+      unbilledWipDrains: [],
+      lowRateClients: [],
+      utilizationHotspots: [],
+      includesPrivateProjects: false,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
+      truncated,
+    });
+
+    if (ctx.role === null || ctx.role === 'viewer') {
+      return makeEmpty(false);
+    }
+
+    const profInput: ProjectPortfolioProfitabilityInput = {
+      ...(fromOn !== null && toOn !== null ? { fromOn, toOn } : {}),
+      ...(input.includeArchived ? { includeArchived: true } : {}),
+      ...(input.currency !== undefined ? { currency: input.currency } : {}),
+    };
+
+    const profData = await loadPortfolioProfitabilityData(ctx, profInput, asOfDate);
+
+    // Strictly manager-only (owner/admin or project-owner member): ordinary members never spend AI or read financials.
+    if (!profData.canViewFinancials) {
+      return makeEmpty(false);
+    }
+
+    if (profData.projects.length === 0) {
+      return makeEmpty(true, profData.truncated);
+    }
+
+    const utilData = await loadPortfolioUtilizationData(
+      ctx,
+      {
+        fromOn: utilWindow.fromOn,
+        toOn: utilWindow.toOn,
+        ...(input.includeArchived ? { includeArchived: true } : {}),
+      },
+      asOfDate,
+    );
+
+    const currencyTotals: ProjectPortfolioMarginAuditCurrencyTotal[] = profData.totalsByCurrency
+      .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_CURRENCIES_MAX)
+      .map((b) => ({
+        currency: b.currency,
+        projectCount: b.projectCount,
+        healthyCount: b.healthyCount,
+        thinCount: b.thinCount,
+        negativeCount: b.negativeCount,
+        noneCount: b.noneCount,
+        billedRevenueAmount: b.billedRevenueAmount,
+        unbilledWipAmount: b.unbilledWipAmount,
+        recognizedRevenueAmount: b.recognizedRevenueAmount,
+        laborCostAmount: b.laborCostAmount,
+        directExpenseAmount: b.directExpenseAmount,
+        totalCostAmount: b.totalCostAmount,
+        netProfitAmount: b.netProfitAmount,
+        netMarginPct: b.netMarginPct,
+        marginHealth: b.marginHealth,
+        totalLoggedHours: b.totalLoggedHours,
+        billableLoggedHours: b.billableLoggedHours,
+        nonBillableLoggedHours: b.nonBillableLoggedHours,
+        effectiveHourlyRate: b.effectiveHourlyRate,
+      }));
+
+    const allOverServicedRetainers = profData.projects
+      .filter(
+        (p) =>
+          p.billingMode === 'retainer' &&
+          (p.marginHealth === 'negative' ||
+            p.marginHealth === 'thin' ||
+            (p.retainerHoursUsedRatio !== null && money(p.retainerHoursUsedRatio).gte('0.80'))),
+      )
+      .sort((a, b) => {
+        const ratioDiff = compareNullableDecimalDesc(a.retainerHoursUsedRatio, b.retainerHoursUsedRatio);
+        if (ratioDiff !== 0) return ratioDiff;
+        const marginDiff = compareNullableDecimalAsc(a.netMarginPct, b.netMarginPct);
+        if (marginDiff !== 0) return marginDiff;
+        const costDiff = money(b.totalCostAmount).comparedTo(money(a.totalCostAmount));
+        if (costDiff !== 0) return costDiff;
+        return a.projectName.localeCompare(b.projectName);
+      });
+
+    const overServicedRetainers: ProjectPortfolioMarginAuditOverServicedRetainer[] = allOverServicedRetainers
+      .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_RETAINERS_MAX)
+      .map((p) => ({
+        projectName: clampAuditLabel(p.projectName) ?? 'Project',
+        clientLabel: clampAuditLabel(p.clientPartyName),
+        currency: p.currency,
+        retainerHoursCap: p.retainerHoursCap,
+        billableLoggedHours: p.billableLoggedHours,
+        totalLoggedHours: p.totalLoggedHours,
+        retainerHoursUsedPct:
+          p.retainerHoursUsedRatio !== null
+            ? money(p.retainerHoursUsedRatio)
+                .mul(100)
+                .toDecimalPlaces(1, Decimal.ROUND_HALF_UP)
+                .toFixed(1)
+            : null,
+        recognizedRevenueAmount: p.recognizedRevenueAmount,
+        totalCostAmount: p.totalCostAmount,
+        netProfitAmount: p.netProfitAmount,
+        netMarginPct: p.netMarginPct,
+        marginHealth: p.marginHealth,
+        effectiveHourlyRate: p.effectiveHourlyRate,
+      }));
+
+    const allUnbilledWipProjects = profData.projects
+      .filter((p) => money(p.unbilledWipAmount).gt(0))
+      .sort((a, b) => {
+        const curDiff = currencyOrderRank(a.currency) - currencyOrderRank(b.currency);
+        if (curDiff !== 0) return curDiff;
+        const wipDiff = money(b.unbilledWipAmount).comparedTo(money(a.unbilledWipAmount));
+        if (wipDiff !== 0) return wipDiff;
+        return a.projectName.localeCompare(b.projectName);
+      });
+
+    const unbilledWipDrains: ProjectPortfolioMarginAuditUnbilledWipDrain[] = allUnbilledWipProjects
+      .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_WIP_MAX)
+      .map((p) => ({
+        projectName: clampAuditLabel(p.projectName) ?? 'Project',
+        clientLabel: clampAuditLabel(p.clientPartyName),
+        currency: p.currency,
+        unbilledWipAmount: p.unbilledWipAmount,
+        unbilledTimeAmount: p.unbilledTimeAmount,
+        unbilledExpenseAmount: p.unbilledExpenseAmount,
+        unbilledMilestonesAmount: p.unbilledMilestonesAmount,
+        billedRevenueAmount: p.billedRevenueAmount,
+        netMarginPct: p.netMarginPct,
+        marginHealth: p.marginHealth,
+      }));
+
+    const lowRateClients: ProjectPortfolioMarginAuditLowRateClient[] = profData.clients
+      .filter(
+        (c) =>
+          c.marginHealth === 'negative' ||
+          c.marginHealth === 'thin' ||
+          c.effectiveHourlyRate !== null,
+      )
+      .sort((a, b) => {
+        const sevDiff = marginHealthSeverityRank(a.marginHealth) - marginHealthSeverityRank(b.marginHealth);
+        if (sevDiff !== 0) return sevDiff;
+        const marginDiff = compareNullableDecimalAsc(a.netMarginPct, b.netMarginPct);
+        if (marginDiff !== 0) return marginDiff;
+        const curDiff = currencyOrderRank(a.currency) - currencyOrderRank(b.currency);
+        if (curDiff !== 0) return curDiff;
+        const ehrDiff = compareNullableDecimalAsc(a.effectiveHourlyRate, b.effectiveHourlyRate);
+        if (ehrDiff !== 0) return ehrDiff;
+        if (b.totalLoggedMinutes !== a.totalLoggedMinutes) {
+          return b.totalLoggedMinutes - a.totalLoggedMinutes;
+        }
+        return (a.clientPartyName ?? '').localeCompare(b.clientPartyName ?? '');
+      })
+      .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX)
+      .map((c) => ({
+        clientLabel: clampAuditLabel(c.clientPartyName),
+        currency: c.currency,
+        projectCount: c.projectCount,
+        recognizedRevenueAmount: c.recognizedRevenueAmount,
+        unbilledWipAmount: c.unbilledWipAmount,
+        totalCostAmount: c.totalCostAmount,
+        netProfitAmount: c.netProfitAmount,
+        netMarginPct: c.netMarginPct,
+        marginHealth: c.marginHealth,
+        totalLoggedHours: c.totalLoggedHours,
+        billableLoggedHours: c.billableLoggedHours,
+        effectiveHourlyRate: c.effectiveHourlyRate,
+      }));
+
+    const hotspotCandidates = utilData.members
+      .filter(
+        (m) =>
+          m.status === 'overloaded' ||
+          m.status === 'high' ||
+          m.status === 'underutilized' ||
+          (m.totalLoggedMinutes > 0 && m.nonBillableLoggedMinutes * 100 >= m.totalLoggedMinutes * 30),
+      )
+      .sort((a, b) => {
+        const rankDiff = utilizationHotspotRank(a.status) - utilizationHotspotRank(b.status);
+        if (rankDiff !== 0) return rankDiff;
+        if (a.status === 'overloaded' || a.status === 'high') {
+          const totalDiff = compareNullableDecimalDesc(a.totalUtilizationPct, b.totalUtilizationPct);
+          if (totalDiff !== 0) return totalDiff;
+        } else {
+          const nonBillableDiff = b.nonBillableLoggedMinutes - a.nonBillableLoggedMinutes;
+          if (nonBillableDiff !== 0) return nonBillableDiff;
+          const billableDiff = compareNullableDecimalAsc(a.billableUtilizationPct, b.billableUtilizationPct);
+          if (billableDiff !== 0) return billableDiff;
+        }
+        return a.userId.localeCompare(b.userId);
+      })
+      .slice(0, PROJECT_PORTFOLIO_MARGIN_AUDIT_UTIL_HOTSPOTS_MAX);
+
+    const utilizationHotspots: ProjectPortfolioMarginAuditUtilizationHotspot[] = hotspotCandidates.map(
+      (m, index) => ({
+        memberLabel: `M${index + 1}`,
+        status: m.status,
+        availableCapacityHours: m.availableCapacityHours,
+        billableLoggedHours: m.billableLoggedHours,
+        nonBillableLoggedHours: m.nonBillableLoggedHours,
+        totalLoggedHours: m.totalLoggedHours,
+        billableUtilizationPct: m.billableUtilizationPct,
+        totalUtilizationPct: m.totalUtilizationPct,
+        billableRatioPct: m.billableRatioPct,
+      }),
+    );
+
+    const negativeMarginProjectCount = profData.projects.filter(
+      (p) => p.marginHealth === 'negative',
+    ).length;
+    const thinMarginProjectCount = profData.projects.filter((p) => p.marginHealth === 'thin').length;
+    const includesPrivateProjects = profData.projects.some((p) => p.visibility === 'private');
+
+    return {
+      asOfDate,
+      fromOn,
+      toOn,
+      utilizationFromOn: utilData.fromOn,
+      utilizationToOn: utilData.toOn,
+      counts: {
+        managedProjectCount: profData.projects.length,
+        negativeMarginProjectCount,
+        thinMarginProjectCount,
+        overServicedRetainerCount: allOverServicedRetainers.length,
+        unbilledWipProjectCount: allUnbilledWipProjects.length,
+        overloadedMemberCount: utilData.teamTotals.overloadedCount,
+        underutilizedMemberCount: utilData.teamTotals.underutilizedCount,
+        teamBillableUtilizationPct: utilData.teamTotals.billableUtilizationPct,
+      },
+      currencyTotals,
+      overServicedRetainers,
+      unbilledWipDrains,
+      lowRateClients,
+      utilizationHotspots,
+      includesPrivateProjects,
+      aiAllowed: true,
+      aiStopped,
+      aiBudgetSpent,
+      truncated:
+        profData.truncated ||
+        utilData.truncated ||
+        allOverServicedRetainers.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_RETAINERS_MAX ||
+        allUnbilledWipProjects.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_WIP_MAX ||
+        profData.clients.length > PROJECT_PORTFOLIO_MARGIN_AUDIT_LOW_RATE_MAX,
+    };
   },
 });
 
 export const projectPortfolioProfitabilityQueries: QueryDef<unknown, unknown>[] = [
   projectsPortfolioProfitability,
   projectsPortfolioUtilization,
+  projectsPortfolioMarginAuditInputs,
 ] as unknown as QueryDef<unknown, unknown>[];
