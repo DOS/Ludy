@@ -5,13 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { MEETING_LABELS_MAX, type LabelAdded, type LabelRemoved, type MeetingLabels, type MeetingLabelsInUse, type MeetingListItem } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
-import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
+import { aggregateLabelsInUse, labelsOfMeetings, meetingsCommands, meetingsQueries, vnDay } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -47,13 +47,21 @@ suite('Meeting labels (#4955)', () => {
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
 
   // A meeting held on Wednesday 25 November 2026 (Vietnam time), recorded by `rec` and read by `lan` and `nam`; its text period ends in a year, or yesterday for an expired one.
-  async function meeting(title: string, opts: { readers?: string[]; expired?: boolean; visibility?: 'attendees' | 'org'; startedAt?: string | null } = {}): Promise<string> {
+  async function meeting(
+    title: string,
+    opts: { readers?: string[]; expired?: boolean; visibility?: 'attendees' | 'org'; startedAt?: string | null; createdAt?: string; textRetentionDate?: string } = {},
+  ): Promise<string> {
     const id = randomUUID();
     const startedAt = opts.startedAt === undefined ? '2026-11-25T03:00:00Z' : opts.startedAt;
+    const textRetentionExpr = opts.textRetentionDate !== undefined ? '$7::date' : opts.expired ? 'current_date - 1' : 'current_date + 365';
+    const params: unknown[] = [orgId, id, users.rec, title, opts.visibility ?? 'attendees', startedAt];
+    if (opts.textRetentionDate !== undefined) params.push(opts.textRetentionDate);
+    const createdAtParam = opts.createdAt !== undefined ? `$${params.length + 1}::timestamptz` : 'now()';
+    if (opts.createdAt !== undefined) params.push(opts.createdAt);
     await sqlAdmin(
-      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
-       VALUES ($1, $2, $4, 'vi', $6::timestamptz, $6::timestamptz + interval '1 hour', 3600, $3, $5, 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, ${opts.expired ? 'current_date - 1' : 'current_date + 365'})`,
-      [orgId, id, users.rec, title, opts.visibility ?? 'attendees', startedAt],
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date, created_at)
+       VALUES ($1, $2, $4, 'vi', $6::timestamptz, $6::timestamptz + interval '1 hour', 3600, $3, $5, 'ready', 'told_at_start', $3, now(), '1.0', current_date - 1, ${textRetentionExpr}, ${createdAtParam})`,
+      params,
     );
     for (const reader of opts.readers ?? ['lan', 'nam']) await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), id, users[reader]]);
     return id;
@@ -261,14 +269,15 @@ suite('Meeting labels (#4955)', () => {
     await expect(inUse('viewer')).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(workerRuntime.query('meetings.label.in_use', {}, { actor: { type: 'system', component: 'test.label-in-use' }, orgId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // A meeting with NULL started_at orders first under started_at DESC (NULLS FIRST), and a 200-meeting CTE cap drops older meetings beyond the 200 newest.
-    const nullStarted = await meeting('Họp chưa có giờ', { readers: ['solo'], startedAt: null });
+    // A meeting with NULL started_at falls back to created_at (COALESCE(started_at, created_at) DESC, matching meeting_held_idx and meeting.list)
+    // instead of floating ahead of newer dated meetings via PostgreSQL NULLS FIRST, and the 200-meeting CTE cap drops older meetings beyond the 200 newest.
+    const nullStarted = await meeting('Họp chưa có giờ', { readers: ['solo'], startedAt: null, createdAt: '2026-11-21T03:00:00Z' });
     await put('rec', nullStarted, 'Chưa Ghi Giờ');
     expect((await inUse('solo')).labels.map((l) => l.label)).toEqual([
       'KHÁCH A',
-      'Chưa Ghi Giờ',
       'Nhãn Z',
       'Nhãn A',
+      'Chưa Ghi Giờ',
       'Nhãn Cũ',
       'Chung Công Ty',
     ]);
@@ -279,8 +288,206 @@ suite('Meeting labels (#4955)', () => {
        FROM pg_catalog.generate_series(1, 200) AS g`,
       [orgId, users.solo],
     );
+    expect(await inUse('solo')).toEqual({ labels: [] });
+
+    // A genuinely newer undated meeting (created_at after the 200 dated rows) still enters the 200-meeting window by created_at.
+    const recentNullStarted = await meeting('Họp chưa có giờ mới', { readers: ['solo'], startedAt: null, createdAt: '2026-11-27T00:00:00Z' });
+    await put('rec', recentNullStarted, 'Chưa Ghi Giờ Mới');
     expect(await inUse('solo')).toEqual({
-      labels: [{ label: 'Chưa Ghi Giờ', count: 1 }],
+      labels: [{ label: 'Chưa Ghi Giờ Mới', count: 1 }],
     });
+  });
+
+  it('enforces ctx.now Vietnam retention cutoffs across labelAdd, labelRemove, labelList, and labelInUse (#10730)', async () => {
+    const retentionDay = vnDay(new Date(Date.now() + 15 * 86_400_000));
+    const retentionStartMs = Date.parse(`${retentionDay}T00:00:00Z`) - 7 * 3_600_000;
+    const justBeforeCutoff = new Date(retentionStartMs - 1_000);
+    const atCutoff = new Date(retentionStartMs);
+
+    const id = await meeting('Họp kiểm tra mốc lưu giữ', { readers: ['other'], textRetentionDate: retentionDay });
+    const first = await put('rec', id, 'Nhãn Giữ Hạn');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 23:59:59+07:00 on the day before retentionDay: still readable and mutable.
+      vi.setSystemTime(justBeforeCutoff);
+      expect(await texts('other', id)).toEqual(['Nhãn Giữ Hạn']);
+      expect((await inUse('other')).labels.map((l) => l.label)).toContain('Nhãn Giữ Hạn');
+      const second = await put('rec', id, 'Trước Nửa Đêm');
+      expect(second.created).toBe(true);
+
+      // 00:00:00+07:00 on retentionDay: text_retention_date <= vnDay(now) fails closed everywhere.
+      vi.setSystemTime(atCutoff);
+      await expect(list('rec', id)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(list('other', id)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(put('rec', id, 'Sau Nửa Đêm')).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      await expect(take('rec', id, first.labelId)).rejects.toMatchObject({ code: 'MEETING_NOT_FOUND' });
+      const expiredInUse = (await inUse('other')).labels.map((l) => l.label);
+      expect(expiredInUse).not.toContain('Nhãn Giữ Hạn');
+      expect(expiredInUse).not.toContain('Trước Nửa Đêm');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates and bounds labelsOfMeetings, and guards aggregateLabelsInUse against invalid counts and ties (#10730)', async () => {
+    const idA = await meeting('Họp lô A', { readers: [] });
+    const idB = await meeting('Họp lô B', { readers: [] });
+    const overLimitId = await meeting('Họp vượt ngưỡng thử', { readers: [] });
+    for (let i = 1; i <= MEETING_LABELS_MAX; i += 1) await put('rec', idA, `Lô A ${i}`);
+    await put('rec', idB, 'Lô B 1');
+    await put('rec', idB, 'Lô B 2');
+    for (let i = 1; i <= MEETING_LABELS_MAX + 1; i += 1) {
+      await sqlAdmin('INSERT INTO ludy_meetings.meeting_label (org_id, meeting_id, label, created_by) VALUES ($1, $2, $3, $4)', [orgId, overLimitId, `Vượt ${i}`, users.rec]);
+    }
+
+    const adminPool = createPool({ connectionString: adminUrl, max: 2 });
+    try {
+      const adminDb = createDb(adminPool);
+      await adminDb.transaction().execute(async (trx) => {
+        expect((await labelsOfMeetings(trx, orgId, [])).size).toBe(0);
+        expect((await labelsOfMeetings(trx, orgId, ['', '   ', '\t'])).size).toBe(0);
+
+        const deduped = await labelsOfMeetings(trx, orgId, [idA, idA.toUpperCase(), `  ${idA}  `, '', '   ', idB, idB]);
+        expect(deduped.size).toBe(2);
+        expect(deduped.get(idA)).toEqual(['Lô A 1', 'Lô A 2', 'Lô A 3', 'Lô A 4', 'Lô A 5']);
+        expect(deduped.get(idB)).toEqual(['Lô B 1', 'Lô B 2']);
+
+        // Repeated meeting IDs collapse to uniqueIds.length === 1 and per-meeting capping keeps an over-limit meeting from starving peers in the same batch.
+        const bounded = await labelsOfMeetings(trx, orgId, [overLimitId, overLimitId.toUpperCase(), ` ${overLimitId} `, idB, idB]);
+        expect(bounded.get(overLimitId)).toHaveLength(MEETING_LABELS_MAX);
+        expect(bounded.get(idB)).toEqual(['Lô B 1', 'Lô B 2']);
+      });
+    } finally {
+      await adminPool.end();
+      await sqlAdmin('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, overLimitId]);
+    }
+
+    expect(
+      aggregateLabelsInUse(
+        [
+          { label: 'Bị Bỏ 0', uses: 0, first_ord: 1 },
+          { label: 'Bị Bỏ Âm', uses: -2, first_ord: 1 },
+          { label: 'Bị Bỏ NaN', uses: Number.NaN, first_ord: 1 },
+          { label: 'Zeta', uses: 2, first_ord: -5 },
+          { label: 'Beta', uses: 2, first_ord: -1 },
+          { label: 'Alpha', uses: 2, first_ord: 5 },
+          { label: 'Gamma', uses: 2, first_ord: Number.POSITIVE_INFINITY },
+          { label: 'alpha', uses: 1, first_ord: 1 },
+        ],
+        10,
+      ),
+    ).toEqual([
+      { label: 'alpha', count: 3 },
+      { label: 'Beta', count: 2 },
+      { label: 'Zeta', count: 2 },
+      { label: 'Gamma', count: 2 },
+    ]);
+  });
+
+  it('serializes concurrent labelAdd and labelRemove under the org-scoped advisory lock and fails closed on concurrent delete or expiry (#10730)', async () => {
+    const settle = <T>(promise: Promise<T>) =>
+      promise.then(
+        (value) => ({ ok: true as const, value }),
+        (err: unknown) => ({ ok: false as const, err }),
+      );
+
+    const waitForLockWaiters = async (blockingPid: number, expectedCount = 1): Promise<void> => {
+      for (let i = 0; i < 80; i += 1) {
+        const res = await sqlAdmin<{ n: string }>(
+          `SELECT count(*)::text AS n
+           FROM pg_catalog.pg_stat_activity
+           WHERE datname = $1
+             AND wait_event_type = 'Lock'
+             AND $2::int = ANY(pg_catalog.pg_blocking_pids(pid))`,
+          [dbName, blockingPid],
+        );
+        if (Number(res.rows[0]?.n ?? 0) >= expectedCount) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`Timed out waiting for ${expectedCount} label command(s) to block on advisory lock`);
+    };
+
+    const withAdvisoryLock = async (lockKey: string, fn: (client: pg.Client, pid: number) => Promise<void>): Promise<void> => {
+      const locker = new pg.Client({ connectionString: adminUrl });
+      await locker.connect();
+      try {
+        await locker.query('BEGIN');
+        const pidRes = await locker.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+        const pid = pidRes.rows[0]?.pid;
+        if (pid === undefined) throw new Error('Missing locker backend pid');
+        await locker.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey]);
+        await fn(locker, pid);
+        await locker.query('COMMIT');
+      } finally {
+        await locker.query('ROLLBACK').catch(() => undefined);
+        await locker.end();
+      }
+    };
+
+    const lockKeyOf = (org: string, id: string) => `label:${org.trim().toLowerCase()}:${id.trim().toLowerCase()}`;
+
+    // 1. Advisory lock is org-scoped: another org's lock on the same meetingId does not block this org.
+    const expiringId = await meeting('Họp khóa theo tổ chức', { readers: [] });
+    await withAdvisoryLock(lockKeyOf(randomUUID(), expiringId), async () => {
+      const added = await put('rec', expiringId, 'Khác Tổ Chức');
+      expect(added.created).toBe(true);
+    });
+
+    // 2. Concurrent retention expiry while labelAdd waits on the advisory lock fails closed with MEETING_NOT_FOUND.
+    let pendingAdd!: Promise<{ ok: true; value: LabelAdded } | { ok: false; err: unknown }>;
+    await withAdvisoryLock(lockKeyOf(orgId, expiringId), async (locker, pid) => {
+      pendingAdd = settle(put('rec', expiringId, 'Sau Hết Hạn'));
+      await waitForLockWaiters(pid, 1);
+      await locker.query(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 2 WHERE org_id = $1 AND id = $2`, [orgId, expiringId]);
+    });
+    expect(await pendingAdd).toMatchObject({ ok: false, err: { code: 'MEETING_NOT_FOUND' } });
+
+    // 3. Concurrent meeting delete while labelRemove waits on the advisory lock fails closed with MEETING_NOT_FOUND.
+    const deletingId = await meeting('Họp xóa đồng thời nhãn', { readers: [] });
+    const toDelete = await put('rec', deletingId, 'Nhãn Sắp Xóa');
+    let pendingRemove!: Promise<{ ok: true; value: LabelRemoved } | { ok: false; err: unknown }>;
+    await withAdvisoryLock(lockKeyOf(orgId, deletingId), async (locker, pid) => {
+      pendingRemove = settle(take('rec', deletingId, toDelete.labelId));
+      await waitForLockWaiters(pid, 1);
+      await locker.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletingId]);
+    });
+    expect(await pendingRemove).toMatchObject({ ok: false, err: { code: 'MEETING_NOT_FOUND' } });
+
+    // 4. Concurrent case-variant duplicate adds and concurrent adds at the 5-label limit serialize cleanly.
+    const raceId = await meeting('Họp đua gắn nhãn', { readers: [] });
+    await put('rec', raceId, 'Nhãn 1');
+    await put('rec', raceId, 'Nhãn 2');
+    await put('rec', raceId, 'Nhãn 3');
+
+    const [dupA, dupB] = await Promise.all([put('rec', raceId, 'trùng nhau'), put('rec', raceId, 'TRÙNG NHAU')]);
+    expect(dupA.labelId).toBe(dupB.labelId);
+    expect([dupA.created, dupB.created].sort()).toEqual([false, true]);
+
+    const raceAtLimit = await Promise.allSettled([put('rec', raceId, 'Nhãn 5A'), put('rec', raceId, 'Nhãn 5B')]);
+    const fulfilled = raceAtLimit.filter((r) => r.status === 'fulfilled');
+    const rejected = raceAtLimit.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ code: 'MEETING_LABEL_LIMIT' });
+    expect(await texts('rec', raceId)).toHaveLength(MEETING_LABELS_MAX);
+
+    // 5. Concurrent remove and add at the limit serialize under the shared advisory lock without exceeding MEETING_LABELS_MAX.
+    let queuedRemove!: Promise<{ ok: true; value: LabelRemoved } | { ok: false; err: unknown }>;
+    let queuedAdd!: Promise<{ ok: true; value: LabelAdded } | { ok: false; err: unknown }>;
+    await withAdvisoryLock(lockKeyOf(orgId, raceId), async (_locker, pid) => {
+      queuedRemove = settle(take('rec', raceId, dupA.labelId));
+      queuedAdd = settle(put('rec', raceId, 'Nhãn Thay Thế'));
+      await waitForLockWaiters(pid, 2);
+    });
+    const [removedResult, addResult] = await Promise.all([queuedRemove, queuedAdd]);
+    expect(removedResult).toEqual({ ok: true, value: { meetingId: raceId, labelId: dupA.labelId } });
+    if (addResult.ok) {
+      expect(addResult.value.created).toBe(true);
+      expect(await texts('rec', raceId)).toHaveLength(MEETING_LABELS_MAX);
+    } else {
+      expect(addResult.err).toMatchObject({ code: 'MEETING_LABEL_LIMIT' });
+      expect(await texts('rec', raceId)).toHaveLength(MEETING_LABELS_MAX - 1);
+    }
   });
 });
