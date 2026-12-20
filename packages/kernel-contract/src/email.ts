@@ -2506,6 +2506,7 @@ export type EmailApiPlaygroundPreviewResult = {
   preheader: string;
   html: string;
   text: string;
+  renderedBlocks: EmailBlock[];
   variables: string[];
   lintIssues: EmailTemplateLintIssue[];
   hasBlockingErrors: boolean;
@@ -2532,6 +2533,7 @@ export const zEmailApiPlaygroundPreviewResult: z.ZodType<
   preheader: z.string(),
   html: z.string(),
   text: z.string(),
+  renderedBlocks: zEmailBlocks,
   variables: z.array(z.string()),
   lintIssues: z.array(zEmailTemplateLintIssue),
   hasBlockingErrors: z.boolean(),

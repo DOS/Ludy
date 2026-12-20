@@ -44,8 +44,10 @@ const BLOCKING_LINT_CODES = new Set([
   'MISSING_TEXT_PART',
 ]);
 
-function isHumanUser(ctx: CommandContext | QueryContext): ctx is (CommandContext | QueryContext) & { actor: { type: 'user'; userId: string } } {
-  return ctx.actor.type === 'user';
+function isHumanUser<T extends Pick<QueryContext, 'actor' | 'agent' | 'memberVy'>>(
+  ctx: T,
+): ctx is T & { actor: { type: 'user'; userId: string } } {
+  return ctx.actor.type === 'user' && !ctx.actor.mcp && !ctx.actor.extension && !ctx.agent && !ctx.memberVy;
 }
 
 function normalizeVariables(
@@ -452,6 +454,7 @@ export const emailApiPlaygroundPreview = defineQuery({
       preheader: draft.preheader,
       html: rendered.html,
       text: rendered.text,
+      renderedBlocks: draft.blocks,
       variables: draft.variables,
       lintIssues: draft.lintIssues,
       hasBlockingErrors: draft.blockingIssues.length > 0 || !draft.subject,

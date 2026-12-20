@@ -21,7 +21,6 @@ import {
   buildEmailApiDiscoveryCurlSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
-  buildSandboxedPreviewSrcDoc,
   buildWebhookHmacVerifySnippet,
   extractPlaygroundVariables,
 } from '../src/lib/email-api-snippets.ts';
@@ -239,17 +238,6 @@ describe('email-api-snippets helpers (#10764)', () => {
     expect(hmac).toContain('ludy-signature');
     expect(hmac).not.toContain('whsec_');
   });
-
-  it('injects strict CSP into sandboxed preview srcDoc and blocks remote images when requested', () => {
-    const html = '<!doctype html><html><head><title>Test</title></head><body><p>Hello</p></body></html>';
-    const allowed = buildSandboxedPreviewSrcDoc(html, false);
-    const blocked = buildSandboxedPreviewSrcDoc(html, true);
-
-    expect(allowed).toContain("script-src 'none'");
-    expect(allowed).toContain('img-src https: data:');
-    expect(blocked).toContain("script-src 'none'");
-    expect(blocked).toContain("img-src 'none'");
-  });
 });
 
 describe('EmailApiPlaygroundCard (#10764)', () => {
@@ -264,7 +252,19 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
     const delivery = makeDelivery();
 
     client.current.setQueryData(['email', 'templates'], { templates: [tpl, draftTpl], builtins: [] });
-    client.current.setQueryData(['email', 'domains'], { domains: [makeDomain()] });
+    const olderVerified = makeDomain({
+      id: '01950000-0000-7000-8000-000000000400',
+      domain: 'older.acme.example',
+      verifiedAt: '2026-12-18T10:00:00.000Z',
+      createdAt: '2026-12-18T09:00:00.000Z',
+    });
+    const newerVerified = makeDomain({
+      id: '01950000-0000-7000-8000-000000000401',
+      domain: 'mail.acme.example',
+      verifiedAt: '2026-12-19T10:00:00.000Z',
+      createdAt: '2026-12-19T09:00:00.000Z',
+    });
+    client.current.setQueryData(['email', 'domains'], { domains: [olderVerified, newerVerified] });
     client.current.setQueryData(['email', 'webhooks', 'list', {}], { items: [endpoint], brokerAvailable: true });
     client.current.setQueryData(['email', 'webhooks', 'deliveries', { endpointId: endpoint.id, limit: 10 }], {
       items: [delivery],
@@ -277,7 +277,9 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       );
       expect(html).toContain('data-testid="email-api-playground-card"');
       expect(html).toContain('data-testid="email-api-webhook-test-card"');
+      // Newest verified domain wins (matching server verified_at DESC ordering).
       expect(html).toContain('mail.acme.example');
+      expect(html).not.toContain('older.acme.example');
       expect(html).toContain('order_receipt');
       // Unpublished draft template is excluded from API template selector.
       expect(html).not.toContain('draft_only');
@@ -334,6 +336,7 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       preheader: '',
       html: '<!doctype html><html><head><title>Preview</title></head><body><p>Hello from test</p></body></html>',
       text: 'Hello from test',
+      renderedBlocks: [{ type: 'text', text: 'Hello from test' }],
       variables: [],
       lintIssues: [],
       hasBlockingErrors: false,
@@ -415,19 +418,17 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
         await Promise.resolve();
       });
 
-      // Click Preview & lint -> invokes email.apiPlaygroundPreview and renders sandboxed iframe.
+      // Click Preview & lint -> invokes email.apiPlaygroundPreview and renders Trusted-Types-safe preview (zero srcDoc).
       const previewBtn = container.querySelector('[data-testid="email-api-playground-preview-btn"]')!;
       await act(async () => {
         previewBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
         for (let i = 0; i < 5; i += 1) await Promise.resolve();
       });
       expect(recordedQueries.some((q) => q.path.join('.') === 'email.apiPlaygroundPreview')).toBe(true);
-      const iframe = container.querySelector('[data-testid="email-api-playground-iframe"]')!;
-      expect(iframe).not.toBeNull();
-      expect(iframe.getAttribute('sandbox')).toBe('');
-      expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
-      const srcdoc = iframe.getAttribute('srcdoc') ?? (iframe as unknown as { srcdoc?: string }).srcdoc ?? '';
-      expect(srcdoc).toContain("script-src 'none'");
+      const safePreview = container.querySelector('[data-testid="email-api-playground-safe-preview"]')!;
+      expect(safePreview).not.toBeNull();
+      expect(safePreview.textContent).toContain('Hello from test');
+      expect(container.querySelector('iframe')).toBeNull();
 
       // Click Test Send -> invokes email.apiPlaygroundTestSend and displays queued status banner.
       const sendBtn = container.querySelector('[data-testid="email-api-playground-test-send-btn"]')!;

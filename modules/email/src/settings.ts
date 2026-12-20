@@ -18,8 +18,12 @@ export function configureEmail(settings: {
   defaultMonthlySendCap?: number | undefined;
   requireVerifiedApiDomain?: boolean | undefined;
 }): void {
-  setSpfInclude(settings.spfInclude ?? null);
-  deploymentFrom = settings.deploymentFrom ?? null;
+  if (settings.spfInclude !== undefined) {
+    setSpfInclude(settings.spfInclude);
+  }
+  if (settings.deploymentFrom !== undefined) {
+    deploymentFrom = settings.deploymentFrom;
+  }
   if (settings.complaintsSupported !== undefined) {
     webhookComplaintsSupported = settings.complaintsSupported;
   }

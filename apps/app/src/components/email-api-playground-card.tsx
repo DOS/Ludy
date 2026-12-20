@@ -12,6 +12,7 @@ import {
   EMAIL_TEMPLATE_LOCALES,
   type EmailApiPlaygroundMode,
   type EmailApiPlaygroundPreviewInput,
+  type EmailBlock,
   type EmailTemplateLocale,
   type EmailTemplateSummary,
   type EmailWebhookDeliveryStatus,
@@ -33,7 +34,6 @@ import {
   buildEmailApiDiscoveryCurlSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
-  buildSandboxedPreviewSrcDoc,
   buildWebhookHmacVerifySnippet,
   extractPlaygroundVariables,
   resolveEmailApiOrigin,
@@ -42,7 +42,7 @@ import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
 type SnippetTab = 'curl' | 'typescript' | 'discovery';
-type PreviewTab = 'html' | 'text';
+type PreviewTab = 'formatted' | 'text' | 'html';
 
 const FROM_LOCAL_PART_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -66,6 +66,99 @@ function isPublishedApiTemplate(tpl: EmailTemplateSummary): boolean {
     tpl.publishedVersion !== null &&
     tpl.archivedAt === null
   );
+}
+
+function isSafeHttpsImageUrl(raw: string): boolean {
+  try {
+    return new URL(raw).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function renderSafePreviewBlock(block: EmailBlock, key: string, blockRemoteImages: boolean, imageBlockedLabel: string) {
+  switch (block.type) {
+    case 'heading': {
+      const sizeClass =
+        block.level === 1 ? 'text-lg font-bold' : block.level === 2 ? 'text-base font-semibold' : 'text-sm font-semibold';
+      return (
+        <p key={key} className={`${sizeClass} break-words text-foreground`}>
+          {block.text}
+        </p>
+      );
+    }
+    case 'text':
+      return (
+        <p
+          key={key}
+          className={`whitespace-pre-line break-words text-xs leading-relaxed ${
+            block.tone === 'muted' ? 'text-muted-foreground' : 'text-foreground'
+          }`}
+        >
+          {block.text}
+        </p>
+      );
+    case 'button':
+      return (
+        <div key={key} className="space-y-1 py-1">
+          <span className="inline-flex min-h-10 items-center rounded-md bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground">
+            {block.label}
+          </span>
+          <p className="truncate font-mono text-xs text-muted-foreground">{block.url}</p>
+        </div>
+      );
+    case 'image': {
+      if (blockRemoteImages || !isSafeHttpsImageUrl(block.url)) {
+        return (
+          <div
+            key={key}
+            className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-3 text-center text-xs text-muted-foreground"
+            data-testid="email-api-playground-image-blocked"
+          >
+            {imageBlockedLabel}
+          </div>
+        );
+      }
+      return (
+        <div key={key} className="rounded-md border border-border bg-muted/20 p-2 text-center">
+          <p className="text-xs font-medium text-foreground">{block.alt || 'Image'}</p>
+          <p className="truncate font-mono text-xs text-muted-foreground">{block.url}</p>
+        </div>
+      );
+    }
+    case 'divider':
+      return <hr key={key} className="border-t border-border" />;
+    case 'columns':
+      return (
+        <div key={key} className={`grid gap-2.5 rounded-md border border-border bg-muted/30 p-3 ${block.columns.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+          {block.columns.map((col, idx) => (
+            <div key={`${key}-col-${idx}`} className="space-y-1">
+              {col.heading && <p className="text-xs font-semibold text-foreground">{col.heading}</p>}
+              <p className="whitespace-pre-line break-words text-xs text-muted-foreground">{col.text}</p>
+            </div>
+          ))}
+        </div>
+      );
+    case 'promo':
+      return (
+        <div key={key} className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3">
+          {block.badge && <Badge variant="outline">{block.badge}</Badge>}
+          <p className="text-sm font-semibold text-foreground">{block.title}</p>
+          <p className="whitespace-pre-line break-words text-xs text-muted-foreground">{block.body}</p>
+          {block.buttonLabel && (
+            <span className="inline-flex min-h-9 items-center rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">
+              {block.buttonLabel}
+            </span>
+          )}
+        </div>
+      );
+    case 'footer':
+      return (
+        <p key={key} className="border-t border-border pt-2 text-xs text-muted-foreground">
+          {block.text}
+        </p>
+      );
+  }
 }
 
 export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroundCardProps) {
@@ -95,7 +188,7 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const [replyTo, setReplyTo] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [previewRequest, setPreviewRequest] = useState<EmailApiPlaygroundPreviewInput | null>(null);
-  const [previewTab, setPreviewTab] = useState<PreviewTab>('html');
+  const [previewTab, setPreviewTab] = useState<PreviewTab>('formatted');
   const [snippetTab, setSnippetTab] = useState<SnippetTab>('curl');
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
 
@@ -118,20 +211,21 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     return publishedTemplates.find((item) => item.id === selectedTemplateId) ?? publishedTemplates[0] ?? null;
   }, [publishedTemplates, selectedTemplateId]);
 
-  const templateVariables = useMemo(() => {
-    if (!activeTemplate) return [];
-    return extractPlaygroundVariables(activeTemplate);
-  }, [activeTemplate]);
-
   const domains = domainsQuery.data?.domains ?? [];
   const verifiedDomains = useMemo(
     () =>
       domains
         .filter((d) => d.status === 'verified')
         .sort((a, b) => {
-          const aTime = a.verifiedAt ?? a.createdAt;
-          const bTime = b.verifiedAt ?? b.createdAt;
-          return aTime.localeCompare(bTime);
+          if (a.verifiedAt !== b.verifiedAt) {
+            if (a.verifiedAt === null) return 1;
+            if (b.verifiedAt === null) return -1;
+            return b.verifiedAt.localeCompare(a.verifiedAt);
+          }
+          if (a.createdAt !== b.createdAt) {
+            return a.createdAt.localeCompare(b.createdAt);
+          }
+          return a.domain.localeCompare(b.domain);
         }),
     [domains],
   );
@@ -162,6 +256,16 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     }),
     enabled: previewRequest !== null,
   });
+
+  const previewData = previewQuery.data ?? null;
+
+  const templateVariables = useMemo(() => {
+    if (!activeTemplate) return [];
+    if (previewData && previewData.mode === 'template' && previewData.templateId === activeTemplate.id) {
+      return previewData.variables;
+    }
+    return extractPlaygroundVariables(activeTemplate);
+  }, [activeTemplate, previewData]);
 
   const testSendMutation = useMutation(
     orpc.email.apiPlaygroundTestSend.mutationOptions({
@@ -286,10 +390,12 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   };
 
   const handleCopyText = async (content: string, label: string) => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      toast(t('copyFailedToast'), 'error');
+      return;
+    }
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(content);
-      }
+      await navigator.clipboard.writeText(content);
       setCopiedNotice(label);
       toast(t('copiedToast'));
     } catch {
@@ -351,12 +457,6 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   }, [snippetTab, resolvedOrigin, snippetPayload]);
 
   const webhookVerifySnippet = useMemo(() => buildWebhookHmacVerifySnippet(), []);
-
-  const previewData = previewQuery.data ?? null;
-  const previewSrcDoc = useMemo(
-    () => (previewData ? buildSandboxedPreviewSrcDoc(previewData.html, previewData.blockRemoteImages) : ''),
-    [previewData],
-  );
 
   const deliveries = deliveriesQuery.data?.items ?? [];
   let blockingPreviewError = false;
@@ -721,13 +821,13 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
               <Button
                 type="button"
                 size="sm"
-                variant={previewTab === 'html' ? 'default' : 'outline'}
+                variant={previewTab === 'formatted' ? 'default' : 'outline'}
                 className={TOUCH_BUTTON}
-                aria-pressed={previewTab === 'html'}
-                data-testid="email-api-playground-preview-tab-html"
-                onClick={() => setPreviewTab('html')}
+                aria-pressed={previewTab === 'formatted'}
+                data-testid="email-api-playground-preview-tab-formatted"
+                onClick={() => setPreviewTab('formatted')}
               >
-                {t('previewHtmlTab')}
+                {t('previewFormattedTab')}
               </Button>
               <Button
                 type="button"
@@ -740,23 +840,51 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
               >
                 {t('previewTextTab')}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={previewTab === 'html' ? 'default' : 'outline'}
+                className={TOUCH_BUTTON}
+                aria-pressed={previewTab === 'html'}
+                data-testid="email-api-playground-preview-tab-html"
+                onClick={() => setPreviewTab('html')}
+              >
+                {t('previewHtmlSourceTab')}
+              </Button>
             </div>
 
-            {previewTab === 'html' ? (
-              <iframe
-                aria-label={t('previewIframeTitle')}
-                sandbox=""
-                referrerPolicy="no-referrer"
-                srcDoc={previewSrcDoc}
-                className="h-72 w-full rounded-md border border-border bg-background"
-                data-testid="email-api-playground-iframe"
-              />
-            ) : (
+            {previewTab === 'formatted' ? (
+              <div
+                className="space-y-2.5 rounded-md border border-border bg-background p-4"
+                data-testid="email-api-playground-safe-preview"
+              >
+                {previewData.preheader && (
+                  <p className="border-b border-border pb-2 text-xs text-muted-foreground">
+                    {previewData.preheader}
+                  </p>
+                )}
+                {previewData.renderedBlocks.map((block, idx) =>
+                  renderSafePreviewBlock(
+                    block,
+                    `pv-${idx}`,
+                    previewData.blockRemoteImages,
+                    t('previewImageBlocked'),
+                  ),
+                )}
+              </div>
+            ) : previewTab === 'text' ? (
               <pre
                 className="max-h-72 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs whitespace-pre-wrap text-foreground"
                 data-testid="email-api-playground-text-preview"
               >
                 {previewData.text}
+              </pre>
+            ) : (
+              <pre
+                className="max-h-72 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs whitespace-pre-wrap text-foreground"
+                data-testid="email-api-playground-html-source"
+              >
+                {previewData.html}
               </pre>
             )}
           </div>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Dynamic curl, TypeScript fetch, discovery, and HMAC webhook verification snippet helpers
-// plus CSP-hardened iframe srcDoc builder for the External Email API v1.2 Playground (#10764).
+// for the External Email API v1.2 Playground (#10764).
 // Never embeds raw secrets or hardcoded deployment domains.
 import type { EmailApiPlaygroundMode, EmailBlock, EmailTemplateLocale } from '@ludy/kernel-contract';
 import { serverOrigin } from './api-base.ts';
@@ -256,14 +256,4 @@ export function buildWebhookHmacVerifySnippet(): string {
     '  return false;',
     '}',
   ].join('\n');
-}
-
-/** Injects a strict Content-Security-Policy meta tag into rendered HTML for sandboxed iframe srcDoc preview. */
-export function buildSandboxedPreviewSrcDoc(html: string, blockRemoteImages: boolean): string {
-  const imgSrc = blockRemoteImages ? "'none'" : 'https: data:';
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${imgSrc}; font-src 'none'; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';">`;
-  if (/<head\b[^>]*>/i.test(html)) {
-    return html.replace(/<head\b[^>]*>/i, (match) => `${match}${cspMeta}`);
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}</head><body>${html}</body></html>`;
 }
