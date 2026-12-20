@@ -552,7 +552,7 @@ describe('Ask Workbench StrictMode DOM, state isolation, copy & AI-off (issue 98
     expect(statusNode?.textContent).toBe(viMessages.meetings.askThis.workbench.copiedAnswerStatus);
 
     // Start a second slow request on Meeting A, then switch immediately to Meeting B.
-    const textarea = container.querySelector('#ask-this-input');
+    const textarea = container.querySelector('[data-testid="ask-this-input"]');
     await act(async () => {
       typeTextarea(textarea, 'Hạn giao hàng của cuộc họp A là ngày nào?');
     });
@@ -563,7 +563,7 @@ describe('Ask Workbench StrictMode DOM, state isolation, copy & AI-off (issue 98
     expect(state.askCalls).toHaveLength(2);
 
     await render(<MeetingAskThis meetingId={MEETING_B} hasTranscript onJump={(s) => jumped.push(s)} />);
-    expect((container.querySelector('#ask-this-input') as FakeDomNode | null)?.value).toBe('');
+    expect((container.querySelector('[data-testid="ask-this-input"]') as FakeDomNode | null)?.value).toBe('');
     expect(container.querySelector('[data-testid="ask-this-answer"]')).toBeNull();
     expect(container.querySelector('[data-testid="ask-this-time"]')).toBeNull();
 
