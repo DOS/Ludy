@@ -477,14 +477,14 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           contactName: 'Nguyễn Trung A',
           contactEmail: 'alpha@conflict.example',
         },
-        // 2. Creates planned contact B (email beta, phone 0900000002, same name Nguyễn Trung A).
+        // 2. Creates planned contact B (email beta, phone 0900000004, same name Nguyễn Trung A).
         {
           rowNo: 2,
           title: 'Deal 2 Planned Beta',
           amount: '2000000',
           contactName: 'Nguyễn Trung A',
           contactEmail: 'beta@conflict.example',
-          contactPhone: '0900000002',
+          contactPhone: '0900000004',
         },
         // 3. Email matches planned A while phone matches planned B -> AMBIGUOUS_PARTY.
         {
@@ -493,7 +493,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           amount: '3000000',
           contactName: 'Xung Đột',
           contactEmail: 'alpha@conflict.example',
-          contactPhone: '+84 900 000 002',
+          contactPhone: '+84 900 000 004',
         },
         // 4. Name-only row matching two planned contacts with identical folded name -> AMBIGUOUS_PARTY.
         {
