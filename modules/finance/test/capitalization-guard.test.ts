@@ -9,7 +9,7 @@ import {
   zJournalVoucherRequest,
 } from '@ludy/kernel-contract';
 import { money, sum } from '@ludy/l10n-vn';
-import { resolveCapitalizationDateSpan } from '../capitalization-guard-query.ts';
+import { resolveCapitalizationDateSpan } from '../src/capitalization-guard-query.ts';
 import {
   CAPITALIZATION_PREPAID_MIN_VND,
   CAPITALIZATION_TSCD_THRESHOLD_VND,
@@ -21,7 +21,7 @@ import {
   matchPrepaidHeuristics,
   suggestCapitalizationAssetAccount,
   type RawExpenseDebitLine,
-} from './capitalization-guard.ts';
+} from '../src/domain/capitalization-guard.ts';
 
 const LE_ID = '11111111-1111-4111-8111-111111111111';
 const ENTRY_A = '22222222-2222-4222-8222-222222222221';
@@ -369,6 +369,72 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
     expect(tt133Candidate?.reclassificationProposal.suggestedAssetAccount).toBe('2113');
     expect(tt133Candidate?.reclassificationProposal.input.description).not.toContain('[vat-offset:');
     expect(tt99Candidate?.reclassificationProposal.suggestedAssetAccount).toBe('213');
+  });
+
+  it('uses dominantItemDescription on mixed purchase invoices and requires series/tag when invoice numbers collide across suppliers', () => {
+    const mixedReport = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      fromDate: '2026-03-01',
+      toDate: '2026-03-31',
+      lockedThrough: null,
+      openFallbackDate: '2026-03-31',
+      lines: [
+        makeLine({
+          entryId: ENTRY_A,
+          debitAmount: '37000000',
+          description: 'Laptop workstation 35M; Bản quyền phần mềm văn phòng 2M',
+          aiDescription: 'Laptop workstation; Bản quyền phần mềm văn phòng',
+          dominantItemDescription: 'Laptop workstation',
+        }),
+      ],
+      priorReclassifications: [],
+    });
+    // Dominant 35M item is tangible laptop -> suggests 2111 (not 2113).
+    expect(mixedReport.candidates[0]?.reclassificationProposal.suggestedAssetAccount).toBe('2111');
+
+    // Two suppliers with identical bare invoice number 0000888, account 6422, and amount 50M:
+    // untagged manual voucher naming only "HĐ 0000888" (no series) must NOT exclude either ambiguous bill;
+    // when series 1C26TBB is stated, ONLY supplier B is excluded.
+    const collisionReport = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      fromDate: '2026-03-01',
+      toDate: '2026-03-31',
+      lockedThrough: null,
+      openFallbackDate: '2026-03-31',
+      lines: [
+        makeLine({
+          entryId: ENTRY_A,
+          partyId: PARTY_A,
+          invoiceSeries: '1C26TAA',
+          invoiceNumber: '0000888',
+          debitAmount: '50000000',
+        }),
+        makeLine({
+          entryId: ENTRY_B,
+          partyId: '55555555-5555-4555-8555-555555555552',
+          invoiceSeries: '1C26TBB',
+          invoiceNumber: '0000888',
+          debitAmount: '50000000',
+        }),
+      ],
+      priorReclassifications: [
+        {
+          entryId: ENTRY_RECLASS,
+          entryDate: '2026-03-25',
+          creditAccountCode: '6422',
+          creditAmount: '50000000',
+          hasAssetDebit: true,
+          description: 'Kết chuyển TSCĐ cho HĐ 1C26TBB 0000888',
+          memo: null,
+        },
+      ],
+    });
+    expect(collisionReport.candidates).toHaveLength(1);
+    expect(collisionReport.candidates[0]?.entryId).toBe(ENTRY_A);
   });
 
   it('generates balanced human-approved journal_voucher proposal drafts and respects period locks', () => {

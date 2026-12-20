@@ -91,7 +91,7 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
           verdict: 'tscd_211_213',
           usefulLifeMonths: 48,
           confidence: 'high',
-          reason: 'Gợi ý vốn hóa TSCĐ vào TK 211 theo TT 45 với thời gian khấu hao 48 tháng.',
+          reason: 'Gợi ý vốn hóa TSCĐ vào TK 2111 theo TT 45/2013 và TT 133/2016 với thời gian khấu hao 48 tháng.',
         },
         {
           row: 2,

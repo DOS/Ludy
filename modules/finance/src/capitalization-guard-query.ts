@@ -4,6 +4,7 @@
 // sargable date/account prefix predicates using leakproof COLLATE pg_catalog.ucs_basic helpers,
 // bounded row scan (limit <= 200), zero N+1 queries, zero ledger writes.
 import { sql } from 'kysely';
+import { sanitizeCapitalizationDescription } from '@ludy/agent';
 import type { MemberRole } from '@ludy/db';
 import {
   CAPITALIZATION_GUARD_LIMIT_DEFAULT,
@@ -49,6 +50,7 @@ interface ExpenseLineRow {
   entry_description: string;
   line_memo: string | null;
   purchase_descriptions: string | null;
+  dominant_purchase_description: string | null;
 }
 
 interface ReclassCreditRow {
@@ -112,7 +114,7 @@ export function resolveCapitalizationDateSpan(
   }
   if (daysBetweenInclusive(fromDate, toDate) > MAX_SCAN_SPAN_DAYS) {
     throw new DomainError(
-      'DATE_RANGE_TOO_WIDE',
+      'INVALID_DATE_RANGE',
       422,
       `Khoảng thời gian rà soát tối đa ${MAX_SCAN_SPAN_DAYS} ngày (1 năm tài chính)`,
     );
@@ -339,7 +341,20 @@ export async function financeCapitalizationGuard(
             AND pl.debit_account = b.account_code
         )
         ELSE NULL
-      END AS purchase_descriptions
+      END AS purchase_descriptions,
+      CASE
+        WHEN b.source_type = 'finance.purchase_document' AND b.source_id IS NOT NULL THEN (
+          SELECT pl.description
+          FROM ludy_finance.purchase_line pl
+          WHERE pl.org_id = b.org_id
+            AND pl.legal_entity_id = ${legalEntityId}::uuid
+            AND pl.document_id = b.source_id
+            AND pl.debit_account = b.account_code
+          ORDER BY pl.amount DESC, pl.line_no ASC
+          LIMIT 1
+        )
+        ELSE NULL
+      END AS dominant_purchase_description
     FROM bounded_lines b
     LEFT JOIN ludy_finance.purchase_document pd
       ON pd.org_id = b.org_id
@@ -453,6 +468,11 @@ export async function financeCapitalizationGuard(
 
   const lines: RawExpenseDebitLine[] = expenseRows.map((row) => {
     const party = row.party_id ? parties.get(row.party_id) : undefined;
+    const aiDescription = chooseAiDescription(row);
+    const sanitizedDescription = sanitizeCapitalizationDescription(aiDescription, {
+      parties: party?.name ? [party.name] : [],
+      taxCodes: party?.taxCode ? [party.taxCode] : [],
+    });
     return {
       entryId: row.entry_id,
       lineNo: row.line_no,
@@ -468,7 +488,9 @@ export async function financeCapitalizationGuard(
       debitAmount: row.debit,
       creditAmount: row.credit,
       description: chooseDisplayDescription(row),
-      aiDescription: chooseAiDescription(row),
+      aiDescription,
+      dominantItemDescription: row.dominant_purchase_description ?? undefined,
+      sanitizedDescription,
     };
   });
 

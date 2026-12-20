@@ -134,6 +134,8 @@ const BASE_ALLOWED_REASON_NUMBERS = new Set<string>([
   '642',
   '2013',
   '2015',
+  '2016',
+  '2025',
   '2111',
   '2113',
 ]);

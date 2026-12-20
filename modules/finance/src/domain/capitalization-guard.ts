@@ -5,10 +5,7 @@
 // 10,000,000..29,999,999 VND lines matching tangible-tool or multi-period heuristics as
 // prepaid_candidate (medium severity), excludes reversed/fixed-asset-linked/already-reclassified
 // lines, and builds balanced human-approved journal_voucher proposal drafts using decimal.js.
-import {
-  deterministicCapitalizationGuardClassifyFallback,
-  sanitizeCapitalizationDescription,
-} from '@ludy/agent';
+// Pure domain module: imports only @ludy/kernel-contract and @ludy/l10n-vn (passes depcruise domain-pure).
 import {
   CAPITALIZATION_EXPENSE_PREFIXES,
   CAPITALIZATION_GUARD_LIMIT_DEFAULT,
@@ -19,15 +16,16 @@ import {
   LEGAL_REF_TT96_ART4,
   type CapitalizationAmountBand,
   type CapitalizationCandidateKind,
+  type CapitalizationConfidence,
   type CapitalizationExpensePrefix,
   type CapitalizationGuardCandidate,
+  type CapitalizationGuardClassification,
   type CapitalizationGuardReport,
   type CapitalizationLegalRefId,
   type CapitalizationReclassificationProposal,
   type CapitalizationSeverity,
 } from '@ludy/kernel-contract';
 import { Decimal, money, sum, toMoney, type DecimalValue } from '@ludy/l10n-vn';
-import { booksFromRows, type BooksRow } from '../books.ts';
 
 export const CAPITALIZATION_TSCD_THRESHOLD_VND = '30000000';
 export const CAPITALIZATION_PREPAID_MIN_VND = '10000000';
@@ -39,6 +37,13 @@ export const CAPITALIZATION_RECLASS_TAG_PREFIX = '[cap-reclass:';
 
 const MAX_VOUCHER_DESC_LEN = 300;
 const MAX_VOUCHER_MEMO_LEN = 300;
+const MAX_SANITIZED_DESC_LEN = 160;
+
+export interface CapitalizationBooksRow {
+  regime: string;
+  version: string;
+  effectiveFrom: string;
+}
 
 export interface RawExpenseDebitLine {
   entryId: string;
@@ -55,8 +60,12 @@ export interface RawExpenseDebitLine {
   debitAmount: string;
   creditAmount?: string | undefined;
   description: string;
-  /** Pure item description (e.g. purchase_line.description) without vendor-bearing journal memo, used for AI sanitization when present. */
+  /** Pure item description (e.g. purchase_line.description) without vendor-bearing journal memo. */
   aiDescription?: string | undefined;
+  /** Single highest-amount item description on a multi-line purchase invoice for tangible vs intangible classification. */
+  dominantItemDescription?: string | undefined;
+  /** Pre-sanitized description produced via PiiShield in the query/agent layer when available. */
+  sanitizedDescription?: string | undefined;
   isReversed?: boolean | undefined;
   isReversal?: boolean | undefined;
   isVoided?: boolean | undefined;
@@ -82,8 +91,8 @@ export interface DetectCapitalizationGuardInput {
   toDate: string;
   lockedThrough: string | null;
   openFallbackDate: string;
-  /** Entity books rows sorted by effectiveFrom so each proposal picks the chart in force on its actual date. */
-  booksRows?: readonly BooksRow[] | undefined;
+  /** Entity books rows so each proposal picks the chart in force on its actual date. */
+  booksRows?: readonly CapitalizationBooksRow[] | undefined;
   /** True when the underlying bounded SQL scan hit its safety cap before domain filtering. */
   scanCapped?: boolean | undefined;
   lines: readonly RawExpenseDebitLine[];
@@ -131,6 +140,26 @@ const PREPAID_HEURISTIC_RULES: readonly HeuristicRule[] = [
 const INTANGIBLE_ASSET_RE =
   /\b(?:phan mem|software|ban quyen|license|licence|erp|crm license|quyen su dung dat|thuong hieu|trademark|sang che|patent|copyright|website|source code|ma nguon|ung dung|app development)\b/i;
 
+const IT_OR_SOFTWARE_RE =
+  /\b(?:laptop|macbook|may tinh|pc|server|may chu|workstation|phan mem|software|ban quyen|license|licence|erp|website|app)\b/i;
+const VEHICLE_RE = /\b(?:o to|xe tai|xe hoi|xe ban tai|vehicle|truck|van|car)\b/i;
+const ANNUAL_SERVICE_PREPAID_RE =
+  /\b(?:bao hiem(?!\s+(?:xa hoi|y te|that nghiep))|insurance|thue van phong|office rent|rent|lease|subscription|gia han|annual|yearly|12 thang|1 nam|domain|ten mien|hosting|cloud|saas)\b/i;
+const PERIOD_SERVICE_HINT_RE =
+  /\b(?:marketing|quang cao|ads|facebook ads|google ads|tiktok ads|truyen thong|pr|event|su kien|tu van|consulting|outsourcing|gia cong|dich vu|service fee|audit|kiem toan|luat su|legal fee)\b/i;
+
+const FALLBACK_COMPANY_RE =
+  /(?<![\p{L}\p{N}])(?:công\s+ty\s+(?:tnhh|cổ\s+phần|cp|mtv|tư\s+nhân|hợp\s+danh)|cong\s+ty\s+(?:tnhh|co\s+phan|cp|mtv|tu\s+nhan|hop\s+danh)|cty\s+(?:tnhh|cp)|ctcp|doanh\s+nghiệp\s+tư\s+nhân|doanh\s+nghiep\s+tu\s+nhan|dntn|hộ\s+kinh\s+doanh|ho\s+kinh\s+doanh|hkd)\b[^,;|\n-]*/giu;
+const FALLBACK_INVOICE_RE =
+  /(?<![\p{L}\p{N}])(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv|số\s+hđ|so\s+hd)\s*(?:số|so|no\.?|#|:)?\s*[a-z0-9/-]{3,24}\b/giu;
+const FALLBACK_EMAIL_RE =
+  /(?<![\p{L}\p{N}_.%+-])[\p{L}\p{N}_%+-]+(?:\.[\p{L}\p{N}_%+-]+)*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?![\p{L}\p{N}-])/giu;
+const FALLBACK_FORMATTED_MONEY_RE =
+  /(?<![\p{L}\p{N}])\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,4})?(?:\s*(?:đ|₫|vnđ|vnd|đồng|dong))?(?![\p{L}\p{N}])/giu;
+const FALLBACK_LONG_DIGITS_RE = /(?<![\p{L}\p{N}])\d{7,20}(?:-\d{3})?(?![\p{L}\p{N}])/gu;
+const FALLBACK_LABEL_RE =
+  /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|stk|tknh|số\s+tài\s+khoản|so\s+tai\s+khoan|lh|liên\s+hệ)\s*[:#.-]?\s*/giu;
+
 export function normalizeCapitalizationText(text: string): string {
   return text
     .toLowerCase()
@@ -151,7 +180,9 @@ export function resolveCapitalizationExpensePrefix(
   return null;
 }
 
-export function classifyCapitalizationAmountBand(amountVnd: string | DecimalValue): CapitalizationAmountBand {
+export function classifyCapitalizationAmountBand(
+  amountVnd: string | DecimalValue,
+): CapitalizationAmountBand {
   const amt = typeof amountVnd === 'string' ? money(amountVnd) : amountVnd;
   if (amt.lessThan(CAPITALIZATION_BAND_15M_VND)) return '10m_to_15m';
   if (amt.lessThan(CAPITALIZATION_TSCD_THRESHOLD_VND)) return '15m_to_30m';
@@ -195,6 +226,48 @@ export function buildReclassificationTag(entryId: string, lineNo: number): strin
   return `${CAPITALIZATION_RECLASS_TAG_PREFIX}${entryId.toLowerCase()}:${lineNo}]`;
 }
 
+function resolveBooksRegimeOnDate(
+  booksRows: readonly CapitalizationBooksRow[] | undefined,
+  date: string,
+  fallbackRegime: 'tt133' | 'tt99',
+): 'tt133' | 'tt99' {
+  if (!booksRows || booksRows.length === 0) return fallbackRegime;
+  let best: CapitalizationBooksRow | null = null;
+  for (const row of booksRows) {
+    if (row.effectiveFrom <= date && (best === null || row.effectiveFrom > best.effectiveFrom)) {
+      best = row;
+    }
+  }
+  if (!best) return 'tt133';
+  return best.regime === 'tt99' ? 'tt99' : 'tt133';
+}
+
+function fallbackSanitizeDescription(
+  raw: string,
+  partyName: string | null,
+  partyTaxCode: string | null,
+): string {
+  let out = raw.normalize('NFC');
+  if (partyName && partyName.trim() !== '') {
+    out = out.replace(new RegExp(escapeRegExp(partyName.trim()), 'giu'), ' ');
+  }
+  if (partyTaxCode && partyTaxCode.trim() !== '') {
+    out = out.replace(new RegExp(escapeRegExp(partyTaxCode.trim()), 'giu'), ' ');
+  }
+  const cleaned = out
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(FALLBACK_EMAIL_RE, ' ')
+    .replace(FALLBACK_COMPANY_RE, ' ')
+    .replace(FALLBACK_INVOICE_RE, ' ')
+    .replace(FALLBACK_LABEL_RE, ' ')
+    .replace(FALLBACK_FORMATTED_MONEY_RE, ' ')
+    .replace(FALLBACK_LONG_DIGITS_RE, ' ')
+    .replace(/[\s,;|/-]+/g, ' ')
+    .trim();
+  if (cleaned === '') return 'expense line item';
+  return cleaned.slice(0, MAX_SANITIZED_DESC_LEN).trim();
+}
+
 function normalizeInvoiceRef(value: string | null): string | null {
   if (!value) return null;
   const squeezed = value.trim().replace(/\s+/g, '');
@@ -213,8 +286,18 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesInvoiceReference(text: string, invoiceRef: string): boolean {
+function matchesInvoiceReference(
+  text: string,
+  invoiceRef: string,
+  invoiceSeries: string | null,
+  requireSeriesMatch: boolean,
+): boolean {
   if (!INVOICE_CONTEXT_MARKER_RE.test(text)) return false;
+  if (requireSeriesMatch) {
+    if (!invoiceSeries || invoiceSeries.trim() === '') return false;
+    const seriesRe = new RegExp(`(?<![a-z0-9])${escapeRegExp(invoiceSeries.trim())}(?![a-z0-9])`, 'i');
+    if (!seriesRe.test(text)) return false;
+  }
   if (/^\d+$/.test(invoiceRef)) {
     const re = new RegExp(`(?<!\\d)0*${escapeRegExp(invoiceRef)}(?!\\d)`);
     return re.test(text);
@@ -227,7 +310,11 @@ export function isExcludedByPriorReclassification(
   line: Pick<
     RawExpenseDebitLine,
     'entryId' | 'lineNo' | 'entryDate' | 'accountCode' | 'sourceId' | 'invoiceNumber'
-  > & { netAmount: DecimalValue },
+  > & {
+    invoiceSeries?: string | null | undefined;
+    netAmount: DecimalValue;
+    ambiguousInvoiceNumber?: boolean | undefined;
+  },
   priorReclassifications: readonly PriorReclassificationCredit[],
 ): boolean {
   if (priorReclassifications.length === 0) return false;
@@ -235,7 +322,6 @@ export function isExcludedByPriorReclassification(
   const entryIdLower = line.entryId.toLowerCase();
   const sourceIdLower = line.sourceId ? line.sourceId.toLowerCase() : null;
   const invoiceRef = normalizeInvoiceRef(line.invoiceNumber);
-
   const lineWholeNet = line.netAmount.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
 
   for (const prior of priorReclassifications) {
@@ -257,7 +343,17 @@ export function isExcludedByPriorReclassification(
 
     if (combinedLower.includes(entryIdLower)) return true;
     if (sourceIdLower && combinedLower.includes(sourceIdLower)) return true;
-    if (invoiceRef !== null && matchesInvoiceReference(combined, invoiceRef)) return true;
+    if (
+      invoiceRef !== null &&
+      matchesInvoiceReference(
+        combined,
+        invoiceRef,
+        line.invoiceSeries ?? null,
+        Boolean(line.ambiguousInvoiceNumber),
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -282,6 +378,48 @@ function clampWithSuffix(prefix: string, suffix: string, maxLen: number): string
   return `${cleanPrefix.slice(0, room).trimEnd()} ${suffix}`;
 }
 
+export function deterministicCapitalizationClassification(
+  kind: CapitalizationCandidateKind,
+  sanitizedDescription: string,
+  language: 'vi' | 'en',
+): CapitalizationGuardClassification {
+  const normalized = normalizeCapitalizationText(sanitizedDescription);
+  if (kind === 'tscd_candidate') {
+    const months = IT_OR_SOFTWARE_RE.test(normalized) ? 36 : VEHICLE_RE.test(normalized) ? 72 : 60;
+    const looksLikeService =
+      PERIOD_SERVICE_HINT_RE.test(normalized) && !IT_OR_SOFTWARE_RE.test(normalized);
+    const confidence: CapitalizationConfidence = looksLikeService ? 'low' : 'medium';
+    const reason =
+      language === 'en'
+        ? looksLikeService
+          ? 'Suggested review under Circular 45 (value >= 30M VND): verify whether this is a fixed asset (211/213) or a valid period service.'
+          : `Suggested fixed asset capitalization (211/213, indicative ${months} months) under Circular 45/2013/TT-BTC; please review invoice scope.`
+        : looksLikeService
+          ? 'Gợi ý kiểm tra theo TT 45 (giá trị >= 30 triệu): cần xác nhận đây là TSCĐ (211/213) hay dịch vụ trong kỳ hợp lệ.'
+          : `Gợi ý ghi nhận TSCĐ (211/213, dự kiến ${months} tháng) theo TT 45/2013/TT-BTC; cần kiểm tra chứng từ gốc.`;
+    return {
+      verdict: 'tscd_211_213',
+      usefulLifeMonths: months,
+      confidence,
+      reason,
+      source: 'deterministic',
+    };
+  }
+
+  const months = ANNUAL_SERVICE_PREPAID_RE.test(normalized) ? 12 : 24;
+  const reason =
+    language === 'en'
+      ? `Suggested prepaid/CCDC allocation via 242 (indicative ${months} months) under Circular 96/2015/TT-BTC; please review benefit period.`
+      : `Gợi ý phân bổ CCDC/chi phí trả trước qua 242 (dự kiến ${months} tháng) theo TT 96/2015/TT-BTC; cần kiểm tra thời gian sử dụng.`;
+  return {
+    verdict: 'prepaid_242',
+    usefulLifeMonths: months,
+    confidence: 'medium',
+    reason,
+    source: 'deterministic',
+  };
+}
+
 export interface BuildReclassificationProposalInput {
   entryId: string;
   lineNo: number;
@@ -292,6 +430,8 @@ export interface BuildReclassificationProposalInput {
   originalExpenseAccount: string;
   netAmount: string;
   description: string;
+  /** Optional item-level description (dominant item on mixed purchase invoices) used to pick tangible vs intangible account. */
+  assetClassificationDescription?: string | undefined;
   invoiceNumber: string | null;
   lockedThrough: string | null;
   openFallbackDate: string;
@@ -317,10 +457,14 @@ export function buildReclassificationProposal(
     throw new Error('Whole VND reclassification amount must be positive');
   }
 
+  const accountBasisDesc =
+    params.assetClassificationDescription && params.assetClassificationDescription.trim() !== ''
+      ? params.assetClassificationDescription
+      : params.description;
   const suggestedAssetAccount = suggestCapitalizationAssetAccount(
     params.kind,
     params.regime,
-    params.description,
+    accountBasisDesc,
   );
   const reclassificationTag = buildReclassificationTag(params.entryId, params.lineNo);
   const date = resolveReclassificationDate(
@@ -399,8 +543,19 @@ export function detectCapitalizationCandidates(
     CAPITALIZATION_GUARD_LIMIT_MAX,
   );
 
+  // Detect duplicate bare invoice numbers across distinct entries/suppliers with the same account & amount
+  // so an untagged manual reclassification naming only the bare invoice number cannot exclude two suppliers' bills.
+  const invoiceCollisionCounts = new Map<string, number>();
+  for (const line of input.lines) {
+    const ref = normalizeInvoiceRef(line.invoiceNumber);
+    if (!ref) continue;
+    const net = money(line.debitAmount).minus(line.creditAmount ? money(line.creditAmount) : money(0));
+    const key = `${line.accountCode}|${net.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)}|${ref}`;
+    invoiceCollisionCounts.set(key, (invoiceCollisionCounts.get(key) ?? 0) + 1);
+  }
+
   const matched: Array<{
-    candidate: Omit<CapitalizationGuardCandidate, 'classification'>;
+    candidate: CapitalizationGuardCandidate;
     netDecimal: DecimalValue;
   }> = [];
 
@@ -423,6 +578,12 @@ export function detectCapitalizationCandidates(
     const netDecimal = debit.minus(credit);
     if (!netDecimal.greaterThanOrEqualTo(CAPITALIZATION_PREPAID_MIN_VND)) continue;
 
+    const ref = normalizeInvoiceRef(line.invoiceNumber);
+    const collisionKey = ref
+      ? `${line.accountCode}|${netDecimal.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toFixed(0)}|${ref}`
+      : null;
+    const ambiguousInvoiceNumber = collisionKey !== null && (invoiceCollisionCounts.get(collisionKey) ?? 0) > 1;
+
     if (
       isExcludedByPriorReclassification(
         {
@@ -432,7 +593,9 @@ export function detectCapitalizationCandidates(
           accountCode: line.accountCode,
           sourceId: line.sourceId,
           invoiceNumber: line.invoiceNumber,
+          invoiceSeries: line.invoiceSeries,
           netAmount: netDecimal,
+          ambiguousInvoiceNumber,
         },
         input.priorReclassifications,
       )
@@ -440,8 +603,10 @@ export function detectCapitalizationCandidates(
       continue;
     }
 
+    const itemText =
+      line.aiDescription && line.aiDescription.trim() !== '' ? line.aiDescription : line.description;
     const isTscd = netDecimal.greaterThanOrEqualTo(CAPITALIZATION_TSCD_THRESHOLD_VND);
-    const matchedKeywords = matchPrepaidHeuristics(line.description);
+    const matchedKeywords = matchPrepaidHeuristics(itemText);
     if (!isTscd && matchedKeywords.length === 0) {
       continue;
     }
@@ -452,25 +617,22 @@ export function detectCapitalizationCandidates(
     const netAmount = toMoney(netDecimal);
     const amountBand = classifyCapitalizationAmountBand(netDecimal);
 
-    const sanitizedDescription = sanitizeCapitalizationDescription(
-      line.aiDescription && line.aiDescription.trim() !== '' ? line.aiDescription : line.description,
-      {
-        parties: line.partyName ? [line.partyName] : [],
-        taxCodes: line.partyTaxCode ? [line.partyTaxCode] : [],
-      },
-    );
+    const sanitizedDescription =
+      line.sanitizedDescription && line.sanitizedDescription.trim() !== ''
+        ? line.sanitizedDescription.trim().slice(0, MAX_SANITIZED_DESC_LEN)
+        : fallbackSanitizeDescription(itemText, line.partyName, line.partyTaxCode);
 
     const proposalDate = resolveReclassificationDate(
       line.entryDate,
       input.lockedThrough,
       input.openFallbackDate,
     );
-    const proposalRegime: 'tt133' | 'tt99' =
-      input.booksRows && input.booksRows.length > 0
-        ? booksFromRows(input.booksRows, proposalDate).regime === 'tt99'
-          ? 'tt99'
-          : 'tt133'
-        : input.regime;
+    const proposalRegime = resolveBooksRegimeOnDate(input.booksRows, proposalDate, input.regime);
+
+    const assetBasisDesc =
+      line.dominantItemDescription && line.dominantItemDescription.trim() !== ''
+        ? line.dominantItemDescription
+        : itemText;
 
     const reclassificationProposal = buildReclassificationProposal({
       entryId: line.entryId,
@@ -482,10 +644,17 @@ export function detectCapitalizationCandidates(
       originalExpenseAccount: line.accountCode,
       netAmount,
       description: line.description,
+      assetClassificationDescription: assetBasisDesc,
       invoiceNumber: line.invoiceNumber,
       lockedThrough: input.lockedThrough,
       openFallbackDate: input.openFallbackDate,
     });
+
+    const classification = deterministicCapitalizationClassification(
+      kind,
+      sanitizedDescription,
+      language,
+    );
 
     matched.push({
       netDecimal,
@@ -510,6 +679,7 @@ export function detectCapitalizationCandidates(
         severity,
         legalRefId,
         matchedKeywords,
+        classification,
         reclassificationProposal,
       },
     });
@@ -537,31 +707,7 @@ export function detectCapitalizationCandidates(
   const totalAtRiskVnd = toMoney(sum(matched.map((m) => m.netDecimal)));
 
   const truncated = matched.length > limit || Boolean(input.scanCapped);
-  const page = matched.slice(0, limit);
-
-  const fallbackClassifications = deterministicCapitalizationGuardClassifyFallback({
-    language,
-    candidates: page.map((item, idx) => ({
-      row: idx + 1,
-      sanitizedDescription: item.candidate.sanitizedDescription,
-      amountBand: item.candidate.amountBand,
-      accountPrefix: item.candidate.accountPrefix,
-    })),
-  });
-
-  const candidates: CapitalizationGuardCandidate[] = page.map((item, idx) => {
-    const picked = fallbackClassifications[idx];
-    return {
-      ...item.candidate,
-      classification: {
-        verdict: picked?.verdict ?? (item.candidate.kind === 'tscd_candidate' ? 'tscd_211_213' : 'prepaid_242'),
-        usefulLifeMonths: picked?.usefulLifeMonths ?? (item.candidate.kind === 'tscd_candidate' ? 60 : 24),
-        confidence: picked?.confidence ?? 'medium',
-        reason: picked?.reason ?? '',
-        source: 'deterministic',
-      },
-    };
-  });
+  const candidates = matched.slice(0, limit).map((item) => item.candidate);
 
   return {
     legalEntityId: input.legalEntityId,
