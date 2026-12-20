@@ -1666,7 +1666,7 @@ export const commissionStatementCancel = defineCommand({
   }),
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'updated_at'])],
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
-    const callerUserId = requireStage6bUserId(ctx.actor);
+    const callerUserId = userOf(ctx.actor);
     const role = requireStage6bRole(ctx.role);
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')

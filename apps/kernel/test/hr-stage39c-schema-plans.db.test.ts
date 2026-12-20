@@ -939,7 +939,7 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       await expectSqlError(
         client,
         `UPDATE ludy_hr.commission_statement_line
-            SET payroll_run_id = $1, synced_at = now()
+            SET payroll_run_id = $1, synced_at = now() + interval '1 second'
           WHERE org_id = $2 AND id = $3`,
         [draftRunId, o1.orgId, crmLineId],
         /HR_COMMISSION_SYNC_IMMUTABLE/,
