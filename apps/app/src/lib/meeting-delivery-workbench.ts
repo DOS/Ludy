@@ -22,6 +22,19 @@ import { copyTextWithFallback } from './project-calendar-ics.ts';
 
 const RAW_UUID_PATTERN = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
 const PAREN_UUID_PATTERN = /\(\s*(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])\s*\)/gi;
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+const DAY_MS = 86_400_000;
+
+interface ParsedIsoDay {
+  year: number;
+  month: number;
+  day: number;
+  yearStr: string;
+  monthStr: string;
+  dayStr: string;
+  vnMidnightMs: number;
+}
 
 export const TRANSLATION_REVIEW_FILTERS = ['all', 'needs_review'] as const;
 export type TranslationReviewFilter = (typeof TRANSLATION_REVIEW_FILTERS)[number];
@@ -66,11 +79,11 @@ export interface ReminderOverdueItemLike {
 // ---------------------------------------------------------------------------
 
 function stripUnsafeChars(value: string, preserveNewline: boolean): string {
-  const normalized = value.replace(/\r\n?/g, '\n');
+  const normalized = value.toWellFormed().replace(/\r\n?/g, '\n');
   let out = '';
   for (const ch of normalized) {
     const code = ch.codePointAt(0) ?? 0;
-    if (ch === '\n') {
+    if (ch === '\n' || code === 0x2028 || code === 0x2029) {
       out += preserveNewline ? '\n' : ' ';
       continue;
     }
@@ -85,19 +98,25 @@ function stripUnsafeChars(value: string, preserveNewline: boolean): string {
       code === 0x200f ||
       (code >= 0x202a && code <= 0x202e) ||
       (code >= 0x2066 && code <= 0x2069);
-    if (!isControl && !isBidi) {
+    const isInvisibleFormat =
+      code === 0x00ad ||
+      code === 0x200b ||
+      code === 0x200c ||
+      code === 0x2060 ||
+      code === 0xfeff;
+    if (!isControl && !isBidi && !isInvisibleFormat) {
       out += ch;
     }
   }
   return out;
 }
 
-/** Strips C0/C1 controls, Unicode bidi overrides, and (by default) raw UUIDs from a single-line string. */
+/** Strips C0/C1 controls, Unicode bidi/invisible format chars, lone surrogates, and (by default) raw UUIDs from a single-line string. */
 export function sanitizeDeliveryInline(
   value: string | null | undefined,
   options: { stripUuids?: boolean } = {},
 ): string {
-  if (!value) return '';
+  if (typeof value !== 'string' || value === '') return '';
   const stripped = stripUnsafeChars(value, false);
   if (options.stripUuids === false) {
     return stripped.replace(/ {2,}/g, ' ').trim();
@@ -106,14 +125,14 @@ export function sanitizeDeliveryInline(
 }
 
 /**
- * Strips C0/C1 controls, Unicode bidi overrides, and (by default) raw UUIDs while preserving intentional newlines
- * and leading indentation.
+ * Strips C0/C1 controls, Unicode bidi/invisible format chars, lone surrogates, and (by default) raw UUIDs while
+ * preserving intentional newlines and leading indentation.
  */
 export function sanitizeDeliveryMultiline(
   value: string | null | undefined,
   options: { stripUuids?: boolean } = {},
 ): string {
-  if (!value) return '';
+  if (typeof value !== 'string' || value === '') return '';
   const stripUuids = options.stripUuids !== false;
   const stripped = stripUnsafeChars(value, true);
   return stripped
@@ -138,11 +157,15 @@ export function sanitizeDeliveryMultiline(
  * `copyTextWithFallback` in the browser (Clipboard API first, then `execCommand('copy')`).
  */
 export async function copyDeliveryText(text: string, env?: CopyEnv): Promise<boolean> {
-  if (text.trim() === '') return false;
-  if (env !== undefined) {
-    return copyText(text, env);
+  if (typeof text !== 'string' || text.trim() === '') return false;
+  try {
+    if (env !== undefined) {
+      return (await copyText(text, env)) === true;
+    }
+    return (await copyTextWithFallback(text)) === true;
+  } catch {
+    return false;
   }
-  return copyTextWithFallback(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -258,26 +281,33 @@ export function formatTranslatedSummaryCopy(input: FormatTranslatedSummaryInput)
 // 2. Transcript Translation Progress
 // ---------------------------------------------------------------------------
 
+function nonNegativeFiniteInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
 /** Computes clamped progressbar metrics (0..100) from transcript translation status counters. */
 export function computeTranscriptProgress(
   status: Pick<TranscriptTranslationStatus, 'chunksDone' | 'chunksTotal' | 'translated' | 'remaining' | 'stale' | 'lines'>,
 ): TranscriptProgressMetrics {
-  const chunksTotal = Math.max(0, Math.floor(status.chunksTotal));
-  const chunksDone = Math.max(0, Math.floor(status.chunksDone));
-  const translated = Math.max(0, Math.floor(status.translated));
-  const remaining = Math.max(0, Math.floor(status.remaining));
-  const stale = Math.max(0, Math.floor(status.stale));
-  const totalLines = Math.max(0, Math.floor(status.lines));
+  const chunksTotal = nonNegativeFiniteInt(status.chunksTotal);
+  const chunksDone = nonNegativeFiniteInt(status.chunksDone);
+  const translated = nonNegativeFiniteInt(status.translated);
+  const remaining = nonNegativeFiniteInt(status.remaining);
+  const stale = nonNegativeFiniteInt(status.stale);
+  const totalLines = nonNegativeFiniteInt(status.lines);
 
   let percent = 0;
   if (remaining === 0 && (translated > 0 || stale > 0 || (chunksTotal > 0 && chunksDone >= chunksTotal))) {
     percent = 100;
   } else if (chunksTotal > 0) {
     percent = Math.round((Math.min(chunksDone, chunksTotal) / chunksTotal) * 100);
-  } else if (translated + remaining > 0) {
-    percent = Math.round((translated / (translated + remaining)) * 100);
+  } else if (translated > 0 || remaining > 0) {
+    const totalTranslatedAndRemaining = translated + remaining;
+    percent = Number.isFinite(totalTranslatedAndRemaining)
+      ? Math.round((translated / totalTranslatedAndRemaining) * 100)
+      : Math.round(((translated / 2) / (translated / 2 + remaining / 2)) * 100);
   }
-  percent = Math.max(0, Math.min(100, percent));
+  percent = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
 
   return { percent, chunksDone, chunksTotal, translated, remaining, stale, totalLines };
 }
@@ -286,7 +316,21 @@ export function computeTranscriptProgress(
 // 3. Pre-Share Safety Check Workbench
 // ---------------------------------------------------------------------------
 
-/** Counts flagged lines by category plus `all`. */
+const KNOWN_SHARE_CHECK_CATEGORIES: Record<ShareCheckCategory, true> = {
+  internal_price: true,
+  people_hr: true,
+  about_person: true,
+  internal_plan: true,
+  other: true,
+};
+
+function normalizeShareCheckCategory(category: unknown): ShareCheckCategory {
+  return typeof category === 'string' && Object.hasOwn(KNOWN_SHARE_CHECK_CATEGORIES, category)
+    ? (category as ShareCheckCategory)
+    : 'other';
+}
+
+/** Counts flagged lines by category plus `all`, routing unknown or prototype-key categories safely to `other`. */
 export function countShareCheckFlagsByCategory(
   flags: readonly Pick<ShareCheckFlag, 'category'>[],
 ): Record<ShareCheckCategoryFilter, number> {
@@ -299,7 +343,7 @@ export function countShareCheckFlagsByCategory(
     other: 0,
   };
   for (const flag of flags) {
-    counts[flag.category] += 1;
+    counts[normalizeShareCheckCategory(flag.category)] += 1;
   }
   return counts;
 }
@@ -318,7 +362,7 @@ export function filterShareCheckFlags<T extends Pick<ShareCheckFlag, 'category'>
   filter: ShareCheckCategoryFilter,
 ): T[] {
   if (filter === 'all') return [...flags];
-  return flags.filter((flag) => flag.category === filter);
+  return flags.filter((flag) => normalizeShareCheckCategory(flag.category) === filter);
 }
 
 export interface FormatShareCheckChecklistInput {
@@ -361,18 +405,22 @@ export function formatShareCheckChecklistCopy(input: FormatShareCheckChecklistIn
 
 /**
  * Reconciles the currently selected channel ID against a freshly loaded `preview.channels` list.
- * Never keeps a deleted/stale channel ID selected and never guesses when multiple channels exist.
+ * Matches trimmed IDs case-insensitively while returning the canonical `matched.id`, ignores blank/whitespace
+ * channel IDs, never keeps a deleted/stale channel ID selected, and never guesses when multiple channels exist.
  */
 export function reconcileSelectedChannelId(
   currentId: string | null,
   channels: readonly Pick<ChatPreviewChannel, 'id'>[],
 ): string | null {
-  if (channels.length === 0) return null;
-  if (currentId !== null && channels.some((c) => c.id === currentId)) {
-    return currentId;
+  const validChannels = channels.filter((c) => typeof c.id === 'string' && c.id.trim() !== '');
+  if (validChannels.length === 0) return null;
+  const normalizedCurrent = typeof currentId === 'string' ? currentId.trim().toLowerCase() : '';
+  if (normalizedCurrent !== '') {
+    const matched = validChannels.find((c) => c.id.trim().toLowerCase() === normalizedCurrent);
+    if (matched) return matched.id;
   }
-  if (channels.length === 1) {
-    return channels[0]?.id ?? null;
+  if (validChannels.length === 1) {
+    return validChannels[0]?.id ?? null;
   }
   return null;
 }
@@ -407,16 +455,30 @@ export function filterChatChannels<T extends Pick<ChatPreviewChannel, 'kind' | '
   });
 }
 
+function sanitizeSafeHttpUrl(link: string | null): string {
+  if (typeof link !== 'string') return '';
+  const cleanLink = stripUnsafeChars(link, false).trim();
+  if (cleanLink === '' || /\s/.test(cleanLink)) return '';
+  try {
+    const parsed = new URL(cleanLink);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (parsed.username !== '' || parsed.password !== '') return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Formats the exact Slack/Teams minutes message (`chatMessageText(message, link)`) for 1-click plain-text copy:
- * strips control/bidi characters everywhere and scrubs raw UUIDs from prose lines while keeping the explicit meeting
- * URL intact and clickable.
+ * strips control/bidi/invisible characters everywhere, scrubs raw UUIDs from prose lines, and keeps only validated
+ * credential-free `http:`/`https:` meeting URLs clickable.
  */
 export function formatChatMessageCopy(message: ChatMessage, link: string | null): string {
   const body = sanitizeDeliveryMultiline(chatMessageText(message, null), { stripUuids: true });
-  const cleanLink = link ? stripUnsafeChars(link, false).trim() : '';
-  if (cleanLink === '') return body;
-  const fullLines = chatMessageText(message, cleanLink).split('\n');
+  const safeLink = sanitizeSafeHttpUrl(link);
+  if (safeLink === '') return body;
+  const fullLines = chatMessageText(message, safeLink).split('\n');
   const linkLine = stripUnsafeChars(fullLines[fullLines.length - 1] ?? '', false).trim();
   if (body === '') return linkLine;
   return linkLine !== '' ? `${body}\n\n${linkLine}` : body;
@@ -426,28 +488,82 @@ export function formatChatMessageCopy(message: ChatMessage, link: string | null)
 // 5. Zalo Overdue Reminder Workbench
 // ---------------------------------------------------------------------------
 
-/** Whole days since the due day began in Vietnam (UTC+7); never negative. */
-export function computeDaysOverdue(dueOn: string, now: Date = new Date()): number {
-  const due = Date.parse(`${dueOn}T00:00:00+07:00`);
-  return Number.isNaN(due) ? 0 : Math.max(0, Math.floor((now.getTime() - due) / 86_400_000));
+function parseValidIsoDay(value: string): ParsedIsoDay | null {
+  if (typeof value !== 'string') return null;
+  const match = ISO_DAY_RE.exec(value);
+  if (!match) return null;
+  const [, yearStr, monthStr, dayStr] = match;
+  if (!yearStr || !monthStr || !dayStr) return null;
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (year < 100) probe.setUTCFullYear(year, month - 1, day);
+  const utcMs = probe.getTime();
+  if (
+    !Number.isFinite(utcMs) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return {
+    year,
+    month,
+    day,
+    yearStr,
+    monthStr,
+    dayStr,
+    vnMidnightMs: utcMs - VN_OFFSET_MS,
+  };
 }
 
-/** Sorts overdue reminder items most-overdue-first, breaking ties by earliest `dueOn` then original index. */
+/** Whole days since the due day began in Vietnam (UTC+7); returns 0 for invalid Gregorian dates, invalid `now`, or future due dates. */
+export function computeDaysOverdue(dueOn: string, now: Date = new Date()): number {
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  if (!Number.isFinite(nowMs)) return 0;
+  const parsed = parseValidIsoDay(dueOn);
+  if (!parsed) return 0;
+  const diffDays = Math.floor((nowMs - parsed.vnMidnightMs) / DAY_MS);
+  return Number.isFinite(diffDays) && diffDays > 0 ? diffDays : 0;
+}
+
+/** Sorts overdue reminder items most-overdue-first, breaking ties by earliest valid `dueOn` then original index. */
 export function sortReminderItemsByOverdue<T extends Pick<ReminderOverdueItemLike, 'dueOn'>>(
   items: readonly T[],
   now: Date = new Date(),
 ): T[] {
+  const nowMs = now instanceof Date ? now.getTime() : Number.NaN;
+  const finiteNow = Number.isFinite(nowMs);
   return items
-    .map((item, index) => ({ item, index, late: computeDaysOverdue(item.dueOn, now) }))
+    .map((item, index) => {
+      const parsed = parseValidIsoDay(item.dueOn);
+      const rawLate =
+        finiteNow && parsed !== null
+          ? Math.floor((nowMs - parsed.vnMidnightMs) / DAY_MS)
+          : 0;
+      return {
+        item,
+        index,
+        late: Number.isFinite(rawLate) && rawLate > 0 ? rawLate : 0,
+        validKey: parsed ? `${parsed.yearStr}-${parsed.monthStr}-${parsed.dayStr}` : null,
+      };
+    })
     .sort((a, b) => {
       if (b.late !== a.late) return b.late - a.late;
-      if (a.item.dueOn !== b.item.dueOn) return a.item.dueOn.localeCompare(b.item.dueOn);
+      if (a.validKey !== null && b.validKey !== null) {
+        if (a.validKey !== b.validKey) return a.validKey < b.validKey ? -1 : 1;
+      } else if (a.validKey !== null || b.validKey !== null) {
+        return a.validKey !== null ? -1 : 1;
+      }
       return a.index - b.index;
     })
     .map((entry) => entry.item);
 }
 
-/** Filters overdue reminder items by Vietnamese-folded token query across title and due date (`YYYY-MM-DD` / `DD/MM/YYYY`). */
+/** Filters overdue reminder items by Vietnamese-folded token query across title and valid due date (`YYYY-MM-DD` / `DD/MM/YYYY`). */
 export function filterReminderItems<T extends Pick<ReminderOverdueItemLike, 'title' | 'dueOn'>>(
   items: readonly T[],
   query: string,
@@ -457,8 +573,10 @@ export function filterReminderItems<T extends Pick<ReminderOverdueItemLike, 'tit
     .filter((token) => token !== '');
   if (tokens.length === 0) return [...items];
   return items.filter((item) => {
-    const displayDay = item.dueOn.split('-').reverse().join('/');
-    const hay = `${foldSearchText(item.title)} ${foldSearchText(item.dueOn)} ${foldSearchText(displayDay)}`.trim();
+    const parsed = parseValidIsoDay(item.dueOn);
+    const displayDay = parsed ? `${parsed.dayStr}/${parsed.monthStr}/${parsed.yearStr}` : '';
+    const rawDueOn = typeof item.dueOn === 'string' ? item.dueOn : '';
+    const hay = `${foldSearchText(item.title)} ${foldSearchText(rawDueOn)} ${foldSearchText(displayDay)}`.trim();
     return hay !== '' && tokens.every((token) => hay.includes(token));
   });
 }
