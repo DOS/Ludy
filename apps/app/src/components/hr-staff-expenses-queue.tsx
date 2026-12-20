@@ -263,6 +263,9 @@ export function HrStaffExpensesQueue({
 
   const monthFilterTrimmed = monthFilter.trim();
   const monthFilterValid = MONTH_RE.test(monthFilterTrimmed);
+  const briefScopeKey = `${legalEntityId ?? ''}|${workLocationFilter}|${monthFilterValid ? monthFilterTrimmed : ''}|${locale}`;
+  const briefScopeKeyRef = useRef(briefScopeKey);
+  briefScopeKeyRef.current = briefScopeKey;
 
   const listQuery = useQuery({
     ...orpc.hr.staffExpense.list.queryOptions({
@@ -464,14 +467,15 @@ export function HrStaffExpensesQueue({
   });
 
   const briefMut = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ scopeKey: _scopeKey }: { scopeKey: string }) =>
       client.hr.staffExpense.brief({
         ...(legalEntityId ? { legalEntityId } : {}),
         ...(workLocationFilter ? { workLocationId: workLocationFilter } : {}),
         ...(monthFilterValid ? { month: monthFilterTrimmed } : {}),
         lang: locale,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.scopeKey !== briefScopeKeyRef.current) return;
       setLyBrief(res);
     },
   });
@@ -606,7 +610,7 @@ export function HrStaffExpensesQueue({
             loading={briefMut.isPending}
             disabled={briefMut.isPending}
             className={PHONE_TARGET}
-            onClick={() => briefMut.mutate()}
+            onClick={() => briefMut.mutate({ scopeKey: briefScopeKeyRef.current })}
             data-testid="hr-staff-expense-ly-brief-btn"
           >
             {briefMut.isPending

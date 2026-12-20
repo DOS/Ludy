@@ -1100,7 +1100,12 @@ export function HrSelfStaffExpensesCard({
                       type="button"
                       size="sm"
                       loading={submitDraft.isPending && submitDraft.variables === item.id}
-                      disabled={formBusy || submitDraft.isPending || cancelExpense.isPending}
+                      disabled={
+                        formBusy ||
+                        editingClaimId === item.id ||
+                        submitDraft.isPending ||
+                        cancelExpense.isPending
+                      }
                       aria-label={t('submitDraftAria', { date: item.expenseOn })}
                       className={PHONE_TARGET}
                       onClick={() => submitDraft.mutate(item.id)}

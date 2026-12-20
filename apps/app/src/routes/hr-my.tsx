@@ -752,6 +752,13 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       {meQ.isError && <LoadError error={meQ.error} refetch={meQ.refetch} isFetching={meQ.isFetching} />}
       {profileQ.isPending && <HrMyOverviewSkeleton />}
       {profileQ.error && <LoadError error={profileQ.error} refetch={profileQ.refetch} isFetching={profileQ.isFetching} />}
+      {branchLocationsProbeQ.isError && (
+        <LoadError
+          error={branchLocationsProbeQ.error}
+          refetch={branchLocationsProbeQ.refetch}
+          isFetching={branchLocationsProbeQ.isFetching}
+        />
+      )}
 
       {profile && !linked && (
         <Card className="block p-4" data-testid="hr-my-unlinked">
