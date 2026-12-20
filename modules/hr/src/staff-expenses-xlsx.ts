@@ -4,6 +4,7 @@
 // Zero formula cells, zero salary/payroll columns, zero raw VND or merchant PII in audit_event.
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
+import { sql } from 'kysely';
 import {
   HR_ERASED_NAME,
   zHrStaffExpenseExportXlsxAsk,
@@ -523,11 +524,11 @@ export const staffExpenseExportXlsx = defineCommand({
     if (input.status !== undefined) {
       query = query.where('c.status', '=', input.status);
     }
-    if (input.month !== undefined) {
-      const range = monthDateRange(input.month);
+    const monthRange = input.month !== undefined ? monthDateRange(input.month) : null;
+    if (monthRange !== null) {
       query = query
-        .where('c.expense_on', '>=', range.start)
-        .where('c.expense_on', '<', range.nextStart);
+        .where('c.expense_on', '>=', monthRange.start)
+        .where('c.expense_on', '<', monthRange.nextStart);
     }
 
     const rawClaims = (await query.execute()) as unknown as RawClaimRow[];
@@ -538,7 +539,39 @@ export const staffExpenseExportXlsx = defineCommand({
         'Số lượng khoản chi vượt giới hạn xuất 2.000 dòng; vui lòng thu hẹp bộ lọc theo tháng, chi nhánh hoặc trạng thái',
       );
     }
-    const [policyRows, deptNames, locationLabels, dupMap] = await Promise.all([
+
+    type MonthlyCapSpendRow = {
+      legal_entity_id: string;
+      work_location_id: string | null;
+      category: HrStaffExpenseCategoryValue;
+      status: HrStaffExpenseStatusValue;
+      amount: string | null;
+    };
+
+    const loadMonthlyCapSpend = (): Promise<MonthlyCapSpendRow[]> => {
+      if (monthRange === null) return Promise.resolve([]);
+      let capQuery = ctx.trx
+        .selectFrom('ludy_hr.staff_expense_claim as c')
+        .select([
+          'c.legal_entity_id',
+          'c.work_location_id',
+          'c.category',
+          'c.status',
+          sql<string>`pg_catalog.sum(c.amount)::text`.as('amount'),
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.legal_entity_id', '=', legalEntityId)
+        .where('c.expense_on', '>=', monthRange.start)
+        .where('c.expense_on', '<', monthRange.nextStart)
+        .where('c.status', 'in', ['submitted', 'approved'])
+        .groupBy(['c.legal_entity_id', 'c.work_location_id', 'c.category', 'c.status']);
+      if (input.workLocationId !== undefined) {
+        capQuery = capQuery.where('c.work_location_id', '=', input.workLocationId);
+      }
+      return capQuery.execute() as Promise<MonthlyCapSpendRow[]>;
+    };
+
+    const [policyRows, deptNames, locationLabels, dupMap, capSpendRows] = await Promise.all([
       loadActivePolicyRows(ctx.trx, ctx.orgId, [legalEntityId]),
       loadDepartmentNameMap(
         ctx.trx,
@@ -563,14 +596,22 @@ export const staffExpenseExportXlsx = defineCommand({
           receiptSha256: r.receipt_sha256,
         })),
       ),
+      loadMonthlyCapSpend(),
     ]);
 
     // Monthly soft-cap alerts only apply when scoped to a single calendar month so multi-month exports
-    // do not compare multi-month sums against a single-month cap.
+    // do not compare multi-month sums against a single-month cap, and always aggregate both submitted
+    // and approved spend independent of any `status`/`category` export filter.
     const softCapBuckets =
-      input.month !== undefined
+      monthRange !== null
         ? computeMonthlySoftCapBuckets({
-            claims: rawClaims,
+            claims: capSpendRows.map((r) => ({
+              legal_entity_id: r.legal_entity_id,
+              work_location_id: r.work_location_id,
+              category: r.category,
+              status: r.status,
+              amount: r.amount ?? '0',
+            })),
             policies: policyRows,
             scope: 'org',
             managedLocationIds: new Set<string>(),

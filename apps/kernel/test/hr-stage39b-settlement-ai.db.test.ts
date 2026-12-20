@@ -98,7 +98,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     sessionId: randomUUID(),
   });
 
-  const asSystem = { type: 'system' as const, name: 'hr-notifications' };
+  const asSystem = { type: 'system' as const, component: 'hr-notifications' };
 
   async function setupOrg() {
     const tag = randomUUID().slice(0, 8);
@@ -815,7 +815,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     for (const denied of [o.staffA, o.viewer]) {
       await expect(
         generateHrStaffExpenseBrief(
-          hrStaffExpenseAi(null, new DraftBudget(10, 60_000)),
+          hrStaffExpenseAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
           buildBriefPorts(o.orgId, denied),
           rt,
           o.orgId,
@@ -827,7 +827,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
 
     // 1. AI-off deterministic baseline for owner: all 3 llmCost: 0 checks fire, zero raw PII in output.
     const offRes = await generateHrStaffExpenseBrief(
-      hrStaffExpenseAi(null, new DraftBudget(10, 60_000)),
+      hrStaffExpenseAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
       buildBriefPorts(o.orgId, o.owner),
       rt,
       o.orgId,
@@ -898,7 +898,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
               },
             }),
         },
-        new DraftBudget(10, 60_000),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       buildBriefPorts(o.orgId, o.owner),
       rt,
@@ -937,7 +937,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
               },
             }),
         },
-        new DraftBudget(10, 60_000),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       buildBriefPorts(o.orgId, o.owner),
       rt,
@@ -951,7 +951,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
 
     // 4. Branch manager sees strictly own branch (`scope: 'branch'`, zero Branch B data, zero salary).
     const branchMgrRes = await generateHrStaffExpenseBrief(
-      hrStaffExpenseAi(null, new DraftBudget(10, 60_000)),
+      hrStaffExpenseAi(null, new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 })),
       buildBriefPorts(o.orgId, o.branchMgrA),
       rt,
       o.orgId,
@@ -981,7 +981,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
             throw new Error('should not run when ai_stopped = true');
           },
         },
-        new DraftBudget(10, 60_000),
+        new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
       ),
       buildBriefPorts(o.orgId, o.owner),
       rt,

@@ -809,10 +809,10 @@ function verifyOutputLine(
   if (OTHER_ALIAS_RE.test(cleaned)) return null;
 
   for (const match of cleaned.matchAll(VALID_E_ALIAS_RE)) {
-    if (!allowedEAliases.has(match[0])) return null;
+    if (!allowedEAliases.has(match[0].toUpperCase())) return null;
   }
   for (const match of cleaned.matchAll(VALID_B_ALIAS_RE)) {
-    if (!allowedBAliases.has(match[0])) return null;
+    if (!allowedBAliases.has(match[0].toUpperCase())) return null;
   }
 
   const strippedForFigures = cleaned.replace(VALID_EB_ALIAS_RE, 'item');

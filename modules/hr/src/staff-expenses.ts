@@ -65,7 +65,12 @@ import {
 import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
-import { LINE_UPDATE_COLUMNS, lockOvertimeRun, syncEmployeeDraftPayrollStage6b } from './payroll-run.ts';
+import {
+  LINE_UPDATE_COLUMNS,
+  lockOvertimeRun,
+  peopleOf,
+  syncEmployeeDraftPayrollStage6b,
+} from './payroll-run.ts';
 import {
   assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
@@ -1586,6 +1591,18 @@ export const selfStaffExpenseUpdateDraft = defineCommand({
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
 
+    const branchManagerUserId = await loadActiveBranchManagerUserId(
+      ctx.trx,
+      ctx.orgId,
+      existing.work_location_id,
+    );
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'staff_expense',
+      requestId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
+    });
+
     ctx.audit({
       claimId: existing.id,
       employeeId: emp.id,
@@ -1697,6 +1714,18 @@ export const selfStaffExpenseSubmitDraft = defineCommand({
       isOwnerOrAdmin ? {} : { employeeId: emp.id },
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
+
+    const branchManagerUserId = await loadActiveBranchManagerUserId(
+      ctx.trx,
+      ctx.orgId,
+      existing.work_location_id,
+    );
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'staff_expense',
+      requestId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
+    });
 
     ctx.audit({
       claimId: existing.id,
@@ -2386,6 +2415,20 @@ export const staffExpenseSettlePayroll = defineCommand({
 
     await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, existing.legal_entity_id, targetMonth);
 
+    const eligibleForPayroll = await peopleOf(
+      ctx,
+      existing.legal_entity_id,
+      targetMonth,
+      existing.employee_id,
+    );
+    if (eligibleForPayroll.length === 0) {
+      throw new DomainError(
+        'HR_STAFF_EXPENSE_PAYROLL_NOT_SYNCED',
+        409,
+        'Nhân viên không đủ điều kiện có dòng lương trong tháng thanh toán đã chọn (đã nghỉ việc hoặc chưa có hợp đồng hiệu lực); hãy chọn tháng khác hoặc quyết toán bằng phiếu chi',
+      );
+    }
+
     const existingDraftRun = await ctx.trx
       .selectFrom('ludy_hr.payroll_run')
       .select(['id'])
@@ -2669,18 +2712,18 @@ export function computeMonthlySoftCapBuckets(params: {
   managedLocationIds: ReadonlySet<string>;
   filterWorkLocationId?: string | undefined;
 }): StaffExpenseSoftCapBucket[] {
-  const activePolicies = params.policies.filter(
-    (p) => p.active && p.monthly_soft_cap_vnd !== null,
-  );
+  const allActivePolicies = params.policies.filter((p) => p.active);
+  const activePolicies = allActivePolicies.filter((p) => p.monthly_soft_cap_vnd !== null);
   if (activePolicies.length === 0) return [];
 
   const activeClaims = params.claims.filter(
     (c) => c.status === 'submitted' || c.status === 'approved',
   );
 
-  // Index branch-specific policies so entity-wide caps in branch scope do not duplicate branch overrides.
+  // Index ALL active branch-specific policies (including `monthly_soft_cap_vnd = null` overrides)
+  // so an entity-wide cap never re-applies to a branch that explicitly disabled its cap.
   const branchPolicyKeys = new Set<string>();
-  for (const p of activePolicies) {
+  for (const p of allActivePolicies) {
     if (p.work_location_id !== null) {
       branchPolicyKeys.add(`${p.legal_entity_id}|${p.work_location_id}|${p.category}`);
     }
@@ -2851,7 +2894,8 @@ export async function loadStaffExpenseWatchesForScope(
     }
   }
 
-  // Only aggregate monthly spend if at least one active monthly soft cap policy exists in scope.
+  // Load all active policies in scope (including `monthly_soft_cap_vnd = null` branch overrides)
+  // and only aggregate monthly spend if at least one policy defines a monthly soft cap.
   let policyQuery = ctx.trx
     .selectFrom('ludy_hr.staff_expense_policy')
     .select([
@@ -2869,7 +2913,6 @@ export async function loadStaffExpenseWatchesForScope(
     ])
     .where('org_id', '=', ctx.orgId)
     .where('active', '=', true)
-    .where('monthly_soft_cap_vnd', 'is not', null)
     .where(policyLeSql);
 
   if (!opts.isAdmin) {
@@ -2882,7 +2925,7 @@ export async function loadStaffExpenseWatchesForScope(
   }
 
   const softCapPolicies = (await policyQuery.limit(200).execute()) as unknown as RawPolicyRow[];
-  if (softCapPolicies.length === 0) {
+  if (!softCapPolicies.some((p) => p.monthly_soft_cap_vnd !== null)) {
     return { pendingCount, softCapAlertCount: 0, softCapExceededCount: 0 };
   }
 
@@ -3069,7 +3112,7 @@ export const staffExpenseBriefRead = defineQuery({
         .where('c.status', 'in', ['submitted', 'approved'])
         .orderBy('c.expense_on', 'desc')
         .orderBy('c.created_at', 'desc')
-        .limit(500);
+        .limit(2001);
 
       if (input.workLocationId !== undefined) {
         query = query.where('c.work_location_id', '=', input.workLocationId);
@@ -3117,7 +3160,7 @@ export const staffExpenseBriefRead = defineQuery({
         .where('c.status', 'in', ['submitted', 'approved'])
         .orderBy('c.expense_on', 'desc')
         .orderBy('c.created_at', 'desc')
-        .limit(500);
+        .limit(2001);
 
       if (input.workLocationId !== undefined) {
         query = query.where('c.work_location_id', '=', input.workLocationId);
@@ -3132,6 +3175,14 @@ export const staffExpenseBriefRead = defineQuery({
         employee_name: nameMap.get(r.employee_id) ?? null,
         employee_erased_at: null,
       }));
+    }
+
+    if (rawClaims.length > 2000) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Số lượng khoản chi trong tháng vượt giới hạn tổng hợp 2.000 dòng; vui lòng thu hẹp bộ lọc theo chi nhánh',
+      );
     }
 
     let capSpendQuery = ctx.trx
