@@ -118,6 +118,42 @@ function scrubText(raw: string, preserveNewlines: boolean): string {
   return out;
 }
 
+function scrubTextWithMap(raw: string): { text: string; rawIndices: number[] } {
+  if (raw.length === 0) return { text: '', rawIndices: [] };
+  let text = '';
+  const rawIndices: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < raw.length) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (!isStrippedSurrogatePair(code, next)) {
+            text += raw.slice(i, i + 2);
+            rawIndices.push(i, i + 1);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isWhitespaceControl(code)) {
+      text += ' ';
+      rawIndices.push(i);
+      continue;
+    }
+    if (isStrippedInvisibleOrControl(code)) {
+      continue;
+    }
+    text += raw.charAt(i);
+    rawIndices.push(i);
+  }
+  return { text, rawIndices };
+}
+
 function normalizeForSearch(raw: string): string {
   if (raw === '') return '';
   return scrubText(raw, false).normalize('NFC');
@@ -193,11 +229,12 @@ export function foldSegmentWords(text: string): string[] {
 /** True when every search term matches as a prefix of at least one folded word in the line. */
 export function wordsMatchTerms(foldedWords: readonly string[], terms: readonly string[]): boolean {
   if (!Array.isArray(terms) || terms.length === 0) return true;
-  if (!Array.isArray(foldedWords) || foldedWords.length === 0) return false;
+  const words = Array.isArray(foldedWords) ? foldedWords : [];
   for (const term of terms) {
     if (typeof term !== 'string' || term === '') continue;
+    if (words.length === 0) return false;
     let matched = false;
-    for (const word of foldedWords) {
+    for (const word of words) {
       if (typeof word === 'string' && word.startsWith(term)) {
         matched = true;
         break;
@@ -281,7 +318,7 @@ export function stepMatchIndex(current: number, delta: number, total: number): n
   const normalized = ((base % count) + count) % count;
   const rawStep = typeof delta === 'number' && Number.isFinite(delta) ? Math.trunc(delta) : 0;
   const step = ((rawStep % count) + count) % count;
-  const next = (((normalized + step) % count) + count) % count;
+  const next = step >= count - normalized ? normalized - (count - step) : normalized + step;
   return next === 0 ? 0 : next;
 }
 
@@ -325,15 +362,22 @@ export function markTranscriptMatches(line: string, typed: string): HighlightedT
   const rawLine = safeString(line);
   const wanted = parseSearchTerms(typed);
   if (wanted.length === 0 || rawLine.length === 0) return [{ text: rawLine, mark: false }];
+  const { text: clean, rawIndices } = scrubTextWithMap(rawLine);
   const parts: HighlightedTextPart[] = [];
   let at = 0;
-  for (const match of rawLine.matchAll(WORD_RE)) {
-    const start = match.index ?? 0;
-    const folded = foldWord(match[0]);
+  for (const match of clean.matchAll(WORD_RE)) {
+    const cleanStart = match.index ?? 0;
+    const token = match[0];
+    if (token.length === 0) continue;
+    const folded = foldSearchWord(token.normalize('NFC'));
     if (folded === '' || !wanted.some((w) => folded.startsWith(w))) continue;
-    if (start > at) parts.push({ text: rawLine.slice(at, start), mark: false });
-    parts.push({ text: match[0], mark: true });
-    at = start + match[0].length;
+    const rawStart = rawIndices[cleanStart];
+    const rawLast = rawIndices[cleanStart + token.length - 1];
+    if (rawStart === undefined || rawLast === undefined || rawStart < at) continue;
+    const rawEnd = rawLast + 1;
+    if (rawStart > at) parts.push({ text: rawLine.slice(at, rawStart), mark: false });
+    parts.push({ text: rawLine.slice(rawStart, rawEnd), mark: true });
+    at = rawEnd;
   }
   if (at < rawLine.length) parts.push({ text: rawLine.slice(at), mark: false });
   return parts;

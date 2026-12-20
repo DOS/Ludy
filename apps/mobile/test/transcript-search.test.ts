@@ -84,12 +84,19 @@ describe('transcript-search hardening: Vietnamese NFD tokenization & deduplicati
     expect(parseSearchTerms(query)).toHaveLength(TRANSCRIPT_SEARCH_MAX_TERMS);
   });
 
-  it('highlights NFD queries and NFD lines cleanly while preserving exact line text', () => {
+  it('highlights NFD queries and lines with embedded invisible chars while preserving exact line text', () => {
     const nfdLine = 'Anh Nam gửi báo giá hôm nay'.normalize('NFD');
     const nfdQuery = 'báo giá'.normalize('NFD');
     const parts = markTranscriptMatches(nfdLine, nfdQuery);
     expect(parts.filter((p) => p.mark).map((p) => p.text.normalize('NFC'))).toEqual(['báo', 'giá']);
     expect(parts.map((p) => p.text).join('')).toBe(nfdLine);
+
+    // Zero-width space inside a word still matches and highlights the exact original span
+    const poisonedLine = 'Gửi ba\u200Bo\u0301 gia\u0301 ngay!';
+    const poisonedParts = markTranscriptMatches(poisonedLine, 'bao gia');
+    expect(poisonedParts.filter((p) => p.mark).map((p) => p.text)).toEqual(['ba\u200Bo\u0301', 'gia\u0301']);
+    expect(poisonedParts.map((p) => p.text).join('')).toBe(poisonedLine);
+
     expect(markTranscriptMatches(null as unknown as string, 'bao')).toEqual([{ text: '', mark: false }]);
   });
 
@@ -97,6 +104,7 @@ describe('transcript-search hardening: Vietnamese NFD tokenization & deduplicati
     expect(wordsMatchTerms(['bao'], null as unknown as string[])).toBe(true);
     expect(wordsMatchTerms(null as unknown as string[], ['bao'])).toBe(false);
     expect(wordsMatchTerms(['bao'], [''])).toBe(true);
+    expect(wordsMatchTerms([], [''])).toBe(true);
   });
 });
 
@@ -122,6 +130,7 @@ describe('transcript-search hardening: fractional total & unbounded delta index 
     expect(stepMatchIndex(2, Number.POSITIVE_INFINITY, 3)).toBe(2);
     expect(stepMatchIndex(-100, -Number.MAX_SAFE_INTEGER, 5)).toBeGreaterThanOrEqual(0);
     expect(stepMatchIndex(-100, -Number.MAX_SAFE_INTEGER, 5)).toBeLessThan(5);
+    expect(Number.isFinite(stepMatchIndex(9e307, 9e307, 1e308))).toBe(true);
     expect(Object.is(stepMatchIndex(-0, 0, 3), 0)).toBe(true);
   });
 
