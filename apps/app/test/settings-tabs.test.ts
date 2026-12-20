@@ -146,9 +146,9 @@ describe('an old link to the single Settings page', () => {
 
   // The pages merged in lean nav F9 (#4799) keep their addresses: each lands on the page that holds its cards, with the fragment of the link or of the card it held, and the search, in any org.
   it('sends the addresses of the merged pages to the page that holds their cards, with their fragment and search', async () => {
-    // The quote card is crm's: without crm its address, as before, goes to the overview.
+    // The quote card is crm's: without crm its address goes to the Vy home (#10889).
     session.modules = ['kernel'];
-    expect(await lands('/acme/settings/quotes')).toBe('/acme/overview');
+    expect(await lands('/acme/settings/quotes')).toBe('/acme/vy');
     for (const modules of [['kernel'], ['kernel', 'finance', 'social', 'crm', 'meetings']]) {
       session.modules = modules;
       if (modules.includes('crm')) expect(await lands('/acme/settings/quotes'), modules.join()).toBe('/acme/settings/sales#quote-settings');
@@ -161,8 +161,8 @@ describe('an old link to the single Settings page', () => {
 
   it('opens the accounting and connections tabs only where their apps run, and Bán hàng in every org', async () => {
     session.modules = ['kernel', 'crm'];
-    expect(await lands('/acme/settings/accounting')).toBe('/acme/overview');
-    expect(await lands('/acme/settings/connections')).toBe('/acme/overview');
+    expect(await lands('/acme/settings/accounting')).toBe('/acme/vy');
+    expect(await lands('/acme/settings/connections')).toBe('/acme/vy');
     expect(await lands('/acme/settings/sales')).toBe('/acme/settings/sales');
     expect(await lands('/acme/settings/apps')).toBe('/acme/settings/apps');
     session.modules = ['kernel', 'finance'];

@@ -168,20 +168,26 @@ export interface BuildVyRailItemsInput {
   dueLabel: (formatted: string) => string;
 }
 
-function normalizePathKey(path: string): string {
-  return path.split('#', 1)[0]?.replace(/\/+$/, '').toLowerCase() ?? '';
+function proposalAnnotationSeverity(items: readonly TodayItem[]): TodaySeverity | undefined {
+  let highest: TodaySeverity | undefined;
+  for (const item of items) {
+    if (item.annotates !== 'proposal') continue;
+    if (item.severity === 'block') return 'block';
+    if (item.severity === 'warn') highest = 'warn';
+  }
+  return highest;
 }
 
 /**
  * Combines and deduplicates Today items, user tasks, and Ly's HR watches into unified VyRailItem objects.
- * Priority order for deduplication: TodayItem -> user TaskItem -> HR watch.
+ * Priority order for deduplication: TodayItem -> user TaskItem -> HR watch (HR watches keep distinct IDs even when sharing a screen).
  */
 export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
   const result: VyRailItem[] = [];
   const seenIds = new Set<string>();
   const seenTaskIds = new Set<string>();
-  const seenHrPaths = new Set<string>();
 
+  const proposalSeverity = proposalAnnotationSeverity(input.todayItems);
   const sortedToday = sortTodayItems(queueRows(input.todayItems));
   for (const item of sortedToday) {
     const path = safeTodayItemPath(input.slug, item);
@@ -198,11 +204,10 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
         seenTaskIds.add(taskMatch[1]);
       }
     }
-    if (item.app === 'hr') {
-      seenHrPaths.add(normalizePathKey(path));
-    }
 
-    const { section, status } = todayItemSection(item);
+    const effectiveSeverity =
+      item.severity ?? (item.kind === 'proposal' && proposalSeverity ? proposalSeverity : undefined);
+    const { section, status } = todayItemSection({ kind: item.kind, severity: effectiveSeverity });
     const coworkerName = input.coworkers[todayCoworkerKey(item.app)];
     const timestamp = item.dueAt
       ? input.dueLabel(item.kind === 'message' ? input.formatDateTime(item.dueAt) : input.formatDate(item.dueAt))
@@ -217,7 +222,7 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
       timestamp,
       owner: coworkerName,
       href: path,
-      ...(item.severity ? { severity: item.severity } : {}),
+      ...(effectiveSeverity ? { severity: effectiveSeverity } : {}),
       ...(item.count !== undefined ? { count: item.count } : {}),
       ...(item.amount !== undefined ? { amountLabel: input.formatMoney(item.amount, item.currency) } : {}),
     });
@@ -244,9 +249,7 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
     const safe = watch.href ? safeHrHref(watch.href) : null;
     if (safe === null) continue;
     const path = todayPath(input.slug, safe);
-    if (seenHrPaths.has(normalizePathKey(path))) continue;
     seenIds.add(watch.id);
-    seenHrPaths.add(normalizePathKey(path));
     result.push({
       id: watch.id,
       source: 'hrWatch',

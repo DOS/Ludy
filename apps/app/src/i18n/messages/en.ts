@@ -56227,6 +56227,7 @@ export const en = {
       collapse: 'Collapse today brief',
       expand: 'Expand today brief',
       loading: 'Loading today brief',
+      loadError: 'Could not load today items.',
       day1Empty: 'Nothing waiting for you today.',
       day1GuideLink: 'Open quick start guide',
       day1TasksLink: 'Create your first task',

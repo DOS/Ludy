@@ -93,7 +93,7 @@ export function VyWorkspacePage() {
 
   const realTasks: TaskItem[] = useMemo(
     () =>
-      (tasksQuery.data ?? []).map((task) => ({
+      (Array.isArray(tasksQuery.data) ? tasksQuery.data : []).map((task) => ({
         id: task.id,
         title: task.title,
         status: mapTaskStatus(task.status),
@@ -169,15 +169,14 @@ export function VyWorkspacePage() {
     [tToday, tTodayItems],
   );
 
-  const todayItems = todayQuery.data?.items ?? EMPTY_TODAY_ITEMS;
+  const todayItems = Array.isArray(todayQuery.data?.items) ? todayQuery.data.items : EMPTY_TODAY_ITEMS;
   const coworkers: TodayCoworkers = useMemo(
-    () =>
-      todayQuery.data?.coworkers ?? {
-        gm: gmName || COWORKER_ROSTER.gm,
-        finance: coworkerNames.finance || COWORKER_ROSTER.finance,
-        sales: coworkerNames.sales || COWORKER_ROSTER.sales,
-        marketing: coworkerNames.marketing || COWORKER_ROSTER.marketing,
-      },
+    () => ({
+      gm: todayQuery.data?.coworkers?.gm || gmName || COWORKER_ROSTER.gm,
+      finance: todayQuery.data?.coworkers?.finance || coworkerNames.finance || COWORKER_ROSTER.finance,
+      sales: todayQuery.data?.coworkers?.sales || coworkerNames.sales || COWORKER_ROSTER.sales,
+      marketing: todayQuery.data?.coworkers?.marketing || coworkerNames.marketing || COWORKER_ROSTER.marketing,
+    }),
     [todayQuery.data?.coworkers, gmName, coworkerNames.finance, coworkerNames.sales, coworkerNames.marketing],
   );
 
@@ -263,6 +262,7 @@ export function VyWorkspacePage() {
               todayItems={todayItems}
               coworkers={coworkers}
               todayPending={Boolean(orgId) && todayQuery.isPending}
+              todayError={todayQuery.isError ? todayQuery.error : undefined}
               openTaskCount={realTasks.length}
               financeOn={financeOn}
               resolveTodayTitle={resolveTodayTitle}

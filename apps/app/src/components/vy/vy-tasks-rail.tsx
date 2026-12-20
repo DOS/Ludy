@@ -246,7 +246,7 @@ export function VyTasksRail({
                                 {item.title}
                               </span>
                               {item.count !== undefined && item.count > 1 && (
-                                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
                                   {item.count}
                                 </span>
                               )}

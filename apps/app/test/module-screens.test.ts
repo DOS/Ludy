@@ -443,15 +443,15 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     session.modules = ['kernel', 'finance'];
     for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
-      expect(await landing(path), path).toBe('/acme/overview');
+      expect(await landing(path), path).toBe('/acme/vy');
     }
     // The kernel's screens open whatever the modules, but a tab of Settings that serves one app (the sales tab, crm) opens where that app runs.
     const kernelOpen = MODULE_SCREENS.kernel.routes.filter((r) => !('modules' in r) || r.modules.some((m: string) => session.modules.includes(m))).map((r) => `/acme/${r.path.replaceAll(/\$[a-z]+/gi, '0190-abc')}`);
     for (const path of [...kernelOpen, ...addresses('finance')]) expect(await landing(path), path).toBe(MOVED_SETTINGS.get(path) ?? path);
     // The router matches without regard to case, and so does the guard.
-    for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/overview');
+    for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/vy');
     session.modules = ['kernel'];
-    for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/overview');
+    for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/vy');
     session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
@@ -480,16 +480,16 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
       expect(appOfPath(path), path).toBe('crm');
     }
     expect(await landingWithSearch('/acme/deals?tab=next')).toBe('/acme/deals?tab=next');
-    // With the crm module off the old addresses go to the overview, as the screens do.
+    // With the crm module off the old addresses go to the Vy home (#10889), as the screens do.
     session.modules = ['kernel', 'social'];
-    for (const from of CRM_ALIASES.keys()) expect(await landing(from), from).toBe('/acme/overview');
+    for (const from of CRM_ALIASES.keys()) expect(await landing(from), from).toBe('/acme/vy');
     // The reports screen opens where any of its modules runs, and nowhere else.
     for (const modules of [['kernel', 'crm'], ['kernel', 'social'], ['kernel', 'ads']]) {
       session.modules = modules;
       expect(await landing('/acme/reports'), modules.join()).toBe('/acme/reports');
     }
     session.modules = ['kernel', 'finance', 'notes'];
-    expect(await landing('/acme/reports')).toBe('/acme/overview');
+    expect(await landing('/acme/reports')).toBe('/acme/vy');
   });
 });
 

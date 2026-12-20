@@ -27,6 +27,7 @@ const ALLOWED: Record<string, string> = {
   'routes/overview.tsx': 'the Home overview reads the org-wide meter for its ambient Vy slots',
   'routes/agents.tsx': 'reads the agents report, not the meter',
   'routes/vy-workspace.tsx': 'the Vy workspace reads the org-wide meter for its ambient chat slots',
+  'router.tsx': 'prefetches the org-wide meter in vyWorkspaceRoute.loader; not a trigger',
 };
 
 function withoutComments(source: string): string {

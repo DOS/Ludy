@@ -56232,6 +56232,7 @@ export const vi = {
       collapse: 'Thu gọn tóm tắt hôm nay',
       expand: 'Mở rộng tóm tắt hôm nay',
       loading: 'Đang tải tóm tắt hôm nay',
+      loadError: 'Không tải được danh sách việc hôm nay.',
       day1Empty: 'Chưa có mục chờ xử lý hôm nay.',
       day1GuideLink: 'Xem hướng dẫn bắt đầu',
       day1TasksLink: 'Tạo việc đầu tiên',

@@ -28,6 +28,7 @@ export interface VyTodayBriefCardProps {
   todayItems: readonly TodayItem[];
   coworkers: TodayCoworkers;
   todayPending: boolean;
+  todayError?: unknown;
   openTaskCount: number;
   financeOn: boolean;
   resolveTodayTitle: (item: TodayItem) => string;
@@ -45,6 +46,7 @@ export function VyTodayBriefCard({
   todayItems,
   coworkers,
   todayPending,
+  todayError,
   openTaskCount,
   financeOn,
   resolveTodayTitle,
@@ -63,7 +65,8 @@ export function VyTodayBriefCard({
 
   const topItems = topBriefTodayItems(todayItems, 3);
   const totalCount = todayCount(todayItems);
-  const isDay1Empty = !todayPending && topItems.length === 0 && openTaskCount === 0;
+  const hasLoadError = Boolean(todayError) && topItems.length === 0;
+  const isDay1Empty = !todayPending && !hasLoadError && topItems.length === 0 && openTaskCount === 0;
   const allowAiBrief = canUseVy && aiOn && topItems.length > 0;
 
   const navigateInApp = (event: MouseEvent<HTMLAnchorElement>, path: string) => {
@@ -78,7 +81,7 @@ export function VyTodayBriefCard({
     <section
       data-testid="vy-today-brief-card"
       aria-labelledby={`${contentId}-heading`}
-      className="shrink-0 rounded-2xl border border-border/80 bg-card/80 px-4 py-3 shadow-xs"
+      className="max-h-[32vh] shrink-0 overflow-y-auto rounded-2xl border border-border/80 bg-card/80 px-4 py-3 shadow-xs lg:max-h-none lg:overflow-visible"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -136,6 +139,10 @@ export function VyTodayBriefCard({
           <div aria-busy="true" className="h-10 animate-pulse rounded-lg bg-muted/40 motion-reduce:animate-none">
             <span className="sr-only">{t('loading')}</span>
           </div>
+        ) : hasLoadError ? (
+          <p role="alert" data-testid="vy-brief-error" className="text-sm text-destructive">
+            {t('loadError')}
+          </p>
         ) : isDay1Empty ? (
           <div
             data-testid="vy-brief-day1"
@@ -147,7 +154,7 @@ export function VyTodayBriefCard({
               params={{ slug }}
               data-testid="vy-brief-quickstart-link"
               className={cn(
-                'inline-flex items-center gap-1 text-xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none rounded-md px-1.5',
+                'inline-flex items-center gap-1 rounded-md px-1.5 text-xs font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 PHONE_TARGET,
               )}
             >
@@ -157,7 +164,7 @@ export function VyTodayBriefCard({
           </div>
         ) : topItems.length === 0 ? (
           <p data-testid="vy-brief-summary" className="text-sm text-muted-foreground">
-            {t('clearTodayWithTasks', { count: openTaskCount })}
+            {t('clearTodayWithTasks', { count: f.number(openTaskCount) })}
           </p>
         ) : (
           <>
@@ -173,7 +180,7 @@ export function VyTodayBriefCard({
               </div>
             ) : (
               <p data-testid="vy-brief-summary" className="text-sm text-foreground">
-                {t('deterministicSummary', { count: totalCount })}
+                {t('deterministicSummary', { count: f.number(totalCount) })}
               </p>
             )}
 
