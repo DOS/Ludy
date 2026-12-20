@@ -1112,7 +1112,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
 
     const sentMails: OutboundMail[] = [];
     const mailProvider: MailProvider = {
-      name: 'memory-w35a',
+      name: 'memory_w35a',
       enabled: true,
       sendRetrySafety: 'idempotent',
       send: async (msg) => {
