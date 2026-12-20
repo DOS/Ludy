@@ -1845,6 +1845,33 @@ function toPlaybookCheckRecord(
   };
 }
 
+export interface SignFreshPlaybookRuleSpec {
+  readonly ruleId: string;
+  readonly revision: string;
+  readonly title: string;
+  readonly severity: SignPlaybookSeverity;
+}
+
+/**
+ * Returns active effective playbook rules with their expected revisions so SQL aggregations
+ * (such as sign.vault.portfolio_summary) can verify freshness without loading findings_json into Node RAM.
+ */
+export async function listActivePlaybookRuleSpecsOnTrx(
+  trx: Transaction<Database>,
+  orgId: string,
+): Promise<SignFreshPlaybookRuleSpec[]> {
+  const effectiveRules = await listEffectivePlaybookRulesOnTrx(trx, orgId);
+  return effectiveRules.items
+    .filter((r) => r.active)
+    .slice(0, SIGN_MAX_PLAYBOOK_RULES)
+    .map((rule) => ({
+      ruleId: rule.id,
+      revision: computePlaybookRuleRevision(rule),
+      title: rule.title,
+      severity: rule.severity,
+    }));
+}
+
 /**
  * Returns ONLY non-stale playbook findings keyed by envelope_id for Vault search & portfolio rollups (#6023).
  */
