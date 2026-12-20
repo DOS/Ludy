@@ -1153,7 +1153,13 @@ describe('OpenActionsView behavioral hardening (#10526)', () => {
       });
       expect(queryHarness.removeQueries).toHaveBeenCalledTimes(1);
       expect(onScopeRevoked).toHaveBeenCalledWith(reason);
-      expect(getRowCardProps(tree, ITEM_1)['feedback']).toBeNull();
+      expect(queryHarness.registeredQuery?.enabled).toBe(false);
+      expect(getFlatListProps(tree).data).toEqual([]);
+      expect(collectStrings(tree)).toContain(
+        reason === 'module-disabled'
+          ? t('meetings.moduleDisabled')
+          : t('meetings.detail.error.forbidden'),
+      );
       driver.unmount();
     }
 

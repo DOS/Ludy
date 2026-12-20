@@ -601,6 +601,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const [focusAnswer, setFocusAnswer] = useState<OpenFocusAnswer | null>(null);
   const [focusError, setFocusError] = useState<string | null>(null);
   const [sharingChecklist, setSharingChecklist] = useState(false);
+  const [revokedReason, setRevokedReason] = useState<'module-disabled' | 'auth' | null>(null);
   // Session state is not reactive: re-render on session updates so `sessionBound` and `actionsQuery.enabled`
   // stay synchronized when user binding completes after initial mount or gets revoked (#10526).
   const [, setSessionTick] = useState(0);
@@ -618,7 +619,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const refreshingRef = useRef(false);
   const refreshSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
-  const revokedErrRef = useRef<Error | null>(null);
+  const revokedKeyRef = useRef<string | null>(null);
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
 
   const resetFocusState = useCallback(() => {
@@ -681,7 +682,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
   useEffect(() => {
     scopeRef.current = currentScope;
-    revokedErrRef.current = null;
+    revokedKeyRef.current = null;
+    setRevokedReason(null);
     wipeViewLocalState();
   }, [currentScope, wipeViewLocalState]);
 
@@ -697,7 +699,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         userId,
       });
       if (!stillValid) {
-        revokedErrRef.current = null;
+        revokedKeyRef.current = null;
+        setRevokedReason(null);
         wipeViewLocalState();
       }
     });
@@ -836,12 +839,14 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         .reduce((sum, page) => sum + page.result.rows.length, 0);
       return nextOpenActionsOffset(currentOffset, lastPage.result);
     },
-    enabled: isOpenActionsQueryEnabled({
-      isReadOnly,
-      isActiveTab,
-      role,
-      sessionBound,
-    }),
+    enabled:
+      revokedReason === null &&
+      isOpenActionsQueryEnabled({
+        isReadOnly,
+        isActiveTab,
+        role,
+        sessionBound,
+      }),
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -850,8 +855,10 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   useEffect(() => {
     const err = actionsQuery.error;
     if (err && isOpenActionsRevocationReason(err.reason)) {
-      if (revokedErrRef.current !== err) {
-        revokedErrRef.current = err;
+      const key = `${currentScope}:${err.reason}`;
+      if (revokedKeyRef.current !== key) {
+        revokedKeyRef.current = key;
+        setRevokedReason(err.reason);
         wipeViewLocalState();
         void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => undefined);
         clearRevokedMeetingsQueries(qc, {
@@ -861,15 +868,26 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         });
         onScopeRevoked?.(err.reason);
       }
-    } else if (!err) {
-      revokedErrRef.current = null;
+    } else if (!err && revokedReason === null) {
+      revokedKeyRef.current = null;
     }
-  }, [actionsQuery.error, serverUrl, orgSlug, userId, qc, openActionsQueryKey, onScopeRevoked, wipeViewLocalState]);
+  }, [
+    actionsQuery.error,
+    currentScope,
+    revokedReason,
+    serverUrl,
+    orgSlug,
+    userId,
+    qc,
+    openActionsQueryKey,
+    onScopeRevoked,
+    wipeViewLocalState,
+  ]);
 
   const errorReason = actionsQuery.isError ? (actionsQuery.error.reason ?? null) : null;
   const isViewer = role === 'viewer' || errorReason === 'viewer';
-  const isModuleDisabled = errorReason === 'module-disabled';
-  const isForbidden = errorReason === 'auth';
+  const isModuleDisabled = errorReason === 'module-disabled' || revokedReason === 'module-disabled';
+  const isForbidden = errorReason === 'auth' || revokedReason === 'auth';
   const isOffline = isReadOnly || errorReason === 'offline';
 
   const firstPageResult = actionsQuery.data?.pages[0]?.result ?? null;
@@ -985,6 +1003,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
       if (!outcome.ok) {
         if (isOpenActionsRevocationReason(outcome.reason)) {
+          revokedKeyRef.current = `${activeScope}:${outcome.reason}`;
+          setRevokedReason(outcome.reason);
           wipeViewLocalState();
           clearRevokedScopeCacheAndQueries();
           onScopeRevoked?.(outcome.reason);
@@ -1088,6 +1108,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
       if (!outcome.ok) {
         if (isOpenActionsRevocationReason(outcome.reason)) {
+          revokedKeyRef.current = `${activeScope}:${outcome.reason}`;
+          setRevokedReason(outcome.reason);
           wipeViewLocalState();
           clearRevokedScopeCacheAndQueries();
           onScopeRevoked?.(outcome.reason);
@@ -1338,6 +1360,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
       if (!outcome.ok) {
         if (isOpenActionsRevocationReason(outcome.reason)) {
+          revokedKeyRef.current = `${activeScope}:${outcome.reason}`;
+          setRevokedReason(outcome.reason);
           wipeViewLocalState();
           clearRevokedScopeCacheAndQueries();
           onScopeRevoked?.(outcome.reason);
