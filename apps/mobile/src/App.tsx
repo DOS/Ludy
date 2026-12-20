@@ -22,6 +22,7 @@ import {
   teamworkBriefCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkProjectsCache,
 } from './runtime.ts';
 import { wipeLocalMobileData } from './screens/account/model.ts';
 import { clearDeploymentAiCache } from './screens/conversations/model.ts';
@@ -85,6 +86,7 @@ export default function App() {
         // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();
         void teamworkBriefCache.clear();
+        void teamworkProjectsCache.clear();
         void teamworkCaptureQueue.clear();
       }
       previousScope.current = activeScope;
@@ -103,6 +105,7 @@ export default function App() {
         clearCaptureQueue: () => captureController.clearAll(),
         clearTeamworkCache: () => teamworkCache.clear(),
         clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
+        clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
         clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
         clearDeploymentAi: () => clearDeploymentAiCache(),
       });
