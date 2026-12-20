@@ -25,6 +25,7 @@ import {
   canQuerySelfAttendancePay,
   createPayrollCloseGate,
   deterministicCheckTone,
+  evictStaleRunAttendancePayQueries,
   formatDeterministicCheckSummary,
   formatSignedPercentDelta,
   formatSignedVndDelta,
@@ -269,17 +270,17 @@ function makeSampleSelfAttendancePay(
         minWorkedDays: '24',
         allowMissingCheckout: false,
       },
-      qualified: true,
+      qualified: false,
       nearMiss: true,
-      nearMissReason: 'late_remaining_1',
-      failedReasons: [],
-      awardedAmount: '500000',
-      forfeitedAmount: '0',
+      nearMissReason: 'late_count_exceeded',
+      failedReasons: ['late_count_exceeded'],
+      awardedAmount: '0',
+      forfeitedAmount: '500000',
       remainingMargins: {
-        lateRemaining: 1,
+        lateRemaining: -1,
         earlyLeaveRemaining: 1,
         unpaidLeaveDaysRemaining: '1',
-        workedDaysShortfall: '7.5',
+        workedDaysShortfall: '0',
         missingCheckoutAllowed: false,
       },
     },
@@ -395,7 +396,18 @@ describe('Mobile HR Stage 39A Slice 4: Attendance Pay & Branch Payroll Cost (#10
         RUN_ID,
         '2026-12',
         LE_ID,
+        'vi',
       );
+      const branchKeyEn = hrBranchPayrollCostQueryKey(
+        'https://ludy.test',
+        'acme',
+        'u1',
+        RUN_ID,
+        '2026-12',
+        LE_ID,
+        'en',
+      );
+      expect(branchKey).not.toEqual(branchKeyEn);
       const previewKey = hrAttendancePayPreviewQueryKey('https://ludy.test', 'acme', 'u1', RUN_ID);
 
       const seedSensitiveCaches = () => {
@@ -453,16 +465,49 @@ describe('Mobile HR Stage 39A Slice 4: Attendance Pay & Branch Payroll Cost (#10
       expect(gate.snapshot().lockReason).toBe('org-switch');
       expect(qc.getQueryData(branchKey)).toBeUndefined();
       expect(qc.getQueryData(previewKey)).toBeUndefined();
+
+      // Run switch evicts stale run caches WITHOUT aborting or deleting the newly selected run's caches
+      const otherRunId = '00000000-0000-4000-8000-000000000999';
+      const nextBranchKey = hrBranchPayrollCostQueryKey(
+        'https://ludy.test',
+        'acme',
+        'u1',
+        otherRunId,
+        '2026-11',
+        LE_ID,
+        'vi',
+      );
+      const nextPreviewKey = hrAttendancePayPreviewQueryKey(
+        'https://ludy.test',
+        'acme',
+        'u1',
+        otherRunId,
+      );
+      qc.setQueryData(branchKey, makeSampleBranchCost());
+      qc.setQueryData(previewKey, makeSamplePreview());
+      qc.setQueryData(nextBranchKey, makeSampleBranchCost({ runId: otherRunId, month: '2026-11' }));
+      qc.setQueryData(nextPreviewKey, makeSamplePreview({ runId: otherRunId, month: '2026-11' }));
+
+      evictStaleRunAttendancePayQueries(qc, otherRunId);
+      expect(qc.getQueryData(branchKey)).toBeUndefined();
+      expect(qc.getQueryData(previewKey)).toBeUndefined();
+      expect(qc.getQueryData(nextBranchKey)).toBeDefined();
+      expect(qc.getQueryData(nextPreviewKey)).toBeDefined();
     });
   });
 
   describe('0-branch hidden state, decimal-string formatting, and deterministic Ly checks', () => {
-    it('automatically hides Actual Branch Payroll Cost card when hasBranches is false', () => {
+    it('automatically hides Actual Branch Payroll Cost card when hasBranches is false or runId is null', () => {
       expect(shouldShowBranchPayrollCostCard(null)).toBe(false);
       expect(shouldShowBranchPayrollCostCard(undefined)).toBe(false);
       expect(
         shouldShowBranchPayrollCostCard(
           makeSampleBranchCost({ hasBranches: false, branches: [], floaterTransfers: [] }),
+        ),
+      ).toBe(false);
+      expect(
+        shouldShowBranchPayrollCostCard(
+          makeSampleBranchCost({ hasBranches: true, runId: null, branches: [] }),
         ),
       ).toBe(false);
       expect(shouldShowBranchPayrollCostCard(makeSampleBranchCost({ hasBranches: true }))).toBe(
@@ -473,6 +518,8 @@ describe('Mobile HR Stage 39A Slice 4: Attendance Pay & Branch Payroll Cost (#10
     it('formats signed VND and percentage deltas via decimal strings with zero JS float drift', () => {
       expect(formatSignedPercentDelta(null, 'vi')).toBeNull();
       expect(formatSignedPercentDelta('', 'vi')).toBeNull();
+      expect(formatSignedPercentDelta('NaN', 'vi')).toBeNull();
+      expect(formatSignedPercentDelta('abc', 'en')).toBeNull();
       expect(formatSignedPercentDelta('0', 'vi')).toBe('0%');
       expect(formatSignedPercentDelta('-0.00', 'en')).toBe('0%');
       expect(formatSignedPercentDelta('13.16', 'vi')).toBe('+13,16%');
@@ -480,6 +527,8 @@ describe('Mobile HR Stage 39A Slice 4: Attendance Pay & Branch Payroll Cost (#10
       expect(formatSignedPercentDelta('-8.50', 'vi')).toBe('-8,5%');
       expect(formatSignedPercentDelta('+125.75', 'en')).toBe('+125.75%');
       expect(formatSignedVndDelta('900719925474099312', 'vi')).toBe('+900.719.925.474.099.312 ₫');
+      expect(formatSignedVndDelta('+250000', 'vi')).toBe('+250.000 ₫');
+      expect(formatSignedVndDelta('NaN', 'vi')).toBe('0 ₫');
       expect(isPositiveDecimalString('0.5')).toBe(true);
       expect(isPositiveDecimalString('0')).toBe(false);
       expect(isPositiveDecimalString('-1')).toBe(false);
@@ -490,10 +539,28 @@ describe('Mobile HR Stage 39A Slice 4: Attendance Pay & Branch Payroll Cost (#10
     it('computes Chuyen can sync readiness and renders deterministic zero-LLM Ly checks with AI-off parity', () => {
       const pendingSync = resolveAttendancePayReadiness(makeSamplePreview());
       expect(pendingSync.status).toBe('pending_sync');
+      expect(pendingSync.isDraftRun).toBe(true);
       expect(pendingSync.tone).toBe('warn');
       expect(pendingSync.nearMissCount).toBe(2);
       expect(pendingSync.changedLineCount).toBe(4);
       expect(pendingSync.checks[0]?.llmCost).toBe(0);
+
+      // Non-draft runs (approved/paid/closed) must NOT show pending_sync CTA even if live logs drifted
+      const approvedDrift = resolveAttendancePayReadiness(
+        makeSamplePreview({
+          runStatus: 'approved',
+          totals: {
+            ...makeSamplePreview().totals,
+            changedLineCount: 3,
+            nearMissCount: 0,
+            mealPitCapExceededCount: 0,
+          },
+          deterministicChecks: [],
+        }),
+      );
+      expect(approvedDrift.isDraftRun).toBe(false);
+      expect(approvedDrift.status).toBe('synced');
+      expect(approvedDrift.tone).toBe('success');
 
       const attentionOnly = resolveAttendancePayReadiness(
         makeSamplePreview({
@@ -637,9 +704,9 @@ describe('Mobile HR Stage 39A Slice 4: Attendance Pay & Branch Payroll Cost (#10
       expect(resolveSelfAttendanceBonusTone({ ...baseBonus, qualified: true, nearMiss: false })).toBe(
         'success',
       );
-      expect(resolveSelfAttendanceBonusTone({ ...baseBonus, qualified: true, nearMiss: true })).toBe(
-        'warn',
-      );
+      expect(
+        resolveSelfAttendanceBonusTone({ ...baseBonus, qualified: false, nearMiss: true }),
+      ).toBe('warn');
       expect(
         resolveSelfAttendanceBonusTone({ ...baseBonus, qualified: false, nearMiss: false }),
       ).toBe('danger');

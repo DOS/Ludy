@@ -77,8 +77,8 @@ interface HrAttendanceViewProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
-  role?: OrgRole;
-  employeeLinked?: boolean;
+  role: OrgRole;
+  employeeLinked: boolean;
   locale: Locale;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
@@ -212,8 +212,8 @@ export function HrAttendanceView(props: HrAttendanceViewProps) {
     serverUrl,
     orgSlug,
     userId,
-    role = 'member',
-    employeeLinked = true,
+    role,
+    employeeLinked,
     locale,
     employeeStatus,
     isActiveTab,

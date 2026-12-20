@@ -62,11 +62,10 @@ import {
   canAccessPayrollClose,
   createPayrollCloseGate,
   deterministicCheckTone,
+  evictStaleRunAttendancePayQueries,
   filterVietQrItems,
   formatDeterministicCheckSummary,
   formatSignedVndDelta,
-  HR_ATTENDANCE_PAY_QUERY_PREFIX,
-  HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
   HR_PAYROLL_VIETQR_QUERY_PREFIX,
   hrAttendancePayPreviewQueryKey,
   hrBranchPayrollCostQueryKey,
@@ -628,7 +627,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
   const effectiveRunId = selectedRun?.id ?? '';
   const isSelectedRunApproved = selectedRun?.status === 'approved';
 
-  // Reset per-run sensitive UI and VietQR cache whenever the active run changes (manual pick or refetch).
+  // Reset per-run sensitive UI and previous-run caches whenever the active run changes (manual pick or refetch).
   useEffect(() => {
     if (prevEffectiveRunIdRef.current !== effectiveRunId) {
       const hadPrev = prevEffectiveRunIdRef.current.length > 0;
@@ -642,15 +641,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
           () => undefined,
         );
-        void Promise.resolve(
-          qc.cancelQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX }),
-        ).catch(() => undefined);
-        void Promise.resolve(qc.cancelQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX })).catch(
-          () => undefined,
-        );
         qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-        qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
-        qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
+        evictStaleRunAttendancePayQueries(qc, effectiveRunId);
       }
     }
   }, [effectiveRunId, clearVietQrUiState, qc]);
@@ -745,8 +737,9 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         effectiveRunId,
         effectiveMonth,
         effectiveLegalEntityId,
+        locale,
       ),
-    [serverUrl, orgSlug, userId, effectiveRunId, effectiveMonth, effectiveLegalEntityId],
+    [serverUrl, orgSlug, userId, effectiveRunId, effectiveMonth, effectiveLegalEntityId, locale],
   );
 
   const branchCostQuery = useQuery<HrBranchPayrollCostResult, QueryError>({
@@ -902,15 +895,8 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
     void Promise.resolve(qc.cancelQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX })).catch(
       () => undefined,
     );
-    void Promise.resolve(qc.cancelQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX })).catch(
-      () => undefined,
-    );
-    void Promise.resolve(qc.cancelQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX })).catch(
-      () => undefined,
-    );
     qc.removeQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
-    qc.removeQueries({ queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX });
-    qc.removeQueries({ queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX });
+    evictStaleRunAttendancePayQueries(qc, runId);
   }
 
   async function handleRunLyAudit() {
@@ -1005,6 +991,10 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
         void qc.invalidateQueries({ queryKey: HR_PAYROLL_VIETQR_QUERY_PREFIX });
       } else {
         void closeHubQuery.refetch();
+        void branchCostQuery.refetch();
+        if (targetRunId) {
+          void attendancePayPreviewQuery.refetch();
+        }
       }
     } finally {
       mfaInFlightRef.current = false;
@@ -1507,7 +1497,7 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                   })}
                 </Text>
 
-                {attendancePayReadiness.changedLineCount > 0 ? (
+                {attendancePayReadiness.isDraftRun && attendancePayReadiness.changedLineCount > 0 ? (
                   <Banner tone="warn">
                     <Body tone="warning">
                       {t('hr.attendancePay.sync.changedLinesHint', {
@@ -1609,9 +1599,11 @@ export function HrPayrollCloseSection(props: HrPayrollCloseSectionProps) {
                   </View>
                 ) : null}
 
-                <Text style={[styles.meta, { color: palette.muted }]}>
-                  {t('hr.attendancePay.sync.webSyncHint')}
-                </Text>
+                {attendancePayReadiness.isDraftRun ? (
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('hr.attendancePay.sync.webSyncHint')}
+                  </Text>
+                ) : null}
               </View>
             ) : null
           ) : null}

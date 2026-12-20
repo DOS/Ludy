@@ -162,6 +162,7 @@ export function hrBranchPayrollCostQueryKey(
   runId: string,
   month: string,
   legalEntityId?: string | null,
+  lang: Locale = 'vi',
 ) {
   return [
     'hr',
@@ -172,6 +173,7 @@ export function hrBranchPayrollCostQueryKey(
     runId,
     month,
     legalEntityId ?? '',
+    lang,
   ] as const;
 }
 
@@ -182,6 +184,40 @@ export function hrAttendancePayPreviewQueryKey(
   runId: string,
 ) {
   return ['hr', 'attendance-pay', 'preview', serverUrl, orgSlug, userId ?? '', runId] as const;
+}
+
+/**
+ * Cancels and removes cached branch-payroll-cost and attendance-pay preview entries belonging
+ * to payroll runs other than `activeRunId`, without aborting the newly selected run's query.
+ */
+export function evictStaleRunAttendancePayQueries(
+  qc: PayrollCloseQueryClientPort,
+  activeRunId: string,
+): void {
+  const isStaleBranchCost = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey[5] !== activeRunId;
+  const isStaleAttendancePay = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey[6] !== activeRunId;
+  void Promise.resolve(
+    qc.cancelQueries?.({
+      queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
+      predicate: isStaleBranchCost,
+    }),
+  ).catch(() => undefined);
+  void Promise.resolve(
+    qc.cancelQueries?.({
+      queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX,
+      predicate: isStaleAttendancePay,
+    }),
+  ).catch(() => undefined);
+  qc.removeQueries({
+    queryKey: HR_BRANCH_PAYROLL_COST_QUERY_PREFIX,
+    predicate: isStaleBranchCost,
+  });
+  qc.removeQueries({
+    queryKey: HR_ATTENDANCE_PAY_QUERY_PREFIX,
+    predicate: isStaleAttendancePay,
+  });
 }
 
 export function hrSelfAttendancePayScopeKey(serverUrl: string, orgSlug: string) {
@@ -389,6 +425,8 @@ export function buildPayrollRunIdInput(
   return { ok: true, payload: { runId: trimmed } };
 }
 
+const UNSIGNED_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
+
 /**
  * Formats a signed VND decimal-string delta without converting through JS `number`.
  */
@@ -401,7 +439,10 @@ export function formatSignedVndDelta(
   }
   const trimmed = raw.trim();
   const isNegative = trimmed.startsWith('-');
-  const unsigned = isNegative ? trimmed.slice(1) : trimmed;
+  const unsigned = isNegative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+  if (!UNSIGNED_DECIMAL_RE.test(unsigned) || isZeroMoney(unsigned)) {
+    return formatMoney('0', 'VND', locale);
+  }
   const formatted = formatMoney(unsigned, 'VND', locale);
   return isNegative ? `-${formatted}` : `+${formatted}`;
 }
@@ -588,6 +629,7 @@ export function formatSignedPercentDelta(
   if (!trimmed) return null;
   const isNegative = trimmed.startsWith('-');
   const unsigned = isNegative || trimmed.startsWith('+') ? trimmed.slice(1) : trimmed;
+  if (!UNSIGNED_DECIMAL_RE.test(unsigned)) return null;
   if (isZeroMoney(unsigned)) {
     return '0%';
   }
@@ -605,12 +647,13 @@ export function isNonZeroDecimalString(raw: string | null | undefined): boolean 
 }
 
 /**
- * Automatically hides the Actual Branch Payroll Cost card when the organization has 0 branches.
+ * Automatically hides the Actual Branch Payroll Cost card when the organization has 0 branches
+ * or when no payroll run exists yet for the requested scope.
  */
 export function shouldShowBranchPayrollCostCard(
   data: HrBranchPayrollCostResult | null | undefined,
 ): data is HrBranchPayrollCostResult {
-  return Boolean(data && data.hasBranches);
+  return Boolean(data && data.hasBranches && data.runId !== null);
 }
 
 /**
@@ -645,6 +688,7 @@ export type AttendancePayReadinessStatus = 'synced' | 'pending_sync' | 'attentio
 export interface AttendancePayReadinessSummary {
   status: AttendancePayReadinessStatus;
   tone: 'success' | 'warn' | 'danger';
+  isDraftRun: boolean;
   employeeCount: number;
   qualifiedCount: number;
   forfeitedCount: number;
@@ -659,13 +703,14 @@ export function resolveAttendancePayReadiness(
   preview: HrAttendancePayPreviewResult,
 ): AttendancePayReadinessSummary {
   const { totals, deterministicChecks } = preview;
+  const isDraftRun = preview.runStatus === 'draft';
   const hasCriticalCheck = deterministicChecks.some((c) => c.severity === 'critical');
   const hasWarnCheck = deterministicChecks.some((c) => c.severity === 'warn');
 
   let status: AttendancePayReadinessStatus = 'synced';
   let tone: 'success' | 'warn' | 'danger' = 'success';
 
-  if (totals.changedLineCount > 0) {
+  if (isDraftRun && totals.changedLineCount > 0) {
     status = 'pending_sync';
     tone = hasCriticalCheck ? 'danger' : 'warn';
   } else if (
@@ -681,6 +726,7 @@ export function resolveAttendancePayReadiness(
   return {
     status,
     tone,
+    isDraftRun,
     employeeCount: totals.employeeCount,
     qualifiedCount: totals.qualifiedCount,
     forfeitedCount: totals.forfeitedCount,
@@ -710,7 +756,7 @@ export function deterministicCheckTone(
 export function resolveSelfAttendanceBonusTone(
   bonus: HrSelfAttendanceBonusStatus,
 ): 'success' | 'warn' | 'danger' {
-  if (bonus.qualified && !bonus.nearMiss) return 'success';
+  if (bonus.qualified) return 'success';
   if (bonus.nearMiss) return 'warn';
   return 'danger';
 }

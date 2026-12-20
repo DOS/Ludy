@@ -212,7 +212,7 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
             <Badge
               tone={bonusTone}
               label={
-                bonus.qualified && !bonus.nearMiss
+                bonus.qualified
                   ? t('hr.selfAttendancePay.bonus.status.qualified')
                   : bonus.nearMiss
                     ? t('hr.selfAttendancePay.bonus.status.nearMiss')
