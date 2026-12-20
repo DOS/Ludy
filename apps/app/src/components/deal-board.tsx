@@ -373,6 +373,7 @@ export function DealBoard({
   filters,
   onShowAll,
   onAdd,
+  onImportCsv,
   onOpen,
 }: {
   members: readonly Member[];
