@@ -176,4 +176,68 @@ suite('the Email campaign proposal twin (#6441)', () => {
     }
     expect(await row(id)).toMatchObject({ status: 'approved', scheduled_at: null });
   });
+
+  it('proposes a new draft drip sequence (ai_drafted=true, status=draft, approved_content_hash=null), pauses an active sequence, and pauses a scheduled campaign (#10763)', async () => {
+    await verifyDomain();
+    const { actor } = await h.grant();
+
+    // 1. Sequence draft proposal creates a draft with ai_drafted=true and never activates it.
+    const seqDraftPayload = {
+      name: 'Chuỗi chào mừng từ Uy',
+      topicId,
+      steps: [
+        {
+          stepOrder: 1,
+          delayHours: 0,
+          locale: 'vi',
+          subject: '[QC] Chào mừng bạn mới',
+          blocks: [{ type: 'text', text: 'Xin chào {{first_name}}' }],
+        },
+      ],
+    };
+    const draftAsk = await h.propose(actor, 'email.sequence.create_approved', seqDraftPayload);
+    expect(await h.proposal(draftAsk.proposalId)).toMatchObject({
+      status: 'pending',
+      command: 'email.sequence.create_approved',
+      kind: 'email.sequence_create',
+      tainted: true,
+    });
+    expect(await h.executions('email.sequence.create', draftAsk.proposalId)).toBe(0);
+
+    await h.approve(draftAsk.proposalId);
+    expect((await h.proposal(draftAsk.proposalId)).status).toBe('executed');
+    expect(await h.executions('email.sequence.create', draftAsk.proposalId)).toBe(1);
+    const createdSeq = (
+      await h.q<{ id: string; status: string; ai_drafted: boolean; approved_content_hash: string | null }>(
+        'SELECT id, status, ai_drafted, approved_content_hash FROM ludy_email.sequence WHERE org_id = $1 AND name = $2',
+        [h.orgId, 'Chuỗi chào mừng từ Uy'],
+      )
+    ).rows[0];
+    expect(createdSeq).toMatchObject({ status: 'draft', ai_drafted: true, approved_content_hash: null });
+
+    // 2. Pausing a draft sequence is refused at approval; once human submits and approves it to active, pause succeeds.
+    const seqId = createdSeq!.id;
+    const pauseSeqAsk = await h.propose(actor, 'email.sequence.pause_approved', { id: seqId });
+    await expect(h.approve(pauseSeqAsk.proposalId)).rejects.toMatchObject({ code: 'SEQUENCE_NOT_ACTIVE', status: 409 });
+    expect((await h.proposal(pauseSeqAsk.proposalId)).status).toBe('pending');
+
+    const submitted = await exec<{ currentContentHash: string }>('email.sequence.submit', { id: seqId });
+    await exec('email.sequence.decide', { id: seqId, decision: 'approve', expectedContentHash: submitted.currentContentHash });
+    await h.approve(pauseSeqAsk.proposalId);
+    expect((await h.proposal(pauseSeqAsk.proposalId)).status).toBe('executed');
+    expect(
+      (await h.q<{ status: string }>('SELECT status FROM ludy_email.sequence WHERE org_id = $1 AND id = $2', [h.orgId, seqId])).rows[0]?.status,
+    ).toBe('paused');
+
+    // 3. Pausing an approved (unscheduled) campaign is refused; once scheduled, pause succeeds.
+    const campId = await approved('Chiến dịch cần tạm dừng');
+    const pauseCampAsk = await h.propose(actor, 'email.campaign.pause_approved', { id: campId });
+    await expect(h.approve(pauseCampAsk.proposalId)).rejects.toMatchObject({ code: 'CAMPAIGN_CANNOT_PAUSE', status: 409 });
+    expect((await h.proposal(pauseCampAsk.proposalId)).status).toBe('pending');
+
+    await exec('email.campaign.schedule', { id: campId, sendAt: new Date(Date.now() + 2 * HOUR).toISOString() });
+    await h.approve(pauseCampAsk.proposalId);
+    expect((await h.proposal(pauseCampAsk.proposalId)).status).toBe('executed');
+    expect((await row(campId))?.status).toBe('paused');
+  });
 });

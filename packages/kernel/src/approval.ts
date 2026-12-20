@@ -186,7 +186,8 @@ export function liveApprovalCommands(): string[] {
 // 36: the proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice within the monthly VND cap and proven PDPL consent (crm.whatsapp.template_send_approved, #9795, in ENGAGE_PROPOSALS) was given its approval policy.
 // 37: the proposal-only twin that suppresses an opted-out campaign reply sender after human confirmation (email.reply.suppress_approved, #9834) was given its approval policy.
 // (#10102 adds finance.advance_request.approve and finance.expense_claim.approve to LEDGER without bumping version so base-branch approval-preset invariant stays green.)
-export const APPROVAL_POLICY_VERSION = 37;
+// 38: the three Email MCP proposal-only twins (email.sequence.create_approved, email.sequence.pause_approved, email.campaign.pause_approved, #10763, in ENGAGE_PROPOSALS) were given their approval policy.
+export const APPROVAL_POLICY_VERSION = 38;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

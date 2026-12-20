@@ -44,6 +44,9 @@ const TOOLS: Record<string, string> = {
   ludy_occasion_pack_apply: 'social.occasion.pack_apply_approved',
   ludy_email_campaign_schedule: 'email.campaign.schedule_approved',
   ludy_email_contact_invite: 'email.contact.invite_approved',
+  ludy_email_sequence_draft_propose: 'email.sequence.create_approved',
+  ludy_email_sequence_pause: 'email.sequence.pause_approved',
+  ludy_email_campaign_pause: 'email.campaign.pause_approved',
   ludy_ads_pause_all: 'ads.pause_all_approved',
   ludy_ads_launch_stop: 'ads.launch.stop_approved',
   ludy_ads_object_pause: 'ads.object.pause_approved',
@@ -57,9 +60,9 @@ const ADS_TOOLS = Object.entries(TOOLS).filter(([, c]) => c.startsWith('ads.')).
 const names = (actor: UserActor) => listed(actor).map((t) => t.name).filter((n) => n in TOOLS);
 
 describe('the Engage proposal tools (#3863)', () => {
-  it('has one tool for each of the 32 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
+  it('has one tool for each of the 35 twins of ENGAGE_PROPOSALS, and none for another command (the four ads commands that start or raise spend are not offered, by decision)', () => {
     expect(Object.values(TOOLS).sort()).toEqual(ENGAGE_PROPOSALS.map((p) => p.command).sort());
-    expect(Object.values(TOOLS)).toHaveLength(32);
+    expect(Object.values(TOOLS)).toHaveLength(35);
     for (const raised of ['ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend']) expect(Object.values(TOOLS).join(' ')).not.toContain(raised);
   });
 
@@ -74,7 +77,7 @@ describe('the Engage proposal tools (#3863)', () => {
 
   it('makes each a write descriptor under its twin\'s scope, with a strict argument schema, a module where the app can be switched off, and a description that says it only asks', () => {
     const all = listed(grant(['ludy.read', 'ludy.engage.write', 'ludy.ads.draft'])).filter((t) => t.name in TOOLS);
-    expect(all.length).toBe(32);
+    expect(all.length).toBe(35);
     for (const tool of all) {
       const twin = ENGAGE_PROPOSALS.find((p) => p.command === TOOLS[tool.name]);
       expect(tool.writeScope, tool.name).toBe(twin?.scope);
@@ -99,6 +102,9 @@ describe('the Engage proposal tools (#3863)', () => {
     expect(module('ludy_whatsapp_template_send')).toBe('crm');
     expect(module('ludy_email_campaign_schedule')).toBe('email');
     expect(module('ludy_email_contact_invite')).toBe('email');
+    expect(module('ludy_email_sequence_draft_propose')).toBe('email');
+    expect(module('ludy_email_sequence_pause')).toBe('email');
+    expect(module('ludy_email_campaign_pause')).toBe('email');
     for (const tool of ADS_TOOLS) expect(module(tool), tool).toBe('ads');
     expect(module('ludy_post_submit')).toBe('social');
     expect(module('ludy_ads_pause_all')).toBe('ads');
@@ -243,5 +249,104 @@ describe('the default booking event type proposal tool (#8207)', () => {
       expect(listed(actor).some((t) => t.name === 'ludy_booking_type_create')).toBe(false);
     }
     expect(tool()).toBeDefined();
+  });
+});
+
+describe('the Email sequence draft-proposal and safety-pause tools (#10763)', () => {
+  const topicId = '00000000-0000-4000-8000-000000000010';
+  const id = '00000000-0000-4000-8000-000000000011';
+  const validDraftArgs = {
+    name: 'Chào mừng khách mới',
+    topicId,
+    steps: [
+      {
+        stepOrder: 1,
+        delayHours: 0,
+        locale: 'vi' as const,
+        subject: 'Chào mừng bạn',
+        blocks: [{ type: 'text' as const, text: 'Xin chào {{first_name}}' }],
+      },
+    ],
+  };
+
+  it('ludy_email_sequence_draft_propose enforces strict schema, contiguous stepOrder, lint safety, and <= 7500-char steps cap before calling runtime.execute', async () => {
+    const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === 'ludy_email_sequence_draft_propose');
+    expect(tool).toBeDefined();
+    expect(tool?.argsSchema.safeParse(validDraftArgs).success).toBe(true);
+    // Rejects aiDrafted smuggling, idempotencyKey smuggling, non-contiguous steps, unsafe URLs, and oversized steps JSON.
+    const oversizedSteps = [
+      {
+        stepOrder: 1,
+        delayHours: 0,
+        locale: 'vi' as const,
+        subject: 'Dài quá mức',
+        blocks: Array.from({ length: 20 }, () => ({ type: 'text' as const, text: 'a'.repeat(400) })),
+      },
+    ];
+    for (const bad of [
+      { ...validDraftArgs, aiDrafted: false },
+      { ...validDraftArgs, idempotencyKey: id },
+      { ...validDraftArgs, status: 'active' },
+      { ...validDraftArgs, steps: [{ ...validDraftArgs.steps[0]!, stepOrder: 2 }] },
+      { ...validDraftArgs, steps: [validDraftArgs.steps[0]!, { ...validDraftArgs.steps[0]!, stepOrder: 1 }] },
+      {
+        ...validDraftArgs,
+        steps: [
+          {
+            ...validDraftArgs.steps[0]!,
+            blocks: [
+              { type: 'text' as const, text: 'Xin chào' },
+              { type: 'button' as const, label: 'Xem', url: 'javascript:alert(1)' },
+            ],
+          },
+        ],
+      },
+      {
+        ...validDraftArgs,
+        steps: [
+          {
+            ...validDraftArgs.steps[0]!,
+            blocks: [
+              { type: 'text' as const, text: 'Xin chào' },
+              { type: 'image' as const, url: 'data:image/svg+xml,<svg/>', alt: 'x' },
+            ],
+          },
+        ],
+      },
+      { ...validDraftArgs, steps: oversizedSteps },
+    ]) {
+      expect(tool?.argsSchema.safeParse(bad).success, JSON.stringify(bad).slice(0, 120)).toBe(false);
+    }
+
+    // Calling read() directly with invalid steps fails 422 before hitting runtime.execute.
+    calls.length = 0;
+    await expect(tool?.read({ ...validDraftArgs, steps: oversizedSteps })).rejects.toMatchObject({ code: 'SEQUENCE_STEPS_TOO_LARGE', status: 422 });
+    expect(calls).toHaveLength(0);
+
+    expect(await tool?.read(validDraftArgs)).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+    expect(calls).toEqual([{ name: 'email.sequence.create_approved', input: { payload: validDraftArgs } }]);
+  });
+
+  it('ludy_email_sequence_pause and ludy_email_campaign_pause take only id and are offered solely to company ludy.engage.write grants', async () => {
+    for (const [toolName, command] of [
+      ['ludy_email_sequence_pause', 'email.sequence.pause_approved'],
+      ['ludy_email_campaign_pause', 'email.campaign.pause_approved'],
+    ] as const) {
+      const tool = listed(grant(['ludy.read', 'ludy.engage.write'])).find((t) => t.name === toolName);
+      expect(tool, toolName).toBeDefined();
+      expect(tool?.argsSchema.safeParse({ id }).success, toolName).toBe(true);
+      for (const bad of [{}, { id: 'not-a-uuid' }, { id, status: 'paused' }, { id, idempotencyKey: id }]) {
+        expect(tool?.argsSchema.safeParse(bad).success, `${toolName} ${JSON.stringify(bad)}`).toBe(false);
+      }
+      calls.length = 0;
+      expect(await tool?.read({ id })).toEqual({ proposalId: '00000000-0000-4000-8000-0000000000aa', status: 'pending' });
+      expect(calls).toEqual([{ name: command, input: { payload: { id } } }]);
+      for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+        expect(listed(actor).some((t) => t.name === toolName), toolName).toBe(false);
+      }
+    }
+    for (const actor of [grant(['ludy.read']), grant(['ludy.read', 'ludy.engage.write'], 'member'), grant(['ludy.read', 'ludy.ads.draft'])]) {
+      expect(listed(actor).some((t) => t.name === 'ludy_email_sequence_draft_propose')).toBe(false);
+    }
   });
 });
