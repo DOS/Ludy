@@ -37,24 +37,104 @@ import { ROLES, userOf } from './transcript.ts';
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
 // The day the meeting was held, in Vietnam.
 const HELD_ON = sql`(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
+// Complete Unicode Cc (excluding NUL, forbidden in PG text), Cf, and White_Space ranges so SQL
+// blank-row filtering is in exact parity with JS clean() on every valid PostgreSQL UTF-8 string.
+const SQL_BLANK_ONLY_PATTERN =
+  '^[\u0001-\u0020\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890-\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF\uFFF9-\uFFFB\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0001}\u{E0020}-\u{E007F}]*$';
+const nonBlankDecisionTextSql = sql`(d.value #>> '{}') !~ ${SQL_BLANK_ONLY_PATTERN}`;
 // Requires at least one published decision that is a non-blank string, matching queryDecisionRows.
 const hasNonBlankDecisionSql = sql`EXISTS (
   SELECT 1 FROM pg_catalog.jsonb_array_elements(r.decisions) AS d(value)
   WHERE pg_catalog.jsonb_typeof(d.value) = 'string'
-    AND (d.value #>> '{}') !~ '^[[:space:]]*$'
+    AND ${nonBlankDecisionTextSql}
 )`;
 
-const clean = (value: unknown): string | null => {
-  if (typeof value !== 'string') return null;
-  const text = value.replace(/\s+/gu, ' ').trim();
-  return text === '' ? null : Array.from(text).slice(0, DECISION_TEXT_MAX).join('');
-};
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
 
-const wordsOf = (q: string | undefined): string[] => Array.from(new Set((q ?? '').split(/\s+/u).filter((w) => w !== ''))).slice(0, DECISIONS_WORDS_MAX);
+// Matches any valid UTF-16 surrogate pair (preserved) or any lone high/low surrogate (stripped).
+const SURROGATE_RE = /[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g;
+// Replaces line/tab breaks (including C1 NEL and Unicode line/paragraph separators) with ASCII space before stripping
+// remaining \p{Cc} characters so adjacent words never merge.
+const LINE_BREAK_OR_TAB_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/g;
+// Strips C0/C1 control characters (\p{Cc}) and Unicode format characters (\p{Cf}: ZWSP, BOM, bidi, soft hyphen).
+const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function unpackLookup(resolved: unknown): { status: string; value: unknown } {
+  if (!isRecord(resolved) || typeof resolved.status !== 'string') {
+    return { status: 'error', value: undefined };
+  }
+  return { status: resolved.status, value: resolved.value };
+}
+
+function isModuleOffOrForbidden(error: unknown): boolean {
+  return error instanceof DomainError && (error.code === 'FORBIDDEN' || error.code === 'MODULE_OFF');
+}
+
+function isValidDate(value: Date): boolean {
+  if (!(value instanceof Date)) return false;
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+/** Deterministic clock helper compatible with both CommandContext and QueryContext callers. */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return ctx.now instanceof Date && isValidDate(ctx.now) ? ctx.now : new Date();
+}
+
+function stripLoneSurrogates(value: string): string {
+  return value.replace(SURROGATE_RE, (match) => (match.length === 2 ? match : ''));
+}
+
+function sanitizeText(value: string): string {
+  return stripLoneSurrogates(value)
+    .replace(LINE_BREAK_OR_TAB_RE, ' ')
+    .replace(CONTROL_OR_FORMAT_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+// Truncates to at most `max` UTF-16 code units without splitting a surrogate pair, matching Zod's z.string().max().
+function sliceUtf16Safe(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  const prev = text.charCodeAt(end - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+export function clean(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = sanitizeText(value);
+  return text === '' ? null : sliceUtf16Safe(text, DECISION_TEXT_MAX);
+}
+
+export function wordsOf(q: string | undefined): string[] {
+  if (typeof q !== 'string' || q === '') return [];
+  const normalized = sanitizeText(q);
+  if (normalized === '') return [];
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const token of normalized.split(' ')) {
+    if (token === '') continue;
+    const key = token.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    words.push(token);
+    if (words.length >= DECISIONS_WORDS_MAX) break;
+  }
+  return words;
+}
 // The link ids read before they are named: a target the caller cannot resolve (private, deleted, module off) must not use up one of the DECISIONS_LINKS_MAX places of one they can (#7571).
 const LINKS_READ = 50;
 
-interface DecisionRow {
+export interface DecisionRow {
   meeting_id: string;
   title: string;
   held_at: Date | string;
@@ -95,9 +175,10 @@ interface ScopeInput {
   to?: string | undefined;
 }
 
-function liveFilter(): RawBuilder<unknown> {
+function liveFilter(now: Date): RawBuilder<unknown> {
   // A meeting past its text date is gone for every reader; the nightly purge may not have run yet.
-  const today = vnDay(new Date());
+  const safeNow = isValidDate(now) ? now : new Date();
+  const today = vnDay(safeNow);
   return sql`(m.text_retention_date IS NULL OR m.text_retention_date > ${today}::date)`;
 }
 
@@ -111,32 +192,40 @@ async function canReadFilterTargets(
   if (input.dealId !== undefined) {
     const dealId = input.dealId.toLowerCase();
     try {
-      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
-        dealIds: [dealId],
-      });
-      if (resolved.status === 'ok') {
-        if (!resolved.value.some((d) => d.id.toLowerCase() === dealId)) return false;
-      } else if (resolved.status !== 'not_installed') {
+      const { status, value } = unpackLookup(
+        await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
+          dealIds: [dealId],
+        }),
+      );
+      if (status === 'ok') {
+        if (!Array.isArray(value) || !value.some((d) => isRecord(d) && typeof d.id === 'string' && d.id.toLowerCase() === dealId)) {
+          return false;
+        }
+      } else if (status !== 'not_installed') {
         return false;
       }
     } catch (error: unknown) {
-      if (error instanceof DomainError && error.code === 'FORBIDDEN') return false;
+      if (isModuleOffOrForbidden(error)) return false;
       throw error;
     }
   }
   if (input.projectId !== undefined) {
     const projectId = input.projectId.toLowerCase();
     try {
-      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', {
-        projectIds: [projectId],
-      });
-      if (resolved.status === 'ok') {
-        if (!resolved.value.some((p) => p.id.toLowerCase() === projectId)) return false;
-      } else if (resolved.status !== 'not_installed') {
+      const { status, value } = unpackLookup(
+        await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', {
+          projectIds: [projectId],
+        }),
+      );
+      if (status === 'ok') {
+        if (!Array.isArray(value) || !value.some((p) => isRecord(p) && typeof p.id === 'string' && p.id.toLowerCase() === projectId)) {
+          return false;
+        }
+      } else if (status !== 'not_installed') {
         return false;
       }
     } catch (error: unknown) {
-      if (error instanceof DomainError && error.code === 'FORBIDDEN') return false;
+      if (isModuleOffOrForbidden(error)) return false;
       throw error;
     }
   }
@@ -160,19 +249,44 @@ function scopeConditions(input: ScopeInput): RawBuilder<unknown>[] {
   return conditions;
 }
 
-function toDecisionRows(rawRows: ReadonlyArray<DecisionRow>): DecisionRegisterRow[] {
+function formatHeldAt(value: unknown): string | null {
+  if (value instanceof Date) {
+    return isValidDate(value) ? value.toISOString() : null;
+  }
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const parsed = new Date(value);
+  return isValidDate(parsed) ? parsed.toISOString() : null;
+}
+
+function parsePosition(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 1 ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/u.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+
+export function toDecisionRows(rawRows: ReadonlyArray<DecisionRow>): DecisionRegisterRow[] {
   const rows: DecisionRegisterRow[] = [];
   for (const r of rawRows) {
     const text = clean(r.text);
-    // A line that is only spaces is no decision; it is dropped from this page (never counted as a row).
+    // A line that is only spaces or invisible characters is no decision; it is dropped from this page (never counted as a row).
     if (text === null) continue;
+    const heldAt = formatHeldAt(r.held_at);
+    const position = parsePosition(r.position);
+    if (heldAt === null || position === null) continue;
     rows.push({
       meetingId: r.meeting_id,
       meetingTitle: r.title,
-      heldAt: new Date(r.held_at).toISOString(),
+      heldAt,
       heldOn: r.held_on,
       seriesId: r.series_id,
-      position: Number(r.position),
+      position,
       text,
     });
   }
@@ -209,7 +323,7 @@ async function queryDecisionRows(
       AND r.stage = 'published'
       AND pg_catalog.jsonb_array_length(r.decisions) > 0
       AND pg_catalog.jsonb_typeof(d.value) = 'string'
-      AND (d.value #>> '{}') !~ '^[[:space:]]*$'
+      AND ${nonBlankDecisionTextSql}
       AND ${live}
       ${filters}
     ORDER BY ${HELD_AT} DESC, m.id DESC, d.ord ASC
@@ -227,7 +341,7 @@ export const decisionRegisterList = defineQuery({
     userOf(ctx.actor);
     const limit = input.limit ?? DECISIONS_PAGE_DEFAULT;
     const offset = input.offset ?? 0;
-    const live = liveFilter();
+    const live = liveFilter(clockNow(ctx));
     const conditions = scopeConditions(input);
     const targetsReadable = await canReadFilterTargets(ctx, input);
 
@@ -235,6 +349,14 @@ export const decisionRegisterList = defineQuery({
     const { rawCount, rows } = targetsReadable
       ? await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset)
       : { rawCount: 0, rows: [] };
+    // Compute pagination from post-clean rows so invisible-only trailing rows never trigger false next pages.
+    // When SQL filled limit + 1 but toDecisionRows dropped >= 1 row (corrupt timestamp/position or invisible text),
+    // run one bounded lookahead probe past offset + rawCount so genuine later rows are never silently hidden.
+    let hasNext = rows.length > limit;
+    if (!hasNext && targetsReadable && rawCount > limit) {
+      const probe = await queryDecisionRows(ctx, live, conditions, input.q, limit + 1, offset + rawCount);
+      hasNext = probe.rows.length > 0 || probe.rawCount > limit;
+    }
     const pageRows = rows.slice(0, limit);
 
     // The series the caller can filter by: those of the meetings they read with published decisions, named by the newest of those meetings (a series has no name of its own).
@@ -284,21 +406,37 @@ export const decisionRegisterList = defineQuery({
     let dealOptions: Array<{ id: string; name: string }> = [];
     if (readDeals.length > 0) {
       try {
-        const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals });
-        if (resolved.status === 'ok') {
-          const byId = new Map(resolved.value.map((d) => [d.id.toLowerCase(), d]));
-          dealOptions = readDeals
-            .flatMap((id) => {
-              const deal = byId.get(id.toLowerCase());
-              if (!deal) return [];
-              const partyName = deal.partyName.trim();
-              return [{ id, name: partyName !== '' ? `${deal.title} (${partyName})` : deal.title }];
-            })
-            .slice(0, DECISIONS_LINKS_MAX);
-          deals = dealOptions.map((d) => d.id);
+        const { status, value } = unpackLookup(
+          await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals }),
+        );
+        if (status === 'ok') {
+          if (Array.isArray(value)) {
+            const byId = new Map<string, { title: string; partyName: string }>();
+            for (const entry of value) {
+              if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.title !== 'string') continue;
+              const title = sanitizeText(entry.title);
+              if (title === '') continue;
+              const partyName = typeof entry.partyName === 'string' ? sanitizeText(entry.partyName) : '';
+              byId.set(entry.id.toLowerCase(), { title, partyName });
+            }
+            dealOptions = readDeals
+              .flatMap((id) => {
+                const deal = byId.get(id.toLowerCase());
+                if (!deal) return [];
+                return [{ id, name: deal.partyName !== '' ? `${deal.title} (${deal.partyName})` : deal.title }];
+              })
+              .slice(0, DECISIONS_LINKS_MAX);
+            deals = dealOptions.map((d) => d.id);
+          } else {
+            dealOptions = [];
+            deals = [];
+          }
+        } else if (status !== 'not_installed') {
+          dealOptions = [];
+          deals = [];
         }
       } catch (error: unknown) {
-        if (error instanceof DomainError && error.code === 'FORBIDDEN') {
+        if (isModuleOffOrForbidden(error)) {
           dealOptions = [];
           deals = [];
         } else {
@@ -310,19 +448,35 @@ export const decisionRegisterList = defineQuery({
     let projectOptions: Array<{ id: string; name: string }> = [];
     if (readProjects.length > 0) {
       try {
-        const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects });
-        if (resolved.status === 'ok') {
-          const byId = new Map(resolved.value.map((p) => [p.id.toLowerCase(), p]));
-          projectOptions = readProjects
-            .flatMap((id) => {
-              const project = byId.get(id.toLowerCase());
-              return project ? [{ id, name: project.name }] : [];
-            })
-            .slice(0, DECISIONS_LINKS_MAX);
-          projects = projectOptions.map((p) => p.id);
+        const { status, value } = unpackLookup(
+          await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects }),
+        );
+        if (status === 'ok') {
+          if (Array.isArray(value)) {
+            const byId = new Map<string, { name: string }>();
+            for (const entry of value) {
+              if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.name !== 'string') continue;
+              const name = sanitizeText(entry.name);
+              if (name === '') continue;
+              byId.set(entry.id.toLowerCase(), { name });
+            }
+            projectOptions = readProjects
+              .flatMap((id) => {
+                const project = byId.get(id.toLowerCase());
+                return project ? [{ id, name: project.name }] : [];
+              })
+              .slice(0, DECISIONS_LINKS_MAX);
+            projects = projectOptions.map((p) => p.id);
+          } else {
+            projectOptions = [];
+            projects = [];
+          }
+        } else if (status !== 'not_installed') {
+          projectOptions = [];
+          projects = [];
         }
       } catch (error: unknown) {
-        if (error instanceof DomainError && error.code === 'FORBIDDEN') {
+        if (isModuleOffOrForbidden(error)) {
           projectOptions = [];
           projects = [];
         } else {
@@ -334,9 +488,9 @@ export const decisionRegisterList = defineQuery({
     return zDecisionRegister.parse({
       rows: pageRows,
       // A page past the offset cap cannot be asked for, so the last reachable page says there is no next one.
-      hasMore: rawCount > limit && offset + limit <= DECISIONS_OFFSET_MAX,
+      hasMore: hasNext && offset + limit <= DECISIONS_OFFSET_MAX,
       // More match than the pages reach: the screen says to narrow the filters instead of stopping with no word (#7574).
-      ...(rawCount > limit && offset + limit > DECISIONS_OFFSET_MAX ? { capped: true as const } : {}),
+      ...(hasNext && offset + limit > DECISIONS_OFFSET_MAX ? { capped: true as const } : {}),
       series: series.rows.map((s) => ({ seriesId: s.series_id, title: s.title, meetings: Number(s.meetings) })),
       ...(rowSeries.length > 0 ? { rowSeries: rowSeries.map((s) => ({ seriesId: s.series_id, title: s.title, meetings: Number(s.meetings) })) } : {}),
       deals,
@@ -347,8 +501,32 @@ export const decisionRegisterList = defineQuery({
   },
 });
 
-function pickDecisionLines(found: ReadonlyArray<DecisionRegisterRow>, words: readonly string[]): DecisionRegisterRow[] {
-  const ranked = found.map((row, order) => ({ row, order, rank: askRank(row.text, words) })).sort((a, b) => b.rank - a.rank || a.order - b.order);
+function compareFiniteAsc(a: number, b: number): number {
+  const aFinite = Number.isFinite(a);
+  const bFinite = Number.isFinite(b);
+  if (!aFinite && !bFinite) return 0;
+  if (!aFinite) return 1;
+  if (!bFinite) return -1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareFiniteDesc(a: number, b: number): number {
+  const aFinite = Number.isFinite(a);
+  const bFinite = Number.isFinite(b);
+  if (!aFinite && !bFinite) return 0;
+  if (!aFinite) return 1;
+  if (!bFinite) return -1;
+  return a > b ? -1 : a < b ? 1 : 0;
+}
+
+export function pickDecisionLines(
+  found: ReadonlyArray<DecisionRegisterRow>,
+  words: readonly string[],
+  rankFn: (text: string, terms: readonly string[]) => number = askRank,
+): DecisionRegisterRow[] {
+  const ranked = found
+    .map((row, order) => ({ row, order, rank: rankFn(row.text, words) }))
+    .sort((a, b) => compareFiniteDesc(a.rank, b.rank) || compareFiniteAsc(a.order, b.order));
   const meetings = new Set<string>();
   const picked: DecisionRegisterRow[] = [];
   for (const { row } of ranked) {
@@ -360,7 +538,7 @@ function pickDecisionLines(found: ReadonlyArray<DecisionRegisterRow>, words: rea
   return picked;
 }
 
-function balanceDecisionLines(rows: ReadonlyArray<DecisionRegisterRow>): DecisionRegisterRow[] {
+export function balanceDecisionLines(rows: ReadonlyArray<DecisionRegisterRow>): DecisionRegisterRow[] {
   const byMeeting = new Map<string, DecisionRegisterRow[]>();
   for (const row of rows) {
     let list = byMeeting.get(row.meetingId);
@@ -388,7 +566,30 @@ function balanceDecisionLines(rows: ReadonlyArray<DecisionRegisterRow>): Decisio
     round += 1;
   }
   const meetingOrder = new Map([...byMeeting.keys()].map((id, i) => [id, i]));
-  return picked.sort((a, b) => (meetingOrder.get(a.meetingId) ?? 0) - (meetingOrder.get(b.meetingId) ?? 0) || a.position - b.position);
+  return picked
+    .map((row, order) => ({ row, order }))
+    .sort(
+      (a, b) =>
+        compareFiniteAsc(meetingOrder.get(a.row.meetingId) ?? Number.POSITIVE_INFINITY, meetingOrder.get(b.row.meetingId) ?? Number.POSITIVE_INFINITY) ||
+        compareFiniteAsc(a.row.position, b.row.position) ||
+        compareFiniteAsc(a.order, b.order),
+    )
+    .map(({ row }) => row);
+}
+
+function sanitizeKeywords(words: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of words) {
+    if (typeof raw !== 'string') continue;
+    const cleaned = sanitizeText(raw);
+    if (cleaned === '') continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(cleaned);
+  }
+  return unique;
 }
 
 /**
@@ -400,8 +601,12 @@ export async function collectKeywordDecisionLines(
   words: readonly string[],
   fetchPass: (q: string, limit: number) => Promise<ReadonlyArray<DecisionRegisterRow>>,
 ): Promise<DecisionRegisterRow[]> {
-  const queries = askQueries(words);
-  const passes = queries.length > 0 ? queries : [words.join(' ')];
+  const sanitizedWords = sanitizeKeywords(words);
+  if (sanitizedWords.length === 0) return [];
+  const queries = askQueries(sanitizedWords);
+  const fallback = sanitizedWords.join(' ').trim();
+  const passes = queries.length > 0 ? queries : fallback !== '' ? [fallback] : [];
+  if (passes.length === 0) return [];
   const found = new Map<string, DecisionRegisterRow>();
   for (const [index, q] of passes.entries()) {
     if (index === 1 && found.size >= ASK_LINES_MAX) break;
@@ -411,7 +616,7 @@ export async function collectKeywordDecisionLines(
       if (!found.has(key)) found.set(key, row);
     }
   }
-  return pickDecisionLines([...found.values()], words);
+  return pickDecisionLines([...found.values()], sanitizedWords);
 }
 
 // The published decisions a question reads, under the caller's own row security: sensitive read (the question is hashed into its audit row, never kept).
@@ -425,7 +630,7 @@ export const decisionAskLines = defineQuery({
     if (!(await canReadFilterTargets(ctx, input))) {
       return zDecisionAskLines.parse({ lines: [] });
     }
-    const live = liveFilter();
+    const live = liveFilter(clockNow(ctx));
     const conditions = scopeConditions(input);
     const words = askKeywords(input.question);
     if (words.length > 0) {
@@ -459,7 +664,7 @@ export const decisionAskLines = defineQuery({
         JOIN ludy_meetings.meeting_result r ON r.org_id = ${ctx.orgId}::uuid AND r.meeting_id = cm.id AND r.stage = 'published'
         CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(r.decisions) WITH ORDINALITY AS d(value, ord)
         WHERE pg_catalog.jsonb_typeof(d.value) = 'string'
-          AND (d.value #>> '{}') !~ '^[[:space:]]*$'
+          AND ${nonBlankDecisionTextSql}
       )
       SELECT meeting_id, title, held_at, held_on, series_id, position, text
       FROM ranked
