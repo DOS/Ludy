@@ -288,7 +288,7 @@ export async function copyOrganizationText(text: string, env?: CopyEnv): Promise
     typeof document.body.appendChild === 'function'
       ? () => {
           const previousActive = document.activeElement as
-            | (Element & { focus?: (() => void) | undefined; isConnected?: boolean | undefined })
+            | (Element & { focus?: ((options?: FocusOptions) => void) | undefined; isConnected?: boolean | undefined })
             | null
             | undefined;
           const area = document.createElement('textarea');
@@ -305,7 +305,7 @@ export async function copyOrganizationText(text: string, env?: CopyEnv): Promise
           try {
             document.body.appendChild(area);
             appended = true;
-            if (typeof area.focus === 'function') area.focus();
+            if (typeof area.focus === 'function') area.focus({ preventScroll: true });
             if (typeof area.select === 'function') area.select();
             return typeof document.execCommand === 'function' && document.execCommand('copy') === true;
           } finally {
@@ -329,7 +329,7 @@ export async function copyOrganizationText(text: string, env?: CopyEnv): Promise
               typeof previousActive.focus === 'function'
             ) {
               try {
-                previousActive.focus();
+                previousActive.focus({ preventScroll: true });
               } catch {
                 // Ignore focus restoration errors on detached or non-focusable elements.
               }

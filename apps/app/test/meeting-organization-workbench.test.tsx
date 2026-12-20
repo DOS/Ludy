@@ -459,8 +459,13 @@ describe('meeting-organization-workbench hardening regressions (#10744)', () => 
     expect(sanitizeOrganizationInline(123 as unknown as string)).toBe('');
 
     // NFD and NFC Vietnamese items deduplicate cleanly into a single NFC line.
-    const summary = formatLinkedContextSummary('Lie\u0302n ke\u0302\u0301t', [
-      { kindLabel: 'Lie\u0302n he\u0323', displayName: 'Co\u0302ng ty Hoa\u0300ng Ha\u0300' },
+    const headingNfd = 'Liên kết'.normalize('NFD');
+    const kindNfd = 'Liên hệ'.normalize('NFD');
+    const nameNfd = 'Công ty Hoàng Hà'.normalize('NFD');
+    expect(kindNfd).not.toBe('Liên hệ');
+    expect(nameNfd).not.toBe('Công ty Hoàng Hà');
+    const summary = formatLinkedContextSummary(headingNfd, [
+      { kindLabel: kindNfd, displayName: nameNfd },
       { kindLabel: 'Liên hệ', displayName: 'Công ty Hoàng Hà' },
       { kindLabel: 'Dự án', displayName: '\u200B\uFEFF\u202E\uD800' },
       { kindLabel: 'Cơ hội', displayName: `Gói A\u2028Q4\u0085${DEAL_1}` },
