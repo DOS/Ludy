@@ -239,19 +239,33 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     cache.current.clear();
   });
 
-  it('validates decimal money strings and computes pre-submit duplicate counts cleanly', () => {
-    expect(normalizeStaffExpenseAmount('1,250,000')).toBe('1250000');
-    expect(normalizeStaffExpenseAmount('1.250.000')).toBe('1250000');
-    expect(normalizeStaffExpenseAmount('1.250.000,50')).toBe('1250000.50');
-    expect(normalizeStaffExpenseAmount(' 450 000.50 ')).toBe('450000.50');
-    expect(normalizeStaffExpenseAmount('1250,50')).toBe('1250.50');
-    expect(isValidPositiveStaffExpenseMoney('250000')).toBe(true);
-    expect(isValidPositiveStaffExpenseMoney('1,250,000')).toBe(true);
-    expect(isValidPositiveStaffExpenseMoney('0')).toBe(false);
-    expect(isValidPositiveStaffExpenseMoney('-1000')).toBe(false);
-    expect(isValidPositiveStaffExpenseMoney('100abc')).toBe(false);
-    expect(isValidPositiveStaffExpenseMoney('1..200')).toBe(false);
-    expect(isValidPositiveStaffExpenseMoney('abc')).toBe(false);
+  it('validates locale-strict decimal money strings and computes pre-submit duplicate counts cleanly', () => {
+    // Vietnamese locale: '.' for thousands grouping, ',' for decimals
+    expect(normalizeStaffExpenseAmount('1.250.000', 'vi')).toBe('1250000');
+    expect(normalizeStaffExpenseAmount('150.000', 'vi')).toBe('150000');
+    expect(normalizeStaffExpenseAmount('1.250.000,50', 'vi')).toBe('1250000.50');
+    expect(normalizeStaffExpenseAmount('1250,50', 'vi')).toBe('1250.50');
+    expect(isValidPositiveStaffExpenseMoney('250000', 'vi')).toBe(true);
+    expect(isValidPositiveStaffExpenseMoney('150.000', 'vi')).toBe(true);
+    // Reject ambiguous English-formatted decimals in VI locale (prevents 1000x discrepancy)
+    expect(isValidPositiveStaffExpenseMoney('1.50', 'vi')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('1,250,000', 'vi')).toBe(false);
+
+    // English locale: ',' for thousands grouping, '.' for decimals
+    expect(normalizeStaffExpenseAmount('1,250,000', 'en')).toBe('1250000');
+    expect(normalizeStaffExpenseAmount(' 450 000.50 ', 'en')).toBe('450000.50');
+    expect(normalizeStaffExpenseAmount('1,250,000.50', 'en')).toBe('1250000.50');
+    expect(isValidPositiveStaffExpenseMoney('1,250,000', 'en')).toBe(true);
+    // Reject ambiguous Vietnamese-formatted decimals in EN locale
+    expect(isValidPositiveStaffExpenseMoney('1,50', 'en')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('1.250.000', 'en')).toBe(false);
+
+    // Reject zero, negative, and malformed values in both locales
+    expect(isValidPositiveStaffExpenseMoney('0', 'vi')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('-1000', 'vi')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('100abc', 'en')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('1..200', 'vi')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('abc', 'vi')).toBe(false);
 
     const existing: HrStaffExpenseView[] = [
       makeClaim({ id: '00000000-0000-7000-8000-000000000011', status: 'submitted' }),
@@ -282,6 +296,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
           receiptSha256: null,
         },
         existing,
+        'en',
       ),
     ).toBe(1);
 

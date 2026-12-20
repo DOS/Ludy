@@ -30,11 +30,10 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, LoadError } from './ui.tsx';
 import { normalizeStaffExpenseAmount } from './hr-self-staff-expenses-card.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -57,11 +56,12 @@ const EXPENSE_STATUS_BADGE: Record<
 
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
-const normalizeMoneyString = (raw: string) => normalizeStaffExpenseAmount(raw);
+const normalizeMoneyString = (raw: string, locale: 'vi' | 'en' = 'vi') =>
+  normalizeStaffExpenseAmount(raw, locale);
 
-function isPositiveMoney(raw: string): boolean {
-  const cleaned = normalizeMoneyString(raw);
-  if (!POSITIVE_MONEY_RE.test(cleaned)) return false;
+function isPositiveMoney(raw: string, locale: 'vi' | 'en' = 'vi'): boolean {
+  const cleaned = normalizeMoneyString(raw, locale);
+  if (!cleaned || !POSITIVE_MONEY_RE.test(cleaned)) return false;
   try {
     return money(cleaned).greaterThan(0);
   } catch {
@@ -69,9 +69,9 @@ function isPositiveMoney(raw: string): boolean {
   }
 }
 
-function isNonNegativeMoney(raw: string): boolean {
-  const cleaned = normalizeMoneyString(raw);
-  if (!NON_NEGATIVE_MONEY_RE.test(cleaned)) return false;
+function isNonNegativeMoney(raw: string, locale: 'vi' | 'en' = 'vi'): boolean {
+  const cleaned = normalizeMoneyString(raw, locale);
+  if (!cleaned || !NON_NEGATIVE_MONEY_RE.test(cleaned)) return false;
   try {
     return money(cleaned).greaterThanOrEqualTo(0);
   } catch {
@@ -217,8 +217,6 @@ export function HrStaffExpensesQueue({
   const tm = useTranslations('hrMy.stage39b');
   const f = useFormat();
   const locale = useLocale() === 'en' ? 'en' : 'vi';
-  const coworkerNames = useCoworkerNames();
-  const financeName = coworkerNames.finance;
 
   const [statusFilter, setStatusFilter] = useState<string>(mode === 'branch_self' ? 'submitted' : '');
   const [categoryFilter, setCategoryFilter] = useState<string>('');
@@ -503,12 +501,12 @@ export function HrStaffExpensesQueue({
         ...(legalEntityId ? { legalEntityId } : {}),
         workLocationId: activeWorkLocations.length > 0 && policyBranchId ? policyBranchId : null,
         category: policyCategory,
-        monthlySoftCapVnd: policyMonthlyCap.trim() ? normalizeMoneyString(policyMonthlyCap.trim()) : null,
+        monthlySoftCapVnd: policyMonthlyCap.trim() ? normalizeMoneyString(policyMonthlyCap, locale) : null,
         branchManagerMaxApproveVnd: policyBranchMaxApprove.trim()
-          ? normalizeMoneyString(policyBranchMaxApprove.trim())
+          ? normalizeMoneyString(policyBranchMaxApprove, locale)
           : null,
         vatInvoiceThresholdVnd: policyVatThreshold.trim()
-          ? normalizeMoneyString(policyVatThreshold.trim())
+          ? normalizeMoneyString(policyVatThreshold, locale)
           : HR_STAFF_EXPENSE_DEFAULT_VAT_THRESHOLD_VND,
         requireReceipt: policyRequireReceipt,
       }),
@@ -526,10 +524,24 @@ export function HrStaffExpensesQueue({
     },
   });
 
-  // In branch_self mode (/hr/my), fail closed silently for regular employees who do not manage a branch.
+  // In branch_self mode (/hr/my), fail closed silently for regular employees (403) or while loading,
+  // but surface transient network/server errors with retry so branch managers never silently lose their queue.
   if (mode === 'branch_self' && listOverride === undefined) {
     if (listQuery.error && isForbiddenQueryError(listQuery.error)) {
       return null;
+    }
+    if (listQuery.error) {
+      return (
+        <Card
+          id="hr-branch-staff-expenses-queue"
+          tabIndex={-1}
+          className="p-6 outline-none"
+          data-testid="hr-staff-expense-queue-error"
+        >
+          <h3 className="mb-2 text-base font-semibold">{t('title')}</h3>
+          <LoadError error={listQuery.error} refetch={listQuery.refetch} isFetching={listQuery.isFetching} />
+        </Card>
+      );
     }
     if (!listData) {
       return null;
@@ -542,10 +554,17 @@ export function HrStaffExpensesQueue({
     return errorMessage(err);
   };
 
+  const workLocationsLoading =
+    isOwnerOrAdmin &&
+    workLocationsOverride === undefined &&
+    listOverride === undefined &&
+    workLocationsQuery.isPending;
+
   const policyFormValid =
-    (!policyMonthlyCap.trim() || isPositiveMoney(policyMonthlyCap)) &&
-    (!policyBranchMaxApprove.trim() || isPositiveMoney(policyBranchMaxApprove)) &&
-    (!policyVatThreshold.trim() || isNonNegativeMoney(policyVatThreshold));
+    !workLocationsLoading &&
+    (!policyMonthlyCap.trim() || isPositiveMoney(policyMonthlyCap, locale)) &&
+    (!policyBranchMaxApprove.trim() || isPositiveMoney(policyBranchMaxApprove, locale)) &&
+    (!policyVatThreshold.trim() || isNonNegativeMoney(policyVatThreshold, locale));
 
   const handleSavePolicy = (e: FormEvent) => {
     e.preventDefault();
@@ -591,8 +610,8 @@ export function HrStaffExpensesQueue({
             data-testid="hr-staff-expense-ly-brief-btn"
           >
             {briefMut.isPending
-              ? t('lyBriefLoading', { finance: financeName })
-              : t('lyBriefBtn', { finance: financeName })}
+              ? t('lyBriefLoading')
+              : t('lyBriefBtn')}
           </Button>
 
           {isOwnerOrAdmin && (
@@ -638,17 +657,17 @@ export function HrStaffExpensesQueue({
         <div className="flex flex-wrap items-center gap-1.5" data-testid="hr-staff-expense-deterministic-strip">
           {duplicateCountInList > 0 && (
             <Badge variant="warning" data-testid="hr-staff-expense-strip-duplicate">
-              {t('checkBadgeDuplicate', { finance: financeName, count: duplicateCountInList })}
+              {t('checkBadgeDuplicate', { count: duplicateCountInList })}
             </Badge>
           )}
           {missingVatCountInList > 0 && (
             <Badge variant="warning" data-testid="hr-staff-expense-strip-missing-vat">
-              {t('checkBadgeMissingVat', { finance: financeName, count: missingVatCountInList })}
+              {t('checkBadgeMissingVat', { count: missingVatCountInList })}
             </Badge>
           )}
           {softCapAlertCheck && (
             <Badge variant="warning" data-testid="hr-staff-expense-soft-cap-badge">
-              {t('checkBadgeSoftCap', { finance: financeName, count: softCapAlertCheck.count })}
+              {t('checkBadgeSoftCap', { count: softCapAlertCheck.count })}
             </Badge>
           )}
         </div>
@@ -746,14 +765,14 @@ export function HrStaffExpensesQueue({
       {lyBrief && (
         <div
           role="region"
-          aria-label={t('lyBriefTitle', { finance: financeName })}
+          aria-label={t('lyBriefTitle')}
           className="mb-4 space-y-2 rounded-lg border border-border bg-muted/20 p-4"
           data-testid="hr-staff-expense-ly-brief"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-semibold text-foreground">
-                {t('lyBriefTitle', { finance: financeName })} ({lyBrief.month})
+                {t('lyBriefTitle')} ({lyBrief.month})
               </span>
               <Badge variant="proposal" data-testid="hr-staff-expense-ly-tainted-badge">
                 {t('lyBriefTaintedBadge')}
@@ -1066,8 +1085,11 @@ export function HrStaffExpensesQueue({
               payrollMonthValid &&
               lockedRunMonths.has(`${item.legalEntityId}:${payrollMonthTrimmed}`);
             const showEscalationNotice =
-              item.status === 'submitted' && item.exceedsBranchCap && !isOwnerOrAdmin;
-            const canApproveRow = item.canApprove && !showEscalationNotice;
+              item.status === 'submitted' &&
+              item.exceedsBranchCap &&
+              !item.canApprove &&
+              !isOwnerOrAdmin;
+            const canApproveRow = item.canApprove;
             const proposalHref =
               effectiveFinanceProposalId && slug
                 ? `/${encodeURIComponent(slug)}/inbox/${encodeURIComponent(effectiveFinanceProposalId)}`
@@ -1104,7 +1126,7 @@ export function HrStaffExpensesQueue({
                       </Badge>
                     )}
                     {item.ocrSuggested && (
-                      <Badge variant="outline">{t('ocrBadge', { finance: financeName })}</Badge>
+                      <Badge variant="outline">{t('ocrBadge')}</Badge>
                     )}
                     {effectiveSettlementMode === 'payroll_reimbursement' && effectiveSettlementMonth && (
                       <Badge variant="secondary" data-testid="hr-staff-expense-settled-badge">

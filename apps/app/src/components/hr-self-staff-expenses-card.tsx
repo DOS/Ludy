@@ -3,13 +3,14 @@
 // reimbursement submit, edit draft, cancel, OCR autofill, and tracker card for `/hr/my`.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_RECEIPT_OCR_ALLOWED_MIMES,
   HR_RECEIPT_OCR_MAX_BYTES,
   HR_STAFF_EXPENSE_CATEGORY_VALUES,
   HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND,
   HR_STAFF_EXPENSE_DEFAULT_VAT_THRESHOLD_VND,
+  HR_STAFF_EXPENSE_STATUS_VALUES,
   vietnamToday,
   type HrReceiptAttachmentMeta,
   type HrReceiptOcrAllowedMime,
@@ -33,7 +34,6 @@ import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
@@ -54,44 +54,41 @@ const EXPENSE_STATUS_BADGE: Record<
 
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
-export function normalizeStaffExpenseAmount(raw: string): string {
+export function normalizeStaffExpenseAmount(raw: string, locale: 'vi' | 'en' = 'vi'): string {
   const compact = raw.trim().replace(/\s+/g, '');
-  if (!compact || !/^[\d.,]+$/.test(compact)) return compact;
-  const hasComma = compact.includes(',');
-  const hasDot = compact.includes('.');
-  if (hasComma && hasDot) {
-    const lastComma = compact.lastIndexOf(',');
-    const lastDot = compact.lastIndexOf('.');
-    if (lastDot > lastComma) {
-      const stripped = compact.replaceAll(',', '');
-      return stripped.split('.').some((p) => p === '') ? compact : stripped;
-    }
-    const dotParts = compact.slice(0, lastComma).split('.');
-    const decPart = compact.slice(lastComma + 1);
-    if (dotParts.some((p) => p === '') || !/^\d{1,2}$/.test(decPart)) return compact;
-    return `${dotParts.join('')}.${decPart}`;
-  }
-  if (hasComma) {
-    const parts = compact.split(',');
-    if (parts.some((p) => p === '')) return compact;
-    if (parts.length > 2 || (parts.length === 2 && parts[1]?.length === 3)) {
-      return parts.join('');
-    }
-    return compact.replace(',', '.');
-  }
-  if (hasDot) {
-    const parts = compact.split('.');
-    if (parts.some((p) => p === '')) return compact;
-    if (parts.length > 2) {
-      return parts.join('');
+  if (!compact || !/^[\d.,]+$/.test(compact)) return '';
+
+  const groupSep = locale === 'vi' ? '.' : ',';
+  const decSep = locale === 'vi' ? ',' : '.';
+  const decParts = compact.split(decSep);
+  if (decParts.length > 2) return '';
+
+  const integerPart = decParts[0] ?? '';
+  const decimalPart = decParts[1];
+
+  if (!integerPart) return '';
+  if (integerPart.includes(groupSep)) {
+    const groups = integerPart.split(groupSep);
+    const first = groups[0] ?? '';
+    if (first.length === 0 || first.length > 3 || !/^\d+$/.test(first)) return '';
+    for (let i = 1; i < groups.length; i += 1) {
+      const grp = groups[i] ?? '';
+      if (grp.length !== 3 || !/^\d{3}$/.test(grp)) return '';
     }
   }
-  return compact;
+
+  const cleanInteger = integerPart.replaceAll(groupSep, '');
+  if (!/^\d+$/.test(cleanInteger)) return '';
+  if (decimalPart !== undefined) {
+    if (decimalPart.length === 0 || !/^\d{1,2}$/.test(decimalPart)) return '';
+    return `${cleanInteger}.${decimalPart}`;
+  }
+  return cleanInteger;
 }
 
-export function isValidPositiveStaffExpenseMoney(raw: string): boolean {
-  const cleaned = normalizeStaffExpenseAmount(raw);
-  if (!POSITIVE_MONEY_RE.test(cleaned)) return false;
+export function isValidPositiveStaffExpenseMoney(raw: string, locale: 'vi' | 'en' = 'vi'): boolean {
+  const cleaned = normalizeStaffExpenseAmount(raw, locale);
+  if (!cleaned || !POSITIVE_MONEY_RE.test(cleaned)) return false;
   try {
     return money(cleaned).greaterThan(0);
   } catch {
@@ -133,10 +130,11 @@ export function countSelfStaffExpenseDuplicateMatches(
     excludeClaimId?: string | null | undefined;
   },
   items: readonly HrStaffExpenseView[],
+  locale: 'vi' | 'en' = 'vi',
 ): number {
   const normInv = form.invoiceNumber.trim().toLowerCase();
   const normVendor = form.vendorName.trim().toLowerCase();
-  const cleanedAmount = normalizeStaffExpenseAmount(form.amount.trim());
+  const cleanedAmount = normalizeStaffExpenseAmount(form.amount, locale);
   let parsedAmount: ReturnType<typeof money> | null = null;
   if (POSITIVE_MONEY_RE.test(cleanedAmount)) {
     try {
@@ -172,19 +170,27 @@ export function countSelfStaffExpenseDuplicateMatches(
   return matchedIds.size;
 }
 
-function buildDuplicateProbeInput(form: {
-  linked: boolean;
-  vendorName: string;
-  invoiceNumber: string;
-  amount: string;
-  expenseOn: string;
-  receiptSha256: string | null;
-  excludeClaimId: string | null;
-}): HrSelfStaffExpenseDuplicateCheck | null {
+function buildDuplicateProbeInput(
+  form: {
+    linked: boolean;
+    vendorName: string;
+    invoiceNumber: string;
+    amount: string;
+    expenseOn: string;
+    receiptSha256: string | null;
+    excludeClaimId: string | null;
+  },
+  locale: 'vi' | 'en' = 'vi',
+): HrSelfStaffExpenseDuplicateCheck | null {
   if (!form.linked) return null;
   if (!LOCAL_DATE_RE.test(form.expenseOn)) return null;
-  const cleanedAmount = normalizeStaffExpenseAmount(form.amount.trim());
-  if (!isValidPositiveStaffExpenseMoney(cleanedAmount)) return null;
+  const cleanedAmount = normalizeStaffExpenseAmount(form.amount, locale);
+  if (!cleanedAmount || !POSITIVE_MONEY_RE.test(cleanedAmount)) return null;
+  try {
+    if (!money(cleanedAmount).greaterThan(0)) return null;
+  } catch {
+    return null;
+  }
   const trimmedInvoice = form.invoiceNumber.trim();
   const trimmedVendor = form.vendorName.trim();
   if (!trimmedInvoice && !trimmedVendor && !form.receiptSha256) return null;
@@ -253,12 +259,14 @@ export function HrSelfStaffExpensesCard({
   initialOcrResult = null,
 }: HrSelfStaffExpensesCardProps = {}) {
   const t = useTranslations('hrMy.stage39b');
+  const tFilter = useTranslations('hrEmployees.stage39bExpenses');
+  const locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
-  const coworkerNames = useCoworkerNames();
-  const financeName = coworkerNames.finance;
   const receiptInputId = useId();
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const formSessionRef = useRef(0);
 
+  const [listStatusFilter, setListStatusFilter] = useState<string>('');
   const [editingClaimId, setEditingClaimId] = useState<string | null>(null);
   const [category, setCategory] = useState<HrStaffExpenseCategoryValue>('transport_grab');
   const [expenseOn, setExpenseOn] = useState(() => vietnamToday());
@@ -293,7 +301,12 @@ export function HrSelfStaffExpensesCard({
   }, [vendorName, invoiceNumber, amount, expenseOn, receipt]);
 
   const listQuery = useQuery({
-    ...orpc.hr.self.staffExpense.list.queryOptions({ input: { limit: 100 } }),
+    ...orpc.hr.self.staffExpense.list.queryOptions({
+      input: {
+        ...(listStatusFilter ? { status: listStatusFilter as HrStaffExpenseStatusValue } : {}),
+        limit: 100,
+      },
+    }),
     enabled: dataOverride === undefined,
     ...ONCE,
   });
@@ -329,8 +342,8 @@ export function HrSelfStaffExpensesCard({
     [policies, category, effectiveWorkLocationId],
   );
 
-  const cleanedAmount = normalizeStaffExpenseAmount(amount.trim());
-  const amountValid = isValidPositiveStaffExpenseMoney(cleanedAmount);
+  const cleanedAmount = normalizeStaffExpenseAmount(amount, locale);
+  const amountValid = isValidPositiveStaffExpenseMoney(amount, locale);
   const dateValid = LOCAL_DATE_RE.test(expenseOn);
   const missingVatHint = useMemo(() => {
     if (hasVatInvoice || !amountValid) return false;
@@ -343,6 +356,7 @@ export function HrSelfStaffExpensesCard({
   }, [hasVatInvoice, amountValid, cleanedAmount, effectivePolicy.vatInvoiceThresholdVnd]);
 
   const resetForm = () => {
+    formSessionRef.current += 1;
     setEditingClaimId(null);
     setCategory('transport_grab');
     setExpenseOn(vietnamToday());
@@ -360,10 +374,11 @@ export function HrSelfStaffExpensesCard({
   };
 
   const startEditDraft = (item: HrStaffExpenseView) => {
+    formSessionRef.current += 1;
     setEditingClaimId(item.id);
     setCategory(item.category);
     setExpenseOn(item.expenseOn);
-    setAmount(item.amount);
+    setAmount(locale === 'vi' ? item.amount.replace('.', ',') : item.amount);
     setWorkLocationTouched(true);
     setWorkLocationId(item.workLocationId ?? '');
     setVendorName(item.vendorName ?? '');
@@ -379,7 +394,7 @@ export function HrSelfStaffExpensesCard({
   };
 
   const scanReceipt = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file }: { file: File; sessionId: number }) => {
       const mimeType = inferReceiptMimeType(file);
       if (!mimeType) {
         setOcrClientError({ kind: 'unsupported_file' });
@@ -402,7 +417,8 @@ export function HrSelfStaffExpensesCard({
         fileBase64,
       });
     },
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
+      if (vars.sessionId !== formSessionRef.current) return;
       if (!res) {
         setOcrResult(null);
         return;
@@ -415,13 +431,14 @@ export function HrSelfStaffExpensesCard({
         setOcrSuggested(true);
         setCategory(draft.category);
         if (draft.expenseOn) setExpenseOn(draft.expenseOn);
-        if (draft.amount) setAmount(draft.amount);
+        if (draft.amount) setAmount(locale === 'vi' ? draft.amount.replace('.', ',') : draft.amount);
         if (draft.vendorName) setVendorName(draft.vendorName);
         if (draft.invoiceNumber) setInvoiceNumber(draft.invoiceNumber);
         if (draft.description) setDescription(draft.description);
       }
     },
-    onError: (err) => {
+    onError: (err, vars) => {
+      if (vars.sessionId !== formSessionRef.current) return;
       setOcrResult(null);
       setOcrClientError({ kind: 'remote', error: err });
     },
@@ -516,17 +533,21 @@ export function HrSelfStaffExpensesCard({
       excludeClaimId: editingClaimId,
     },
     items,
+    locale,
   );
 
-  const probeInput = buildDuplicateProbeInput({
-    linked,
-    vendorName,
-    invoiceNumber,
-    amount,
-    expenseOn,
-    receiptSha256: receipt?.sha256 ?? null,
-    excludeClaimId: editingClaimId,
-  });
+  const probeInput = buildDuplicateProbeInput(
+    {
+      linked,
+      vendorName,
+      invoiceNumber,
+      amount,
+      expenseOn,
+      receiptSha256: receipt?.sha256 ?? null,
+      excludeClaimId: editingClaimId,
+    },
+    locale,
+  );
   const probeKey = probeInput ? JSON.stringify(probeInput) : '';
   const [debouncedProbe, setDebouncedProbe] = useState<HrSelfStaffExpenseDuplicateCheck | null>(probeInput);
 
@@ -566,19 +587,21 @@ export function HrSelfStaffExpensesCard({
     e.target.value = '';
     if (!file || scanReceipt.isPending) return;
     setOcrClientError(null);
-    scanReceipt.mutate(file);
+    scanReceipt.mutate({ file, sessionId: formSessionRef.current });
   };
 
-  const formBusy = submitExpense.isPending || updateDraft.isPending;
+  const formBusy = submitExpense.isPending || updateDraft.isPending || scanReceipt.isPending;
   const receiptRequiredMissing = effectivePolicy.requireReceipt && receipt === null;
   const canSaveForm = linked && dateValid && amountValid && !formBusy;
+  const canSubmitForm = canSaveForm && !receiptRequiredMissing;
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
-    if (!canSaveForm) return;
     if (editingClaimId) {
+      if (!canSaveForm) return;
       updateDraft.mutate();
     } else {
+      if (!canSubmitForm) return;
       submitExpense.mutate(false);
     }
   };
@@ -613,7 +636,7 @@ export function HrSelfStaffExpensesCard({
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-base font-semibold">{t('title')}</h2>
-          <p className="text-sm text-muted-foreground">{t('subtitle', { finance: financeName })}</p>
+          <p className="text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
         {linked && (
           <p className="text-xs text-muted-foreground tabular-nums" data-testid="hr-self-staff-expense-totals">
@@ -653,7 +676,7 @@ export function HrSelfStaffExpensesCard({
           <div className="rounded-lg border border-border bg-muted/30 p-3" data-testid="hr-staff-receipt-ocr-panel">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-sm font-medium text-foreground">{t('ocrTitle', { finance: financeName })}</p>
+                <p className="text-sm font-medium text-foreground">{t('ocrTitle')}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">{t('ocrNoticeHelp')}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -706,7 +729,7 @@ export function HrSelfStaffExpensesCard({
                 </span>
                 {ocrResult?.draft && (
                   <Badge variant="proposal" data-testid="hr-staff-receipt-tainted-badge">
-                    {t('ocrTaintedBadge', { finance: financeName })}
+                    {t('ocrTaintedBadge')}
                   </Badge>
                 )}
               </div>
@@ -714,7 +737,7 @@ export function HrSelfStaffExpensesCard({
             {ocrResult && (
               <p className="mt-1.5 text-xs text-muted-foreground" role="status" data-testid="hr-staff-receipt-ocr-status">
                 {ocrResult.draft?.ai.ok
-                  ? t('ocrAiUsedHelp', { finance: financeName })
+                  ? t('ocrAiUsedHelp')
                   : t('ocrDeterministicHelp')}
               </p>
             )}
@@ -761,7 +784,7 @@ export function HrSelfStaffExpensesCard({
                 id="staff-exp-amount"
                 inputMode="decimal"
                 value={amount}
-                onChange={(e) => setAmount(normalizeStaffExpenseAmount(e.target.value))}
+                onChange={(e) => setAmount(e.target.value.replace(/[^0-9.,\s]/g, ''))}
                 placeholder="150000"
                 required
                 className={PHONE_TARGET}
@@ -891,7 +914,7 @@ export function HrSelfStaffExpensesCard({
                 <Button
                   type="submit"
                   loading={submitExpense.isPending && submitExpense.variables === false}
-                  disabled={!canSaveForm}
+                  disabled={!canSubmitForm}
                   className={PHONE_TARGET}
                   data-testid="hr-self-staff-expense-submit"
                 >
@@ -934,7 +957,27 @@ export function HrSelfStaffExpensesCard({
       )}
 
       <div className="space-y-2">
-        <h3 className="text-sm font-medium">{t('myExpensesTitle')}</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">{t('myExpensesTitle')}</h3>
+          <div className={`flex items-center gap-2 ${PHONE_SELECT_TARGET}`}>
+            <Label htmlFor="self-staff-exp-status-filter" className="text-xs text-muted-foreground">
+              {tFilter('statusFilterLabel')}
+            </Label>
+            <NativeSelect
+              id="self-staff-exp-status-filter"
+              value={listStatusFilter}
+              onChange={(e) => setListStatusFilter(e.target.value)}
+              data-testid="hr-self-staff-expense-status-filter"
+            >
+              <NativeSelectOption value="">{tFilter('allStatuses')}</NativeSelectOption>
+              {HR_STAFF_EXPENSE_STATUS_VALUES.map((st) => (
+                <NativeSelectOption key={st} value={st}>
+                  {t(`statuses.${st}`)}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </div>
+        </div>
         {items.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t('myExpensesEmpty')}</p>
         ) : (
