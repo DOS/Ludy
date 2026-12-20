@@ -119,25 +119,28 @@ export function ContactDetailPage() {
   const urlTab: PartyDetailTab = isPartyDetailTab(routeSearch?.tab) ? routeSearch.tab : 'all';
 
   const [tab, setTab] = useState<PartyDetailTab>(urlTab);
+  const [syncKey, setSyncKey] = useState({ id: normalizedId, urlTab });
   const [editing, setEditing] = useState(false);
   const [createDealOpen, setCreateDealOpen] = useState(false);
   const [composerRequest, setComposerRequest] = useState<{ kind: CrmActivityKind; seq: number } | null>(null);
   const composerSeqRef = useRef(0);
 
-  useEffect(() => {
+  if (syncKey.id !== normalizedId || syncKey.urlTab !== urlTab) {
+    const idChanged = syncKey.id !== normalizedId;
+    setSyncKey({ id: normalizedId, urlTab });
     setTab(urlTab);
-    setComposerRequest((current) => {
-      if (!current) return null;
-      const expectedTab: PartyDetailTab = current.kind === 'note' ? 'notes' : current.kind === 'call' ? 'calls' : 'all';
-      return expectedTab === urlTab ? current : null;
-    });
-  }, [urlTab]);
-
-  useEffect(() => {
-    setEditing(false);
-    setCreateDealOpen(false);
-    setComposerRequest(null);
-  }, [normalizedId]);
+    if (idChanged) {
+      setEditing(false);
+      setCreateDealOpen(false);
+      setComposerRequest(null);
+    } else {
+      setComposerRequest((current) => {
+        if (!current) return null;
+        const expectedTab: PartyDetailTab = current.kind === 'note' ? 'notes' : current.kind === 'call' ? 'calls' : 'all';
+        return expectedTab === urlTab ? current : null;
+      });
+    }
+  }
 
   const org = useQuery(orpc.org.get.queryOptions());
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
@@ -152,6 +155,17 @@ export function ContactDetailPage() {
   });
 
   const contact = normalizedId !== null ? (contactQuery.data ?? null) : null;
+
+  // Redirect organizations opened via /contacts/$contactId (e.g. legacy /contacts?c=<orgId>) to the dedicated Company Detail page (#10566).
+  useEffect(() => {
+    if (!contact || contact.kind !== 'organization') return;
+    void navigate({
+      to: '/$slug/companies/$companyId',
+      params: { slug, companyId: contact.id },
+      search: urlTab === 'all' ? {} : { tab: urlTab },
+      replace: true,
+    }).catch(() => {});
+  }, [contact, navigate, slug, urlTab]);
 
   const hygieneQuery = useQuery({
     ...orpc.crm.contacts.hygiene.queryOptions({
@@ -429,7 +443,21 @@ export function ContactDetailPage() {
                 {contact.kind === 'person' && (
                   <div className="grid grid-cols-[minmax(0,110px)_1fr] gap-2">
                     <dt className="text-subtle-foreground">{t('company.label')}</dt>
-                    <dd className="min-w-0 text-foreground">{contact.company ? contact.company.name : t('company.none')}</dd>
+                    <dd className="min-w-0 text-foreground">
+                      {contact.company ? (
+                        <Link
+                          to="/$slug/companies/$companyId"
+                          params={{ slug, companyId: contact.company.id }}
+                          search={{}}
+                          className={`inline-flex items-center text-link underline-offset-4 hover:underline ${PHONE_TARGET}`}
+                          data-testid="contact-detail-company-link"
+                        >
+                          {contact.company.name}
+                        </Link>
+                      ) : (
+                        t('company.none')
+                      )}
+                    </dd>
                   </div>
                 )}
                 {(contact.kind === 'organization' || contact.taxCode) && (

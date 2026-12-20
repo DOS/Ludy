@@ -17525,8 +17525,17 @@ export const vi = {
       notFoundHint: 'Liên hệ này có thể đã bị xóa hoặc bạn không có quyền xem.',
       backToList: 'Quay lại danh sách liên hệ',
     },
+    companyDetail: {
+      propertiesTitle: 'Thông tin công ty',
+      quickAddPerson: 'Thêm người liên hệ',
+      quickWebsite: 'Website',
+      notFoundTitle: 'Không tìm thấy công ty',
+      notFoundHint: 'Công ty này có thể đã bị xóa hoặc bạn không có quyền xem.',
+      backToList: 'Quay lại danh sách công ty',
+    },
     workspace: {
       tabsLabel: 'Không gian làm việc liên hệ',
+      companyTabsLabel: 'Không gian làm việc công ty',
       tabs: {
         all: 'Tất cả',
         tasks: 'Việc cần làm',

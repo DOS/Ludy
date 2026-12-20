@@ -43,24 +43,30 @@ test('a member links a person to a company from either side and sees it on both 
     await expect(page.getByRole('row', { name: /Lan Trần/ }).first()).toContainText('Công ty Acme');
   });
 
-  await test.step('the company’s panel lists the person and its row counts them; removing the link is one click', async () => {
+  await test.step('the company’s detail page lists the person and its row counts them; removing the link is one click', async () => {
     await openCompanies(page);
     await expect(page.getByRole('row', { name: /Công ty Acme/ }).first()).toContainText('1');
-    await page.getByRole('button', { name: 'Mở Công ty Acme' }).click();
+    await page.getByRole('link', { name: 'Mở Công ty Acme' }).click();
+    await expect(page.getByTestId('company-detail-page')).toBeVisible();
     const people = page.getByTestId('company-people');
     await expect(people).toContainText('Lan Trần');
     await people.getByRole('button', { name: 'Bỏ liên kết: Lan Trần' }).click();
     await expect(people).toContainText('Chưa có người liên hệ nào làm việc ở đây.');
   });
 
-  await test.step('links the person again from the company’s side', async () => {
+  await test.step('links the person again from the company’s detail page and navigates bidirectionally', async () => {
     const people = page.getByTestId('company-people');
     await people.getByRole('button', { name: 'Thêm người liên hệ' }).click();
     await people.getByRole('searchbox', { name: 'Tìm người liên hệ theo tên hoặc điện thoại' }).fill('lan');
     await people.getByRole('button', { name: 'Chọn Lan Trần' }).click();
     await expect(people).toContainText('Lan Trần');
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
+    // Bidirectional cross-link: clicking the person navigates directly to Contact Detail.
+    await people.getByTestId('company-person-link').filter({ hasText: 'Lan Trần' }).click();
+    await expect(page.getByTestId('contact-detail-page')).toBeVisible();
+    await expect(page.getByTestId('person-company-link')).toContainText('Công ty Acme');
+    // Clicking the company link navigates back to Company Detail.
+    await page.getByTestId('person-company-link').click();
+    await expect(page.getByTestId('company-detail-page')).toBeVisible();
     await openContacts(page);
     await expect(page.getByRole('row', { name: /Lan Trần/ }).first()).toContainText('Công ty Acme');
   });

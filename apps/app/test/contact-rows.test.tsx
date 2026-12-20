@@ -40,7 +40,7 @@ function render(mode: 'people' | 'companies', contact: Contact, locale: 'vi' | '
         <IntlProvider locale={locale} messages={catalog(locale)}>
           <table>
             <tbody>
-              <ContactRows mode={mode} contact={contact} open={false} onToggle={() => undefined} />
+              <ContactRows mode={mode} contact={contact} onToggle={() => undefined} />
             </tbody>
           </table>
         </IntlProvider>
@@ -61,8 +61,9 @@ describe('a row of the contacts lists', () => {
     expect(html).not.toMatch(/>Mở<\/button>/);
   });
 
-  it('shows a company by its tax code, its people and its open deals', () => {
+  it('shows a company by its tax code, its people and its open deals, with a detail page link', () => {
     const html = render('companies', company);
+    expect(html).toMatch(/<a[^>]*aria-label="Mở Công ty ABC"[^>]*data-testid="company-row-open"[^>]*>Công ty ABC<\/a>/);
     expect(html).toContain('0123456780');
     expect(html).toMatch(/data-label="Người liên hệ"[^>]*>3</);
     expect(html).toMatch(/data-label="Deal mở"[^>]*>1</);

@@ -143,7 +143,7 @@ vi.mock('../src/components/projects/project-handover-vy-bar.tsx', () => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ slug: state.routeSlug, contactId: PARTY_ID }),
+  useParams: () => ({ slug: state.routeSlug, contactId: PARTY_ID, companyId: ORG_PARTY_ID }),
   useSearch: () => state.routeSearch,
   useNavigate: () => () => Promise.resolve(),
   Link: ({
@@ -405,7 +405,7 @@ const { ProjectHandoverPackDrawer } = await import(
   '../src/components/projects/project-handover-pack-drawer.tsx'
 );
 const { ContactPanel } = await import('../src/components/conversation-contact-panel.tsx');
-const { CompaniesPage } = await import('../src/routes/contacts.tsx');
+const { CompanyDetailPage } = await import('../src/routes/company-detail.tsx');
 const { ContactDetailPage } = await import('../src/routes/contact-detail.tsx');
 
 function makeProjectItem(over: Partial<ProjectByPartyItem> = {}): ProjectByPartyItem {
@@ -943,8 +943,8 @@ describe('Wave 33A Slice 2 ContactProjectsStrip (#10441)', () => {
     expect(personHtml).toContain('data-testid="contact-projects-strip"');
     expect(personHtml).toContain('Dự án Cá nhân CRM');
 
-    // CRM Company sheet (organization)
-    state.routeSearch = { c: ORG_PARTY_ID };
+    // CRM Company Detail page (organization, Deals & Quotes tab)
+    state.routeSearch = { tab: 'deals' };
     state.queryClient.setQueryData(
       ['crm', 'contacts', 'get', { partyId: ORG_PARTY_ID }],
       makeContact('organization', ORG_PARTY_ID),
@@ -953,7 +953,7 @@ describe('Wave 33A Slice 2 ContactProjectsStrip (#10441)', () => {
       ['projects', 'byParty', { partyId: ORG_PARTY_ID, limit: 10, includeArchived: false }, 'acme'],
       makeByPartyResult(ORG_PARTY_ID, [makeProjectItem({ name: 'Dự án Doanh nghiệp CRM' })]),
     );
-    const orgHtml = renderToStaticMarkup(wrapI18n('vi', <CompaniesPage />));
+    const orgHtml = renderToStaticMarkup(wrapI18n('vi', <CompanyDetailPage />));
     expect(orgHtml).toContain('data-testid="contact-projects-strip"');
     expect(orgHtml).toContain('Dự án Doanh nghiệp CRM');
   });

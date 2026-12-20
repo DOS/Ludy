@@ -17504,8 +17504,17 @@ export const en = {
       notFoundHint: 'This contact may have been deleted or you may not have access to view it.',
       backToList: 'Back to contacts',
     },
+    companyDetail: {
+      propertiesTitle: 'Company details',
+      quickAddPerson: 'Add contact',
+      quickWebsite: 'Website',
+      notFoundTitle: 'Company not found',
+      notFoundHint: 'This company may have been deleted or you may not have access to view it.',
+      backToList: 'Back to companies',
+    },
     workspace: {
       tabsLabel: 'Contact workspace',
+      companyTabsLabel: 'Company workspace',
       tabs: {
         all: 'All',
         tasks: 'Tasks',

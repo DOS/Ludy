@@ -88,18 +88,20 @@ test('add a person with a new company, see the duplicate email, add a company an
     await panel().getByLabel('Địa chỉ').fill('12 Lê Lợi, Quận 1');
     await panel().getByRole('button', { name: 'Lưu', exact: true }).click();
     await expect(panel()).toHaveCount(0);
-    await expect(page.getByTestId('contact-sheet')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('contact-sheet')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Mở Công ty Xanh', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies/[0-9a-f-]{36}$`));
+    await expect(page.getByTestId('company-detail-page')).toBeVisible();
+    await expect(page.getByTestId('company-detail-title')).toContainText('Công ty Xanh');
+    await page.getByTestId('company-detail-breadcrumb-list').click();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies$`));
+    await expect(page.getByRole('link', { name: 'Mở Công ty Xanh', exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Thêm công ty', exact: true }).click();
     await panel().getByLabel('Mã số thuế').fill('0123 456 780');
     await expect(panel().getByTestId('add-contact-duplicate-taxCode')).toContainText('Công ty Xanh');
     await panel().getByTestId('add-contact-duplicate-taxCode').getByRole('button', { name: 'Mở Công ty Xanh' }).click();
     await expect(panel()).toHaveCount(0);
-    await expect(page.getByTestId('contact-sheet')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('searchbox').first()).toHaveValue('Công ty Xanh');
+    await expect(page).toHaveURL(new RegExp(`/${slug}/companies/[0-9a-f-]{36}$`));
+    await expect(page.getByTestId('company-detail-page')).toBeVisible();
+    await expect(page.getByTestId('company-detail-title')).toContainText('Công ty Xanh');
   });
 });
