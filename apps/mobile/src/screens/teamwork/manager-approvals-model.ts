@@ -578,6 +578,28 @@ export function extractAutomationFullText(
     if (lines.length > 0) return lines.join('\n');
   }
 
+  if (actionType === 'send_portal_reply') {
+    const rawReply = typeof payload.replyBody === 'string' ? stripControlChars(payload.replyBody).trim() : '';
+    return rawReply.length > 0 ? rawReply : null;
+  }
+
+  if (actionType === 'draft_portal_reply') {
+    // Mirror backend branch order in modules/projects/src/automations.ts:
+    // feedbackId + replyBody executes projects.portal.feedback.reply first, before portalLinkId + title + bodyMd.
+    const feedbackId = typeof payload.feedbackId === 'string' ? payload.feedbackId.trim() : '';
+    const rawReply = typeof payload.replyBody === 'string' ? stripControlChars(payload.replyBody).trim() : '';
+    if (feedbackId.length > 0 && rawReply.length > 0) {
+      return rawReply;
+    }
+    const portalLinkId = typeof payload.portalLinkId === 'string' ? payload.portalLinkId.trim() : '';
+    const rawTitle = typeof payload.title === 'string' ? stripControlChars(payload.title).trim() : '';
+    const rawBodyMd = typeof payload.bodyMd === 'string' ? stripControlChars(payload.bodyMd).trim() : '';
+    if (portalLinkId.length > 0 && rawTitle.length > 0 && rawBodyMd.length > 0) {
+      return `${rawTitle}\n\n${rawBodyMd}`;
+    }
+    return null;
+  }
+
   const rawTitle = typeof payload.title === 'string' ? stripControlChars(payload.title).trim() : '';
   const rawBodyMd = typeof payload.bodyMd === 'string' ? stripControlChars(payload.bodyMd).trim() : '';
   if (rawTitle.length > 0 && rawBodyMd.length > 0) {

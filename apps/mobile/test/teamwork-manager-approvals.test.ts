@@ -1069,8 +1069,18 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
     const draftReplyFull = extractAutomationFullText('draft_portal_reply', {
       feedbackId: TASK_1_ID,
       replyBody: longReply,
+      portalLinkId: PROJECT_1_ID,
+      title: 'Decoy draft title',
+      bodyMd: 'Decoy draft body that backend will ignore when feedbackId + replyBody are set',
     });
     expect(draftReplyFull).toBe(longReply);
+
+    const draftUpdateFull = extractAutomationFullText('draft_portal_reply', {
+      portalLinkId: PROJECT_1_ID,
+      title: 'Weekly update',
+      bodyMd: 'Full markdown draft body',
+    });
+    expect(draftUpdateFull).toBe('Weekly update\n\nFull markdown draft body');
 
     const bulkEditPayload = {
       taskIds: [TASK_1_ID, ENTRY_1_ID],
@@ -1505,8 +1515,12 @@ describe('Encrypted offline cache (scoping, UTF-8 chunking <= 1600 B, epoch guar
     }));
 
     // Two consecutive failed saves (each failing after writing chunk 0 under a different generation)
-    expect(await cache.save(makeCachedSnapshot({ automations: largeAutomations }))).toBe(false);
-    expect(await cache.save(makeCachedSnapshot({ automations: largeAutomations }))).toBe(false);
+    await expect(
+      cache.save(makeCachedSnapshot({ automations: largeAutomations })),
+    ).rejects.toThrow('simulated SecureStore write failure on chunk 1');
+    await expect(
+      cache.save(makeCachedSnapshot({ automations: largeAutomations })),
+    ).rejects.toThrow('simulated SecureStore write failure on chunk 1');
 
     failOnChunk1 = false;
     await cache.clear();
