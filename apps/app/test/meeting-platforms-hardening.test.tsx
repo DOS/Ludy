@@ -532,8 +532,8 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     const rowDisconnectBtns = container
       .querySelectorAll('button')
       .filter((b) => b.textContent === en.meetings.platform.settings.disconnect);
-    expect(rowRefreshBtns).toHaveLength(2);
-    expect(rowDisconnectBtns).toHaveLength(2);
+    expect(rowRefreshBtns.length).toBe(2);
+    expect(rowDisconnectBtns.length).toBe(2);
     for (const btn of [...rowRefreshBtns, ...rowDisconnectBtns]) {
       expect(btn.disabled).toBe(true);
     }
@@ -545,7 +545,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       await flushMicrotasks();
     });
     expect(state.platformRefresh).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') === null).toBe(true);
 
     // Switch org while c1 refresh is in flight -> c2 must NEVER be refreshed, and no status/toast leaks.
     state.currentOrg = 'org-b';
@@ -557,9 +557,9 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     expect(state.platformRefresh).toHaveBeenCalledTimes(1);
     expect(state.platformRefresh).toHaveBeenCalledWith({ connectionId: 'c1' });
     expect(state.toastCalls).toHaveLength(0);
-    expect(container.querySelector('[data-testid="meeting-platforms-refresh-all-status"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-platforms-refresh-all-status"]') === null).toBe(true);
 
-    // Run a successful batch in org-b, open a row confirm dialog, then switch to org-c -> all state resets cleanly.
+    // Run a successful batch in org-b -> status appears, then switching to org-c resets batch status directly.
     state.platformRefresh.mockReset();
     state.platformRefresh.mockResolvedValue({});
     await act(async () => {
@@ -571,24 +571,28 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     expect(statusEl?.getAttribute('aria-live')).toBe('polite');
     expect(state.toastCalls).toHaveLength(1);
 
-    const disconnectBtnInB = container
-      .querySelectorAll('button')
-      .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
-    await act(async () => {
-      clickNode(disconnectBtnInB);
-      await flushMicrotasks();
-    });
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeTruthy();
-
     state.currentOrg = 'org-c';
     await renderMounted(<MeetingPlatforms canConnect />);
-    expect(container.querySelector('[data-testid="meeting-platforms-refresh-all-status"]')).toBeNull();
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeNull();
-    // Org-switch close must NOT steal focus onto Disconnect button.
+    expect(container.querySelector('[data-testid="meeting-platforms-refresh-all-status"]') === null).toBe(true);
+
+    // Open a row confirm dialog in org-c, then switch to org-d -> confirm closes without stealing focus onto Disconnect.
     const disconnectBtnInC = container
       .querySelectorAll('button')
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
-    expect(globalThis.document.activeElement).not.toBe(disconnectBtnInC);
+    await act(async () => {
+      clickNode(disconnectBtnInC);
+      await flushMicrotasks();
+    });
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') !== null).toBe(true);
+
+    state.currentOrg = 'org-d';
+    await renderMounted(<MeetingPlatforms canConnect />);
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') === null).toBe(true);
+    const disconnectBtnInD = container
+      .querySelectorAll('button')
+      .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
+    expect(disconnectBtnInD !== undefined).toBe(true);
+    expect(globalThis.document.activeElement === disconnectBtnInD).toBe(false);
   });
 
   it('locks row Refresh and Disconnect synchronously on rapid double-clicks and fences row mutations across org switches', async () => {
@@ -619,7 +623,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     expect(refreshBtn?.disabled).toBe(true);
     expect(disconnectBtn?.disabled).toBe(true);
     expect(refreshAllBtn?.disabled).toBe(true);
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') === null).toBe(true);
 
     // Org switches before row refresh resolves -> suppresses toast.
     state.currentOrg = 'org-b';
@@ -672,9 +676,10 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       .querySelectorAll('button')
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
     // Initial mount must not steal focus.
-    expect(globalThis.document.activeElement).not.toBe(initialDisconnectBtn);
+    expect(initialDisconnectBtn !== undefined).toBe(true);
+    expect(globalThis.document.activeElement === initialDisconnectBtn).toBe(false);
 
-    // Open confirm -> focus moves into alertdialog (Cancel button).
+    // Open confirm -> focus genuinely transitions onto a distinct Cancel button inside alertdialog.
     await act(async () => {
       clickNode(initialDisconnectBtn);
       await flushMicrotasks();
@@ -682,25 +687,28 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     const confirmBox = container.querySelector('[data-testid="meeting-platform-confirm"]');
     expect(confirmBox?.getAttribute('role')).toBe('alertdialog');
     const confirmBtns = confirmBox?.querySelectorAll('button') ?? [];
-    expect(confirmBtns).toHaveLength(2);
+    expect(confirmBtns.length).toBe(2);
     const yesBtn = confirmBtns[0];
     const noBtn = confirmBtns[1];
     expect(yesBtn?.getAttribute('type')).toBe('button');
     expect(noBtn?.getAttribute('type')).toBe('button');
     expect(yesBtn?.className).toContain('max-md:min-h-11');
     expect(noBtn?.className).toContain('max-md:min-h-11');
-    expect(globalThis.document.activeElement).toBe(noBtn);
+    expect(noBtn !== initialDisconnectBtn).toBe(true);
+    expect(globalThis.document.activeElement === noBtn).toBe(true);
 
-    // Dismiss via Cancel button -> focus restores to Disconnect trigger button.
+    // Dismiss via Cancel button -> focus genuinely restores onto the remounted Disconnect trigger button.
     await act(async () => {
       clickNode(noBtn);
       await flushMicrotasks();
     });
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') === null).toBe(true);
     const restoredAfterCancel = container
       .querySelectorAll('button')
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
-    expect(globalThis.document.activeElement).toBe(restoredAfterCancel);
+    expect(restoredAfterCancel !== undefined).toBe(true);
+    expect(restoredAfterCancel !== noBtn).toBe(true);
+    expect(globalThis.document.activeElement === restoredAfterCancel).toBe(true);
 
     // Re-open confirm -> IME composing Escape does not dismiss; plain Escape dismisses and restores focus.
     await act(async () => {
@@ -709,23 +717,26 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     });
     const reopenedBox = container.querySelector('[data-testid="meeting-platform-confirm"]');
     const reopenedCancel = reopenedBox?.querySelectorAll('button')[1];
-    expect(globalThis.document.activeElement).toBe(reopenedCancel);
+    expect(reopenedCancel !== restoredAfterCancel).toBe(true);
+    expect(globalThis.document.activeElement === reopenedCancel).toBe(true);
 
     await act(async () => {
       keyDownNode(reopenedBox, 'Escape', { isComposing: true });
       await flushMicrotasks();
     });
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') !== null).toBe(true);
 
     await act(async () => {
       keyDownNode(reopenedBox, 'Escape');
       await flushMicrotasks();
     });
-    expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeNull();
+    expect(container.querySelector('[data-testid="meeting-platform-confirm"]') === null).toBe(true);
     const restoredAfterEscape = container
       .querySelectorAll('button')
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
-    expect(globalThis.document.activeElement).toBe(restoredAfterEscape);
+    expect(restoredAfterEscape !== undefined).toBe(true);
+    expect(restoredAfterEscape !== reopenedCancel).toBe(true);
+    expect(globalThis.document.activeElement === restoredAfterEscape).toBe(true);
   });
 
   it('degrades malformed or throwing lastSyncedAt timestamps to neverListed without crashing the card', async () => {
@@ -738,7 +749,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
 
     await renderMounted(<MeetingPlatforms canConnect />);
     const rows = container.querySelectorAll('[data-testid="meeting-platform-connection"]');
-    expect(rows).toHaveLength(3);
+    expect(rows.length).toBe(3);
     expect(rows[0]?.textContent).toContain(en.meetings.platform.settings.neverListed);
     expect(rows[1]?.textContent).toContain(en.meetings.platform.settings.neverListed);
     expect(rows[2]?.textContent).toContain(en.meetings.platform.settings.lastListed.replace('{time}', 'dt:2026-12-01T02:00'));
@@ -747,7 +758,7 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     state.throwOnDateTime = true;
     await renderMounted(<MeetingPlatforms canConnect />);
     const rowsAfterThrow = container.querySelectorAll('[data-testid="meeting-platform-connection"]');
-    expect(rowsAfterThrow).toHaveLength(3);
+    expect(rowsAfterThrow.length).toBe(3);
     for (const row of rowsAfterThrow) {
       expect(row.textContent).toContain(en.meetings.platform.settings.neverListed);
     }
