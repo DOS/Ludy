@@ -296,9 +296,10 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   signTemplates: 'mau tai lieu mau hop dong template templates esign',
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
-  // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
+  // CRM (#10657): org-wide Quotes and Sales Orders tabs under Deals.
   quotes: 'bao gia quote quotes proposal',
   salesOrders: 'don ban don hang sales order orders',
+  // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
   employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
   hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',
   recruiting: 'tuyen dung ung vien phong van thu moi tiep nhan recruiting hiring candidates interviews offers hr',

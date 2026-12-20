@@ -135,17 +135,20 @@ export function SalesOrdersPage() {
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
 
-  const [statusFilter, setStatusFilter] = useState<SalesOrderStatus | ''>(() => routeSearch?.status ?? '');
-  const [search, setSearch] = useState(() => routeSearch?.q ?? '');
-  const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{ slug: string; items: readonly SalesOrderSummary[] } | null>(null);
+  const urlStatus = routeSearch?.status ?? '';
+  const urlQuery = routeSearch?.q ?? '';
+  const [statusFilter, setStatusFilter] = useState<SalesOrderStatus | ''>(() => urlStatus);
+  const [search, setSearch] = useState(() => urlQuery);
+  const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
+    slug: string;
+    items: readonly SalesOrderSummary[];
+    hasMore: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (routeSearch?.status !== undefined) setStatusFilter(routeSearch.status);
-  }, [routeSearch?.status]);
-
-  useEffect(() => {
-    if (routeSearch?.q !== undefined) setSearch(routeSearch.q);
-  }, [routeSearch?.q]);
+    setStatusFilter(urlStatus);
+    setSearch(urlQuery);
+  }, [slug, urlStatus, urlQuery]);
 
   useModulesVersion();
   const withFinance = financeModuleEnabled();
@@ -169,17 +172,35 @@ export function SalesOrdersPage() {
 
   useEffect(() => {
     if (statusFilter === '' && !ordersQuery.isPlaceholderData && ordersQuery.data) {
-      setUnfilteredSnapshot({ slug, items: loadedRows });
+      setUnfilteredSnapshot({
+        slug,
+        items: loadedRows,
+        hasMore: Boolean(ordersQuery.hasNextPage),
+      });
     }
-  }, [slug, statusFilter, ordersQuery.isPlaceholderData, ordersQuery.data, loadedRows]);
+  }, [slug, statusFilter, ordersQuery.isPlaceholderData, ordersQuery.data, ordersQuery.hasNextPage, loadedRows]);
 
-  const kpiSource = unfilteredSnapshot?.slug === slug ? unfilteredSnapshot.items : loadedRows;
+  const currentUnfiltered =
+    statusFilter === '' && !ordersQuery.isPlaceholderData && ordersQuery.data
+      ? { slug, items: loadedRows, hasMore: Boolean(ordersQuery.hasNextPage) }
+      : null;
+  const activeUnfiltered =
+    currentUnfiltered ?? (unfilteredSnapshot?.slug === slug ? unfilteredSnapshot : null);
+  const kpiSource = activeUnfiltered ? activeUnfiltered.items : loadedRows;
   const kpi = useMemo(() => summarizeSalesOrders(kpiSource), [kpiSource]);
+  const confirmedComplete = activeUnfiltered
+    ? !activeUnfiltered.hasMore
+    : statusFilter === 'confirmed' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
+  const confirmedKnown = Boolean(activeUnfiltered) || statusFilter === 'confirmed';
+  const cancelledComplete = activeUnfiltered
+    ? !activeUnfiltered.hasMore
+    : statusFilter === 'cancelled' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
+  const cancelledKnown = Boolean(activeUnfiltered) || statusFilter === 'cancelled';
   const rows = useMemo(() => filterSalesOrders(loadedRows, search, statusFilter), [loadedRows, search, statusFilter]);
 
   const confirmedOrderIds = useMemo(
-    () => rows.filter((order) => order.status === 'confirmed').map((order) => order.id),
-    [rows],
+    () => loadedRows.filter((order) => order.status === 'confirmed').map((order) => order.id),
+    [loadedRows],
   );
   const settlements = useOrderSettlements(confirmedOrderIds, { enabled: withFinance });
 
@@ -241,8 +262,22 @@ export function SalesOrdersPage() {
           density="compact"
           data-testid="orders-stat-confirmed"
           label={t('ordersWorkspace.confirmed')}
-          value={<MoneyText>{formatMoney(kpi.confirmedTotal, locale, 'VND')}</MoneyText>}
-          hint={t('ordersWorkspace.orderCount', { count: String(kpi.confirmedCount) })}
+          value={
+            !confirmedKnown ? (
+              t('ordersWorkspace.notLoaded')
+            ) : confirmedComplete ? (
+              <MoneyText>{formatMoney(kpi.confirmedTotal, locale, 'VND')}</MoneyText>
+            ) : (
+              t('ordersWorkspace.loadedCountPlus', { count: String(kpi.confirmedCount) })
+            )
+          }
+          hint={
+            !confirmedKnown
+              ? t('ordersWorkspace.selectAllToView')
+              : confirmedComplete
+                ? t('ordersWorkspace.orderCount', { count: String(kpi.confirmedCount) })
+                : t('ordersWorkspace.loadAllForTotal')
+          }
           active={statusFilter === 'confirmed'}
           onClick={() => toggleStatus('confirmed')}
         />
@@ -250,8 +285,20 @@ export function SalesOrdersPage() {
           density="compact"
           data-testid="orders-stat-cancelled"
           label={t('ordersWorkspace.cancelled')}
-          value={kpi.cancelledCount}
-          hint={formatMoney(kpi.cancelledTotal, locale, 'VND')}
+          value={
+            !cancelledKnown
+              ? t('ordersWorkspace.notLoaded')
+              : cancelledComplete
+                ? kpi.cancelledCount
+                : t('ordersWorkspace.loadedCountPlus', { count: String(kpi.cancelledCount) })
+          }
+          hint={
+            !cancelledKnown
+              ? t('ordersWorkspace.selectAllToView')
+              : cancelledComplete
+                ? formatMoney(kpi.cancelledTotal, locale, 'VND')
+                : t('ordersWorkspace.loadAllForTotal')
+          }
           active={statusFilter === 'cancelled'}
           onClick={() => toggleStatus('cancelled')}
         />
@@ -380,7 +427,7 @@ export function SalesOrdersPage() {
                         to="/$slug/deals/$dealId"
                         params={{ slug, dealId: order.dealId }}
                         search={{ tab: 'quotes', quote: order.quoteId }}
-                        className="w-fit rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                         data-testid="order-workspace-open-link"
                       >
                         <CodeText>{order.number}</CodeText>
@@ -397,7 +444,7 @@ export function SalesOrdersPage() {
                       to="/$slug/deals/$dealId"
                       params={{ slug, dealId: order.dealId }}
                       search={{ tab: 'quotes', quote: order.quoteId }}
-                      className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                       data-testid="order-workspace-deal-link"
                     >
                       {order.dealTitle}
@@ -407,7 +454,7 @@ export function SalesOrdersPage() {
                     <Link
                       to="/$slug/contacts/$contactId"
                       params={{ slug, contactId: order.partyId }}
-                      className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                       data-testid="order-workspace-party-link"
                     >
                       {order.buyerName}

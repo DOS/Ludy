@@ -4,8 +4,9 @@
 // - Routing, TAB_GROUPS, full-bleed layout, palette recents, lazy-loading, unchanged CRM sidebar order
 // - KPI StatStrip click-to-filter toggle, accent-insensitive search, status pills, cursor pagination
 // - Deep links (/$slug/deals/$dealId?tab=quotes&quote=<id> and /$slug/contacts/$contactId), PDF download, presets gating
+// - Honest loaded-page vs org-wide totals on SalesOrdersPage when hasNextPage is true or starting filtered
 // - Finance-on settlement chip + invoice badge vs Finance-off / permission-denied graceful hiding with zero Finance RPC calls
-// - Exact Decimal money arithmetic, EN/VI i18n parity, zero em dashes, zero coworker chat buttons
+// - Exact Decimal money arithmetic, PHONE_TARGET mobile links, EN/VI i18n parity, zero em dashes, zero coworker chat buttons
 import { readFileSync } from 'node:fs';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
@@ -210,6 +211,8 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const bootstrapDom = createScopedDomHarness();
 bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
@@ -287,6 +290,20 @@ function setControlValue(node: FakeDomNode, next: string): void {
 
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function mountIntoScopedDom(harness: ReturnType<typeof createScopedDomHarness>): {
+  container: FakeDomNode;
+  root: ReturnType<typeof createRoot>;
+} {
+  const body = harness.installScopedDom();
+  (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+  (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+  const container = new FakeDomNode(1, 'div');
+  body.appendChild(container);
+  const root = createRoot(container as unknown as Element);
+  harness.setMountedRoot(root);
+  return { container, root };
 }
 
 async function waitUntil(predicate: () => boolean, label: string, maxAttempts = 60): Promise<void> {
@@ -374,10 +391,11 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(isFullBleedWorkspacePath('/acme/quotes-archive')).toBe(false);
     expect(isFullBleedWorkspacePath('/acme/orders-archive')).toBe(false);
 
-    expect(isRecentItemVisible({ kind: 'page', path: '/acme/quotes', label: 'Báo giá', visitedAt: 1 }, ['kernel', 'crm'])).toBe(true);
-    expect(isRecentItemVisible({ kind: 'page', path: '/acme/orders', label: 'Đơn bán', visitedAt: 1 }, ['kernel', 'crm'])).toBe(true);
-    expect(isRecentItemVisible({ kind: 'page', path: '/acme/quotes', label: 'Báo giá', visitedAt: 1 }, ['kernel'])).toBe(false);
-    expect(isRecentItemVisible({ kind: 'page', path: '/acme/orders', label: 'Đơn bán', visitedAt: 1 }, ['kernel'])).toBe(false);
+    const visibility = { manager: true, hrMember: true, showAiConnections: false };
+    expect(isRecentItemVisible({ path: '/quotes' }, { modules: ['kernel', 'crm'], visibility })).toBe(true);
+    expect(isRecentItemVisible({ path: '/orders' }, { modules: ['kernel', 'crm'], visibility })).toBe(true);
+    expect(isRecentItemVisible({ path: '/quotes' }, { modules: ['kernel'], visibility })).toBe(false);
+    expect(isRecentItemVisible({ path: '/orders' }, { modules: ['kernel'], visibility })).toBe(false);
 
     const routerSource = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
     expect(routerSource).toContain("const QuotesPage = lazyRouteComponent(() => import('./routes/quotes.tsx'), 'QuotesPage');");
@@ -477,7 +495,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     }
   });
 
-  it('renders QuotesPage with 4 KPI cards, workspace tabs, deep links, role-gated presets button, and zero coworker chat triggers', () => {
+  it('renders QuotesPage with 4 KPI cards, workspace tabs, touch-sized deep links, role-gated presets button, and zero coworker chat triggers', () => {
     const q1 = makeQuote(QUOTE_1_ID, { status: 'sent', number: 'BG-2026-0001' });
     const q2 = makeQuote(QUOTE_2_ID, {
       dealId: DEAL_2_ID,
@@ -490,7 +508,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     });
 
     testState.queryClient.setQueryData(['org', 'get'], { role: 'owner', members: [] });
-    testState.queryClient.setQueryData(['crm', 'quotes', 'report', { days: null }], testState.quoteReport);
+    testState.queryClient.setQueryData(['crm', 'quotes', 'report', { days: null }, 'acme'], testState.quoteReport);
     testState.queryClient.setQueryData(['crm', 'quotes', 'list', {}, 'acme'], {
       pages: [{ items: [q1, q2], next: null }],
       pageParams: [undefined],
@@ -511,6 +529,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(ownerHtml).toContain('data-testid="quotes-stat-draft"');
     expect(ownerHtml).toContain('data-testid="quotes-stat-declined"');
     expect(ownerHtml).toContain('data-testid="quotes-workspace-presets-btn"');
+    expect(ownerHtml).toContain('max-md:min-h-11');
     expect(ownerHtml).toContain(`href="/acme/deals/${DEAL_1_ID}?tab=quotes&amp;quote=${QUOTE_1_ID}"`);
     expect(ownerHtml).toContain(`href="/acme/contacts/${PARTY_1_ID}"`);
     expect(ownerHtml).not.toMatch(/#[0-9a-fA-F]{3,8}/);
@@ -543,9 +562,19 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     URL.createObjectURL = () => 'blob:quote-test';
     URL.revokeObjectURL = () => undefined;
 
-    domHarness.installScopedDom();
-    const container = domHarness.createContainer();
-    const root = createRoot(container as unknown as Element);
+    const { container, root } = mountIntoScopedDom(domHarness);
+    const clickedDownloads: string[] = [];
+    const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeDomNode };
+    const origCreateElement = doc.createElement;
+    doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      if (tag.toLowerCase() === 'a') {
+        (el as unknown as { click: () => void }).click = () => {
+          clickedDownloads.push(String((el as unknown as Record<string, unknown>).download ?? ''));
+        };
+      }
+      return el;
+    };
 
     try {
       await act(async () => {
@@ -559,30 +588,30 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
       });
 
       await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'quote-workspace-row').length === 2,
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 2,
         'initial 2 quote rows',
       );
 
       // Cursor pagination loads page 2 with the exact cursor from page 1.
-      const loadMoreBtn = container.find((node) => node.getAttribute('data-testid') === 'quotes-load-more');
+      const loadMoreBtn = container.querySelector('[data-testid="quotes-load-more"]');
       expect(loadMoreBtn).not.toBeNull();
       await act(async () => {
         clickNode(loadMoreBtn!);
       });
       await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'quote-workspace-row').length === 3,
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 3,
         '3 quote rows after pagination',
       );
       expect(testState.quoteListCalls.some((call) => JSON.stringify(call.cursor) === JSON.stringify(nextCursor))).toBe(true);
 
       // Clicking the "accepted" KPI card filters to accepted quotes; clicking it again clears the filter.
-      const acceptedCard = container.find((node) => node.getAttribute('data-testid') === 'quotes-stat-accepted');
+      const acceptedCard = container.querySelector('[data-testid="quotes-stat-accepted"]');
       expect(acceptedCard).not.toBeNull();
       await act(async () => {
         clickNode(acceptedCard!);
       });
       await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'quote-workspace-row').length === 1,
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 1,
         'filtered to 1 accepted quote',
       );
       expect(testState.quoteListCalls.some((call) => call.status === 'accepted')).toBe(true);
@@ -591,39 +620,39 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
         clickNode(acceptedCard!);
       });
       await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'quote-workspace-row').length >= 2,
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length >= 2,
         'cleared KPI status filter',
       );
 
       // Accent-insensitive search narrows rows locally.
-      const searchInput = container.find((node) => node.getAttribute('data-testid') === 'quotes-search-input');
+      const searchInput = container.querySelector('[data-testid="quotes-search-input"]');
       expect(searchInput).not.toBeNull();
       await act(async () => {
         setControlValue(searchInput!, 'anh duong');
       });
       await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'quote-workspace-row').length === 1,
+        () => container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 1,
         'accent-insensitive search match',
       );
 
-      // Quick PDF download calls the quote PDF endpoint.
-      const pdfBtn = container.find((node) => node.getAttribute('data-testid') === 'quote-workspace-pdf-btn');
+      // Quick PDF download calls the quote PDF endpoint and triggers link click cleanly with no error banner.
+      const pdfBtn = container.querySelector('[data-testid="quote-workspace-pdf-btn"]');
       expect(pdfBtn).not.toBeNull();
       await act(async () => {
         clickNode(pdfBtn!);
       });
-      await waitUntil(() => testState.pdfFetchUrls.length === 1, 'quote PDF fetch');
-      expect(testState.pdfFetchUrls[0]).toBe(`/api/crm/quotes/${encodeURIComponent(QUOTE_1_ID)}/pdf`);
+      await waitUntil(() => clickedDownloads.length === 1, 'quote PDF download click');
+      expect(testState.pdfFetchUrls).toEqual([`/api/crm/quotes/${encodeURIComponent(QUOTE_1_ID)}/pdf`]);
+      expect(clickedDownloads[0]).toBe('bao-gia-BG-2026-0001.pdf');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
+      doc.createElement = origCreateElement;
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
 
-  it('shows OrderSettlementChip and invoice status badge when Finance is enabled, and hides both with zero Finance RPC calls when Finance is off', async () => {
+  it('withholds org-wide money totals while more pages exist, reveals exact Decimal total once fully loaded, and shows Finance chips only when enabled', async () => {
     const o1 = makeOrder(ORDER_1_ID, { status: 'confirmed', total: '3300000', lineCount: 2 });
     const o2 = makeOrder(ORDER_2_ID, {
       dealId: DEAL_2_ID,
@@ -658,147 +687,147 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
       ],
     };
 
-    domHarness.installScopedDom();
-    const container = domHarness.createContainer();
-    const root = createRoot(container as unknown as Element);
-    let rootMounted = true;
-
-    try {
-      // 1) Finance ON: shows settlement chip, invoice badge, deep links, KPI toggle, and cursor pagination.
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={testState.queryClient}>
-            <I18nProvider>
-              <SalesOrdersPage />
-            </I18nProvider>
-          </QueryClientProvider>,
-        );
-      });
-
-      await waitUntil(
-        () =>
-          container.find((node) => node.getAttribute('data-testid') === 'order-workspace-invoice-badge') !== null &&
-          container.find((node) => node.getAttribute('data-testid') === 'order-settlement-chip') !== null,
-        'Finance invoice badge and OrderSettlementChip',
+    // 1) Finance ON with paginated response (next != null): does NOT present partial money sum as org-wide.
+    const { container, root } = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
       );
-      expect(testState.settlementCalls.length).toBeGreaterThan(0);
-      expect(testState.orderLinesCalls.length).toBeGreaterThan(0);
-      expect(
-        container.find((node) => node.getAttribute('data-testid') === 'order-workspace-invoice-badge')?.getAttribute('data-invoice-state'),
-      ).toBe('issued');
-      expect(
-        container.find((node) => node.getAttribute('data-testid') === 'order-workspace-open-link')?.getAttribute('href'),
-      ).toBe(`/acme/deals/${DEAL_1_ID}?tab=quotes&quote=${QUOTE_1_ID}`);
-      expect(
-        container.find((node) => node.getAttribute('data-testid') === 'order-workspace-party-link')?.getAttribute('href'),
-      ).toBe(`/acme/contacts/${PARTY_1_ID}`);
+    });
 
-      // Pagination fetches page 2 with cursor.
-      const loadMoreBtn = container.find((node) => node.getAttribute('data-testid') === 'orders-load-more');
-      expect(loadMoreBtn).not.toBeNull();
-      await act(async () => {
-        clickNode(loadMoreBtn!);
-      });
-      await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'order-workspace-row').length === 3,
-        '3 order rows after pagination',
+    await waitUntil(
+      () =>
+        container.querySelector('[data-testid="order-workspace-invoice-badge"]') !== null &&
+        container.querySelector('[data-testid="order-settlement-chip"]') !== null,
+      'Finance invoice badge and OrderSettlementChip',
+    );
+    expect(testState.settlementCalls.length).toBeGreaterThan(0);
+    expect(testState.orderLinesCalls.length).toBeGreaterThan(0);
+    expect(
+      container.querySelector('[data-testid="order-workspace-invoice-badge"]')?.getAttribute('data-invoice-state'),
+    ).toBe('issued');
+    expect(
+      container.querySelector('[data-testid="order-workspace-open-link"]')?.getAttribute('href'),
+    ).toBe(`/acme/deals/${DEAL_1_ID}?tab=quotes&quote=${QUOTE_1_ID}`);
+    expect(
+      container.querySelector('[data-testid="order-workspace-party-link"]')?.getAttribute('href'),
+    ).toBe(`/acme/contacts/${PARTY_1_ID}`);
+
+    // While page 2 is still unloaded (next != null), confirmed stat card shows loaded count ("1+ đơn đã tải"), NOT "3.300.000".
+    const confirmedCardBefore = container.querySelector('[data-testid="orders-stat-confirmed"]');
+    expect(confirmedCardBefore?.textContent).toContain('1+ đơn đã tải');
+    expect(confirmedCardBefore?.textContent).not.toContain('3.300.000');
+
+    // Pagination loads page 2 (next === null): exact full Decimal total (3,300,000 + 2,200,000 = 5,500,000) now appears.
+    const loadMoreBtn = container.querySelector('[data-testid="orders-load-more"]');
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(loadMoreBtn!);
+    });
+    await waitUntil(
+      () => container.querySelectorAll('[data-testid="order-workspace-row"]').length === 3,
+      '3 order rows after pagination',
+    );
+    expect(testState.orderListCalls.some((call) => JSON.stringify(call.cursor) === JSON.stringify(nextCursor))).toBe(true);
+    expect(container.querySelector('[data-testid="orders-stat-confirmed"]')?.textContent).toContain('5.500.000');
+
+    // Clicking cancelled KPI card filters to cancelled orders.
+    const cancelledCard = container.querySelector('[data-testid="orders-stat-cancelled"]');
+    expect(cancelledCard).not.toBeNull();
+    await act(async () => {
+      clickNode(cancelledCard!);
+    });
+    await waitUntil(
+      () => container.querySelectorAll('[data-testid="order-workspace-row"]').length === 1,
+      'filtered to 1 cancelled order',
+    );
+    expect(testState.orderListCalls.some((call) => call.status === 'cancelled')).toBe(true);
+
+    await domHarness.teardownScopedDom();
+
+    // 2) Starting directly on ?status=confirmed does not misreport cancelled count as 0.
+    testState.queryClient.clear();
+    testState.searchParams = { status: 'confirmed' };
+    testState.orderPages = [{ items: [o1], next: null }];
+    const filteredMount = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      filteredMount.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
       );
-      expect(testState.orderListCalls.some((call) => JSON.stringify(call.cursor) === JSON.stringify(nextCursor))).toBe(true);
+    });
+    await waitUntil(
+      () => filteredMount.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 1,
+      '1 confirmed order from initial ?status=confirmed',
+    );
+    expect(filteredMount.container.querySelector('[data-testid="orders-stat-cancelled"]')?.textContent).toContain('Chưa tải');
+    await domHarness.teardownScopedDom();
 
-      // Clicking cancelled KPI card filters to cancelled orders.
-      const cancelledCard = container.find((node) => node.getAttribute('data-testid') === 'orders-stat-cancelled');
-      expect(cancelledCard).not.toBeNull();
-      await act(async () => {
-        clickNode(cancelledCard!);
-      });
-      await waitUntil(
-        () => container.findAll((node) => node.getAttribute('data-testid') === 'order-workspace-row').length === 1,
-        'filtered to 1 cancelled order',
+    // 3) Finance OFF: hides Finance column & badges and makes ZERO Finance RPC calls.
+    testState.queryClient.clear();
+    testState.searchParams = {};
+    testState.modules = ['kernel', 'crm'];
+    testState.settlementCalls = [];
+    testState.orderLinesCalls = [];
+    testState.orderPages = [{ items: [o1, o2], next: null }];
+
+    const offMount = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      offMount.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
       );
-      expect(testState.orderListCalls.some((call) => call.status === 'cancelled')).toBe(true);
+    });
+    await waitUntil(
+      () => offMount.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 2,
+      '2 order rows with Finance off',
+    );
+    expect(testState.settlementCalls).toEqual([]);
+    expect(testState.orderLinesCalls).toEqual([]);
+    expect(offMount.container.querySelector('[data-testid="order-workspace-finance-cell"]')).toBeNull();
+    expect(offMount.container.querySelector('[data-testid="order-workspace-invoice-badge"]')).toBeNull();
+    expect(offMount.container.querySelector('[data-testid="order-settlement-chip"]')).toBeNull();
+    await domHarness.teardownScopedDom();
 
-      await act(async () => {
-        root.unmount();
-      });
-      rootMounted = false;
+    // 4) Finance permission denied: hides Finance column & badges cleanly without rendering an error state.
+    testState.queryClient.clear();
+    testState.modules = ['kernel', 'crm', 'finance'];
+    testState.settlementShouldFail = true;
+    testState.orderLinesShouldFail = true;
+    testState.orderPages = [{ items: [o1], next: null }];
 
-      // 2) Finance OFF: hides Finance column & badges and makes ZERO Finance RPC calls.
-      testState.queryClient.clear();
-      testState.modules = ['kernel', 'crm'];
-      testState.settlementCalls = [];
-      testState.orderLinesCalls = [];
-      testState.orderPages = [{ items: [o1, o2], next: null }];
-
-      const offContainer = domHarness.createContainer();
-      const offRoot = createRoot(offContainer as unknown as Element);
-      try {
-        await act(async () => {
-          offRoot.render(
-            <QueryClientProvider client={testState.queryClient}>
-              <I18nProvider>
-                <SalesOrdersPage />
-              </I18nProvider>
-            </QueryClientProvider>,
-          );
-        });
-        await waitUntil(
-          () => offContainer.findAll((node) => node.getAttribute('data-testid') === 'order-workspace-row').length === 2,
-          '2 order rows with Finance off',
-        );
-        expect(testState.settlementCalls).toEqual([]);
-        expect(testState.orderLinesCalls).toEqual([]);
-        expect(offContainer.find((node) => node.getAttribute('data-testid') === 'order-workspace-finance-cell')).toBeNull();
-        expect(offContainer.find((node) => node.getAttribute('data-testid') === 'order-workspace-invoice-badge')).toBeNull();
-        expect(offContainer.find((node) => node.getAttribute('data-testid') === 'order-settlement-chip')).toBeNull();
-      } finally {
-        await act(async () => {
-          offRoot.unmount();
-        });
-      }
-
-      // 3) Finance permission denied: hides Finance column & badges cleanly without rendering an error state.
-      testState.queryClient.clear();
-      testState.modules = ['kernel', 'crm', 'finance'];
-      testState.settlementShouldFail = true;
-      testState.orderLinesShouldFail = true;
-      testState.orderPages = [{ items: [o1], next: null }];
-
-      const deniedContainer = domHarness.createContainer();
-      const deniedRoot = createRoot(deniedContainer as unknown as Element);
-      try {
-        await act(async () => {
-          deniedRoot.render(
-            <QueryClientProvider client={testState.queryClient}>
-              <I18nProvider>
-                <SalesOrdersPage />
-              </I18nProvider>
-            </QueryClientProvider>,
-          );
-        });
-        await waitUntil(
-          () =>
-            deniedContainer.findAll((node) => node.getAttribute('data-testid') === 'order-workspace-row').length === 1 &&
-            testState.orderLinesCalls.length > 0 &&
-            testState.settlementCalls.length > 0,
-          'order row rendered after Finance 403',
-        );
-        await act(async () => {
-          await new Promise<void>((resolve) => setTimeout(resolve, 10));
-        });
-        expect(deniedContainer.find((node) => node.getAttribute('data-testid') === 'order-workspace-invoice-badge')).toBeNull();
-        expect(deniedContainer.find((node) => node.getAttribute('data-testid') === 'order-settlement-chip')).toBeNull();
-        expect(deniedContainer.textContent).not.toContain('FORBIDDEN');
-      } finally {
-        await act(async () => {
-          deniedRoot.unmount();
-        });
-      }
-    } finally {
-      if (rootMounted) {
-        await act(async () => {
-          root.unmount();
-        });
-      }
-    }
+    const deniedMount = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      deniedMount.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () =>
+        deniedMount.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 1 &&
+        testState.orderLinesCalls.length > 0 &&
+        testState.settlementCalls.length > 0,
+      'order row rendered after Finance 403',
+    );
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    });
+    expect(deniedMount.container.querySelector('[data-testid="order-workspace-invoice-badge"]')).toBeNull();
+    expect(deniedMount.container.querySelector('[data-testid="order-settlement-chip"]')).toBeNull();
+    expect(deniedMount.container.textContent).not.toContain('FORBIDDEN');
   });
 });

@@ -1463,7 +1463,8 @@ const quotesRoute = createRoute({
     ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
   }),
   loader: ({ params }) => {
-    prefetchActiveOrg(params.slug, orpc.crm.quotes.report.queryOptions({ input: { days: null } }));
+    const reportOpts = orpc.crm.quotes.report.queryOptions({ input: { days: null } });
+    prefetchActiveOrg(params.slug, { ...reportOpts, queryKey: [...reportOpts.queryKey, params.slug] });
   },
   component: QuotesPage,
 });

@@ -119,25 +119,26 @@ export function QuotesPage() {
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
 
-  const [statusFilter, setStatusFilter] = useState<QuoteStatus | ''>(() => routeSearch?.status ?? '');
-  const [search, setSearch] = useState(() => routeSearch?.q ?? '');
+  const urlStatus = routeSearch?.status ?? '';
+  const urlQuery = routeSearch?.q ?? '';
+  const [statusFilter, setStatusFilter] = useState<QuoteStatus | ''>(() => urlStatus);
+  const [search, setSearch] = useState(() => urlQuery);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (routeSearch?.status !== undefined) setStatusFilter(routeSearch.status);
-  }, [routeSearch?.status]);
-
-  useEffect(() => {
-    if (routeSearch?.q !== undefined) setSearch(routeSearch.q);
-  }, [routeSearch?.q]);
+    setStatusFilter(urlStatus);
+    setSearch(urlQuery);
+  }, [slug, urlStatus, urlQuery]);
 
   const org = useQuery(orpc.org.get.queryOptions());
   const role = org.data?.role;
   const canEdit = role === 'owner' || role === 'admin' || role === 'member';
 
+  const reportOptions = orpc.crm.quotes.report.queryOptions({ input: { days: null } });
   const reportQuery = useQuery({
-    ...orpc.crm.quotes.report.queryOptions({ input: { days: null } }),
+    ...reportOptions,
+    queryKey: [...reportOptions.queryKey, slug],
     retry: false,
   });
   const kpi = useMemo(() => summarizeQuoteReport(reportQuery.data), [reportQuery.data]);
@@ -346,7 +347,7 @@ export function QuotesPage() {
                         to="/$slug/deals/$dealId"
                         params={{ slug, dealId: quote.dealId }}
                         search={{ tab: 'quotes', quote: quote.id }}
-                        className="rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                        className={`inline-flex items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                         data-testid="quote-workspace-open-link"
                       >
                         {quote.number ? <CodeText>{label}</CodeText> : label}
@@ -359,7 +360,7 @@ export function QuotesPage() {
                       to="/$slug/deals/$dealId"
                       params={{ slug, dealId: quote.dealId }}
                       search={{ tab: 'quotes', quote: quote.id }}
-                      className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                       data-testid="quote-workspace-deal-link"
                     >
                       {quote.dealTitle}
@@ -369,7 +370,7 @@ export function QuotesPage() {
                     <Link
                       to="/$slug/contacts/$contactId"
                       params={{ slug, contactId: quote.partyId }}
-                      className="rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                       data-testid="quote-workspace-party-link"
                     >
                       {quote.partyName}
@@ -401,7 +402,7 @@ export function QuotesPage() {
                         variant="outline"
                         className={PHONE_TARGET}
                         loading={isDownloading}
-                        disabled={isDownloading}
+                        disabled={pdfMutation.isPending}
                         aria-label={t('workspace.downloadPdfOf', { label })}
                         onClick={() => pdfMutation.mutate({ id: quote.id, number: quote.number })}
                         data-testid="quote-workspace-pdf-btn"
