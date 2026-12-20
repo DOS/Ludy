@@ -217,18 +217,18 @@ const PUBLIC: Record<string, string> = {
     'external Email API v1 static audience member add/remove (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, static list-only validation and org-scoped contact ownership via ludy_email.api_v1_audience_members_mutate',
   '/api/v1/email/sequences/:id/enroll':
     'external Email API v1 sequence enrollment (#10369, Slice 2 graduated from Step 0 #10459): Bearer unified org API key hashed via SHA-256, enforces email:contacts scope, org_app_on + entitlement opaque 404, requires approved active sequence and subscribed non-suppressed contact via ludy_email.api_v1_sequence_enroll',
+  '/api/notes/wiki/view':
+    'public read-only multi-page Wiki share link view (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token in x-ludy-wiki-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when require_otp is true, per-IP and per-token-hash rate limits, and serves up to 100 live shared org pages in the notebook via ludy_notes.notebook_share_link_view / notebook_share_link_open',
+  '/api/notes/wiki/otp/request':
+    'public read-only multi-page Wiki share link email OTP request (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP/per-token/per-email rate limits, uniform anti-enumeration response, and queues 6-digit OTP via ludy_notes.notebook_share_otp_request',
+  '/api/notes/wiki/otp/verify':
+    'public read-only multi-page Wiki share link email OTP verify (#10619, Wave 34D Slice 1, graduated from Step 0 #10622): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP/per-token/per-email rate limits, 5-attempt lockout, and verifies OTP via ludy_notes.notebook_share_otp_verify before minting an HttpOnly HMAC session cookie',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/notes/wiki/view':
-    'public read-only multi-page Wiki share link view (#10619, Wave 34D Slice 1, step 0): POST JSON with 43-char 256-bit capability token in x-ludy-wiki-token header or body (never URL), enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, optional OTP session cookie/header when require_otp is true, per-IP and per-token-hash rate limits, and serves up to 100 live shared org pages in the notebook via ludy_notes.notebook_share_link_view / notebook_share_link_open',
-  '/api/notes/wiki/otp/request':
-    'public read-only multi-page Wiki share link email OTP request (#10619, Wave 34D Slice 1, step 0): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP/per-token/per-email rate limits, uniform 202 anti-enumeration response, and queues 6-digit OTP via ludy_notes.notebook_share_otp_request',
-  '/api/notes/wiki/otp/verify':
-    'public read-only multi-page Wiki share link email OTP verify (#10619, Wave 34D Slice 1, step 0): POST JSON with 43-char 256-bit capability token, enforces publicPageAllowed (org_app_on + billing entitlement) -> uniform opaque 404, per-IP and per-token-hash rate limits, 5-attempt lockout, and verifies OTP via ludy_notes.notebook_share_otp_verify before minting an HttpOnly HMAC session cookie',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 

@@ -129,6 +129,8 @@ export * from './projects-triage.ts';
 export * from './projects-github.ts';
 export * from './projects-sop-playbooks.ts';
 export * from './notes-share.ts';
+export * from './notes-wiki.ts';
+export * from './notes-onboarding-packs.ts';
 
 export const ORG_HEADER = 'x-ludy-org';
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -388,4 +390,6 @@ export * from './finance-tax-calendar.ts';
 export * from './hr-notifications.ts';
 export * from './projects-messenger.ts';
 export * from './hr-stage39a.ts';
+export * from './hr-stage39b.ts';
 export * from './projects-client-delivery-brief.ts';
+export * from './projects-esign-handoff.ts';

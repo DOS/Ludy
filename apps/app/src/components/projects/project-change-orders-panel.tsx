@@ -4,12 +4,14 @@
 // manager lifecycle actions (create, edit, send to portal, internal/eSign decision, explicit apply, cancel),
 // and a clean vyDrafterSlot mount point for Wave 33B Slice 3 (@Vy Scope Creep Detector).
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { money } from '@ludy/l10n-vn';
 import {
   PROJECT_CHANGE_ORDER_STATUSES,
   PROJECT_CHANGE_ORDERS_MAX,
   vietnamToday,
   type ProjectBudgetCurrency,
+  type ProjectChangeOrderEsignStatusItem,
   type ProjectChangeOrderItem,
   type ProjectChangeOrderStatus,
 } from '@ludy/kernel-contract';
@@ -17,13 +19,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import type { Locale } from '../../i18n/locale.ts';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../../lib/cache-epoch.ts';
+import { useCrossAppModuleEnabled } from '../../lib/cross-app-modules.ts';
 import { readLiveOrgSlug } from '../../lib/notes-cache-guard.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../../lib/projects.ts';
@@ -42,6 +45,13 @@ import {
   type ChangeOrderDialogProject,
 } from './project-change-order-dialogs.tsx';
 import { ProjectChangeOrderVyCard } from './project-change-order-vy-card.tsx';
+import {
+  ProjectChangeOrderEsignDialog,
+  changeOrderEsignPollMs,
+  esignStatusBadgeVariant,
+  normalizeEsignStatusKey,
+} from './project-esign-handoff-dialogs.tsx';
+import { ProjectEsignVyBar } from './project-esign-vy-bar.tsx';
 
 export interface ProjectChangeOrdersPanelProps {
   slug?: string | undefined;
@@ -53,8 +63,11 @@ export interface ProjectChangeOrdersPanelProps {
   currentBudgetAmount?: string | null | undefined;
   currentBudgetHours?: string | null | undefined;
   signEnabledOverride?: boolean | undefined;
+  providerDefaultName?: string | null | undefined;
   /** Slot for Wave 33B Slice 3 (@Vy Scope Creep Detector & Change-Order Drafter). */
   vyDrafterSlot?: ReactNode | undefined;
+  /** Slot for Wave 34A Slice 3 (@Vy eSign Addendum legal/clause assist). */
+  esignVySlot?: ReactNode | undefined;
 }
 
 type StatusFilter = 'all' | ProjectChangeOrderStatus;
@@ -108,7 +121,9 @@ export function ProjectChangeOrdersPanel({
   currentBudgetAmount = null,
   currentBudgetHours = null,
   signEnabledOverride,
+  providerDefaultName,
   vyDrafterSlot,
+  esignVySlot,
 }: ProjectChangeOrdersPanelProps) {
   const t = useTranslations('projects.changeOrders');
   const locale = useLocale() as Locale;
@@ -124,6 +139,13 @@ export function ProjectChangeOrdersPanel({
     visibility: 'org',
     targetOn: null,
   };
+  const isPrivateProject = dialogProject.visibility === 'private';
+  const detectedSignEnabled = useCrossAppModuleEnabled(
+    'sign',
+    signEnabledOverride === undefined && effectiveCanManage && !isPrivateProject,
+  );
+  const signEnabled = signEnabledOverride !== undefined ? signEnabledOverride : detectedSignEnabled;
+  const canUseEsign = effectiveCanManage && !isPrivateProject && signEnabled;
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [formOpen, setFormOpen] = useState(false);
@@ -132,10 +154,15 @@ export function ProjectChangeOrdersPanel({
   const [decidingItem, setDecidingItem] = useState<ProjectChangeOrderItem | null>(null);
   const [applyingItem, setApplyingItem] = useState<ProjectChangeOrderItem | null>(null);
   const [cancellingItem, setCancellingItem] = useState<ProjectChangeOrderItem | null>(null);
+  const [esignItem, setEsignItem] = useState<ProjectChangeOrderItem | null>(null);
   const [quickSendingId, setQuickSendingId] = useState<string | null>(null);
+  const [syncingEsignId, setSyncingEsignId] = useState<string | null>(null);
   const [appliedBannerCode, setAppliedBannerCode] = useState<string | null>(null);
+  const [esignSyncBanner, setEsignSyncBanner] = useState<string | null>(null);
   const quickSendInFlightRef = useRef<Set<string>>(new Set());
   const quickSendKeysRef = useRef<Map<string, string>>(new Map());
+  const syncEsignInFlightRef = useRef<Set<string>>(new Set());
+  const syncEsignKeysRef = useRef<Map<string, string>>(new Map());
 
   const quickSendMutation = useMutation(
     orpc.projects.changeOrders.sendToPortal.mutationOptions({}),
@@ -144,8 +171,13 @@ export function ProjectChangeOrdersPanel({
   const cancelMutation = useMutation(
     orpc.projects.changeOrders.cancel.mutationOptions({}),
   );
+
+  const syncEsignMutation = useMutation(
+    orpc.projects.changeOrders.syncEsign.mutationOptions({}),
+  );
   const { reset: resetQuickSend } = quickSendMutation;
   const { reset: resetCancel } = cancelMutation;
+  const { reset: resetSyncEsign } = syncEsignMutation;
 
   useEffect(() => {
     setStatusFilter('all');
@@ -155,13 +187,19 @@ export function ProjectChangeOrdersPanel({
     setDecidingItem(null);
     setApplyingItem(null);
     setCancellingItem(null);
+    setEsignItem(null);
     setQuickSendingId(null);
+    setSyncingEsignId(null);
     setAppliedBannerCode(null);
+    setEsignSyncBanner(null);
     quickSendInFlightRef.current.clear();
     quickSendKeysRef.current.clear();
+    syncEsignInFlightRef.current.clear();
+    syncEsignKeysRef.current.clear();
     resetQuickSend();
     resetCancel();
-  }, [projectId, resetQuickSend, resetCancel]);
+    resetSyncEsign();
+  }, [projectId, resetQuickSend, resetCancel, resetSyncEsign]);
 
   const listQuery = useQuery({
     ...orpc.projects.changeOrders.list.queryOptions({
@@ -180,6 +218,31 @@ export function ProjectChangeOrdersPanel({
   const currency = data?.currency ?? projectCurrency;
   const moneyVisible = canViewMoney && (data?.moneyVisible ?? false);
   const limitReached = (totals?.totalCount ?? items.length) >= PROJECT_CHANGE_ORDERS_MAX;
+
+  const linkedEsignChangeOrderIds = useMemo(
+    () => items.filter((item) => item.esignEnvelopeId !== null).map((item) => item.id),
+    [items],
+  );
+
+  const esignStatusQuery = useQuery({
+    ...orpc.projects.changeOrders.esignStatus.queryOptions({
+      input: {
+        projectId,
+        ...(linkedEsignChangeOrderIds.length > 0 ? { changeOrderIds: linkedEsignChangeOrderIds } : {}),
+      },
+    }),
+    enabled: canUseEsign && linkedEsignChangeOrderIds.length > 0,
+    refetchInterval: (query) => changeOrderEsignPollMs(query.state.data?.items),
+    retry: false,
+  });
+
+  const esignStatusByCoId = useMemo(() => {
+    const map = new Map<string, ProjectChangeOrderEsignStatusItem>();
+    for (const statusItem of esignStatusQuery.data?.items ?? []) {
+      map.set(statusItem.changeOrderId, statusItem);
+    }
+    return map;
+  }, [esignStatusQuery.data?.items]);
 
   const filteredItems = useMemo(
     () => (statusFilter === 'all' ? items : items.filter((item) => item.status === statusFilter)),
@@ -266,6 +329,47 @@ export function ProjectChangeOrdersPanel({
     );
   };
 
+  const handleSyncEsign = (item: ProjectChangeOrderItem) => {
+    if (!canUseEsign || syncEsignInFlightRef.current.has(item.id) || syncEsignMutation.isPending) return;
+    const capturedOrg = captureCurrentOrg();
+    const capturedEpoch = getCacheEpoch(queryClient);
+    let idempotencyKey = syncEsignKeysRef.current.get(item.id);
+    if (!idempotencyKey) {
+      idempotencyKey = crypto.randomUUID();
+      syncEsignKeysRef.current.set(item.id, idempotencyKey);
+    }
+    syncEsignInFlightRef.current.add(item.id);
+    setSyncingEsignId(item.id);
+    setEsignSyncBanner(null);
+    syncEsignMutation.mutate(
+      {
+        projectId,
+        changeOrderId: item.id,
+        idempotencyKey,
+      },
+      {
+        onSuccess: (res) => {
+          syncEsignInFlightRef.current.delete(item.id);
+          syncEsignKeysRef.current.delete(item.id);
+          setSyncingEsignId(null);
+          if (!isSameOrgContext(capturedOrg) || getCacheEpoch(queryClient) !== capturedEpoch) return;
+          if (res.synced && res.changeOrder.status === 'approved') {
+            setEsignSyncBanner(t('esign.syncSuccessApproved', { code: item.code }));
+          } else if (res.synced && res.changeOrder.status === 'declined') {
+            setEsignSyncBanner(t('esign.syncSuccessDeclined', { code: item.code }));
+          } else {
+            setEsignSyncBanner(t('esign.syncNoChange'));
+          }
+          invalidateProjectChangeOrderQueries();
+        },
+        onError: () => {
+          syncEsignInFlightRef.current.delete(item.id);
+          setSyncingEsignId(null);
+        },
+      },
+    );
+  };
+
   const renderMoneySigned = (raw: string | null) => {
     if (raw === null) return null;
     const dec = money(raw);
@@ -346,6 +450,20 @@ export function ProjectChangeOrdersPanel({
           </AlertDescription>
         </Alert>
       )}
+
+      {esignSyncBanner && (
+        <Alert
+          className="border-success/40 bg-success/10"
+          aria-live="polite"
+          data-testid="project-change-orders-esign-sync-banner"
+        >
+          <AlertDescription className="text-xs font-medium text-foreground">
+            {esignSyncBanner}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {syncEsignMutation.error && <ErrorText>{errorMessage(syncEsignMutation.error)}</ErrorText>}
 
       {quickSendMutation.error && !isPortalLinkMissingOrInactiveError(quickSendMutation.error) && (
         <ErrorText>{errorMessage(quickSendMutation.error)}</ErrorText>
@@ -484,6 +602,30 @@ export function ProjectChangeOrdersPanel({
               {filteredItems.map((item) => {
                 const showRowMoney = moneyVisible && item.amountDelta !== null;
                 const isSendingThis = quickSendingId === item.id && quickSendMutation.isPending;
+                const isSyncingThis = syncingEsignId === item.id && syncEsignMutation.isPending;
+                const esignStatus = canUseEsign ? esignStatusByCoId.get(item.id) : undefined;
+                const activeEnvelopeId = esignStatus?.envelopeId ?? item.esignEnvelopeId;
+                const esignStatusKey = esignStatus?.envelopeStatus
+                  ? normalizeEsignStatusKey(esignStatus.envelopeStatus)
+                  : null;
+                const canStartEsign =
+                  canUseEsign &&
+                  moneyVisible &&
+                  item.amountDelta !== null &&
+                  (item.status === 'draft' || item.status === 'sent') &&
+                  (item.esignEnvelopeId === null || esignStatus?.needsRelink === true);
+                const canSyncEsign = canUseEsign && esignStatus?.canSync === true;
+                const canOpenEsign = canUseEsign && activeEnvelopeId !== null && resolvedSlug.length > 0;
+                const verifyPath =
+                  esignStatus?.certificateVerifyPath &&
+                  esignStatus.certificateVerifyPath.startsWith('/-/sign/') &&
+                  !esignStatus.certificateVerifyPath.includes('..') &&
+                  !esignStatus.certificateVerifyPath.includes('//')
+                    ? esignStatus.certificateVerifyPath
+                    : null;
+                const isSealing =
+                  esignStatus?.envelopeStatus === 'completed' &&
+                  (esignStatus.sealStatus === null || esignStatus.sealStatus === 'pending');
                 const canEdit = effectiveCanManage && item.status === 'draft';
                 const canSend = effectiveCanManage && item.status === 'draft';
                 const canRecordDecision =
@@ -564,17 +706,70 @@ export function ProjectChangeOrdersPanel({
                           {t('fields.portalLinked')}
                         </Badge>
                       )}
-                      {item.esignEnvelopeId && (
+                      {canUseEsign && esignStatus && esignStatusKey ? (
+                        <span
+                          className="inline-flex flex-wrap items-center gap-1.5"
+                          aria-live="polite"
+                          data-testid={`change-order-esign-live-${item.id}`}
+                        >
+                          <Badge
+                            variant={esignStatusBadgeVariant(esignStatusKey)}
+                            className="text-xs"
+                            data-testid={`change-order-esign-status-${item.id}`}
+                          >
+                            {t(`esign.status.${esignStatusKey}`)}
+                          </Badge>
+                          {(esignStatusKey === 'sent' || esignStatusKey === 'in_progress') &&
+                            esignStatus.totalSigners > 0 && (
+                              <span className="text-xs text-muted-foreground tabular-nums">
+                                {t('esign.signedProgress', {
+                                  signed: esignStatus.signedCount,
+                                  total: esignStatus.totalSigners,
+                                })}
+                              </span>
+                            )}
+                          {isSealing && (
+                            <span className="text-xs text-muted-foreground">{t('esign.sealingHint')}</span>
+                          )}
+                          {esignStatus.certificateCode && (
+                            <Badge
+                              variant="success"
+                              className="font-mono text-xs"
+                              data-testid={`change-order-esign-cert-${item.id}`}
+                            >
+                              {t('esign.syncedCertificateLabel', { code: esignStatus.certificateCode })}
+                            </Badge>
+                          )}
+                          {verifyPath && (
+                            <a
+                              href={verifyPath}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              referrerPolicy="no-referrer"
+                              className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-2"
+                              data-testid={`change-order-esign-verify-${item.id}`}
+                            >
+                              {t('esign.verifyCertificateLink')}
+                            </a>
+                          )}
+                        </span>
+                      ) : item.esignEnvelopeId && canUseEsign ? (
                         <Badge variant="outline" className="text-xs">
                           {t('fields.esignLinked')}
                         </Badge>
-                      )}
+                      ) : null}
                       {item.appliedMilestoneId && (
                         <Badge variant="success" className="text-xs">
                           {t('fields.milestoneLinked')}
                         </Badge>
                       )}
                     </div>
+
+                    {canUseEsign && esignStatus?.needsRelink && esignStatusKey && (
+                      <p className="text-xs text-muted-foreground" data-testid={`change-order-esign-relink-hint-${item.id}`}>
+                        {t('esign.needsRelinkHint', { status: t(`esign.status.${esignStatusKey}`) })}
+                      </p>
+                    )}
 
                     {(item.decidedByName || item.decidedAt || item.appliedAt || item.decisionNote) && (
                       <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -598,7 +793,14 @@ export function ProjectChangeOrdersPanel({
                       </div>
                     )}
 
-                    {(canEdit || canSend || canRecordDecision || canApply || canCancel) && (
+                    {(canEdit ||
+                      canSend ||
+                      canStartEsign ||
+                      canSyncEsign ||
+                      canOpenEsign ||
+                      canRecordDecision ||
+                      canApply ||
+                      canCancel) && (
                       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
                         {canEdit && (
                           <Button
@@ -627,6 +829,42 @@ export function ProjectChangeOrdersPanel({
                           >
                             {isSendingThis ? t('sendingBtn') : t('sendToPortalBtn')}
                           </Button>
+                        )}
+                        {canStartEsign && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={() => setEsignItem(item)}
+                            data-testid={`change-order-esign-send-${item.id}`}
+                          >
+                            {esignStatus?.needsRelink ? t('esign.resendBtn') : t('esign.sendBtn')}
+                          </Button>
+                        )}
+                        {canSyncEsign && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            className="min-h-11"
+                            loading={isSyncingThis}
+                            disabled={isSyncingThis}
+                            onClick={() => handleSyncEsign(item)}
+                            data-testid={`change-order-esign-sync-${item.id}`}
+                          >
+                            {isSyncingThis ? t('esign.syncingBtn') : t('esign.syncBtn')}
+                          </Button>
+                        )}
+                        {canOpenEsign && activeEnvelopeId && (
+                          <Link
+                            to="/$slug/sign/envelopes/$id"
+                            params={{ slug: resolvedSlug, id: activeEnvelopeId }}
+                            className={buttonVariants({ size: 'sm', variant: 'outline', className: 'min-h-11' })}
+                            data-testid={`change-order-esign-open-${item.id}`}
+                          >
+                            {t('esign.openEnvelopeLink')}
+                          </Link>
                         )}
                         {canRecordDecision && (
                           <Button
@@ -666,6 +904,20 @@ export function ProjectChangeOrdersPanel({
                         )}
                       </div>
                     )}
+
+                    {canUseEsign &&
+                      dialogProject.status !== 'archived' &&
+                      activeEnvelopeId &&
+                      (esignStatusKey === 'sent' || esignStatusKey === 'in_progress') && (
+                        <ProjectEsignVyBar
+                          mode="unsigned_followup"
+                          slug={resolvedSlug}
+                          projectId={projectId}
+                          changeOrderId={item.id}
+                          envelopeId={activeEnvelopeId}
+                          testIdPrefix={`co-esign-followup-vy-${item.id}`}
+                        />
+                      )}
                   </li>
                 );
               })}
@@ -729,6 +981,23 @@ export function ProjectChangeOrdersPanel({
             destructive
             onConfirm={handleConfirmCancel}
           />
+
+          {canUseEsign && esignItem && (
+            <ProjectChangeOrderEsignDialog
+              open={esignItem !== null}
+              onOpenChange={(open) => {
+                if (!open) setEsignItem(null);
+              }}
+              slug={resolvedSlug}
+              project={dialogProject}
+              changeOrder={esignItem}
+              projectCurrency={currency}
+              currentBudgetAmount={currentBudgetAmount}
+              currentBudgetHours={currentBudgetHours}
+              providerDefaultName={providerDefaultName}
+              vySlot={esignVySlot}
+            />
+          )}
         </>
       )}
     </Card>

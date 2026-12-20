@@ -284,7 +284,7 @@ export function computeMemberWeekAvailability(params: {
   };
 }
 
-async function fetchHrWorkloadAvailability(
+export async function fetchHrWorkloadAvailability(
   ctx: QueryContext,
   startOn: string,
   endOn: string,

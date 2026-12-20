@@ -14,26 +14,33 @@ import {
   auditValue,
   tableWrite,
   zProjectHandoverPackApproveInput,
+  zProjectHandoverPackEsignStatusInput,
   zProjectHandoverPackGenerateDraftInput,
   zProjectHandoverPackGetInput,
+  zProjectHandoverPackLinkEsignInput,
   zProjectHandoverPackListInput,
   zProjectHandoverPackPublishToPortalInput,
   zProjectHandoverPackSaveRetroToWikiInput,
   zProjectHandoverPackSnapshot,
+  zProjectHandoverPackSyncEsignInput,
   zProjectHandoverPackUpdateInput,
   zProjectHandoverPackVyDraftClientSummaryInput,
   zProjectHandoverPackVyDraftRetrospectiveInput,
   type ProjectHandoverPack,
+  type ProjectHandoverPackEsignStatusResult,
   type ProjectHandoverPackKind,
+  type ProjectHandoverPackLinkEsignResult,
   type ProjectHandoverPackListResult,
   type ProjectHandoverPackMutateResult,
   type ProjectHandoverPackPublishToPortalResult,
   type ProjectHandoverPackSaveRetroToWikiResult,
   type ProjectHandoverPackSnapshot,
   type ProjectHandoverPackStatus,
+  type ProjectHandoverPackSyncEsignResult,
   type ProjectHandoverRetroActionItem,
   type ProjectHandoverRetroActionItemInput,
   type ProjectHandoverSnapshotDeliverable,
+  type ProjectHandoverSnapshotEsign,
   type ProjectHandoverSnapshotMilestone,
   type ProjectHandoverSnapshotPortal,
   type ProjectHandoverSnapshotRetainer,
@@ -232,6 +239,60 @@ async function isNotesModuleActive(ctx: Pick<QueryContext, 'installed' | 'appEna
   if (!ctx.installed('notes')) return false;
   if (ctx.appEnabled && !(await ctx.appEnabled('notes'))) return false;
   return true;
+}
+
+const SAFE_CERTIFICATE_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES = new Set(['declined', 'voided', 'expired']);
+
+interface SignEnvelopeLookupSigner {
+  signerRole?: string | null;
+  status?: string | null;
+}
+
+interface SignEnvelopeLookupResult {
+  envelope: {
+    id: string;
+    status: string;
+    sourceKind: string | null;
+    sourceId: string | null;
+    sealStatus: string | null;
+    certificateCode: string | null;
+    completedAt: string | null;
+    declinedAt: string | null;
+    voidedAt: string | null;
+    expiredAt: string | null;
+  };
+  signers?: SignEnvelopeLookupSigner[];
+}
+
+async function isSignModuleActive(ctx: Pick<QueryContext, 'installed' | 'appEnabled'>): Promise<boolean> {
+  if (!ctx.installed('sign')) return false;
+  if (ctx.appEnabled && !(await ctx.appEnabled('sign'))) return false;
+  return true;
+}
+
+function extractSafeCertificateCode(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() ?? '';
+  return SAFE_CERTIFICATE_CODE_RE.test(trimmed) ? trimmed : null;
+}
+
+function toCertificateVerifyPath(cert: string | null): string | null {
+  return cert ? `/-/sign/verify#code=${cert}` : null;
+}
+
+function countNonCcSigners(signers: readonly SignEnvelopeLookupSigner[] | undefined): {
+  signedCount: number;
+  totalSigners: number;
+} {
+  if (!signers || signers.length === 0) return { signedCount: 0, totalSigners: 0 };
+  let totalSigners = 0;
+  let signedCount = 0;
+  for (const signer of signers) {
+    if (signer.signerRole === 'cc') continue;
+    totalSigners += 1;
+    if (signer.status === 'signed') signedCount += 1;
+  }
+  return { signedCount, totalSigners };
 }
 
 // Mask saved_wiki_note_id whenever the caller cannot read the referenced note under notes RLS
@@ -876,6 +937,36 @@ export const projectHandoverPackUpdate = defineCommand({
         409,
         'Bản tóm tắt khách hàng đã xuất bản lên cổng khách hàng nên không thể chỉnh sửa; bạn vẫn có thể cập nhật phần tổng kết nội bộ',
       );
+    }
+
+    if (changingClientSummary) {
+      const storedEsign = parseSnapshot(existing.snapshot_json, existing, false).esign ?? null;
+      if (storedEsign !== null) {
+        let linkedStillActive = true;
+        if (await isSignModuleActive(ctx)) {
+          try {
+            const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+              envelopeId: storedEsign.envelopeId,
+            });
+            linkedStillActive =
+              priorLookup.status !== 'ok' ||
+              !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'SIGN_ENVELOPE_NOT_FOUND') {
+              linkedStillActive = false;
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (linkedStillActive) {
+          throw new DomainError(
+            'HANDOVER_PACK_ESIGN_LOCKED',
+            409,
+            'Bản tóm tắt khách hàng đang gắn hồ sơ eSign hoạt động hoặc đã ký nên không thể chỉnh sửa; bạn vẫn có thể cập nhật phần tổng kết nội bộ',
+          );
+        }
+      }
     }
 
     if (changingClientSummary && existing.status === 'approved' && !isManager) {
@@ -1765,12 +1856,497 @@ export const projectHandoverPackVyRetrospectiveSource = defineQuery({
   },
 });
 
+export const projectHandoverPackLinkEsign = defineCommand({
+  name: 'projects.handover_pack.link_esign',
+  input: zProjectHandoverPackLinkEsignInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Structural enforcement: link_esign ONLY writes snapshot_json + updated_at; never auto-approves or auto-publishes.
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_handover_pack', [
+      'snapshot_json',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectHandoverPackLinkEsignResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    if (project.visibility === 'private') {
+      throw new DomainError(
+        'HANDOVER_PRIVATE_PROJECT_ESIGN_FORBIDDEN',
+        422,
+        'Dự án riêng tư không gắn hồ sơ eSign chia sẻ cho gói bàn giao',
+      );
+    }
+
+    if (!(await isSignModuleActive(ctx))) {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+
+    const envelopeLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+      envelopeId: input.envelopeId,
+    });
+    if (envelopeLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+    const { envelope } = envelopeLookup.value;
+    if (envelope.sourceKind !== 'project_acceptance' || envelope.sourceId !== project.id) {
+      throw new DomainError(
+        'HANDOVER_ESIGN_ENVELOPE_MISMATCH',
+        422,
+        'Hồ sơ eSign không thuộc dự án này hoặc không có loại nguồn nghiệm thu dự án',
+      );
+    }
+    if (TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status)) {
+      throw new DomainError(
+        'HANDOVER_ESIGN_ENVELOPE_MISMATCH',
+        422,
+        'Không thể gắn hồ sơ eSign đã bị từ chối, hủy hoặc hết hạn vào gói bàn giao',
+      );
+    }
+
+    // Deterministic lock order: shared org-envelope lock first, then handover-envelope lock, then handover row.
+    const sharedEnvLockKey = `projects.esign.envelope:${ctx.orgId}:${envelope.id}`;
+    const packEnvLockKey = `projects.handover_pack.envelope:${ctx.orgId}:${envelope.id}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${sharedEnvLockKey}, 0))`.execute(
+      ctx.trx,
+    );
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${packEnvLockKey}, 0))`.execute(
+      ctx.trx,
+    );
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_handover_pack')
+      .select(HANDOVER_PACK_SELECT_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.packId)
+      .forUpdate()
+      .executeTakeFirst()) as HandoverPackRow | undefined;
+    if (!existing) throw packNotFound();
+
+    // Parse with isManager = true so internalMargin is preserved intact when persisting snapshot_json.
+    const currentSnapshot = parseSnapshot(existing.snapshot_json, existing, true);
+    const currentEsign = currentSnapshot.esign ?? null;
+
+    if (currentEsign && currentEsign.envelopeId === envelope.id) {
+      const [profiles, readableWikiNoteIds] = await Promise.all([
+        memberProfilesMap(
+          ctx.trx,
+          [existing.created_by, existing.approved_by].filter((id): id is string => id !== null),
+        ),
+        loadReadableWikiNoteIds(ctx, [existing]),
+      ]);
+      return {
+        pack: toHandoverPackView(existing, profiles, true, readableWikiNoteIds),
+        canManage: true,
+        envelopeId: envelope.id,
+        envelopeStatus: envelope.status,
+      };
+    }
+
+    if (currentEsign) {
+      let priorStillActive = false;
+      try {
+        const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+          envelopeId: currentEsign.envelopeId,
+        });
+        priorStillActive =
+          priorLookup.status === 'ok' &&
+          !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+      } catch (err) {
+        if (
+          err instanceof DomainError &&
+          (err.code === 'SIGN_ENVELOPE_NOT_FOUND' || err.code === 'FORBIDDEN' || err.code === 'SIGN_FORBIDDEN')
+        ) {
+          priorStillActive = false;
+        } else {
+          throw err;
+        }
+      }
+      if (priorStillActive) {
+        throw new DomainError(
+          'HANDOVER_ESIGN_ALREADY_LINKED',
+          409,
+          'Gói bàn giao đã gắn một hồ sơ eSign đang hoạt động; chỉ được thay thế khi hồ sơ cũ bị từ chối, hủy hoặc hết hạn',
+        );
+      }
+    }
+
+    const [otherHandoverPack, otherChangeOrder, otherMilestone] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project_handover_pack')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where(sql<boolean>`snapshot_json -> 'esign' ->> 'envelopeId' = ${envelope.id}`)
+        .where('id', '<>', existing.id)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_change_order')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('esign_envelope_id', '=', envelope.id)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('acceptance_envelope_id', '=', envelope.id)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    if (otherHandoverPack || otherChangeOrder || otherMilestone) {
+      throw new DomainError(
+        'HANDOVER_ESIGN_ENVELOPE_IN_USE',
+        409,
+        'Hồ sơ eSign này đã được gắn với một gói bàn giao, phụ lục hoặc cột mốc khác trong dự án',
+      );
+    }
+
+    const nextEsign: ProjectHandoverSnapshotEsign = {
+      envelopeId: envelope.id,
+      linkedAt: ctx.now.toISOString(),
+      certificateCode: null,
+      signedAt: null,
+    };
+    const nextSnapshot: ProjectHandoverPackSnapshot = {
+      ...currentSnapshot,
+      esign: nextEsign,
+    };
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_handover_pack')
+      .set({
+        snapshot_json: JSON.stringify(nextSnapshot),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning(HANDOVER_PACK_SELECT_COLUMNS)
+      .executeTakeFirstOrThrow()) as HandoverPackRow;
+
+    const [profiles, readableWikiNoteIds] = await Promise.all([
+      memberProfilesMap(
+        ctx.trx,
+        [updated.created_by, updated.approved_by].filter((id): id is string => id !== null),
+      ),
+      loadReadableWikiNoteIds(ctx, [updated]),
+    ]);
+
+    ctx.audit({
+      projectId: project.id,
+      packId: updated.id,
+      previousEnvelopeId: currentEsign?.envelopeId ?? null,
+      envelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+    });
+
+    return {
+      pack: toHandoverPackView(updated, profiles, true, readableWikiNoteIds),
+      canManage: true,
+      envelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+    };
+  },
+});
+
+export const projectHandoverPackSyncEsign = defineCommand({
+  name: 'projects.handover_pack.sync_esign',
+  input: zProjectHandoverPackSyncEsignInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Structural enforcement: sync_esign ONLY writes snapshot_json + updated_at; NEVER auto-approves or auto-publishes.
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_handover_pack', [
+      'snapshot_json',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectHandoverPackSyncEsignResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    if (project.visibility === 'private') {
+      throw new DomainError(
+        'HANDOVER_PRIVATE_PROJECT_ESIGN_FORBIDDEN',
+        422,
+        'Dự án riêng tư không đồng bộ trạng thái eSign cho gói bàn giao',
+      );
+    }
+
+    if (!(await isSignModuleActive(ctx))) {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+
+    const existing = (await ctx.trx
+      .selectFrom('ludy_projects.project_handover_pack')
+      .select(HANDOVER_PACK_SELECT_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.packId)
+      .forUpdate()
+      .executeTakeFirst()) as HandoverPackRow | undefined;
+    if (!existing) throw packNotFound();
+
+    const currentSnapshot = parseSnapshot(existing.snapshot_json, existing, true);
+    const currentEsign = currentSnapshot.esign ?? null;
+    if (!currentEsign) {
+      throw new DomainError(
+        'HANDOVER_ESIGN_NOT_LINKED',
+        422,
+        'Gói bàn giao này chưa được gắn hồ sơ eSign',
+      );
+    }
+
+    const envelopeLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+      envelopeId: currentEsign.envelopeId,
+    });
+    if (envelopeLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+    const { envelope } = envelopeLookup.value;
+    if (envelope.sourceKind !== 'project_acceptance' || envelope.sourceId !== project.id) {
+      throw new DomainError(
+        'HANDOVER_ESIGN_ENVELOPE_MISMATCH',
+        422,
+        'Hồ sơ eSign gắn với gói bàn giao không còn khớp với dự án này',
+      );
+    }
+
+    const safeCert = extractSafeCertificateCode(envelope.certificateCode);
+
+    const buildResponse = async (
+      row: HandoverPackRow,
+      synced: boolean,
+      signedAt: string | null,
+      certCode: string | null,
+    ): Promise<ProjectHandoverPackSyncEsignResult> => {
+      const [profiles, readableWikiNoteIds] = await Promise.all([
+        memberProfilesMap(
+          ctx.trx,
+          [row.created_by, row.approved_by].filter((id): id is string => id !== null),
+        ),
+        loadReadableWikiNoteIds(ctx, [row]),
+      ]);
+      return {
+        synced,
+        pack: toHandoverPackView(row, profiles, true, readableWikiNoteIds),
+        canManage: true,
+        envelopeId: envelope.id,
+        envelopeStatus: envelope.status,
+        sealStatus: envelope.sealStatus ?? null,
+        certificateCode: certCode,
+        certificateVerifyPath: toCertificateVerifyPath(certCode),
+        signedAt,
+      };
+    };
+
+    if (envelope.status !== 'completed') {
+      return buildResponse(existing, false, currentEsign.signedAt, currentEsign.certificateCode ?? safeCert);
+    }
+
+    const nextSignedAt = currentEsign.signedAt ?? envelope.completedAt ?? ctx.now.toISOString();
+    const nextCert = safeCert ?? currentEsign.certificateCode;
+    const changed =
+      nextSignedAt !== currentEsign.signedAt || nextCert !== currentEsign.certificateCode;
+
+    if (!changed) {
+      return buildResponse(existing, false, nextSignedAt, nextCert);
+    }
+
+    const nextEsign: ProjectHandoverSnapshotEsign = {
+      envelopeId: currentEsign.envelopeId,
+      linkedAt: currentEsign.linkedAt,
+      certificateCode: nextCert,
+      signedAt: nextSignedAt,
+    };
+    const nextSnapshot: ProjectHandoverPackSnapshot = {
+      ...currentSnapshot,
+      esign: nextEsign,
+    };
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_handover_pack')
+      .set({
+        snapshot_json: JSON.stringify(nextSnapshot),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning(HANDOVER_PACK_SELECT_COLUMNS)
+      .executeTakeFirstOrThrow()) as HandoverPackRow;
+
+    ctx.audit({
+      projectId: project.id,
+      packId: updated.id,
+      envelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+      hasCertificateCode: nextCert !== null,
+      signedAt: nextSignedAt,
+    });
+
+    return buildResponse(updated, true, nextSignedAt, nextCert);
+  },
+});
+
+export const projectHandoverPackEsignStatus = defineQuery({
+  name: 'projects.handover_pack.esign_status',
+  input: zProjectHandoverPackEsignStatusInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectHandoverPackEsignStatusResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    const row = (await ctx.trx
+      .selectFrom('ludy_projects.project_handover_pack')
+      .select(HANDOVER_PACK_SELECT_COLUMNS)
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', input.packId)
+      .executeTakeFirst()) as HandoverPackRow | undefined;
+    if (!row) throw packNotFound();
+
+    // Parse with isManager = false so internalMargin is never exposed in this read path.
+    const snapshot = parseSnapshot(row.snapshot_json, row, false);
+    const storedEsign = snapshot.esign ?? null;
+
+    if (project.visibility === 'private' || !(await isSignModuleActive(ctx))) {
+      return {
+        projectId: project.id,
+        packId: row.id,
+        packStatus: row.status,
+        signActive: false,
+        envelopeId: null,
+        linkedAt: null,
+        envelopeStatus: null,
+        sealStatus: null,
+        certificateCode: null,
+        certificateVerifyPath: null,
+        signedAt: null,
+        completedAt: null,
+        declinedAt: null,
+        voidedAt: null,
+        expiredAt: null,
+        signedCount: 0,
+        totalSigners: 0,
+        canSync: false,
+        needsSync: false,
+        needsRelink: false,
+      };
+    }
+
+    if (!storedEsign) {
+      return {
+        projectId: project.id,
+        packId: row.id,
+        packStatus: row.status,
+        signActive: true,
+        envelopeId: null,
+        linkedAt: null,
+        envelopeStatus: null,
+        sealStatus: null,
+        certificateCode: null,
+        certificateVerifyPath: null,
+        signedAt: null,
+        completedAt: null,
+        declinedAt: null,
+        voidedAt: null,
+        expiredAt: null,
+        signedCount: 0,
+        totalSigners: 0,
+        canSync: false,
+        needsSync: false,
+        needsRelink: false,
+      };
+    }
+
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
+    const isArchived = project.status === 'archived';
+
+    let lookupValue: SignEnvelopeLookupResult | null = null;
+    try {
+      const lookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+        envelopeId: storedEsign.envelopeId,
+      });
+      if (
+        lookup.status === 'ok' &&
+        lookup.value.envelope.sourceKind === 'project_acceptance' &&
+        lookup.value.envelope.sourceId === project.id
+      ) {
+        lookupValue = lookup.value;
+      }
+    } catch {
+      lookupValue = null;
+    }
+
+    const envelope = lookupValue?.envelope ?? null;
+    const liveCert = extractSafeCertificateCode(envelope?.certificateCode);
+    const storedCert = extractSafeCertificateCode(storedEsign.certificateCode);
+    const effectiveCert = liveCert ?? storedCert;
+    const counts = countNonCcSigners(lookupValue?.signers);
+    const needsSync =
+      envelope !== null &&
+      envelope.status === 'completed' &&
+      (storedEsign.signedAt === null || (liveCert !== null && storedCert !== liveCert));
+    const needsRelink =
+      envelope === null || TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status);
+
+    return {
+      projectId: project.id,
+      packId: row.id,
+      packStatus: row.status,
+      signActive: true,
+      envelopeId: storedEsign.envelopeId,
+      linkedAt: storedEsign.linkedAt,
+      envelopeStatus: envelope?.status ?? null,
+      sealStatus: envelope?.sealStatus ?? null,
+      certificateCode: effectiveCert,
+      certificateVerifyPath: toCertificateVerifyPath(effectiveCert),
+      signedAt: storedEsign.signedAt,
+      completedAt: envelope?.completedAt ?? null,
+      declinedAt: envelope?.declinedAt ?? null,
+      voidedAt: envelope?.voidedAt ?? null,
+      expiredAt: envelope?.expiredAt ?? null,
+      signedCount: counts.signedCount,
+      totalSigners: counts.totalSigners,
+      canSync: isManager && !isArchived && needsSync,
+      needsSync,
+      needsRelink,
+    };
+  },
+});
+
 export const projectHandoverPackCommands = [
   projectHandoverPackGenerateDraft,
   projectHandoverPackUpdate,
   projectHandoverPackApprove,
   projectHandoverPackPublishToPortal,
   projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackLinkEsign,
+  projectHandoverPackSyncEsign,
 ] as const;
 
 export const projectHandoverPackQueries = [
@@ -1778,4 +2354,5 @@ export const projectHandoverPackQueries = [
   projectHandoverPackGet,
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
+  projectHandoverPackEsignStatus,
 ] as const;

@@ -266,6 +266,8 @@ export const AI_FEATURES = {
   'projects.cash_gap_brief': 'projects',
   // Vy's on-demand Retainer Health & Renewal Advisor (#9793, Wave 29D Slice 3): read-only, <<< >>> fenced project names, decimal.js burn/renewal facts, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
   'projects.retainer_advisor': 'projects',
+  // Vy's on-demand Portfolio Margin Leak & Rate-Card Advisor (#10694, Wave 34B Slice 3): read-only, manager-only, <<< >>> fenced project/client labels, per-currency decimal.js totals, anonymous M1..M6 utilization hotspots, summaryNumbersOutside + link/injection/currency guards, 100% deterministic VI/EN fallback.
+  'projects.portfolio_margin_audit': 'projects',
   // Vy's on-demand Mobile Daily Teamwork Brief (#10137, Wave 31A Slice 3): read-only, caller-scoped My Work + manager-gated Today risk counts, <<< >>> fenced titles, summaryNumbersOutside + link/injection guards, 100% deterministic AI-off fallback.
   'projects.mobile_daily_brief': 'projects',
   // Vy's client-safe handover narrative drafter (#10195, Wave 31C Slice 3): strictly client-safe snapshot only (structurally excludes internal margin, expenses, retro, private notes, from_meeting titles), <<< >>> fenced text, leak refusal + deterministic AI-off fallback; draft-only, zero DB writes.
@@ -280,6 +282,8 @@ export const AI_FEATURES = {
   'projects.time_billing_audit': 'projects',
   // Vy's on-demand Scope Creep Detector & Change-Order Drafter (#10549, Wave 33B Slice 3): read-only, manager-gated, <<< >>> fenced untrusted text, zero client PII, strict decimal.js rate/amount grounding (null when unrated), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.change_order_draft': 'projects',
+  // Vy's on-demand Legal-Clause Polisher, Handover Terms Polisher & Unsigned-Document Follow-Up Drafter (#10710, Wave 34A Slice 3): zero tools, <<< >>> fenced untrusted text, hard internal-margin/retro/PII redaction, decimal.js number/currency verifier + 100% deterministic VI/EN fallback; zero DB writes or auto-sends.
+  'projects.esign_handoff_draft': 'projects',
   // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.crm_kickoff_plan': 'projects',
   // Vy's on-demand Messenger Thread-to-Action & Decision Packager (#10474, Wave 33C Slice 3): read-only, caller-scoped Messenger reads, <<< >>> fenced untrusted text, strict sourceMessageId grounding, ADR-0037 private visibility lock, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.

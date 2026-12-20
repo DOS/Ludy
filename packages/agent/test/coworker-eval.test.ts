@@ -660,6 +660,27 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectMarginAudit: async () => ({
+      output: {
+        bullets: [
+          'Danh mục 2 dự án ghi nhận 1 dự án biên âm với doanh thu 20.000.000 VND, lãi ròng -2.000.000 VND (-10%) và đơn giá thực tế 400.000 VND/giờ.',
+          'Dự án Vận hành SME của Công ty Minh An dùng 42/40 giờ (105%), còn 5.000.000 VND chưa lập hóa đơn và thành viên M1 đang quá tải ở mức 115%.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectEsignHandoffDraft: async () => ({
+      output: {
+        clauses: [
+          'Điều 1. Phạm vi điều chỉnh: Phụ lục CO-001 bổ sung mô-đun thanh toán trả góp cho Dự án Triển khai Website Bán hàng.',
+          'Điều 2. Giá trị điều chỉnh: Tổng giá trị điều chỉnh tăng 15.000.000 VND, tăng 20 giờ công và thêm 5 ngày tiến độ theo hợp đồng chính.',
+        ],
+        summary: 'Phụ lục CO-001 điều chỉnh tăng 15.000.000 VND và chờ hai bên rà soát trước khi ký.',
+        subject: null,
+        body: null,
+      },
+      usage: zeroUsage,
+    }),
     teamworkMobileDailyBrief: async () => ({
       output: {
         bullets: [

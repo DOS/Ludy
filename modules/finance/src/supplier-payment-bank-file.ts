@@ -28,7 +28,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { sql } from 'kysely';
-import { DomainError, defineCommand, defineQuery, hasFreshMfa } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, hasFreshMfa, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { HOLDER_PLACE, NUMBER_PLACE, supplierSubject } from './supplier-bank-account.ts';
 
@@ -39,7 +39,97 @@ const isControl = (ch: string): boolean => {
   const code = ch.codePointAt(0) as number;
   return code < 0x20 || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029;
 };
-const clean = (text: string): string => Array.from(text, (ch) => (isControl(ch) ? ' ' : ch)).join('').replace(/\s+/g, ' ').trim();
+export const cleanBankText = (text: string): string => Array.from(text, (ch) => (isControl(ch) ? ' ' : ch)).join('').replace(/\s+/g, ' ').trim();
+
+// Opening the account numbers of suppliers needs a second factor used within the last 5 minutes (policy P11), checked before anything is read or opened.
+export function assertSupplierPaymentStepUp(actor: QueryContext['actor']): void {
+  if (actor.type !== 'user' || !hasFreshMfa(actor)) {
+    throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
+  }
+}
+
+export interface SupplierPaymentPayableCheck {
+  id: string;
+  status: string;
+  ready: boolean;
+  account_ok: boolean;
+  voided: boolean;
+  frozen: string | null;
+  amount: string;
+  export_count?: number;
+  exported_at?: Date | null;
+}
+
+export function assertSupplierPaymentPayable(
+  p: SupplierPaymentPayableCheck,
+  options?: { checkReexport?: boolean; reexport?: boolean; verb?: string; object?: string },
+): void {
+  const verb = options?.verb ?? 'xuất';
+  const object = options?.object ?? 'file';
+  if (p.status !== 'approved') {
+    throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, `Một khoản chi không còn ở trạng thái đã duyệt; không ${verb} được ${object}`, { paymentId: p.id });
+  }
+  // A file handed over before is not handed over again by accident: the caller confirms (reexport), and the refusal names the earlier hand-over (never a person).
+  if (options?.checkReexport && (p.export_count ?? 0) > 0 && options.reexport !== true) {
+    throw new DomainError('SUPPLIER_PAYMENT_ALREADY_EXPORTED', 409, 'Một khoản chi đã có file chuyển khoản; xác nhận xuất lại nếu thật sự cần', {
+      paymentId: p.id,
+      exportedAt: p.exported_at ? new Date(p.exported_at).toISOString() : null,
+    });
+  }
+  if (!p.ready) {
+    throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, `Một khoản chi còn trong thời gian giữ 24 giờ; chưa ${verb} được ${object}`, { paymentId: p.id });
+  }
+  if (!p.account_ok) {
+    throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_CHANGED', 409, 'Tài khoản ngân hàng của một nhà cung cấp đã thay đổi từ lúc duyệt; hãy tạo đề xuất chi mới', { paymentId: p.id });
+  }
+  if (p.voided) {
+    throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, `Hóa đơn của một khoản chi đã bị hủy; không ${verb} được ${object}`, { paymentId: p.id });
+  }
+  // The amount frozen in the request that was approved is the amount the file pays: a payment whose own amount differs (or whose request cannot be read) is refused.
+  if (p.frozen === null || !money(p.frozen).equals(money(p.amount))) {
+    throw new DomainError('SUPPLIER_PAYMENT_AMOUNT_MISMATCH', 422, `Số tiền của một khoản chi không khớp số tiền đã duyệt; không ${verb} được ${object}`, { paymentId: p.id });
+  }
+}
+
+export interface SealedSupplierBankRow {
+  id: string;
+  party_id: string;
+  holder_sealed: string | null;
+  number_sealed: string | null;
+}
+
+export async function openSupplierBankAccounts(
+  ctx: Pick<QueryContext, 'openMany'>,
+  chosen: readonly SealedSupplierBankRow[],
+  options?: { verb?: string; object?: string },
+): Promise<Array<{ holder: string; account: string }>> {
+  const verb = options?.verb ?? 'xuất';
+  const object = options?.object ?? 'file';
+  for (const p of chosen) {
+    if (typeof p.holder_sealed !== 'string' || typeof p.number_sealed !== 'string') {
+      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không ${verb} được ${object}`, { paymentId: p.id });
+    }
+  }
+  const items = chosen.flatMap((p) => [
+    { sealed: p.holder_sealed as string, place: HOLDER_PLACE, ref: supplierSubject(p.party_id) },
+    { sealed: p.number_sealed as string, place: NUMBER_PLACE, ref: supplierSubject(p.party_id) },
+  ]);
+  const opened = await ctx.openMany(items);
+  // A key shredded since the check (an erasure in between) reads as erased: the whole file is refused, naming the payment.
+  return chosen.map((p, i) => {
+    const holderRaw = opened[2 * i];
+    const numberRaw = opened[2 * i + 1];
+    if (typeof holderRaw !== 'string' || typeof numberRaw !== 'string') {
+      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không ${verb} được ${object}`, { paymentId: p.id });
+    }
+    const holder = cleanBankText(holderRaw);
+    const account = cleanBankText(numberRaw.replace(/\s+/g, ''));
+    if (account === '' || holder === '') {
+      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp không đọc được; không ${verb} được ${object}`, { paymentId: p.id });
+    }
+    return { holder, account };
+  });
+}
 
 type Candidate = {
   id: string;
@@ -69,8 +159,7 @@ export const supplierPaymentBankFileGet = defineQuery({
   // The kind of read is the fixed name the audit row says before a value is opened (an id is not a name, so the payments are not in it).
   auditDetail: () => ({ kind: 'supplier_payment_bank_file' }),
   handler: async (ctx, input): Promise<SupplierPaymentBankFile> => {
-    // Opening the account numbers of suppliers needs a second factor used within the last 5 minutes (policy P11), checked before anything is read or opened.
-    if (ctx.actor.type !== 'user' || !hasFreshMfa(ctx.actor)) throw new DomainError('STEP_UP_REQUIRED', 403, 'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để thực hiện việc này');
+    assertSupplierPaymentStepUp(ctx.actor);
     const ids = [...new Set(input.paymentIds.map((id) => id.toLowerCase()))];
     // One read, as the caller (their row policies decide what they see), with the checks answered by the database: its clock for the hold, its rows for the pinned account and the void.
     const { rows } = await sql<Candidate>`
@@ -91,34 +180,22 @@ export const supplierPaymentBankFileGet = defineQuery({
     for (const id of ids) if (!byId.has(id)) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: id });
     const chosen = ids.map((id) => byId.get(id) as Candidate);
     for (const p of chosen) {
-      if (p.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Một khoản chi không còn ở trạng thái đã duyệt; không xuất được file', { paymentId: p.id });
-      // A file handed over before is not handed over again by accident: the caller confirms (reexport), and the refusal names the earlier hand-over (never a person).
-      if (p.export_count > 0 && input.reexport !== true) {
-        throw new DomainError('SUPPLIER_PAYMENT_ALREADY_EXPORTED', 409, 'Một khoản chi đã có file chuyển khoản; xác nhận xuất lại nếu thật sự cần', { paymentId: p.id, exportedAt: p.exported_at ? new Date(p.exported_at).toISOString() : null });
-      }
-      if (!p.ready) throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, 'Một khoản chi còn trong thời gian giữ 24 giờ; chưa xuất được file', { paymentId: p.id });
-      if (!p.account_ok) throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_CHANGED', 409, 'Tài khoản ngân hàng của một nhà cung cấp đã thay đổi từ lúc duyệt; hãy tạo đề xuất chi mới', { paymentId: p.id });
-      if (p.voided) throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, 'Hóa đơn của một khoản chi đã bị hủy; không xuất được file', { paymentId: p.id });
-      // The amount frozen in the request that was approved is the amount the file pays: a payment whose own amount differs (or whose request cannot be read) is refused.
-      if (p.frozen === null || !money(p.frozen).equals(money(p.amount))) throw new DomainError('SUPPLIER_PAYMENT_AMOUNT_MISMATCH', 422, 'Số tiền của một khoản chi không khớp số tiền đã duyệt; không xuất được file', { paymentId: p.id });
+      assertSupplierPaymentPayable(p, { checkReexport: true, reexport: input.reexport === true });
     }
     const currency = (chosen[0] as Candidate).currency;
     const other = chosen.find((p) => p.currency !== currency);
     if (other) throw new DomainError('SUPPLIER_PAYMENT_CURRENCY_MIXED', 422, 'Một file chỉ gồm các khoản chi cùng một loại tiền', { paymentId: other.id });
     // Only now are the sealed values opened, in one batch, after the audit row.
-    const items = chosen.flatMap((p) => [
-      { sealed: p.holder_sealed as string, place: HOLDER_PLACE, ref: supplierSubject(p.party_id) },
-      { sealed: p.number_sealed as string, place: NUMBER_PLACE, ref: supplierSubject(p.party_id) },
-    ]);
-    const opened = await ctx.openMany(items);
-    // A key shredded since the check (an erasure in between) reads as erased: the whole file is refused, naming the payment.
+    const opened = await openSupplierBankAccounts(ctx, chosen);
     const lines = chosen.map((p, i) => {
-      const holder = opened[2 * i];
-      const number = opened[2 * i + 1];
-      if (typeof holder !== 'string' || typeof number !== 'string') throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, 'Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không xuất được file', { paymentId: p.id });
-      const account = clean(number.replace(/\s+/g, ''));
-      if (account === '' || clean(holder) === '') throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, 'Dữ liệu ngân hàng của một nhà cung cấp không đọc được; không xuất được file', { paymentId: p.id });
-      return { holder: clean(holder), account, bank: clean(p.bank_name ?? ''), amount: money(p.amount).toFixed(), content: `Thanh toan hoa don ${clean(p.invoice_number ?? '')}`.trim() };
+      const account = opened[i] as { holder: string; account: string };
+      return {
+        holder: account.holder,
+        account: account.account,
+        bank: cleanBankText(p.bank_name ?? ''),
+        amount: money(p.amount).toFixed(),
+        content: `Thanh toan hoa don ${cleanBankText(p.invoice_number ?? '')}`.trim(),
+      };
     });
     const sorted = [...lines]
       .sort((a, b) => a.holder.localeCompare(b.holder, 'vi') || a.account.localeCompare(b.account) || a.amount.localeCompare(b.amount))
@@ -145,7 +222,7 @@ export const supplierPaymentBankFileExport = defineCommand({
     const { rows } = await sql<{ id: string; before: number }>`
       WITH picked AS (
         SELECT p.id FROM ludy_finance.supplier_payment p
-         WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[]) AND p.status = 'approved' AND (${reexport}::boolean OR p.export_count = 0)
+         WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[]) AND p.status = 'approved' AND p.currency = ${input.currency} AND (${reexport}::boolean OR p.export_count = 0)
            AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
            AND EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id)
            AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
@@ -159,8 +236,8 @@ export const supplierPaymentBankFileExport = defineCommand({
       // Which rule stopped it, so the page says the true reason (the status is read as the refusal, not guessed).
       const why = missing
         ? (
-            await sql<{ status: string; export_count: number; ready: boolean; account_ok: boolean; voided: boolean }>`
-              SELECT p.status, p.export_count, (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
+            await sql<{ status: string; currency: string; export_count: number; ready: boolean; account_ok: boolean; voided: boolean }>`
+              SELECT p.status, p.currency, p.export_count, (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
                      EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id) AS account_ok,
                      EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id) AS voided
                 FROM ludy_finance.supplier_payment p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${missing}::uuid`.execute(ctx.trx)
@@ -168,6 +245,7 @@ export const supplierPaymentBankFileExport = defineCommand({
         : undefined;
       if (!why) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: missing });
       if (why.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Một khoản chi không còn ở trạng thái đã duyệt; không xuất được file', { paymentId: missing });
+      if (why.currency !== input.currency) throw new DomainError('SUPPLIER_PAYMENT_CURRENCY', 422, 'Loại tiền của khoản chi không khớp yêu cầu xuất', { paymentId: missing });
       if (why.export_count > 0 && !reexport) throw new DomainError('SUPPLIER_PAYMENT_ALREADY_EXPORTED', 409, 'Một khoản chi đã có file chuyển khoản; xác nhận xuất lại nếu thật sự cần', { paymentId: missing });
       if (!why.ready) throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, 'Một khoản chi còn trong thời gian giữ 24 giờ; chưa xuất được file', { paymentId: missing });
       if (!why.account_ok) throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_CHANGED', 409, 'Tài khoản ngân hàng của một nhà cung cấp đã thay đổi từ lúc duyệt; hãy tạo đề xuất chi mới', { paymentId: missing });

@@ -6,7 +6,7 @@
 // holds one, and a person uses or drops it; a used line is only a line in this editor until the person saves.
 import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { Suspense, lazy, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
@@ -31,14 +31,16 @@ import {
   type SalesOrderSummary,
   type SignEnvelopeBySourceItem,
 } from '@ludy/kernel-contract';
-import { sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
+import { Decimal, sumLineTotals, tryComputeLineTotals } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { DateInput, hasInvalidDate } from './date-input.tsx';
 import { DealOrders, QuoteDecisionPanel, canDecideQuote, type QuoteDecisionMode } from './deal-orders.tsx';
@@ -51,12 +53,13 @@ import { QuoteSignHandoff, QuoteSignedBanner, financeModuleInstalled, isComplete
 import { meetingsInstalled } from './linked-meetings.tsx';
 import { QuotePresetPicker, QuotePresetsDialog } from './quote-presets-dialog.tsx';
 import type { QuoteKickoffSource } from './projects/quote-project-kickoff-dialog.tsx';
-import { ErrorText, Field } from './ui.tsx';
+import { Empty, ErrorText, Field, MoneyText } from './ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { useProjectsAppEnabled } from '../lib/cross-app-modules.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 
 const LazyQuoteProjectKickoffDialog = lazy(() =>
@@ -69,6 +72,47 @@ const refreshQuotes = refreshQuoteQueries;
 
 // The rates a line may carry (the set of @ludy/l10n-vn's line rule); the server checks them again.
 const VAT_RATES = ['0%', '5%', '8%', '10%', 'KCT', 'KKKNT'] as const;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeQuoteId(value: string | null | undefined): string | null {
+  return typeof value === 'string' && UUID_RE.test(value.trim()) ? value.trim() : null;
+}
+
+export interface DealQuotesKpi {
+  totalCount: number;
+  draftCount: number;
+  sentCount: number;
+  acceptedCount: number;
+  acceptedTotal: string;
+}
+
+export function summarizeDealQuotes(items: readonly QuoteSummary[]): DealQuotesKpi {
+  let draftCount = 0;
+  let sentCount = 0;
+  let acceptedCount = 0;
+  let acceptedSum = new Decimal(0);
+  for (const quote of items) {
+    if (quote.status === 'draft') draftCount += 1;
+    else if (quote.status === 'sent') sentCount += 1;
+    else if (quote.status === 'accepted') {
+      acceptedCount += 1;
+      try {
+        const parsed = new Decimal(quote.total);
+        if (parsed.isFinite()) acceptedSum = acceptedSum.plus(parsed);
+      } catch {
+        // Ignore malformed amount strings in UI summary aggregation.
+      }
+    }
+  }
+  return {
+    totalCount: items.length,
+    draftCount,
+    sentCount,
+    acceptedCount,
+    acceptedTotal: acceptedSum.toFixed(),
+  };
+}
 
 interface LineDraft {
   key: number;
@@ -152,9 +196,9 @@ export function QuoteSuggestions({ dealId, room, vat, onApply }: { dealId: strin
   };
   const price = (l: SuggestedLine) => (l.unitPrice === null ? t('priceEmpty') : `${formatMoney(l.unitPrice, locale, 'VND')}${l.priceFrom ? ` (${t(`priceFrom.${l.priceFrom}`)})` : ''}`);
   return (
-    <ProposalSurface proposed className="space-y-2 p-3" data-testid="quote-suggest">
+    <ProposalSurface proposed className="space-y-2.5 p-3.5" data-testid="quote-suggest">
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" loading={ask.isPending} disabled={ask.isPending || room <= 0} onClick={() => ask.mutate()} data-testid="quote-suggest-ask">
+        <Button type="button" variant="outline" size="sm" className={PHONE_TARGET} loading={ask.isPending} disabled={ask.isPending || room <= 0} onClick={() => ask.mutate()} data-testid="quote-suggest-ask">
           {t('button')}
         </Button>
         <p className="text-xs text-subtle-foreground">{t('hint')}</p>
@@ -169,17 +213,17 @@ export function QuoteSuggestions({ dealId, room, vat, onApply }: { dealId: strin
           <h4 className="text-sm font-medium">{t('title')}</h4>
           <ol className="space-y-2" aria-label={t('title')}>
             {shown.map((l, i) => (
-              <li key={`${l.description}-${i}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="quote-suggest-line">
-                <div className="min-w-0">
+              <li key={`${l.description}-${i}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm" data-testid="quote-suggest-line">
+                <div className="min-w-0 space-y-0.5">
                   <p className="break-words font-medium">{l.description}</p>
                   <p className="text-xs text-muted-foreground tabular-nums">{l.unit ? t('line', { quantity: l.quantity, unit: l.unit, price: price(l) }) : t('lineNoUnit', { quantity: l.quantity, price: price(l) })}</p>
                   <Badge variant="outline">{t('badge')}</Badge>
                 </div>
                 <div className="flex gap-1">
-                  <Button type="button" size="sm" variant="outline" disabled={room <= 0} onClick={() => use([l])} aria-label={t('applyLine', { n: String(i + 1) })}>
+                  <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} disabled={room <= 0} onClick={() => use([l])} aria-label={t('applyLine', { n: String(i + 1) })}>
                     {t('apply')}
                   </Button>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setShown((current) => current.filter((x) => x !== l))} aria-label={t('dropLine', { n: String(i + 1) })}>
+                  <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setShown((current) => current.filter((x) => x !== l))} aria-label={t('dropLine', { n: String(i + 1) })}>
                     {t('drop')}
                   </Button>
                 </div>
@@ -188,11 +232,11 @@ export function QuoteSuggestions({ dealId, room, vat, onApply }: { dealId: strin
           </ol>
           <div className="flex flex-wrap gap-2">
             {shown.length > 1 && (
-              <Button type="button" size="sm" variant="outline" disabled={room <= 0} onClick={() => use(shown)}>
+              <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} disabled={room <= 0} onClick={() => use(shown)}>
                 {t('applyAll')}
               </Button>
             )}
-            <Button type="button" size="sm" variant="ghost" onClick={() => setShown([])}>
+            <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setShown([])}>
               {t('close')}
             </Button>
           </div>
@@ -241,7 +285,8 @@ export function QuoteEditor({
   const t = useTranslations('quotes');
   const { locale } = useLocaleSetting();
   const { slug = '' } = useParams({ strict: false }) as { slug?: string };
-  const readOnly = quote.status !== 'draft';
+  const isDraft = quote.status === 'draft';
+  const readOnly = !isDraft || !canEdit;
   const defaults = useQuery(orpc.crm.quotes.defaults.queryOptions({ input: { partyId: quote.partyId } }));
   const earlier = useQuery({ ...orpc.crm.quotes.list.queryOptions({ input: { partyId: quote.partyId, limit: 20 } }), enabled: !readOnly });
   const [validUntil, setValidUntil] = useState(quote.validUntil);
@@ -298,6 +343,7 @@ export function QuoteEditor({
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (readOnly) return;
     if (hasInvalidDate(e.currentTarget)) {
       e.currentTarget.reportValidity();
       return;
@@ -313,283 +359,356 @@ export function QuoteEditor({
 
   return (
     <>
-      <form onSubmit={submit} noValidate className="space-y-4 rounded-lg border border-border p-4" aria-label={t('editor.title')} data-testid="quote-editor">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base font-medium">{quote.number ? t('editor.titleNumbered', { number: quote.number }) : t('editor.title')}</h3>
-        <span className="flex flex-wrap items-center gap-1">
-          <AiWrittenBadge actorOrigin={quote.actorOrigin} tainted={quote.tainted} />
-          <Badge variant={statusVariant(quote.status, quote.expired)}>{quote.expired ? t('status.expired') : t(`status.${quote.status}`)}</Badge>
-        </span>
-      </div>
-      <p className="text-sm text-muted-foreground">{t('editor.for', { party: quote.partyName, deal: quote.dealTitle })}</p>
-      {readOnly && <p className="text-sm text-muted-foreground">{t('editor.readOnly')}</p>}
-      {readOnly && quote.status === 'accepted' && quote.acceptedByName && (
-        <section className="space-y-1 rounded-md border border-border bg-muted/40 p-3 text-sm" data-testid="quote-self-accepted-record">
-          <p className="font-medium text-foreground">{t('editor.selfAcceptedTitle')}</p>
-          <p className="text-muted-foreground">{t('editor.selfAcceptedBy', { name: quote.acceptedByName })}</p>
-          {quote.acceptedAt && (
-            <p className="text-muted-foreground">{t('editor.selfAcceptedAt', { time: formatDate(vietnamToday(new Date(quote.acceptedAt)), locale) })}</p>
-          )}
-          {quote.acceptedNote && (
-            <p className="break-words whitespace-pre-line text-muted-foreground">{t('editor.selfAcceptedNote', { note: quote.acceptedNote })}</p>
-          )}
-        </section>
-      )}
-      <QuoteSignedBanner
-        quote={quote}
-        canEdit={canEdit}
-        {...(signEnabled !== undefined ? { signEnabled } : {})}
-        {...(signEnvelope !== undefined ? { envelope: signEnvelope } : {})}
-        {...(confirmedOrder !== undefined ? { confirmedOrder } : {})}
-        {...(heldLines !== undefined ? { heldLines } : {})}
-        {...(onAccepted ? { onAccepted } : {})}
-        {...(projectsEnabled !== undefined ? { projectsEnabled } : {})}
-        {...(linkedProject !== undefined ? { linkedProject } : {})}
-        {...(onCreateProject ? { onCreateProject } : {})}
-      />
-      {projectsEnabled &&
-        quote.status === 'accepted' &&
-        !isCompletedSignQuoteBannerVisible(quote, signEnvelope, Boolean(signEnabled)) &&
-        (linkedProject || (canEdit && onCreateProject)) && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
-            {linkedProject ? (
-              <Link
-                to="/$slug/projects/$id"
-                params={{ slug, id: linkedProject.id }}
-                className="inline-flex min-h-11 md:min-h-8 items-center justify-center rounded-md border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-                data-testid="quote-editor-open-project"
-              >
-                {t('projectKickoff.openProject')}
-              </Link>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-11 md:min-h-8"
-                onClick={onCreateProject}
-                data-testid="quote-editor-create-project"
-              >
-                {t('projectKickoff.createProject')}
-              </Button>
-            )}
+      <form
+        onSubmit={submit}
+        noValidate
+        className="@container/quote-editor space-y-4 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5"
+        aria-label={t('editor.title')}
+        data-testid="quote-editor"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="text-base font-semibold text-foreground">
+              {quote.number ? t('editor.titleNumbered', { number: quote.number }) : t('editor.title')}
+            </h3>
+            <p className="text-sm text-muted-foreground">{t('editor.for', { party: quote.partyName, deal: quote.dealTitle })}</p>
           </div>
-        )}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={t('editor.validUntil')}>{(c) => <DateInput {...c} required disabled={readOnly} value={validUntil} onChange={setValidUntil} />}</Field>
-        {!readOnly && others.length > 0 && (
-          <Field label={t('editor.copyFrom')}>
-            {(c) => (
-              <NativeSelect {...c} className="w-full" value="" disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX} onChange={(e) => e.target.value && copy.mutate(e.target.value)}>
-                <option value="">{t('editor.copyPick')}</option>
-                {others.map((q) => (
-                  <option key={q.id} value={q.id}>
-                    {t('editor.copyOption', { date: formatDate(q.createdAt.slice(0, 10), locale), count: String(q.lineCount), total: money(q.total) })}
-                  </option>
-                ))}
-              </NativeSelect>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <AiWrittenBadge actorOrigin={quote.actorOrigin} tainted={quote.tainted} />
+            <Badge variant={statusVariant(quote.status, quote.expired)}>{quote.expired ? t('status.expired') : t(`status.${quote.status}`)}</Badge>
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-5 @3xl/quote-editor:flex-row @3xl/quote-editor:items-start">
+          {/* Main left column: line items, presets, AI coworker suggestions, and notes & terms. */}
+          <div className="min-w-0 flex-1 space-y-4" data-testid="quote-editor-main">
+            {!isDraft && <p className="text-sm text-muted-foreground">{t('editor.readOnly')}</p>}
+            {!isDraft && quote.status === 'accepted' && quote.acceptedByName && (
+              <section className="space-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm" data-testid="quote-self-accepted-record">
+                <p className="font-medium text-foreground">{t('editor.selfAcceptedTitle')}</p>
+                <p className="text-muted-foreground">{t('editor.selfAcceptedBy', { name: quote.acceptedByName })}</p>
+                {quote.acceptedAt && (
+                  <p className="text-muted-foreground">{t('editor.selfAcceptedAt', { time: formatDate(vietnamToday(new Date(quote.acceptedAt)), locale) })}</p>
+                )}
+                {quote.acceptedNote && (
+                  <p className="break-words whitespace-pre-line text-muted-foreground">{t('editor.selfAcceptedNote', { note: quote.acceptedNote })}</p>
+                )}
+              </section>
             )}
-          </Field>
-        )}
-      </div>
 
-      {!readOnly && (
-        <QuotePresetPicker
-          room={QUOTE_LINES_MAX - lines.length}
-          canEdit={canEdit}
-          onInsert={(preset) =>
-            setLines((current) =>
-              [
-                ...current,
-                {
-                  key: nextKey++,
-                  kind: 'item' as const,
-                  description: preset.description,
-                  unit: preset.unit ?? '',
-                  quantity: '1',
-                  unitPrice: preset.unitPrice,
-                  discount: '',
-                  vatRate: preset.vatRate,
-                  stockItemId: null,
-                  optional: false,
-                  selected: true,
-                },
-              ].slice(0, QUOTE_LINES_MAX),
-            )
-          }
-          onOpenManage={() => setPresetsOpen(true)}
-        />
-      )}
-      {!readOnly && <QuoteSuggestions dealId={quote.dealId} room={QUOTE_LINES_MAX - lines.length} vat={vat} onApply={(added) => setLines((current) => [...current, ...added].slice(0, QUOTE_LINES_MAX))} />}
-
-      <datalist id="quote-hints">
-        {hints.map((h) => (
-          <option key={h.description} value={h.description} />
-        ))}
-      </datalist>
-      <ol className="space-y-3" aria-label={t('editor.lines')}>
-        {lines.map((line, i) => (
-          <li key={line.key} className="grid gap-2 rounded-md border border-border p-3 sm:grid-cols-6" data-testid="quote-line">
-            <Field label={t('editor.description', { n: String(i + 1) })} className="sm:col-span-6">
-              {(c) => (
-                <Input {...c} list={line.kind === 'item' ? 'quote-hints' : undefined} maxLength={QUOTE_DESCRIPTION_MAX} disabled={readOnly} value={line.description} onChange={(e) => describe(line, e.target.value)} />
-              )}
-            </Field>
-            {line.kind === 'item' && (
-              <>
-                <Field label={t('editor.quantity')} className="sm:col-span-1">
-                  {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.quantity} onChange={(e) => patch(line.key, { quantity: e.target.value })} />}
-                </Field>
-                <Field label={t('editor.unit')} className="sm:col-span-1">
-                  {(c) => <Input {...c} maxLength={QUOTE_UNIT_MAX} disabled={readOnly} value={line.unit} onChange={(e) => patch(line.key, { unit: e.target.value })} />}
-                </Field>
-                <Field label={t('editor.unitPrice')} className="sm:col-span-2">
-                  {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.unitPrice} onChange={(e) => patch(line.key, { unitPrice: e.target.value })} />}
-                </Field>
-                <Field label={t('editor.discount')} className="sm:col-span-1">
-                  {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.discount} onChange={(e) => patch(line.key, { discount: e.target.value })} />}
-                </Field>
-                <Field label={t('editor.vat')} className="sm:col-span-1">
-                  {(c) => (
-                    <NativeSelect {...c} className="w-full" disabled={readOnly} value={line.vatRate} onChange={(e) => patch(line.key, { vatRate: e.target.value })}>
-                      {(VAT_RATES as readonly string[]).includes(line.vatRate) ? null : <option value={line.vatRate}>{line.vatRate}</option>}
-                      {VAT_RATES.map((r) => (
-                        <option key={r} value={r}>
-                          {r}
-                        </option>
-                      ))}
-                    </NativeSelect>
+            {!readOnly && (
+              <div className="space-y-3">
+                <div className="grid gap-3 rounded-lg border border-border bg-muted/20 p-3.5 sm:grid-cols-2">
+                  <div className={others.length > 0 ? 'min-w-0' : 'min-w-0 sm:col-span-2'}>
+                    <QuotePresetPicker
+                      room={QUOTE_LINES_MAX - lines.length}
+                      canEdit={canEdit}
+                      onInsert={(preset) =>
+                        setLines((current) =>
+                          [
+                            ...current,
+                            {
+                              key: nextKey++,
+                              kind: 'item' as const,
+                              description: preset.description,
+                              unit: preset.unit ?? '',
+                              quantity: '1',
+                              unitPrice: preset.unitPrice,
+                              discount: '',
+                              vatRate: preset.vatRate,
+                              stockItemId: null,
+                              optional: false,
+                              selected: true,
+                            },
+                          ].slice(0, QUOTE_LINES_MAX),
+                        )
+                      }
+                      onOpenManage={() => setPresetsOpen(true)}
+                    />
+                  </div>
+                  {others.length > 0 && (
+                    <Field label={t('editor.copyFrom')}>
+                      {(c) => (
+                        <NativeSelect
+                          {...c}
+                          className="w-full"
+                          value=""
+                          disabled={copy.isPending || lines.length >= QUOTE_LINES_MAX}
+                          onChange={(e) => e.target.value && copy.mutate(e.target.value)}
+                        >
+                          <option value="">{t('editor.copyPick')}</option>
+                          {others.map((q) => (
+                            <option key={q.id} value={q.id}>
+                              {t('editor.copyOption', { date: formatDate(q.createdAt.slice(0, 10), locale), count: String(q.lineCount), total: money(q.total) })}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      )}
+                    </Field>
                   )}
-                </Field>
-              </>
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-6">
-              <div className="flex flex-wrap items-center gap-2">
-                {line.suggested && <Badge variant="outline">{t('suggest.badge')}</Badge>}
-                {line.kind === 'item' && !readOnly && (
-                  <>
-                    <label className="inline-flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-xs text-foreground">
-                      <Checkbox
-                        checked={line.optional}
-                        onCheckedChange={(checked) => {
-                          const isOpt = Boolean(checked);
-                          patch(line.key, { optional: isOpt, selected: isOpt ? line.selected : true });
-                        }}
-                        data-testid={`quote-line-optional-${i + 1}`}
-                      />
-                      <span>{t('editor.optional')}</span>
-                    </label>
-                    {line.optional && (
-                      <label className="inline-flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                        <Checkbox
-                          checked={line.selected}
-                          onCheckedChange={(checked) => patch(line.key, { selected: Boolean(checked) })}
-                          data-testid={`quote-line-selected-${i + 1}`}
-                        />
-                        <span>{t('editor.selectedByDefault')}</span>
-                      </label>
-                    )}
-                  </>
-                )}
-                {line.kind === 'item' && readOnly && line.optional && (
-                  <>
-                    <Badge variant="outline">{t('editor.optionalBadge')}</Badge>
-                    <Badge variant={line.selected ? 'secondary' : 'outline'} data-testid={`quote-line-selection-state-${i + 1}`}>
-                      {quote.status === 'accepted'
-                        ? line.selected
-                          ? t('editor.optionalSelected')
-                          : t('editor.optionalNotSelected')
-                        : line.selected
-                          ? t('editor.selectedByDefault')
-                          : t('editor.notSelectedByDefault')}
-                    </Badge>
-                  </>
-                )}
-                <span className={`text-sm tabular-nums ${line.kind === 'item' && !line.selected ? 'text-muted-foreground line-through' : 'text-muted-foreground'}`}>
-                  {line.kind === 'item' ? t('editor.lineAmount', { amount: money(computed[i]?.amount ?? '0') }) : t('editor.textLine')}
-                </span>
+                </div>
+                <QuoteSuggestions
+                  dealId={quote.dealId}
+                  room={QUOTE_LINES_MAX - lines.length}
+                  vat={vat}
+                  onApply={(added) => setLines((current) => [...current, ...added].slice(0, QUOTE_LINES_MAX))}
+                />
               </div>
+            )}
+
+            <section className="space-y-3 rounded-lg border border-border bg-muted/10 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-medium text-foreground">{t('editor.linesSection')}</h4>
+                <Badge variant="outline" className="tabular-nums">
+                  {t('editor.linesCount', { count: String(lines.length) })}
+                </Badge>
+              </div>
+              <datalist id="quote-hints">
+                {hints.map((h) => (
+                  <option key={h.description} value={h.description} />
+                ))}
+              </datalist>
+              <ol className="space-y-2.5" aria-label={t('editor.lines')}>
+                {lines.map((line, i) => (
+                  <li key={line.key} className="grid gap-2.5 rounded-lg border border-border bg-card p-3 sm:grid-cols-6" data-testid="quote-line">
+                    <Field label={t('editor.description', { n: String(i + 1) })} className="sm:col-span-6">
+                      {(c) => (
+                        <Input
+                          {...c}
+                          list={line.kind === 'item' ? 'quote-hints' : undefined}
+                          maxLength={QUOTE_DESCRIPTION_MAX}
+                          disabled={readOnly}
+                          value={line.description}
+                          onChange={(e) => describe(line, e.target.value)}
+                        />
+                      )}
+                    </Field>
+                    {line.kind === 'item' && (
+                      <>
+                        <Field label={t('editor.quantity')} className="sm:col-span-1">
+                          {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.quantity} onChange={(e) => patch(line.key, { quantity: e.target.value })} />}
+                        </Field>
+                        <Field label={t('editor.unit')} className="sm:col-span-1">
+                          {(c) => <Input {...c} maxLength={QUOTE_UNIT_MAX} disabled={readOnly} value={line.unit} onChange={(e) => patch(line.key, { unit: e.target.value })} />}
+                        </Field>
+                        <Field label={t('editor.unitPrice')} className="sm:col-span-2">
+                          {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.unitPrice} onChange={(e) => patch(line.key, { unitPrice: e.target.value })} />}
+                        </Field>
+                        <Field label={t('editor.discount')} className="sm:col-span-1">
+                          {(c) => <Input {...c} inputMode="decimal" disabled={readOnly} value={line.discount} onChange={(e) => patch(line.key, { discount: e.target.value })} />}
+                        </Field>
+                        <Field label={t('editor.vat')} className="sm:col-span-1">
+                          {(c) => (
+                            <NativeSelect {...c} className="w-full" disabled={readOnly} value={line.vatRate} onChange={(e) => patch(line.key, { vatRate: e.target.value })}>
+                              {(VAT_RATES as readonly string[]).includes(line.vatRate) ? null : <option value={line.vatRate}>{line.vatRate}</option>}
+                              {VAT_RATES.map((r) => (
+                                <option key={r} value={r}>
+                                  {r}
+                                </option>
+                              ))}
+                            </NativeSelect>
+                          )}
+                        </Field>
+                      </>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 sm:col-span-6">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {line.suggested && <Badge variant="outline">{t('suggest.badge')}</Badge>}
+                        {line.kind === 'item' && !readOnly && (
+                          <>
+                            <label className="inline-flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-xs text-foreground">
+                              <Checkbox
+                                checked={line.optional}
+                                onCheckedChange={(checked) => {
+                                  const isOpt = Boolean(checked);
+                                  patch(line.key, { optional: isOpt, selected: isOpt ? line.selected : true });
+                                }}
+                                data-testid={`quote-line-optional-${i + 1}`}
+                              />
+                              <span>{t('editor.optional')}</span>
+                            </label>
+                            {line.optional && (
+                              <label className="inline-flex min-h-11 md:min-h-8 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                                <Checkbox
+                                  checked={line.selected}
+                                  onCheckedChange={(checked) => patch(line.key, { selected: Boolean(checked) })}
+                                  data-testid={`quote-line-selected-${i + 1}`}
+                                />
+                                <span>{t('editor.selectedByDefault')}</span>
+                              </label>
+                            )}
+                          </>
+                        )}
+                        {line.kind === 'item' && readOnly && line.optional && (
+                          <>
+                            <Badge variant="outline">{t('editor.optionalBadge')}</Badge>
+                            <Badge variant={line.selected ? 'secondary' : 'outline'} data-testid={`quote-line-selection-state-${i + 1}`}>
+                              {quote.status === 'accepted'
+                                ? line.selected
+                                  ? t('editor.optionalSelected')
+                                  : t('editor.optionalNotSelected')
+                                : line.selected
+                                  ? t('editor.selectedByDefault')
+                                  : t('editor.notSelectedByDefault')}
+                            </Badge>
+                          </>
+                        )}
+                        <span className={cn('text-sm', line.kind === 'item' && !line.selected ? 'text-muted-foreground line-through' : 'font-medium text-foreground')}>
+                          {line.kind === 'item' ? (
+                            <MoneyText>{t('editor.lineAmount', { amount: money(computed[i]?.amount ?? '0') })}</MoneyText>
+                          ) : (
+                            t('editor.textLine')
+                          )}
+                        </span>
+                      </div>
+                      {!readOnly && (
+                        <div className="flex gap-1">
+                          <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('editor.moveUp', { n: String(i + 1) })}>
+                            {t('editor.up')}
+                          </Button>
+                          <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} disabled={i === lines.length - 1} onClick={() => move(i, 1)} aria-label={t('editor.moveDown', { n: String(i + 1) })}>
+                            {t('editor.down')}
+                          </Button>
+                          <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} onClick={() => setLines((current) => current.filter((l) => l.key !== line.key))} aria-label={t('editor.remove', { n: String(i + 1) })}>
+                            {t('editor.removeLine')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              {lines.length === 0 && <p className="text-sm text-muted-foreground">{t('editor.noLines')}</p>}
               {!readOnly && (
-                <div className="flex gap-1">
-                  <Button type="button" size="sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('editor.moveUp', { n: String(i + 1) })}>
-                    {t('editor.up')}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} disabled={lines.length >= QUOTE_LINES_MAX} onClick={() => setLines((current) => [...current, blank('item', vat)])}>
+                    {t('editor.addItem')}
                   </Button>
-                  <Button type="button" size="sm" variant="ghost" disabled={i === lines.length - 1} onClick={() => move(i, 1)} aria-label={t('editor.moveDown', { n: String(i + 1) })}>
-                    {t('editor.down')}
-                  </Button>
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setLines((current) => current.filter((l) => l.key !== line.key))} aria-label={t('editor.remove', { n: String(i + 1) })}>
-                    {t('editor.removeLine')}
+                  <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} disabled={lines.length >= QUOTE_LINES_MAX} onClick={() => setLines((current) => [...current, blank('text', vat)])}>
+                    {t('editor.addText')}
                   </Button>
                 </div>
               )}
-            </div>
-          </li>
-        ))}
-      </ol>
-      {lines.length === 0 && <p className="text-sm text-muted-foreground">{t('editor.noLines')}</p>}
-      {!readOnly && (
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={lines.length >= QUOTE_LINES_MAX} onClick={() => setLines((current) => [...current, blank('item', vat)])}>
-            {t('editor.addItem')}
-          </Button>
-          <Button type="button" size="sm" variant="outline" disabled={lines.length >= QUOTE_LINES_MAX} onClick={() => setLines((current) => [...current, blank('text', vat)])}>
-            {t('editor.addText')}
-          </Button>
+            </section>
+
+            <section className="space-y-3 rounded-lg border border-border bg-muted/10 p-3.5">
+              <h4 className="text-sm font-medium text-foreground">{t('editor.notesSection')}</h4>
+              <Field label={t('editor.notes')}>{(c) => <Textarea {...c} rows={2} maxLength={QUOTE_TEXT_MAX} disabled={readOnly} value={notes} onChange={(e) => setNotes(e.target.value)} />}</Field>
+              <Field label={t('editor.terms')}>{(c) => <Textarea {...c} rows={3} maxLength={QUOTE_TEXT_MAX} disabled={readOnly} value={terms} onChange={(e) => setTerms(e.target.value)} />}</Field>
+            </section>
+          </div>
+
+          {/* Sticky right sidebar: totals, save/close, validity/buyer details, eSign & send/links. */}
+          <div className="w-full space-y-4 @3xl/quote-editor:sticky @3xl/quote-editor:top-4 @3xl/quote-editor:w-[300px] @3xl/quote-editor:shrink-0" data-testid="quote-editor-sidebar">
+            <section className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+              <h4 className="text-sm font-medium text-foreground">{t('editor.summaryTitle')}</h4>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm" data-testid="quote-totals">
+                <dt className="text-muted-foreground">{t('editor.subtotal')}</dt>
+                <dd className="text-right text-foreground">
+                  <MoneyText>{money(totals.subtotal)}</MoneyText>
+                </dd>
+                <dt className="text-muted-foreground">{t('editor.vatAmount')}</dt>
+                <dd className="text-right text-foreground">
+                  <MoneyText>{money(totals.vatAmount)}</MoneyText>
+                </dd>
+                <dt className="border-t border-border pt-2 font-semibold text-foreground">{t('editor.total')}</dt>
+                <dd className="border-t border-border pt-2 text-right font-semibold text-foreground">
+                  <MoneyText>{money(totals.total)}</MoneyText>
+                </dd>
+              </dl>
+              {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}
+              {(save.error || copy.error) && <ErrorText>{errorMessage(save.error ?? copy.error)}</ErrorText>}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {!readOnly && (
+                  <Button type="submit" className={cn('flex-1', PHONE_TARGET)} loading={save.isPending}>
+                    {t('editor.save')}
+                  </Button>
+                )}
+                {dirty && !readOnly ? (
+                  <ConfirmDialog
+                    title={t('editor.discardTitle')}
+                    render={<Button type="button" variant="ghost" className={PHONE_TARGET} />}
+                    description={t('editor.discardDescription')}
+                    confirm={t('editor.discardYes')}
+                    cancel={t('editor.discardKeep')}
+                    destructive
+                    onConfirm={onClose}
+                  >
+                    {t('editor.cancel')}
+                  </ConfirmDialog>
+                ) : (
+                  <Button type="button" variant="ghost" className={cn(readOnly ? 'w-full' : undefined, PHONE_TARGET)} onClick={onClose}>
+                    {readOnly ? t('editor.close') : t('editor.cancel')}
+                  </Button>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-3 rounded-lg border border-border bg-card p-3.5">
+              <h4 className="text-sm font-medium text-foreground">{t('editor.detailsTitle')}</h4>
+              <Field label={t('editor.validUntil')}>
+                {(c) => <DateInput {...c} required disabled={readOnly} value={validUntil} onChange={setValidUntil} />}
+              </Field>
+              {!isDraft && quote.buyer && (
+                <p className="text-sm text-muted-foreground" data-testid="quote-buyer">
+                  {t('editor.buyer', { name: quote.buyer.name })}
+                </p>
+              )}
+              {projectsEnabled &&
+                quote.status === 'accepted' &&
+                !isCompletedSignQuoteBannerVisible(quote, signEnvelope, Boolean(signEnabled)) &&
+                (linkedProject || (canEdit && onCreateProject)) && (
+                  <div className="pt-1">
+                    {linkedProject ? (
+                      <Link
+                        to="/$slug/projects/$id"
+                        params={{ slug, id: linkedProject.id }}
+                        className="inline-flex min-h-11 md:min-h-8 w-full items-center justify-center rounded-md border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                        data-testid="quote-editor-open-project"
+                      >
+                        {t('projectKickoff.openProject')}
+                      </Link>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-11 md:min-h-8 w-full"
+                        onClick={onCreateProject}
+                        data-testid="quote-editor-create-project"
+                      >
+                        {t('projectKickoff.createProject')}
+                      </Button>
+                    )}
+                  </div>
+                )}
+            </section>
+
+            <QuoteSignedBanner
+              quote={quote}
+              canEdit={canEdit}
+              {...(signEnabled !== undefined ? { signEnabled } : {})}
+              {...(signEnvelope !== undefined ? { envelope: signEnvelope } : {})}
+              {...(confirmedOrder !== undefined ? { confirmedOrder } : {})}
+              {...(heldLines !== undefined ? { heldLines } : {})}
+              {...(onAccepted ? { onAccepted } : {})}
+              {...(projectsEnabled !== undefined ? { projectsEnabled } : {})}
+              {...(linkedProject !== undefined ? { linkedProject } : {})}
+              {...(onCreateProject ? { onCreateProject } : {})}
+            />
+            {sent?.link && <NewLink quote={quote} link={sent.link} />}
+            {sent?.mailed !== undefined && sent.mailed !== null && (
+              <p role="status" className="rounded-lg border border-border bg-muted p-3 text-sm text-foreground" data-testid="quote-mailed">
+                {sent.mailed ? t('send.mailedTo', { to: sent.mailed }) : t('send.mailed')}
+              </p>
+            )}
+            {!readOnly && !sent && meetingsInstalled() && (
+              <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />
+            )}
+            {!readOnly && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
+            {!isDraft && <QuoteLinks quote={quote} canEdit={canEdit} />}
+          </div>
         </div>
-      )}
-
-      <dl className="ml-auto grid max-w-xs grid-cols-2 gap-x-4 gap-y-1 text-sm tabular-nums" data-testid="quote-totals">
-        <dt className="text-muted-foreground">{t('editor.subtotal')}</dt>
-        <dd className="text-right">{money(totals.subtotal)}</dd>
-        <dt className="text-muted-foreground">{t('editor.vatAmount')}</dt>
-        <dd className="text-right">{money(totals.vatAmount)}</dd>
-        <dt className="font-medium">{t('editor.total')}</dt>
-        <dd className="text-right font-medium">{money(totals.total)}</dd>
-      </dl>
-
-      <Field label={t('editor.notes')}>{(c) => <Textarea {...c} rows={2} maxLength={QUOTE_TEXT_MAX} disabled={readOnly} value={notes} onChange={(e) => setNotes(e.target.value)} />}</Field>
-      <Field label={t('editor.terms')}>{(c) => <Textarea {...c} rows={3} maxLength={QUOTE_TEXT_MAX} disabled={readOnly} value={terms} onChange={(e) => setTerms(e.target.value)} />}</Field>
-
-      {readOnly && quote.buyer && (
-        <p className="text-sm text-muted-foreground" data-testid="quote-buyer">
-          {t('editor.buyer', { name: quote.buyer.name })}
-        </p>
-      )}
-      {sent?.link && <NewLink quote={quote} link={sent.link} />}
-      {sent?.mailed !== undefined && sent.mailed !== null && (
-        <p role="status" className="rounded-md border border-border bg-muted p-3 text-sm text-foreground" data-testid="quote-mailed">
-          {sent.mailed ? t('send.mailedTo', { to: sent.mailed }) : t('send.mailed')}
-        </p>
-      )}
-      {!readOnly && canEdit && !sent && meetingsInstalled() && <QuoteMinutesCheck key={`${quote.id}-${quote.version}`} quoteId={quote.id} quoteVersion={quote.version} dirty={dirty} />}
-      {!readOnly && canEdit && !sent && <QuoteSendPanel quote={quote} dirty={dirty} onSent={(done) => onSent({ link: done.link, mailed: done.mailed })} />}
-      {readOnly && <QuoteLinks quote={quote} canEdit={canEdit} />}
-      {invalid !== null && <ErrorText>{t('editor.lineInvalid', { n: String(invalid) })}</ErrorText>}
-      {(save.error || copy.error) && <ErrorText>{errorMessage(save.error ?? copy.error)}</ErrorText>}
-      <div className="flex flex-wrap gap-2">
-        {!readOnly && (
-          <Button type="submit" loading={save.isPending}>
-            {t('editor.save')}
-          </Button>
-        )}
-        {dirty && !readOnly ? (
-          <ConfirmDialog
-            title={t('editor.discardTitle')}
-            render={<Button type="button" variant="ghost" />}
-            description={t('editor.discardDescription')}
-            confirm={t('editor.discardYes')}
-            cancel={t('editor.discardKeep')}
-            destructive
-            onConfirm={onClose}
-          >
-            {t('editor.cancel')}
-          </ConfirmDialog>
-        ) : (
-          <Button type="button" variant="ghost" onClick={onClose}>
-            {readOnly ? t('editor.close') : t('editor.cancel')}
-          </Button>
-        )}
-      </div>
       </form>
       {!readOnly && <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />}
     </>
@@ -600,6 +719,7 @@ function QuoteRow({
   quote,
   slug,
   canEdit,
+  isOpen,
   signEnabled,
   signEnvelope,
   signLoading,
@@ -614,6 +734,7 @@ function QuoteRow({
   quote: QuoteSummary;
   slug: string;
   canEdit: boolean;
+  isOpen?: boolean | undefined;
   signEnabled: boolean;
   signEnvelope: SignEnvelopeBySourceItem | null;
   signLoading: boolean;
@@ -654,87 +775,106 @@ function QuoteRow({
     },
   });
   return (
-    <li className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm" data-testid="quote-row">
-      <div className="min-w-0 space-y-0.5">
-        <p className="font-medium text-foreground">
-          {label} <Badge variant={statusVariant(quote.status, quote.expired)}>{quote.expired ? t('status.expired') : t(`status.${quote.status}`)}</Badge> <AiWrittenBadge actorOrigin={quote.actorOrigin} tainted={quote.tainted} />
-        </p>
-        {quote.firstViewedAt && (
-          <p className="text-xs text-muted-foreground" data-testid="quote-viewed">
-            {t('row.viewed', { time: formatDate(quote.firstViewedAt.slice(0, 10), locale) })}
+    <li
+      className={cn(
+        'space-y-3 rounded-xl border p-3.5 text-sm transition-colors motion-reduce:transition-none',
+        isOpen ? 'border-primary/60 bg-primary/5' : 'border-border bg-card',
+      )}
+      aria-current={isOpen ? 'true' : undefined}
+      data-testid="quote-row"
+      data-active={isOpen ? 'true' : undefined}
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-foreground">{label}</span>
+            <Badge variant={statusVariant(quote.status, quote.expired)}>{quote.expired ? t('status.expired') : t(`status.${quote.status}`)}</Badge>
+            <AiWrittenBadge actorOrigin={quote.actorOrigin} tainted={quote.tainted} />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t('row.validAndLines', { date: formatDate(quote.validUntil, locale), count: String(quote.lineCount) })}
           </p>
-        )}
-        <p className="text-xs text-muted-foreground">{t('row.meta', { date: formatDate(quote.validUntil, locale), count: String(quote.lineCount), total: formatMoney(quote.total, locale, 'VND') })}</p>
-        {(remove.error || revise.error || pdf.error) && <ErrorText>{errorMessage(remove.error ?? revise.error ?? pdf.error)}</ErrorText>}
-      </div>
-      <div className="flex flex-wrap items-center gap-1">
-        {/* One primary action by the quote's state, the rest in the menu (#3645): a sent quote's next step is the customer's answer. */}
-        {canDecide ? (
-          <Button size="sm" onClick={() => setDecision((d) => (d === 'accept' ? null : 'accept'))} aria-expanded={decision === 'accept'} data-testid="quote-accept-open">
-            {decisionWords('accept')}
-          </Button>
-        ) : (
-          <Button size="sm" variant={editing ? 'default' : 'outline'} onClick={onOpen}>
-            {editing ? t('row.edit') : t('row.view')}
-          </Button>
-        )}
-        {signEnabled && (
-          <QuoteSignHandoff quote={quote} canEdit={canEdit} envelope={signEnvelope} envelopeLoading={signLoading} signEnabled={signEnabled} />
-        )}
-        {showRowProjectCta &&
-          (linkedProject ? (
-            <Link
-              to="/$slug/projects/$id"
-              params={{ slug, id: linkedProject.id }}
-              className="inline-flex min-h-11 md:min-h-8 items-center justify-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              data-testid="quote-row-open-project"
-            >
-              {t('projectKickoff.openProject')}
-            </Link>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="min-h-11 md:min-h-8"
-              onClick={onCreateProject}
-              data-testid="quote-row-create-project"
-            >
-              {t('projectKickoff.createProject')}
-            </Button>
-          ))}
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button size="sm" variant="outline" aria-label={t('row.more', { label })} data-testid="quote-row-menu" />} disabled={pdf.isPending}>
-            <span aria-hidden="true">⋯</span>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {canDecide && <DropdownMenuItem onClick={onOpen}>{t('row.view')}</DropdownMenuItem>}
-            <DropdownMenuItem onClick={() => pdf.mutate()}>{t('row.pdf')}</DropdownMenuItem>
-            {canDecide && (
-              <DropdownMenuItem onClick={() => setDecision((d) => (d === 'decline' ? null : 'decline'))} data-testid="quote-decline-open">
-                {decisionWords('decline')}
-              </DropdownMenuItem>
+          {quote.firstViewedAt && (
+            <p className="text-xs text-muted-foreground" data-testid="quote-viewed">
+              {t('row.viewed', { time: formatDate(quote.firstViewedAt.slice(0, 10), locale) })}
+            </p>
+          )}
+          {(remove.error || revise.error || pdf.error) && <ErrorText>{errorMessage(remove.error ?? revise.error ?? pdf.error)}</ErrorText>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+          <MoneyText className="text-sm font-semibold text-foreground" data-testid="quote-row-total">
+            {formatMoney(quote.total, locale, 'VND')}
+          </MoneyText>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* One primary action by the quote's state, the rest in the menu (#3645): a sent quote's next step is the customer's answer. */}
+            {canDecide ? (
+              <Button size="sm" className={PHONE_TARGET} onClick={() => setDecision((d) => (d === 'accept' ? null : 'accept'))} aria-expanded={decision === 'accept'} data-testid="quote-accept-open">
+                {decisionWords('accept')}
+              </Button>
+            ) : (
+              <Button size="sm" variant={editing ? 'default' : 'outline'} className={PHONE_TARGET} aria-expanded={Boolean(isOpen)} onClick={onOpen}>
+                {editing ? t('row.edit') : t('row.view')}
+              </Button>
             )}
-            {canEdit && (quote.status === 'sent' || quote.status === 'declined') && (
-              <DropdownMenuItem onClick={() => revise.mutate({ quoteId: quote.id })}>{t('row.revise')}</DropdownMenuItem>
+            {signEnabled && (
+              <QuoteSignHandoff quote={quote} canEdit={canEdit} envelope={signEnvelope} envelopeLoading={signLoading} signEnabled={signEnabled} />
             )}
-            {editing && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => setConfirmDelete(true)}>{t('row.delete')}</DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <ConfirmDialog
-          open={confirmDelete}
-          onOpenChange={setConfirmDelete}
-          title={t('row.deleteTitle')}
-          description={t('row.deleteDescription')}
-          confirm={t('row.deleteYes')}
-          destructive
-          onConfirm={() => remove.mutate({ quoteId: quote.id })}
-        />
+            {showRowProjectCta &&
+              (linkedProject ? (
+                <Link
+                  to="/$slug/projects/$id"
+                  params={{ slug, id: linkedProject.id }}
+                  className="inline-flex min-h-11 md:min-h-8 items-center justify-center rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  data-testid="quote-row-open-project"
+                >
+                  {t('projectKickoff.openProject')}
+                </Link>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 md:min-h-8"
+                  onClick={onCreateProject}
+                  data-testid="quote-row-create-project"
+                >
+                  {t('projectKickoff.createProject')}
+                </Button>
+              ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button size="sm" variant="outline" className={PHONE_TARGET} aria-label={t('row.more', { label })} data-testid="quote-row-menu" />} disabled={pdf.isPending}>
+                <span aria-hidden="true">⋯</span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {canDecide && <DropdownMenuItem onClick={onOpen}>{t('row.view')}</DropdownMenuItem>}
+                <DropdownMenuItem onClick={() => pdf.mutate()}>{t('row.pdf')}</DropdownMenuItem>
+                {canDecide && (
+                  <DropdownMenuItem onClick={() => setDecision((d) => (d === 'decline' ? null : 'decline'))} data-testid="quote-decline-open">
+                    {decisionWords('decline')}
+                  </DropdownMenuItem>
+                )}
+                {canEdit && (quote.status === 'sent' || quote.status === 'declined') && (
+                  <DropdownMenuItem onClick={() => revise.mutate({ quoteId: quote.id })}>{t('row.revise')}</DropdownMenuItem>
+                )}
+                {editing && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={() => setConfirmDelete(true)}>{t('row.delete')}</DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <ConfirmDialog
+              open={confirmDelete}
+              onOpenChange={setConfirmDelete}
+              title={t('row.deleteTitle')}
+              description={t('row.deleteDescription')}
+              confirm={t('row.deleteYes')}
+              destructive
+              onConfirm={() => remove.mutate({ quoteId: quote.id })}
+            />
+          </div>
+        </div>
       </div>
       {signEnabled && (
         <QuoteSignedBanner
@@ -756,15 +896,34 @@ function QuoteRow({
 }
 
 // The deal's quotes tab: its quotes newest first, "Tạo báo giá" for those who write, and the editor of the one opened.
-export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: boolean; onClose?: () => void }) {
+export function DealQuotes({
+  deal,
+  canEdit,
+  initialQuoteId,
+  onDismissInitialQuote,
+  onClose,
+}: {
+  deal: Deal;
+  canEdit: boolean;
+  initialQuoteId?: string | null | undefined;
+  onDismissInitialQuote?: (() => void) | undefined;
+  onClose?: () => void;
+}) {
   const t = useTranslations('quotes');
+  const { locale } = useLocaleSetting();
+  const validInitialQuoteId = normalizeQuoteId(initialQuoteId);
   const quotes = useQuery(orpc.crm.quotes.byDeal.queryOptions({ input: { dealId: deal.id } }));
   const orders = useQuery(orpc.crm.salesOrders.byDeal.queryOptions({ input: { dealId: deal.id } }));
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(validInitialQuoteId);
   const [sentFor, setSentFor] = useState<({ quoteId: string } & SentState) | null>(null);
+  useEffect(() => {
+    setOpenId(validInitialQuoteId);
+    setSentFor(null);
+  }, [deal.id, validInitialQuoteId]);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [kickoffQuote, setKickoffQuote] = useState<QuoteKickoffSource | null>(null);
   const [recentAcceptedOrders, setRecentAcceptedOrders] = useState<Readonly<Record<string, { id: string; number: string }>>>({});
+  const kpi = useMemo(() => summarizeDealQuotes(quotes.data ?? []), [quotes.data]);
   const org = useQuery(orpc.org.get.queryOptions());
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -876,30 +1035,67 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
     }),
   );
   return (
-    <section className="space-y-4" aria-label={t('title', { deal: deal.title })} data-testid="deal-quotes">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-foreground">{t('title', { deal: deal.title })}</h3>
-        <div className="flex flex-wrap gap-2">
-          {canEdit && (
-            <Button size="sm" variant="outline" className="min-h-11 md:min-h-8" onClick={() => setPresetsOpen(true)} data-testid="quote-presets-open">
-              {t('presets.button')}
-            </Button>
-          )}
-          {canEdit && (
-            <Button size="sm" className="min-h-11 md:min-h-8" loading={create.isPending} onClick={() => create.mutate({ dealId: deal.id, lines: [] })}>
-              {t('create')}
-            </Button>
-          )}
-          {onClose && (
-            <Button size="sm" variant="ghost" onClick={onClose}>
-              {t('editor.close')}
-            </Button>
-          )}
+    <section className="space-y-5" aria-label={t('title', { deal: deal.title })} data-testid="deal-quotes">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-foreground">{t('title', { deal: deal.title })}</h3>
+            {quotes.data && quotes.data.length > 0 && (
+              <Badge variant="outline" className="tabular-nums">
+                {quotes.data.length}
+              </Badge>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && (
+              <Button size="sm" variant="outline" className={PHONE_TARGET} onClick={() => setPresetsOpen(true)} data-testid="quote-presets-open">
+                {t('presets.button')}
+              </Button>
+            )}
+            {canEdit && (
+              <Button size="sm" className={PHONE_TARGET} loading={create.isPending} onClick={() => create.mutate({ dealId: deal.id, lines: [] })}>
+                {t('create')}
+              </Button>
+            )}
+            {onClose && (
+              <Button size="sm" variant="ghost" className={PHONE_TARGET} onClick={onClose}>
+                {t('editor.close')}
+              </Button>
+            )}
+          </div>
         </div>
+        {quotes.data && quotes.data.length > 0 && (
+          <div role="group" className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={t('kpi.label')} data-testid="deal-quotes-kpi">
+            <div className="rounded-lg border border-border bg-muted/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">{t('kpi.draft')}</p>
+              <p className="mt-0.5 text-sm font-semibold tabular-nums text-foreground" data-testid="deal-quotes-kpi-draft">
+                {kpi.draftCount}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">{t('kpi.sent')}</p>
+              <p className="mt-0.5 text-sm font-semibold tabular-nums text-foreground" data-testid="deal-quotes-kpi-sent">
+                {kpi.sentCount}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">{t('kpi.accepted')}</p>
+              <p className="mt-0.5 text-sm font-semibold tabular-nums text-foreground" data-testid="deal-quotes-kpi-accepted">
+                {kpi.acceptedCount}
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/20 px-3 py-2">
+              <p className="text-xs text-muted-foreground">{t('kpi.acceptedTotal')}</p>
+              <p className="mt-0.5 text-sm font-semibold text-foreground" data-testid="deal-quotes-kpi-accepted-total">
+                <MoneyText>{formatMoney(kpi.acceptedTotal, locale, 'VND')}</MoneyText>
+              </p>
+            </div>
+          </div>
+        )}
       </div>
       <QuotePresetsDialog open={presetsOpen} onOpenChange={setPresetsOpen} canEdit={canEdit} />
       {bare && (
-        <p className="text-sm text-muted-foreground" data-testid="quote-letterhead-hint">
+        <p className="rounded-lg border border-border bg-muted/25 px-3 py-2 text-sm text-muted-foreground" data-testid="quote-letterhead-hint">
           {t('settings.bare')}{' '}
           <Link to="/$slug/settings/sales" params={{ slug }} hash={QUOTE_SETTINGS_ID} className="text-link underline">
             {t('settings.setUp')}
@@ -911,9 +1107,9 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
       {quotes.error ? (
         <ErrorText>{errorMessage(quotes.error)}</ErrorText>
       ) : quotes.data?.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{canEdit ? t('emptyHint') : t('empty')}</p>
+        <Empty compact title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="space-y-2.5">
           {quotes.data?.map((q) => {
             const confirmedOrder = confirmedOrderFor(q.id);
             return (
@@ -922,6 +1118,7 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
                 quote={q}
                 slug={slug ?? ''}
                 canEdit={canEdit}
+                isOpen={openId === q.id}
                 signEnabled={signEnabled}
                 signEnvelope={signEnvelopesPending ? null : (signEnvelopeByQuote.get(q.id) ?? null)}
                 signLoading={signEnvelopesPending || signEnvelopesError}
@@ -937,9 +1134,15 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
           })}
         </ul>
       )}
-      <DealOrders dealId={deal.id} canEdit={canEdit} quoteEnvelopesByQuoteId={signEnabled ? signEnvelopeByQuote : undefined} />
+      {openId !== null && opened.isPending && !opened.data && (
+        <div className="space-y-3 rounded-xl border border-border bg-card p-4" aria-busy="true" data-testid="quote-editor-loading">
+          <p className="text-xs text-muted-foreground">{t('editor.loading')}</p>
+          <Skeleton className="h-5 w-48" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      )}
       {openId !== null && opened.error && <ErrorText>{errorMessage(opened.error)}</ErrorText>}
-      {openId !== null && opened.data && (() => {
+      {openId !== null && opened.data && opened.data.dealId === deal.id && (() => {
         const openedOrder = confirmedOrderFor(opened.data.id);
         return (
           <QuoteEditor
@@ -957,12 +1160,14 @@ export function DealQuotes({ deal, canEdit, onClose }: { deal: Deal; canEdit: bo
             onAccepted={handleQuoteAccepted}
             onSent={(done) => setSentFor({ quoteId: opened.data.id, ...done })}
             onClose={() => {
+              if (openId === validInitialQuoteId) onDismissInitialQuote?.();
               setOpenId(null);
               setSentFor(null);
             }}
           />
         );
       })()}
+      <DealOrders dealId={deal.id} canEdit={canEdit} quoteEnvelopesByQuoteId={signEnabled ? signEnvelopeByQuote : undefined} />
       {projectsEnabled && kickoffQuote !== null && (
         <Suspense fallback={null}>
           <LazyQuoteProjectKickoffDialog

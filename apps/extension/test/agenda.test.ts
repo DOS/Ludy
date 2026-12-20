@@ -87,6 +87,23 @@ describe('the answer of the next-meetings read', () => {
         json: { enabled: true, events: [{ ...event, startsAt: 'foo 1', endsAt: 'foo 2' }] },
       }),
     ).toBeNull();
+    // Impossible ISO clock values, out-of-range offsets, and year 0000 are rejected (#10641).
+    for (const badStartsAt of [
+      '2026-05-01T24:00:00Z',
+      '2026-05-01T12:60:00Z',
+      '2026-05-01T12:00:60Z',
+      '2026-05-01T10:00:00+25:00',
+      '2026-05-01T10:00:00+24:00',
+      '2026-05-01T10:00:00-07:60',
+      '0000-01-01T00:00:00Z',
+    ]) {
+      expect(
+        readAgendaNext({
+          json: { enabled: true, events: [{ ...event, startsAt: badStartsAt, endsAt: '2026-05-02T00:00:00Z' }] },
+        }),
+        badStartsAt,
+      ).toBeNull();
+    }
   });
 
   it('deduplicates repeated IDs, accepts zero-duration windows, strips control/bidi chars, and truncates by code points (#10133)', () => {
@@ -129,6 +146,33 @@ describe('the answer of the next-meetings read', () => {
     expect(sanitized?.events[1]?.title).toBe('Họp giao ban');
     expect(sanitized?.events[1]?.joinHost).toBe('meet.google.com');
     expect(sanitized?.events[2]?.joinHost).toBeNull();
+
+    // Strips lone UTF-16 surrogates, zero-width/invisible/format/tag chars, and NFC-normalizes NFD Vietnamese before slicing (#10641).
+    const tagChars = String.fromCodePoint(0xe0001, 0xe0041, 0xe007f);
+    const nfdVietnamese200 = 'ệ'.normalize('NFD').repeat(200);
+    const unicodeHardened = readAgendaNext({
+      json: {
+        enabled: true,
+        events: [
+          {
+            ...event,
+            title: `Họp\uDC00\uD800\u00AD\u034F\u200B\u200C\u200D\u2060\u2064\u2800\u3164\uFFA0\uFEFF\uFFF9\uFFFB${tagChars} Việt`,
+            joinHost: `meet.google.com\uD800\u200B\uFEFF${tagChars}`,
+          },
+          {
+            ...event,
+            title: `${nfdVietnamese200}x`,
+            joinHost: '\u200B\u2800\u3164\uFFA0\uFEFF\uD800',
+          },
+        ],
+      },
+    });
+    expect(unicodeHardened?.events[0]?.title).toBe('Họp Việt');
+    expect(unicodeHardened?.events[0]?.title.isWellFormed()).toBe(true);
+    expect(unicodeHardened?.events[0]?.joinHost).toBe('meet.google.com');
+    expect(unicodeHardened?.events[1]?.title).toBe('ệ'.repeat(200));
+    expect(unicodeHardened?.events[1]?.title.isWellFormed()).toBe(true);
+    expect(unicodeHardened?.events[1]?.joinHost).toBeNull();
   });
 });
 
@@ -199,12 +243,38 @@ describe('pre-meeting prep parsing, deep link guard, and bilingual copy (#8914)'
       },
     });
     expect(invalidDueVariants?.items[0]?.openActions.map((a) => a.dueDate)).toEqual([null, null, null]);
+
+    // Rejects impossible ISO clock/offset in previousMeetingDate and normalizes bad dueDate clocks/years to null (#10641).
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingDate: '2026-05-01T24:00:00Z' }] } })).toBeNull();
+    expect(readAgendaPrep({ json: { enabled: true, items: [{ ...prepItem, previousMeetingDate: '2026-05-01T10:00:00+25:00' }] } })).toBeNull();
+    const invalidClockDue = readAgendaPrep({
+      json: {
+        enabled: true,
+        items: [
+          {
+            ...prepItem,
+            previousMeetingTitle: `${'ệ'.normalize('NFD').repeat(140)}z`,
+            decisions: [`Chốt\uD800\u200B\uFEFF${String.fromCodePoint(0xe0001, 0xe007f)} báo giá`],
+            openActions: [
+              { title: 'Clock 24h', dueDate: '2026-05-01T24:00:00Z' },
+              { title: 'Offset +25', dueDate: '2026-05-01T10:00:00+25:00' },
+              { title: 'Year 10000 VN', dueDate: '9999-12-31T17:00:00Z' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(invalidClockDue?.items[0]?.previousMeetingTitle).toBe('ệ'.repeat(140));
+    expect(invalidClockDue?.items[0]?.decisions).toEqual(['Chốt báo giá']);
+    expect(invalidClockDue?.items[0]?.openActions.map((a) => a.dueDate)).toEqual([null, null, null]);
   });
 
   it('builds safe Ludy deep links strictly after UUID and origin validation', () => {
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'dos')).toBe(`https://app.ludy.vn/dos/meetings/${PREV_MEETING_ID}`);
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'a')).toBe(`https://app.ludy.vn/a/meetings/${PREV_MEETING_ID}`);
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'cong-ty_1')).toBe(`https://app.ludy.vn/cong-ty_1/meetings/${PREV_MEETING_ID}`);
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'o')).toBeNull();
+    expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, 'O')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID)).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', PREV_MEETING_ID, '')).toBeNull();
     expect(agendaPrepUrl('https://app.ludy.vn', 'not-a-uuid', 'dos')).toBeNull();
@@ -239,11 +309,28 @@ describe('pre-meeting prep parsing, deep link guard, and bilingual copy (#8914)'
 describe('the card line', () => {
   it('names the service of a join host, and never an address', () => {
     expect(serviceOfHost('meet.google.com')).toBe('meet');
+    expect(serviceOfHost('  MEET.GOOGLE.COM\t')).toBe('meet');
     expect(serviceOfHost('us02web.zoom.us')).toBe('zoom');
+    expect(serviceOfHost('  sub.my-org.zoom.us  ')).toBe('zoom');
+    expect(serviceOfHost('a.zoom.us')).toBe('zoom');
+    expect(serviceOfHost(`${'a'.repeat(63)}.zoom.us`)).toBe('zoom');
+    expect(serviceOfHost(`${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(62)}.zoom.us`)).toBe('zoom');
     expect(serviceOfHost('zoom.us')).toBe('zoom');
     expect(serviceOfHost('teams.microsoft.com')).toBe('teams');
+    expect(serviceOfHost(' teams.live.com ')).toBe('teams');
     expect(serviceOfHost('evil.example')).toBeNull();
     expect(serviceOfHost('notzoom.us')).toBeNull();
+    expect(serviceOfHost('.zoom.us')).toBeNull();
+    expect(serviceOfHost('a..zoom.us')).toBeNull();
+    expect(serviceOfHost('evil/path.zoom.us')).toBeNull();
+    expect(serviceOfHost('-bad.zoom.us')).toBeNull();
+    expect(serviceOfHost('bad-.zoom.us')).toBeNull();
+    expect(serviceOfHost('bad_host.zoom.us')).toBeNull();
+    expect(serviceOfHost('bad space.zoom.us')).toBeNull();
+    expect(serviceOfHost('zoom.us.')).toBeNull();
+    expect(serviceOfHost(`${'a'.repeat(64)}.zoom.us`)).toBeNull();
+    expect(serviceOfHost(`${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(63)}.zoom.us`)).toBeNull();
+    expect(serviceOfHost('   ')).toBeNull();
     expect(serviceOfHost(null)).toBeNull();
     const line = agendaLine(VIETNAMESE.agendaLine, VIETNAMESE.agendaUntitled, event, 'vi-VN');
     expect(line).toContain('Sắp họp: Họp giao ban');
@@ -288,6 +375,21 @@ describe('the card line', () => {
       'en-US',
     );
     expect(controlOnlyTitle).toBe('Starting soon: (no title)');
+
+    // Malformed BCP-47 locales never throw RangeError and impossible ISO clocks omit {time} (#10641).
+    const malformedLocaleLine = agendaLine(VIETNAMESE.agendaLine, VIETNAMESE.agendaUntitled, event, 'vi_VN');
+    expect(malformedLocaleLine).toContain('Sắp họp: Họp giao ban ');
+    expect(malformedLocaleLine).toContain(' (Google Meet)');
+    expect(malformedLocaleLine).not.toContain('Invalid Date');
+    expect(() => agendaLine(ENGLISH.agendaLine, ENGLISH.agendaUntitled, event, 'not_a_locale!')).not.toThrow();
+
+    const impossibleClockLine = agendaLine(
+      VIETNAMESE.agendaLine,
+      VIETNAMESE.agendaUntitled,
+      { ...event, startsAt: '2026-05-01T24:00:00Z', joinHost: 'evil/path.zoom.us' },
+      'vi-VN',
+    );
+    expect(impossibleClockLine).toBe('Sắp họp: Họp giao ban');
   });
 });
 
@@ -390,5 +492,8 @@ describe('pre-recording agenda countdown badges (#9708)', () => {
     expect(formatAgendaCountdown(STARTS, 'bad', startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
     expect(formatAgendaCountdown(ENDS, STARTS, startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
     expect(formatAgendaCountdown(STARTS, ENDS, Number.NaN, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown('2026-05-01T24:00:00Z', '2026-05-02T00:00:00Z', startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown('2026-05-01T12:60:00Z', '2026-05-02T00:00:00Z', startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
+    expect(formatAgendaCountdown('2026-05-01T10:00:00+25:00', '2026-05-02T00:00:00Z', startMs - 60_000, VIETNAMESE.agendaCountdown)).toBeNull();
   });
 });

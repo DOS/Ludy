@@ -445,6 +445,13 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
     expect(vietnamTodayIso(Number.NaN)).toBe('');
     expect(vietnamTodayIso(Number.POSITIVE_INFINITY)).toBe('');
     expect(vietnamTodayIso(1e20)).toBe('');
+    // 4-digit year bounds (0001..9999) in Vietnam UTC+7 (#10641).
+    expect(vietnamTodayIso(Date.parse('0000-12-31T16:59:59.000Z'))).toBe('');
+    expect(vietnamTodayIso(Date.parse('0000-12-31T17:00:00.000Z'))).toBe('0001-01-01');
+    expect(vietnamTodayIso(Date.parse('9999-12-31T16:59:59.000Z'))).toBe('9999-12-31');
+    expect(vietnamTodayIso(Date.parse('9999-12-31T17:00:00.000Z'))).toBe('');
+    const negativeYearMs = new Date(0).setUTCFullYear(-100, 0, 1);
+    expect(vietnamTodayIso(negativeYearMs)).toBe('');
 
     expect(isPrepActionOverdue('2026-12-17', '2026-12-18')).toBe(true);
     expect(isPrepActionOverdue('2026-12-18', '2026-12-18')).toBe(false);
@@ -476,6 +483,15 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
     expect(isPrepActionOverdue('2026-02-31T00:00:00Z', '2026-12-18')).toBe(false);
     expect(isPrepActionOverdue('2026-02-31t00:00:00Z', '2026-12-18')).toBe(false);
     expect(isPrepActionOverdue('foo 1', '2026-12-18')).toBe(false);
+    // Impossible ISO clock/offset values and out-of-range years fail safely without rollover (#10641).
+    expect(isPrepActionOverdue('2026-05-01T24:00:00Z', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('2026-05-01T12:60:00Z', '2026-12-18')).toBe(false);
+    expect(isPrepActionOverdue('2026-05-01T10:00:00+25:00', '2026-12-18')).toBe(false);
+    expect(formatPrepShortDate('2026-05-01T24:00:00Z')).toBe('2026-05-01T24:00');
+    expect(formatPrepShortDate('2026-05-01T10:00:00+25:00')).toBe('2026-05-01T10:00');
+    expect(formatPrepShortDate('9999-12-31T17:00:00Z')).toBe('9999-12-31T17:00');
+    expect(formatPrepShortDate(`TBD\uD800\u200B\uFEFF${String.fromCodePoint(0xe0041)}`)).toBe('TBD');
+    expect(formatPrepShortDate('\u200B\u2800\u3164\uFFA0\uFEFF\uD800')).toBe('');
   });
 
   it('formats compact VI/EN prep summary counts and clean plain-text copy briefs with zero em dashes', () => {
@@ -594,6 +610,84 @@ describe('pure pre-meeting prep copy, Vietnam UTC+7 overdue, counts, and collaps
         'Quyết định buổi trước:',
         '- Chốt giá',
       ].join('\n'),
+    );
+
+    // Label hygiene, empty-title fromArg without leading space, and omitting dangling " - <fromLine>" (#10641).
+    const tagChars = String.fromCodePoint(0xe0001, 0xe007f);
+    const dirtyLabels = {
+      title: `Chuẩn bị\r\nhọp\u202E\u0007\uD800${tagChars}`,
+      from: 'Từ:\u200B {title}\u200F\uFEFF',
+      actionsHeading: 'Việc\n còn dở\u2800\u3164',
+      decisionsHeading: 'Quyết định\u00AD\u034F buổi trước\uFFA0',
+      due: 'Hạn\u2060 {date}\uFFF9',
+      overdue: 'Quá\t hạn\u200D',
+    };
+    const dirtyLabelsOutput = formatAgendaPrepForCopy(
+      {
+        ...sampleItem,
+        previousMeetingTitle: 'Họp tuần trước',
+        previousMeetingDate: '2026-05-15',
+        decisions: ['Chốt giá'],
+        openActions: [{ title: 'Gửi hợp đồng', dueDate: '2026-05-10' }],
+      },
+      dirtyLabels,
+      { todayIso: '2026-05-18' },
+    );
+    expect(dirtyLabelsOutput).toBe(
+      [
+        'Chuẩn bị họp - Từ: Họp tuần trước (15/05)',
+        '',
+        'Việc còn dở:',
+        '- Gửi hợp đồng (Hạn 10/05, Quá hạn)',
+        '',
+        'Quyết định buổi trước:',
+        '- Chốt giá',
+      ].join('\n'),
+    );
+    expect(dirtyLabelsOutput.isWellFormed()).toBe(true);
+
+    const emptyTitleWithDate = formatAgendaPrepForCopy(
+      {
+        ...sampleItem,
+        previousMeetingTitle: ' \u200B\uFEFF\uD800 ',
+        previousMeetingDate: '2026-05-15',
+        decisions: ['Chốt giá'],
+        openActions: [],
+      },
+      {
+        title: VIETNAMESE.agendaPrepTitle,
+        from: VIETNAMESE.agendaPrepFrom,
+        actionsHeading: VIETNAMESE.agendaPrepActions,
+        decisionsHeading: VIETNAMESE.agendaPrepDecisions,
+        due: VIETNAMESE.agendaPrepDue,
+        overdue: VIETNAMESE.agendaPrepOverdue,
+      },
+      { todayIso: '2026-05-18' },
+    );
+    expect(emptyTitleWithDate).toBe(
+      ['Chuẩn bị họp - Từ: 15/05', '', 'Quyết định buổi trước:', '- Chốt giá'].join('\n'),
+    );
+
+    const emptyTitleAndDate = formatAgendaPrepForCopy(
+      {
+        ...sampleItem,
+        previousMeetingTitle: '',
+        previousMeetingDate: '\u200B\u202E',
+        decisions: ['Chốt giá'],
+        openActions: [],
+      },
+      {
+        title: VIETNAMESE.agendaPrepTitle,
+        from: VIETNAMESE.agendaPrepFrom,
+        actionsHeading: VIETNAMESE.agendaPrepActions,
+        decisionsHeading: VIETNAMESE.agendaPrepDecisions,
+        due: VIETNAMESE.agendaPrepDue,
+        overdue: VIETNAMESE.agendaPrepOverdue,
+      },
+      { todayIso: '2026-05-18' },
+    );
+    expect(emptyTitleAndDate).toBe(
+      ['Chuẩn bị họp', '', 'Quyết định buổi trước:', '- Chốt giá'].join('\n'),
     );
   });
 

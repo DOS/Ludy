@@ -290,6 +290,8 @@ export interface LudyHrSchema {
   'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.staff_expense_claim': HrStaffExpenseClaimTable;
+  'ludy_hr.staff_expense_policy': HrStaffExpensePolicyTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
   'ludy_hr.work_location': HrWorkLocationTable;
@@ -444,6 +446,10 @@ export interface LudyNotesSchema {
   'ludy_notes.note_template': NotesNoteTemplateTable;
   'ludy_notes.note_version': NotesNoteVersionTable;
   'ludy_notes.notebook': NotesNotebookTable;
+  'ludy_notes.notebook_share_link': NotesNotebookShareLinkTable;
+  'ludy_notes.sop_onboarding_assignment': NotesSopOnboardingAssignmentTable;
+  'ludy_notes.sop_onboarding_pack': NotesSopOnboardingPackTable;
+  'ludy_notes.sop_onboarding_pack_item': NotesSopOnboardingPackItemTable;
   'ludy_notes.todo': NotesTodoTable;
   'ludy_notes.todo_feed': NotesTodoFeedTable;
   'ludy_notes.todo_filter': NotesTodoFilterTable;
@@ -5697,6 +5703,57 @@ export interface HrShiftTemplateTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_hr.staff_expense_claim */
+export interface HrStaffExpenseClaimTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: ColumnType<string | null, string | null, NotGranted>;
+  work_location_id: string | null;
+  category: string;
+  expense_on: string;
+  amount: string;
+  vendor_name: string | null;
+  invoice_number: string | null;
+  has_vat_invoice: Generated<boolean>;
+  description: string | null;
+  receipt_filename: string | null;
+  receipt_mime_type: string | null;
+  receipt_size_bytes: number | null;
+  receipt_sha256: string | null;
+  ocr_suggested: Generated<boolean>;
+  status: Generated<string>;
+  settlement_mode: string | null;
+  settlement_month: string | null;
+  payroll_run_id: string | null;
+  finance_proposal_id: string | null;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.staff_expense_policy */
+export interface HrStaffExpensePolicyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  work_location_id: string | null;
+  category: ColumnType<string, string, NotGranted>;
+  monthly_soft_cap_vnd: string | null;
+  branch_manager_max_approve_vnd: string | null;
+  vat_invoice_threshold_vnd: Generated<string>;
+  require_receipt: Generated<boolean>;
+  active: Generated<boolean>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.timesheet_confirmation */
 export interface HrTimesheetConfirmationTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7935,6 +7992,21 @@ export interface NotesNoteVersionTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
+/** ludy_notes.notebook_share_link */
+export interface NotesNotebookShareLinkTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  notebook_id: ColumnType<string, string, NotGranted>;
+  token_hash: ColumnType<string, string, NotGranted>;
+  require_otp: Generated<boolean>;
+  allowed_emails: string[] | null;
+  expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_notes.notebook */
 export interface NotesNotebookTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -7946,6 +8018,44 @@ export interface NotesNotebookTable {
   pinned: Generated<boolean>;
   sort_key: Generated<string>;
   revision: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_assignment */
+export interface NotesSopOnboardingAssignmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  assignee_user_id: ColumnType<string, string, NotGranted>;
+  assigned_by: ColumnType<string, string, NotGranted>;
+  due_on: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_pack_item */
+export interface NotesSopOnboardingPackItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  pack_id: ColumnType<string, string, NotGranted>;
+  note_id: ColumnType<string, string, NotGranted>;
+  position: Generated<number>;
+  required: Generated<boolean>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_notes.sop_onboarding_pack */
+export interface NotesSopOnboardingPackTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  title: string;
+  description: string | null;
+  role_label: string | null;
+  active: Generated<boolean>;
+  created_by: ColumnType<string, string, NotGranted>;
+  updated_by: string;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -8194,6 +8304,7 @@ export interface ProjectsPortalLinkTable {
   brand_accent: string | null;
   brand_logo: string | null;
   hide_brand_footer: Generated<boolean>;
+  wiki_notebook_id: string | null;
 }
 
 /** ludy_projects.portal_task */

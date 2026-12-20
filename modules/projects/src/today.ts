@@ -17,6 +17,7 @@ import {
   type ProjectBudgetCurrency,
   type ProjectExpenseVoucherHandoffStatus,
   type ProjectHealthStatus,
+  type ProjectMarginStatus,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
   type ProjectRetainerBurnStatus,
@@ -36,8 +37,34 @@ import {
 } from '@ludy/l10n-vn';
 import { defineQuery } from '@ludy/kernel-runtime';
 import { fetchHrOkrAlignment, hrModuleAvailable } from './okr-bridge.ts';
+import { loadPortfolioProfitabilityData } from './profitability.ts';
 import { loadActiveRetainerHealthBatch } from './retainer.ts';
 import { canManageProject } from './shared.ts';
+
+/**
+ * Canonical set of manager-only Projects Today alert keys (financial, margin, budget, retainer,
+ * OKR, billing, and approval signals). Non-managing members and viewers must never receive these keys.
+ */
+export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
+  'projects.budgetWarning',
+  'projects.budgetExceeded',
+  'projects.costBudgetWarning',
+  'projects.costBudgetExceeded',
+  'projects.marginNegative',
+  'projects.marginThin',
+  'projects.okrSlippingProjects',
+  'projects.milestonePendingAcceptance',
+  'projects.milestoneBillingOverdue',
+  'projects.retainerHoursCapOver',
+  'projects.retainerHoursCapWarning',
+  'projects.retainerRenewalDue',
+  'projects.expensesMissingVoucher',
+  'projects.expensesUnbilledPassthrough',
+  'projects.timesheetPendingApproval',
+  'projects.timeUnbilledStale',
+  'projects.changeOrdersPendingClient',
+  'projects.esignUnsignedOverdue',
+]);
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -51,11 +78,13 @@ const PROJECT_TODAY_EXPENSE_ALERT_LIMIT = 500;
 const PROJECT_TODAY_PORTAL_DOC_LIMIT = 500;
 const PROJECT_TODAY_TIMESHEET_LIMIT = 200;
 const PROJECT_TODAY_CHANGE_ORDER_LIMIT = 200;
+const PROJECT_TODAY_ESIGN_LINK_LIMIT = 200;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
 export const TIMESHEET_PENDING_APPROVAL_STALE_DAYS = 3;
 export const TIME_UNBILLED_STALE_DAYS = 7;
 export const CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS = 3;
+export const ESIGN_UNSIGNED_OVERDUE_DAYS = 3;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
 
@@ -98,6 +127,15 @@ export interface ProjectTodayChangeOrderRow {
   projectId: string;
   ownerUserId: string | null;
   status: 'sent';
+  updatedAt: Date | string;
+}
+
+export interface ProjectTodayEsignRow {
+  envelopeId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: 'sent' | 'in_progress';
+  sentAt: Date | string | null;
   updatedAt: Date | string;
 }
 
@@ -145,6 +183,13 @@ export interface ProjectTodayOkrSlipRow {
   budgetHours: string | null;
   billableMinutes: number;
   spentAmount: string;
+}
+
+export interface ProjectTodayProfitabilityRow {
+  projectId: string;
+  ownerUserId: string | null;
+  marginHealth: ProjectMarginStatus;
+  recognizedRevenueAmount?: string | undefined;
 }
 
 export interface ProjectTodayBudgetRow {
@@ -224,6 +269,7 @@ export function projectsTodayItemsOf(
     now: Date;
     totalCount?: number | undefined;
     budgetRows?: readonly ProjectTodayBudgetRow[] | undefined;
+    profitabilityRows?: readonly ProjectTodayProfitabilityRow[] | undefined;
     okrSlipRows?: readonly ProjectTodayOkrSlipRow[] | undefined;
     milestoneBillingRows?: readonly ProjectTodayMilestoneBillingRow[] | undefined;
     retainerRows?: readonly ProjectTodayRetainerRow[] | undefined;
@@ -231,6 +277,7 @@ export function projectsTodayItemsOf(
     portalDocRequestRows?: readonly ProjectTodayPortalDocRequestRow[] | undefined;
     timesheetRows?: readonly ProjectTodayTimesheetRow[] | undefined;
     changeOrderRows?: readonly ProjectTodayChangeOrderRow[] | undefined;
+    esignUnsignedRows?: readonly ProjectTodayEsignRow[] | undefined;
     financeActive?: boolean | undefined;
   },
 ): TodayItem[] {
@@ -242,6 +289,8 @@ export function projectsTodayItemsOf(
   const stuckCutoffMs = nowMs - STUCK_WAITING_DAYS * DAY_MS;
 
   const prioritized: PrioritizedItem[] = [];
+  const negativeMarginProjectIds = new Set<string>();
+  const budgetThinMarginProjectIds = new Set<string>();
 
   for (const budgetRow of options.budgetRows ?? []) {
     if (!canManageProject(role, userId, budgetRow.ownerUserId)) continue;
@@ -277,6 +326,7 @@ export function projectsTodayItemsOf(
               : Math.max(100, rawPctFloor);
           const includeCostMoney = TODAY_AMOUNT_RE.test(marginSummary.totalActualCostAmount);
           if (marginSummary.marginStatus === 'negative') {
+            negativeMarginProjectIds.add(budgetRow.projectId);
             prioritized.push({
               priority: -2,
               sortMs: -costBurnPctInt,
@@ -293,40 +343,45 @@ export function projectsTodayItemsOf(
                 href,
               },
             });
-          } else if (marginSummary.costAlertTier === 'over_100') {
-            prioritized.push({
-              priority: -1,
-              sortMs: -costBurnPctInt,
-              dedupeKey: `budget:${budgetRow.projectId}`,
-              taskId: '',
-              projectId: budgetRow.projectId,
-              item: {
-                kind: 'flag',
-                app: 'projects',
-                id: `cost-over:${budgetRow.projectId}`,
-                title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
-                severity: 'block',
-                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-                href,
-              },
-            });
-          } else if (marginSummary.costAlertTier === 'warning_80') {
-            prioritized.push({
-              priority: 1,
-              sortMs: -costBurnPctInt,
-              dedupeKey: `budget:${budgetRow.projectId}`,
-              taskId: '',
-              projectId: budgetRow.projectId,
-              item: {
-                kind: 'flag',
-                app: 'projects',
-                id: `cost-warn:${budgetRow.projectId}`,
-                title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
-                severity: 'warn',
-                ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
-                href,
-              },
-            });
+          } else {
+            if (marginSummary.marginStatus === 'thin') {
+              budgetThinMarginProjectIds.add(budgetRow.projectId);
+            }
+            if (marginSummary.costAlertTier === 'over_100') {
+              prioritized.push({
+                priority: -1,
+                sortMs: -costBurnPctInt,
+                dedupeKey: `budget:${budgetRow.projectId}`,
+                taskId: '',
+                projectId: budgetRow.projectId,
+                item: {
+                  kind: 'flag',
+                  app: 'projects',
+                  id: `cost-over:${budgetRow.projectId}`,
+                  title: { key: 'projects.costBudgetExceeded', params: { pct: costBurnPctInt } },
+                  severity: 'block',
+                  ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                  href,
+                },
+              });
+            } else if (marginSummary.costAlertTier === 'warning_80') {
+              prioritized.push({
+                priority: 1,
+                sortMs: -costBurnPctInt,
+                dedupeKey: `budget:${budgetRow.projectId}`,
+                taskId: '',
+                projectId: budgetRow.projectId,
+                item: {
+                  kind: 'flag',
+                  app: 'projects',
+                  id: `cost-warn:${budgetRow.projectId}`,
+                  title: { key: 'projects.costBudgetWarning', params: { pct: costBurnPctInt } },
+                  severity: 'warn',
+                  ...(includeCostMoney ? { amount: marginSummary.totalActualCostAmount, currency: marginSummary.currency } : {}),
+                  href,
+                },
+              });
+            }
           }
         }
       }
@@ -380,6 +435,51 @@ export function projectsTodayItemsOf(
           severity: 'warn',
           ...(includeMoney ? { amount: summary.spentAmount, currency: summary.currency } : {}),
           href,
+        },
+      });
+    }
+  }
+
+  // Deterministic 0-LLM PII-free thin-margin alert for managers/project owners (Wave 34B Slice 2, #10648).
+  // Emits numeric project count only (zero project or client names) for active managed projects with
+  // 0 <= marginPct < 20 that are not already emitting projects.marginNegative.
+  {
+    const profByProjectId = new Map<string, ProjectTodayProfitabilityRow>();
+    const thinMarginProjectIds = new Set<string>();
+    for (const profRow of options.profitabilityRows ?? []) {
+      if (!canManageProject(role, userId, profRow.ownerUserId)) continue;
+      profByProjectId.set(profRow.projectId, profRow);
+      if (profRow.marginHealth === 'thin' && !negativeMarginProjectIds.has(profRow.projectId)) {
+        thinMarginProjectIds.add(profRow.projectId);
+      }
+    }
+    for (const projectId of budgetThinMarginProjectIds) {
+      if (negativeMarginProjectIds.has(projectId)) continue;
+      const prof = profByProjectId.get(projectId);
+      if (!prof || prof.marginHealth === 'none' || prof.marginHealth === 'thin') {
+        thinMarginProjectIds.add(projectId);
+        continue;
+      }
+      // If recognized revenue is still 0 (no invoices/billable time logged yet), keep the budget-based thin warning.
+      if (prof.recognizedRevenueAmount !== undefined && money(prof.recognizedRevenueAmount).isZero()) {
+        thinMarginProjectIds.add(projectId);
+      }
+    }
+    if (thinMarginProjectIds.size > 0) {
+      prioritized.push({
+        priority: 1,
+        sortMs: -thinMarginProjectIds.size,
+        dedupeKey: 'margin-thin',
+        taskId: '',
+        projectId: '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'margin-thin',
+          title: { key: 'projects.marginThin', params: { count: thinMarginProjectIds.size } },
+          count: thinMarginProjectIds.size,
+          severity: 'warn',
+          href: '/projects?view=profitability',
         },
       });
     }
@@ -933,6 +1033,44 @@ export function projectsTodayItemsOf(
     }
   }
 
+  // Deterministic 0-LLM PII-free overdue unsigned project eSign envelopes > 3 days (Wave 34A Slice 2, #10676).
+  // Manager-only (org owner/admin or project owner); emits numeric count only (never envelope titles, signer names, or amounts).
+  {
+    const esignUnsignedCutoffMs = nowMs - ESIGN_UNSIGNED_OVERDUE_DAYS * DAY_MS;
+    const seenEnvelopeIds = new Set<string>();
+    const overdueProjectIds = new Set<string>();
+    for (const esRow of options.esignUnsignedRows ?? []) {
+      if (!canManageProject(role, userId, esRow.ownerUserId)) continue;
+      if (esRow.status !== 'sent' && esRow.status !== 'in_progress') continue;
+      const referenceMs = toDate(esRow.sentAt ?? esRow.updatedAt).getTime();
+      if (Number.isNaN(referenceMs) || referenceMs >= esignUnsignedCutoffMs) continue;
+      if (seenEnvelopeIds.has(esRow.envelopeId)) continue;
+      seenEnvelopeIds.add(esRow.envelopeId);
+      overdueProjectIds.add(esRow.projectId);
+    }
+
+    if (seenEnvelopeIds.size > 0) {
+      const singleProjectId =
+        overdueProjectIds.size === 1 ? ([...overdueProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -seenEnvelopeIds.size,
+        dedupeKey: 'esign-unsigned-overdue',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'esign-unsigned-overdue',
+          title: { key: 'projects.esignUnsignedOverdue', params: { count: seenEnvelopeIds.size } },
+          count: seenEnvelopeIds.size,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
 
@@ -1181,6 +1319,8 @@ export const projectsToday = defineQuery({
     const changeOrderStaleCutoff = new Date(now.getTime() - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS);
     const financeActive =
       ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+    const signActive =
+      ctx.installed('sign') && (!ctx.appEnabled || (await ctx.appEnabled('sign')));
     const expenseStaleCutoffVn = vietnamToday(
       new Date(Date.parse(`${todayVn}T00:00:00.000+07:00`) - EXPENSE_MISSING_VOUCHER_STALE_DAYS * DAY_MS),
     );
@@ -1211,6 +1351,8 @@ export const projectsToday = defineQuery({
       portalDocRequestRes,
       timesheetAlertRes,
       changeOrderRes,
+      profitabilityRes,
+      linkedEsignRes,
     ] = await Promise.all([
       base
         .select([
@@ -1756,6 +1898,74 @@ export const projectsToday = defineQuery({
           AND ${isBudgetManagerExpr}
         ORDER BY pco.updated_at ASC, pco.id ASC
         LIMIT ${PROJECT_TODAY_CHANGE_ORDER_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only profitability rows (Wave 34B Slice 2, #10648).
+      // Viewers already returned [] above, so ctx.role is narrowed to owner/admin/member here.
+      loadPortfolioProfitabilityData(ctx, { status: ['active'] }, todayVn),
+      // Strictly caller ludy_tenant RLS & manager-only non-private active project eSign links (Wave 34A Slice 2, #10676).
+      // Skipped entirely when Sign is disabled so zero sign.* queries ever run.
+      signActive
+        ? sql<{
+            envelope_id: string;
+            project_id: string;
+            owner_user_id: string | null;
+          }>`
+            SELECT DISTINCT envelope_id, project_id, owner_user_id
+            FROM (
+              SELECT
+                pco.esign_envelope_id::text AS envelope_id,
+                pco.project_id,
+                p.owner_user_id
+              FROM ludy_projects.project_change_order pco
+              JOIN ludy_projects.project p
+                ON p.org_id = pco.org_id
+               AND p.id = pco.project_id
+              WHERE pco.org_id = ${ctx.orgId}::uuid
+                AND p.org_id = ${ctx.orgId}::uuid
+                AND NOT p.is_template
+                AND p.status = 'active'
+                AND p.visibility <> 'private'
+                AND pco.status IN ('draft', 'sent')
+                AND pco.esign_envelope_id IS NOT NULL
+                AND ${isBudgetManagerExpr}
+              UNION ALL
+              SELECT
+                (hp.snapshot_json -> 'esign' ->> 'envelopeId') AS envelope_id,
+                hp.project_id,
+                p.owner_user_id
+              FROM ludy_projects.project_handover_pack hp
+              JOIN ludy_projects.project p
+                ON p.org_id = hp.org_id
+               AND p.id = hp.project_id
+              WHERE hp.org_id = ${ctx.orgId}::uuid
+                AND p.org_id = ${ctx.orgId}::uuid
+                AND NOT p.is_template
+                AND p.status = 'active'
+                AND p.visibility <> 'private'
+                AND hp.snapshot_json -> 'esign' ->> 'envelopeId' IS NOT NULL
+                AND ${isBudgetManagerExpr}
+              UNION ALL
+              SELECT
+                pm.acceptance_envelope_id::text AS envelope_id,
+                pm.project_id,
+                p.owner_user_id
+              FROM ludy_projects.project_milestone pm
+              JOIN ludy_projects.project p
+                ON p.org_id = pm.org_id
+               AND p.id = pm.project_id
+              WHERE pm.org_id = ${ctx.orgId}::uuid
+                AND p.org_id = ${ctx.orgId}::uuid
+                AND NOT p.is_template
+                AND p.status = 'active'
+                AND p.visibility <> 'private'
+                AND pm.status <> 'archived'
+                AND pm.acceptance_envelope_id IS NOT NULL
+                AND ${isBudgetManagerExpr}
+            ) linked
+            ORDER BY envelope_id ASC
+            LIMIT ${PROJECT_TODAY_ESIGN_LINK_LIMIT}`.execute(ctx.trx)
+        : Promise.resolve({
+            rows: [] as Array<{ envelope_id: string; project_id: string; owner_user_id: string | null }>,
+          }),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1882,11 +2092,94 @@ export const projectsToday = defineQuery({
         updatedAt: r.updated_at,
       }));
 
+    const profitabilityRows: ProjectTodayProfitabilityRow[] = profitabilityRes.projects.map((p) => ({
+      projectId: p.projectId,
+      ownerUserId: p.ownerUserId,
+      marginHealth: p.marginHealth,
+      recognizedRevenueAmount: p.recognizedRevenueAmount,
+    }));
+
+    let esignUnsignedRows: ProjectTodayEsignRow[] = [];
+    if (signActive && linkedEsignRes.rows.length > 0) {
+      const linkedByEnvelopeId = new Map<string, { projectId: string; ownerUserId: string | null }>();
+      for (const link of linkedEsignRes.rows) {
+        if (!linkedByEnvelopeId.has(link.envelope_id)) {
+          linkedByEnvelopeId.set(link.envelope_id, {
+            projectId: link.project_id,
+            ownerUserId: link.owner_user_id,
+          });
+        }
+      }
+      try {
+        type SignEnvelopeListItem = {
+          id: string;
+          status: string;
+          sourceId: string | null;
+          sentAt: string | null;
+          updatedAt: string;
+        };
+        type SignEnvelopeListResult = {
+          items: ReadonlyArray<SignEnvelopeListItem>;
+          hasMore?: boolean;
+        };
+        const ESIGN_PAGE_LIMIT = 100;
+        const ESIGN_MAX_PAGES = 10;
+        const matchedIds = new Set<string>();
+        const fetchOpenStatus = async (status: 'sent' | 'in_progress'): Promise<SignEnvelopeListItem[]> => {
+          const collected: SignEnvelopeListItem[] = [];
+          for (let page = 0; page < ESIGN_MAX_PAGES; page += 1) {
+            if (matchedIds.size >= linkedByEnvelopeId.size) break;
+            const res = await ctx.query<SignEnvelopeListResult>('sign.envelope.list', {
+              sourceKind: 'project_acceptance',
+              status,
+              limit: ESIGN_PAGE_LIMIT,
+              offset: page * ESIGN_PAGE_LIMIT,
+            });
+            if (res.status !== 'ok') break;
+            for (const env of res.value.items) {
+              if (linkedByEnvelopeId.has(env.id)) {
+                matchedIds.add(env.id);
+                collected.push(env);
+              }
+            }
+            if (!res.value.hasMore || res.value.items.length < ESIGN_PAGE_LIMIT) break;
+          }
+          return collected;
+        };
+        // Query only open unsigned statuses ('sent' and 'in_progress'), paginating up to 1,000 per status while stopping early once all linked envelopes are covered.
+        const [sentItems, inProgressItems] = await Promise.all([
+          fetchOpenStatus('sent'),
+          fetchOpenStatus('in_progress'),
+        ]);
+        const openEnvelopes = [...sentItems, ...inProgressItems];
+        esignUnsignedRows = openEnvelopes.flatMap((env) => {
+          if (env.status !== 'sent' && env.status !== 'in_progress') return [];
+          const linked = linkedByEnvelopeId.get(env.id);
+          if (!linked) return [];
+          if (env.sourceId !== linked.projectId) return [];
+          return [
+            {
+              envelopeId: env.id,
+              projectId: linked.projectId,
+              ownerUserId: linked.ownerUserId,
+              status: env.status,
+              sentAt: env.sentAt,
+              updatedAt: env.updatedAt,
+            },
+          ];
+        });
+      } catch {
+        // Fail closed if Sign became disabled or denied mid-request; never break projects.today.
+        esignUnsignedRows = [];
+      }
+    }
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
       now,
       budgetRows,
+      profitabilityRows,
       okrSlipRows,
       milestoneBillingRows,
       retainerRows,
@@ -1894,6 +2187,7 @@ export const projectsToday = defineQuery({
       portalDocRequestRows,
       timesheetRows,
       changeOrderRows,
+      esignUnsignedRows,
       financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),
     });

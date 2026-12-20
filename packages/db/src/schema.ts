@@ -2743,6 +2743,38 @@ export type HrBusinessTripExpenseTable = Refine<
   },
   'legal_entity_id'
 >;
+export const HR_STAFF_EXPENSE_CATEGORIES = [
+  'transport_grab',
+  'delivery_courier',
+  'stationery_supplies',
+  'client_hospitality',
+  'branch_petty_cash',
+  'utilities_other',
+] as const;
+export type HrStaffExpenseCategory = (typeof HR_STAFF_EXPENSE_CATEGORIES)[number];
+export const HR_STAFF_EXPENSE_STATUSES = ['draft', 'submitted', 'approved', 'rejected', 'cancelled'] as const;
+export type HrStaffExpenseStatus = (typeof HR_STAFF_EXPENSE_STATUSES)[number];
+export const HR_STAFF_EXPENSE_SETTLEMENT_MODES = ['payroll_reimbursement', 'finance_voucher'] as const;
+export type HrStaffExpenseSettlementMode = (typeof HR_STAFF_EXPENSE_SETTLEMENT_MODES)[number];
+export type HrStaffExpensePolicyTable = Refine<
+  G.HrStaffExpensePolicyTable,
+  {
+    category: ColumnType<HrStaffExpenseCategory, HrStaffExpenseCategory, never>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+export type HrStaffExpenseClaimTable = Refine<
+  G.HrStaffExpenseClaimTable,
+  {
+    category: HrStaffExpenseCategory;
+    receipt_mime_type: HrReceiptMimeType | null;
+    status: Generated<HrStaffExpenseStatus>;
+    settlement_mode: HrStaffExpenseSettlementMode | null;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
 export const HR_ADDENDUM_STATUSES = ['draft', 'issued', 'voided'] as const;
 export type HrAddendumStatus = (typeof HR_ADDENDUM_STATUSES)[number];
 export const HR_ADDENDUM_ESIGN_STATUSES = ['pending_sign', 'completed', 'declined', 'voided', 'expired'] as const;
@@ -4429,6 +4461,8 @@ type Refined = Tables<{
   'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.staff_expense_claim': HrStaffExpenseClaimTable;
+  'ludy_hr.staff_expense_policy': HrStaffExpensePolicyTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
   'ludy_hr.work_location': HrWorkLocationTable;

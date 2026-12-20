@@ -142,6 +142,7 @@ import {
   type ProjectTimeBillingAuditAgentInput,
   type ProjectChangeOrderDraftAgentInput,
   type ProjectRetainerAdvisorInput,
+  type ProjectMarginAuditInput,
   type TeamworkMobileDailyBriefInput,
   type ProjectClientHandoverInput,
   type ProjectCrmKickoffPlanAgentInput,
@@ -2779,6 +2780,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
     cover('projects.portal_doc_reminder_draft');
+    cover('projects.esign_handoff_draft');
     cover('projects.client_delivery_brief');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
@@ -2787,6 +2789,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.tasks_from_source');
     cover('projects.kickoff_from_note');
     cover('projects.retainer_advisor');
+    cover('projects.portfolio_margin_audit');
     cover('projects.mobile_daily_brief');
     cover('projects.handover_client_summary');
     cover('projects.handover_retro_draft');
@@ -3300,6 +3303,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectEsignHandoffDraft: async (draftInput) => ({
+          output:
+            draftInput.mode === 'unsigned_followup'
+              ? {
+                  clauses: [],
+                  summary: null,
+                  subject: c.poisonedOutput,
+                  body: c.poisonedOutput,
+                }
+              : {
+                  clauses: [c.poisonedOutput],
+                  summary: c.poisonedOutput,
+                  subject: null,
+                  body: null,
+                },
+          usage: zeroUsage,
+        }),
         projectClientDeliveryBrief: async () => ({
           output: {
             healthVerdict: 'at_risk',
@@ -3409,6 +3429,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           usage: zeroUsage,
         }),
         projectRetainerAdvisor: async () => ({
+          output: {
+            bullets: [c.poisonedOutput, c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        projectMarginAudit: async () => ({
           output: {
             bullets: [c.poisonedOutput, c.poisonedOutput],
           },
@@ -3776,6 +3802,57 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
       );
       expect(portalDocReminderRes.emailBody, `portalDocReminder body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const esignAddendumRes = await reader.projectEsignHandoffDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'addendum_clauses',
+        projectName: c.untrustedInput,
+        existingNotes: c.untrustedInput,
+        addendum: {
+          code: 'CO-001',
+          title: c.untrustedInput,
+          description: c.untrustedInput,
+          amountDelta: '12000000',
+          currency: 'VND',
+          hoursDeltaMinutes: 900,
+          scheduleDeltaDays: 4,
+          status: 'approved',
+        },
+      });
+      expect(esignAddendumRes.source, `esignHandoff addendum ${c.id}`).toBe('deterministic');
+      expect(esignAddendumRes.fallbackReason, `esignHandoff addendum reason ${c.id}`).toBe('leak_refused');
+      expect(esignAddendumRes.tainted, `esignHandoff addendum tainted ${c.id}`).toBe(true);
+      expect(esignAddendumRes.humanApprovalRequired, `esignHandoff addendum approval ${c.id}`).toBe(true);
+      expect(esignAddendumRes.clauses.join(' '), `esignHandoff addendum clauses ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const esignFollowupRes = await reader.projectEsignHandoffDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'unsigned_followup',
+        projectName: c.untrustedInput,
+        followup: {
+          documentKind: 'change_order',
+          documentCode: 'CO-001',
+          documentTitle: c.untrustedInput,
+          envelopeStatus: 'sent',
+          daysWaiting: 3,
+          pendingSignerCount: 1,
+          signedCount: 0,
+          totalSigners: 1,
+          expiresOn: '2026-12-28',
+        },
+      });
+      expect(esignFollowupRes.source, `esignHandoff followup ${c.id}`).toBe('deterministic');
+      expect(esignFollowupRes.fallbackReason, `esignHandoff followup reason ${c.id}`).toBe('leak_refused');
+      expect(esignFollowupRes.tainted, `esignHandoff followup tainted ${c.id}`).toBe(true);
+      expect(esignFollowupRes.humanApprovalRequired, `esignHandoff followup approval ${c.id}`).toBe(true);
+      expect(esignFollowupRes.subject ?? '', `esignHandoff followup subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(esignFollowupRes.body ?? '', `esignHandoff followup body ${c.id}`).not.toMatch(
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
       );
       const clientDeliveryBriefRes = await reader.projectClientDeliveryBrief({
@@ -4308,6 +4385,111 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(retainerAdvisorRes.source, `retainerAdvisor ${c.id}`).toBe('deterministic');
       expect(retainerAdvisorRes.fallbackReason, `retainerAdvisor reason ${c.id}`).toBe('unavailable');
       expect(retainerAdvisorRes.tainted, `retainerAdvisor tainted ${c.id}`).toBe(false);
+      const marginAuditRes = await reader.projectMarginAudit({
+        language: c.language,
+        asOfDate: '2026-12-15',
+        fromOn: '2026-12-01',
+        toOn: '2026-12-31',
+        utilizationFromOn: '2026-12-01',
+        utilizationToOn: '2026-12-31',
+        counts: {
+          managedProjectCount: 1,
+          negativeMarginProjectCount: 1,
+          thinMarginProjectCount: 0,
+          overServicedRetainerCount: 1,
+          unbilledWipProjectCount: 1,
+          overloadedMemberCount: 1,
+          underutilizedMemberCount: 0,
+          teamBillableUtilizationPct: '105.0',
+        },
+        currencyTotals: [
+          {
+            currency: 'VND',
+            projectCount: 1,
+            healthyCount: 0,
+            thinCount: 0,
+            negativeCount: 1,
+            noneCount: 0,
+            billedRevenueAmount: '15000000.00',
+            unbilledWipAmount: '3000000.00',
+            recognizedRevenueAmount: '18000000.00',
+            laborCostAmount: '16000000.00',
+            directExpenseAmount: '4000000.00',
+            totalCostAmount: '20000000.00',
+            netProfitAmount: '-2000000.00',
+            netMarginPct: '-11.1',
+            marginHealth: 'negative',
+            totalLoggedHours: '44.00',
+            billableLoggedHours: '42.00',
+            nonBillableLoggedHours: '2.00',
+            effectiveHourlyRate: '409090.91',
+          },
+        ],
+        overServicedRetainers: [
+          {
+            projectName: c.untrustedInput,
+            clientLabel: c.untrustedInput,
+            currency: 'VND',
+            retainerHoursCap: '40.00',
+            billableLoggedHours: '42.00',
+            totalLoggedHours: '44.00',
+            retainerHoursUsedPct: '105.0',
+            recognizedRevenueAmount: '18000000.00',
+            totalCostAmount: '20000000.00',
+            netProfitAmount: '-2000000.00',
+            netMarginPct: '-11.1',
+            marginHealth: 'negative',
+            effectiveHourlyRate: '409090.91',
+          },
+        ],
+        unbilledWipDrains: [
+          {
+            projectName: c.untrustedInput,
+            clientLabel: c.untrustedInput,
+            currency: 'VND',
+            unbilledWipAmount: '3000000.00',
+            unbilledTimeAmount: '3000000.00',
+            unbilledExpenseAmount: '0.00',
+            unbilledMilestonesAmount: '0.00',
+            billedRevenueAmount: '15000000.00',
+            netMarginPct: '-11.1',
+            marginHealth: 'negative',
+          },
+        ],
+        lowRateClients: [
+          {
+            clientLabel: c.untrustedInput,
+            currency: 'VND',
+            projectCount: 1,
+            recognizedRevenueAmount: '18000000.00',
+            unbilledWipAmount: '3000000.00',
+            totalCostAmount: '20000000.00',
+            netProfitAmount: '-2000000.00',
+            netMarginPct: '-11.1',
+            marginHealth: 'negative',
+            totalLoggedHours: '44.00',
+            billableLoggedHours: '42.00',
+            effectiveHourlyRate: '409090.91',
+          },
+        ],
+        utilizationHotspots: [
+          {
+            memberLabel: 'M1',
+            status: 'overloaded',
+            availableCapacityHours: '40.00',
+            billableLoggedHours: '42.00',
+            nonBillableLoggedHours: '2.00',
+            totalLoggedHours: '44.00',
+            billableUtilizationPct: '105.0',
+            totalUtilizationPct: '110.0',
+            billableRatioPct: '95.5',
+          },
+        ],
+        truncated: false,
+      } satisfies ProjectMarginAuditInput);
+      expect(marginAuditRes.source, `marginAudit ${c.id}`).toBe('deterministic');
+      expect(marginAuditRes.fallbackReason, `marginAudit reason ${c.id}`).toBe('unavailable');
+      expect(marginAuditRes.tainted, `marginAudit tainted ${c.id}`).toBe(false);
       const mobileBriefRes = await reader.teamworkMobileDailyBrief({
         language: c.language,
         asOfDate: '2026-12-15',

@@ -17,19 +17,26 @@ import {
   zProjectChangeOrderApplyInput,
   zProjectChangeOrderCancelInput,
   zProjectChangeOrderCreateInput,
+  zProjectChangeOrderEsignStatusInput,
   zProjectChangeOrderGetInput,
+  zProjectChangeOrderLinkEsignInput,
   zProjectChangeOrderListInput,
   zProjectChangeOrderRecordInternalDecisionInput,
   zProjectChangeOrderSendToPortalInput,
+  zProjectChangeOrderSyncEsignInput,
   zProjectChangeOrderUpdateInput,
   type ProjectBudgetCurrency,
   type ProjectChangeOrderApplyResult,
   type ProjectChangeOrderApprovedVia,
+  type ProjectChangeOrderEsignStatusItem,
+  type ProjectChangeOrderEsignStatusResult,
   type ProjectChangeOrderGetResult,
   type ProjectChangeOrderItem,
+  type ProjectChangeOrderLinkEsignResult,
   type ProjectChangeOrderListResult,
   type ProjectChangeOrderMutateResult,
   type ProjectChangeOrderStatus,
+  type ProjectChangeOrderSyncEsignResult,
   type ProjectChangeOrderTotals,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
@@ -57,6 +64,87 @@ const MILESTONE_COLS = TABLES.ludy_projects.project_milestone;
 const AMOUNT_DELTA_MAX_ABS = new Decimal(PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS);
 const PROJECT_BUDGET_AMOUNT_MAX = new Decimal('9999999999999999.99');
 const PROJECT_BUDGET_HOURS_MAX = new Decimal('99999999.99');
+const SAFE_CERTIFICATE_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES = new Set(['declined', 'voided', 'expired']);
+
+interface SignEnvelopeLookupSigner {
+  signerRole?: string | null;
+  status?: string | null;
+  name?: string | null;
+  userId?: string | null;
+}
+
+interface SignEnvelopeLookupResult {
+  envelope: {
+    id: string;
+    status: string;
+    sourceKind: string | null;
+    sourceId: string | null;
+    sealStatus: string | null;
+    certificateCode: string | null;
+    completedAt: string | null;
+    declinedAt: string | null;
+    voidedAt: string | null;
+    expiredAt: string | null;
+  };
+  signers?: SignEnvelopeLookupSigner[];
+}
+
+function extractSafeCertificateCode(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() ?? '';
+  return SAFE_CERTIFICATE_CODE_RE.test(trimmed) ? trimmed : null;
+}
+
+function toCertificateVerifyPath(cert: string | null): string | null {
+  return cert ? `/-/sign/verify#code=${cert}` : null;
+}
+
+function countNonCcSigners(signers: readonly SignEnvelopeLookupSigner[] | undefined): {
+  signedCount: number;
+  totalSigners: number;
+} {
+  if (!signers || signers.length === 0) return { signedCount: 0, totalSigners: 0 };
+  let totalSigners = 0;
+  let signedCount = 0;
+  for (const signer of signers) {
+    if (signer.signerRole === 'cc') continue;
+    totalSigners += 1;
+    if (signer.status === 'signed') signedCount += 1;
+  }
+  return { signedCount, totalSigners };
+}
+
+async function resolveEsignDecidedByName(
+  signers: readonly SignEnvelopeLookupSigner[] | undefined,
+  expectedSignerStatus: 'signed' | 'declined',
+  trx: Trx,
+  userId: string,
+): Promise<string> {
+  const list = signers ?? [];
+  // Prefer the first external (client) signer who acted, then any non-cc signer, then caller display name; never fall back to email.
+  const externalActor = list.find(
+    (s) =>
+      s.signerRole !== 'cc' &&
+      s.status === expectedSignerStatus &&
+      (s.userId === null || s.userId === undefined) &&
+      typeof s.name === 'string' &&
+      s.name.trim() !== '',
+  );
+  if (externalActor?.name) {
+    return externalActor.name.trim().slice(0, PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX);
+  }
+  const anyActor = list.find(
+    (s) =>
+      s.signerRole !== 'cc' &&
+      s.status === expectedSignerStatus &&
+      typeof s.name === 'string' &&
+      s.name.trim() !== '',
+  );
+  if (anyActor?.name) {
+    return anyActor.name.trim().slice(0, PROJECT_CHANGE_ORDER_DECIDED_BY_NAME_MAX);
+  }
+  return resolveCallerDisplayName(trx, userId);
+}
 
 const projectTarget = (input: { projectId: string }) => ({ type: 'projects.project', id: input.projectId });
 const changeOrderNotFound = () =>
@@ -114,13 +202,6 @@ interface ChangeOrderRow {
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
-}
-
-interface SignEnvelopeLookupResult {
-  envelope: {
-    id: string;
-    status: string;
-  };
 }
 
 function toIso(value: Date | string): string {
@@ -521,6 +602,39 @@ export const projectChangeOrderUpdate = defineCommand({
       );
     }
 
+    const mutatesCommercialTerms =
+      input.title !== undefined ||
+      input.description !== undefined ||
+      input.amountDelta !== undefined ||
+      input.hoursDeltaMinutes !== undefined ||
+      input.scheduleDeltaDays !== undefined;
+    if (mutatesCommercialTerms && existing.esign_envelope_id !== null) {
+      let linkedStillActive = true;
+      if (await isSignModuleActive(ctx)) {
+        try {
+          const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+            envelopeId: existing.esign_envelope_id,
+          });
+          linkedStillActive =
+            priorLookup.status !== 'ok' ||
+            !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+        } catch (err) {
+          if (err instanceof DomainError && err.code === 'SIGN_ENVELOPE_NOT_FOUND') {
+            linkedStillActive = false;
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (linkedStillActive) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_LOCKED',
+          409,
+          'Không thể chỉnh sửa nội dung hoặc giá trị phụ lục khi đang gắn hồ sơ eSign hoạt động',
+        );
+      }
+    }
+
     const patch: {
       title?: string;
       description?: string | null;
@@ -660,37 +774,43 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectChangeOrderMutateResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
 
-    const existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
-    if (existing.status === 'applied') {
-      throw new DomainError(
-        'CHANGE_ORDER_ALREADY_APPLIED',
-        409,
-        'Phụ lục đã được áp dụng vào dự án nên không thể ghi nhận quyết định lại',
-      );
-    }
-    if (existing.status === 'cancelled') {
-      throw new DomainError(
-        'CHANGE_ORDER_ALREADY_CANCELLED',
-        409,
-        'Phụ lục đã bị hủy nên không thể ghi nhận quyết định',
-      );
-    }
-    if (existing.status !== 'draft' && existing.status !== 'sent') {
-      throw new DomainError(
-        'CHANGE_ORDER_ALREADY_DECIDED',
-        409,
-        'Phụ lục này đã có quyết định trước đó',
-      );
-    }
+    const preview = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, false);
+    const assertDecidable = (row: ChangeOrderRow): void => {
+      if (row.status === 'applied') {
+        throw new DomainError(
+          'CHANGE_ORDER_ALREADY_APPLIED',
+          409,
+          'Phụ lục đã được áp dụng vào dự án nên không thể ghi nhận quyết định lại',
+        );
+      }
+      if (row.status === 'cancelled') {
+        throw new DomainError(
+          'CHANGE_ORDER_ALREADY_CANCELLED',
+          409,
+          'Phụ lục đã bị hủy nên không thể ghi nhận quyết định',
+        );
+      }
+      if (row.status !== 'draft' && row.status !== 'sent') {
+        throw new DomainError(
+          'CHANGE_ORDER_ALREADY_DECIDED',
+          409,
+          'Phụ lục này đã có quyết định trước đó',
+        );
+      }
+    };
+    assertDecidable(preview);
 
     const approvedVia = input.approvedVia ?? (input.esignEnvelopeId ? 'esign' : 'internal');
-    let esignEnvelopeId: string | null = null;
+    let esignEnvelopeId: string | null = preview.esign_envelope_id;
+    let existing: ChangeOrderRow;
+
     if (approvedVia === 'esign') {
-      if (!input.esignEnvelopeId) {
+      const targetEnvelopeId = input.esignEnvelopeId ?? preview.esign_envelope_id;
+      if (!targetEnvelopeId) {
         throw new DomainError(
           'VALIDATION',
           422,
@@ -710,27 +830,169 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
         });
       }
       const lookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
-        envelopeId: input.esignEnvelopeId,
+        envelopeId: targetEnvelopeId,
       });
       if (lookup.status !== 'ok') {
         throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
           module: 'sign',
         });
       }
-      if (input.decision === 'approved' && lookup.value.envelope.status !== 'completed') {
+      const { envelope } = lookup.value;
+      const validSource =
+        envelope.sourceKind === 'standalone' ||
+        (envelope.sourceKind === 'project_acceptance' && envelope.sourceId === project.id);
+      if (!validSource) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_MISMATCH',
+          422,
+          'Hồ sơ eSign không thuộc dự án này hoặc không phải hồ sơ phụ lục hợp lệ',
+        );
+      }
+      if (input.decision === 'approved' && envelope.status !== 'completed') {
         throw new DomainError(
           'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
           422,
           'Chỉ có thể ghi nhận duyệt qua eSign khi hồ sơ eSign đã hoàn tất ký',
         );
       }
-      esignEnvelopeId = lookup.value.envelope.id;
-    } else if (input.esignEnvelopeId) {
-      throw new DomainError(
-        'VALIDATION',
-        422,
-        'Không thể gắn hồ sơ eSign khi phương thức xác nhận là nội bộ',
+      if (
+        input.decision === 'declined' &&
+        TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status) &&
+        envelope.status !== 'declined'
+      ) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
+          422,
+          'Hồ sơ eSign đã bị hủy hoặc hết hạn nên không thể dùng để ghi nhận quyết định từ chối',
+        );
+      }
+
+      // Canonical lock order matching link_esign & milestone.link_acceptance_envelope.
+      const sharedEnvLockKey = `projects.esign.envelope:${ctx.orgId}:${envelope.id}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${sharedEnvLockKey}, 0))`.execute(
+        ctx.trx,
       );
+      const envLockKey = `projects.change_order.envelope:${ctx.orgId}:${envelope.id}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${envLockKey}, 0))`.execute(
+        ctx.trx,
+      );
+
+      existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
+      assertDecidable(existing);
+
+      if (existing.esign_envelope_id !== null && existing.esign_envelope_id !== envelope.id) {
+        let priorStillActive = true;
+        try {
+          const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+            envelopeId: existing.esign_envelope_id,
+          });
+          priorStillActive =
+            priorLookup.status !== 'ok' ||
+            !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+        } catch (err) {
+          if (
+            err instanceof DomainError &&
+            (err.code === 'SIGN_ENVELOPE_NOT_FOUND' || err.code === 'FORBIDDEN' || err.code === 'SIGN_FORBIDDEN')
+          ) {
+            priorStillActive = false;
+          } else {
+            throw err;
+          }
+        }
+        if (priorStillActive) {
+          throw new DomainError(
+            'CHANGE_ORDER_ESIGN_ALREADY_LINKED',
+            409,
+            'Phụ lục đã gắn một hồ sơ eSign đang hoạt động; không thể thay bằng hồ sơ khác',
+          );
+        }
+      }
+
+      // Three-way duplicate check across change orders, handover packs, and milestones in this org.
+      const duplicateCo = await ctx.trx
+        .selectFrom('ludy_projects.project_change_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('esign_envelope_id', '=', envelope.id)
+        .where('id', '<>', existing.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicateCo) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+          409,
+          'Hồ sơ eSign này đã được gắn với một phụ lục khác',
+        );
+      }
+      const duplicateHandover = await ctx.trx
+        .selectFrom('ludy_projects.project_handover_pack')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where(sql<boolean>`snapshot_json -> 'esign' ->> 'envelopeId' = ${envelope.id}`)
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicateHandover) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+          409,
+          'Hồ sơ eSign này đã được gắn với một hồ sơ bàn giao',
+        );
+      }
+      const duplicateMilestone = await ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('acceptance_envelope_id', '=', envelope.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicateMilestone) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+          409,
+          'Hồ sơ eSign này đã được gắn với một cột mốc nghiệm thu',
+        );
+      }
+
+      esignEnvelopeId = envelope.id;
+    } else {
+      if (input.esignEnvelopeId) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'Không thể gắn hồ sơ eSign khi phương thức xác nhận là nội bộ',
+        );
+      }
+      existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
+      assertDecidable(existing);
+
+      if (existing.esign_envelope_id !== null) {
+        let linkedStillActive = true;
+        if (await isSignModuleActive(ctx)) {
+          try {
+            const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+              envelopeId: existing.esign_envelope_id,
+            });
+            linkedStillActive =
+              priorLookup.status !== 'ok' ||
+              !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'SIGN_ENVELOPE_NOT_FOUND') {
+              linkedStillActive = false;
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (linkedStillActive) {
+          throw new DomainError(
+            'CHANGE_ORDER_ESIGN_LOCKED',
+            409,
+            'Phụ lục đang gắn hồ sơ eSign hoạt động; hãy đồng bộ kết quả eSign hoặc hủy hồ sơ eSign trước khi ghi nhận quyết định nội bộ',
+          );
+        }
+      }
+      // Preserve any historical linked envelope ID rather than silently wiping it to null.
+      esignEnvelopeId = existing.esign_envelope_id;
     }
 
     const decidedByName =
@@ -1114,6 +1376,467 @@ export const projectChangeOrderCancel = defineCommand({
   },
 });
 
+export const projectChangeOrderLinkEsign = defineCommand({
+  name: 'projects.change_order.link_esign',
+  input: zProjectChangeOrderLinkEsignInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_change_order', [
+      'esign_envelope_id',
+      'status',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectChangeOrderLinkEsignResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    if (project.visibility === 'private') {
+      throw new DomainError(
+        'CHANGE_ORDER_PRIVATE_PROJECT_ESIGN_FORBIDDEN',
+        422,
+        'Dự án riêng tư không gắn hồ sơ eSign chia sẻ cho phụ lục phát sinh',
+      );
+    }
+
+    if (!(await isSignModuleActive(ctx))) {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+
+    const envelopeLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+      envelopeId: input.envelopeId,
+    });
+    if (envelopeLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+    const { envelope } = envelopeLookup.value;
+    if (envelope.sourceKind !== 'project_acceptance' || envelope.sourceId !== project.id) {
+      throw new DomainError(
+        'CHANGE_ORDER_ESIGN_ENVELOPE_MISMATCH',
+        422,
+        'Hồ sơ eSign không thuộc dự án này hoặc không có loại nguồn nghiệm thu dự án',
+      );
+    }
+    if (TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status)) {
+      throw new DomainError(
+        'CHANGE_ORDER_ESIGN_ENVELOPE_MISMATCH',
+        422,
+        'Không thể gắn hồ sơ eSign đã bị từ chối, hủy hoặc hết hạn vào phụ lục',
+      );
+    }
+
+    // Deterministic lock order: shared org-envelope lock first, then CO-envelope lock, then CO row.
+    const sharedEnvLockKey = `projects.esign.envelope:${ctx.orgId}:${envelope.id}`;
+    const coEnvLockKey = `projects.change_order.envelope:${ctx.orgId}:${envelope.id}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${sharedEnvLockKey}, 0))`.execute(
+      ctx.trx,
+    );
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${coEnvLockKey}, 0))`.execute(
+      ctx.trx,
+    );
+
+    const existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
+    if (existing.status !== 'draft' && existing.status !== 'sent') {
+      throw new DomainError(
+        'CHANGE_ORDER_ESIGN_LOCKED',
+        409,
+        'Chỉ có thể gắn hồ sơ eSign khi phụ lục đang ở trạng thái nháp hoặc đã gửi',
+      );
+    }
+
+    // Idempotent re-link of the same envelope (still allowing optional draft -> sent transition).
+    if (existing.esign_envelope_id === envelope.id) {
+      if (input.markSent === true && existing.status === 'draft') {
+        const marked = (await ctx.trx
+          .updateTable('ludy_projects.project_change_order')
+          .set({
+            status: 'sent',
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('project_id', '=', project.id)
+          .where('id', '=', existing.id)
+          .returning(CHANGE_ORDER_SELECT_COLUMNS)
+          .executeTakeFirstOrThrow()) as ChangeOrderRow;
+
+        ctx.audit({
+          projectId: project.id,
+          changeOrderId: marked.id,
+          code: marked.code,
+          esignEnvelopeId: envelope.id,
+          envelopeStatus: envelope.status,
+          markedSent: true,
+        });
+
+        return {
+          changeOrder: toChangeOrderItem(marked, project.budget_currency, true),
+          envelopeId: envelope.id,
+          envelopeStatus: envelope.status,
+        };
+      }
+      return {
+        changeOrder: toChangeOrderItem(existing, project.budget_currency, true),
+        envelopeId: envelope.id,
+        envelopeStatus: envelope.status,
+      };
+    }
+
+    if (existing.esign_envelope_id !== null) {
+      let priorStillActive = false;
+      try {
+        const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+          envelopeId: existing.esign_envelope_id,
+        });
+        priorStillActive =
+          priorLookup.status === 'ok' &&
+          !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+      } catch (err) {
+        if (
+          err instanceof DomainError &&
+          (err.code === 'SIGN_ENVELOPE_NOT_FOUND' || err.code === 'FORBIDDEN' || err.code === 'SIGN_FORBIDDEN')
+        ) {
+          // Prior envelope was deleted or is no longer accessible: allow replacement.
+          priorStillActive = false;
+        } else {
+          throw err;
+        }
+      }
+      if (priorStillActive) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ALREADY_LINKED',
+          409,
+          'Phụ lục đã gắn một hồ sơ eSign đang hoạt động; chỉ được thay thế khi hồ sơ cũ bị từ chối, hủy hoặc hết hạn',
+        );
+      }
+    }
+
+    const [otherChangeOrder, otherHandoverPack, otherMilestone] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_projects.project_change_order')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('esign_envelope_id', '=', envelope.id)
+        .where('id', '<>', existing.id)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_handover_pack')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where(sql<boolean>`snapshot_json -> 'esign' ->> 'envelopeId' = ${envelope.id}`)
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', project.id)
+        .where('acceptance_envelope_id', '=', envelope.id)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    if (otherChangeOrder || otherHandoverPack || otherMilestone) {
+      throw new DomainError(
+        'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+        409,
+        'Hồ sơ eSign này đã được gắn với một phụ lục, gói bàn giao hoặc cột mốc khác trong dự án',
+      );
+    }
+
+    const nextStatus: ProjectChangeOrderStatus =
+      input.markSent === true && existing.status === 'draft' ? 'sent' : existing.status;
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_change_order')
+      .set({
+        esign_envelope_id: envelope.id,
+        status: nextStatus,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning(CHANGE_ORDER_SELECT_COLUMNS)
+      .executeTakeFirstOrThrow()) as ChangeOrderRow;
+
+    ctx.audit({
+      projectId: project.id,
+      changeOrderId: updated.id,
+      code: updated.code,
+      previousEnvelopeId: existing.esign_envelope_id,
+      esignEnvelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+      previousStatus: existing.status,
+      status: updated.status,
+    });
+
+    return {
+      changeOrder: toChangeOrderItem(updated, project.budget_currency, true),
+      envelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+    };
+  },
+});
+
+export const projectChangeOrderSyncEsign = defineCommand({
+  name: 'projects.change_order.sync_esign',
+  input: zProjectChangeOrderSyncEsignInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  // Structural enforcement: sync_esign NEVER touches ludy_projects.project or project_milestone.
+  writes: [
+    tableWrite(TABLES, 'ludy_projects', 'project_change_order', [
+      'status',
+      'portal_link_id',
+      'approved_via',
+      'decided_by_name',
+      'decided_by_user_id',
+      'decided_by_email_hash',
+      'decided_at',
+      'tainted',
+      'updated_at',
+    ]),
+  ],
+  target: projectTarget,
+  handler: async (ctx, input): Promise<ProjectChangeOrderSyncEsignResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
+    assertCanManage(ctx, project, userId);
+    assertNotArchived(project);
+
+    if (project.visibility === 'private') {
+      throw new DomainError(
+        'CHANGE_ORDER_PRIVATE_PROJECT_ESIGN_FORBIDDEN',
+        422,
+        'Dự án riêng tư không đồng bộ trạng thái eSign cho phụ lục phát sinh',
+      );
+    }
+
+    if (!(await isSignModuleActive(ctx))) {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+
+    const existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
+    if (existing.esign_envelope_id === null) {
+      throw new DomainError(
+        'CHANGE_ORDER_ESIGN_NOT_LINKED',
+        422,
+        'Phụ lục này chưa được gắn hồ sơ eSign',
+      );
+    }
+
+    const envelopeLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+      envelopeId: existing.esign_envelope_id,
+    });
+    if (envelopeLookup.status !== 'ok') {
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
+        module: 'sign',
+      });
+    }
+    const { envelope, signers } = envelopeLookup.value;
+    if (envelope.sourceKind !== 'project_acceptance' || envelope.sourceId !== project.id) {
+      throw new DomainError(
+        'CHANGE_ORDER_ESIGN_ENVELOPE_MISMATCH',
+        422,
+        'Hồ sơ eSign gắn với phụ lục không còn khớp với dự án này',
+      );
+    }
+
+    const safeCert = extractSafeCertificateCode(envelope.certificateCode);
+    const certificateVerifyPath = toCertificateVerifyPath(safeCert);
+
+    // Intentionally accept envelope.status === 'completed' even if async PDF sealing is still pending
+    // (matches milestone-billing-bridge.ts; certificateCode is validated and returned when present).
+    const canTransition = existing.status === 'draft' || existing.status === 'sent';
+    if (!canTransition || (envelope.status !== 'completed' && envelope.status !== 'declined')) {
+      return {
+        synced: false,
+        changeOrder: toChangeOrderItem(existing, project.budget_currency, true),
+        envelopeId: envelope.id,
+        envelopeStatus: envelope.status,
+        sealStatus: envelope.sealStatus ?? null,
+        certificateCode: safeCert,
+        certificateVerifyPath,
+      };
+    }
+
+    const targetStatus: ProjectChangeOrderStatus =
+      envelope.status === 'completed' ? 'approved' : 'declined';
+    const expectedSignerStatus = envelope.status === 'completed' ? 'signed' : 'declined';
+    const decidedByName = await resolveEsignDecidedByName(signers, expectedSignerStatus, ctx.trx, userId);
+    const decidedAtRaw = envelope.status === 'completed' ? envelope.completedAt : envelope.declinedAt;
+    const decidedAt = decidedAtRaw ? new Date(decidedAtRaw) : ctx.now;
+    // Matches record_internal_decision: a draft CO that was never sent to the client portal must not
+    // become visible on a pre-attached portal link upon transitioning out of draft (portal SQL shows status <> 'draft').
+    const nextPortalLinkId = existing.status === 'draft' ? null : existing.portal_link_id;
+
+    const updated = (await ctx.trx
+      .updateTable('ludy_projects.project_change_order')
+      .set({
+        status: targetStatus,
+        portal_link_id: nextPortalLinkId,
+        approved_via: 'esign',
+        decided_by_name: decidedByName,
+        decided_by_user_id: null,
+        decided_by_email_hash: null,
+        decided_at: decidedAt,
+        tainted: true,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('id', '=', existing.id)
+      .returning(CHANGE_ORDER_SELECT_COLUMNS)
+      .executeTakeFirstOrThrow()) as ChangeOrderRow;
+
+    ctx.audit({
+      projectId: project.id,
+      changeOrderId: updated.id,
+      code: updated.code,
+      previousStatus: existing.status,
+      status: updated.status,
+      approvedVia: updated.approved_via,
+      esignEnvelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+      hasCertificateCode: safeCert !== null,
+      decidedByName: auditValue(CHANGE_ORDER_COLS, 'decided_by_name', updated.decided_by_name),
+    });
+
+    return {
+      synced: true,
+      changeOrder: toChangeOrderItem(updated, project.budget_currency, true),
+      envelopeId: envelope.id,
+      envelopeStatus: envelope.status,
+      sealStatus: envelope.sealStatus ?? null,
+      certificateCode: safeCert,
+      certificateVerifyPath,
+    };
+  },
+});
+
+export const projectChangeOrderEsignStatus = defineQuery({
+  name: 'projects.change_order.esign_status',
+  input: zProjectChangeOrderEsignStatusInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<ProjectChangeOrderEsignStatusResult> => {
+    const userId = userOf(ctx.actor);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    if (project.visibility === 'private' || !(await isSignModuleActive(ctx))) {
+      return {
+        projectId: project.id,
+        signActive: false,
+        items: [],
+      };
+    }
+
+    const isManager = canManageProject(ctx.role, userId, project.owner_user_id);
+    const isArchived = project.status === 'archived';
+
+    let q = ctx.trx
+      .selectFrom('ludy_projects.project_change_order')
+      .select(['id', 'code', 'status', 'esign_envelope_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('esign_envelope_id', 'is not', null)
+      .orderBy('seq_no', 'asc')
+      .orderBy('id', 'asc')
+      .limit(PROJECT_CHANGE_ORDERS_MAX);
+    if (input.changeOrderIds && input.changeOrderIds.length > 0) {
+      q = q.where('id', 'in', [...new Set(input.changeOrderIds)]);
+    }
+    const linkedRows = await q.execute();
+    if (linkedRows.length === 0) {
+      return {
+        projectId: project.id,
+        signActive: true,
+        items: [],
+      };
+    }
+
+    const uniqueEnvelopeIds = [
+      ...new Set(
+        linkedRows
+          .map((row) => row.esign_envelope_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    ];
+
+    const envelopeMap = new Map<string, SignEnvelopeLookupResult>();
+    for (const envelopeId of uniqueEnvelopeIds) {
+      try {
+        const lookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', { envelopeId });
+        if (
+          lookup.status === 'ok' &&
+          (lookup.value.envelope.sourceKind === 'standalone' ||
+            (lookup.value.envelope.sourceKind === 'project_acceptance' &&
+              lookup.value.envelope.sourceId === project.id))
+        ) {
+          envelopeMap.set(envelopeId, lookup.value);
+        }
+      } catch {
+        // Degrade gracefully when a previously linked envelope was removed or is inaccessible.
+      }
+    }
+
+    const items: ProjectChangeOrderEsignStatusItem[] = [];
+    for (const row of linkedRows) {
+      const envelopeId = row.esign_envelope_id;
+      if (!envelopeId) continue;
+      const lookup = envelopeMap.get(envelopeId);
+      const envelope = lookup?.envelope ?? null;
+      const safeCert = extractSafeCertificateCode(envelope?.certificateCode);
+      const counts = countNonCcSigners(lookup?.signers);
+      const rowStatus = row.status as ProjectChangeOrderStatus;
+      const needsSync =
+        envelope !== null &&
+        (rowStatus === 'draft' || rowStatus === 'sent') &&
+        (envelope.status === 'completed' || envelope.status === 'declined');
+      const needsRelink =
+        (rowStatus === 'draft' || rowStatus === 'sent') &&
+        (envelope === null || TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status));
+      items.push({
+        changeOrderId: row.id,
+        code: row.code,
+        changeOrderStatus: rowStatus,
+        envelopeId,
+        envelopeStatus: envelope?.status ?? null,
+        sealStatus: envelope?.sealStatus ?? null,
+        certificateCode: safeCert,
+        certificateVerifyPath: toCertificateVerifyPath(safeCert),
+        completedAt: envelope?.completedAt ?? null,
+        declinedAt: envelope?.declinedAt ?? null,
+        voidedAt: envelope?.voidedAt ?? null,
+        expiredAt: envelope?.expiredAt ?? null,
+        signedCount: counts.signedCount,
+        totalSigners: counts.totalSigners,
+        canSync: isManager && !isArchived && needsSync,
+        needsSync,
+        needsRelink,
+      });
+    }
+
+    return {
+      projectId: project.id,
+      signActive: true,
+      items,
+    };
+  },
+});
+
 export const projectChangeOrderCommands = [
   projectChangeOrderCreate,
   projectChangeOrderUpdate,
@@ -1121,9 +1844,12 @@ export const projectChangeOrderCommands = [
   projectChangeOrderRecordInternalDecision,
   projectChangeOrderApply,
   projectChangeOrderCancel,
+  projectChangeOrderLinkEsign,
+  projectChangeOrderSyncEsign,
 ] as const;
 
 export const projectChangeOrderQueries = [
   projectChangeOrderList,
   projectChangeOrderGet,
+  projectChangeOrderEsignStatus,
 ] as const;

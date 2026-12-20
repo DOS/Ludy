@@ -1113,8 +1113,10 @@ describe('MeetingOpenActions (#8773)', () => {
     expect(button?.textContent).toContain(catalog('vi').meetings.openFocus.submit);
     expect(button?.getAttribute('type')).toBe('button');
     expect(button?.className).toContain('max-md:min-h-11');
-    expect(button?.getAttribute('aria-controls')).toBe(container.querySelector('[data-testid="open-focus-live"]')?.getAttribute('id'));
+    expect(button?.getAttribute('aria-controls')).toBe(container.querySelector('[data-testid="open-focus-region"]')?.getAttribute('id'));
+    expect(button?.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('[data-testid="open-focus-live"]')?.getAttribute('aria-live')).toBe('polite');
+    expect(container.querySelector('[data-testid="open-focus-region"]')?.getAttribute('aria-live')).toBeNull();
     expect(container.querySelector('[data-testid="open-focus-panel"]')).toBeNull();
     expect(state.focusCalls).toEqual([]);
 

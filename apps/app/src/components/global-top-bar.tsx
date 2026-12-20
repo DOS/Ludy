@@ -12,7 +12,7 @@ import { parseOrgPathname } from '../lib/org-path.ts';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
-import { showTopBarAiPill } from '../lib/vy.ts';
+import { isVyWorkspacePath, showTopBarAiPill } from '../lib/vy.ts';
 import { AccountPopover } from './app-nav.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo } from './ui.tsx';
@@ -82,6 +82,7 @@ export function GlobalTopBar({
   const t = useTranslations('nav');
   const tp = useTranslations('palette');
   const notificationsSelected = isNotificationsPath(pathname);
+  const isVyWorkspace = isVyWorkspacePath(pathname);
   const aiState = aiMeter?.aiOn ? aiMeter.state : 'off';
   const showAiPill = showTopBarAiPill(aiMeter);
 
@@ -175,36 +176,38 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right fixed utility cluster: Vy -> + -> Bell -> AI budget pill -> AccountPopover */}
+      {/* Right fixed utility cluster: Vy (hidden on /vy workspace) -> + -> Bell -> AI budget pill -> AccountPopover */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="default"
-                onClick={onOpenVy}
-                aria-expanded={vyOpen}
-                data-testid="topbar-vy-btn"
-                data-vy-allowed={canUseVy ? 'true' : 'false'}
-                data-ai-state={aiState}
-                className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
+        {!isVyWorkspace && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="default"
+                  onClick={onOpenVy}
+                  aria-expanded={vyOpen}
+                  data-testid="topbar-vy-btn"
+                  data-vy-allowed={canUseVy ? 'true' : 'false'}
+                  data-ai-state={aiState}
+                  className="h-8 gap-1.5 px-2.5 text-xs font-medium text-foreground hover:bg-sidebar-accent"
+                />
+              }
+            >
+              <NavIcon
+                name="appAi"
+                className={cn(
+                  'size-4',
+                  canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
+                )}
               />
-            }
-          >
-            <NavIcon
-              name="appAi"
-              className={cn(
-                'size-4',
-                canUseVy && aiMeter?.aiOn && aiMeter.state !== 'stop' ? 'text-proposal' : 'text-muted-foreground',
-              )}
-            />
-            <span aria-hidden="true">{gmName}</span>
-            <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
-          </TooltipTrigger>
-          <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
-        </Tooltip>
+              <span aria-hidden="true">{gmName}</span>
+              <span className="sr-only">{t('vyDrawer.trigger', { name: gmName })}</span>
+            </TooltipTrigger>
+            <TooltipContent>{t('vyDrawer.trigger', { name: gmName })}</TooltipContent>
+          </Tooltip>
+        )}
 
         <QuickCreateMenu
           slug={slug}

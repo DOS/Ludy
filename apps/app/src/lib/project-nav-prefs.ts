@@ -3,6 +3,7 @@
 // Switches live between Tabbed Navigation (default 1-line project header with feature tabs)
 // and Accordion Sidebar Navigation (project feature links nested under each project in the sidebar).
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { isVyWorkspacePath } from './vy.ts';
 
 export type ProjectNavMode = 'tabbed' | 'accordion';
 export type ConfigurableProjectTab = 'automations';
@@ -153,9 +154,10 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
   return [enabled, update] as const;
 }
 
-// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566):
-// Project detail pages, My Work, Notes, Social Inbox, Messenger, Deals, Contacts (list + detail, excluding /contacts/import), and Companies (list + detail) drop the `max-w-6xl` cap.
+// Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566, #10657, #10658, #10659, #10720):
+// Project detail pages, My Work, Notes, Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the `max-w-6xl` cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
+  if (isVyWorkspacePath(pathname)) return true;
   const clean = pathname.replace(/\/+$/, '');
   return (
     /^(?:\/o)?\/[^/]+\/projects\/[^/]+$/.test(clean) ||
@@ -164,8 +166,11 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
     /^(?:\/o)?\/[^/]+\/social\/inbox$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/messenger(?:\/.*)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/deals(?:\/.*)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/quotes$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/orders$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/companies(?:\/[^/]+)?$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/companies(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/bookings$/.test(clean)
   );
 }
 

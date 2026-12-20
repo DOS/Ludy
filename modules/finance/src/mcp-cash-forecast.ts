@@ -48,7 +48,7 @@ export function projectCashForecast(forecast: CashForecast, enteredCount: number
     low: { date: forecast.low.date, balance: forecast.low.balance },
     checkpoints: forecast.checkpoints.map((c) => ({ days: c.days, date: c.date, balance: c.balance, receipts: c.receipts, payments: c.payments })),
     topItems: forecast.topItems
-      .filter((i) => i.kind !== 'derived_tax')
+      .filter((i) => i.kind !== 'derived_tax' && i.kind !== 'recurring_expense' && i.kind !== 'payroll_estimate')
       .map((i) => (i.estimated === undefined ? { kind: i.kind, date: i.date, amount: i.amount } : { kind: i.kind, date: i.date, amount: i.amount, estimated: i.estimated })),
     overdueReceiptsNotCounted: forecast.overdueReceiptsNotCounted,
     unlinkedReceivablesNotCounted: forecast.unlinkedReceivablesNotCounted,

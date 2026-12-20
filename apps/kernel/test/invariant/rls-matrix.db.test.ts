@@ -224,9 +224,7 @@ const PENDING_TABLES = new Set<string>([
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
-  // Stage 39B HR (#10650, Step 0): non-trip staff daily expense claims and petty-cash expense policies. Land before their tables.
-  'ludy_hr.staff_expense_claim',
-  'ludy_hr.staff_expense_policy',
+  // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -250,12 +248,7 @@ const PENDING_TABLES = new Set<string>([
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #8775 -> #8778 (Wave 19B Step 0 -> Slice 2, Refs #8774): ludy_notes.note_comment and ludy_notes.note_read_ack graduated to active RLS checks.
-  // #10619 (Wave 34D Slice 1, step 0): multi-page Wiki share links & OTP machinery + SOP onboarding packs/items/assignments. Land before their tables.
-  'ludy_notes.notebook_share_link',
-  'ludy_notes.notebook_share_otp',
-  'ludy_notes.sop_onboarding_assignment',
-  'ludy_notes.sop_onboarding_pack',
-  'ludy_notes.sop_onboarding_pack_item',
+  // #10619 (Wave 34D Slice 1, step 0 -> Main S1): ludy_notes.notebook_share_link, ludy_notes.notebook_share_otp, ludy_notes.sop_onboarding_pack, ludy_notes.sop_onboarding_pack_item, and ludy_notes.sop_onboarding_assignment graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -8592,7 +8585,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A shared notebook, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.notebook': { make: (o) => ({ setup: [{ table: 'ludy_notes.notebook', values: notesNotebookRow(o, 'private') }], row: notesNotebookRow(o, 'org') }) },
-  // Wave 34D Slice 1 (#10619, step 0): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks).
   'ludy_notes.notebook_share_link': {
     make: (o) => {
       const notebook = notesNotebookRow(o, 'org');
@@ -8608,7 +8601,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Definer-only machinery (Wave 34D Slice 1, #10619, step 0): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp). Lands in PENDING_TABLES before its migration.
+  // Definer-only machinery (Wave 34D Slice 1, #10619): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp).
   'ludy_notes.notebook_share_otp': {
     make: (o) => {
       const notebook = notesNotebookRow(o, 'org');
@@ -8638,7 +8631,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_assignment': {
     make: (o) => {
       const pack = {
@@ -8660,7 +8653,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_pack': {
     make: (o) => ({
       row: {
@@ -8672,7 +8665,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_pack_item': {
     make: (o) => {
       const pack = {

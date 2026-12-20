@@ -40,6 +40,19 @@ export function cashForecastFacts(forecast: CashForecast, language: 'vi' | 'en')
     overdueReceiptsNotCounted: forecast.overdueReceiptsNotCounted,
     unlinkedReceivablesNotCounted: forecast.unlinkedReceivablesNotCounted,
     notIncluded: forecast.notIncluded,
+    ...(forecast.cashDipAlert
+      ? {
+          cashDipAlert: {
+            date: forecast.cashDipAlert.date,
+            shortfall: forecast.cashDipAlert.shortfall,
+            obligations: {
+              payroll: forecast.cashDipAlert.obligations.payroll,
+              tax: forecast.cashDipAlert.obligations.tax,
+              total: forecast.cashDipAlert.obligations.total,
+            },
+          },
+        }
+      : {}),
     truncated: forecast.truncated,
   };
 }

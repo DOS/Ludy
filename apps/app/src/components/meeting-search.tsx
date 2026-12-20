@@ -5,9 +5,9 @@
 // row, so it runs when the member asks (Enter or the button), not on every key.
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import { MEETING_SEARCH_HITS_MAX, type MeetingSearchHit, type MeetingSearchResult } from '@ludy/kernel-contract';
+import { MEETING_SEARCH_HITS_MAX, MEETING_SEARCH_QUERY_MAX, type MeetingSearchHit, type MeetingSearchResult } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
@@ -16,6 +16,7 @@ import { ErrorText } from './ui.tsx';
 import { clock } from './meeting-transcript.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import {
   SEARCH_STAGE_FILTERS,
   SEARCH_VIEW_MODES,
@@ -31,7 +32,66 @@ import { markMatches } from '../lib/search-fold.ts';
 import { useCopyFeedback } from '../lib/use-copy-feedback.ts';
 
 export const SEARCH_PAGE = 20;
-const MIN_CHARS = 2;
+export const MEETING_SEARCH_QUERY_MIN = 2;
+const MAX_SEARCH_OFFSET = Math.max(0, MEETING_SEARCH_HITS_MAX - SEARCH_PAGE);
+const LINE_BREAK_PATTERN = /[\t\n\r\v\f\u0085\u2028\u2029]/g;
+const CONTROL_BIDI_PATTERN = /[\p{Cc}\p{Cf}]/gu;
+const WHITESPACE_RUN_PATTERN = /\s+/g;
+
+/** Strips NUL, control, and bidi format characters and collapses whitespace into a normalized query. */
+export function cleanSearchText(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(LINE_BREAK_PATTERN, ' ')
+    .replace(CONTROL_BIDI_PATTERN, '')
+    .normalize('NFC')
+    .replace(WHITESPACE_RUN_PATTERN, ' ')
+    .trim();
+  if (cleaned.length <= MEETING_SEARCH_QUERY_MAX) return cleaned;
+  let out = '';
+  for (const cp of cleaned) {
+    if (out.length + cp.length > MEETING_SEARCH_QUERY_MAX) break;
+    out += cp;
+  }
+  return out.trim();
+}
+
+/** Clamps a transcript timestamp to finite non-negative seconds so clock formatting never emits NaN. */
+export function safeSeconds(seconds: number): number {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0 ? seconds : 0;
+}
+
+function safeClock(seconds: number): string {
+  return clock(safeSeconds(seconds));
+}
+
+/** Formats an ISO timestamp only when parseable, returning an empty string on blank or invalid inputs. */
+export function safeFormatDate(value: string | null | undefined, formatDate: (iso: string) => string): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (trimmed === '' || Number.isNaN(Date.parse(trimmed))) return '';
+  try {
+    return formatDate(trimmed);
+  } catch {
+    return '';
+  }
+}
+
+/** Clamps a search paging offset into [0, MEETING_SEARCH_HITS_MAX - SEARCH_PAGE]. */
+export function clampSearchOffset(offset: number): number {
+  if (typeof offset !== 'number' || !Number.isFinite(offset)) return 0;
+  return Math.max(0, Math.min(MAX_SEARCH_OFFSET, Math.trunc(offset)));
+}
+
+function queryKeySearchScope(queryKey: readonly unknown[] | undefined): string | undefined {
+  if (!queryKey || queryKey.length === 0) return undefined;
+  const last = queryKey[queryKey.length - 1];
+  if (typeof last === 'object' && last !== null && 'searchScope' in last) {
+    const value = (last as { searchScope?: unknown }).searchScope;
+    return typeof value === 'string' ? value : undefined;
+  }
+  return undefined;
+}
 
 function Hit({
   slug,
@@ -50,8 +110,9 @@ function Hit({
 }) {
   const t = useTranslations('meetings.contentSearch');
   const f = useFormat();
-  const time = clock(hit.startSeconds);
-  const quote = formatSearchQuote(hit, clock);
+  const time = safeClock(hit.startSeconds);
+  const heldDate = hideMeetingTitle ? '' : safeFormatDate(hit.heldAt, f.date);
+  const quote = formatSearchQuote(hit, safeClock);
   return (
     <li className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between">
       <Link
@@ -63,7 +124,7 @@ function Hit({
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {!hideMeetingTitle && <span className="min-w-0 break-words font-semibold text-foreground">{hit.meetingTitle}</span>}
-          {!hideMeetingTitle && <span>{f.date(hit.heldAt)}</span>}
+          {!hideMeetingTitle && heldDate !== '' && <span>{heldDate}</span>}
           <span className="font-mono">{time}</span>
           <span>{hit.speakerLabel}</span>
           {hit.stage === 'draft' && <Badge variant="outline">{t('draft')}</Badge>}
@@ -77,7 +138,7 @@ function Hit({
         size="xs"
         variant="ghost"
         className="shrink-0 self-start max-md:min-h-11"
-        disabled={quote === ''}
+        disabled={quote.trim() === ''}
         onClick={() => onCopyQuote(hit)}
         data-testid="meeting-search-copy-quote"
       >
@@ -91,44 +152,81 @@ function Hit({
   );
 }
 
+export interface SearchResultsProps {
+  slug: string;
+  result: MeetingSearchResult;
+  typed: string;
+  page: number;
+  busy?: boolean | undefined;
+  onPage: (delta: -1 | 1) => void;
+}
+
 // The hits of one page, with client-side stage filtering, flat/grouped layout, 1-click quote copy, paging and notes (none found, capped). Rendered from the answer alone.
-export function SearchResults({ slug, result, typed, page, onPage }: { slug: string; result: MeetingSearchResult; typed: string; page: number; onPage: (delta: -1 | 1) => void }) {
+export function SearchResults(props: SearchResultsProps) {
+  return <SearchResultsInner key={props.slug} {...props} />;
+}
+
+function SearchResultsInner({ slug, result, typed, page, busy = false, onPage }: SearchResultsProps) {
   const t = useTranslations('meetings.contentSearch');
   const f = useFormat();
+  const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
   const [stageFilter, setStageFilter] = useState<SearchStageFilter>('all');
   const [viewMode, setViewMode] = useState<SearchViewMode>('flat');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
+  const copyInFlightRef = useRef<string | null>(null);
   const pendingCopyRef = useRef<{ seq: number; id: string } | null>(null);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       copySeqRef.current += 1;
+      copyInFlightRef.current = null;
       pendingCopyRef.current = null;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const copyQuoteText = useCallback(async (text: string) => {
     const current = pendingCopyRef.current;
-    const ok = await copyInsightsText(text);
-    if (current && current.seq === copySeqRef.current) {
+    if (!current) return false;
+    let ok = false;
+    try {
+      ok = await copyInsightsText(text);
+    } catch {
+      ok = false;
+    } finally {
+      if (current.seq === copySeqRef.current && copyInFlightRef.current === current.id) {
+        copyInFlightRef.current = null;
+      }
+    }
+    if (mountedRef.current && current.seq === copySeqRef.current) {
       setCopiedId(ok ? current.id : null);
     }
     return ok;
   }, []);
-  const copy = useCopyFeedback(copyQuoteText);
-  const activeCopiedId = copy.state === 'copied' ? copiedId : null;
+  const { state: copyState, run: runCopy, reset: resetCopy } = useCopyFeedback(copyQuoteText);
+  const activeCopiedId = copyState === 'copied' ? copiedId : null;
   const copyStatus =
     activeCopiedId !== null
       ? t('copiedQuoteStatus')
-      : copy.state === 'failed'
+      : copyState === 'failed'
         ? t('copyQuoteFailed')
         : null;
 
+  const prevContextRef = useRef({ slug, typed, page: safePage });
   useEffect(() => {
+    const prev = prevContextRef.current;
+    if (prev.slug === slug && prev.typed === typed && prev.page === safePage) return;
+    prevContextRef.current = { slug, typed, page: safePage };
     setStageFilter('all');
-  }, [typed]);
+    setCopiedId(null);
+    copySeqRef.current += 1;
+    copyInFlightRef.current = null;
+    pendingCopyRef.current = null;
+    resetCopy();
+  }, [slug, typed, safePage, resetCopy]);
 
   const summary = summarizeSearchHits(result.hits);
   const visibleHits = filterSearchHits(result.hits, stageFilter);
@@ -136,11 +234,14 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
   const groups = viewMode === 'meeting' ? groupSearchHitsByMeeting(visibleHits) : [];
 
   const handleCopyQuote = (hit: MeetingSearchHit) => {
-    const quote = formatSearchQuote(hit, clock);
+    const quote = formatSearchQuote(hit, safeClock);
+    if (quote.trim() === '') return;
+    if (copyInFlightRef.current === hit.segmentId) return;
     const seq = ++copySeqRef.current;
+    copyInFlightRef.current = hit.segmentId;
     pendingCopyRef.current = { seq, id: hit.segmentId };
     setCopiedId(null);
-    copy.run(quote);
+    runCopy(quote);
   };
 
   const stageLabel = (stage: SearchStageFilter): string => {
@@ -152,13 +253,13 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
   return (
     <div className="space-y-2">
       {result.hits.length === 0 ? (
-        <p className="text-sm text-muted-foreground" data-testid="meeting-search-none">
+        <p className="text-sm text-muted-foreground" role="status" aria-live="polite" data-testid="meeting-search-none">
           {t('none')}
         </p>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <p data-testid="meeting-search-summary">
+            <p role="status" aria-live="polite" data-testid="meeting-search-summary">
               {stageFilter === 'all'
                 ? t('summary', { hits: summary.counts.all, meetings: summary.meetingCount })
                 : t('summaryFiltered', { shown: visibleHits.length, total: summary.counts.all, meetings: visibleMeetingCount })}
@@ -212,30 +313,33 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
             </div>
           ) : viewMode === 'meeting' ? (
             <div className="space-y-2" data-testid="meeting-search-groups">
-              {groups.map((group) => (
-                <section key={group.meetingId} className="overflow-hidden rounded-lg border border-border bg-card" data-testid="meeting-search-group">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 text-xs">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <span className="min-w-0 break-words font-semibold text-foreground">{group.meetingTitle}</span>
-                      <span className="text-muted-foreground">{f.date(group.heldAt)}</span>
+              {groups.map((group) => {
+                const groupDate = safeFormatDate(group.heldAt, f.date);
+                return (
+                  <section key={group.meetingId} className="overflow-hidden rounded-lg border border-border bg-card" data-testid="meeting-search-group">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-2 text-xs">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="min-w-0 break-words font-semibold text-foreground">{group.meetingTitle}</span>
+                        {groupDate !== '' && <span className="text-muted-foreground">{groupDate}</span>}
+                      </div>
+                      <Badge variant="outline">{t('groupHits', { count: group.hits.length })}</Badge>
                     </div>
-                    <Badge variant="outline">{t('groupHits', { count: group.hits.length })}</Badge>
-                  </div>
-                  <ul className="divide-y">
-                    {group.hits.map((hit) => (
-                      <Hit
-                        key={hit.segmentId}
-                        slug={slug}
-                        hit={hit}
-                        typed={typed}
-                        hideMeetingTitle
-                        isCopied={activeCopiedId === hit.segmentId}
-                        onCopyQuote={handleCopyQuote}
-                      />
-                    ))}
-                  </ul>
-                </section>
-              ))}
+                    <ul className="divide-y">
+                      {group.hits.map((hit) => (
+                        <Hit
+                          key={hit.segmentId}
+                          slug={slug}
+                          hit={hit}
+                          typed={typed}
+                          hideMeetingTitle
+                          isCopied={activeCopiedId === hit.segmentId}
+                          onCopyQuote={handleCopyQuote}
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
             </div>
           ) : (
             <ul className="divide-y rounded-lg border border-border bg-card">
@@ -254,13 +358,33 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
         </>
       )}
       {result.capped && <p className="text-xs text-muted-foreground">{t('capped', { max: String(MEETING_SEARCH_HITS_MAX) })}</p>}
-      {(page > 1 || result.hasMore) && (
+      {(safePage > 1 || result.hasMore) && (
         <div className="flex items-center gap-2">
-          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={page <= 1} onClick={() => onPage(-1)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            disabled={busy || safePage <= 1}
+            onClick={() => {
+              if (!busy) onPage(-1);
+            }}
+            data-testid="meeting-search-prev"
+          >
             {t('previous')}
           </Button>
-          <span className="text-xs text-muted-foreground">{t('page', { page: String(page) })}</span>
-          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={!result.hasMore || result.capped} onClick={() => onPage(1)}>
+          <span className="text-xs text-muted-foreground">{t('page', { page: String(safePage) })}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="max-md:min-h-11"
+            disabled={busy || !result.hasMore || result.capped}
+            onClick={() => {
+              if (!busy) onPage(1);
+            }}
+            data-testid="meeting-search-next"
+          >
             {t('next')}
           </Button>
         </div>
@@ -269,15 +393,42 @@ export function SearchResults({ slug, result, typed, page, onPage }: { slug: str
   );
 }
 
+export interface MeetingSearchProps {
+  slug: string;
+  label?: string | undefined;
+}
+
 // `label` is the label chosen in the list's filter ('' for none): the search asks the server for the lines of the meetings that carry it (#4965), so a page is filled with them and paged by the server.
-export function MeetingSearch({ slug, label = '' }: { slug: string; label?: string }) {
+export function MeetingSearch({ slug, label = '' }: MeetingSearchProps) {
+  return <MeetingSearchInner key={slug} slug={slug} label={label} />;
+}
+
+function MeetingSearchInner({ slug, label }: { slug: string; label: string }) {
   const t = useTranslations('meetings.contentSearch');
+  const instanceId = useId();
+  const inputId = `meeting-content-search-input-${instanceId}`;
+  const labelId = `meeting-content-search-label-${instanceId}`;
   const [text, setText] = useState('');
   const [asked, setAsked] = useState<{ q: string; offset: number; label: string } | null>(null);
   const [tooShort, setTooShort] = useState(false);
   const composingRef = useRef(false);
+  const searchOptions = orpc.meetings.search.queryOptions({
+    input: {
+      q: asked?.q ?? '-',
+      limit: SEARCH_PAGE,
+      offset: asked?.offset ?? 0,
+      ...(asked && asked.label !== '' ? { label: asked.label } : {}),
+    },
+  });
+  const scopeKey = asked ? `${slug}\u0000${asked.q}\u0000${asked.label}` : null;
   const query = useQuery({
-    ...orpc.meetings.search.queryOptions({ input: { q: asked?.q ?? '-', limit: SEARCH_PAGE, offset: asked?.offset ?? 0, ...(asked && asked.label !== '' ? { label: asked.label } : {}) } }),
+    ...searchOptions,
+    queryKey: [...searchOptions.queryKey, { orgSlug: slug, searchScope: scopeKey }],
+    // Carry previous page data only while paging the same org, query, and label so switching org/query/label never flashes stale hits.
+    placeholderData: (previousData, previousQuery) =>
+      previousData !== undefined && scopeKey !== null && queryKeySearchScope(previousQuery?.queryKey) === scopeKey
+        ? previousData
+        : undefined,
     enabled: asked !== null,
     // Each search leaves an audit row: asking again for the same page within half a minute shows what is held; a removed reader loses the text on the next ask after that.
     staleTime: 30_000,
@@ -286,8 +437,9 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const q = text.trim();
-    if (q.length < MIN_CHARS) {
+    if (composingRef.current) return;
+    const q = cleanSearchText(text);
+    if (Array.from(q).length < MEETING_SEARCH_QUERY_MIN) {
       setTooShort(true);
       return;
     }
@@ -299,27 +451,39 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
     setText('');
     setTooShort(false);
   };
+  const handlePage = (delta: -1 | 1) => {
+    if (query.isFetching || !asked) return;
+    const currentOffset = asked.offset;
+    setAsked((prev) => {
+      if (!prev || prev.offset !== currentOffset) return prev;
+      const next = clampSearchOffset(prev.offset + delta * SEARCH_PAGE);
+      return next === prev.offset ? prev : { ...prev, offset: next };
+    });
+  };
   // The answer shown is the one for the label asked with: when the list's label filter changes, it ends, and a new search is the member's own click (each search leaves an audit row, so it never runs by itself).
   useEffect(() => {
     setAsked((a) => (a !== null && a.label !== label ? null : a));
   }, [label]);
   const result = asked ? query.data : undefined;
-  const page = asked ? Math.floor(asked.offset / SEARCH_PAGE) + 1 : 1;
+  const page = asked ? Math.floor(clampSearchOffset(asked.offset) / SEARCH_PAGE) + 1 : 1;
 
   return (
-    <section className="space-y-3" aria-labelledby="meeting-content-search-label" data-testid="meeting-content-search">
+    <section className="space-y-3" aria-labelledby={labelId} data-testid="meeting-content-search">
       <form className="flex flex-wrap items-end gap-2" onSubmit={submit} role="search">
         <div className="w-full max-w-sm space-y-1">
-          <Label id="meeting-content-search-label" htmlFor="meeting-content-search">
+          <Label id={labelId} htmlFor={inputId}>
             {t('label')}
           </Label>
           <Input
-            id="meeting-content-search"
+            id={inputId}
             type="search"
-            maxLength={200}
+            maxLength={MEETING_SEARCH_QUERY_MAX}
             placeholder={t('placeholder')}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              setTooShort(false);
+            }}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
@@ -330,10 +494,11 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
               composingRef.current = false;
             }}
             onKeyDown={(e) => {
-              const isComposing =
-                composingRef.current ||
-                Boolean((e.nativeEvent as { isComposing?: boolean } | undefined)?.isComposing) ||
-                e.keyCode === 229;
+              const isComposing = composingRef.current || isImeComposing(e);
+              if (e.key === 'Enter' && isComposing) {
+                e.preventDefault();
+                return;
+              }
               if (e.key === 'Escape' && !isComposing && (text !== '' || asked !== null || tooShort)) {
                 e.preventDefault();
                 clear();
@@ -353,14 +518,16 @@ export function MeetingSearch({ slug, label = '' }: { slug: string; label?: stri
       <p className="text-xs text-muted-foreground">{t('hint')}</p>
       {tooShort && <ErrorText>{t('tooShort')}</ErrorText>}
       {asked && query.error && <ErrorText>{errorMessage(query.error)}</ErrorText>}
-      <div aria-live="polite">
+      <div data-testid="meeting-search-results">
         {result && asked && (
           <SearchResults
+            key={slug}
             slug={slug}
             result={result}
             typed={asked.q}
             page={page}
-            onPage={(delta) => setAsked({ q: asked.q, offset: asked.offset + delta * SEARCH_PAGE, label: asked.label })}
+            busy={query.isFetching}
+            onPage={handlePage}
           />
         )}
       </div>

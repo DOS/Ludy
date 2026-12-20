@@ -8,7 +8,9 @@ import {
   LudyError,
   parseRetryAfterMs,
   readExchangeCodeResponse,
+  readLinkTargets,
   readMeResponse,
+  sleepWithSignal,
 } from '../src/api.ts';
 
 const MEETING_ID = '11111111-1111-4111-8111-111111111111';
@@ -660,12 +662,17 @@ describe('exchangeCode and me runtime validation (#10165)', () => {
 
     const parsedOmittedOrgName = readMeResponse(
       JSON.parse(
-        '{"tokenId":"tok-3","orgId":"org-3","scopes":["meetings"],"expiresAt":"2027-01-01T00:00:00.000Z","features":{"meetings":true,"__proto__":false}}',
+        '{"tokenId":"tok-3","orgId":"org-3","scopes":["meetings"],"expiresAt":"2027-01-01T00:00:00.000Z","features":{"meetings":true,"__proto__":false,"constructor":true,"prototype":false}}',
       ),
     );
     expect('orgName' in parsedOmittedOrgName).toBe(false);
-    expect(Object.getPrototypeOf(parsedOmittedOrgName.features)).toBe(Object.prototype);
-    expect(Object.hasOwn(parsedOmittedOrgName.features, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(parsedOmittedOrgName.features)).toBeNull();
+    expect(Object.hasOwn(parsedOmittedOrgName.features, '__proto__')).toBe(false);
+    expect(Object.hasOwn(parsedOmittedOrgName.features, 'constructor')).toBe(false);
+    expect(Object.hasOwn(parsedOmittedOrgName.features, 'prototype')).toBe(false);
+    expect('__proto__' in parsedOmittedOrgName.features).toBe(false);
+    expect('constructor' in parsedOmittedOrgName.features).toBe(false);
+    expect('prototype' in parsedOmittedOrgName.features).toBe(false);
     expect(parsedOmittedOrgName.features.meetings).toBe(true);
   });
 
@@ -870,5 +877,372 @@ describe('numeric clamping, storage body cleanup, and appendMeetingNote checks (
       code: 'BAD_RESPONSE',
       status: 502,
     });
+  });
+});
+
+describe('api.ts hardening (#10555)', () => {
+  it('guards non-finite nowMs in parseRetryAfterMs and clamps sleepWithSignal delays', async () => {
+    const httpDate = 'Fri, 18 Dec 2026 18:00:07 GMT';
+    expect(parseRetryAfterMs(httpDate, Number.NaN)).toBeUndefined();
+    expect(parseRetryAfterMs(httpDate, Number.POSITIVE_INFINITY)).toBeUndefined();
+    expect(parseRetryAfterMs(httpDate, Number.NEGATIVE_INFINITY)).toBeUndefined();
+    // Delta-seconds does not depend on nowMs and remains bounded.
+    expect(parseRetryAfterMs('5', Number.NaN)).toBe(5_000);
+
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const delays: Array<number | undefined> = [];
+      const cases = [
+        Number.NaN,
+        Number.NEGATIVE_INFINITY,
+        -250,
+        0,
+        Number.POSITIVE_INFINITY,
+        12.3,
+        3_000_000_000,
+      ];
+      for (const value of cases) {
+        setTimeoutSpy.mockClear();
+        const controller = new AbortController();
+        const pending = sleepWithSignal(value, controller.signal);
+        expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+        const callArgs = setTimeoutSpy.mock.calls[0];
+        delays.push(typeof callArgs?.[1] === 'number' ? callArgs[1] : undefined);
+        controller.abort(new Error('done'));
+        await expect(pending).rejects.toThrow('done');
+      }
+
+      expect(delays).toEqual([0, 0, 0, 0, 0, 13, 2_147_483_647]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to exponential backoff when retryWhileBusy receives non-finite retryAfterMs', async () => {
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new LudyError('RATE_LIMITED', 429, 'Slow down', undefined, Number.NaN);
+      }
+      if (calls === 2) {
+        throw new LudyError('UNAVAILABLE', 503, 'Busy', undefined, Number.POSITIVE_INFINITY);
+      }
+      return Response.json({ json: { meetingId: MEETING_ID, saved: true, updatedAt: '2026-12-20T00:00:00.000Z' } });
+    });
+
+    const client = createClient('https://api.ludy.vn', 'crx_tok', fetchImpl);
+    vi.useFakeTimers();
+    try {
+      const pending = client.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: 10 });
+      // Attempt 0 -> backoffMs = 1000ms (must not spin at 0/1ms).
+      await vi.advanceTimersByTimeAsync(999);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(2);
+      // Attempt 1 -> backoffMs = 2000ms (must not hang on Infinity).
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(calls).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({
+        meetingId: MEETING_ID,
+        saved: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      });
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['empty string', ''],
+    ['whitespace only', '   '],
+    ['tab and newline', '\t\n'],
+    ['header injection CRLF', 'crx_tok\r\nX-Injected: 1'],
+    ['trailing LF', 'crx_tok\n'],
+    ['leading CR', '\rcrx_tok'],
+    ['NUL control byte', 'crx\u0000tok'],
+    ['DEL control byte', 'crx\u007ftok'],
+    ['internal space', 'crx tok'],
+    ['Unicode line separator', 'crx\u2028tok'],
+    ['non-ASCII character', 'crx_tôk'],
+  ])('fails closed with NOT_SIGNED_IN 401 before fetch on invalid bearer token (%s)', async (_label, badToken) => {
+    const fetchImpl = vi.fn(async () => Response.json({ ok: true }));
+    const client = createClient('https://api.ludy.vn', badToken, fetchImpl);
+
+    await expect(client.me()).rejects.toMatchObject({
+      code: 'NOT_SIGNED_IN',
+      status: 401,
+      message: 'Chưa đăng nhập',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // extensionMeetingStatus preserves unauthorized mapping on invalid tokens without fetching.
+    expect(await client.extensionMeetingStatus(MEETING_ID)).toEqual({ state: 'unauthorized' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // Unauthenticated endpoints remain callable even when token is invalid.
+    const publicFetch = vi.fn(async () => Response.json({ uploads: 'direct' }));
+    await expect(createClient('https://api.ludy.vn', badToken, publicFetch).config()).resolves.toEqual({
+      uploads: 'direct',
+    });
+    expect(publicFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('trims surrounding ASCII spaces from a valid bearer token', async () => {
+    let seenAuth: string | null = null;
+    const client = createClient('https://api.ludy.vn', '  crx_valid_token  ', async (_url, init) => {
+      seenAuth = new Headers(init?.headers).get('authorization');
+      return Response.json({
+        tokenId: 'tok-1',
+        orgId: 'org-1',
+        scopes: ['meetings'],
+        expiresAt: '2027-01-01T00:00:00.000Z',
+        features: { meetings: true },
+      });
+    });
+    await client.me();
+    expect(seenAuth).toBe('Bearer crx_valid_token');
+  });
+
+  it('hardens failure() against array bodies and sanitizes/bounds error messages', async () => {
+    const arrayJsonClient = createClient('https://api.ludy.vn', 'crx_tok', async () =>
+      Response.json({ json: ['not', 'an', 'object'] }, { status: 400 }),
+    );
+    await expect(arrayJsonClient.me()).rejects.toMatchObject({
+      code: 'HTTP_ERROR',
+      status: 400,
+      message: 'HTTP 400',
+    });
+
+    const topLevelArrayClient = createClient('https://api.ludy.vn', 'crx_tok', async () =>
+      Response.json(['bad'], { status: 500 }),
+    );
+    await expect(topLevelArrayClient.me()).rejects.toMatchObject({
+      code: 'HTTP_ERROR',
+      status: 500,
+      message: 'HTTP 500',
+    });
+
+    const dirtyMessageClient = createClient('https://api.ludy.vn', 'crx_tok', async () =>
+      Response.json(
+        {
+          json: {
+            code: '  RATE_LIMITED\u202e\n ',
+            message: '\u202eQuá\u0000 nhiều\n yêu\t cầu\u007f\u2066!\u2069',
+            data: { retry: true },
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    await expect(dirtyMessageClient.me()).rejects.toMatchObject({
+      code: 'RATE_LIMITED',
+      status: 429,
+      message: 'Quá nhiều yêu cầu!',
+      details: { retry: true },
+    });
+
+    const emptyAfterSanitizeClient = createClient('https://api.ludy.vn', 'crx_tok', async () =>
+      Response.json({ code: 'ERR', message: '\u202e\u0000\u001f\t\n   ' }, { status: 422 }),
+    );
+    await expect(emptyAfterSanitizeClient.me()).rejects.toMatchObject({
+      code: 'ERR',
+      status: 422,
+      message: 'HTTP 422',
+    });
+
+    const overlong = `${'A'.repeat(299)}🚀BCDEF`;
+    const overlongClient = createClient('https://api.ludy.vn', 'crx_tok', async () =>
+      Response.json({ code: 'TOO_LONG', message: overlong }, { status: 400 }),
+    );
+    const err = await overlongClient.me().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LudyError);
+    expect((err as LudyError).message).toBe(`${'A'.repeat(299)}🚀`);
+    expect((err as LudyError).message.isWellFormed()).toBe(true);
+  });
+
+  it('rejects non-boolean prototype-polluting keys in readMeResponse with BAD_RESPONSE 502', () => {
+    const payload = JSON.parse(
+      '{"tokenId":"tok-1","orgId":"org-1","scopes":["meetings"],"expiresAt":"2027-01-01T00:00:00Z","features":{"__proto__":"evil"}}',
+    );
+    expect(() => readMeResponse(payload)).toThrow(LudyError);
+  });
+
+  it('normalizes UUID casing in readLinkTargets deduplication, extensionMeetingStatus, and appendMeetingNote', async () => {
+    const upperProject = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+    const lowerProject = upperProject.toLowerCase();
+    const lowerParty = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const upperParty = lowerParty.toUpperCase();
+
+    const parsed = readLinkTargets({
+      json: {
+        projects: [
+          { id: upperProject, name: 'Dự án 1' },
+          { id: lowerProject, name: 'Dự án 1 trùng' },
+        ],
+        parties: [
+          { id: lowerParty, name: 'Khách hàng 1' },
+          { id: upperParty, name: 'Khách hàng 1 trùng' },
+        ],
+      },
+    });
+    expect(parsed).toEqual({
+      projects: [{ id: upperProject, name: 'Dự án 1' }],
+      parties: [{ id: lowerParty, name: 'Khách hàng 1' }],
+    });
+
+    const lowerMeeting = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const upperMeeting = lowerMeeting.toUpperCase();
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (url) => {
+      if (url.endsWith('/api/rpc/meetings/extensionStatus')) {
+        return Response.json({
+          json: {
+            meetingId: upperMeeting,
+            status: 'processing',
+            keepVideo: false,
+            liveNotes: true,
+            hasAudio: true,
+            hasVideo: false,
+            lengthSeconds: 42,
+          },
+        });
+      }
+      return Response.json({
+        json: {
+          meetingId: upperMeeting,
+          saved: true,
+          updatedAt: '2026-12-20T01:00:00.000Z',
+        },
+      });
+    });
+
+    expect(await client.extensionMeetingStatus(lowerMeeting)).toEqual({
+      state: 'found',
+      meetingId: lowerMeeting,
+      status: 'processing',
+      keepVideo: false,
+      liveNotes: true,
+      hasAudio: true,
+      hasVideo: false,
+      lengthSeconds: 42,
+    });
+
+    expect(await client.appendMeetingNote({ meetingId: lowerMeeting, elapsedSeconds: 30 })).toEqual({
+      meetingId: lowerMeeting,
+      saved: true,
+      updatedAt: '2026-12-20T01:00:00.000Z',
+    });
+  });
+
+  it('rejects blank IDs and invalid revisions in createMeeting, clipNote, and quickCaptureTodo with BAD_RESPONSE 502', async () => {
+    const bad = { code: 'BAD_RESPONSE', status: 502 };
+    const meetingInput = {
+      title: 'Họp tuần',
+      keepVideo: false,
+      consentMethod: 'told_at_start' as const,
+      liveNotes: false,
+    };
+
+    for (const payload of [{ json: { meetingId: '' } }, { json: { meetingId: '   ' } }, { json: [] }]) {
+      const client = createClient('https://api.ludy.vn', 'crx_tok', async () => Response.json(payload));
+      await expect(client.createMeeting(meetingInput)).rejects.toMatchObject(bad);
+    }
+
+    const badNotePayloads: unknown[] = [
+      { json: { noteId: '', revision: 1 } },
+      { json: { noteId: '   ', revision: 1 } },
+      { json: { noteId: 'n-1', revision: -1 } },
+      { json: { noteId: 'n-1', revision: 1.5 } },
+      { json: { noteId: 'n-1', revision: Number.MAX_SAFE_INTEGER + 1 } },
+      { json: [] },
+    ];
+    for (const payload of badNotePayloads) {
+      const client = createClient('https://api.ludy.vn', 'crx_tok', async () => Response.json(payload));
+      await expect(client.clipNote({ title: 'Ghi chú' })).rejects.toMatchObject(bad);
+    }
+
+    const badTodoPayloads: unknown[] = [
+      { json: { todoId: '', revision: 0 } },
+      { json: { todoId: '   ', revision: 0 } },
+      { json: { todoId: 't-1', revision: -2 } },
+      { json: { todoId: 't-1', revision: 0.5 } },
+      { json: { todoId: 't-1', revision: Number.MAX_SAFE_INTEGER + 1 } },
+      { json: [] },
+    ];
+    for (const payload of badTodoPayloads) {
+      const client = createClient('https://api.ludy.vn', 'crx_tok', async () => Response.json(payload));
+      await expect(client.quickCaptureTodo({ title: 'Việc cần làm' })).rejects.toMatchObject(bad);
+    }
+
+    // Revision 0 with valid non-empty IDs is accepted.
+    const okClient = createClient('https://api.ludy.vn', 'crx_tok', async (url) => {
+      if (url.endsWith('/api/rpc/notes/clip')) return Response.json({ json: { noteId: 'note-0', revision: 0 } });
+      return Response.json({ json: { todoId: 'todo-0', revision: 0 } });
+    });
+    await expect(okClient.clipNote({ title: 'Ghi chú' })).resolves.toEqual({ noteId: 'note-0', revision: 0 });
+    await expect(okClient.quickCaptureTodo({ title: 'Việc cần làm' })).resolves.toEqual({ todoId: 'todo-0', revision: 0 });
+  });
+
+  it('cancels response body streams on sendLiveChunk and recordingStopped and routes JSON parsing consistently', async () => {
+    const makeCancelSpyResponse = (rejectCancel = false) => {
+      const cancel = vi.fn(async () => {
+        if (rejectCancel) throw new Error('already closed');
+      });
+      const res = new Response('{"ok":true}', { status: 200 });
+      Object.defineProperty(res, 'body', {
+        value: { cancel },
+        configurable: true,
+      });
+      return { res, cancel };
+    };
+
+    const chunkResp = makeCancelSpyResponse();
+    const stopResp = makeCancelSpyResponse(true);
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (url) => {
+      if (url.includes('/live-chunk')) return chunkResp.res;
+      return stopResp.res;
+    });
+
+    await client.sendLiveChunk({
+      meetingId: MEETING_ID,
+      seq: 1,
+      lengthSeconds: 10,
+      blob: new Blob(['a'], { type: 'audio/webm' }),
+    });
+    await client.recordingStopped({ meetingId: MEETING_ID, lengthSeconds: 10 });
+
+    expect(chunkResp.cancel).toHaveBeenCalledTimes(1);
+    expect(stopResp.cancel).toHaveBeenCalledTimes(1);
+
+    // Array/primitive 200 replies fail with BAD_RESPONSE 502 on appendMeetingNote and uploadMedia,
+    // while linkTargets degrades to null and extensionMeetingStatus degrades to unknown.
+    const arrayReplyClient = createClient('https://api.ludy.vn', 'crx_tok', async () => Response.json(['unexpected']));
+    const bad = { code: 'BAD_RESPONSE', status: 502 };
+    await expect(arrayReplyClient.appendMeetingNote({ meetingId: MEETING_ID, elapsedSeconds: 5 })).rejects.toMatchObject(bad);
+    await expect(
+      arrayReplyClient.uploadMedia({
+        meetingId: MEETING_ID,
+        kind: 'audio',
+        file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+        lengthSeconds: 5,
+        uploads: 'direct',
+      }),
+    ).rejects.toMatchObject(bad);
+    await expect(
+      arrayReplyClient.uploadMedia({
+        meetingId: MEETING_ID,
+        kind: 'audio',
+        file: new File(['a'], 'a.webm', { type: 'audio/webm' }),
+        lengthSeconds: 5,
+        uploads: 'presigned',
+      }),
+    ).rejects.toMatchObject(bad);
+
+    expect(await arrayReplyClient.linkTargets()).toBeNull();
+    expect(await arrayReplyClient.extensionMeetingStatus(MEETING_ID)).toEqual({ state: 'unknown' });
   });
 });

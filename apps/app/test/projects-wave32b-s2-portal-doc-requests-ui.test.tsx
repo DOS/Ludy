@@ -378,6 +378,7 @@ function makePortalLinkListResult(): ProjectPortalLinkListResult {
         allowClientFeedback: true,
         allowedEmails: null,
         brand: null,
+        wikiNotebookId: null,
         expiresAt: '2027-01-30T00:00:00.000Z',
         createdBy: '00000000-0000-4000-8000-000000000099',
         createdByName: 'Trần An',

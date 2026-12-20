@@ -344,6 +344,10 @@ export const EXPORT_TABLES = {
   'notes.note_comment': { from: 'ludy_notes.note_comment', omit: [] },
   'notes.note_read_ack': { from: 'ludy_notes.note_read_ack', omit: [] },
   'notes.note_share_link': { from: 'ludy_notes.note_share_link', omit: ['token_hash'] },
+  'notes.notebook_share_link': { from: 'ludy_notes.notebook_share_link', omit: ['token_hash'] },
+  'notes.sop_onboarding_pack': { from: 'ludy_notes.sop_onboarding_pack', omit: [] },
+  'notes.sop_onboarding_pack_item': { from: 'ludy_notes.sop_onboarding_pack_item', omit: [] },
+  'notes.sop_onboarding_assignment': { from: 'ludy_notes.sop_onboarding_assignment', omit: [] },
   'notes.note_template': { from: 'ludy_notes.note_template', omit: [] },
   'notes.private_count': { from: 'ludy_notes.private_counts()', omit: [] },
   'notes.private_notebook_count': { from: 'ludy_notes.private_notebook_counts()', omit: [] },
@@ -747,6 +751,7 @@ export const exportSnapshot = defineQuery({
       // For crm.dy_action_bundle (#9313), exclude un-scrubbed meeting_published bundles unless their meeting has published minutes in meeting_export_rows() + meeting_result_export_rows() whose canonical minutesVersion matches source_version (closing V1 leakage before worker invalidation or when CRM is off).
       // For kernel.mail_suppression (#4584), source_message_id is nulled when it names a left-out mail (MAIL_SOURCES_LEFT_OUT), which kernel.mail_message leaves out of the snapshot (#4533, #5018): the row is kept (the address hash and why it is suppressed are the org's own), only the pointer at a mail the snapshot does not hold goes.
       // For projects.project_handover_pack (#10093), saved_wiki_note_id is nulled unless it names an org-visible note in ludy_notes.note so private-project author notes never leak their UUID into the org export.
+      // For projects.portal_link (#10619), wiki_notebook_id is nulled unless it names an org-visible notebook in ludy_notes.notebook so a flipped/deleted private notebook UUID never leaks into the org export.
       // For projects.sop_playbook (#10092), source_note_id and source_note_revision are nulled when the linked note is private (hidden from notes.note export) or missing, so org offboarding export never leaks private note UUIDs/revisions stored on private-project playbooks.
       const liveMeetingIds: string[] = [];
       const liveMeetingVersions: string[] = [];
@@ -826,7 +831,9 @@ export const exportSnapshot = defineQuery({
               ? sql`|| CASE WHEN t.source_type = 'meetings.meeting' AND vis.id IS NULL THEN pg_catalog.jsonb_build_object('quote_excerpt', NULL) ELSE '{}'::jsonb END`
               : table === 'projects.project_handover_pack'
                 ? sql`|| CASE WHEN t.saved_wiki_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.saved_wiki_note_id AND n.visibility = 'org') THEN pg_catalog.jsonb_build_object('saved_wiki_note_id', NULL) ELSE '{}'::jsonb END`
-                : table === 'projects.sop_playbook'
+                : table === 'projects.portal_link'
+                  ? sql`|| CASE WHEN t.wiki_notebook_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.notebook nb WHERE nb.org_id = t.org_id AND nb.id = t.wiki_notebook_id AND nb.visibility = 'org') THEN pg_catalog.jsonb_build_object('wiki_notebook_id', NULL) ELSE '{}'::jsonb END`
+                  : table === 'projects.sop_playbook'
                   ? sql`|| CASE WHEN t.source_note_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ludy_notes.note n WHERE n.org_id = t.org_id AND n.id = t.source_note_id AND n.visibility <> 'private') THEN pg_catalog.jsonb_build_object('source_note_id', NULL, 'source_note_revision', NULL) ELSE '{}'::jsonb END`
                 : sql``;
       // spec.from is one of the constant names above, never input.
@@ -888,6 +895,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payroll_adjustment_item': { from: 'ludy_hr.payroll_adjustment_item', omit: [] },
   'hr.business_trip_request': { from: 'ludy_hr.business_trip_request', omit: [] },
   'hr.business_trip_expense': { from: 'ludy_hr.business_trip_expense', omit: [] },
+  'hr.staff_expense_policy': { from: 'ludy_hr.staff_expense_policy', omit: [] },
+  'hr.staff_expense_claim': { from: 'ludy_hr.staff_expense_claim', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
   'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },

@@ -7,9 +7,12 @@ export type { MacMicAccessStatus };
 
 export const MAX_HOME_UPCOMING_EVENTS = 5;
 export const MAX_HOME_RECENT_MEETINGS = 5;
+const MAX_EVENT_ID_CHARS = 64;
 const MAX_EVENT_TITLE_CHARS = 160;
 const MAX_JOIN_HOST_CHARS = 100;
 const MAX_COUNTDOWN_LABEL_CHARS = 64;
+const MAX_STATUS_LINE_CHARS = 240;
+const MAX_ACTION_LABEL_CHARS = 120;
 const MAX_DATE_STR_CHARS = 64;
 const MAX_DUE_DATE_CHARS = 32;
 const MAX_PREP_DECISIONS = 3;
@@ -20,27 +23,47 @@ const DEFAULT_RECENT_TITLE = 'Cuộc họp';
 const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
 const IMMINENT_AFTER_MS = 2 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085]+/g;
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
 const CONTROL_AND_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
 
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += raw[i]!;
+  }
+  return out;
+}
+
 /**
- * Strips C0/C1 control characters and Unicode bidi override/isolate controls, collapses whitespace
- * to single ASCII spaces, and truncates safely by Unicode code points without splitting UTF-16
- * surrogate pairs or leaving lone surrogates (#10178).
+ * Strips lone UTF-16 surrogates, C0/C1 control characters, and Unicode bidi override/isolate controls,
+ * normalizes line/paragraph separators and whitespace to single ASCII spaces, applies NFC normalization,
+ * and truncates safely by Unicode code points without splitting surrogate pairs (#10178/#10616).
  */
 export function cleanInlineText(raw: string, max: number): string {
   if (typeof raw !== 'string' || !Number.isFinite(max) || max <= 0) return '';
   const limit = Math.floor(max);
   if (limit <= 0) return '';
-  const collapsed = raw
-    .toWellFormed()
+  const collapsed = stripLoneSurrogates(raw)
     .replace(CONTROL_WHITESPACE_RE, ' ')
     .replace(CONTROL_AND_BIDI_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (collapsed.length === 0) return '';
-  const bounded = collapsed.length > limit * 2 ? collapsed.slice(0, limit * 2) : collapsed;
-  return Array.from(bounded).slice(0, limit).join('').toWellFormed().trim();
+  const normalized = collapsed.normalize('NFC');
+  const bounded = normalized.length > limit * 2 ? normalized.slice(0, limit * 2) : normalized;
+  return stripLoneSurrogates(Array.from(bounded).slice(0, limit).join('')).trim();
 }
 
 export interface HomeAgendaPrepActionItem {
@@ -202,6 +225,76 @@ const PRIMARY_ORDER: readonly TrayItemId[] = [
 const MINUTE_MS = 60_000;
 const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))$/;
+
+function isValidGregorianDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth =
+    month === 2
+      ? isLeap
+        ? 29
+        : 28
+      : month === 4 || month === 6 || month === 9 || month === 11
+        ? 30
+        : 31;
+  return day <= daysInMonth;
+}
+
+/** Parses a strict YYYY-MM-DD Gregorian calendar date and returns the canonical key, or null if invalid (#10616). */
+export function parseStrictIsoDay(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length !== 10) return null;
+  const match = ISO_DATE_ONLY_RE.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  return isValidGregorianDate(year, month, day) ? trimmed : null;
+}
+
+/** Parses a strict ISO-8601 timestamp with explicit UTC/offset timezone and valid Gregorian date into epoch ms (#10616). */
+export function parseStrictIsoTimestamp(raw: string): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidGregorianDate(year, month, day)) return null;
+
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  let offsetMs = 0;
+  if (match[8] !== undefined && match[9] !== undefined && match[10] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMinute = Number(match[10]);
+    if (tzHour > 23 || tzMinute > 59) return null;
+    const sign = match[8] === '+' ? 1 : -1;
+    offsetMs = sign * (tzHour * 60 + tzMinute) * MINUTE_MS;
+  }
+
+  const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, ms);
+  const utcMs = date.getTime() - offsetMs;
+  return Number.isFinite(utcMs) ? utcMs : null;
+}
+
+function isValidStrictIsoDateOrTimestamp(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  return parseStrictIsoDay(raw) !== null || parseStrictIsoTimestamp(raw) !== null;
+}
 
 /** Returns the YYYY-MM-DD calendar date in Vietnam time (UTC+7, no DST) for a UTC timestamp (#9717). */
 export function vietnamDateKey(nowMs: number): string | null {
@@ -214,40 +307,45 @@ export function vietnamDateKey(nowMs: number): string | null {
   return `${y}-${m}-${d}`;
 }
 
-/** Reports whether a prep action due date is strictly before today's date in Vietnam time (UTC+7, #9717). */
+/** Reports whether a prep action due date is strictly before today's date in Vietnam time (UTC+7, #9717/#10616). */
 export function isPrepActionOverdue(dueDate: string | null | undefined, nowMs: number | undefined): boolean {
-  if (!dueDate || nowMs === undefined || !Number.isFinite(nowMs)) return false;
+  if (typeof dueDate !== 'string' || !dueDate || nowMs === undefined || !Number.isFinite(nowMs)) return false;
   const todayKey = vietnamDateKey(nowMs);
   if (!todayKey) return false;
-  const trimmed = dueDate.trim();
-  if (!trimmed) return false;
 
-  const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
-  if (ymd) {
-    const year = Number(ymd[1]);
-    const month = Number(ymd[2]);
-    const day = Number(ymd[3]);
-    const probe = new Date(Date.UTC(year, month - 1, day));
-    if (
-      probe.getUTCFullYear() !== year ||
-      probe.getUTCMonth() !== month - 1 ||
-      probe.getUTCDate() !== day
-    ) {
-      return false;
-    }
-    return trimmed < todayKey;
+  const dayKey = parseStrictIsoDay(dueDate);
+  if (dayKey !== null) {
+    return dayKey < todayKey;
   }
 
-  const parsedMs = Date.parse(trimmed);
-  if (Number.isNaN(parsedMs)) return false;
+  const parsedMs = parseStrictIsoTimestamp(dueDate);
+  if (parsedMs === null) return false;
   const dueKey = vietnamDateKey(parsedMs);
   return dueKey !== null && dueKey < todayKey;
 }
 
-/** Formats compact Vietnamese summary counts (e.g. "2 việc · 1 quyết định") for a collapsed prep card header (#9717). */
+/** Formats compact Vietnamese summary counts (e.g. "2 việc · 1 quyết định") for a collapsed prep card header (#9717/#10616). */
 export function formatPrepSummaryCounts(prep: Pick<HomeAgendaPrep, 'openActions' | 'decisions'>): string {
-  const actionCount = Math.min(prep.openActions.length, MAX_PREP_ACTIONS);
-  const decisionCount = Math.min(prep.decisions.length, MAX_PREP_DECISIONS);
+  if (!prep || typeof prep !== 'object') return '';
+  let actionCount = 0;
+  if (Array.isArray(prep.openActions)) {
+    for (const action of prep.openActions) {
+      if (actionCount >= MAX_PREP_ACTIONS) break;
+      if (!action || typeof action !== 'object') continue;
+      if (cleanInlineText(action.title, MAX_PREP_TEXT_CHARS) !== '') {
+        actionCount += 1;
+      }
+    }
+  }
+  let decisionCount = 0;
+  if (Array.isArray(prep.decisions)) {
+    for (const decision of prep.decisions) {
+      if (decisionCount >= MAX_PREP_DECISIONS) break;
+      if (cleanInlineText(decision, MAX_PREP_TEXT_CHARS) !== '') {
+        decisionCount += 1;
+      }
+    }
+  }
   const parts: string[] = [];
   if (actionCount > 0) parts.push(`${actionCount} việc`);
   if (decisionCount > 0) parts.push(`${decisionCount} quyết định`);
@@ -255,49 +353,40 @@ export function formatPrepSummaryCounts(prep: Pick<HomeAgendaPrep, 'openActions'
 }
 
 function formatVietnamDisplayDate(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  const ymd = ISO_DATE_ONLY_RE.exec(trimmed);
-  if (ymd) {
-    const year = Number(ymd[1]);
-    const month = Number(ymd[2]);
-    const day = Number(ymd[3]);
-    const probe = new Date(Date.UTC(year, month - 1, day));
-    if (
-      probe.getUTCFullYear() === year &&
-      probe.getUTCMonth() === month - 1 &&
-      probe.getUTCDate() === day
-    ) {
-      return `${ymd[3]}/${ymd[2]}/${ymd[1]}`;
-    }
-    return '';
+  const dayKey = parseStrictIsoDay(raw);
+  if (dayKey !== null) {
+    const [y, m, d] = dayKey.split('-');
+    return `${d}/${m}/${y}`;
   }
-  const parsedMs = Date.parse(trimmed);
-  if (Number.isNaN(parsedMs)) return '';
+  const parsedMs = parseStrictIsoTimestamp(raw);
+  if (parsedMs === null) return '';
   const vnKey = vietnamDateKey(parsedMs);
   if (!vnKey) return '';
   const [y, m, d] = vnKey.split('-');
   return `${d}/${m}/${y}`;
 }
 
-// Preserves caller-provided overdue when dueDate is missing/empty or nowMs is non-finite (#10178).
+// Preserves caller-provided overdue when dueDate is missing/invalid or nowMs is non-finite (#10178/#10616).
 function resolvePrepActionOverdue(
   dueDate: string | null | undefined,
   existingOverdue: boolean | undefined,
   nowMs: number | undefined,
 ): boolean {
-  const hasDueDate = typeof dueDate === 'string' && dueDate.trim() !== '';
-  if (nowMs !== undefined && Number.isFinite(nowMs) && hasDueDate) {
+  if (nowMs !== undefined && Number.isFinite(nowMs) && isValidStrictIsoDateOrTimestamp(dueDate)) {
     return isPrepActionOverdue(dueDate, nowMs);
   }
   return existingOverdue === true;
 }
 
 function recomputePrepOverdue(prep: HomeAgendaPrep, nowMs: number): HomeAgendaPrep {
-  if (!Number.isFinite(nowMs) || prep.openActions.length === 0) return prep;
+  if (!Number.isFinite(nowMs) || !Array.isArray(prep.openActions) || prep.openActions.length === 0) return prep;
   let nextActions: HomeAgendaPrepActionItem[] | null = null;
   for (let i = 0; i < prep.openActions.length; i += 1) {
-    const action = prep.openActions[i]!;
+    const action = prep.openActions[i];
+    if (!action || typeof action !== 'object') {
+      if (nextActions) nextActions.push(action as unknown as HomeAgendaPrepActionItem);
+      continue;
+    }
     const nextOverdue = resolvePrepActionOverdue(action.dueDate, action.overdue, nowMs);
     const prevOverdue = action.overdue === true;
     if (nextOverdue === prevOverdue) {
@@ -318,13 +407,45 @@ function recomputePrepOverdue(prep: HomeAgendaPrep, nowMs: number): HomeAgendaPr
 }
 
 /**
- * Formats a Pre-Meeting Prep card into clean Vietnamese plain text for 1-click clipboard copy (#9855).
- * Marks overdue open actions using Vietnam time (UTC+7).
+ * Formats a Pre-Meeting Prep card into clean Vietnamese plain text for 1-click clipboard copy (#9855/#10616).
+ * Marks overdue open actions using Vietnam time (UTC+7) and returns '' when no valid actions or decisions remain.
  */
 export function formatHomePrepForCopy(
   prep: HomeAgendaPrep,
   nowMs: number | undefined = undefined,
 ): string {
+  if (!prep || typeof prep !== 'object') return '';
+
+  const actionLines: string[] = [];
+  if (Array.isArray(prep.openActions)) {
+    for (const action of prep.openActions) {
+      if (actionLines.length >= MAX_PREP_ACTIONS) break;
+      if (!action || typeof action !== 'object') continue;
+      const actionTitle = cleanInlineText(action.title, MAX_PREP_TEXT_CHARS);
+      if (!actionTitle) continue;
+      const cleanedDueDate =
+        typeof action.dueDate === 'string' ? cleanInlineText(action.dueDate, MAX_DUE_DATE_CHARS) : '';
+      const validDueDate = isValidStrictIsoDateOrTimestamp(cleanedDueDate) ? cleanedDueDate : null;
+      const dueLabel = validDueDate ? formatVietnamDisplayDate(validDueDate) : '';
+      const overdue = resolvePrepActionOverdue(validDueDate, action.overdue, nowMs);
+      const metaParts: string[] = [];
+      if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
+      if (overdue) metaParts.push('Quá hạn');
+      actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
+    }
+  }
+
+  const decisionLines: string[] = [];
+  if (Array.isArray(prep.decisions)) {
+    for (const d of prep.decisions) {
+      if (decisionLines.length >= MAX_PREP_DECISIONS) break;
+      const cleaned = cleanInlineText(d, MAX_PREP_TEXT_CHARS);
+      if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
+    }
+  }
+
+  if (actionLines.length === 0 && decisionLines.length === 0) return '';
+
   const title = cleanInlineText(prep.previousMeetingTitle, MAX_PREP_TEXT_CHARS) || DEFAULT_RECENT_TITLE;
   const cleanedPrevDate =
     typeof prep.previousMeetingDate === 'string'
@@ -333,28 +454,8 @@ export function formatHomePrepForCopy(
   const prevDate = cleanedPrevDate ? formatVietnamDisplayDate(cleanedPrevDate) : '';
   const sections: string[] = [prevDate ? `Chuẩn bị họp: ${title} (${prevDate})` : `Chuẩn bị họp: ${title}`];
 
-  const actionLines: string[] = [];
-  for (const action of prep.openActions) {
-    if (actionLines.length >= MAX_PREP_ACTIONS) break;
-    const actionTitle = cleanInlineText(action.title, MAX_PREP_TEXT_CHARS);
-    if (!actionTitle) continue;
-    const cleanedDueDate = typeof action.dueDate === 'string' ? cleanInlineText(action.dueDate, MAX_DUE_DATE_CHARS) : '';
-    const dueLabel = cleanedDueDate ? formatVietnamDisplayDate(cleanedDueDate) : '';
-    const overdue = resolvePrepActionOverdue(cleanedDueDate || null, action.overdue, nowMs);
-    const metaParts: string[] = [];
-    if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
-    if (overdue) metaParts.push('Quá hạn');
-    actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
-  }
   if (actionLines.length > 0) {
     sections.push(`Việc còn dở:\n${actionLines.join('\n')}`);
-  }
-
-  const decisionLines: string[] = [];
-  for (const d of prep.decisions) {
-    if (decisionLines.length >= MAX_PREP_DECISIONS) break;
-    const cleaned = cleanInlineText(d, MAX_PREP_TEXT_CHARS);
-    if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
   }
   if (decisionLines.length > 0) {
     sections.push(`Quyết định buổi trước:\n${decisionLines.join('\n')}`);
@@ -377,11 +478,14 @@ export function recomputeUpcomingEventCountdowns(
   events: readonly HomeUpcomingEvent[],
   nowMs: number,
 ): HomeUpcomingEvent[] {
-  return events.map((event) => {
+  if (!Array.isArray(events)) return [];
+  const out: HomeUpcomingEvent[] = [];
+  for (const event of events) {
+    if (!event || typeof event !== 'object') continue;
     const imminent = isImminent(event.startsAt, nowMs);
     const countdown = formatUpcomingCountdown(event.startsAt, event.endsAt, nowMs);
     const prep = event.prep ? recomputePrepOverdue(event.prep, nowMs) : undefined;
-    const next: HomeUpcomingEvent = {
+    out.push({
       id: event.id,
       title: event.title,
       startsAt: event.startsAt,
@@ -390,37 +494,31 @@ export function recomputeUpcomingEventCountdowns(
       ...(imminent ? { imminent: true } : {}),
       ...(countdown ? { countdown } : {}),
       ...(prep ? { prep } : {}),
-    };
-    return next;
-  });
+    });
+  }
+  return out;
 }
 
-function isImminent(startsAt: string, nowMs: number | undefined): boolean {
-  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return false;
-  const startsAtMs = Date.parse(startsAt);
-  if (Number.isNaN(startsAtMs)) return false;
+function isImminentMs(startsAtMs: number | null, nowMs: number | undefined): boolean {
+  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAtMs === null) return false;
   const deltaMs = startsAtMs - nowMs;
   return deltaMs <= IMMINENT_BEFORE_MS && deltaMs >= -IMMINENT_AFTER_MS;
 }
 
-/**
- * Formats a deterministic countdown badge for an upcoming or active calendar event:
- * - Started and not yet ended -> "Đang diễn ra" (ok)
- * - Starting in under 1 minute -> "Sắp bắt đầu" (warn)
- * - Starting in 1 to 5 minutes -> "Còn X phút" (warn)
- * - Starting in more than 5 minutes -> "Còn X phút" or "Còn X giờ ..." (info)
- * - Already ended or invalid timestamps -> null
- */
-export function formatUpcomingCountdown(
-  startsAt: string,
-  endsAt: string,
+function isImminent(startsAt: string, nowMs: number | undefined): boolean {
+  if (nowMs === undefined || !Number.isFinite(nowMs) || typeof startsAt !== 'string' || startsAt.length === 0) {
+    return false;
+  }
+  return isImminentMs(parseStrictIsoTimestamp(startsAt), nowMs);
+}
+
+function formatUpcomingCountdownFromMs(
+  startsAtMs: number | null,
+  endsAtMs: number | null,
   nowMs: number | undefined,
 ): HomeUpcomingCountdown | null {
-  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return null;
-  const startsAtMs = Date.parse(startsAt);
-  if (Number.isNaN(startsAtMs)) return null;
-  const endsAtMs = endsAt.length > 0 ? Date.parse(endsAt) : Number.NaN;
-  const hasValidEnd = !Number.isNaN(endsAtMs) && endsAtMs > startsAtMs;
+  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAtMs === null) return null;
+  const hasValidEnd = endsAtMs !== null && endsAtMs > startsAtMs;
 
   if (nowMs >= startsAtMs) {
     if (hasValidEnd && nowMs < endsAtMs) {
@@ -448,6 +546,28 @@ export function formatUpcomingCountdown(
   return { kind: 'upcoming', label, tone: 'info' };
 }
 
+/**
+ * Formats a deterministic countdown badge for an upcoming or active calendar event:
+ * - Started and not yet ended -> "Đang diễn ra" (ok)
+ * - Starting in under 1 minute -> "Sắp bắt đầu" (warn)
+ * - Starting in 1 to 5 minutes -> "Còn X phút" (warn)
+ * - Starting in more than 5 minutes -> "Còn X phút" or "Còn X giờ ..." (info)
+ * - Already ended or invalid timestamps -> null
+ */
+export function formatUpcomingCountdown(
+  startsAt: string,
+  endsAt: string,
+  nowMs: number | undefined,
+): HomeUpcomingCountdown | null {
+  if (nowMs === undefined || !Number.isFinite(nowMs) || typeof startsAt !== 'string' || startsAt.length === 0) {
+    return null;
+  }
+  const startsAtMs = parseStrictIsoTimestamp(startsAt);
+  if (startsAtMs === null) return null;
+  const endsAtMs = typeof endsAt === 'string' && endsAt.length > 0 ? parseStrictIsoTimestamp(endsAt) : null;
+  return formatUpcomingCountdownFromMs(startsAtMs, endsAtMs, nowMs);
+}
+
 function sanitizeUpcomingCountdown(raw: HomeUpcomingCountdown | undefined): HomeUpcomingCountdown | null {
   if (!raw || typeof raw !== 'object') return null;
   if (!VALID_COUNTDOWN_KINDS.has(raw.kind) || !VALID_COUNTDOWN_TONES.has(raw.tone)) return null;
@@ -466,13 +586,16 @@ export function categorizeHomeRecentStatus(status: HomeRecentMeetingStatus | und
 /** Counts recent meetings across All, Ready, Processing (including uploaded), and Error buckets. */
 export function countHomeRecentMeetings(meetings: readonly Pick<HomeRecentMeeting, 'status'>[]): HomeRecentStatusCounts {
   const counts: HomeRecentStatusCounts = {
-    all: meetings.length,
+    all: 0,
     ready: 0,
     processing: 0,
     error: 0,
   };
+  if (!Array.isArray(meetings)) return counts;
   for (const item of meetings) {
+    if (!item || typeof item !== 'object') continue;
     const bucket = categorizeHomeRecentStatus(item.status);
+    counts.all += 1;
     counts[bucket] += 1;
   }
   return counts;
@@ -483,8 +606,10 @@ export function filterHomeRecentMeetings<T extends Pick<HomeRecentMeeting, 'stat
   meetings: readonly T[],
   filter: HomeRecentFilterId,
 ): T[] {
-  if (filter === 'all') return [...meetings];
-  return meetings.filter((item) => categorizeHomeRecentStatus(item.status) === filter);
+  if (!Array.isArray(meetings)) return [];
+  const valid = meetings.filter((item): item is T => Boolean(item) && typeof item === 'object');
+  if (filter === 'all') return valid;
+  return valid.filter((item) => categorizeHomeRecentStatus(item.status) === filter);
 }
 
 function sanitizeAgendaPrep(
@@ -496,7 +621,7 @@ function sanitizeAgendaPrep(
   const maxItems = allowedAgendaIds
     ? Math.min(MAX_HOME_UPCOMING_EVENTS, allowedAgendaIds.size)
     : MAX_HOME_UPCOMING_EVENTS;
-  if (!items || items.length === 0 || maxItems <= 0) return out;
+  if (!Array.isArray(items) || items.length === 0 || maxItems <= 0) return out;
   for (const item of items) {
     if (out.size >= maxItems) break;
     if (!item || typeof item.agendaId !== 'string' || typeof item.previousMeetingId !== 'string') continue;
@@ -513,10 +638,7 @@ function sanitizeAgendaPrep(
       typeof item.previousMeetingDate === 'string'
         ? cleanInlineText(item.previousMeetingDate, MAX_DATE_STR_CHARS)
         : '';
-    const previousMeetingDate =
-      cleanedPrevDate !== '' && !Number.isNaN(Date.parse(cleanedPrevDate))
-        ? cleanedPrevDate
-        : '';
+    const previousMeetingDate = isValidStrictIsoDateOrTimestamp(cleanedPrevDate) ? cleanedPrevDate : '';
     const decisions: string[] = [];
     if (Array.isArray(item.decisions)) {
       for (const d of item.decisions) {
@@ -534,7 +656,7 @@ function sanitizeAgendaPrep(
         const title = cleanInlineText(a.title, MAX_PREP_TEXT_CHARS);
         if (title === '') continue;
         const cleanedDueDate = typeof a.dueDate === 'string' ? cleanInlineText(a.dueDate, MAX_DUE_DATE_CHARS) : '';
-        const dueDate = cleanedDueDate !== '' ? cleanedDueDate : null;
+        const dueDate = isValidStrictIsoDateOrTimestamp(cleanedDueDate) ? cleanedDueDate : null;
         const overdue = resolvePrepActionOverdue(dueDate, a.overdue, nowMs);
         openActions.push({ title, dueDate, ...(overdue ? { overdue: true } : {}) });
       }
@@ -556,25 +678,30 @@ function sanitizeUpcomingEvents(
   events: readonly HomeUpcomingEvent[] | undefined,
   nowMs: number | undefined,
 ): HomeUpcomingEvent[] {
-  if (!events || events.length === 0) return [];
+  if (!Array.isArray(events) || events.length === 0) return [];
   const hasNow = nowMs !== undefined && Number.isFinite(nowMs);
   const out: HomeUpcomingEvent[] = [];
   const seenIds = new Set<string>();
   for (const event of events) {
     if (out.length >= MAX_HOME_UPCOMING_EVENTS) break;
     if (!event || typeof event.id !== 'string') continue;
-    const id = event.id.trim();
-    if (id.length === 0) continue;
-    const dedupeKey = UUID_RE.test(id) ? id.toLowerCase() : id;
-    if (seenIds.has(dedupeKey)) continue;
-    seenIds.add(dedupeKey);
+    const cleanedId = cleanInlineText(event.id, MAX_EVENT_ID_CHARS);
+    if (cleanedId.length === 0) continue;
+    const id = UUID_RE.test(cleanedId) ? cleanedId.toLowerCase() : cleanedId;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
     const cleanedTitle = typeof event.title === 'string' ? cleanInlineText(event.title, MAX_EVENT_TITLE_CHARS) : '';
     const title = cleanedTitle.length > 0 ? cleanedTitle : DEFAULT_UPCOMING_TITLE;
-    const startsAt = typeof event.startsAt === 'string' ? event.startsAt : '';
-    const endsAt = typeof event.endsAt === 'string' ? event.endsAt : '';
-    const imminent = hasNow ? isImminent(startsAt, nowMs) : event.imminent === true;
+    const cleanedStartsAt =
+      typeof event.startsAt === 'string' ? cleanInlineText(event.startsAt, MAX_DATE_STR_CHARS) : '';
+    const startsAtMs = cleanedStartsAt !== '' ? parseStrictIsoTimestamp(cleanedStartsAt) : null;
+    const startsAt = startsAtMs !== null ? cleanedStartsAt : '';
+    const cleanedEndsAt = typeof event.endsAt === 'string' ? cleanInlineText(event.endsAt, MAX_DATE_STR_CHARS) : '';
+    const endsAtMs = cleanedEndsAt !== '' ? parseStrictIsoTimestamp(cleanedEndsAt) : null;
+    const endsAt = endsAtMs !== null ? cleanedEndsAt : '';
+    const imminent = hasNow ? isImminentMs(startsAtMs, nowMs) : event.imminent === true;
     const countdown = hasNow
-      ? formatUpcomingCountdown(startsAt, endsAt, nowMs)
+      ? formatUpcomingCountdownFromMs(startsAtMs, endsAtMs, nowMs)
       : sanitizeUpcomingCountdown(event.countdown);
     const cleanedJoinHost = typeof event.joinHost === 'string' ? cleanInlineText(event.joinHost, MAX_JOIN_HOST_CHARS) : '';
     out.push({
@@ -591,7 +718,7 @@ function sanitizeUpcomingEvents(
 }
 
 function sanitizeRecentMeetings(meetings: readonly HomeRecentMeeting[] | undefined): HomeSanitizedRecentMeeting[] {
-  if (!meetings || meetings.length === 0) return [];
+  if (!Array.isArray(meetings) || meetings.length === 0) return [];
   const out: HomeSanitizedRecentMeeting[] = [];
   const seen = new Set<string>();
   for (const item of meetings) {
@@ -625,44 +752,50 @@ export function buildHomeViewState(spec: TraySpec, context: HomeViewContext = {}
   const secondaryActions: HomeAction[] = [];
   let canRecord = false;
 
-  for (const item of spec.items) {
-    if (item.kind === 'status') {
-      statusLines.push(item.label);
-      continue;
-    }
-    if (item.kind !== 'action') continue;
-    if (item.id === 'record' && item.enabled) canRecord = true;
-    const tone: HomeAction['tone'] = DANGER_ACTION_IDS.has(item.id)
-      ? 'danger'
-      : PRIMARY_ACTION_IDS.has(item.id)
-        ? 'primary'
-        : 'secondary';
-    const action: HomeAction = { id: item.id, label: item.label, enabled: item.enabled, tone };
-    if (PRIMARY_ORDER.includes(item.id)) {
-      primaryActions.push(action);
-    } else {
-      secondaryActions.push(action);
+  if (Array.isArray(spec.items)) {
+    for (const item of spec.items) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.kind === 'status') {
+        const label = cleanInlineText(item.label, MAX_STATUS_LINE_CHARS);
+        if (label !== '') statusLines.push(label);
+        continue;
+      }
+      if (item.kind !== 'action') continue;
+      const label = cleanInlineText(item.label, MAX_ACTION_LABEL_CHARS);
+      if (label === '') continue;
+      if (item.id === 'record' && item.enabled) canRecord = true;
+      const tone: HomeAction['tone'] = DANGER_ACTION_IDS.has(item.id)
+        ? 'danger'
+        : PRIMARY_ACTION_IDS.has(item.id)
+          ? 'primary'
+          : 'secondary';
+      const action: HomeAction = { id: item.id, label, enabled: Boolean(item.enabled), tone };
+      if (PRIMARY_ORDER.includes(item.id)) {
+        primaryActions.push(action);
+      } else {
+        secondaryActions.push(action);
+      }
     }
   }
 
-  const agendaEnabled = Boolean(context.agendaEnabled);
+  const isSignedOut = spec.icon === 'signed-out';
+  const agendaEnabled = isSignedOut ? false : Boolean(context.agendaEnabled);
   const upcomingEvents = agendaEnabled ? sanitizeUpcomingEvents(context.upcomingEvents, context.nowMs) : [];
-  if (agendaEnabled && upcomingEvents.length > 0 && context.agendaPrep && context.agendaPrep.length > 0) {
+  if (agendaEnabled && upcomingEvents.length > 0 && Array.isArray(context.agendaPrep) && context.agendaPrep.length > 0) {
     const displayedAgendaIds = new Set<string>();
     for (const ev of upcomingEvents) {
-      const lower = ev.id.toLowerCase();
-      if (UUID_RE.test(lower)) displayedAgendaIds.add(lower);
+      if (UUID_RE.test(ev.id)) displayedAgendaIds.add(ev.id);
     }
     if (displayedAgendaIds.size > 0) {
       const prepByAgendaId = sanitizeAgendaPrep(context.agendaPrep, context.nowMs, displayedAgendaIds);
       for (const ev of upcomingEvents) {
-        const prep = prepByAgendaId.get(ev.id.toLowerCase());
+        const prep = prepByAgendaId.get(ev.id);
         if (prep) ev.prep = prep;
       }
     }
   }
-  const recentMeetings = spec.icon === 'signed-out' ? [] : sanitizeRecentMeetings(context.recentMeetings);
-  const recentRefreshing = spec.icon === 'signed-out' ? false : Boolean(context.recentRefreshing);
+  const recentMeetings = isSignedOut ? [] : sanitizeRecentMeetings(context.recentMeetings);
+  const recentRefreshing = isSignedOut ? false : Boolean(context.recentRefreshing);
 
   return {
     icon: spec.icon,

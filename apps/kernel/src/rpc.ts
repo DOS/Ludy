@@ -3,6 +3,7 @@ import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResul
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
@@ -13,7 +14,7 @@ import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-web
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
 import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
-import { hrReceiptOcrAi, runHrReceiptOcrAutofill } from './hr-receipt-ocr.ts';
+import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
@@ -157,7 +158,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -415,6 +416,7 @@ import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from '
 import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
+import { prepareProjectMarginAudit, projectMarginAuditAi } from './project-margin-audit-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
 import { prepareProjectExpenseCostAudit, projectExpenseCostAuditAi } from './project-expense-cost-audit-ai.ts';
 import { prepareProjectTimeBillingAudit, projectTimeBillingAuditAi } from './project-time-billing-audit-ai.ts';
@@ -463,6 +465,10 @@ import {
   preparePortalDocReminderDraft,
   projectPortalDocReminderAi,
 } from './project-portal-doc-reminder-ai.ts';
+import {
+  prepareProjectEsignHandoffDraft,
+  projectEsignHandoffAi,
+} from './project-esign-handoff-ai.ts';
 import {
   prepareProjectClientDeliveryBrief,
   projectClientDeliveryBriefAi,
@@ -628,6 +634,7 @@ export interface RpcContext {
   user: AuthUser;
   orgSlug: string | null;
   acceptLanguage?: string | null;
+  resHeaders?: Headers;
 }
 
 function preferredWelcomeLanguage(acceptLanguage?: string | null): 'vi' | 'en' {
@@ -2055,6 +2062,15 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const projectMarginAuditCoworker = projectMarginAuditAi(
+    conversationReader?.projectMarginAudit
+      ? {
+          projectMarginAudit:
+            conversationReader.projectMarginAudit.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
   const projectSopAdvisorCoworker = projectSopAdvisorAi(
     conversationReader?.projectSopAdvisor
       ? {
@@ -2177,6 +2193,15 @@ export function createRpcHandler(
       ? {
           projectPortalDocReminderDraft:
             conversationReader.projectPortalDocReminderDraft.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectEsignHandoffCoworker = projectEsignHandoffAi(
+    conversationReader?.projectEsignHandoffDraft
+      ? {
+          projectEsignHandoffDraft:
+            conversationReader.projectEsignHandoffDraft.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -3508,6 +3533,41 @@ export function createRpcHandler(
             );
           }),
         },
+        staffExpense: {
+          list: os.hr.self.staffExpense.list.handler(hrQuery('hr.self.staff_expense.list')),
+          checkDuplicate: os.hr.self.staffExpense.checkDuplicate.handler(
+            hrQuery('hr.self.staff_expense.check_duplicate'),
+          ),
+          submit: os.hr.self.staffExpense.submit.handler(hrCommand('hr.self.staff_expense.submit')),
+          updateDraft: os.hr.self.staffExpense.updateDraft.handler(
+            hrCommand('hr.self.staff_expense.update_draft'),
+          ),
+          submitDraft: os.hr.self.staffExpense.submitDraft.handler(
+            hrCommand('hr.self.staff_expense.submit_draft'),
+          ),
+          cancel: os.hr.self.staffExpense.cancel.handler(hrCommand('hr.self.staff_expense.cancel')),
+          ocrAutofill: os.hr.self.staffExpense.ocrAutofill.handler(({ context, input }) => {
+            if (context.user.extension) {
+              throw new DomainError(
+                'FORBIDDEN',
+                403,
+                'Extension không có quyền sử dụng OCR chứng từ hoàn ứng',
+              );
+            }
+            return inHr(context, (orgId, actor) =>
+              runHrStaffExpenseOcrAutofill({
+                runtime,
+                orgId,
+                actor,
+                input,
+                ai: receiptOcrCoworker,
+                meter: aiMeter ? aiMeter(actor) : 'runtime',
+                ...(aiPrice ? { meterOptions: { price: aiPrice } } : {}),
+                ...(extract !== undefined ? { extract } : {}),
+              }),
+            );
+          }),
+        },
         requestDraft: os.hr.self.requestDraft.handler(({ context, input }) =>
           inHr(context, (orgId, actor) =>
             draftSelfHrRequest(
@@ -3881,6 +3941,20 @@ export function createRpcHandler(
             );
           }),
         },
+      },
+      staffExpense: {
+        policy: {
+          list: os.hr.staffExpense.policy.list.handler(hrQuery('hr.staff_expense.policy.list')),
+          upsert: os.hr.staffExpense.policy.upsert.handler(
+            hrCommand('hr.staff_expense.policy.upsert'),
+          ),
+          archive: os.hr.staffExpense.policy.archive.handler(
+            hrCommand('hr.staff_expense.policy.archive'),
+          ),
+        },
+        list: os.hr.staffExpense.list.handler(hrQuery('hr.staff_expense.list')),
+        approve: os.hr.staffExpense.approve.handler(hrCommand('hr.staff_expense.approve')),
+        reject: os.hr.staffExpense.reject.handler(hrCommand('hr.staff_expense.reject')),
       },
       probation: {
         preview: os.hr.probation.preview.handler(hrQuery('hr.probation.preview')),
@@ -4753,6 +4827,21 @@ export function createRpcHandler(
         list: os.notes.shareLinks.list.handler(notesQuery('notes.share_link.list')),
         create: os.notes.shareLinks.create.handler(notesCommand('notes.share_link.create')),
         revoke: os.notes.shareLinks.revoke.handler(notesCommand('notes.share_link.revoke')),
+      },
+      wikiLinks: {
+        list: os.notes.wikiLinks.list.handler(notesQuery('notes.notebook_share_link.list')),
+        create: os.notes.wikiLinks.create.handler(notesCommand('notes.notebook_share_link.create')),
+        revoke: os.notes.wikiLinks.revoke.handler(notesCommand('notes.notebook_share_link.revoke')),
+      },
+      onboardingPacks: {
+        list: os.notes.onboardingPacks.list.handler(notesQuery('notes.onboarding_pack.list')),
+        progress: os.notes.onboardingPacks.progress.handler(notesQuery('notes.onboarding_pack.progress')),
+        myPending: os.notes.onboardingPacks.myPending.handler(notesQuery('notes.onboarding_pack.my_pending')),
+        create: os.notes.onboardingPacks.create.handler(notesCommand('notes.onboarding_pack.create')),
+        update: os.notes.onboardingPacks.update.handler(notesCommand('notes.onboarding_pack.update')),
+        delete: os.notes.onboardingPacks.delete.handler(notesCommand('notes.onboarding_pack.delete')),
+        assign: os.notes.onboardingPacks.assign.handler(notesCommand('notes.onboarding_pack.assign')),
+        unassign: os.notes.onboardingPacks.unassign.handler(notesCommand('notes.onboarding_pack.unassign')),
       },
       comments: {
         list: os.notes.comments.list.handler(notesQuery('notes.comment.list')),
@@ -9154,6 +9243,13 @@ export function createRpcHandler(
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
       confirmAccount: os.supplierPayment.confirmAccount.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.confirm_account', input, { actor, orgId }))),
       cancel: os.supplierPayment.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.cancel', input, { actor, orgId }))),
+      vietqr: os.supplierPayment.vietqr.handler(({ context, input }) => {
+        context.resHeaders?.set('cache-control', 'private, no-store');
+        return inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.vietqr.get', input, { actor, orgId }));
+      }),
+      confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId })),
+      ),
     },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
@@ -12056,6 +12152,30 @@ export function createRpcHandler(
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
       portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
+      portfolioProfitability: os.projects.portfolioProfitability.handler(projectsQuery('projects.portfolio.profitability')),
+      portfolioUtilization: os.projects.portfolioUtilization.handler(projectsQuery('projects.portfolio.utilization')),
+      portfolioMarginAudit: os.projects.portfolioMarginAudit.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectPortfolioMarginAuditInputs>(
+            'projects.portfolio.margin_audit_inputs',
+            {
+              ...(input.fromOn !== undefined && input.toOn !== undefined
+                ? { fromOn: input.fromOn, toOn: input.toOn }
+                : {}),
+              ...(input.currency !== undefined ? { currency: input.currency } : {}),
+              ...(input.includeArchived ? { includeArchived: true } : {}),
+            },
+            { actor, orgId },
+          );
+          return prepareProjectMarginAudit(
+            projectMarginAuditCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
       portfolioExecutiveBrief: os.projects.portfolioExecutiveBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectPortfolioExecutiveBriefInputs>(
@@ -13027,6 +13147,15 @@ export function createRpcHandler(
         ),
         emailEnrollOptions: os.projects.handoverPack.emailEnrollOptions.handler(
           projectsQuery('projects.handover.email_enroll_options'),
+        ),
+        linkEsign: os.projects.handoverPack.linkEsign.handler(
+          projectsCommand('projects.handover_pack.link_esign'),
+        ),
+        syncEsign: os.projects.handoverPack.syncEsign.handler(
+          projectsCommand('projects.handover_pack.sync_esign'),
+        ),
+        esignStatus: os.projects.handoverPack.esignStatus.handler(
+          projectsQuery('projects.handover_pack.esign_status'),
         ),
       },
       budgetHealthBrief: os.projects.budgetHealthBrief.handler(({ context, input }) =>
@@ -14287,6 +14416,32 @@ export function createRpcHandler(
               actor.userId,
               source,
               input.locale ?? 'vi',
+            );
+          }),
+        ),
+        linkEsign: os.projects.changeOrders.linkEsign.handler(
+          projectsCommand('projects.change_order.link_esign'),
+        ),
+        syncEsign: os.projects.changeOrders.syncEsign.handler(
+          projectsCommand('projects.change_order.sync_esign'),
+        ),
+        esignStatus: os.projects.changeOrders.esignStatus.handler(
+          projectsQuery('projects.change_order.esign_status'),
+        ),
+      },
+      esignHandoff: {
+        vyDraft: os.projects.esignHandoff.vyDraft.handler(({ context, input }) =>
+          inProjects(context, async (orgId, actor) => {
+            const source = await runtime.query<ProjectEsignHandoffVyDraftSource>(
+              'projects.esign_handoff.vy_draft_source',
+              input,
+              { actor, orgId },
+            );
+            return prepareProjectEsignHandoffDraft(
+              projectEsignHandoffCoworker,
+              orgId,
+              actor.userId,
+              source,
             );
           }),
         ),
@@ -15792,5 +15947,5 @@ export function createRpcHandler(
     },
   });
 
-  return new RPCHandler(router);
+  return new RPCHandler(router, { plugins: [new ResponseHeadersPlugin()] });
 }

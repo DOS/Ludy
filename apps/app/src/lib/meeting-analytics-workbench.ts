@@ -30,52 +30,131 @@ export type SpeakingStyleSort = (typeof SPEAKING_STYLE_SORTS)[number];
 export type CatchUpUrgency = 'overdue' | 'today' | 'none';
 
 const RAW_UUID_PATTERN = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi;
-const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-function stripUnsafeChars(value: string): string {
+/** Validates a strict Gregorian `YYYY-MM-DD` calendar date via UTC round-trip. */
+export function isValidIsoDay(value: string): boolean {
+  const match = ISO_DAY_PATTERN.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  probe.setUTCFullYear(year, month - 1, day);
+  return (
+    Number.isFinite(probe.getTime()) &&
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+function finiteNumberOr(value: number | null | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function finiteNonNegative(value: number | null | undefined): number {
+  const numeric = finiteNumberOr(value, 0);
+  return numeric <= 0 ? 0 : numeric;
+}
+
+function finiteNonNegativeOrNull(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return value === 0 ? 0 : value;
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 100) return 100;
+  return Math.round(value);
+}
+
+function clampUnitShare(value: number | null | undefined): number {
+  const numeric = finiteNumberOr(value, 0);
+  if (numeric <= 0) return 0;
+  if (numeric >= 1) return 1;
+  return numeric;
+}
+
+function compareDescMetric(a: number | null | undefined, b: number | null | undefined): number {
+  const aVal = finiteNonNegativeOrNull(a);
+  const bVal = finiteNonNegativeOrNull(b);
+  if (aVal === null && bVal === null) return 0;
+  if (aVal === null) return 1;
+  if (bVal === null) return -1;
+  if (bVal > aVal) return 1;
+  if (bVal < aVal) return -1;
+  return 0;
+}
+
+function cleanUnsafeUnicode(value: string): string {
   let out = '';
   for (const ch of value) {
     const code = ch.codePointAt(0) ?? 0;
-    if (ch === '\t' || ch === '\n' || ch === '\r') {
+    if (
+      ch === '\t' ||
+      ch === '\n' ||
+      ch === '\r' ||
+      code === 0x000b ||
+      code === 0x000c ||
+      code === 0x0085 ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
       out += ' ';
       continue;
     }
     const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    const isLoneSurrogate = code >= 0xd800 && code <= 0xdfff;
     const isBidi =
       code === 0x061c ||
       code === 0x200e ||
       code === 0x200f ||
       (code >= 0x202a && code <= 0x202e) ||
       (code >= 0x2066 && code <= 0x2069);
-    if (!isControl && !isBidi) {
+    const isInvisible =
+      code === 0x00ad ||
+      code === 0x034f ||
+      (code >= 0x200b && code <= 0x200d) ||
+      (code >= 0x2060 && code <= 0x2064) ||
+      code === 0x2800 ||
+      code === 0x3164 ||
+      code === 0xffa0 ||
+      code === 0xfeff ||
+      (code >= 0xfff9 && code <= 0xfffb);
+    const isTag = code >= 0xe0000 && code <= 0xe007f;
+    if (!isControl && !isLoneSurrogate && !isBidi && !isInvisible && !isTag) {
       out += ch;
     }
   }
-  return out;
+  return out.normalize('NFC');
 }
 
-function sanitizeInlineText(value: string | null | undefined): string {
-  if (!value) return '';
-  const cleaned = stripUnsafeChars(value).replace(RAW_UUID_PATTERN, '');
-  return scrubIds(cleaned);
+/** Sanitizes inline plain text by stripping unsafe/invisible Unicode and raw UUIDs, normalizing to NFC, and collapsing whitespace. */
+export function sanitizeInlineText(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value === '') return '';
+  const cleaned = cleanUnsafeUnicode(value).replace(RAW_UUID_PATTERN, '');
+  return scrubIds(cleaned).replace(/\s+/gu, ' ').trim();
 }
 
 /**
  * Copies non-empty plain text using `copyPlainText` when `navigator.clipboard.writeText` is available,
- * falling back to `copyTextWithFallback` only when the Clipboard API is absent.
+ * falling back to `copyTextWithFallback` when the Clipboard API is absent or rejects.
  */
 export async function copyAnalyticsText(text: string): Promise<boolean> {
-  if (text === '') return false;
+  if (typeof text !== 'string' || text.trim() === '') return false;
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
   if (clipboard?.writeText) {
-    return copyPlainText(text, clipboard);
+    const copied = await copyPlainText(text, clipboard);
+    if (copied) return true;
   }
   return copyTextWithFallback(text);
 }
 
 /** Formats seconds as zero-padded `MM:SS` under an hour or `H:MM:SS` from one hour up (YouTube/Drive/Zalo ready). */
 function formatTocTimestamp(seconds: number): string {
-  const whole = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const whole = Math.floor(finiteNonNegative(seconds));
   const h = Math.floor(whole / 3600);
   const m = Math.floor((whole % 3600) / 60);
   const s = whole % 60;
@@ -108,9 +187,18 @@ export function computeChapterSpans<C extends Pick<Chapter, 'id' | 'title' | 'st
   totalDurationSeconds?: number | null,
 ): Array<ChapterWithSpan<C>> {
   const ordered = chapters
-    .map((chapter, index) => ({ chapter, index }))
-    .sort((a, b) => a.chapter.startSeconds - b.chapter.startSeconds || a.index - b.index)
-    .map((entry) => entry.chapter);
+    .map((chapter, index) => ({
+      chapter,
+      index,
+      start: finiteNonNegativeOrNull(chapter.startSeconds),
+    }))
+    .sort((a, b) => {
+      if (a.start === null && b.start === null) return a.index - b.index;
+      if (a.start === null) return 1;
+      if (b.start === null) return -1;
+      if (a.start !== b.start) return a.start - b.start;
+      return a.index - b.index;
+    });
 
   const knownTotal =
     totalDurationSeconds !== undefined &&
@@ -120,15 +208,21 @@ export function computeChapterSpans<C extends Pick<Chapter, 'id' | 'title' | 'st
       ? totalDurationSeconds
       : null;
 
-  return ordered.map((chapter, idx) => {
-    const next = ordered[idx + 1];
-    const end = next ? next.startSeconds : knownTotal;
-    if (end === null || !Number.isFinite(chapter.startSeconds)) {
-      return { ...chapter, spanSeconds: null };
+  return ordered.map((entry, idx) => {
+    if (entry.start === null) {
+      return { ...entry.chapter, spanSeconds: null };
     }
-    const rawSpan = end - chapter.startSeconds;
-    const spanSeconds = rawSpan > 0 ? Math.round(rawSpan) : 0;
-    return { ...chapter, spanSeconds: spanSeconds > 0 ? spanSeconds : null };
+    const next = ordered[idx + 1];
+    const end = next && next.start !== null ? next.start : knownTotal;
+    if (end === null || !Number.isFinite(end)) {
+      return { ...entry.chapter, spanSeconds: null };
+    }
+    const rawSpan = end - entry.start;
+    if (!Number.isFinite(rawSpan) || rawSpan <= 0) {
+      return { ...entry.chapter, spanSeconds: null };
+    }
+    const spanSeconds = Math.round(rawSpan);
+    return { ...entry.chapter, spanSeconds: Number.isFinite(spanSeconds) && spanSeconds > 0 ? spanSeconds : null };
   });
 }
 
@@ -155,12 +249,12 @@ export function formatChapterSpan(
 
 /** Filters chapters with Vietnamese diacritic-insensitive word matching. Empty queries keep all chapters. */
 export function filterChapters<C extends Pick<Chapter, 'title'>>(chapters: readonly C[], query: string): C[] {
-  const words = foldSearchText(query)
+  const words = foldSearchText(cleanUnsafeUnicode(query))
     .split(' ')
     .filter((word) => word !== '');
   if (words.length === 0) return [...chapters];
   return chapters.filter((chapter) => {
-    const hay = foldSearchText(chapter.title);
+    const hay = foldSearchText(cleanUnsafeUnicode(chapter.title));
     return words.every((word) => hay.includes(word));
   });
 }
@@ -181,7 +275,11 @@ export function formatChaptersToc(
     const title = sanitizeInlineText(chapter.title);
     if (title === '') continue;
     const time = formatTocTimestamp(chapter.startSeconds);
-    const span = chapter.spanSeconds !== null ? sanitizeInlineText(options.formatSpan(chapter.spanSeconds)) : '';
+    const validSpan =
+      chapter.spanSeconds !== null && Number.isFinite(chapter.spanSeconds) && chapter.spanSeconds > 0
+        ? chapter.spanSeconds
+        : null;
+    const span = validSpan !== null ? sanitizeInlineText(options.formatSpan(validSpan)) : '';
     lines.push(span !== '' ? `${time} ${title} (${span})` : `${time} ${title}`);
   }
   return lines.join('\n');
@@ -196,27 +294,31 @@ export function sortTalkTimeSpeakers(
   sortBy: TalkTimeSort,
 ): SpeakerFigure[] {
   return speakers
-    .map((speaker, index) => ({ speaker, index }))
+    .map((speaker, index) => ({
+      speaker,
+      index,
+      cleanName: typeof speaker.speaker === 'string' ? cleanUnsafeUnicode(speaker.speaker) : '',
+    }))
     .sort((a, b) => {
       if (sortBy === 'questions') {
-        const byQuestions = b.speaker.questions - a.speaker.questions;
+        const byQuestions = compareDescMetric(a.speaker.questions, b.speaker.questions);
         if (byQuestions !== 0) return byQuestions;
-        const bySeconds = b.speaker.seconds - a.speaker.seconds;
+        const bySeconds = compareDescMetric(a.speaker.seconds, b.speaker.seconds);
         if (bySeconds !== 0) return bySeconds;
-        const byTurns = b.speaker.turns - a.speaker.turns;
+        const byTurns = compareDescMetric(a.speaker.turns, b.speaker.turns);
         if (byTurns !== 0) return byTurns;
       } else if (sortBy === 'turns') {
-        const byTurns = b.speaker.turns - a.speaker.turns;
+        const byTurns = compareDescMetric(a.speaker.turns, b.speaker.turns);
         if (byTurns !== 0) return byTurns;
-        const bySeconds = b.speaker.seconds - a.speaker.seconds;
+        const bySeconds = compareDescMetric(a.speaker.seconds, b.speaker.seconds);
         if (bySeconds !== 0) return bySeconds;
-        const byQuestions = b.speaker.questions - a.speaker.questions;
+        const byQuestions = compareDescMetric(a.speaker.questions, b.speaker.questions);
         if (byQuestions !== 0) return byQuestions;
       } else {
-        const bySeconds = b.speaker.seconds - a.speaker.seconds;
+        const bySeconds = compareDescMetric(a.speaker.seconds, b.speaker.seconds);
         if (bySeconds !== 0) return bySeconds;
       }
-      const byName = a.speaker.speaker.localeCompare(b.speaker.speaker, 'vi');
+      const byName = a.cleanName.localeCompare(b.cleanName, 'vi');
       if (byName !== 0) return byName;
       return a.index - b.index;
     })
@@ -246,19 +348,43 @@ export function formatTalkTimeSummary(
   if (speakers.length === 0) return '';
   const { labels } = options;
   const fallbackName = sanitizeInlineText(labels.speakerFallback);
+  const nfcPercents = new Map<string, number>();
+  const cleanPercents = new Map<string, number>();
+  for (const [key, value] of options.percentsBySpeaker) {
+    if (!Number.isFinite(value)) continue;
+    const nfcKey = key.normalize('NFC');
+    if (!nfcPercents.has(nfcKey)) {
+      nfcPercents.set(nfcKey, value);
+    }
+    const cleanKey = cleanUnsafeUnicode(key);
+    if (cleanKey !== '' && !cleanPercents.has(cleanKey)) {
+      cleanPercents.set(cleanKey, value);
+    }
+  }
   const rows: string[] = [];
   for (const s of speakers) {
     const name = sanitizeInlineText(s.speaker) || fallbackName;
     if (name === '') continue;
-    const pct = options.percentsBySpeaker.get(s.speaker) ?? Math.round(s.share * 100);
-    const talkTime = sanitizeInlineText(options.formatTime(s.seconds));
-    const turns = sanitizeInlineText(labels.turns(s.turns));
-    const longest = sanitizeInlineText(labels.longest(options.formatTime(s.longestMonologue)));
-    const questions = sanitizeInlineText(labels.questions(s.questions));
-    const ratePart =
-      s.questionsPer10Min !== null
-        ? ` (${sanitizeInlineText(labels.per10Min(options.formatRate(s.questionsPer10Min)))})`
-        : '';
+    const rawSpeaker = typeof s.speaker === 'string' ? s.speaker : '';
+    const exactPct = options.percentsBySpeaker.get(rawSpeaker);
+    const nfcSpeaker = rawSpeaker.normalize('NFC');
+    const cleanSpeaker = cleanUnsafeUnicode(rawSpeaker);
+    const mappedPct =
+      exactPct !== undefined && Number.isFinite(exactPct)
+        ? exactPct
+        : (nfcPercents.get(nfcSpeaker) ?? cleanPercents.get(cleanSpeaker));
+    const pct = clampPercent(
+      mappedPct !== undefined && Number.isFinite(mappedPct)
+        ? mappedPct
+        : finiteNonNegative(s.share) * 100,
+    );
+    const talkTime = sanitizeInlineText(options.formatTime(finiteNonNegative(s.seconds)));
+    const turns = sanitizeInlineText(labels.turns(Math.round(finiteNonNegative(s.turns))));
+    const longest = sanitizeInlineText(labels.longest(options.formatTime(finiteNonNegative(s.longestMonologue))));
+    const questions = sanitizeInlineText(labels.questions(Math.round(finiteNonNegative(s.questions))));
+    const safeRate = finiteNonNegativeOrNull(s.questionsPer10Min);
+    const formattedRate = safeRate !== null ? sanitizeInlineText(labels.per10Min(options.formatRate(safeRate))) : '';
+    const ratePart = formattedRate !== '' ? ` (${formattedRate})` : '';
     rows.push(`- ${name}: ${pct}% (${talkTime}), ${turns}, ${longest}, ${questions}${ratePart}`);
   }
   if (rows.length === 0) return '';
@@ -280,32 +406,33 @@ export function sortSpeakingStyleSpeakers(
   sortBy: SpeakingStyleSort,
 ): SpeakerStyle[] {
   return speakers
-    .map((speaker, index) => ({ speaker, index }))
+    .map((speaker, index) => ({
+      speaker,
+      index,
+      cleanName: typeof speaker.speaker === 'string' ? cleanUnsafeUnicode(speaker.speaker) : '',
+    }))
     .sort((a, b) => {
       if (sortBy === 'fillerShare') {
-        const byShare = b.speaker.fillerShare - a.speaker.fillerShare;
+        const byShare = compareDescMetric(a.speaker.fillerShare, b.speaker.fillerShare);
         if (byShare !== 0) return byShare;
-        const byCount = b.speaker.fillerWords - a.speaker.fillerWords;
+        const byCount = compareDescMetric(a.speaker.fillerWords, b.speaker.fillerWords);
         if (byCount !== 0) return byCount;
-        const bySeconds = b.speaker.seconds - a.speaker.seconds;
+        const bySeconds = compareDescMetric(a.speaker.seconds, b.speaker.seconds);
         if (bySeconds !== 0) return bySeconds;
       } else if (sortBy === 'longestStretch') {
-        const byStretch = b.speaker.longestStretchSeconds - a.speaker.longestStretchSeconds;
+        const byStretch = compareDescMetric(a.speaker.longestStretchSeconds, b.speaker.longestStretchSeconds);
         if (byStretch !== 0) return byStretch;
-        const bySeconds = b.speaker.seconds - a.speaker.seconds;
+        const bySeconds = compareDescMetric(a.speaker.seconds, b.speaker.seconds);
         if (bySeconds !== 0) return bySeconds;
       } else {
-        const aWpm = a.speaker.wordsPerMinute;
-        const bWpm = b.speaker.wordsPerMinute;
-        if (aWpm === null && bWpm !== null) return 1;
-        if (aWpm !== null && bWpm === null) return -1;
-        if (aWpm !== null && bWpm !== null && bWpm !== aWpm) return bWpm - aWpm;
-        const bySeconds = b.speaker.seconds - a.speaker.seconds;
+        const byWpm = compareDescMetric(a.speaker.wordsPerMinute, b.speaker.wordsPerMinute);
+        if (byWpm !== 0) return byWpm;
+        const bySeconds = compareDescMetric(a.speaker.seconds, b.speaker.seconds);
         if (bySeconds !== 0) return bySeconds;
-        const byStretch = b.speaker.longestStretchSeconds - a.speaker.longestStretchSeconds;
+        const byStretch = compareDescMetric(a.speaker.longestStretchSeconds, b.speaker.longestStretchSeconds);
         if (byStretch !== 0) return byStretch;
       }
-      const byName = a.speaker.speaker.localeCompare(b.speaker.speaker, 'vi');
+      const byName = a.cleanName.localeCompare(b.cleanName, 'vi');
       if (byName !== 0) return byName;
       return a.index - b.index;
     })
@@ -339,19 +466,25 @@ export function formatSpeakingStyleSummary(
   for (const s of speakers) {
     const name = sanitizeInlineText(s.speaker) || fallbackName;
     if (name === '') continue;
+    const safeWpm = finiteNonNegativeOrNull(s.wordsPerMinute);
     const pace =
-      s.wordsPerMinute === null
+      safeWpm === null
         ? sanitizeInlineText(labels.paceNone)
-        : sanitizeInlineText(labels.pace(s.wordsPerMinute));
-    const fillers = sanitizeInlineText(labels.fillers(s.fillerWords, options.formatPercent(s.fillerShare)));
-    const topWords = s.fillerTop
+        : sanitizeInlineText(labels.pace(safeWpm));
+    const safeFillerWords = Math.round(finiteNonNegative(s.fillerWords));
+    const safeFillerShare = clampUnitShare(s.fillerShare);
+    const fillers = sanitizeInlineText(labels.fillers(safeFillerWords, options.formatPercent(safeFillerShare)));
+    const topWords = (Array.isArray(s.fillerTop) ? s.fillerTop : [])
       .map((entry) => {
         const word = sanitizeInlineText(entry.word);
-        return word !== '' ? `${word} ×${entry.count}` : '';
+        const count = finiteNonNegativeOrNull(entry.count);
+        const wholeCount = count !== null ? Math.round(count) : 0;
+        return word !== '' && wholeCount > 0 ? `${word} ×${wholeCount}` : '';
       })
       .filter((part) => part !== '');
-    const topPart = topWords.length > 0 ? ` (${sanitizeInlineText(labels.topFillers(topWords.join(', ')))})` : '';
-    const stretch = sanitizeInlineText(labels.stretch(options.formatTime(s.longestStretchSeconds)));
+    const topLabel = topWords.length > 0 ? sanitizeInlineText(labels.topFillers(topWords.join(', '))) : '';
+    const topPart = topLabel !== '' ? ` (${topLabel})` : '';
+    const stretch = sanitizeInlineText(labels.stretch(options.formatTime(finiteNonNegative(s.longestStretchSeconds))));
     rows.push(`- ${name}: ${pace}, ${fillers}${topPart}, ${stretch}`);
   }
   if (rows.length === 0) return '';
@@ -372,9 +505,9 @@ export function classifyCatchUpUrgency(
   item: Pick<CatchUpYourItem, 'whenDate'>,
   todayIso: string = vietnamToday(),
 ): CatchUpUrgency {
-  const day = item.whenDate?.trim() ?? '';
-  const today = todayIso.trim();
-  if (!ISO_DAY_PATTERN.test(day) || !ISO_DAY_PATTERN.test(today)) return 'none';
+  const day = sanitizeInlineText(item.whenDate);
+  const today = sanitizeInlineText(todayIso);
+  if (!isValidIsoDay(day) || !isValidIsoDay(today)) return 'none';
   if (day < today) return 'overdue';
   if (day === today) return 'today';
   return 'none';
@@ -422,7 +555,11 @@ export function formatCatchUpChecklist(
       const label = sanitizeInlineText(labels.today);
       if (label !== '') meta.push(label);
     }
-    const due = sanitizeInlineText(item.whenDate ?? item.when);
+    const rawWhenDate = sanitizeInlineText(item.whenDate);
+    const validWhenDate = isValidIsoDay(rawWhenDate) ? rawWhenDate : '';
+    const rawWhen = sanitizeInlineText(item.when);
+    const validWhen = ISO_DAY_PATTERN.test(rawWhen) && !isValidIsoDay(rawWhen) ? '' : rawWhen;
+    const due = validWhenDate !== '' ? validWhenDate : validWhen;
     if (due !== '') {
       const duePrefix = sanitizeInlineText(labels.duePrefix);
       meta.push(duePrefix !== '' ? `${duePrefix}: ${due}` : due);
@@ -447,9 +584,15 @@ export function formatCatchUpChecklist(
     for (const line of vy.lines) {
       const text = sanitizeInlineText(line.text);
       if (text === '') continue;
-      const citeLabel = sanitizeInlineText(
-        line.cite.kind === 'decision' ? labels.citeDecision(line.cite.index) : labels.citeItem,
-      );
+      let citeLabel = '';
+      if (line.cite?.kind === 'decision') {
+        const citeIndex = line.cite.index;
+        if (typeof citeIndex === 'number' && Number.isInteger(citeIndex) && citeIndex >= 0) {
+          citeLabel = sanitizeInlineText(labels.citeDecision(citeIndex));
+        }
+      } else if (line.cite?.kind === 'item') {
+        citeLabel = sanitizeInlineText(labels.citeItem);
+      }
       vyLines.push(citeLabel !== '' ? `- ${text} (${citeLabel})` : `- ${text}`);
     }
     if (vyLines.length > 0) {

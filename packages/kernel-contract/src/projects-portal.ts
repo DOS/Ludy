@@ -46,6 +46,7 @@ export type ProjectIntakeCustomQuestionType = (typeof PROJECT_INTAKE_CUSTOM_QUES
 export const zProjectIntakeCustomQuestionType = z.enum(PROJECT_INTAKE_CUSTOM_QUESTION_TYPES);
 
 export const PROJECT_PORTAL_DELIVERABLES_MAX = 200;
+export const PROJECT_PORTAL_WIKI_GUIDE_MAX_PAGES = 50;
 export const PROJECT_PORTAL_DOC_REQUESTS_MAX = 50;
 export const PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX = 200;
 export const PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX = 2000;
@@ -590,6 +591,44 @@ export const zProjectPortalDocumentRequestUploadResult: z.ZodType<
   documentRequest: zProjectPortalPublicDocumentRequest,
 });
 
+export interface ProjectPortalPublicWikiGuidePage {
+  id: string;
+  parentNoteId: string | null;
+  depth: number;
+  title: string;
+  body: string;
+  tags: string[];
+  updatedAt: string;
+}
+
+export const zProjectPortalPublicWikiGuidePage: z.ZodType<
+  ProjectPortalPublicWikiGuidePage,
+  ProjectPortalPublicWikiGuidePage
+> = z.strictObject({
+  id: zId,
+  parentNoteId: zId.nullable(),
+  depth: z.number().int().min(0).max(4),
+  title: z.string().max(500),
+  body: z.string().max(200_000),
+  tags: z.array(z.string().max(100)).max(100),
+  updatedAt: z.string(),
+});
+
+export interface ProjectPortalPublicWikiGuide {
+  notebookId: string;
+  notebookName: string;
+  pages: ProjectPortalPublicWikiGuidePage[];
+}
+
+export const zProjectPortalPublicWikiGuide: z.ZodType<
+  ProjectPortalPublicWikiGuide,
+  ProjectPortalPublicWikiGuide
+> = z.strictObject({
+  notebookId: zId,
+  notebookName: z.string().max(120),
+  pages: z.array(zProjectPortalPublicWikiGuidePage).max(PROJECT_PORTAL_WIKI_GUIDE_MAX_PAGES),
+});
+
 export interface ProjectPortalPublicViewOtpRequired {
   requiresEmailOtp: true;
   org: string;
@@ -624,6 +663,7 @@ export interface ProjectPortalPublicViewOpen {
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
   documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
   changeOrders?: ProjectPortalPublicChangeOrder[] | undefined;
+  wikiGuide?: ProjectPortalPublicWikiGuide | null | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -643,6 +683,7 @@ export interface ProjectPortalPublicViewOpenInput {
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
   documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
   changeOrders?: ProjectPortalPublicChangeOrder[] | undefined;
+  wikiGuide?: ProjectPortalPublicWikiGuide | null | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -668,6 +709,7 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
     .array(zProjectPortalPublicChangeOrder)
     .max(PROJECT_CHANGE_ORDER_PORTAL_LIMIT)
     .optional(),
+  wikiGuide: zProjectPortalPublicWikiGuide.nullable().optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;
@@ -877,6 +919,7 @@ export interface ProjectPortalLinkItem {
   allowedEmails: string[] | null;
   allowClientFeedback: boolean;
   showDueDate: boolean;
+  wikiNotebookId: string | null;
   state: ProjectPortalLinkState;
   expiresAt: string;
   revokedAt: string | null;
@@ -899,6 +942,7 @@ export const zProjectPortalLinkItem: z.ZodType<ProjectPortalLinkItem, ProjectPor
   allowedEmails: z.array(z.string()).nullable(),
   allowClientFeedback: z.boolean(),
   showDueDate: z.boolean(),
+  wikiNotebookId: zId.nullable(),
   state: z.enum(PROJECT_PORTAL_LINK_STATES),
   expiresAt: z.string(),
   revokedAt: z.string().nullable(),
@@ -951,6 +995,7 @@ export const zProjectPortalLinkCreateInput = z.strictObject({
   brandAccent: zProjectPortalBrandAccent.nullable().optional(),
   brandLogo: zProjectPortalBrandLogo.nullable().optional(),
   hideBrandFooter: z.boolean().default(false),
+  wikiNotebookId: zId.nullable().optional(),
 });
 export type ProjectPortalLinkCreateInput = z.input<typeof zProjectPortalLinkCreateInput>;
 
@@ -978,6 +1023,7 @@ export const zProjectPortalLinkUpdateInput = z.strictObject({
   brandAccent: zProjectPortalBrandAccent.nullable().optional(),
   brandLogo: zProjectPortalBrandLogo.nullable().optional(),
   hideBrandFooter: z.boolean().optional(),
+  wikiNotebookId: zId.nullable().optional(),
 });
 export type ProjectPortalLinkUpdateInput = z.input<typeof zProjectPortalLinkUpdateInput>;
 

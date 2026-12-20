@@ -74,7 +74,11 @@ vi.mock('../src/components/view-tabs.tsx', () => ({
 }));
 
 vi.mock('../src/components/deal-quotes.tsx', () => ({
-  DealQuotes: () => <div data-testid="stub-deal-quotes">stub:quotes</div>,
+  DealQuotes: ({ initialQuoteId }: { initialQuoteId?: string | null | undefined }) => (
+    <div data-testid="stub-deal-quotes" data-initial-quote-id={initialQuoteId ?? ''}>
+      stub:quotes
+    </div>
+  ),
 }));
 
 vi.mock('../src/components/booking-deal.tsx', () => ({
@@ -604,7 +608,28 @@ describe('Deals Create Modal & Dedicated Deal Detail Page (#10329)', () => {
     expect(html).toContain('data-testid="deal-tab-meetings"');
     expect(html).toMatch(/aria-selected="true"[^>]*data-testid="deal-tab-quotes"|data-testid="deal-tab-quotes"[^>]*aria-selected="true"/);
     expect(html).toContain('data-testid="stub-deal-quotes"');
+    expect(html).toContain(`data-initial-quote-id="${QUOTE_ID}"`);
     expect(html).not.toContain('Hỏi Dy');
+  });
+
+  it('passes empty initialQuoteId to DealQuotes when opening quotes tab without ?quote search param', () => {
+    state.search = { tab: 'quotes' };
+    state.client.setQueryData(['org', 'get'], { role: 'owner', members: [{ userId: USER_ID, displayName: 'Minh Sales', email: 'minh@example.com' }] });
+    state.client.setQueryData(['crm', 'pipeline', 'stages', {}], stages);
+    state.client.setQueryData(['crm', 'deals', 'get', { dealId: DEAL_ID }], sampleDeal);
+    state.client.setQueryData(['crm', 'deals', 'timeline', { dealId: DEAL_ID, filter: 'all', limit: 25 }], sampleTimeline);
+    state.client.setQueryData(['crm', 'deals', 'conversations', { dealId: DEAL_ID }], []);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <DealDetailPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(html).toContain('data-testid="stub-deal-quotes"');
+    expect(html).toContain('data-initial-quote-id=""');
   });
 
   it('filters timeline items client-side when clicking the Apollo Việc cần làm pill', async () => {

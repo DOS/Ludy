@@ -40,11 +40,11 @@ export interface PillQuickTag {
   readonly prefix: string;
 }
 
-export const PILL_QUICK_TAGS: readonly PillQuickTag[] = [
-  { id: 'decision', elementId: 'pill-tag-decision', label: 'Quyết định', prefix: '[Quyết định] ' },
-  { id: 'action', elementId: 'pill-tag-action', label: 'Việc cần làm', prefix: '[Việc cần làm] ' },
-  { id: 'question', elementId: 'pill-tag-question', label: 'Câu hỏi', prefix: '[Câu hỏi] ' },
-];
+export const PILL_QUICK_TAGS: readonly PillQuickTag[] = Object.freeze([
+  Object.freeze({ id: 'decision', elementId: 'pill-tag-decision', label: 'Quyết định', prefix: '[Quyết định] ' }),
+  Object.freeze({ id: 'action', elementId: 'pill-tag-action', label: 'Việc cần làm', prefix: '[Việc cần làm] ' }),
+  Object.freeze({ id: 'question', elementId: 'pill-tag-question', label: 'Câu hỏi', prefix: '[Câu hỏi] ' }),
+]);
 
 export const PILL_STOP_LABEL = 'Dừng ghi';
 export const PILL_STOPPING_LABEL = 'Đang dừng...';
@@ -61,38 +61,79 @@ export const PILL_NOTE_SAVE_LABEL = 'Lưu';
 export const PILL_NOTE_SAVING_LABEL = 'Đang lưu...';
 export const PILL_NOTE_FAILED_TEXT = 'Chưa lưu được ghi chú, thử lại sau.';
 
-const PILL_CONTROL_AND_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
+const MAX_PILL_SECONDS = 359_999;
+const MAX_PILL_ELAPSED_MS = MAX_PILL_SECONDS * 1000;
+const PILL_LINE_SEPARATOR_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
+const PILL_INVISIBLE_AND_CONTROL_RE =
+  /[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
+
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += raw[i]!;
+  }
+  return out;
+}
+
+function normalizePillDraft(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return stripLoneSurrogates(value)
+    .replace(PILL_LINE_SEPARATOR_RE, ' ')
+    .replace(PILL_INVISIBLE_AND_CONTROL_RE, '')
+    .normalize('NFC');
+}
 
 function sanitizeElapsedMs(elapsedMs: number): number {
-  return typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return 0;
+  return Math.min(elapsedMs, MAX_PILL_ELAPSED_MS);
 }
 
-/** Strips ASCII/C1 control characters and Unicode bidi override/isolate controls, then trims surrounding whitespace. */
-export function sanitizePillText(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return value.replace(PILL_CONTROL_AND_BIDI_RE, '').trim();
+function sanitizeElapsedSeconds(elapsedSeconds: number): number {
+  if (typeof elapsedSeconds !== 'number' || !Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0) return 0;
+  return Math.min(Math.floor(elapsedSeconds), MAX_PILL_SECONDS);
 }
 
-export function formatPillClock(elapsedMs: number): string {
-  const total = Math.floor(sanitizeElapsedMs(elapsedMs) / 1000);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
+function formatPillSeconds(totalSeconds: number): string {
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
   const two = (n: number) => String(n).padStart(2, '0');
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
 }
 
+/** Strips lone surrogates, control/bidi/zero-width/format/tag/invisible chars, converts line separators to spaces, normalizes to NFC, and collapses whitespace. */
+export function sanitizePillText(value: unknown): string {
+  return normalizePillDraft(value).replace(/\s+/g, ' ').trim();
+}
+
+export function formatPillClock(elapsedMs: number): string {
+  return formatPillSeconds(Math.floor(sanitizeElapsedMs(elapsedMs) / 1000));
+}
+
 /** Formats a captured note anchor in seconds into a compact [mm:ss] (or [h:mm:ss]) badge string. */
 export function formatPillFrozenTimestamp(elapsedSeconds: number): string {
-  const safeSeconds = Number.isFinite(elapsedSeconds) && elapsedSeconds > 0 ? Math.floor(elapsedSeconds) : 0;
-  return `[${formatPillClock(safeSeconds * 1000)}]`;
+  return `[${formatPillSeconds(sanitizeElapsedSeconds(elapsedSeconds))}]`;
 }
 
 const LEADING_QUICK_TAG_RE = /^\s*\[(Quyết định|Việc cần làm|Câu hỏi)\](?:\s+|$)/;
 
 /** Detects which quick-tag prefix currently leads a note draft, if any. */
 export function detectPillQuickTagId(value: string): PillQuickTagId | null {
-  const match = LEADING_QUICK_TAG_RE.exec(value);
+  const normalized = normalizePillDraft(value);
+  if (!normalized) return null;
+  const match = LEADING_QUICK_TAG_RE.exec(normalized);
   if (!match) return null;
   const label = match[1];
   const found = PILL_QUICK_TAGS.find((tag) => tag.label === label);
@@ -101,8 +142,10 @@ export function detectPillQuickTagId(value: string): PillQuickTagId | null {
 
 /** Prepends a quick-tag prefix cleanly, replacing any existing leading quick-tag prefix instead of stacking duplicates. */
 export function applyPillQuickTagPrefix(currentValue: string, tagPrefix: string): string {
-  const stripped = currentValue.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
-  return `${tagPrefix}${stripped}`;
+  const safePrefix = normalizePillDraft(tagPrefix);
+  const normalized = normalizePillDraft(currentValue);
+  const stripped = normalized.replace(LEADING_QUICK_TAG_RE, '').replace(/^\s+/, '');
+  return `${safePrefix}${stripped}`;
 }
 
 /** Maps quantized App + Mic audio health and pause state to compact Vietnamese pill badges and accessible labels (#9839). */
@@ -115,7 +158,7 @@ export function formatPillAudioHealth(
   mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused' | 'off'; text: string; ariaLabel: string };
   containerAriaLabel: string;
 } {
-  if (!health) {
+  if (typeof health !== 'object' || health === null || Array.isArray(health)) {
     return {
       visible: false,
       app: { visible: false, state: 'off', text: '', ariaLabel: '' },
@@ -124,30 +167,34 @@ export function formatPillAudioHealth(
     };
   }
 
+  const isPausedState = paused === true;
+  const appState = health.app === 'active' || health.app === 'silent' ? health.app : 'off';
   let app: { visible: boolean; state: 'active' | 'silent' | 'paused' | 'off'; text: string; ariaLabel: string };
-  if (health.app === 'off') {
+  if (appState === 'off') {
     app = { visible: false, state: 'off', text: '', ariaLabel: '' };
-  } else if (paused) {
+  } else if (isPausedState) {
     app = { visible: true, state: 'paused', text: 'Ứng dụng: Tạm dừng', ariaLabel: 'Âm thanh ứng dụng: Đang tạm dừng' };
-  } else if (health.app === 'silent') {
+  } else if (appState === 'silent') {
     app = { visible: true, state: 'silent', text: 'Ứng dụng: Im lặng', ariaLabel: 'Âm thanh ứng dụng: Im lặng' };
   } else {
     app = { visible: true, state: 'active', text: 'Ứng dụng: Đang thu', ariaLabel: 'Âm thanh ứng dụng: Đang thu' };
   }
 
+  const micState =
+    health.mic === 'active' || health.mic === 'silent' || health.mic === 'missing' ? health.mic : 'off';
   let mic: { visible: boolean; state: 'active' | 'silent' | 'missing' | 'paused' | 'off'; text: string; ariaLabel: string };
-  if (health.mic === 'off') {
+  if (micState === 'off') {
     mic = { visible: false, state: 'off', text: '', ariaLabel: '' };
-  } else if (health.mic === 'missing') {
+  } else if (micState === 'missing') {
     mic = {
       visible: true,
       state: 'missing',
       text: 'Micro: Chưa cấp quyền',
       ariaLabel: 'Micro: Chưa cấp quyền hoặc không khả dụng',
     };
-  } else if (paused) {
+  } else if (isPausedState) {
     mic = { visible: true, state: 'paused', text: 'Micro: Tạm dừng', ariaLabel: 'Micro: Đang tạm dừng' };
-  } else if (health.mic === 'silent') {
+  } else if (micState === 'silent') {
     mic = { visible: true, state: 'silent', text: 'Micro: Im lặng', ariaLabel: 'Micro: Im lặng' };
   } else {
     mic = { visible: true, state: 'active', text: 'Micro: Đang thu', ariaLabel: 'Micro: Đang thu' };
@@ -246,9 +293,18 @@ export function bootPillUi(): void {
   let lastAudioHealth: PillAudioHealth | null = null;
   let lastAudioHealthKey: string | null = null;
 
-  const currentElapsedSeconds = (): number => {
-    const safeMs = Number.isFinite(lastElapsedMs) && lastElapsedMs > 0 ? lastElapsedMs : 0;
-    return Math.floor(safeMs / 1000);
+  const currentElapsedSeconds = (): number => Math.floor(sanitizeElapsedMs(lastElapsedMs) / 1000);
+
+  const bindDomListener = <K extends keyof HTMLElementEventMap>(
+    target: HTMLElement | null | undefined,
+    type: K,
+    listener: (ev: HTMLElementEventMap[K]) => void,
+  ) => {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    target.addEventListener(type, listener);
+    unsubscribers.push(() => {
+      target.removeEventListener?.(type, listener);
+    });
   };
 
   const syncControls = () => {
@@ -405,7 +461,8 @@ export function bootPillUi(): void {
 
   const render = (state: PillViewPayload | null) => {
     if (disposed || typeof state !== 'object' || state === null) return;
-    const nextMeetingId = typeof state.meetingId === 'string' ? state.meetingId : currentMeetingId;
+    const normalizedMeetingId = sanitizePillText(state.meetingId);
+    const nextMeetingId = normalizedMeetingId.length > 0 ? normalizedMeetingId : currentMeetingId;
     const meetingChanged = currentMeetingId !== null && nextMeetingId !== null && nextMeetingId !== currentMeetingId;
     if (nextMeetingId !== null) currentMeetingId = nextMeetingId;
     if (meetingChanged) {
@@ -434,7 +491,10 @@ export function bootPillUi(): void {
     if (!togglingPause) {
       isPaused = state.paused === true;
     }
-    lastAudioHealth = state.audioHealth ?? null;
+    lastAudioHealth =
+      typeof state.audioHealth === 'object' && state.audioHealth !== null && !Array.isArray(state.audioHealth)
+        ? state.audioHealth
+        : null;
     syncControls();
     syncPauseUi();
     const titleText = sanitizePillText(state.title) || 'Đang ghi cuộc họp';
@@ -554,7 +614,7 @@ export function bootPillUi(): void {
       });
   };
 
-  bookmarkBtn?.addEventListener('click', () => {
+  bindDomListener(bookmarkBtn, 'click', () => {
     const bookmark = bridge.pillBookmark;
     if (disposed || !bookmark || bookmarking || stopping) return;
     clearLocalNoteStatus();
@@ -646,14 +706,14 @@ export function bootPillUi(): void {
     );
   };
 
-  noteToggleBtn?.addEventListener('click', () => {
+  bindDomListener(noteToggleBtn, 'click', () => {
     if (disposed || stopping) return;
     const next = !notesExpanded;
     requestExpand(next, next ? 'input' : 'toggle');
   });
 
-  noteInputEl?.addEventListener('input', () => {
-    if (disposed || stopping) return;
+  bindDomListener(noteInputEl, 'input', () => {
+    if (disposed || stopping || !noteInputEl) return;
     clearLocalNoteStatus();
     const hasDraft = sanitizePillText(noteInputEl.value).length > 0;
     if (hasDraft && capturedNoteSeconds === null) {
@@ -665,7 +725,7 @@ export function bootPillUi(): void {
   });
 
   for (const { tag, el } of tagButtons) {
-    el?.addEventListener('click', () => {
+    bindDomListener(el, 'click', () => {
       if (disposed || !noteInputEl || savingNote || stopping) return;
       clearLocalNoteStatus();
       if (capturedNoteSeconds === null) capturedNoteSeconds = currentElapsedSeconds();
@@ -675,7 +735,7 @@ export function bootPillUi(): void {
       const end = noteInputEl.value.length;
       noteInputEl.setSelectionRange?.(end, end);
     });
-    el?.addEventListener('keydown', (ev: KeyboardEvent) => {
+    bindDomListener(el, 'keydown', (ev: KeyboardEvent) => {
       if (disposed || isImeComposing(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
@@ -684,7 +744,7 @@ export function bootPillUi(): void {
     });
   }
 
-  noteInputEl?.addEventListener('keydown', (ev: KeyboardEvent) => {
+  bindDomListener(noteInputEl, 'keydown', (ev: KeyboardEvent) => {
     if (disposed || isImeComposing(ev)) return;
     if (ev.key === 'Enter') {
       ev.preventDefault();
@@ -696,12 +756,12 @@ export function bootPillUi(): void {
     }
   });
 
-  noteSaveBtn?.addEventListener('click', () => {
+  bindDomListener(noteSaveBtn, 'click', () => {
     submitQuickNote();
   });
 
-  pauseBtn?.addEventListener('click', () => {
-    if (disposed || togglingPause || stopping) return;
+  bindDomListener(pauseBtn, 'click', () => {
+    if (disposed || !pauseBtn || togglingPause || stopping) return;
     const resuming = isPaused;
     const pauseAction = resuming ? bridge.pillResume : bridge.pillPause;
     if (!pauseAction) return;
@@ -725,7 +785,7 @@ export function bootPillUi(): void {
       });
   });
 
-  stopBtn.addEventListener('click', () => {
+  bindDomListener(stopBtn, 'click', () => {
     if (disposed || stopping) return;
     const reqGen = meetingGen;
     stopping = true;
@@ -741,7 +801,7 @@ export function bootPillUi(): void {
     });
   });
 
-  detachBtn.addEventListener('click', () => {
+  bindDomListener(detachBtn, 'click', () => {
     if (disposed || detaching || stopping) return;
     const reqGen = meetingGen;
     detaching = true;
@@ -768,7 +828,7 @@ export function bootPillUi(): void {
       });
   });
 
-  macSettingsBtn?.addEventListener('click', () => {
+  bindDomListener(macSettingsBtn, 'click', () => {
     if (disposed || openingMacSettings || stopping) return;
     const openMacAudioSettings = bridge.openMacAudioSettings;
     if (!openMacAudioSettings) return;

@@ -282,6 +282,7 @@ function makePortalLinkList(): ProjectPortalLinkListResult {
         projectId: PROJECT_1,
         label: 'Cổng Khách Hàng A',
         brand: null,
+        wikiNotebookId: null,
         allowedEmails: [],
         allowClientFeedback: true,
         showDueDate: true,
