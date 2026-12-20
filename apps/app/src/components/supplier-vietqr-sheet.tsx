@@ -20,8 +20,8 @@ import { CardSkeleton, CodeText, MoneyText, PeekSheet } from './ui.tsx';
 type BlockedKind = 'hold' | 'unsupported_bank' | 'currency';
 
 type StepUpPending =
-  | { kind: 'load'; paymentId: string; reexport: boolean }
-  | { kind: 'handover'; paymentId: string; reexport: boolean };
+  | { kind: 'load'; paymentId: string; reexport: boolean; seq: number }
+  | { kind: 'handover'; paymentId: string; reexport: boolean; seq: number };
 
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left';
 
@@ -214,18 +214,30 @@ export function SupplierVietQrSheet({
   const [handoverConfirmed, setHandoverConfirmed] = useState(false);
   const [stepUpPending, setStepUpPending] = useState<StepUpPending | null>(null);
 
+  const activePaymentId = open ? (payment?.id ?? null) : null;
+  const activeCurrency = payment?.currency?.trim().toUpperCase() ?? '';
+
   const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  const activePaymentIdRef = useRef<string | null>(activePaymentId);
   const requestSeqRef = useRef(0);
   const stepUpActiveRef = useRef(false);
+  const stepUpPendingRef = useRef<StepUpPending | null>(null);
+  const returningToSheetRef = useRef(false);
   const lastLoadReexportRef = useRef(false);
   const errorBannerRef = useRef<HTMLDivElement>(null);
   const prevEntityRef = useRef(legalEntityId);
 
+  openRef.current = open;
+  activePaymentIdRef.current = activePaymentId;
   stepUpActiveRef.current = stepUpPending !== null;
+  stepUpPendingRef.current = stepUpPending;
 
   const clearSensitiveState = useCallback(() => {
     requestSeqRef.current += 1;
     stepUpActiveRef.current = false;
+    stepUpPendingRef.current = null;
+    returningToSheetRef.current = false;
     lastLoadReexportRef.current = false;
     setVietQrData(null);
     setLoading(false);
@@ -244,6 +256,11 @@ export function SupplierVietQrSheet({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      openRef.current = false;
+      activePaymentIdRef.current = null;
+      stepUpActiveRef.current = false;
+      stepUpPendingRef.current = null;
+      returningToSheetRef.current = false;
       requestSeqRef.current += 1;
     };
   }, []);
@@ -252,8 +269,12 @@ export function SupplierVietQrSheet({
   useEffect(() => {
     if (prevEntityRef.current !== legalEntityId) {
       prevEntityRef.current = legalEntityId;
+      activePaymentIdRef.current = null;
       clearSensitiveState();
-      if (open) onClose();
+      if (open) {
+        openRef.current = false;
+        onClose();
+      }
     }
   }, [legalEntityId, open, onClose, clearSensitiveState]);
 
@@ -276,8 +297,11 @@ export function SupplierVietQrSheet({
     } catch (error) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
       if (isStepUpRequired(error)) {
+        const pending: StepUpPending = { kind: 'load', paymentId, reexport, seq };
+        returningToSheetRef.current = false;
         stepUpActiveRef.current = true;
-        setStepUpPending({ kind: 'load', paymentId, reexport });
+        stepUpPendingRef.current = pending;
+        setStepUpPending(pending);
         return;
       }
       if (errorCodeOf(error) === 'SUPPLIER_PAYMENT_ALREADY_EXPORTED') {
@@ -318,8 +342,11 @@ export function SupplierVietQrSheet({
     } catch (error) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
       if (isStepUpRequired(error)) {
+        const pending: StepUpPending = { kind: 'handover', paymentId, reexport, seq };
+        returningToSheetRef.current = false;
         stepUpActiveRef.current = true;
-        setStepUpPending({ kind: 'handover', paymentId, reexport });
+        stepUpPendingRef.current = pending;
+        setStepUpPending(pending);
         return;
       }
       if (errorCodeOf(error) === 'SUPPLIER_PAYMENT_ALREADY_EXPORTED') {
@@ -352,8 +379,6 @@ export function SupplierVietQrSheet({
   }, []);
 
   // Load VietQR imperatively when opened for a payment; clear sensitive state immediately on close or payment switch.
-  const activePaymentId = open ? (payment?.id ?? null) : null;
-  const activeCurrency = payment?.currency?.trim().toUpperCase() ?? '';
   useEffect(() => {
     if (!open || !activePaymentId) {
       clearSensitiveState();
@@ -375,14 +400,16 @@ export function SupplierVietQrSheet({
   }, [hasAlert, open, stepUpPending]);
 
   const handleClose = useCallback(() => {
+    openRef.current = false;
+    activePaymentIdRef.current = null;
     clearSensitiveState();
     onClose();
   }, [clearSensitiveState, onClose]);
 
-  const sheetFinalFocus = useMemo<ComponentProps<typeof PeekSheet>['finalFocus']>(() => {
-    if (finalFocus === undefined) return undefined;
+  const sheetFinalFocus = useMemo<NonNullable<ComponentProps<typeof PeekSheet>['finalFocus']>>(() => {
     return (closeType) => {
       if (stepUpActiveRef.current) return false;
+      if (finalFocus === undefined) return true;
       if (typeof finalFocus === 'function') return finalFocus(closeType);
       if (typeof finalFocus === 'object' && finalFocus !== null && 'current' in finalFocus) {
         return finalFocus.current ?? true;
@@ -391,10 +418,22 @@ export function SupplierVietQrSheet({
     };
   }, [finalFocus]);
 
-  const qr = useMemo(() => (vietQrData?.qrPayload ? safeQrSvgPath(vietQrData.qrPayload) : null), [vietQrData?.qrPayload]);
+  const stepUpReturnFocus = useCallback(
+    () => (returningToSheetRef.current ? false : (returnFocus?.() ?? null)),
+    [returnFocus],
+  );
+
+  // Gate QR & sensitive bank rendering strictly to the currently selected payment to eliminate any 1-frame flash on switch.
+  const currentVietQrData =
+    open && payment !== null && vietQrData !== null && vietQrData.paymentId === payment.id ? vietQrData : null;
+
+  const qr = useMemo(
+    () => (currentVietQrData?.qrPayload ? safeQrSvgPath(currentVietQrData.qrPayload) : null),
+    [currentVietQrData?.qrPayload],
+  );
 
   const sheetOpen = open && stepUpPending === null;
-  const displaySupplier = vietQrData?.supplierName || supplierName || payment?.partyId || '';
+  const displaySupplier = currentVietQrData?.supplierName?.trim() || supplierName.trim() || t('supplierLabel');
   const exportedAtDisplay = reexportPrompt?.exportedAt ?? payment?.exportedAt ?? null;
 
   const actions = (
@@ -402,20 +441,20 @@ export function SupplierVietQrSheet({
       <Button
         type="button"
         variant="outline"
-        className="h-auto min-h-11 whitespace-normal py-2"
+        className="h-auto min-h-11 max-w-full whitespace-normal py-2"
         onClick={handleClose}
         data-testid="supplier-vietqr-close"
       >
         {t('close')}
       </Button>
-      {vietQrData && !handoverConfirmed && (
+      {currentVietQrData && !handoverConfirmed && (
         <Button
           type="button"
-          className="h-auto min-h-11 whitespace-normal py-2 text-center"
+          className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-center"
           loading={handoverPending}
           disabled={handoverPending}
           onClick={() => {
-            void runConfirmHandover(vietQrData.paymentId, reexportConfirmed);
+            void runConfirmHandover(currentVietQrData.paymentId, reexportConfirmed);
           }}
           data-testid="supplier-vietqr-confirm-handover"
         >
@@ -438,20 +477,20 @@ export function SupplierVietQrSheet({
             <Badge variant="outline" className={WRAP_BADGE_CLASS}>
               {t('badgeNonCustodial')}
             </Badge>
-            {vietQrData?.invoiceNumber && (
+            {currentVietQrData?.invoiceNumber && (
               <Badge variant="secondary" className={WRAP_BADGE_CLASS} data-testid="supplier-vietqr-invoice-badge">
-                {t('badgeInvoice', { number: vietQrData.invoiceNumber })}
+                {t('badgeInvoice', { number: currentVietQrData.invoiceNumber })}
               </Badge>
             )}
-            {vietQrData?.dueDate && (
+            {currentVietQrData?.dueDate && (
               <Badge variant="secondary" className={WRAP_BADGE_CLASS} data-testid="supplier-vietqr-due-badge">
-                {t('badgeDueDate', { date: f.date(vietQrData.dueDate) })}
+                {t('badgeDueDate', { date: f.date(currentVietQrData.dueDate) })}
               </Badge>
             )}
           </>
         }
         actions={actions}
-        {...(sheetFinalFocus === undefined ? {} : { finalFocus: sheetFinalFocus })}
+        finalFocus={sheetFinalFocus}
         data-testid="supplier-vietqr-sheet"
       >
         {loading && (
@@ -474,7 +513,7 @@ export function SupplierVietQrSheet({
                   <Button
                     type="button"
                     variant="outline"
-                    className="h-auto min-h-11 whitespace-normal py-2"
+                    className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                     onClick={() => {
                       void loadVietQr(payment.id, true);
                     }}
@@ -547,7 +586,7 @@ export function SupplierVietQrSheet({
           </div>
         )}
 
-        {vietQrData && (
+        {currentVietQrData && (
           <div className="space-y-4" data-testid="supplier-vietqr-body">
             <div className="flex flex-col items-center gap-3 rounded-xl border border-border bg-muted/20 p-4">
               {qr?.ok ? (
@@ -572,7 +611,7 @@ export function SupplierVietQrSheet({
               <div className="text-center">
                 <p className="text-xs text-muted-foreground">{t('amountLabel')}</p>
                 <MoneyText className="text-xl font-semibold text-foreground" data-testid="supplier-vietqr-amount">
-                  {f.money(vietQrData.amount, vietQrData.currency)}
+                  {f.money(currentVietQrData.amount, currentVietQrData.currency)}
                 </MoneyText>
               </div>
             </div>
@@ -581,29 +620,29 @@ export function SupplierVietQrSheet({
               <div className="min-w-0">
                 <dt className="text-xs text-muted-foreground">{t('supplierLabel')}</dt>
                 <dd className="break-words font-medium text-foreground" data-testid="supplier-vietqr-supplier">
-                  {vietQrData.supplierName}
+                  {displaySupplier}
                 </dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-xs text-muted-foreground">{t('bankLabel')}</dt>
                 <dd className="break-words font-medium text-foreground" data-testid="supplier-vietqr-bank">
-                  {vietQrData.bankName}{' '}
+                  {currentVietQrData.bankName}{' '}
                   <span className="text-xs font-normal text-muted-foreground">
-                    ({t('bankBinLabel')}: {vietQrData.bankBin})
+                    ({t('bankBinLabel')}: {currentVietQrData.bankBin})
                   </span>
                 </dd>
               </div>
               <div className="min-w-0 sm:col-span-2">
                 <dt className="text-xs text-muted-foreground">{t('holderLabel')}</dt>
                 <dd className="break-words font-medium text-foreground" data-testid="supplier-vietqr-holder">
-                  {vietQrData.accountHolder}
+                  {currentVietQrData.accountHolder}
                 </dd>
               </div>
             </dl>
 
             <VietQrCopyRow
               label={t('accountLabel')}
-              value={vietQrData.accountNumber}
+              value={currentVietQrData.accountNumber}
               copyLabel={t('copy')}
               copiedLabel={t('copied')}
               copyFailedLabel={t('copyFailed')}
@@ -614,7 +653,7 @@ export function SupplierVietQrSheet({
 
             <VietQrCopyRow
               label={t('memoLabel')}
-              value={vietQrData.memo}
+              value={currentVietQrData.memo}
               copyLabel={t('copy')}
               copiedLabel={t('copied')}
               copyFailedLabel={t('copyFailed')}
@@ -644,11 +683,11 @@ export function SupplierVietQrSheet({
                     <Button
                       type="button"
                       variant="outline"
-                      className="h-auto min-h-11 whitespace-normal py-2"
+                      className="h-auto min-h-11 max-w-full whitespace-normal py-2"
                       loading={handoverPending}
                       disabled={handoverPending}
                       onClick={() => {
-                        void runConfirmHandover(vietQrData.paymentId, true);
+                        void runConfirmHandover(currentVietQrData.paymentId, true);
                       }}
                       data-testid="supplier-vietqr-handover-reexport-confirm"
                     >
@@ -673,12 +712,23 @@ export function SupplierVietQrSheet({
       <StepUpDialog
         open={stepUpPending !== null}
         action={stepUpPending?.kind === 'handover' ? t('stepUpHandover') : t('stepUpLoad')}
-        {...(returnFocus === undefined ? {} : { returnFocus })}
+        returnFocus={stepUpReturnFocus}
         onVerified={async () => {
           const pending = stepUpPending;
+          if (
+            !mountedRef.current ||
+            !openRef.current ||
+            !pending ||
+            stepUpPendingRef.current?.seq !== pending.seq ||
+            requestSeqRef.current !== pending.seq ||
+            activePaymentIdRef.current !== pending.paymentId
+          ) {
+            return;
+          }
+          returningToSheetRef.current = true;
           stepUpActiveRef.current = false;
+          stepUpPendingRef.current = null;
           setStepUpPending(null);
-          if (!pending) return;
           if (pending.kind === 'handover') {
             await runConfirmHandover(pending.paymentId, pending.reexport);
           } else {
@@ -687,9 +737,12 @@ export function SupplierVietQrSheet({
         }}
         onCancel={() => {
           const pending = stepUpPending;
+          if (!pending || stepUpPendingRef.current?.seq !== pending.seq) return;
+          returningToSheetRef.current = pending.kind === 'handover';
           stepUpActiveRef.current = false;
+          stepUpPendingRef.current = null;
           setStepUpPending(null);
-          if (pending?.kind === 'load') {
+          if (pending.kind === 'load') {
             handleClose();
           }
         }}

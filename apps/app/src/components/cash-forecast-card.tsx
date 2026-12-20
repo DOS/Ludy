@@ -4,7 +4,7 @@
 // expenses and monthly payroll/statutory insurance breakdowns, derived tax estimates (VAT/CIT/FCT), what the figures leave out (less of it once covered automatically or entered manually, #5326), and the dates
 // they are estimated from. Every figure comes from the books (finance.cash_forecast, decided by code); the coworker's read-only note on the low point is hidden when AI is off, over budget, or refused.
 // Nothing here is a promise or an advice: the card says it is a forecast. The daily balance is drawn as a line under the low point (cash-forecast-line.tsx, #6194).
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
@@ -41,9 +41,47 @@ const WRAPPING_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left';
 const DEEP_LINK_BUTTON_CLASS = 'h-auto min-h-11 max-w-full whitespace-normal py-2 text-left';
 const RECURRING_PREVIEW_LIMIT = 6;
 
-// The coworker's note: nothing at all unless it came back used. `version` is when the figures on screen were read: the note is asked again whenever they are, so it never sits beside figures it was not written from
-// (the server keeps a note by its facts, so asking again over unchanged figures costs no model call).
-function Explanation({ legalEntityId, version, includeTaxEstimates }: { legalEntityId: string; version: number; includeTaxEstimates: boolean }) {
+// Deterministic fingerprint of the forecast facts sent to `cashForecastFacts` (#10782): unchanged 60s polls keep the
+// exact same queryKey on `financeCashForecast.explain`, avoiding redundant `finance.cash_forecast` DB executions.
+export function cashForecastExplainFingerprint(data: CashForecast): string {
+  return JSON.stringify({
+    asOf: data.asOf,
+    openingCash: data.openingCash,
+    low: { date: data.low.date, balance: data.low.balance },
+    checkpoints: data.checkpoints.map((c) => ({
+      days: c.days,
+      date: c.date,
+      balance: c.balance,
+      receipts: c.receipts,
+      payments: c.payments,
+    })),
+    topItems: data.topItems.map((i) => ({
+      kind: i.kind,
+      date: i.date,
+      amount: i.amount,
+      ...(i.estimated !== undefined ? { estimated: i.estimated } : {}),
+    })),
+    overdueReceiptsNotCounted: data.overdueReceiptsNotCounted,
+    unlinkedReceivablesNotCounted: data.unlinkedReceivablesNotCounted,
+    notIncluded: data.notIncluded,
+    cashDipAlert: data.cashDipAlert
+      ? {
+          date: data.cashDipAlert.date,
+          shortfall: data.cashDipAlert.shortfall,
+          obligations: {
+            payroll: data.cashDipAlert.obligations.payroll,
+            tax: data.cashDipAlert.obligations.tax,
+            total: data.cashDipAlert.obligations.total,
+          },
+        }
+      : null,
+    truncated: data.truncated,
+  });
+}
+
+// The coworker's note: nothing at all unless it came back used. `version` is the deterministic fingerprint of the
+// forecast facts on screen: the note is asked again only when those figures change, never on unchanged 60s polls.
+function Explanation({ legalEntityId, version, includeTaxEstimates }: { legalEntityId: string; version: string; includeTaxEstimates: boolean }) {
   const t = useTranslations('financeCashForecast');
   const lang = useLocale() === 'en' ? 'en' : 'vi';
   const base = orpc.financeCashForecast.explain.queryOptions({ input: { legalEntityId, lang, includeTaxEstimates } });
@@ -64,7 +102,8 @@ function CashDipBanner({ alert, slug }: { alert: CashForecastCashDipAlert; slug?
   const f = useFormat();
   const org = useQuery(orpc.org.get.queryOptions());
   // SupplierPayablePanel (#supplier-payable on /$slug/vendors) is only shown to owners and admins (vendors.tsx).
-  const canManagePayables = org.data === undefined || org.data.role === 'owner' || org.data.role === 'admin';
+  // Fail closed while org role is loading or on error so non-managers never see the manager-only AP link.
+  const canManagePayables = org.data?.role === 'owner' || org.data?.role === 'admin';
   const hasObligations = !isZero(alert.obligations.total);
   const hasPayroll = !isZero(alert.obligations.payroll);
   const hasTax = !isZero(alert.obligations.tax);
@@ -286,7 +325,7 @@ export function CashForecastView({
   onToggleTaxEstimates,
 }: {
   data: CashForecast;
-  version: number;
+  version?: string | undefined;
   slug?: string | undefined;
   includeTaxEstimates?: boolean | undefined;
   onToggleTaxEstimates?: (() => void) | undefined;
@@ -294,6 +333,7 @@ export function CashForecastView({
   const t = useTranslations('financeCashForecast');
   const obligations = useTranslations('taxCalendar.obligations');
   const f = useFormat();
+  const explainVersion = useMemo(() => version ?? cashForecastExplainFingerprint(data), [data, version]);
   const negative = isNegative(data.low.balance);
   const left = data.notIncluded.map((key) => t(`notIncluded.${key}`)).join(', ');
   const showTaxSection = data.taxEstimates.length > 0 || !includeTaxEstimates;
@@ -353,7 +393,7 @@ export function CashForecastView({
             </TableBody>
           </Table>
         </div>
-        <Explanation legalEntityId={data.legalEntityId} version={version} includeTaxEstimates={includeTaxEstimates} />
+        <Explanation legalEntityId={data.legalEntityId} version={explainVersion} includeTaxEstimates={includeTaxEstimates} />
         <RecurringExpensesSection key={data.legalEntityId} items={recurringExpenses} truncated={data.truncated} />
         <PayrollEstimateSection estimate={data.payrollEstimate} truncated={data.truncated} />
         {showTaxSection && (
@@ -435,6 +475,10 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
   const [includeTaxEstimates, setIncludeTaxEstimates] = useState(true);
   const input = legalEntityId ? { legalEntityId, includeTaxEstimates } : { includeTaxEstimates };
   const query = useQuery({ ...orpc.financeCashForecast.get.queryOptions({ input }), enabled: ready, refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS) });
+  const explainFingerprint = useMemo(
+    () => (query.data && !query.data.empty ? cashForecastExplainFingerprint(query.data) : ''),
+    [query.data],
+  );
   if (query.isError) {
     return (
       <section className="mt-8">
@@ -446,7 +490,7 @@ export function CashForecastCard({ slug, legalEntityId, ready }: { slug?: string
   return (
     <CashForecastView
       data={query.data}
-      version={query.dataUpdatedAt}
+      version={explainFingerprint}
       slug={slug}
       includeTaxEstimates={includeTaxEstimates}
       onToggleTaxEstimates={() => setIncludeTaxEstimates((on) => !on)}
