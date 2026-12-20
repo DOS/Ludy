@@ -997,7 +997,7 @@ describe('DraftWordReplaceModal hardening (#10488)', () => {
     runtimeHarness.boundUserId = USER_1;
     capturedReplaceOnErr?.(err401);
     expect(runtimeHarness.reportKernelError).toHaveBeenCalledTimes(2);
-    replaceDeferred.resolve({ ok: false, reason: 'server' });
+    replaceDeferred.resolve({ ok: false, reason: 'offline' });
     await flushMicrotasks();
     tree = driver.flush();
 
