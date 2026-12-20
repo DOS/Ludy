@@ -15,8 +15,14 @@ import { purgeOpsBranchCostQueries } from './branch-coverage-model.ts';
 import { HrOpsPulseSection } from './HrOpsPulseSection.tsx';
 import { HrPayrollCloseSection } from './HrPayrollCloseSection.tsx';
 import { HrRecruitingSection } from './HrRecruitingSection.tsx';
-import { canOpenHrOpsSubTab, type HrOpsPill } from './ops-pulse-model.ts';
+import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
+import {
+  canOpenHrOpsSubTab,
+  hrOpsActionFeedScopeKey,
+  type HrOpsPill,
+} from './ops-pulse-model.ts';
 import { purgePayrollCloseQueries } from './payroll-close-model.ts';
+import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
 
 export interface HrOpsSectionRenderProps {
   serverUrl: string;
@@ -119,6 +125,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   useEffect(() => {
     if (!canAccessOps || !isActiveTab) {
       purgePayrollCloseQueries(qc);
+      purgeStaffExpenseApprovalQueries(qc);
     }
   }, [canAccessOps, isActiveTab, qc]);
 
@@ -142,6 +149,7 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
   function handleSelectPill(next: HrOpsPill) {
     if (activePill === 'pulse' && next !== 'pulse') {
       purgeOpsBranchCostQueries(qc);
+      purgeStaffExpenseApprovalQueries(qc);
     }
     if (activePill === 'payroll-close' && next !== 'payroll-close') {
       purgePayrollCloseQueries(qc);
@@ -176,6 +184,23 @@ export function HrOpsCommandView(props: HrOpsCommandViewProps) {
           />
         ))}
       </ScrollView>
+
+      {activePill === 'pulse' ? (
+        <HrStaffExpenseApprovalSection
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          mode="owner"
+          isActive={isActiveTab && activePill === 'pulse'}
+          isReadOnly={isReadOnly}
+          onScopeRevoked={onScopeRevoked}
+          onDecided={() => {
+            void qc.invalidateQueries({ queryKey: hrOpsActionFeedScopeKey(serverUrl, orgSlug) });
+          }}
+        />
+      ) : null}
     </View>
   );
 

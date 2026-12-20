@@ -45,6 +45,12 @@ import {
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatMoney, type Locale } from '../approvals/format.ts';
 import { formatFileSize } from '../capture/validation.ts';
+import type { OrgRole } from '../conversations/model.ts';
+import { HrStaffExpenseSection } from './HrStaffExpenseSection.tsx';
+import {
+  hrSelfStaffExpensesScopeKey,
+  purgeSelfStaffExpenseQueries,
+} from './staff-expense-model.ts';
 import { stepYearMonth, vietnamCurrentMonth, vietnamTodayDate, type HrSelfProfile } from './model.ts';
 import {
   cancelHrSelfBusinessTrip,
@@ -111,6 +117,7 @@ interface HrTripsAdvanceViewProps {
   serverUrl: string;
   orgSlug: string;
   userId: string | null;
+  role?: OrgRole;
   locale: Locale;
   employeeStatus: HrSelfProfile['status'] | null;
   isActiveTab: boolean;
@@ -122,7 +129,7 @@ interface HrTripsAdvanceViewProps {
   blobPort?: ReceiptBlobPort;
 }
 
-type TripsAdvanceSection = 'trips' | 'expenses' | 'advance';
+type TripsAdvanceSection = 'trips' | 'expenses' | 'daily-expenses' | 'advance';
 type QueryError = Error & { reason?: TripsAdvanceFailureReason };
 
 const QUICK_INSTALLMENT_OPTIONS = [1, 2, 3, 6] as const;
@@ -176,6 +183,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     serverUrl,
     orgSlug,
     userId,
+    role = 'member',
     locale,
     employeeStatus,
     isActiveTab,
@@ -192,6 +200,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
 
   const initialToday = vietnamTodayDate();
   const [section, setSection] = useState<TripsAdvanceSection>('trips');
+  const [dailyExpenseRefreshSignal, setDailyExpenseRefreshSignal] = useState(0);
 
   // AppState tracking for biometric Salary Advance auto-lock
   const [appPhase, setAppPhase] = useState<'active' | 'inactive' | 'background'>(() =>
@@ -353,8 +362,9 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
     return () => {
       mountedRef.current = false;
       advanceGate.lock('tab-leave');
+      purgeSelfStaffExpenseQueries(qc);
     };
-  }, [advanceGate]);
+  }, [advanceGate, qc]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -369,23 +379,28 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       setAppPhase(nextPhase);
       if (nextPhase === 'background') {
         advanceGate.lock('app-background');
+        purgeSelfStaffExpenseQueries(qc);
         clearSensitiveAdvanceUiState();
-      } else if (nextPhase === 'inactive' && advanceGate.snapshot().status === 'unlocked') {
-        advanceGate.lock('app-background');
-        clearSensitiveAdvanceUiState();
+      } else if (nextPhase === 'inactive') {
+        purgeSelfStaffExpenseQueries(qc);
+        if (advanceGate.snapshot().status === 'unlocked') {
+          advanceGate.lock('app-background');
+          clearSensitiveAdvanceUiState();
+        }
       }
     });
     return () => subscription.remove();
-  }, [advanceGate, clearSensitiveAdvanceUiState]);
+  }, [advanceGate, qc, clearSensitiveAdvanceUiState]);
 
   useEffect(() => {
     return session.subscribe(() => {
       if (!isTenantScopeCurrent()) {
         advanceGate.lock('session-inactive');
+        purgeSelfStaffExpenseQueries(qc);
         clearSensitiveAdvanceUiState();
       }
     });
-  }, [advanceGate, isTenantScopeCurrent, clearSensitiveAdvanceUiState]);
+  }, [advanceGate, qc, isTenantScopeCurrent, clearSensitiveAdvanceUiState]);
 
   useEffect(() => {
     advanceGate.syncContext({
@@ -419,6 +434,7 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       prevScopeRef.current = currentScope;
       const freshToday = vietnamTodayDate();
       advanceGate.lock('org-switch');
+      purgeSelfStaffExpenseQueries(qc);
       clearSensitiveAdvanceUiState();
       setSection('trips');
       setTripDestination('');
@@ -708,6 +724,9 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       advanceGate.lock('tab-leave');
       clearSensitiveAdvanceUiState();
     }
+    if (section === 'daily-expenses' && next !== 'daily-expenses') {
+      purgeSelfStaffExpenseQueries(qc);
+    }
     setSection(next);
   }
 
@@ -724,6 +743,10 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
       setExpenseError(null);
       setExpenseSuccess(null);
       void expensesQuery.refetch();
+      return;
+    }
+    if (section === 'daily-expenses') {
+      setDailyExpenseRefreshSignal((prev) => prev + 1);
       return;
     }
     if (section === 'advance' && advanceGateUnlocked) {
@@ -759,6 +782,8 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         await qc.invalidateQueries({ queryKey: ['hr', 'trips', serverUrl, orgSlug] });
       } else if (section === 'expenses') {
         await qc.invalidateQueries({ queryKey: ['hr', 'trip-expenses', serverUrl, orgSlug] });
+      } else if (section === 'daily-expenses') {
+        await qc.invalidateQueries({ queryKey: hrSelfStaffExpensesScopeKey(serverUrl, orgSlug) });
       } else if (section === 'advance') {
         if (advanceGate.snapshot().status !== 'unlocked' || advanceGate.snapshot().scopeKey !== callScope) {
           const unlocked = await advanceGate.unlock(
@@ -1268,11 +1293,35 @@ export function HrTripsAdvanceView(props: HrTripsAdvanceViewProps) {
         />
         <ChoiceChip
           accessibilityRole="tab"
+          label={t('hr.staffExpenses.tabLabel')}
+          selected={section === 'daily-expenses'}
+          onPress={() => handleSelectSection('daily-expenses')}
+        />
+        <ChoiceChip
+          accessibilityRole="tab"
           label={t('hr.tripsAdvance.section.advance')}
           selected={section === 'advance'}
           onPress={() => handleSelectSection('advance')}
         />
       </View>
+
+      {section === 'daily-expenses' ? (
+        <HrStaffExpenseSection
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          employeeStatus={employeeStatus}
+          isActive={isActiveTab && section === 'daily-expenses'}
+          isReadOnly={isReadOnly}
+          refreshSignal={dailyExpenseRefreshSignal}
+          onScopeRevoked={onScopeRevoked}
+          onNeedsMfaStepUp={() => setNeedsMfaStepUp(true)}
+          mediaPort={mediaPort}
+          blobPort={blobPort}
+        />
+      ) : null}
 
       {section === 'trips' ? (
         <View style={{ gap: 12 }}>
