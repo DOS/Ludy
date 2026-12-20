@@ -372,7 +372,7 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   // The duration of a piece is the recorder's own running time, so a pause is not counted.
   let banked = 0;
   let paused = false;
-  let activeSince: number | null = safeNow();
+  let activeSince: number | null = null;
   const takeDuration = (): number => {
     const now = safeNow();
     let delta = 0;
@@ -391,6 +391,9 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   let resolveStopped: () => void = () => undefined;
   let stoppedEvent: Promise<void> = Promise.resolve();
   try {
+    // Read the initial timestamp inside the startup guard so a throwing clock stops sender cleanly and returns null.
+    const initialNow = options.now();
+    activeSince = typeof initialNow === 'number' && Number.isFinite(initialNow) ? initialNow : null;
     live.addEventListener('dataavailable', (event: { data?: Blob } | null | undefined) => {
       try {
         if (abandoned) return;
@@ -412,6 +415,8 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     live.start(normalizeTimesliceMs(options.timesliceMs));
   } catch {
     abandoned = true;
+    stoppedSeen = true;
+    resolveStopped();
     void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
     try {
       if (live.state !== 'inactive') live.stop();

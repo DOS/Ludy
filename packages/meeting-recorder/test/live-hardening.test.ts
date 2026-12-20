@@ -539,36 +539,27 @@ describe('startLiveCapture timer bounds, safe clock, and lifecycle guards (#1089
   });
 
   it('guards options.now() against throws and non-finite values on start, pause, resume, and chunks without NaN poisoning', async () => {
-    // Throwing initial clock does not throw or leak sender even when live.start() also throws.
-    const brokenRecorder = makeFakeRecorder();
-    brokenRecorder.start = () => {
-      throw new Error('start failed');
-    };
-    expect(() =>
-      startLiveCapture({
-        enabled: true,
-        makeRecorder: () => brokenRecorder,
-        send: () => Promise.resolve(),
-        now: () => {
-          throw new Error('clock broken at startup');
-        },
-      }),
-    ).not.toThrow();
-    expect(
-      startLiveCapture({
-        enabled: true,
-        makeRecorder: () => brokenRecorder,
-        send: () => Promise.resolve(),
-        now: () => {
-          throw new Error('clock broken at startup');
-        },
-      }),
-    ).toBeNull();
+    // Throwing initial clock is caught cleanly, stops sender without leaking, and returns null.
+    const unusedRecorder = makeFakeRecorder();
+    const throwingSend = vi.fn(() => Promise.resolve());
+    const failedLive = startLiveCapture({
+      enabled: true,
+      makeRecorder: () => unusedRecorder,
+      send: throwingSend,
+      now: () => {
+        throw new Error('clock broken at startup');
+      },
+    });
+    expect(failedLive).toBeNull();
+    expect(unusedRecorder.started).toBeNull();
+    unusedRecorder.emit('dataavailable', { data: blob('ignored') });
+    await tick();
+    expect(throwingSend).not.toHaveBeenCalled();
 
-    // Throwing/NaN initial and mid-capture clock recovers cleanly without poisoning banked duration.
+    // Non-finite initial clock and mid-capture throwing/non-finite clock recover cleanly without poisoning banked duration.
     const recorder = makeFakeRecorder();
     const sent: LivePiece[] = [];
-    let clockMode: 'throw' | 'nan' | 'inf' | 'finite' = 'throw';
+    let clockMode: 'throw' | 'nan' | 'inf' | 'finite' = 'nan';
     let currentTime = 10_000;
     const live = startLiveCapture({
       enabled: true,
