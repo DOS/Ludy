@@ -180,6 +180,10 @@ export function HrActionFeedPanel({
         return t('brief.chuyenCanNearMiss', { count });
       case 'branchCostSpike':
         return t('brief.branchCostSpike', { count });
+      case 'staffExpensePending':
+        return t('brief.staffExpensePending', { count });
+      case 'pettyCashCapWarning':
+        return t('brief.pettyCashCapWarning', { count });
     }
   };
 

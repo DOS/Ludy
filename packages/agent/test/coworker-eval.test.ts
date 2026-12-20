@@ -1520,6 +1520,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrStaffExpenseBrief: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-10: 4 khoản chi (2 chờ duyệt, 2 đã duyệt, 1 chưa thanh toán), phát hiện 1 cảnh báo trùng biên lai, 1 nhóm hạn mức chi phí tháng (1 vượt ngưỡng) và 1 khoản thiếu hóa đơn GTGT.',
+        highlights: [
+          'E1 tại B1 có khoản chi 350.000 đồng bị cảnh báo trùng biên lai.',
+          'B1 đã chi 5.500.000 đồng so với hạn mức 5.000.000 đồng (110,0%).',
+          'E2 tại B1 có khoản chi 450.000 đồng từ ngưỡng 200.000 đồng chưa kèm hóa đơn GTGT.',
+        ],
+        nextActions: [
+          'Quản lý và chủ doanh nghiệp kiểm tra lại chứng từ gốc trước khi phê duyệt và ghi nhận thanh toán.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {

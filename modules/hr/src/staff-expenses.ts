@@ -10,12 +10,16 @@ import {
   HR_STAFF_EXPENSE_DEFAULT_BRANCH_CAP_VND,
   HR_STAFF_EXPENSE_DEFAULT_VAT_THRESHOLD_VND,
   HR_STAFF_EXPENSE_DUPLICATE_REASONS,
+  VOUCHER_COMMAND,
   tableWrite,
+  vietnamToday,
   zHrSelfStaffExpenseDuplicateCheck,
   zHrSelfStaffExpenseList,
   zHrSelfStaffExpenseSubmit,
   zHrSelfStaffExpenseUpdateDraft,
   zHrStaffExpenseApprove,
+  zHrStaffExpenseBriefAsk,
+  zHrStaffExpenseBriefAuditInput,
   zHrStaffExpenseList,
   zHrStaffExpenseOcrAuditInput,
   zHrStaffExpenseOcrAuthorizeInput,
@@ -24,6 +28,8 @@ import {
   zHrStaffExpensePolicyUpsert,
   zHrStaffExpenseRef,
   zHrStaffExpenseReject,
+  zHrStaffExpenseSettlePayroll,
+  zHrStaffExpenseSettleVoucher,
   type HrReceiptAttachmentMeta,
   type HrReceiptOcrAllowedMime,
   type HrSelfStaffExpenseDuplicateCheckResult,
@@ -36,16 +42,20 @@ import {
   type HrStaffExpensePolicyActionResult,
   type HrStaffExpensePolicyListResult,
   type HrStaffExpensePolicyView,
+  type HrStaffExpenseSettlePayrollResult,
+  type HrStaffExpenseSettleVoucherResult,
   type HrStaffExpenseSettlementModeValue,
   type HrStaffExpenseStatusValue,
   type HrStaffExpenseTotals,
   type HrStaffExpenseView,
+  type HrStaffExpenseVoucherType,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   MANAGERS,
   assertLegalEntityAllowed,
+  legalEntityScopeSql,
   lockEmployeeErasure,
   resolveEntity,
   resolveWorkLocation,
@@ -54,7 +64,9 @@ import {
 import { STAFF_ROLES, resolveSelfEmployee, selfNotLinked } from './leave-requests.ts';
 import { hrManifest } from './manifest.ts';
 import { isoDate as iso } from './payroll-dates.ts';
+import { LINE_UPDATE_COLUMNS, lockOvertimeRun, syncEmployeeDraftPayrollStage6b } from './payroll-run.ts';
 import {
+  assertDraftOrNoPayrollRun,
   assertStage6bNotSelfApprover,
   isSoleOwnerOrg,
   isoTimestamp,
@@ -113,7 +125,42 @@ const employeeInactive = () =>
     'Nhân viên đã nghỉ việc hoặc đã bị xóa dữ liệu cá nhân nên không thể gửi hoặc duyệt hoàn ứng',
   );
 
-interface RawPolicyRow {
+const alreadySettled = () =>
+  new DomainError(
+    'HR_STAFF_EXPENSE_ALREADY_SETTLED',
+    409,
+    'Khoản đề nghị hoàn ứng này đã được quyết toán trước đó nên không thể quyết toán lại',
+  );
+
+const financeUnavailable = (reason?: string) =>
+  new DomainError(
+    'HR_STAFF_EXPENSE_FINANCE_UNAVAILABLE',
+    409,
+    'Ứng dụng Tài chính đang tắt hoặc chưa sẵn sàng; không thể tạo đề xuất phiếu chi hoàn ứng',
+    reason ? { reason } : undefined,
+  );
+
+export const STAFF_EXPENSE_SOFT_CAP_WARNING_PCT = 80;
+
+export const STAFF_EXPENSE_CATEGORY_VI_LABELS: Record<HrStaffExpenseCategoryValue, string> = {
+  transport_grab: 'Đi lại / Grab',
+  delivery_courier: 'Giao hàng / chuyển phát',
+  stationery_supplies: 'Văn phòng phẩm / vật tư',
+  client_hospitality: 'Tiếp khách',
+  branch_petty_cash: 'Quỹ lặt vặt chi nhánh',
+  utilities_other: 'Tiện ích / chi phí khác',
+};
+
+export const STAFF_EXPENSE_CATEGORY_EN_LABELS: Record<HrStaffExpenseCategoryValue, string> = {
+  transport_grab: 'Transport / Grab',
+  delivery_courier: 'Delivery / courier',
+  stationery_supplies: 'Stationery / supplies',
+  client_hospitality: 'Client hospitality',
+  branch_petty_cash: 'Branch petty cash',
+  utilities_other: 'Utilities / other',
+};
+
+export interface RawPolicyRow {
   id: string;
   legal_entity_id: string;
   work_location_id: string | null;
@@ -127,7 +174,7 @@ interface RawPolicyRow {
   updated_at: Date | string;
 }
 
-interface RawClaimRow {
+export interface RawClaimRow {
   id: string;
   legal_entity_id: string;
   employee_id: string;
@@ -178,7 +225,7 @@ interface DuplicateCandidate {
   receiptSha256: string | null;
 }
 
-interface DuplicateInfo {
+export interface DuplicateInfo {
   duplicateWarning: boolean;
   duplicateMatchCount: number;
   duplicateReasons: HrStaffExpenseDuplicateReason[];
@@ -260,7 +307,7 @@ function defaultPolicyView(
   };
 }
 
-function resolveEffectivePolicyFromRows(
+export function resolveEffectivePolicyFromRows(
   rows: readonly RawPolicyRow[],
   legalEntityId: string,
   category: HrStaffExpenseCategoryValue,
@@ -302,7 +349,7 @@ function resolveEffectivePolicyFromRows(
   };
 }
 
-async function loadActivePolicyRows(
+export async function loadActivePolicyRows(
   trx: Trx,
   orgId: string,
   legalEntityIds: readonly string[],
@@ -330,7 +377,7 @@ async function loadActivePolicyRows(
   return rows as unknown as RawPolicyRow[];
 }
 
-async function loadCrossTableDuplicateInfos(
+export async function loadCrossTableDuplicateInfos(
   trx: Trx,
   orgId: string,
   targets: readonly DuplicateCandidate[],
@@ -506,7 +553,7 @@ async function readHrReceiptAiGates(ctx: QueryContext): Promise<{
   };
 }
 
-function monthDateRange(ym: string): { start: string; nextStart: string } {
+export function monthDateRange(ym: string): { start: string; nextStart: string } {
   const [yearStr, monthStr] = ym.split('-');
   const year = Number(yearStr);
   const month = Number(monthStr);
@@ -516,6 +563,22 @@ function monthDateRange(ym: string): { start: string; nextStart: string } {
     start: `${ym}-01`,
     nextStart: `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`,
   };
+}
+
+async function loadActiveBranchManagerUserId(
+  trx: Trx,
+  orgId: string,
+  workLocationId: string | null,
+): Promise<string | null> {
+  if (workLocationId === null) return null;
+  const loc = await trx
+    .selectFrom('ludy_hr.work_location')
+    .select(['manager_user_id'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', workLocationId)
+    .where('archived_at', 'is', null)
+    .executeTakeFirst();
+  return loc?.manager_user_id ?? null;
 }
 
 async function resolveActiveHomeLocationId(
@@ -1313,6 +1376,20 @@ export const selfStaffExpenseSubmit = defineCommand({
     );
     const dup = dupMap.get(inserted.id) ?? NO_DUPLICATE_INFO;
 
+    if (inserted.status === 'submitted') {
+      const branchManagerUserId = await loadActiveBranchManagerUserId(
+        ctx.trx,
+        ctx.orgId,
+        workLocationId,
+      );
+      await ctx.emit('hr.approval.waiting', {
+        requestKind: 'staff_expense',
+        requestId: inserted.id,
+        legalEntityId: record.legal_entity_id,
+        ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
+      });
+    }
+
     ctx.audit({
       claimId: inserted.id,
       employeeId: emp.id,
@@ -1508,6 +1585,18 @@ export const selfStaffExpenseUpdateDraft = defineCommand({
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
 
+    const branchManagerUserId = await loadActiveBranchManagerUserId(
+      ctx.trx,
+      ctx.orgId,
+      existing.work_location_id,
+    );
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'staff_expense',
+      requestId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
+    });
+
     ctx.audit({
       claimId: existing.id,
       employeeId: emp.id,
@@ -1619,6 +1708,18 @@ export const selfStaffExpenseSubmitDraft = defineCommand({
       isOwnerOrAdmin ? {} : { employeeId: emp.id },
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
+
+    const branchManagerUserId = await loadActiveBranchManagerUserId(
+      ctx.trx,
+      ctx.orgId,
+      existing.work_location_id,
+    );
+    await ctx.emit('hr.approval.waiting', {
+      requestKind: 'staff_expense',
+      requestId: existing.id,
+      legalEntityId: existing.legal_entity_id,
+      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
+    });
 
     ctx.audit({
       claimId: existing.id,
@@ -2199,6 +2300,1018 @@ export const staffExpenseReject = defineCommand({
   },
 });
 
+// ============================================================================
+// Stage 39B Slice 2 (#10651): Single-Shot Payout Settlement, Ly Brief & Vy Watches
+// ============================================================================
+
+export const staffExpenseSettlePayroll = defineCommand({
+  name: 'hr.staff_expense.settle_payroll',
+  input: zHrStaffExpenseSettlePayroll,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input: { claimId: string }) => ({
+    type: 'hr.staff_expense_claim',
+    id: input.claimId,
+  }),
+  writes: [
+    tableWrite(hrManifest.tables, 'ludy_hr', 'staff_expense_claim', [
+      'settlement_mode',
+      'settlement_month',
+      'payroll_run_id',
+      'finance_proposal_id',
+      'settled_at',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_adjustment_item', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
+  ],
+  handler: async (ctx, input): Promise<HrStaffExpenseSettlePayrollResult> => {
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select(['id', 'legal_entity_id', 'employee_id', 'expense_on'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .executeTakeFirst();
+    if (!preRead) throw claimNotFound();
+    await assertLegalEntityAllowed(ctx, preRead.legal_entity_id);
+
+    const targetMonth = input.settlementMonth ?? iso(preRead.expense_on).slice(0, 7);
+
+    // Canonical lock order: payroll run -> employee erasure -> staff expense claim.
+    await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, targetMonth);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select([
+        'id',
+        'legal_entity_id',
+        'employee_id',
+        'work_location_id',
+        'category',
+        'expense_on',
+        'status',
+        'settlement_mode',
+        'settlement_month',
+        'payroll_run_id',
+        'finance_proposal_id',
+        'settled_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw claimNotFound();
+    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
+
+    const empRecord = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, existing.employee_id);
+    if (!empRecord || empRecord.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên đã được xóa theo yêu cầu');
+    }
+
+    if (existing.status !== 'approved') {
+      throw invalidClaimState('Chỉ có thể quyết toán khoản hoàn ứng đã được duyệt');
+    }
+    if (
+      existing.settlement_mode !== null ||
+      existing.settled_at !== null ||
+      existing.finance_proposal_id !== null ||
+      existing.payroll_run_id !== null
+    ) {
+      throw alreadySettled();
+    }
+
+    await assertDraftOrNoPayrollRun(ctx.trx, ctx.orgId, existing.legal_entity_id, targetMonth);
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.staff_expense_claim')
+      .set({
+        settlement_mode: 'payroll_reimbursement',
+        settlement_month: targetMonth,
+        payroll_run_id: null,
+        finance_proposal_id: null,
+        settled_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .where('status', '=', 'approved')
+      .where('settlement_mode', 'is', null)
+      .where('settled_at', 'is', null)
+      .where('finance_proposal_id', 'is', null)
+      .returning(['id', 'settled_at'])
+      .executeTakeFirst();
+    if (!updated) throw alreadySettled();
+
+    const syncRes = await syncEmployeeDraftPayrollStage6b(
+      ctx,
+      existing.legal_entity_id,
+      targetMonth,
+      existing.employee_id,
+    );
+    const skippedByManualOverride = syncRes.skippedFields.includes('expenseReimbursement');
+    const payrollSynced =
+      !skippedByManualOverride && syncRes.syncedFields.includes('expenseReimbursement');
+
+    const refreshed = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select(['payroll_run_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .executeTakeFirst();
+    const payrollRunId = refreshed?.payroll_run_id ?? null;
+
+    ctx.audit({
+      claimId: existing.id,
+      employeeId: existing.employee_id,
+      workLocationId: existing.work_location_id,
+      category: existing.category,
+      settlementMode: 'payroll_reimbursement',
+      settlementMonth: targetMonth,
+      payrollRunId,
+      payrollSynced,
+      skippedByManualOverride,
+    });
+
+    return {
+      claimId: existing.id,
+      status: 'approved',
+      settlementMode: 'payroll_reimbursement',
+      settlementMonth: targetMonth,
+      payrollRunId,
+      settledAt: isoTimestamp(updated.settled_at) ?? ctx.now.toISOString(),
+      payrollSynced,
+      skippedByManualOverride,
+    };
+  },
+});
+
+export const staffExpenseSettleVoucher = defineCommand({
+  name: 'hr.staff_expense.settle_voucher',
+  input: zHrStaffExpenseSettleVoucher,
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  permission: 'hr.payroll.run',
+  target: (input: { claimId: string }) => ({
+    type: 'hr.staff_expense_claim',
+    id: input.claimId,
+  }),
+  // Intentionally omits `writes` because this command delegates proposal creation to
+  // `ctx.run('kernel.proposal.request', { command: VOUCHER_COMMAND, ... })` across modules.
+  handler: async (ctx, input): Promise<HrStaffExpenseSettleVoucherResult> => {
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .executeTakeFirst();
+    if (!preRead) throw claimNotFound();
+    await assertLegalEntityAllowed(ctx, preRead.legal_entity_id);
+
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select([
+        'id',
+        'legal_entity_id',
+        'employee_id',
+        'work_location_id',
+        'category',
+        'expense_on',
+        'amount',
+        'vendor_name',
+        'invoice_number',
+        'status',
+        'settlement_mode',
+        'settlement_month',
+        'payroll_run_id',
+        'finance_proposal_id',
+        'settled_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.claimId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw claimNotFound();
+    await assertLegalEntityAllowed(ctx, existing.legal_entity_id);
+
+    const empRecord = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, existing.employee_id);
+    if (!empRecord || empRecord.erased_at !== null) {
+      throw new DomainError('HR_EMPLOYEE_ERASED', 409, 'Hồ sơ nhân viên đã được xóa theo yêu cầu');
+    }
+
+    if (existing.status !== 'approved') {
+      throw invalidClaimState('Chỉ có thể lập phiếu chi cho khoản hoàn ứng đã được duyệt');
+    }
+    if (
+      existing.settlement_mode !== null ||
+      existing.settled_at !== null ||
+      existing.finance_proposal_id !== null ||
+      existing.payroll_run_id !== null
+    ) {
+      throw alreadySettled();
+    }
+
+    const financeAvailable = !ctx.installed('finance')
+      ? false
+      : ctx.appEnabled
+        ? await ctx.appEnabled('finance')
+        : !(
+            (
+              await ctx.trx
+                .selectFrom('ludy_kernel.tenant')
+                .select('apps_off')
+                .where('org_id', '=', ctx.orgId)
+                .executeTakeFirst()
+            )?.apps_off ?? []
+          ).includes('finance');
+    if (!financeAvailable) {
+      throw financeUnavailable('MODULE_OFF');
+    }
+
+    const empNameRow = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select('display_name')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.employee_id)
+      .executeTakeFirst();
+    const locLabels = await loadWorkLocationLabels(ctx.trx, ctx.orgId, [existing.work_location_id]);
+    const locName = existing.work_location_id ? locLabels.get(existing.work_location_id)?.name : null;
+
+    const voucherType: HrStaffExpenseVoucherType = input.voucherType ?? 'bank_debit';
+    const voucherDate = input.voucherDate ?? iso(existing.expense_on);
+    const cashAccount = input.cashAccount ?? (voucherType === 'cash_payment' ? '1111' : '1121');
+    const expenseAccount = input.expenseAccount ?? '6422';
+    const normalizedAmount = normalizeStage6bMoney(existing.amount);
+    const categoryLabel = STAFF_EXPENSE_CATEGORY_VI_LABELS[existing.category as HrStaffExpenseCategoryValue];
+    const locSuffix = locName ? ` (${locName})` : '';
+    const invSuffix = existing.invoice_number ? ` - HĐ ${existing.invoice_number}` : '';
+    const voucherDesc = `Hoàn ứng chi phí nhân viên${locSuffix}: ${categoryLabel}${invSuffix}`.slice(0, 300);
+
+    let proposalRes: { proposalId: string };
+    try {
+      proposalRes = await ctx.run<{ proposalId: string }>('kernel.proposal.request', {
+        command: VOUCHER_COMMAND,
+        input: {
+          type: voucherType,
+          date: voucherDate,
+          cashAccount,
+          ...(empNameRow?.display_name ? { personName: empNameRow.display_name.slice(0, 200) } : {}),
+          description: voucherDesc,
+          lines: [{ account: expenseAccount, amount: normalizedAmount }],
+          legalEntityId: existing.legal_entity_id,
+        },
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof DomainError &&
+        (error.code === 'MODULE_OFF' ||
+          error.code === 'COMMAND_NOT_FOUND' ||
+          error.code === 'UNKNOWN_COMMAND' ||
+          error.code === 'PROPOSAL_UNKNOWN_COMMAND')
+      ) {
+        throw financeUnavailable(error.code);
+      }
+      throw error;
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_hr.staff_expense_claim')
+      .set({
+        settlement_mode: 'finance_voucher',
+        settlement_month: null,
+        payroll_run_id: null,
+        finance_proposal_id: proposalRes.proposalId,
+        settled_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .where('status', '=', 'approved')
+      .where('settlement_mode', 'is', null)
+      .where('settled_at', 'is', null)
+      .where('payroll_run_id', 'is', null)
+      .where('finance_proposal_id', 'is', null)
+      .returning(['id', 'settled_at'])
+      .executeTakeFirst();
+    if (!updated) throw alreadySettled();
+
+    ctx.audit({
+      claimId: existing.id,
+      employeeId: existing.employee_id,
+      workLocationId: existing.work_location_id,
+      category: existing.category,
+      settlementMode: 'finance_voucher',
+      financeProposalId: proposalRes.proposalId,
+      voucherType,
+    });
+
+    return {
+      claimId: existing.id,
+      status: 'approved',
+      settlementMode: 'finance_voucher',
+      financeProposalId: proposalRes.proposalId,
+      settledAt: isoTimestamp(updated.settled_at) ?? ctx.now.toISOString(),
+      voucherType,
+      cashAccount,
+      expenseAccount,
+    };
+  },
+});
+
+export interface StaffExpenseSoftCapBucket {
+  legalEntityId: string;
+  workLocationId: string | null;
+  category: HrStaffExpenseCategoryValue;
+  spentVnd: string;
+  monthlySoftCapVnd: string;
+  utilizationPct: string;
+  alert: boolean;
+  exceeded: boolean;
+}
+
+export function computeMonthlySoftCapBuckets(params: {
+  claims: ReadonlyArray<{
+    legal_entity_id: string;
+    work_location_id: string | null;
+    category: HrStaffExpenseCategoryValue;
+    amount: string;
+    status: HrStaffExpenseStatusValue;
+  }>;
+  policies: readonly RawPolicyRow[];
+  scope: 'org' | 'branch';
+  managedLocationIds: ReadonlySet<string>;
+  filterWorkLocationId?: string | undefined;
+}): StaffExpenseSoftCapBucket[] {
+  const activePolicies = params.policies.filter(
+    (p) => p.active && p.monthly_soft_cap_vnd !== null,
+  );
+  if (activePolicies.length === 0) return [];
+
+  const activeClaims = params.claims.filter(
+    (c) => c.status === 'submitted' || c.status === 'approved',
+  );
+
+  // Index branch-specific policies so entity-wide caps in branch scope do not duplicate branch overrides.
+  const branchPolicyKeys = new Set<string>();
+  for (const p of activePolicies) {
+    if (p.work_location_id !== null) {
+      branchPolicyKeys.add(`${p.legal_entity_id}|${p.work_location_id}|${p.category}`);
+    }
+  }
+
+  const results: StaffExpenseSoftCapBucket[] = [];
+  const evalBucket = (
+    legalEntityId: string,
+    workLocationId: string | null,
+    category: HrStaffExpenseCategoryValue,
+    spent: ReturnType<typeof money>,
+    capRaw: string,
+  ) => {
+    const cap = money(capRaw);
+    if (cap.lte(0) || spent.lte(0)) return;
+    const pct = spent.div(cap).times(100);
+    const alert = pct.gte(STAFF_EXPENSE_SOFT_CAP_WARNING_PCT);
+    const exceeded = spent.gt(cap);
+    results.push({
+      legalEntityId,
+      workLocationId,
+      category,
+      spentVnd: normalizeStage6bMoney(spent.toFixed()),
+      monthlySoftCapVnd: normalizeStage6bMoney(cap.toFixed()),
+      utilizationPct: pct.toDecimalPlaces(1).toFixed(1),
+      alert,
+      exceeded,
+    });
+  };
+
+  for (const policy of activePolicies) {
+    const capRaw = policy.monthly_soft_cap_vnd;
+    if (capRaw === null) continue;
+
+    if (policy.work_location_id !== null) {
+      if (params.scope === 'branch' && !params.managedLocationIds.has(policy.work_location_id)) {
+        continue;
+      }
+      if (
+        params.filterWorkLocationId !== undefined &&
+        policy.work_location_id !== params.filterWorkLocationId
+      ) {
+        continue;
+      }
+      let spent = money('0');
+      for (const c of activeClaims) {
+        if (
+          c.legal_entity_id === policy.legal_entity_id &&
+          c.work_location_id === policy.work_location_id &&
+          c.category === policy.category
+        ) {
+          spent = spent.plus(money(c.amount));
+        }
+      }
+      evalBucket(policy.legal_entity_id, policy.work_location_id, policy.category, spent, capRaw);
+      continue;
+    }
+
+    // Entity-wide policy (`work_location_id IS NULL`).
+    if (params.scope === 'org' && params.filterWorkLocationId === undefined) {
+      let spent = money('0');
+      for (const c of activeClaims) {
+        if (c.legal_entity_id === policy.legal_entity_id && c.category === policy.category) {
+          spent = spent.plus(money(c.amount));
+        }
+      }
+      evalBucket(policy.legal_entity_id, null, policy.category, spent, capRaw);
+    } else {
+      // Branch scope or single-branch filter: evaluate strictly per allowed branch without leaking org totals.
+      const branchIds =
+        params.filterWorkLocationId !== undefined
+          ? [params.filterWorkLocationId]
+          : [...params.managedLocationIds];
+      for (const branchId of branchIds) {
+        if (branchPolicyKeys.has(`${policy.legal_entity_id}|${branchId}|${policy.category}`)) {
+          continue;
+        }
+        let spent = money('0');
+        for (const c of activeClaims) {
+          if (
+            c.legal_entity_id === policy.legal_entity_id &&
+            c.work_location_id === branchId &&
+            c.category === policy.category
+          ) {
+            spent = spent.plus(money(c.amount));
+          }
+        }
+        evalBucket(policy.legal_entity_id, branchId, policy.category, spent, capRaw);
+      }
+    }
+  }
+
+  return results;
+}
+
+export interface StaffExpenseWatchesSummary {
+  pendingCount: number;
+  softCapAlertCount: number;
+  softCapExceededCount: number;
+}
+
+/**
+ * Content-free deterministic counts (`llmCost: 0`) for Vy's `hr.today.actionFeed`.
+ * Branch managers strictly see only their active managed branches (zero payroll/salary data).
+ */
+export async function loadStaffExpenseWatchesForScope(
+  ctx: QueryContext,
+  todayVn: string,
+  opts: {
+    isAdmin: boolean;
+    managedLocationIds: ReadonlySet<string>;
+    legalEntityId?: string | undefined;
+  },
+): Promise<StaffExpenseWatchesSummary> {
+  if (!opts.isAdmin && opts.managedLocationIds.size === 0) {
+    return { pendingCount: 0, softCapAlertCount: 0, softCapExceededCount: 0 };
+  }
+
+  const month = todayVn.slice(0, 7);
+  const range = monthDateRange(month);
+  const leSql = opts.legalEntityId
+    ? sql<boolean>`(${legalEntityScopeSql('c.legal_entity_id')} AND c.legal_entity_id = ${opts.legalEntityId}::uuid)`
+    : legalEntityScopeSql('c.legal_entity_id');
+  const policyLeSql = opts.legalEntityId
+    ? sql<boolean>`(${legalEntityScopeSql('legal_entity_id')} AND legal_entity_id = ${opts.legalEntityId}::uuid)`
+    : legalEntityScopeSql('legal_entity_id');
+
+  let pendingCount = 0;
+  if (opts.isAdmin) {
+    const pendingRow = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim as c')
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+      )
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.status', '=', 'submitted')
+      .where('e.erased_at', 'is', null)
+      .where(leSql)
+      .executeTakeFirst();
+    pendingCount = Number(pendingRow?.total ?? 0);
+  } else {
+    const pendingRow = await ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim as c')
+      .select(sql<number>`pg_catalog.count(*)::int`.as('total'))
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.status', '=', 'submitted')
+      .where('c.work_location_id', 'in', [...opts.managedLocationIds])
+      .where(leSql)
+      .executeTakeFirst();
+    pendingCount = Number(pendingRow?.total ?? 0);
+  }
+
+  // Only aggregate monthly spend if at least one active monthly soft cap policy exists in scope.
+  let policyQuery = ctx.trx
+    .selectFrom('ludy_hr.staff_expense_policy')
+    .select([
+      'id',
+      'legal_entity_id',
+      'work_location_id',
+      'category',
+      'monthly_soft_cap_vnd',
+      'branch_manager_max_approve_vnd',
+      'vat_invoice_threshold_vnd',
+      'require_receipt',
+      'active',
+      'created_at',
+      'updated_at',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('active', '=', true)
+    .where('monthly_soft_cap_vnd', 'is not', null)
+    .where(policyLeSql);
+
+  if (!opts.isAdmin) {
+    policyQuery = policyQuery.where((eb) =>
+      eb.or([
+        eb('work_location_id', 'in', [...opts.managedLocationIds]),
+        eb('work_location_id', 'is', null),
+      ]),
+    );
+  }
+
+  const softCapPolicies = (await policyQuery.limit(200).execute()) as unknown as RawPolicyRow[];
+  if (softCapPolicies.length === 0) {
+    return { pendingCount, softCapAlertCount: 0, softCapExceededCount: 0 };
+  }
+
+  let spendQuery = ctx.trx
+    .selectFrom('ludy_hr.staff_expense_claim as c')
+    .select([
+      'c.legal_entity_id',
+      'c.work_location_id',
+      'c.category',
+      'c.status',
+      sql<string>`pg_catalog.sum(c.amount)::text`.as('amount'),
+    ])
+    .where('c.org_id', '=', ctx.orgId)
+    .where('c.status', 'in', ['submitted', 'approved'])
+    .where('c.expense_on', '>=', range.start)
+    .where('c.expense_on', '<', range.nextStart)
+    .where(leSql)
+    .groupBy(['c.legal_entity_id', 'c.work_location_id', 'c.category', 'c.status'])
+    .limit(1000);
+
+  if (!opts.isAdmin) {
+    spendQuery = spendQuery.where('c.work_location_id', 'in', [...opts.managedLocationIds]);
+  }
+
+  const spendRows = (await spendQuery.execute()) as unknown as Array<{
+    legal_entity_id: string;
+    work_location_id: string | null;
+    category: HrStaffExpenseCategoryValue;
+    status: HrStaffExpenseStatusValue;
+    amount: string;
+  }>;
+
+  const buckets = computeMonthlySoftCapBuckets({
+    claims: spendRows,
+    policies: softCapPolicies,
+    scope: opts.isAdmin ? 'org' : 'branch',
+    managedLocationIds: opts.managedLocationIds,
+  });
+
+  let softCapAlertCount = 0;
+  let softCapExceededCount = 0;
+  for (const b of buckets) {
+    if (b.alert) softCapAlertCount += 1;
+    if (b.exceeded) softCapExceededCount += 1;
+  }
+
+  return { pendingCount, softCapAlertCount, softCapExceededCount };
+}
+
+export interface HrStaffExpenseBriefSourceData {
+  legalEntityId: string;
+  month: string;
+  scope: 'org' | 'branch';
+  lang: 'vi' | 'en';
+  source: {
+    month: string;
+    scope: 'org' | 'branch';
+    summary: {
+      claimCount: number;
+      submittedCount: number;
+      approvedCount: number;
+      approvedUnsettledCount: number;
+      settledPayrollCount: number;
+      settledVoucherCount: number;
+      totalSubmittedVnd: string;
+      totalApprovedVnd: string;
+      duplicateReceiptCount: number;
+      softCapAlertCount: number;
+      softCapExceededCount: number;
+      missingVatCount: number;
+    };
+    duplicateClaims: Array<{
+      employeeAlias: string;
+      branchAlias: string | null;
+      category: HrStaffExpenseCategoryValue;
+      amountVnd: string;
+      reasons: HrStaffExpenseDuplicateReason[];
+    }>;
+    softCapAlerts: Array<{
+      branchAlias: string | null;
+      category: HrStaffExpenseCategoryValue;
+      spentVnd: string;
+      monthlySoftCapVnd: string;
+      utilizationPct: string;
+      exceeded: boolean;
+    }>;
+    missingVatClaims: Array<{
+      employeeAlias: string;
+      branchAlias: string | null;
+      category: HrStaffExpenseCategoryValue;
+      amountVnd: string;
+      vatThresholdVnd: string;
+    }>;
+  };
+  forbiddenTerms: string[];
+  aiStopped: boolean;
+  aiBudgetSpent: boolean;
+}
+
+export const staffExpenseBriefRead = defineQuery({
+  name: 'hr.staff_expense.brief.read',
+  input: zHrStaffExpenseBriefAsk,
+  access: STAFF_ROLES,
+  handler: async (ctx, input): Promise<HrStaffExpenseBriefSourceData> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+
+    const managedLocations = isOwnerOrAdmin
+      ? []
+      : await loadManagedLocationSet(ctx.trx, ctx.orgId, callerUserId);
+    const managedLocationIds = managedLocations.map((l) => l.id);
+    const managedSet = new Set(managedLocationIds);
+
+    if (!isOwnerOrAdmin && managedLocationIds.length === 0) {
+      throw reviewQueueForbidden();
+    }
+    if (!isOwnerOrAdmin && input.workLocationId !== undefined && !managedSet.has(input.workLocationId)) {
+      throw branchForbidden();
+    }
+
+    let legalEntityId: string;
+    if (isOwnerOrAdmin) {
+      legalEntityId = await resolveEntity(ctx, input.legalEntityId);
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    } else {
+      const targetLoc = input.workLocationId
+        ? managedLocations.find((l) => l.id === input.workLocationId)
+        : managedLocations.find(
+            (l) => input.legalEntityId === undefined || l.legal_entity_id === input.legalEntityId,
+          );
+      if (!targetLoc) throw branchForbidden();
+      legalEntityId = targetLoc.legal_entity_id;
+      await assertLegalEntityAllowed(ctx, legalEntityId);
+    }
+
+    const month = input.month ?? vietnamToday(new Date()).slice(0, 7);
+    const range = monthDateRange(month);
+
+    let rawClaims: RawClaimRow[];
+    if (isOwnerOrAdmin) {
+      let query = ctx.trx
+        .selectFrom('ludy_hr.staff_expense_claim as c')
+        .leftJoin('ludy_hr.payroll_employee as e', (j) =>
+          j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+        )
+        .select([
+          'c.id',
+          'c.legal_entity_id',
+          'c.employee_id',
+          'e.display_name as employee_name',
+          'e.erased_at as employee_erased_at',
+          'c.department_id',
+          'c.work_location_id',
+          'c.category',
+          'c.expense_on',
+          'c.amount',
+          'c.vendor_name',
+          'c.invoice_number',
+          'c.has_vat_invoice',
+          'c.description',
+          'c.receipt_filename',
+          'c.receipt_mime_type',
+          'c.receipt_size_bytes',
+          'c.receipt_sha256',
+          'c.ocr_suggested',
+          'c.status',
+          'c.settlement_mode',
+          'c.settlement_month',
+          'c.payroll_run_id',
+          'c.finance_proposal_id',
+          'c.settled_at',
+          'c.reviewed_by',
+          'c.reviewed_at',
+          'c.decision_note',
+          'c.created_by',
+          'c.created_at',
+          'c.updated_at',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.legal_entity_id', '=', legalEntityId)
+        .where('c.expense_on', '>=', range.start)
+        .where('c.expense_on', '<', range.nextStart)
+        .where('c.status', 'in', ['submitted', 'approved'])
+        .orderBy('c.expense_on', 'desc')
+        .orderBy('c.created_at', 'desc')
+        .limit(500);
+
+      if (input.workLocationId !== undefined) {
+        query = query.where('c.work_location_id', '=', input.workLocationId);
+      }
+      rawClaims = (await query.execute()) as unknown as RawClaimRow[];
+    } else {
+      let query = ctx.trx
+        .selectFrom('ludy_hr.staff_expense_claim as c')
+        .select([
+          'c.id',
+          'c.legal_entity_id',
+          'c.employee_id',
+          'c.department_id',
+          'c.work_location_id',
+          'c.category',
+          'c.expense_on',
+          'c.amount',
+          'c.vendor_name',
+          'c.invoice_number',
+          'c.has_vat_invoice',
+          'c.description',
+          'c.receipt_filename',
+          'c.receipt_mime_type',
+          'c.receipt_size_bytes',
+          'c.receipt_sha256',
+          'c.ocr_suggested',
+          'c.status',
+          'c.settlement_mode',
+          'c.settlement_month',
+          'c.payroll_run_id',
+          'c.finance_proposal_id',
+          'c.settled_at',
+          'c.reviewed_by',
+          'c.reviewed_at',
+          'c.decision_note',
+          'c.created_by',
+          'c.created_at',
+          'c.updated_at',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.legal_entity_id', '=', legalEntityId)
+        .where('c.work_location_id', 'in', managedLocationIds)
+        .where('c.expense_on', '>=', range.start)
+        .where('c.expense_on', '<', range.nextStart)
+        .where('c.status', 'in', ['submitted', 'approved'])
+        .orderBy('c.expense_on', 'desc')
+        .orderBy('c.created_at', 'desc')
+        .limit(500);
+
+      if (input.workLocationId !== undefined) {
+        query = query.where('c.work_location_id', '=', input.workLocationId);
+      }
+      const claimOnlyRows = (await query.execute()) as unknown as Omit<
+        RawClaimRow,
+        'employee_name' | 'employee_erased_at'
+      >[];
+      const nameMap = await loadShiftVisibleEmployeeNames(ctx.trx, ctx.orgId, [legalEntityId]);
+      rawClaims = claimOnlyRows.map((r) => ({
+        ...r,
+        employee_name: nameMap.get(r.employee_id) ?? null,
+        employee_erased_at: null,
+      }));
+    }
+
+    const [policyRows, locationLabels, dupMap, gates] = await Promise.all([
+      loadActivePolicyRows(ctx.trx, ctx.orgId, [legalEntityId]),
+      loadWorkLocationLabels(ctx.trx, ctx.orgId, [
+        ...rawClaims.map((r) => r.work_location_id),
+        ...managedLocationIds,
+      ]),
+      loadCrossTableDuplicateInfos(
+        ctx.trx,
+        ctx.orgId,
+        rawClaims.map((r) => ({
+          id: r.id,
+          status: r.status,
+          vendorName: r.vendor_name,
+          invoiceNumber: r.invoice_number,
+          amount: r.amount,
+          expenseOn: r.expense_on,
+          receiptSha256: r.receipt_sha256,
+        })),
+      ),
+      readHrReceiptAiGates(ctx),
+    ]);
+
+    const sortedEmpIds = [...new Set(rawClaims.map((r) => r.employee_id))].sort();
+    const empAliasById = new Map<string, string>();
+    for (let i = 0; i < sortedEmpIds.length; i += 1) {
+      empAliasById.set(sortedEmpIds[i]!, `E${i + 1}`);
+    }
+
+    const allLocIds = [
+      ...new Set(
+        [
+          ...rawClaims.map((r) => r.work_location_id),
+          ...policyRows.map((p) => p.work_location_id),
+          ...managedLocationIds,
+        ].filter((id): id is string => id !== null),
+      ),
+    ].sort();
+    const branchAliasById = new Map<string, string>();
+    for (let i = 0; i < allLocIds.length; i += 1) {
+      branchAliasById.set(allLocIds[i]!, `B${i + 1}`);
+    }
+
+    const scope: 'org' | 'branch' = isOwnerOrAdmin ? 'org' : 'branch';
+    const softCapBuckets = computeMonthlySoftCapBuckets({
+      claims: rawClaims,
+      policies: policyRows,
+      scope,
+      managedLocationIds: managedSet,
+      filterWorkLocationId: input.workLocationId,
+    });
+    const alertedBuckets = softCapBuckets.filter((b) => b.alert);
+
+    let submittedCount = 0;
+    let approvedCount = 0;
+    let approvedUnsettledCount = 0;
+    let settledPayrollCount = 0;
+    let settledVoucherCount = 0;
+    let totalSubmitted = money('0');
+    let totalApproved = money('0');
+
+    const duplicateClaims: HrStaffExpenseBriefSourceData['source']['duplicateClaims'] = [];
+    const missingVatClaims: HrStaffExpenseBriefSourceData['source']['missingVatClaims'] = [];
+    const forbiddenSet = new Set<string>();
+
+    const addForbidden = (val: string | null | undefined) => {
+      if (typeof val !== 'string') return;
+      const trimmed = val.trim();
+      if (trimmed.length >= 2) forbiddenSet.add(trimmed);
+    };
+
+    for (const loc of locationLabels.values()) {
+      addForbidden(loc.name);
+      addForbidden(loc.code);
+    }
+
+    for (const row of rawClaims) {
+      addForbidden(row.employee_name);
+      addForbidden(row.vendor_name);
+      addForbidden(row.invoice_number);
+      addForbidden(row.description);
+
+      const amtNorm = normalizeStage6bMoney(row.amount);
+      const amt = money(amtNorm);
+      if (row.status === 'submitted') {
+        submittedCount += 1;
+        totalSubmitted = totalSubmitted.plus(amt);
+      } else if (row.status === 'approved') {
+        approvedCount += 1;
+        totalApproved = totalApproved.plus(amt);
+        if (row.settlement_mode === 'payroll_reimbursement') {
+          settledPayrollCount += 1;
+        } else if (row.settlement_mode === 'finance_voucher') {
+          settledVoucherCount += 1;
+        } else {
+          approvedUnsettledCount += 1;
+        }
+      }
+
+      const empAlias = empAliasById.get(row.employee_id) ?? 'E1';
+      const branchAlias = row.work_location_id ? (branchAliasById.get(row.work_location_id) ?? null) : null;
+
+      const dup = dupMap.get(row.id) ?? NO_DUPLICATE_INFO;
+      if (dup.duplicateWarning) {
+        duplicateClaims.push({
+          employeeAlias: empAlias,
+          branchAlias,
+          category: row.category,
+          amountVnd: amtNorm,
+          reasons: dup.duplicateReasons,
+        });
+      }
+
+      const effectivePolicy = resolveEffectivePolicyFromRows(
+        policyRows,
+        row.legal_entity_id,
+        row.category,
+        row.work_location_id,
+      );
+      if (!row.has_vat_invoice && amt.gte(money(effectivePolicy.vatInvoiceThresholdVnd))) {
+        missingVatClaims.push({
+          employeeAlias: empAlias,
+          branchAlias,
+          category: row.category,
+          amountVnd: amtNorm,
+          vatThresholdVnd: effectivePolicy.vatInvoiceThresholdVnd,
+        });
+      }
+    }
+
+    const softCapAlerts: HrStaffExpenseBriefSourceData['source']['softCapAlerts'] = alertedBuckets.map(
+      (b) => ({
+        branchAlias: b.workLocationId ? (branchAliasById.get(b.workLocationId) ?? null) : null,
+        category: b.category,
+        spentVnd: b.spentVnd,
+        monthlySoftCapVnd: b.monthlySoftCapVnd,
+        utilizationPct: b.utilizationPct,
+        exceeded: b.exceeded,
+      }),
+    );
+
+    const softCapExceededCount = alertedBuckets.filter((b) => b.exceeded).length;
+
+    return {
+      legalEntityId,
+      month,
+      scope,
+      lang: input.lang,
+      source: {
+        month,
+        scope,
+        summary: {
+          claimCount: rawClaims.length,
+          submittedCount,
+          approvedCount,
+          approvedUnsettledCount,
+          settledPayrollCount,
+          settledVoucherCount,
+          totalSubmittedVnd: normalizeStage6bMoney(totalSubmitted.toFixed()),
+          totalApprovedVnd: normalizeStage6bMoney(totalApproved.toFixed()),
+          duplicateReceiptCount: duplicateClaims.length,
+          softCapAlertCount: softCapAlerts.length,
+          softCapExceededCount,
+          missingVatCount: missingVatClaims.length,
+        },
+        duplicateClaims,
+        softCapAlerts,
+        missingVatClaims,
+      },
+      forbiddenTerms: [...forbiddenSet].slice(0, 300),
+      aiStopped: gates.aiStopped,
+      aiBudgetSpent: gates.aiBudgetSpent,
+    };
+  },
+});
+
+export const staffExpenseBriefAudit = defineCommand({
+  name: 'hr.staff_expense.brief.audit',
+  input: zHrStaffExpenseBriefAuditInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: STAFF_ROLES,
+  writes: [],
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+    if (!isOwnerOrAdmin) {
+      const managedLocations = await loadManagedLocationSet(ctx.trx, ctx.orgId, callerUserId);
+      if (managedLocations.length === 0) {
+        throw reviewQueueForbidden();
+      }
+    }
+    await assertLegalEntityAllowed(ctx, input.legalEntityId);
+    ctx.audit({
+      legalEntityId: input.legalEntityId,
+      month: input.month,
+      scope: input.scope,
+      checkCount: input.checkCount,
+      aiReason: input.aiReason,
+    });
+    return { ok: true };
+  },
+});
+
 export const hrStaffExpenseCommands = [
   staffExpensePolicyUpsert,
   staffExpensePolicyArchive,
@@ -2209,6 +3322,9 @@ export const hrStaffExpenseCommands = [
   selfStaffExpenseOcrAudit,
   staffExpenseApprove,
   staffExpenseReject,
+  staffExpenseSettlePayroll,
+  staffExpenseSettleVoucher,
+  staffExpenseBriefAudit,
 ];
 
 export const hrStaffExpenseQueries = [
@@ -2217,4 +3333,5 @@ export const hrStaffExpenseQueries = [
   selfStaffExpenseCheckDuplicate,
   selfStaffExpenseOcrAuthorize,
   staffExpenseList,
+  staffExpenseBriefRead,
 ];

@@ -422,6 +422,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'kiosk-anomaly-review',
       'chuyen-can-near-miss',
       'branch-cost-spike',
+      'staff-expense-pending',
+      'petty-cash-cap-warning',
     ];
     for (const id of allItemIds) {
       expect(tVi(actionFeedItemTitleKey(id)).trim()).not.toBe('');
@@ -453,6 +455,8 @@ describe('Action Feed filtering, formatting, and safe in-app routing', () => {
       'kioskAnomalyReview',
       'chuyenCanNearMiss',
       'branchCostSpike',
+      'staffExpensePending',
+      'pettyCashCapWarning',
     ];
     for (const key of allBriefKeys) {
       const bullet: HrActionFeedBriefBullet = {

@@ -15,6 +15,7 @@ const READY_FOR_REVIEW = new Set<HrActionFeedItem['category']>([
   'kiosk_anomaly_review',
   'chuyen_can_near_miss',
   'branch_cost_spike',
+  'petty_cash_cap_warning',
 ]);
 const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
   'contract_renewal',
@@ -28,7 +29,13 @@ const DEADLINE_NEEDS_INPUT = new Set<HrActionFeedItem['category']>([
 // within a week, need someone's input; every other upcoming watch is tracked.
 export function hrWatchStatus(item: Pick<HrActionFeedItem, 'category' | 'bucket'>): TaskStatus {
   if (READY_FOR_REVIEW.has(item.category)) return 'readyForReview';
-  if (item.category === 'pending_approvals' || item.category === 'kiosk_offline_pending') return 'needsInput';
+  if (
+    item.category === 'pending_approvals' ||
+    item.category === 'kiosk_offline_pending' ||
+    item.category === 'staff_expense_pending'
+  ) {
+    return 'needsInput';
+  }
   if (DEADLINE_NEEDS_INPUT.has(item.category) && (item.bucket === 'overdue' || item.bucket === 'within_7d')) {
     return 'needsInput';
   }
@@ -71,6 +78,9 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   }
   if (base === '/hr/payroll' && item.tabHint === 'branch_cost') {
     return safeHrHref('/hr/payroll?tab=branch_cost');
+  }
+  if (base === '/hr/my' && item.tabHint === 'staff_expenses') {
+    return safeHrHref('/hr/my?tab=staff_expenses');
   }
   return base;
 }

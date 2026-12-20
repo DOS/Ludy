@@ -52,6 +52,10 @@ import {
   zHrSelfStaffExpenseUpdateDraft,
   zHrStaffExpenseActionResult,
   zHrStaffExpenseApprove,
+  zHrStaffExpenseBriefAsk,
+  zHrStaffExpenseBriefResult,
+  zHrStaffExpenseExportXlsxAsk,
+  zHrStaffExpenseExportXlsxResult,
   zHrStaffExpenseList,
   zHrStaffExpenseListResult,
   zHrStaffExpenseOcrAutofillInput,
@@ -63,6 +67,10 @@ import {
   zHrStaffExpensePolicyUpsert,
   zHrStaffExpenseRef,
   zHrStaffExpenseReject,
+  zHrStaffExpenseSettlePayroll,
+  zHrStaffExpenseSettlePayrollResult,
+  zHrStaffExpenseSettleVoucher,
+  zHrStaffExpenseSettleVoucherResult,
 } from './hr-stage39b.ts';
 import { z } from 'zod';
 import {
@@ -1936,6 +1944,10 @@ export const hrContract = {
     list: oc.input(zHrStaffExpenseList).output(zHrStaffExpenseListResult),
     approve: oc.input(zHrStaffExpenseApprove).output(zHrStaffExpenseActionResult),
     reject: oc.input(zHrStaffExpenseReject).output(zHrStaffExpenseActionResult),
+    settlePayroll: oc.input(zHrStaffExpenseSettlePayroll).output(zHrStaffExpenseSettlePayrollResult),
+    settleVoucher: oc.input(zHrStaffExpenseSettleVoucher).output(zHrStaffExpenseSettleVoucherResult),
+    exportXlsx: oc.input(zHrStaffExpenseExportXlsxAsk).output(zHrStaffExpenseExportXlsxResult),
+    brief: oc.input(zHrStaffExpenseBriefAsk).output(zHrStaffExpenseBriefResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),
