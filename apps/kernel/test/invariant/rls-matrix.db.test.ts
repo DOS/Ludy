@@ -224,6 +224,9 @@ const PENDING_TABLES = new Set<string>([
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
+  // Stage 39B HR (#10650, Step 0): non-trip staff daily expense claims and petty-cash expense policies. Land before their tables.
+  'ludy_hr.staff_expense_claim',
+  'ludy_hr.staff_expense_policy',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -403,6 +406,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.shift_staffing_target', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch-manager shift staffing targets run only in a user context.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_template', () => 'false'], // HR, as above.
+  ['ludy_hr.staff_expense_claim', () => 'false'], // HR Stage 39B (#10650): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin, active branch-manager, and linked self-employee daily expense claims run only in a user context.
+  ['ludy_hr.staff_expense_policy', () => 'false'], // HR Stage 39B (#10650): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin policy management, active branch-manager, and linked active employee reads run only in a user context.
   ['ludy_hr.timesheet_confirmation', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee monthly timesheet confirmations run only in a user context.
   ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
   ['ludy_hr.work_location', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch/employee work location reads run only in a user context.
@@ -691,6 +696,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.shift_staffing_target', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
   ['ludy_hr.shift_template', 'false'],
+  ['ludy_hr.staff_expense_claim', 'false'],
+  ['ludy_hr.staff_expense_policy', 'false'],
   ['ludy_hr.timesheet_confirmation', 'false'],
   ['ludy_hr.timesheet_period', 'false'],
   ['ludy_hr.work_location', 'false'],
@@ -6778,6 +6785,38 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         name: 'RLS matrix shift',
         start_minute: 480,
         end_minute: 1020,
+      },
+    }),
+  },
+  // #10650 (Stage 39B, Step 0): non-trip staff daily expense and petty-cash claim per legal entity and employee (owner/admin, active branch-manager, and linked self-employee in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.staff_expense_claim': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          category: 'transport_grab',
+          expense_on: `${payrollMonth()}-02`,
+          amount: '150000',
+          status: 'draft',
+        },
+      };
+    },
+  },
+  // #10650 (Stage 39B, Step 0): non-trip staff daily expense and petty-cash policy per legal entity and optional work location (owner/admin write and owner/admin, active branch-manager, or linked active employee read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows; omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.staff_expense_policy': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        category: 'transport_grab',
+        vat_invoice_threshold_vnd: '200000',
+        active: 'false',
       },
     }),
   },
