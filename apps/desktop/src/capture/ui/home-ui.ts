@@ -31,10 +31,135 @@ interface HomeBridge {
   onHomeState(cb: (state: HomeViewState) => void): () => void;
 }
 
+const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt\s])/;
+const ISO_DATE_TIME_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt\s]/;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2}):?(\d{2}))$/;
+const MAX_EVENT_TITLE_CHARS = 160;
+const MAX_JOIN_HOST_CHARS = 100;
+const MAX_COUNTDOWN_LABEL_CHARS = 64;
+const MAX_STATUS_LINE_CHARS = 240;
+const MAX_ACTION_LABEL_CHARS = 120;
+const MAX_PREP_DISPLAY_ITEMS = 3;
+const MAX_PREP_TEXT_CHARS = 140;
+const MAX_DATE_STR_CHARS = 64;
+const MAX_DUE_DATE_CHARS = 32;
+const MAX_SHORT_DATE_FALLBACK_CHARS = 16;
+const DEFAULT_UPCOMING_TITLE = 'Sự kiện lịch';
+const DEFAULT_RECENT_TITLE = 'Cuộc họp';
+const UPDATER_OFF_PREFIX = 'Tự cập nhật: tắt';
+const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085\u2028\u2029]+/g;
+const CONTROL_AND_INVISIBLE_RE =
+  /(?:[\p{Cc}\u00AD\u061C\u115F\u1160\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]|\u034F|\u17B4|\u17B5)+/gu;
+const MINUTE_MS = 60_000;
+const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
+const IMMINENT_AFTER_MS = 2 * 60 * 1000;
+const MAX_COUNTDOWN_TICK_MS = 2_147_483_647;
+export const HOME_COUNTDOWN_TICK_MS = 30_000;
+
+// Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302/#10743).
+function stripLoneSurrogatesLocal(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += raw[i]!;
+  }
+  return out;
+}
+
+function stripEdgeZwjLocal(text: string): string {
+  return text.replace(/\u200D+/g, (match, offset: number, full: string) => {
+    if (offset === 0 || offset + match.length === full.length) return '';
+    return /\s/.test(full[offset - 1]!) || /\s/.test(full[offset + match.length]!) ? '' : match;
+  });
+}
+
+export function cleanInlineTextLocal(raw: string, max: number): string {
+  if (typeof raw !== 'string' || !Number.isFinite(max) || max <= 0) return '';
+  const limit = Math.floor(max);
+  if (limit <= 0) return '';
+  const cleaned = stripLoneSurrogatesLocal(raw)
+    .replace(CONTROL_WHITESPACE_RE, ' ')
+    .replace(CONTROL_AND_INVISIBLE_RE, '');
+  const collapsed = stripEdgeZwjLocal(cleaned).replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) return '';
+  const normalized = collapsed.normalize('NFC');
+  const bounded = normalized.length > limit * 2 ? normalized.slice(0, limit * 2) : normalized;
+  return stripEdgeZwjLocal(stripLoneSurrogatesLocal(Array.from(bounded).slice(0, limit).join(''))).trim();
+}
+
+function isValidCalendarDateLocal(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth =
+    month === 2
+      ? isLeap
+        ? 29
+        : 28
+      : month === 4 || month === 6 || month === 9 || month === 11
+        ? 30
+        : 31;
+  return day <= daysInMonth;
+}
+
+export function parseStrictIsoMsLocal(raw: string): number | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = cleanInlineTextLocal(raw, MAX_DATE_STR_CHARS);
+  if (cleaned.length === 0) return null;
+  const match = ISO_TIMESTAMP_RE.exec(cleaned);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!isValidCalendarDateLocal(year, month, day)) return null;
+
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  let offsetMs = 0;
+  if (match[8] !== undefined && match[9] !== undefined && match[10] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMinute = Number(match[10]);
+    if (tzHour > 23 || tzMinute > 59) return null;
+    const sign = match[8] === '+' ? 1 : -1;
+    offsetMs = sign * (tzHour * 60 + tzMinute) * MINUTE_MS;
+  }
+
+  const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, ms);
+  const utcMs = date.getTime() - offsetMs;
+  return Number.isFinite(utcMs) ? utcMs : null;
+}
+
 /** Drops non-actionable updater-off developer lines from the Home status list when other status info exists. */
 export function visibleHomeStatusLines(lines: readonly string[]): string[] {
-  const filtered = lines.filter((line) => !line.startsWith('Tự cập nhật: tắt'));
-  return filtered.length > 0 ? filtered : [...lines];
+  if (!Array.isArray(lines)) return [];
+  const cleaned: string[] = [];
+  for (const line of lines) {
+    const safe = cleanInlineTextLocal(line, MAX_STATUS_LINE_CHARS);
+    if (safe !== '') cleaned.push(safe);
+  }
+  const filtered = cleaned.filter((line) => !line.startsWith(UPDATER_OFF_PREFIX));
+  return filtered.length > 0 ? filtered : cleaned;
 }
 
 export interface HomeDomElements {
@@ -66,24 +191,27 @@ export interface HomeCallbacks {
 }
 
 function formatClock(iso: string): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const ms = parseStrictIsoMsLocal(iso);
+  if (ms === null) return '';
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 function formatEventMeta(event: HomeUpcomingEvent): string {
   const start = formatClock(event.startsAt);
   const end = formatClock(event.endsAt);
   const timeRange = start && end ? `${start} - ${end}` : start || end;
-  if (timeRange && event.joinHost) return `${timeRange} • ${event.joinHost}`;
-  return timeRange || event.joinHost || '';
+  const joinHost =
+    typeof event.joinHost === 'string' ? cleanInlineTextLocal(event.joinHost, MAX_JOIN_HOST_CHARS) : '';
+  if (timeRange && joinHost) return `${timeRange} • ${joinHost}`;
+  return timeRange || joinHost || '';
 }
 
-function formatDurationVi(lengthSeconds: number): string {
-  if (!Number.isFinite(lengthSeconds) || lengthSeconds <= 0) return '';
-  if (lengthSeconds < 60) return `${Math.round(lengthSeconds)} giây`;
-  const mins = Math.round(lengthSeconds / 60);
+export function formatDurationVi(lengthSeconds: number): string {
+  if (typeof lengthSeconds !== 'number' || !Number.isFinite(lengthSeconds) || lengthSeconds <= 0) return '';
+  const roundedSeconds = Math.round(lengthSeconds);
+  if (roundedSeconds <= 0) return '';
+  if (roundedSeconds < 60) return `${roundedSeconds} giây`;
+  const mins = Math.round(roundedSeconds / 60);
   if (mins < 60) return `${mins} phút`;
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
@@ -92,7 +220,7 @@ function formatDurationVi(lengthSeconds: number): string {
 
 function formatRecentMeta(item: HomeRecentMeeting): string {
   const parts: string[] = [];
-  if (item.recordedAtMs > 0) {
+  if (typeof item.recordedAtMs === 'number' && Number.isFinite(item.recordedAtMs) && item.recordedAtMs > 0) {
     const date = new Date(item.recordedAtMs);
     if (!Number.isNaN(date.getTime())) {
       parts.push(
@@ -128,7 +256,7 @@ function renderButtons(
   for (const item of items) {
     const btn = doc.createElement('button');
     btn.type = 'button';
-    btn.textContent = item.label;
+    btn.textContent = cleanInlineTextLocal(item.label, MAX_ACTION_LABEL_CHARS);
     btn.disabled = !item.enabled;
     btn.dataset.actionId = item.id;
     if (item.tone === 'primary') btn.className = 'primary';
@@ -144,68 +272,6 @@ function renderButtons(
   container.classList.toggle('hidden', items.length === 0);
   refocusTarget?.focus();
   return nextKey;
-}
-
-const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
-const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[Tt\s])/;
-const MAX_PREP_DISPLAY_ITEMS = 3;
-const MAX_PREP_TEXT_CHARS = 140;
-const MAX_DATE_STR_CHARS = 64;
-const MAX_DUE_DATE_CHARS = 32;
-const MAX_SHORT_DATE_FALLBACK_CHARS = 16;
-const CONTROL_WHITESPACE_RE = /[\t\n\r\v\f\u0085]+/g;
-const CONTROL_AND_BIDI_RE = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
-const MINUTE_MS = 60_000;
-const IMMINENT_BEFORE_MS = 5 * 60 * 1000;
-const IMMINENT_AFTER_MS = 2 * 60 * 1000;
-const MAX_COUNTDOWN_TICK_MS = 2_147_483_647;
-export const HOME_COUNTDOWN_TICK_MS = 30_000;
-
-// Self-contained Vietnam UTC+7 overdue, prep-copy, sanitization & countdown helpers so home-ui.js has zero runtime imports under ludy-desktop://ui/ (#9717/#9855/#10302).
-function stripLoneSurrogatesLocal(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += raw[i]! + raw[i + 1]!;
-        i += 1;
-      }
-      continue;
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      continue;
-    }
-    out += raw[i]!;
-  }
-  return out;
-}
-
-function cleanInlineTextLocal(raw: string, max: number): string {
-  if (typeof raw !== 'string' || !Number.isFinite(max) || max <= 0) return '';
-  const limit = Math.floor(max);
-  if (limit <= 0) return '';
-  const collapsed = stripLoneSurrogatesLocal(raw)
-    .replace(CONTROL_WHITESPACE_RE, ' ')
-    .replace(CONTROL_AND_BIDI_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (collapsed.length === 0) return '';
-  const bounded = collapsed.length > limit * 2 ? collapsed.slice(0, limit * 2) : collapsed;
-  return stripLoneSurrogatesLocal(Array.from(bounded).slice(0, limit).join('')).trim();
-}
-
-function isValidCalendarDateLocal(year: number, month: number, day: number): boolean {
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const probe = new Date(Date.UTC(year, month - 1, day));
-  return (
-    probe.getUTCFullYear() === year &&
-    probe.getUTCMonth() === month - 1 &&
-    probe.getUTCDate() === day
-  );
 }
 
 function vietnamDateKeyLocal(nowMs: number): string | null {
@@ -236,18 +302,8 @@ function isPrepActionOverdueLocal(dueDate: string | null | undefined, nowMs: num
     return trimmed < todayKey;
   }
 
-  const isoPrefix = ISO_DATE_PREFIX_RE.exec(trimmed);
-  if (isoPrefix) {
-    const year = Number(isoPrefix[1]);
-    const month = Number(isoPrefix[2]);
-    const day = Number(isoPrefix[3]);
-    if (!isValidCalendarDateLocal(year, month, day)) {
-      return false;
-    }
-  }
-
-  const parsedMs = Date.parse(trimmed);
-  if (Number.isNaN(parsedMs)) return false;
+  const parsedMs = parseStrictIsoMsLocal(trimmed);
+  if (parsedMs === null) return false;
   const dueKey = vietnamDateKeyLocal(parsedMs);
   return dueKey !== null && dueKey < todayKey;
 }
@@ -262,15 +318,8 @@ function formatVietnamDisplayDateLocal(raw: string): string {
     const day = Number(ymd[3]);
     return isValidCalendarDateLocal(year, month, day) ? `${ymd[3]}/${ymd[2]}/${ymd[1]}` : '';
   }
-  const isoPrefix = ISO_DATE_PREFIX_RE.exec(trimmed);
-  if (isoPrefix) {
-    const year = Number(isoPrefix[1]);
-    const month = Number(isoPrefix[2]);
-    const day = Number(isoPrefix[3]);
-    if (!isValidCalendarDateLocal(year, month, day)) return '';
-  }
-  const parsedMs = Date.parse(trimmed);
-  if (Number.isNaN(parsedMs)) return '';
+  const parsedMs = parseStrictIsoMsLocal(trimmed);
+  if (parsedMs === null) return '';
   const vnKey = vietnamDateKeyLocal(parsedMs);
   if (!vnKey) return '';
   const [y, m, d] = vnKey.split('-');
@@ -294,31 +343,36 @@ function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefi
   const sections: string[] = [prevDate ? `Chuẩn bị họp: ${title} (${prevDate})` : `Chuẩn bị họp: ${title}`];
 
   const actionLines: string[] = [];
-  for (const action of prep.openActions) {
-    if (actionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
-    const actionTitle = cleanInlineTextLocal(action.title, MAX_PREP_TEXT_CHARS);
-    if (!actionTitle) continue;
-    const cleanedDueDate =
-      typeof action.dueDate === 'string' ? cleanInlineTextLocal(action.dueDate, MAX_DUE_DATE_CHARS) : '';
-    const dueLabel = cleanedDueDate ? formatVietnamDisplayDateLocal(cleanedDueDate) : '';
-    const overdue = isPrepActionOverdueForUi(
-      { dueDate: cleanedDueDate || null, overdue: action.overdue },
-      nowMs,
-    );
-    const metaParts: string[] = [];
-    if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
-    if (overdue) metaParts.push('Quá hạn');
-    actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
+  if (Array.isArray(prep.openActions)) {
+    for (const action of prep.openActions) {
+      if (actionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
+      if (!action || typeof action !== 'object') continue;
+      const actionTitle = cleanInlineTextLocal(action.title, MAX_PREP_TEXT_CHARS);
+      if (!actionTitle) continue;
+      const cleanedDueDate =
+        typeof action.dueDate === 'string' ? cleanInlineTextLocal(action.dueDate, MAX_DUE_DATE_CHARS) : '';
+      const dueLabel = cleanedDueDate ? formatVietnamDisplayDateLocal(cleanedDueDate) : '';
+      const overdue = isPrepActionOverdueForUi(
+        { dueDate: cleanedDueDate || null, overdue: action.overdue },
+        nowMs,
+      );
+      const metaParts: string[] = [];
+      if (dueLabel) metaParts.push(`Hạn ${dueLabel}`);
+      if (overdue) metaParts.push('Quá hạn');
+      actionLines.push(metaParts.length > 0 ? `- ${actionTitle} (${metaParts.join(', ')})` : `- ${actionTitle}`);
+    }
   }
   if (actionLines.length > 0) {
     sections.push(`Việc còn dở:\n${actionLines.join('\n')}`);
   }
 
   const decisionLines: string[] = [];
-  for (const d of prep.decisions) {
-    if (decisionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
-    const cleaned = cleanInlineTextLocal(d, MAX_PREP_TEXT_CHARS);
-    if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
+  if (Array.isArray(prep.decisions)) {
+    for (const d of prep.decisions) {
+      if (decisionLines.length >= MAX_PREP_DISPLAY_ITEMS) break;
+      const cleaned = cleanInlineTextLocal(d, MAX_PREP_TEXT_CHARS);
+      if (cleaned !== '') decisionLines.push(`- ${cleaned}`);
+    }
   }
   if (decisionLines.length > 0) {
     sections.push(`Quyết định buổi trước:\n${decisionLines.join('\n')}`);
@@ -328,9 +382,11 @@ function formatHomePrepForCopyLocal(prep: HomeAgendaPrep, nowMs: number | undefi
 }
 
 function isImminentLocal(startsAt: string, nowMs: number | undefined): boolean {
-  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return false;
-  const startsAtMs = Date.parse(startsAt);
-  if (Number.isNaN(startsAtMs)) return false;
+  if (nowMs === undefined || !Number.isFinite(nowMs) || typeof startsAt !== 'string' || startsAt.length === 0) {
+    return false;
+  }
+  const startsAtMs = parseStrictIsoMsLocal(startsAt);
+  if (startsAtMs === null) return false;
   const deltaMs = startsAtMs - nowMs;
   return deltaMs <= IMMINENT_BEFORE_MS && deltaMs >= -IMMINENT_AFTER_MS;
 }
@@ -340,11 +396,13 @@ function formatUpcomingCountdownLocal(
   endsAt: string,
   nowMs: number | undefined,
 ): HomeUpcomingCountdown | null {
-  if (nowMs === undefined || !Number.isFinite(nowMs) || startsAt.length === 0) return null;
-  const startsAtMs = Date.parse(startsAt);
-  if (Number.isNaN(startsAtMs)) return null;
-  const endsAtMs = endsAt.length > 0 ? Date.parse(endsAt) : Number.NaN;
-  const hasValidEnd = !Number.isNaN(endsAtMs) && endsAtMs > startsAtMs;
+  if (nowMs === undefined || !Number.isFinite(nowMs) || typeof startsAt !== 'string' || startsAt.length === 0) {
+    return null;
+  }
+  const startsAtMs = parseStrictIsoMsLocal(startsAt);
+  if (startsAtMs === null) return null;
+  const endsAtMs = typeof endsAt === 'string' && endsAt.length > 0 ? parseStrictIsoMsLocal(endsAt) : null;
+  const hasValidEnd = endsAtMs !== null && endsAtMs > startsAtMs;
 
   if (nowMs >= startsAtMs) {
     if (hasValidEnd && nowMs < endsAtMs) {
@@ -468,13 +526,14 @@ export function formatShortDate(raw: string): string {
     if (!isValidCalendarDateLocal(year, month, day)) return '';
   }
 
-  const parsedMs = Date.parse(cleaned);
-  if (!Number.isNaN(parsedMs)) {
+  const parsedMs = parseStrictIsoMsLocal(cleaned);
+  if (parsedMs !== null) {
     const vnKey = vietnamDateKeyLocal(parsedMs);
     if (!vnKey) return '';
     const [, m, d] = vnKey.split('-');
     return `${d}/${m}`;
   }
+  if (ISO_DATE_TIME_PREFIX_RE.test(cleaned)) return '';
 
   return cleanInlineTextLocal(cleaned, MAX_SHORT_DATE_FALLBACK_CHARS);
 }
@@ -494,11 +553,25 @@ export function buildPrepCard(
   card.dataset.agendaId = prep.agendaId;
 
   const isCollapsed = collapsedAgendaIds.has(prep.agendaId);
-  const visibleActions = prep.openActions.slice(0, MAX_PREP_DISPLAY_ITEMS).map((action) => ({
-    action,
-    overdue: isPrepActionOverdueForUi(action, renderNowMs),
-  }));
-  const visibleDecisions = prep.decisions.slice(0, MAX_PREP_DISPLAY_ITEMS);
+  const safePrevTitle = cleanInlineTextLocal(prep.previousMeetingTitle, MAX_PREP_TEXT_CHARS) || DEFAULT_RECENT_TITLE;
+  const visibleActions: Array<{ action: HomeAgendaPrepActionItem; title: string; overdue: boolean }> = [];
+  for (const action of Array.isArray(prep.openActions) ? prep.openActions : []) {
+    if (visibleActions.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    if (!action || typeof action !== 'object') continue;
+    const title = cleanInlineTextLocal(action.title, MAX_PREP_TEXT_CHARS);
+    if (!title) continue;
+    visibleActions.push({
+      action,
+      title,
+      overdue: isPrepActionOverdueForUi(action, renderNowMs),
+    });
+  }
+  const visibleDecisions: string[] = [];
+  for (const decision of Array.isArray(prep.decisions) ? prep.decisions : []) {
+    if (visibleDecisions.length >= MAX_PREP_DISPLAY_ITEMS) break;
+    const title = cleanInlineTextLocal(decision, MAX_PREP_TEXT_CHARS);
+    if (title) visibleDecisions.push(title);
+  }
   const overdueCount = visibleActions.filter((entry) => entry.overdue).length;
   const summaryCountsText = formatPrepSummaryCountsLocal(visibleActions.length, visibleDecisions.length);
 
@@ -516,7 +589,7 @@ export function buildPrepCard(
   const prevDate = formatShortDate(prep.previousMeetingDate);
   const prevMeta = doc.createElement('span');
   prevMeta.className = 'home-prep-meta';
-  prevMeta.textContent = prevDate ? `${prep.previousMeetingTitle} · ${prevDate}` : prep.previousMeetingTitle;
+  prevMeta.textContent = prevDate ? `${safePrevTitle} · ${prevDate}` : safePrevTitle;
   prevMeta.classList.toggle('hidden', isCollapsed && summaryCountsText !== '');
   toggle.appendChild(prevMeta);
 
@@ -568,14 +641,14 @@ export function buildPrepCard(
 
     const ul = doc.createElement('ul');
     ul.className = 'home-prep-list';
-    for (const { action, overdue } of visibleActions) {
+    for (const { action, title, overdue } of visibleActions) {
       const itemLi = doc.createElement('li');
       itemLi.className = 'home-prep-row';
       if (overdue) itemLi.dataset.overdue = 'true';
 
       const text = doc.createElement('span');
       text.className = 'home-prep-text';
-      text.textContent = action.title;
+      text.textContent = title;
       itemLi.appendChild(text);
 
       const formattedDue = action.dueDate ? formatShortDate(action.dueDate) : '';
@@ -639,14 +712,14 @@ export function buildPrepCard(
   copyBtn.className = 'home-inline-btn home-prep-copy';
   copyBtn.textContent = 'Sao chép chuẩn bị';
   copyBtn.dataset.prepCopyId = prep.agendaId;
-  copyBtn.setAttribute?.('aria-label', `Sao chép chuẩn bị: ${prep.previousMeetingTitle}`);
+  copyBtn.setAttribute?.('aria-label', `Sao chép chuẩn bị: ${safePrevTitle}`);
 
   const openBtn = doc.createElement('button');
   openBtn.type = 'button';
   openBtn.className = 'home-inline-btn home-prep-open';
   openBtn.textContent = 'Mở trên Ludy';
   openBtn.dataset.prepMeetingId = prep.previousMeetingId;
-  openBtn.setAttribute?.('aria-label', `Mở trên Ludy: ${prep.previousMeetingTitle}`);
+  openBtn.setAttribute?.('aria-label', `Mở trên Ludy: ${safePrevTitle}`);
   openBtn.addEventListener('click', () => {
     onOpenPrepMeeting?.(prep.previousMeetingId);
   });
@@ -666,10 +739,10 @@ export function buildPrepCard(
     copyBtn.disabled = true;
     copyBtn.setAttribute?.('aria-busy', 'true');
     const seq = ++copyOpSeq;
-    const text = formatHomePrepForCopyLocal(prep, getNow());
     const write = onCopyPrep ?? defaultCopyPrepText;
     let copyPromise: Promise<void>;
     try {
+      const text = formatHomePrepForCopyLocal(prep, getNow());
       copyPromise = Promise.resolve(write(text));
     } catch (err) {
       copyPromise = Promise.reject(err);
@@ -729,8 +802,12 @@ function appendUpcomingBadges(
   imminent: boolean,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
 ): void {
-  if (countdown) {
-    if (imminent && countdown.kind === 'imminent' && countdown.label !== 'Sắp bắt đầu') {
+  const safeCountdownLabel =
+    countdown && typeof countdown.label === 'string'
+      ? cleanInlineTextLocal(countdown.label, MAX_COUNTDOWN_LABEL_CHARS)
+      : '';
+  if (countdown && safeCountdownLabel) {
+    if (imminent && countdown.kind === 'imminent' && safeCountdownLabel !== 'Sắp bắt đầu') {
       const imminentBadge = doc.createElement('span');
       imminentBadge.className = 'home-perm-badge home-imminent-badge';
       imminentBadge.dataset.tone = 'warn';
@@ -739,12 +816,12 @@ function appendUpcomingBadges(
     }
     const countdownBadge = doc.createElement('span');
     countdownBadge.className =
-      countdown.label === 'Sắp bắt đầu'
+      safeCountdownLabel === 'Sắp bắt đầu'
         ? 'home-perm-badge home-imminent-badge home-countdown-badge'
         : 'home-perm-badge home-countdown-badge';
     countdownBadge.dataset.tone = countdown.tone;
     countdownBadge.dataset.countdown = countdown.kind;
-    countdownBadge.textContent = countdown.label;
+    countdownBadge.textContent = safeCountdownLabel;
     titleRow.appendChild(countdownBadge);
   } else if (imminent) {
     const badge = doc.createElement('span');
@@ -827,9 +904,10 @@ function renderUpcoming(
     const titleRow = doc.createElement('div');
     titleRow.className = 'home-upcoming-title-row';
 
+    const safeEventTitle = cleanInlineTextLocal(ev.title, MAX_EVENT_TITLE_CHARS) || DEFAULT_UPCOMING_TITLE;
     const title = doc.createElement('span');
     title.className = 'home-upcoming-title';
-    title.textContent = ev.title;
+    title.textContent = safeEventTitle;
     titleRow.appendChild(title);
 
     const countdown = ev.countdown ?? null;
@@ -851,7 +929,7 @@ function renderUpcoming(
     btn.textContent = 'Ghi cuộc họp này';
     btn.disabled = !state.canRecord;
     btn.dataset.eventId = ev.id;
-    btn.setAttribute?.('aria-label', `Ghi cuộc họp ${ev.title}`);
+    btn.setAttribute?.('aria-label', `Ghi cuộc họp ${safeEventTitle}`);
     btn.addEventListener('click', () => {
       onRecordEvent?.(ev.id);
     });
@@ -890,12 +968,18 @@ function renderUpcoming(
 const RECENT_STATUS_SPECS: Record<
   HomeRecentMeetingStatus,
   { label: string; tone: 'neutral' | 'info' | 'ok' | 'danger' }
-> = {
-  uploaded: { label: 'Đã tải lên', tone: 'neutral' },
-  processing: { label: 'Đang xử lý', tone: 'info' },
-  completed: { label: 'Sẵn sàng', tone: 'ok' },
-  error: { label: 'Lỗi', tone: 'danger' },
-};
+> = Object.assign(
+  Object.create(null) as Record<
+    HomeRecentMeetingStatus,
+    { label: string; tone: 'neutral' | 'info' | 'ok' | 'danger' }
+  >,
+  {
+    uploaded: { label: 'Đã tải lên', tone: 'neutral' },
+    processing: { label: 'Đang xử lý', tone: 'info' },
+    completed: { label: 'Sẵn sàng', tone: 'ok' },
+    error: { label: 'Lỗi', tone: 'danger' },
+  },
+);
 
 // Self-contained copy of Home recent-meeting filter buckets so home-ui.js has zero runtime module imports under ludy-desktop://ui/.
 const RECENT_FILTER_SPECS: readonly { id: HomeRecentFilterId; label: string }[] = [
@@ -905,12 +989,19 @@ const RECENT_FILTER_SPECS: readonly { id: HomeRecentFilterId; label: string }[] 
   { id: 'error', label: 'Lỗi' },
 ];
 
-const RECENT_FILTER_EMPTY_TEXT: Record<HomeRecentFilterId, string> = {
-  all: 'Chưa có cuộc họp vừa ghi nào.',
-  ready: 'Chưa có cuộc họp nào sẵn sàng.',
-  processing: 'Không có cuộc họp nào đang xử lý.',
-  error: 'Không có cuộc họp nào bị lỗi.',
-};
+const RECENT_FILTER_EMPTY_TEXT: Record<HomeRecentFilterId, string> = Object.assign(
+  Object.create(null) as Record<HomeRecentFilterId, string>,
+  {
+    all: 'Chưa có cuộc họp vừa ghi nào.',
+    ready: 'Chưa có cuộc họp nào sẵn sàng.',
+    processing: 'Không có cuộc họp nào đang xử lý.',
+    error: 'Không có cuộc họp nào bị lỗi.',
+  },
+);
+
+function isValidRecentFilterId(filter: unknown): filter is HomeRecentFilterId {
+  return typeof filter === 'string' && Object.hasOwn(RECENT_FILTER_EMPTY_TEXT, filter);
+}
 
 function recentStatusBucket(status: HomeRecentMeetingStatus | undefined): HomeRecentStatusBucket {
   if (status === 'completed') return 'ready';
@@ -935,8 +1026,9 @@ function filterRecentByStatus(
   items: readonly HomeRecentMeeting[],
   filter: HomeRecentFilterId,
 ): HomeRecentMeeting[] {
-  if (filter === 'all') return [...items];
-  return items.filter((item) => recentStatusBucket(item.status) === filter);
+  const safeFilter: HomeRecentFilterId = isValidRecentFilterId(filter) ? filter : 'all';
+  if (safeFilter === 'all') return [...items];
+  return items.filter((item) => recentStatusBucket(item.status) === safeFilter);
 }
 
 function renderRecentMeetings(
@@ -949,6 +1041,7 @@ function renderRecentMeetings(
   prevKey: string | null,
   doc: Pick<Document, 'createElement' | 'activeElement'>,
 ): string {
+  const safeFilter: HomeRecentFilterId = isValidRecentFilterId(activeFilter) ? activeFilter : 'all';
   if (elements.recentRefreshBtn) {
     elements.recentRefreshBtn.setAttribute?.('aria-disabled', recentRefreshing ? 'true' : 'false');
     elements.recentRefreshBtn.setAttribute?.(
@@ -963,7 +1056,7 @@ function renderRecentMeetings(
   const emptyEl = elements.recentEmpty;
   if (!section || !list) return prevKey ?? '';
 
-  const nextKey = JSON.stringify({ items, activeFilter });
+  const nextKey = JSON.stringify({ items, activeFilter: safeFilter });
   if (nextKey === prevKey) return prevKey;
 
   const active = doc.activeElement as (HTMLElement & { dataset?: Record<string, string | undefined> }) | null;
@@ -993,7 +1086,7 @@ function renderRecentMeetings(
       pill.type = 'button';
       pill.className = 'home-filter-pill';
       pill.dataset.recentFilter = spec.id;
-      const isSelected = activeFilter === spec.id;
+      const isSelected = safeFilter === spec.id;
       pill.setAttribute?.('aria-pressed', isSelected ? 'true' : 'false');
       pill.setAttribute?.('aria-label', `${spec.label} (${count} cuộc họp)`);
       pill.setAttribute?.('aria-keyshortcuts', String(idx + 1));
@@ -1019,10 +1112,10 @@ function renderRecentMeetings(
     }
   }
 
-  const visibleItems = filterRecentByStatus(items, activeFilter);
+  const visibleItems = filterRecentByStatus(items, safeFilter);
   if (visibleItems.length === 0) {
     if (emptyEl) {
-      emptyEl.textContent = RECENT_FILTER_EMPTY_TEXT[activeFilter];
+      emptyEl.textContent = RECENT_FILTER_EMPTY_TEXT[safeFilter];
       emptyEl.classList.toggle('hidden', false);
     }
     refocusFilterTarget?.focus();
@@ -1037,9 +1130,10 @@ function renderRecentMeetings(
     const meta = doc.createElement('div');
     meta.className = 'home-recent-meta';
 
+    const safeRecentTitle = cleanInlineTextLocal(item.title, MAX_EVENT_TITLE_CHARS) || DEFAULT_RECENT_TITLE;
     const title = doc.createElement('span');
     title.className = 'home-upcoming-title';
-    title.textContent = item.title;
+    title.textContent = safeRecentTitle;
     meta.appendChild(title);
 
     const sub = doc.createElement('div');
@@ -1070,7 +1164,7 @@ function renderRecentMeetings(
     btn.className = 'home-recent-btn';
     btn.textContent = 'Mở biên bản trên web';
     btn.dataset.meetingId = item.meetingId;
-    btn.setAttribute?.('aria-label', `Mở biên bản ${item.title} trên web`);
+    btn.setAttribute?.('aria-label', `Mở biên bản ${safeRecentTitle} trên web`);
     btn.addEventListener('click', () => {
       onOpenRecentMeeting?.(item.meetingId);
     });
@@ -1248,25 +1342,37 @@ export interface HomeApplier {
 const SIGNED_IN_ORG_RE = /^Đã đăng nhập \((.+?)\)(?:,|$)/;
 
 function extractSignedInOrg(statusLines: readonly string[]): string | null {
+  if (!Array.isArray(statusLines)) return null;
   for (const line of statusLines) {
-    const match = SIGNED_IN_ORG_RE.exec(line.trim());
-    if (match?.[1]) return match[1];
+    const normalized = cleanInlineTextLocal(line, MAX_STATUS_LINE_CHARS);
+    if (!normalized) continue;
+    const match = SIGNED_IN_ORG_RE.exec(normalized);
+    if (match?.[1]) {
+      const org = match[1].trim();
+      if (org) return org;
+    }
   }
   return null;
 }
 
 function isDisconnectedHomeState(state: HomeViewState): boolean {
   if (state.icon === 'signed-out') return true;
-  for (const action of state.primaryActions) {
-    if (action.id === 'sign-in' || action.id === 'cancel-sign-in') return true;
+  if (Array.isArray(state.primaryActions)) {
+    for (const action of state.primaryActions) {
+      if (action?.id === 'sign-in' || action?.id === 'cancel-sign-in') return true;
+    }
   }
-  for (const action of state.secondaryActions) {
-    if (action.id === 'sign-in' || action.id === 'cancel-sign-in') return true;
+  if (Array.isArray(state.secondaryActions)) {
+    for (const action of state.secondaryActions) {
+      if (action?.id === 'sign-in' || action?.id === 'cancel-sign-in') return true;
+    }
   }
-  for (const line of state.statusLines) {
-    const trimmed = line.trim();
-    if (trimmed === 'Chưa đăng nhập' || trimmed === 'Đang chờ bạn đăng nhập trên trình duyệt') {
-      return true;
+  if (Array.isArray(state.statusLines)) {
+    for (const line of state.statusLines) {
+      const normalized = cleanInlineTextLocal(line, MAX_STATUS_LINE_CHARS);
+      if (normalized === 'Chưa đăng nhập' || normalized === 'Đang chờ bạn đăng nhập trên trình duyệt') {
+        return true;
+      }
     }
   }
   return false;
@@ -1293,7 +1399,7 @@ export function createHomeApplier(
   const collapsedAgendaIds = new Set<string>();
 
   const onSelectRecentFilter = (nextFilter: HomeRecentFilterId): void => {
-    if (nextFilter === activeRecentFilter) return;
+    if (!isValidRecentFilterId(nextFilter) || nextFilter === activeRecentFilter) return;
     activeRecentFilter = nextFilter;
     prevRecentKey = renderRecentMeetings(
       elements,
@@ -1395,11 +1501,12 @@ export function createHomeApplier(
 
     const hasExplicitNow = tickNowMs !== undefined;
     const effectiveNowMs = hasExplicitNow ? tickNowMs : now();
+    if (typeof effectiveNowMs !== 'number' || !Number.isFinite(effectiveNowMs)) return false;
     const prepClock: number | (() => number) = hasExplicitNow ? effectiveNowMs : now;
 
     const hasPrep = latestState.upcomingEvents.some((ev) => ev.prep !== undefined);
     const nextVnDay = hasPrep ? vietnamDateKeyLocal(effectiveNowMs) : null;
-    if (hasPrep && nextVnDay !== prevUpcoming.vnDay) {
+    if (hasPrep && nextVnDay !== null && nextVnDay !== prevUpcoming.vnDay) {
       const updatedState: HomeViewState = {
         ...latestState,
         upcomingEvents: latestState.upcomingEvents.map((ev) => {
@@ -1444,6 +1551,7 @@ export function createHomeApplier(
   };
 
   apply.selectRecentFilter = (filter: HomeRecentFilterId): boolean => {
+    if (!isValidRecentFilterId(filter)) return false;
     if (latestRecentItems.length === 0) return false;
     onSelectRecentFilter(filter);
     return true;
@@ -1669,8 +1777,16 @@ export function bindDisclosureToggle(opts: DisclosureElements): DisclosureToggle
 }
 
 export function bootHomeUi(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const bridge = (window as unknown as { ludyDesktopBridge?: HomeBridge }).ludyDesktopBridge;
-  if (!bridge) return;
+  if (
+    !bridge ||
+    typeof bridge !== 'object' ||
+    typeof bridge.onHomeState !== 'function' ||
+    typeof bridge.homeInit !== 'function'
+  ) {
+    return;
+  }
 
   const heading = document.getElementById('home-heading');
   const dot = document.getElementById('home-dot');
@@ -1843,7 +1959,18 @@ export function bootHomeUi(): void {
   });
 
   let receivedPushedState = false;
+  let didInitialFocus = false;
   let disposeHomeState: (() => void) | undefined;
+
+  const focusHeadingOnce = (): void => {
+    if (didInitialFocus) return;
+    didInitialFocus = true;
+    const active = document.activeElement;
+    const docBody = (document as { body?: unknown }).body;
+    if (active === null || active === undefined || active === docBody) {
+      heading?.focus?.();
+    }
+  };
 
   const cleanup = (): void => {
     if (disposed) return;
@@ -1855,10 +1982,22 @@ export function bootHomeUi(): void {
     recentRefresh?.removeEventListener?.('click', onRecentRefreshClick);
     permsRefresh?.removeEventListener?.('click', onPermsRefreshClick);
     for (const disposeDisclosure of disclosureDisposers) {
-      disposeDisclosure();
+      try {
+        disposeDisclosure();
+      } catch {
+        // Best-effort teardown so remaining disposers still run.
+      }
     }
-    countdownTicker.dispose();
-    disposeShortcuts();
+    try {
+      countdownTicker.dispose();
+    } catch {
+      // Best-effort teardown.
+    }
+    try {
+      disposeShortcuts();
+    } catch {
+      // Best-effort teardown.
+    }
     if (typeof disposeHomeState === 'function') {
       try {
         disposeHomeState();
@@ -1870,36 +2009,39 @@ export function bootHomeUi(): void {
 
   try {
     disposeHomeState = bridge.onHomeState((state) => {
-      if (disposed) return;
+      if (disposed || !state || typeof state !== 'object') return;
       receivedPushedState = true;
       applyState(state);
       countdownTicker.sync();
+      focusHeadingOnce();
     });
-  } catch (err) {
+  } catch {
     cleanup();
-    throw err;
+    return;
   }
-
-  window.addEventListener?.('beforeunload', cleanup, { once: true });
-  window.addEventListener?.('pagehide', cleanup, { once: true });
 
   let initPromise: Promise<HomeViewState | null>;
   try {
     initPromise = Promise.resolve(bridge.homeInit());
   } catch {
-    initPromise = Promise.resolve(null);
+    cleanup();
+    return;
   }
+
+  window.addEventListener?.('beforeunload', cleanup, { once: true });
+  window.addEventListener?.('pagehide', cleanup, { once: true });
+
   void initPromise
     .then((state) => {
-      if (disposed || receivedPushedState || !state) return;
+      if (disposed || receivedPushedState || !state || typeof state !== 'object') return;
       applyState(state);
       countdownTicker.sync();
-      heading?.focus();
+      focusHeadingOnce();
     })
     .catch(() => undefined);
 }
 
-if (typeof document !== 'undefined') {
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => bootHomeUi(), { once: true });
   } else {
