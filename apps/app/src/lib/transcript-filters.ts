@@ -13,7 +13,59 @@ export const MAX_FILTER_LINES = 10_000;
 
 const FORMAT_CHARS_RE = /\p{Cf}/gu;
 const NON_WORD_RE = /[^\p{L}\p{N}]+/gu;
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 const WHITESPACE_RE = /\s+/gu;
+const WHITESPACE_CHAR_RE = /\s/u;
+
+function isAsciiWordChar(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+/**
+ * Returns the lowercased word token immediately preceding `at` (skipping non-word separators),
+ * scanning backward from `at` so repeated lookups stay O(1)-amortized per match.
+ */
+function previousWord(text: string, at: number): string {
+  let end = at;
+  while (end > 0) {
+    const prev = text.charCodeAt(end - 1);
+    if (prev <= 0x7f) {
+      if (isAsciiWordChar(prev)) break;
+      end -= 1;
+      continue;
+    }
+    const step = prev >= 0xdc00 && prev <= 0xdfff && end >= 2 ? 2 : 1;
+    if (WORD_CHAR_RE.test(text.slice(end - step, end))) break;
+    end -= step;
+  }
+  if (end === 0) return '';
+  let start = end;
+  while (start > 0) {
+    const prev = text.charCodeAt(start - 1);
+    if (prev <= 0x7f) {
+      if (!isAsciiWordChar(prev)) break;
+      start -= 1;
+      continue;
+    }
+    const step = prev >= 0xdc00 && prev <= 0xdfff && start >= 2 ? 2 : 1;
+    if (!WORD_CHAR_RE.test(text.slice(start - step, start))) break;
+    start -= step;
+  }
+  return text.slice(start, end).toLowerCase();
+}
+
+function skipTrailingSpace(text: string, at: number): number {
+  let end = at;
+  while (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code === 0x20 || (code > 0x7f && WHITESPACE_CHAR_RE.test(text[end - 1] ?? ''))) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
 
 /**
  * Strips lone UTF-16 surrogates, the full Unicode Tags block (U+E0000..U+E007F), and C0/C1
@@ -224,7 +276,7 @@ export function looksLikeQuestion(text: string): boolean {
 // Figures: money, percentages, quantities (token matching only; zero money arithmetic)
 
 const NUMBER_WORDS = '(?:một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|mươi|vài|trăm|rưỡi)';
-const AMOUNT = String.raw`\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d{1,15}(?:[.,]\d+)?`;
+const AMOUNT = String.raw`\d{1,3}(?:[.,]\d{3}){1,5}(?:[.,]\d{1,6})?|\d{1,15}(?:[.,]\d{1,6})?`;
 const CURRENCY_UNIT = String.raw`(?:đ|₫|vnd|vnđ|đồng|usd|đô la|đô|dollars?|euros?|eur)`;
 const MAGNITUDE = String.raw`(?:triệu|tỷ|tỉ|nghìn|ngàn|k|tr)`;
 const QUANTITY_UNIT = String.raw`(?:cái|chiếc|người|bộ|hộp|thùng|gói|suất|lô|đơn|hợp đồng|khách|nhân viên|kg|kí|ký|gam|lít|mét|cm|km|m2|m²|users?|seats?|licen[cs]es?|items?|units?|pieces?|pcs|orders?|people|hours?|minutes?|days?|weeks?|months?|giờ|phút|ngày|tuần|tháng(?!\s*\d))`;
@@ -244,11 +296,15 @@ const FIGURE_RULES: readonly RegExp[] = [
 ];
 
 // A bare number that is clearly a figure: a thousands or decimal separator, or at least three digits; not a date, a time, or a year after a year preposition.
-const DATE_LIKE = /(?<!\d)\d{4}([/.-])\d{2}\1\d{2}(?!\d)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}\.\d{1,2}\.\d{2,4}/gu;
+const DATE_LIKE =
+  /(?<!\d)\d{4}([/.-])\d{2}\1\d{2}(?!\d)|(?<!\d)\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?(?!\d)|(?<!\d)\d{1,2}\.\d{1,2}\.\d{2,4}(?!\d)/gu;
 const TIME_LIKE = /\d{1,2}(?::\d{2}){1,2}|\d{1,2}h\d{0,2}/giu;
 const BARE_NUMBER_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(${AMOUNT})(?![\p{L}\p{N}])`, 'gu');
+// Restricts year-preposition exclusion to plausible 1900-2199 years so bare figures like "tới 5000" stay detected;
+// amounts in 1900-2199 with currency/unit/separators (e.g. "2.000", "2000đ", "2000k") are already matched by FIGURE_RULES.
 const YEAR_DIGITS_RE = /^(?:19|20|21)\d{2}$/u;
 const YEAR_LEAD_RE = /(?:^|[^\p{L}\p{N}])(?:năm|in|since|until|year|by|before|after|đến|từ|vào|tới|trước|sau)$/u;
+const YEAR_LEAD_WINDOW_CHARS = 16;
 const DECIMAL_OR_GROUP_RE = /[.,]/u;
 
 function bareFigure(text: string): boolean {
@@ -257,7 +313,8 @@ function bareFigure(text: string): boolean {
   for (const match of scrubbed.matchAll(BARE_NUMBER_RE)) {
     const value = match[1] ?? '';
     const at = match.index ?? 0;
-    const before = scrubbed.slice(0, at).toLowerCase().trimEnd();
+    const end = skipTrailingSpace(scrubbed, at);
+    const before = scrubbed.slice(Math.max(0, end - YEAR_LEAD_WINDOW_CHARS), end).toLowerCase();
     const isYear = YEAR_DIGITS_RE.test(value) && YEAR_LEAD_RE.test(before);
     if (isYear) continue;
     if (DECIMAL_OR_GROUP_RE.test(value) || value.length >= 3) return true;
@@ -488,7 +545,8 @@ const VI_DAY_ONLY_RE = new RegExp(
 
 // tháng 1..12, tháng một..mười hai (skipping tokens preceded by a standalone 1-2 digit day handled by VI_DAY_MONTH_RE)
 const VI_MONTH_ONLY_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])tháng\s+(${VI_MONTH_TOKEN})(?![\p{L}\p{N}])`, 'giu');
-const PRECEDED_BY_DAY_RE = /(?:^|[^\p{L}\p{N}/.:-])\d{1,2}\s+$/u;
+const PRECEDED_BY_DAY_RE = /(?:^|[^\p{L}\p{N}/.:-])\d{1,2}$/u;
+const PRECEDED_BY_DAY_WINDOW_CHARS = 6;
 
 // quý 1..4, quý một..bốn/tư, quý I..IV
 const VI_QUARTER_RE = /(?<![\p{L}\p{N}])quý\s+(\d{1,2}|một|hai|ba|bốn|tư|iv|iii|ii|i)(?![\p{L}\p{N}])/giu;
@@ -512,6 +570,8 @@ function hasFullNumericDate(text: string): boolean {
   DMY_DATE_RE.lastIndex = 0;
   for (const match of text.matchAll(DMY_DATE_RE)) {
     const day = parseCalendarDigits(match[1] ?? '');
+    const lead = previousWord(text, match.index ?? 0);
+    if (isMungPrefix(lead) && day > 10) continue;
     const month = parseCalendarDigits(match[3] ?? '');
     const year = parseCalendarYear(match[4] ?? '');
     if (year >= 1 && isValidDayMonth(day, month, year)) return true;
@@ -547,8 +607,9 @@ function hasVietnameseDate(text: string): boolean {
 
   VI_MONTH_ONLY_RE.lastIndex = 0;
   for (const match of text.matchAll(VI_MONTH_ONLY_RE)) {
-    const before = text.slice(0, match.index ?? 0);
-    if (PRECEDED_BY_DAY_RE.test(before)) continue;
+    const at = match.index ?? 0;
+    const end = skipTrailingSpace(text, at);
+    if (end < at && PRECEDED_BY_DAY_RE.test(text.slice(Math.max(0, end - PRECEDED_BY_DAY_WINDOW_CHARS), end))) continue;
     const month = parseViMonth(match[1] ?? '');
     if (month >= 1 && month <= 12) return true;
   }
@@ -596,11 +657,10 @@ function slashDate(text: string): boolean {
     const day = parseCalendarDigits(match[1] ?? '');
     const month = parseCalendarDigits(match[2] ?? '');
     if (!isValidDayMonth(day, month)) continue;
-    const leadParts = text.slice(0, match.index ?? 0).toLowerCase().replace(NON_WORD_RE, ' ').trim().split(' ');
-    const lead = leadParts[leadParts.length - 1];
+    const lead = previousWord(text, match.index ?? 0);
     if (isMungPrefix(lead) && day > 10) continue;
     if (day > 12) return true;
-    if (lead !== undefined && lead !== '' && DATE_LEAD.includes(lead)) return true;
+    if (lead !== '' && DATE_LEAD.includes(lead)) return true;
   }
   return false;
 }

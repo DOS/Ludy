@@ -37,6 +37,8 @@ describe('web transcript-filters hardening (#10854): Gregorian calendar & Vietna
       'Ngày 29/02/2025 kiểm tra.',
       'Ngày 31-02-2026 kiểm tra.',
       'Ngày 31.04.2026 kiểm tra.',
+      'Mùng 15/12/2026 kiểm tra.',
+      'Mồng 11-12-2026 kiểm tra.',
       'Mốc 2026-02-30.',
       'Mốc 2026-02-31.',
       'Mốc 2026-02-29.',
@@ -71,6 +73,8 @@ describe('web transcript-filters hardening (#10854): Gregorian calendar & Vietna
       'Mốc 2026/12/15.',
       'Mốc 2026.12.15.',
       'Ngày 29/02/2024 kiểm tra.',
+      'Mùng 10/12/2026 kiểm tra.',
+      'Mồng 5-12-2026 kiểm tra.',
     ];
     for (const line of validNumeric) {
       expect(hasDate(line), line).toBe(true);
@@ -310,14 +314,18 @@ describe('web transcript-filters hardening (#10854): Unicode sanitization and no
 });
 
 describe('web transcript-filters hardening (#10854): ReDoS safety, prototype safety, bounds, and bareFigure year/ISO scrubbing', () => {
-  it('runs 4000-character repeated Vietnamese number-word inputs in linear time without ReDoS backtracking', () => {
+  it('runs 4000+ character ReDoS and quadratic-slice stress inputs in linear time', () => {
     const stressRepeated = 'một '.repeat(1000);
     const stressMixed = 'một hai ba bốn năm sáu bảy tám '.repeat(130);
+    const stressGroupedDigits = `${'000.'.repeat(2000)}x`;
+    const stressSlashPairs = '1/2 '.repeat(2000);
 
     const start = performance.now();
     expect(hasFigure(stressRepeated)).toBe(false);
     expect(hasFigure(stressMixed)).toBe(false);
     expect(hasFigure(`${stressRepeated}triệu`)).toBe(true);
+    expect(hasFigure(stressGroupedDigits)).toBe(true);
+    expect(hasDate(stressSlashPairs)).toBe(false);
     const elapsedMs = performance.now() - start;
 
     expect(elapsedMs).toBeLessThan(1000);
@@ -414,6 +422,9 @@ describe('web transcript-filters hardening (#10854): ReDoS safety, prototype saf
       'Ship by 2026, budget 5000.',
       'Giảm giá tới 5000.',
       'Ngân sách trước 1500.',
+      'Ngân sách trước 2.000.',
+      'Giảm tới 2000đ.',
+      'Mã hồ sơ 2026/12/150.',
     ];
     for (const line of realFigures) {
       expect(hasFigure(line), line).toBe(true);
