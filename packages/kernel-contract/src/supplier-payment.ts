@@ -114,7 +114,7 @@ export type SupplierPaymentBankFileExport = z.infer<typeof zSupplierPaymentBankF
 // Mirrors every security invariant of `finance.supplier_payment.bank_file.get`: owner/admin only,
 // fresh MFA step-up (policy P11), before_read metadata-only audit, 24-hour new/changed-account hold
 // on the database clock, and unsealing the pinned bank account strictly scoped to (org_id, legal_entity_id, party_id).
-export const zSupplierPaymentVietQrQuery = z.strictObject({ paymentId: z.uuid() });
+export const zSupplierPaymentVietQrQuery = z.strictObject({ paymentId: z.uuid(), reexport: z.boolean().optional() });
 export type SupplierPaymentVietQrQuery = z.infer<typeof zSupplierPaymentVietQrQuery>;
 export const zSupplierPaymentVietQr = z.strictObject({
   paymentId: z.uuid(),

@@ -62,11 +62,12 @@ export interface SupplierPaymentPayableCheck {
 
 export function assertSupplierPaymentPayable(
   p: SupplierPaymentPayableCheck,
-  options?: { checkReexport?: boolean; reexport?: boolean; actionLabel?: string },
+  options?: { checkReexport?: boolean; reexport?: boolean; verb?: string; object?: string },
 ): void {
-  const action = options?.actionLabel ?? 'xuất file';
+  const verb = options?.verb ?? 'xuất';
+  const object = options?.object ?? 'file';
   if (p.status !== 'approved') {
-    throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, `Một khoản chi không còn ở trạng thái đã duyệt; không ${action} được`, { paymentId: p.id });
+    throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, `Một khoản chi không còn ở trạng thái đã duyệt; không ${verb} được ${object}`, { paymentId: p.id });
   }
   // A file handed over before is not handed over again by accident: the caller confirms (reexport), and the refusal names the earlier hand-over (never a person).
   if (options?.checkReexport && (p.export_count ?? 0) > 0 && options.reexport !== true) {
@@ -76,17 +77,17 @@ export function assertSupplierPaymentPayable(
     });
   }
   if (!p.ready) {
-    throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, `Một khoản chi còn trong thời gian giữ 24 giờ; chưa ${action} được`, { paymentId: p.id });
+    throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, `Một khoản chi còn trong thời gian giữ 24 giờ; chưa ${verb} được ${object}`, { paymentId: p.id });
   }
   if (!p.account_ok) {
     throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_CHANGED', 409, 'Tài khoản ngân hàng của một nhà cung cấp đã thay đổi từ lúc duyệt; hãy tạo đề xuất chi mới', { paymentId: p.id });
   }
   if (p.voided) {
-    throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, `Hóa đơn của một khoản chi đã bị hủy; không ${action} được`, { paymentId: p.id });
+    throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, `Hóa đơn của một khoản chi đã bị hủy; không ${verb} được ${object}`, { paymentId: p.id });
   }
   // The amount frozen in the request that was approved is the amount the file pays: a payment whose own amount differs (or whose request cannot be read) is refused.
   if (p.frozen === null || !money(p.frozen).equals(money(p.amount))) {
-    throw new DomainError('SUPPLIER_PAYMENT_AMOUNT_MISMATCH', 422, `Số tiền của một khoản chi không khớp số tiền đã duyệt; không ${action} được`, { paymentId: p.id });
+    throw new DomainError('SUPPLIER_PAYMENT_AMOUNT_MISMATCH', 422, `Số tiền của một khoản chi không khớp số tiền đã duyệt; không ${verb} được ${object}`, { paymentId: p.id });
   }
 }
 
@@ -100,11 +101,13 @@ export interface SealedSupplierBankRow {
 export async function openSupplierBankAccounts(
   ctx: Pick<QueryContext, 'openMany'>,
   chosen: readonly SealedSupplierBankRow[],
-  actionLabel = 'xuất file',
+  options?: { verb?: string; object?: string },
 ): Promise<Array<{ holder: string; account: string }>> {
+  const verb = options?.verb ?? 'xuất';
+  const object = options?.object ?? 'file';
   for (const p of chosen) {
     if (typeof p.holder_sealed !== 'string' || typeof p.number_sealed !== 'string') {
-      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không ${actionLabel} được`, { paymentId: p.id });
+      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không ${verb} được ${object}`, { paymentId: p.id });
     }
   }
   const items = chosen.flatMap((p) => [
@@ -117,12 +120,12 @@ export async function openSupplierBankAccounts(
     const holderRaw = opened[2 * i];
     const numberRaw = opened[2 * i + 1];
     if (typeof holderRaw !== 'string' || typeof numberRaw !== 'string') {
-      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không ${actionLabel} được`, { paymentId: p.id });
+      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp đã bị xóa; không ${verb} được ${object}`, { paymentId: p.id });
     }
     const holder = cleanBankText(holderRaw);
     const account = cleanBankText(numberRaw.replace(/\s+/g, ''));
     if (account === '' || holder === '') {
-      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp không đọc được; không ${actionLabel} được`, { paymentId: p.id });
+      throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, `Dữ liệu ngân hàng của một nhà cung cấp không đọc được; không ${verb} được ${object}`, { paymentId: p.id });
     }
     return { holder, account };
   });
@@ -177,7 +180,7 @@ export const supplierPaymentBankFileGet = defineQuery({
     for (const id of ids) if (!byId.has(id)) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: id });
     const chosen = ids.map((id) => byId.get(id) as Candidate);
     for (const p of chosen) {
-      assertSupplierPaymentPayable(p, { checkReexport: true, reexport: input.reexport });
+      assertSupplierPaymentPayable(p, { checkReexport: true, reexport: input.reexport === true });
     }
     const currency = (chosen[0] as Candidate).currency;
     const other = chosen.find((p) => p.currency !== currency);

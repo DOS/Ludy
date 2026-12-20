@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for supplier payment VietQR bank BIN resolution and deterministic transfer memo (#10711).
+// Unit tests for supplier payment VietQR bank BIN resolution, deterministic transfer memo, and bank-statement memo matching (#10711).
 import { describe, expect, it } from 'vitest';
 import { VIETQR_MEMO_PATTERN, buildVietQrPayload, vietQrForBank } from '@ludy/l10n-vn';
 import {
   SUPPLIER_VIETQR_MEMO_PREFIX,
   buildSupplierPaymentVietQrMemo,
   isValidVietQrCrc,
+  matchesSupplierPaymentMemo,
   resolveSupplierBankForVietQr,
 } from '../src/index.ts';
 
@@ -21,6 +22,7 @@ describe('resolveSupplierBankForVietQr', () => {
     expect(resolveSupplierBankForVietQr('ACB')).toEqual({ code: 'ACB', bin: '970416' });
     expect(resolveSupplierBankForVietQr('Techcombank')).toEqual({ code: 'TCB', bin: '970407' });
     expect(resolveSupplierBankForVietQr('MB Bank')).toEqual({ code: 'MBB', bin: '970422' });
+    expect(resolveSupplierBankForVietQr('Ngân hàng MB Bank')).toEqual({ code: 'MBB', bin: '970422' });
     expect(resolveSupplierBankForVietQr('Nam A Bank')).toEqual({ code: 'NAB', bin: '970428' });
     expect(resolveSupplierBankForVietQr('Co-opBank')).toEqual({ code: 'COOPBANK', bin: '970446' });
   });
@@ -38,7 +40,7 @@ describe('resolveSupplierBankForVietQr', () => {
   });
 });
 
-describe('buildSupplierPaymentVietQrMemo', () => {
+describe('buildSupplierPaymentVietQrMemo and matchesSupplierPaymentMemo', () => {
   it('builds deterministic ASCII alphanumeric memos matching VIETQR_MEMO_PATTERN and preserving invoice numbers', () => {
     expect(SUPPLIER_VIETQR_MEMO_PREFIX).toBe('TTHD');
 
@@ -52,7 +54,7 @@ describe('buildSupplierPaymentVietQrMemo', () => {
     expect(punctuated).toMatch(VIETQR_MEMO_PATTERN);
 
     const diacritics = buildSupplierPaymentVietQrMemo('HĐ-ĐB 009', PAYMENT_ID);
-    expect(diacritics).toBe('TTHDHDB009');
+    expect(diacritics).toBe('TTHDHDDB009');
     expect(diacritics).toMatch(VIETQR_MEMO_PATTERN);
   });
 
@@ -63,7 +65,7 @@ describe('buildSupplierPaymentVietQrMemo', () => {
 
     const veryLong = buildSupplierPaymentVietQrMemo('INV2026SUPPLIER0001234567890', PAYMENT_ID);
     expect(veryLong).toHaveLength(25);
-    expect(veryLong).toBe('TTHD26SUPPLIER0001234567890'.slice(0, 4) + 'INV2026SUPPLIER0001234567890'.slice(-21));
+    expect(veryLong).toBe('TTHDSUPPLIER0001234567890');
     expect(veryLong).toMatch(VIETQR_MEMO_PATTERN);
   });
 
@@ -73,6 +75,14 @@ describe('buildSupplierPaymentVietQrMemo', () => {
     expect(empty).toBe('TTHD0194A3B2C1D0');
     expect(symbols).toBe(empty);
     expect(empty).toMatch(VIETQR_MEMO_PATTERN);
+  });
+
+  it('matches returning bank statement descriptions across verbatim, punctuated, and compacted VietQR memos', () => {
+    expect(matchesSupplierPaymentMemo('IBFT TTHD0000123 FT2610', '0000123', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('CT DI: TTHDHD20260045 NAPAS247', 'HD-2026/0045', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('CK TTHDSUPPLIER0001234567890', 'INV2026SUPPLIER0001234567890', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('Thanh toan hoa don HD-2026/0045', 'HD-2026/0045', PAYMENT_ID)).toBe(true);
+    expect(matchesSupplierPaymentMemo('Chuyen khoan khac 999999', 'HD-2026/0045', PAYMENT_ID)).toBe(false);
   });
 
   it('produces valid EMVCo / NAPAS 247 payloads via vietQrForBank with valid CRC-16/CCITT-FALSE', () => {

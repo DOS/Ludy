@@ -4,21 +4,24 @@
 // - Member, viewer, system, and agent actors are refused (FORBIDDEN) with zero before_read audit row;
 // - Missing or stale MFA (>5 min) is refused (STEP_UP_REQUIRED) with zero before_read audit row;
 // - 24h new/changed-account hold (SUPPLIER_PAYMENT_HELD), non-approved statuses (pending/paid/cancelled/stale),
-//   changed account, voided invoice, tampered amount, non-VND currency, unsupported bank BIN, and shredded key are refused;
-// - Cross-tenant and cross-legal-entity requests are refused with opaque 404 (SUPPLIER_PAYMENT_NOT_FOUND);
+//   already-exported without reexport confirmation, changed account, voided/mismatched invoice, tampered amount,
+//   non-VND currency, unsupported bank BIN, and shredded key are refused;
+// - Cross-tenant and cross-legal-entity requests (RLS + defense-in-depth ctx_le_scope) are refused with opaque 404;
 // - Audit rows contain metadata only (never account number, holder, supplier name, amount, memo, bankBin, or qrPayload)
 //   and nothing is persisted in ludy_kernel.idempotency_key;
+// - Returning bank statement line carrying the VietQR memo auto-matches as `amount_note` in `finance.bank.supplier_match`;
 // - HTTP RPC route `/api/rpc/supplierPayment/vietqr` returns `Cache-Control: private, no-store` and enforces MFA.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { SupplierPaymentVietQr } from '@ludy/kernel-contract';
+import type { BankSupplierMatch, BankSupplierMatches, SupplierPaymentVietQr } from '@ludy/kernel-contract';
 import {
   CredentialVault,
   Runtime,
@@ -29,7 +32,7 @@ import {
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import { VIETQR_MEMO_PATTERN, buildVietQrPayload } from '@ludy/l10n-vn';
-import { financeCommands, financeQueries, isValidVietQrCrc } from '@ludy/mod-finance';
+import { financeCommands, financeQueries, isValidVietQrCrc, supplierPaymentVietQrGet } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -85,6 +88,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
   const dbName = `ludy_test_supplier_vietqr_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let pool: pg.Pool;
+  let adminPool: pg.Pool;
   let db: Db;
   let rt: Runtime;
   let app: ReturnType<typeof createHttpApp>;
@@ -180,8 +184,14 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
   const execute = <T>(o: Org, name: string, input: unknown, who = o.owner, mode: 'fresh' | 'stale' | 'none' = 'fresh') =>
     rt.execute<T>(name, input, { actor: user(who, mode), orgId: o.orgId, idempotencyKey: randomUUID() });
 
-  const vietqrOf = (o: Org, paymentId: string, who = o.owner, mode: 'fresh' | 'stale' | 'none' = 'fresh') =>
-    rt.query<SupplierPaymentVietQr>('finance.supplier_payment.vietqr.get', { paymentId }, { actor: user(who, mode), orgId: o.orgId });
+  const vietqrOf = (
+    o: Org,
+    paymentId: string,
+    who = o.owner,
+    mode: 'fresh' | 'stale' | 'none' = 'fresh',
+    extra: { reexport?: boolean } = {},
+  ) =>
+    rt.query<SupplierPaymentVietQr>('finance.supplier_payment.vietqr.get', { paymentId, ...extra }, { actor: user(who, mode), orgId: o.orgId });
 
   const refusalOf = async (promise: Promise<unknown>) =>
     promise.then(
@@ -236,7 +246,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       input: { purchaseDocumentId: doc },
     });
     await execute(o, 'kernel.proposal.approve', { id: proposalId, revision: 1 }, o.admin ?? o.owner);
-    const found = (await rows<{ id: string }>('SELECT id FROM ludy_finance.supplier_payment WHERE org_id = $1 AND purchase_document_id = $2', [o.orgId, doc]))[0];
+    const found = (await rows<{ id: string }>('SELECT id FROM ludy_finance.supplier_payment WHERE org_id = $1 AND proposal_id = $2', [o.orgId, proposalId]))[0];
     return { id: found?.id as string, proposalId };
   }
 
@@ -266,6 +276,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
     pool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    adminPool = createPool({ connectionString: adminUrl, max: 2 });
     db = createDb(pool);
     const subjectVault = new SubjectVault(new CredentialVault([root]).deriveKeys(SUBJECT_WRAP_INFO));
     rt = new Runtime(db, {
@@ -297,6 +308,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
 
   afterAll(async () => {
     await pool?.end();
+    await adminPool?.end();
     if (!ADMIN) return;
     const rootClient = new pg.Client({ connectionString: ADMIN });
     await rootClient.connect();
@@ -307,11 +319,11 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
   it('returns valid EMVCo VietQR payload and deterministic auto-match memo for owner and admin with fresh MFA, and writes metadata-only audit', async () => {
     const o = await org(true);
     await addAccount(o, 'Vietcombank', NUMBER);
-    const doc = await invoice(o, { total: '2450000', invoiceNumber: '0000789', dueDate: '2026-11-15' });
+    const doc = await invoice(o, { total: '2450000', invoiceNumber: 'HD-2026/0045', dueDate: '2026-11-15' });
     const payment = await approvePayment(o, doc);
 
     const ownerQr = await vietqrOf(o, payment.id, o.owner, 'fresh');
-    const expectedMemo = 'TTHD0000789';
+    const expectedMemo = 'TTHDHD20260045';
     const expectedPayload = buildVietQrPayload({
       bin: '970436',
       accountNumber: NUMBER_DIGITS,
@@ -330,13 +342,11 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       currency: 'VND',
       memo: expectedMemo,
       qrPayload: expectedPayload,
-      invoiceNumber: '0000789',
+      invoiceNumber: 'HD-2026/0045',
       dueDate: '2026-11-15',
     });
     expect(ownerQr.memo).toMatch(VIETQR_MEMO_PATTERN);
     expect(isValidVietQrCrc(ownerQr.qrPayload)).toBe(true);
-    // Deterministic memo carries invoiceNumber verbatim so returning bank statement line matches as `amount_note`.
-    expect(ownerQr.memo.toLowerCase().includes(ownerQr.invoiceNumber.toLowerCase())).toBe(true);
 
     // Admin with fresh MFA receives the exact same VietQR payload.
     const adminQr = await vietqrOf(o, payment.id, o.admin as string, 'fresh');
@@ -352,7 +362,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       expect(row.detail).toMatchObject({ read: 'sensitive', stage: 'before_read', kind: 'supplier_payment_vietqr' });
     }
     const serialized = JSON.stringify(audits);
-    for (const secret of [NUMBER_DIGITS, NUMBER, HOLDER, SUPPLIER_NAME, 'Canary', expectedMemo, expectedPayload as string, '970436', '0000789']) {
+    for (const secret of [NUMBER_DIGITS, NUMBER, HOLDER, SUPPLIER_NAME, 'Canary', expectedMemo, expectedPayload as string, '970436', 'HD-2026/0045']) {
       expect(serialized).not.toContain(secret);
     }
     expectNoAmount(audits, ['2450000']);
@@ -362,6 +372,33 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
     for (const secret of [NUMBER_DIGITS, expectedPayload as string, expectedMemo]) {
       expect(JSON.stringify(idem)).not.toContain(secret);
     }
+
+    // After marking hand-over via bank_file.export, a returning bank statement line carrying the VietQR memo
+    // auto-matches as `amount_note` in both `finance.bank.supplier_match` and `finance.bank.supplier_matches`,
+    // and re-reading VietQR requires explicit `reexport: true` confirmation to prevent accidental double payment.
+    await execute(o, 'finance.supplier_payment.bank_file.export', { paymentIds: [payment.id], rows: 1, currency: 'VND' });
+    expect(await refusalOf(vietqrOf(o, payment.id, o.owner, 'fresh'))).toEqual({
+      code: 'SUPPLIER_PAYMENT_ALREADY_EXPORTED',
+      status: 409,
+      paymentId: payment.id,
+    });
+    expect(await vietqrOf(o, payment.id, o.owner, 'fresh', { reexport: true })).toEqual(ownerQr);
+
+    const fileDay = (
+      await rows<{ day: string }>(
+        "SELECT (first_exported_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS day FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2",
+        [o.orgId, payment.id],
+      )
+    )[0]?.day as string;
+    const [line] = await rows<{ id: string }>(
+      `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, bank_ref, counterparty_account)
+       VALUES ($1, $2, '1121', $3, 1, $4, $5, '-2450000', $6, $7) RETURNING id`,
+      [o.orgId, o.defaultEntityId, randomUUID(), fileDay, `NAPAS247 IBFT ${ownerQr.memo}`, `FT${randomUUID().slice(0, 8)}`, NUMBER_DIGITS],
+    );
+    const singleMatch = await rt.query<BankSupplierMatch>('finance.bank.supplier_match', { bankLineId: line?.id as string }, { actor: user(o.owner), orgId: o.orgId });
+    expect(singleMatch.candidates[0]).toMatchObject({ paymentId: payment.id, reason: 'amount_note' });
+    const batchMatch = await rt.query<BankSupplierMatches>('finance.bank.supplier_matches', { bankLineIds: [line?.id as string] }, { actor: user(o.owner), orgId: o.orgId });
+    expect(batchMatch.matches[0]?.candidates[0]).toMatchObject({ paymentId: payment.id, reason: 'amount_note' });
   });
 
   it('refuses member, viewer, system, agent, missing MFA, and stale MFA before committing any before_read audit row', async () => {
@@ -408,7 +445,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
 
     // Single owner + new account -> 24h hold enforced on database clock.
     await execute(o, 'kernel.proposal.approve', { id: proposalId, revision: 1 }, o.owner);
-    const first = (await rows<{ id: string }>('SELECT id FROM ludy_finance.supplier_payment WHERE org_id = $1 AND purchase_document_id = $2', [o.orgId, doc]))[0]?.id as string;
+    const first = (await rows<{ id: string }>('SELECT id FROM ludy_finance.supplier_payment WHERE org_id = $1 AND proposal_id = $2', [o.orgId, proposalId]))[0]?.id as string;
     expect(await refusalOf(vietqrOf(o, first))).toEqual({ code: 'SUPPLIER_PAYMENT_HELD', status: 409, paymentId: first });
 
     // Once released from hold, VietQR succeeds.
@@ -502,7 +539,7 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
     expect(await refusalOf(vietqrOf(eraseOrg, erasePay.id))).toEqual({ code: 'SUPPLIER_PAYMENT_ACCOUNT_ERASED', status: 422, paymentId: erasePay.id });
   });
 
-  it('refuses cross-tenant and cross-legal-entity requests with opaque 404 while allowing entity-scoped admin on their own entity', async () => {
+  it('refuses cross-tenant, cross-legal-entity (RLS + ctx_le_scope + mismatched invoice entity), and entity-scoped member requests', async () => {
     const o = await org(true);
     await addAccount(o, 'Vietcombank', NUMBER);
     const branchB = (
@@ -512,10 +549,11 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       )
     )[0]?.id as string;
 
-    const paymentA = await approvePayment(o, await invoice(o, { legalEntityId: o.defaultEntityId }));
+    const docA = await invoice(o, { legalEntityId: o.defaultEntityId });
+    const paymentA = await approvePayment(o, docA);
     const paymentB = await approvePayment(o, await invoice(o, { legalEntityId: branchB }));
 
-    // Cross-tenant owner gets opaque 404.
+    // 1. Cross-tenant owner gets opaque 404.
     const strangerOrg = await org(false);
     expect(await refusalOf(vietqrOf(strangerOrg, paymentA.id, strangerOrg.owner, 'fresh'))).toEqual({
       code: 'SUPPLIER_PAYMENT_NOT_FOUND',
@@ -523,23 +561,82 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       paymentId: paymentA.id,
     });
 
-    // Scoped admin assigned ONLY to branchB via real invite accept flow.
-    const scopedEmail = `scoped-admin-${randomUUID().slice(0, 8)}@vietqr.test`;
+    // 2. Real entity-scoped member (invited strictly to branchB) is refused by RBAC (403 FORBIDDEN).
+    const scopedEmail = `scoped-member-${randomUUID().slice(0, 8)}@vietqr.test`;
     const scopedUser = await upsertIdentity(db, { issuer: ISSUER, subject: randomUUID(), email: scopedEmail, name: null });
     const invite = await execute<{ acceptPath: string }>(o, 'kernel.member.invite.create', {
       email: scopedEmail,
-      role: 'admin',
+      role: 'member',
       legalEntityIds: [branchB],
     });
     const inviteToken = invite.acceptPath.slice(invite.acceptPath.indexOf('#') + 1);
     await rt.executeOrgless('kernel.member.invite.accept', { token: inviteToken }, { actor: user(scopedUser, 'fresh') });
+    expect(await refusalOf(vietqrOf(o, paymentB.id, scopedUser, 'fresh'))).toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    // Branch B payment succeeds for branch-B-scoped admin; Branch A payment is opaque 404.
-    const qrB = await vietqrOf(o, paymentB.id, scopedUser, 'fresh');
-    expect(qrB.paymentId).toBe(paymentB.id);
-    expect(await refusalOf(vietqrOf(o, paymentA.id, scopedUser, 'fresh'))).toEqual({
-      code: 'SUPPLIER_PAYMENT_NOT_FOUND',
-      status: 404,
+    // 3. Narrowed legal-entity scope (`le_scope = [branchB]`): both RLS (`SET LOCAL ROLE ludy_tenant`) and
+    //    defense-in-depth `entity_allowed` (without RLS) refuse `paymentA` with opaque 404 while allowing `paymentB`.
+    const adminDb = createDb(adminPool);
+    const makeScopedCtx = (
+      trx: Parameters<typeof supplierPaymentVietQrGet.handler>[0]['trx'],
+    ): Parameters<typeof supplierPaymentVietQrGet.handler>[0] => ({
+      trx,
+      orgId: o.orgId,
+      actor: user(o.admin as string, 'fresh'),
+      role: 'admin' as const,
+      query: async () => ({ status: 'not_installed' as const, module: 'finance' }),
+      reviserOf: () => null,
+      agent: null,
+      memberVy: null,
+      installed: () => true,
+      command: () => null,
+      open: async () => ({ erased: true as const }),
+      openMany: async () => [HOLDER, NUMBER_DIGITS],
+    });
+
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o.admin as string}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${branchB}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+      await sql`SET LOCAL ROLE ludy_tenant`.execute(trx);
+
+      await expect(
+        supplierPaymentVietQrGet.handler(makeScopedCtx(trx), { paymentId: paymentA.id }),
+      ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_NOT_FOUND', status: 404 });
+
+      const allowed = await supplierPaymentVietQrGet.handler(makeScopedCtx(trx), { paymentId: paymentB.id });
+      expect(allowed.paymentId).toBe(paymentB.id);
+    });
+
+    // Without RLS (superuser role), the handler's own `entity_allowed` check still refuses `paymentA` with opaque 404.
+    await adminDb.transaction().execute(async (trx) => {
+      await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+        'v', 1,
+        'org', ${o.orgId}::uuid,
+        'actor', 'user',
+        'user', ${o.admin as string}::uuid,
+        'role', 'admin',
+        'le_scope', jsonb_build_array(${branchB}::text),
+        'flags', '[]'::jsonb
+      ))`.execute(trx);
+
+      await expect(
+        supplierPaymentVietQrGet.handler(makeScopedCtx(trx), { paymentId: paymentA.id }),
+      ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_NOT_FOUND', status: 404 });
+    });
+
+    // 4. Purchase document whose legal_entity_id differs from payment.legal_entity_id -> SUPPLIER_PAYMENT_DOCUMENT (409).
+    await unguarded((c) =>
+      c.query('UPDATE ludy_finance.purchase_document SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, docA, branchB]),
+    );
+    expect(await refusalOf(vietqrOf(o, paymentA.id, o.owner, 'fresh'))).toEqual({
+      code: 'SUPPLIER_PAYMENT_DOCUMENT',
+      status: 409,
       paymentId: paymentA.id,
     });
   });

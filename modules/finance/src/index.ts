@@ -198,10 +198,18 @@ import { supplierPaymentBankFileCommands, supplierPaymentBankFileQueries } from 
 import {
   SUPPLIER_VIETQR_MEMO_PREFIX,
   buildSupplierPaymentVietQrMemo,
+  matchesSupplierPaymentMemo,
   resolveSupplierBankForVietQr,
+  supplierPaymentVietQrGet,
   supplierPaymentVietQrQueries,
 } from './supplier-payment-vietqr.ts';
-export { SUPPLIER_VIETQR_MEMO_PREFIX, buildSupplierPaymentVietQrMemo, resolveSupplierBankForVietQr };
+export {
+  SUPPLIER_VIETQR_MEMO_PREFIX,
+  buildSupplierPaymentVietQrMemo,
+  matchesSupplierPaymentMemo,
+  resolveSupplierBankForVietQr,
+  supplierPaymentVietQrGet,
+};
 import { supplierPaymentSettleCommands, supplierPaymentSettleQueries } from './supplier-payment-settle.ts';
 import { bankMultiMatchCandidates } from './bank-multi-match.ts';
 import { documentRequestCommands, documentRequestQueries } from './document-request.ts';

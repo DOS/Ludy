@@ -8,8 +8,9 @@
 //   - owner/admin role only, user actor only (never member, viewer, system, worker, or AI/MCP);
 //   - fresh MFA step-up within 5 minutes (policy P11, `stepUp: true` + handler guard);
 //   - before_read metadata-only audit event (never records account number, holder, supplier name, amount, or qrPayload);
-//   - refuses non-approved payments, 24h new/changed-account hold (database clock), changed/retired pinned account,
-//     voided/mismatched invoice, amount mismatch against frozen proposal, non-VND currency, or unsupported bank BIN;
+//   - refuses non-approved payments, already-exported payments unless `reexport: true` confirms,
+//     24h new/changed-account hold (database clock), changed/retired pinned account, voided/mismatched invoice,
+//     amount mismatch against frozen proposal, non-VND currency, or unsupported bank BIN;
 //   - unseals the pinned supplier bank account strictly scoped to `(org_id, legal_entity_id, party_id)` only after
 //     every pre-check and the audit row succeed.
 import type { MemberRole } from '@ludy/db';
@@ -58,8 +59,10 @@ const BANK_CODE_BY_KEY: ReadonlyMap<string, string> = (() => {
     register(`NGANHANG${shortKey}`, bank.code);
     register(`NH${shortKey}`, bank.code);
   }
-  // Common Vietnamese spelling for Military Commercial Joint Stock Bank (`MB` / `MBB`).
+  // Common Vietnamese spellings for Military Commercial Joint Stock Bank (`MB` / `MBB`).
   register('MBBANK', 'MBB');
+  register('NGANHANGMBBANK', 'MBB');
+  register('NHMBBANK', 'MBB');
   return map;
 })();
 
@@ -79,8 +82,8 @@ export function resolveSupplierBankForVietQr(bankName: string): { code: string; 
 
 /**
  * Builds a deterministic, ASCII-safe, zero-PII transfer memo matching `VIETQR_MEMO_PATTERN` (`^[A-Za-z0-9]{1,25}$`).
- * Preserves the normalized invoice number verbatim after `TTHD` whenever it fits the 21-char body budget so
- * `finance.bank.supplier_match` ranks the returning bank statement line as `amount_note`.
+ * Preserves the normalized invoice number after `TTHD` (compacting leading zeros or keeping the trailing 21 chars
+ * when longer than 21 chars) so `matchesSupplierPaymentMemo` ranks the returning bank statement line as `amount_note`.
  */
 export function buildSupplierPaymentVietQrMemo(invoiceNumber: string | null | undefined, paymentId: string): string {
   const cleanInvoice = normalizeTagSegment(invoiceNumber ?? '');
@@ -98,6 +101,26 @@ export function buildSupplierPaymentVietQrMemo(invoiceNumber: string | null | un
   return `${SUPPLIER_VIETQR_MEMO_PREFIX}${compact.slice(-MEMO_BODY_MAX)}`;
 }
 
+/**
+ * Checks whether a bank statement description matches a supplier payment's invoice number either verbatim
+ * (case-insensitive) or via the deterministic VietQR memo tag (`TTHD...`), including punctuated or
+ * length-compacted invoice numbers.
+ */
+export function matchesSupplierPaymentMemo(
+  description: string,
+  invoiceNumber: string | null | undefined,
+  paymentId: string,
+): boolean {
+  const rawInvoice = invoiceNumber?.trim() ?? '';
+  if (rawInvoice !== '' && description.toLowerCase().includes(rawInvoice.toLowerCase())) {
+    return true;
+  }
+  const normalizedDesc = normalizeTagSegment(description);
+  if (normalizedDesc === '') return false;
+  const memo = buildSupplierPaymentVietQrMemo(invoiceNumber, paymentId);
+  return normalizedDesc.includes(memo);
+}
+
 interface VietQrCandidate {
   id: string;
   legal_entity_id: string;
@@ -111,6 +134,8 @@ interface VietQrCandidate {
   doc_ok: boolean;
   voided: boolean;
   frozen: string | null;
+  export_count: number;
+  exported_at: Date | null;
   number_sealed: string | null;
   holder_sealed: string | null;
   bank_name: string | null;
@@ -141,11 +166,13 @@ export const supplierPaymentVietQrGet = defineQuery({
              (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
              (a.id IS NOT NULL AND a.status = 'active' AND a.number_hash = p.number_hash
               AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
-             (d.id IS NOT NULL AND d.party_id = p.party_id AND d.legal_entity_id = p.legal_entity_id) AS doc_ok,
+             (d.id IS NOT NULL AND d.direction = 'purchase' AND d.party_id = p.party_id AND d.legal_entity_id = p.legal_entity_id) AS doc_ok,
              (v.document_id IS NOT NULL) AS voided,
              (q.payload ->> 'amount') AS frozen,
+             p.export_count, p.exported_at,
              a.number_sealed, a.account_holder_sealed AS holder_sealed, a.bank_name,
-             pa.name AS supplier_name, d.invoice_number, d.due_date::text AS due_date
+             pa.name AS supplier_name, d.invoice_number,
+             pg_catalog.to_char(d.due_date, 'YYYY-MM-DD') AS due_date
         FROM ludy_finance.supplier_payment p
         LEFT JOIN ludy_finance.supplier_bank_account a ON a.org_id = p.org_id AND a.id = p.bank_account_id
         LEFT JOIN ludy_finance.purchase_document d ON d.org_id = p.org_id AND d.id = p.purchase_document_id
@@ -159,10 +186,16 @@ export const supplierPaymentVietQrGet = defineQuery({
       throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy khoản chi này', { paymentId });
     }
 
-    assertSupplierPaymentPayable(row, { actionLabel: 'tạo mã VietQR' });
+    assertSupplierPaymentPayable(row, {
+      checkReexport: true,
+      reexport: input.reexport === true,
+      verb: 'tạo',
+      object: 'mã VietQR',
+    });
 
-    if (!row.doc_ok) {
-      throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, 'Hóa đơn của khoản chi không hợp lệ hoặc đã thay đổi', { paymentId: row.id });
+    const supplierName = cleanBankText(row.supplier_name ?? '');
+    if (!row.doc_ok || supplierName === '') {
+      throw new DomainError('SUPPLIER_PAYMENT_DOCUMENT', 409, 'Hóa đơn hoặc thông tin nhà cung cấp của khoản chi không hợp lệ', { paymentId: row.id });
     }
 
     if (row.currency.trim().toUpperCase() !== 'VND') {
@@ -187,7 +220,7 @@ export const supplierPaymentVietQrGet = defineQuery({
     }
 
     // Only unseal the supplier's bank account after every guard and the before_read audit row succeed.
-    const [opened] = await openSupplierBankAccounts(ctx, [row], 'tạo mã VietQR');
+    const [opened] = await openSupplierBankAccounts(ctx, [row], { verb: 'tạo', object: 'mã VietQR' });
     if (!opened) {
       throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_ERASED', 422, 'Dữ liệu ngân hàng của nhà cung cấp đã bị xóa', { paymentId: row.id });
     }
@@ -209,7 +242,7 @@ export const supplierPaymentVietQrGet = defineQuery({
 
     return zSupplierPaymentVietQr.parse({
       paymentId: row.id,
-      supplierName: cleanBankText(row.supplier_name ?? ''),
+      supplierName,
       bankName,
       bankBin: resolvedBank.bin,
       accountNumber: opened.account,
