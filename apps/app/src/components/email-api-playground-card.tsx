@@ -30,19 +30,38 @@ import { Empty, ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
+  buildEmailApiContactsCurlSnippet,
+  buildEmailApiContactsTypeScriptSnippet,
   buildEmailApiCurlSnippet,
   buildEmailApiDiscoveryCurlSnippet,
+  buildEmailApiDiscoveryTypeScriptSnippet,
+  buildEmailApiMessageStatusCurlSnippet,
+  buildEmailApiMessageStatusTypeScriptSnippet,
   buildEmailApiTypeScriptSnippet,
   buildPlaygroundSendPayload,
   buildWebhookHmacVerifySnippet,
+  buildWebhookHmacWebCryptoSnippet,
   extractPlaygroundVariables,
   resolveEmailApiOrigin,
+  validateEmailApiBaseUrl,
+  type BaseUrlValidationReason,
+  type EmailApiSnippetLanguage,
+  type EmailApiSnippetWorkflow,
+  type WebhookVerifySnippetRuntime,
 } from '../lib/email-api-snippets.ts';
+import {
+  buildSampleEmailWebhookPayload,
+  computeEmailWebhookHmacHex,
+  verifyEmailWebhookClientSide,
+  type VerifyEmailWebhookResult,
+  type WebhookVerificationErrorCode,
+} from '../lib/email-webhook-verify.ts';
 import { toast } from '../lib/toast.ts';
 import { TOUCH_BUTTON } from '../lib/touch.ts';
 
-type SnippetTab = 'curl' | 'typescript' | 'discovery';
 type PreviewTab = 'formatted' | 'text' | 'html';
+
+const LOCAL_SAMPLE_SECRET = 'demo-local-test-secret-only';
 
 const FROM_LOCAL_PART_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -192,7 +211,15 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const fromLocalPartId = `${baseId}-from-local`;
   const fromNameId = `${baseId}-from-name`;
   const replyToId = `${baseId}-reply-to`;
+  const targetBaseUrlId = `${baseId}-target-base-url`;
+  const targetBaseUrlErrorId = `${baseId}-target-base-url-error`;
   const webhookSelectId = `${baseId}-webhook-endpoint`;
+  const verifierPayloadId = `${baseId}-verifier-payload`;
+  const verifierTimestampId = `${baseId}-verifier-timestamp`;
+  const verifierSignatureId = `${baseId}-verifier-signature`;
+  const verifierSecretId = `${baseId}-verifier-secret`;
+
+  const defaultOrigin = useMemo(() => resolveEmailApiOrigin(apiOrigin), [apiOrigin]);
 
   const [mode, setMode] = useState<EmailApiPlaygroundMode>('template');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
@@ -207,11 +234,23 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   const [validationError, setValidationError] = useState<string | null>(null);
   const [previewRequest, setPreviewRequest] = useState<EmailApiPlaygroundPreviewInput | null>(null);
   const [previewTab, setPreviewTab] = useState<PreviewTab>('formatted');
-  const [snippetTab, setSnippetTab] = useState<SnippetTab>('curl');
+  const [targetBaseUrlInput, setTargetBaseUrlInput] = useState<string>(defaultOrigin);
+  const [lastValidOrigin, setLastValidOrigin] = useState<string>(defaultOrigin);
+  const [snippetWorkflow, setSnippetWorkflow] = useState<EmailApiSnippetWorkflow>('send');
+  const [snippetLanguage, setSnippetLanguage] = useState<EmailApiSnippetLanguage>('curl');
+  const [hmacRuntime, setHmacRuntime] = useState<WebhookVerifySnippetRuntime>('node');
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
 
   const [selectedWebhookId, setSelectedWebhookId] = useState<string>('');
   const [pingStepUpOpen, setPingStepUpOpen] = useState(false);
+
+  const [verifierPayload, setVerifierPayload] = useState('');
+  const [verifierTimestamp, setVerifierTimestamp] = useState('');
+  const [verifierSignature, setVerifierSignature] = useState('');
+  const [verifierSecret, setVerifierSecret] = useState('');
+  const [verifierShowSecret, setVerifierShowSecret] = useState(false);
+  const [verifierBusy, setVerifierBusy] = useState(false);
+  const [verifierResult, setVerifierResult] = useState<VerifyEmailWebhookResult | null>(null);
 
   const templatesQuery = useQuery(orpc.email.templates.queryOptions());
   const domainsQuery = useQuery(orpc.email.domains.queryOptions());
@@ -336,7 +375,38 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
     }),
   );
 
-  const resolvedOrigin = useMemo(() => resolveEmailApiOrigin(apiOrigin), [apiOrigin]);
+  const baseUrlValidation = useMemo(() => validateEmailApiBaseUrl(targetBaseUrlInput), [targetBaseUrlInput]);
+  const resolvedOrigin = baseUrlValidation.ok ? baseUrlValidation.origin : lastValidOrigin;
+
+  const baseUrlErrorText = useMemo(() => {
+    if (baseUrlValidation.ok) return null;
+    const reason: BaseUrlValidationReason = baseUrlValidation.reason;
+    switch (reason) {
+      case 'empty':
+        return t('targetBaseUrlErrorEmpty');
+      case 'invalid_url':
+        return t('targetBaseUrlErrorInvalid');
+      case 'insecure_protocol':
+        return t('targetBaseUrlErrorInsecure');
+      case 'credentials_forbidden':
+        return t('targetBaseUrlErrorCredentials');
+      case 'path_not_allowed':
+        return t('targetBaseUrlErrorPath');
+    }
+  }, [baseUrlValidation, t]);
+
+  const handleTargetBaseUrlChange = (nextValue: string) => {
+    setTargetBaseUrlInput(nextValue);
+    const checked = validateEmailApiBaseUrl(nextValue);
+    if (checked.ok) {
+      setLastValidOrigin(checked.origin);
+    }
+  };
+
+  const handleResetBaseUrl = () => {
+    setTargetBaseUrlInput(defaultOrigin);
+    setLastValidOrigin(defaultOrigin);
+  };
 
   const currentVariables = useMemo(() => {
     const out: Record<string, string> = {};
@@ -481,16 +551,96 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
   );
 
   const activeSnippet = useMemo(() => {
-    if (snippetTab === 'curl') {
-      return buildEmailApiCurlSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+    if (snippetWorkflow === 'send') {
+      return snippetLanguage === 'curl'
+        ? buildEmailApiCurlSnippet({ origin: resolvedOrigin, payload: snippetPayload })
+        : buildEmailApiTypeScriptSnippet({ origin: resolvedOrigin, payload: snippetPayload });
     }
-    if (snippetTab === 'typescript') {
-      return buildEmailApiTypeScriptSnippet({ origin: resolvedOrigin, payload: snippetPayload });
+    if (snippetWorkflow === 'status') {
+      return snippetLanguage === 'curl'
+        ? buildEmailApiMessageStatusCurlSnippet(resolvedOrigin)
+        : buildEmailApiMessageStatusTypeScriptSnippet(resolvedOrigin);
     }
-    return buildEmailApiDiscoveryCurlSnippet(resolvedOrigin);
-  }, [snippetTab, resolvedOrigin, snippetPayload]);
+    if (snippetWorkflow === 'discovery') {
+      return snippetLanguage === 'curl'
+        ? buildEmailApiDiscoveryCurlSnippet(resolvedOrigin)
+        : buildEmailApiDiscoveryTypeScriptSnippet(resolvedOrigin);
+    }
+    return snippetLanguage === 'curl'
+      ? buildEmailApiContactsCurlSnippet(resolvedOrigin)
+      : buildEmailApiContactsTypeScriptSnippet(resolvedOrigin);
+  }, [snippetWorkflow, snippetLanguage, resolvedOrigin, snippetPayload]);
 
-  const webhookVerifySnippet = useMemo(() => buildWebhookHmacVerifySnippet(), []);
+  const webhookVerifySnippet = useMemo(
+    () => (hmacRuntime === 'node' ? buildWebhookHmacVerifySnippet() : buildWebhookHmacWebCryptoSnippet()),
+    [hmacRuntime],
+  );
+
+  const handleVerifyWebhook = async () => {
+    setVerifierBusy(true);
+    try {
+      const result = await verifyEmailWebhookClientSide({
+        rawBody: verifierPayload,
+        timestamp: verifierTimestamp,
+        signatureHeader: verifierSignature,
+        secret: verifierSecret,
+      });
+      setVerifierResult(result);
+    } finally {
+      setVerifierBusy(false);
+    }
+  };
+
+  const handleLoadSampleWebhook = async () => {
+    setVerifierBusy(true);
+    try {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const ts = String(nowSeconds);
+      const sampleBody = buildSampleEmailWebhookPayload(nowSeconds);
+      const sampleSecret = LOCAL_SAMPLE_SECRET;
+      const digest = await computeEmailWebhookHmacHex(sampleSecret, ts, sampleBody);
+      const signatureHeader = `v1=${digest}`;
+      setVerifierPayload(sampleBody);
+      setVerifierTimestamp(ts);
+      setVerifierSignature(signatureHeader);
+      setVerifierSecret(sampleSecret);
+      const result = await verifyEmailWebhookClientSide({
+        rawBody: sampleBody,
+        timestamp: ts,
+        signatureHeader,
+        secret: sampleSecret,
+        nowSeconds,
+      });
+      setVerifierResult(result);
+    } finally {
+      setVerifierBusy(false);
+    }
+  };
+
+  const handleClearVerifier = () => {
+    setVerifierPayload('');
+    setVerifierTimestamp('');
+    setVerifierSignature('');
+    setVerifierSecret('');
+    setVerifierResult(null);
+  };
+
+  const verifierErrorMessage = (code: WebhookVerificationErrorCode): string => {
+    switch (code) {
+      case 'MISSING_SECRET':
+        return t('verifierErrorMissingSecret');
+      case 'MISSING_TIMESTAMP':
+        return t('verifierErrorMissingTimestamp');
+      case 'INVALID_TIMESTAMP':
+        return t('verifierErrorInvalidTimestamp');
+      case 'MISSING_SIGNATURE':
+        return t('verifierErrorMissingSignature');
+      case 'NO_V1_SIGNATURES':
+        return t('verifierErrorNoV1');
+      case 'WEB_CRYPTO_UNAVAILABLE':
+        return t('verifierErrorCryptoUnavailable');
+    }
+  };
 
   const deliveries = deliveriesQuery.data?.items ?? [];
   let blockingPreviewError = false;
@@ -929,53 +1079,136 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
           </div>
         )}
 
-        <div className="space-y-2 border-t border-border pt-3" data-testid="email-api-playground-snippets">
+        <div className="space-y-3 border-t border-border pt-3" data-testid="email-api-playground-snippets">
+          <div className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-3">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-60 flex-1 space-y-1">
+                <label htmlFor={targetBaseUrlId} className="block text-xs font-medium text-foreground">
+                  {t('targetBaseUrlLabel')}
+                </label>
+                <Input
+                  id={targetBaseUrlId}
+                  type="url"
+                  className="min-h-11 font-mono text-xs"
+                  data-testid="email-api-playground-base-url"
+                  placeholder={t('targetBaseUrlPlaceholder')}
+                  value={targetBaseUrlInput}
+                  aria-invalid={!baseUrlValidation.ok}
+                  aria-describedby={baseUrlErrorText ? targetBaseUrlErrorId : undefined}
+                  onChange={(e) => handleTargetBaseUrlChange(e.target.value)}
+                />
+              </div>
+              {targetBaseUrlInput.trim().replace(/\/+$/, '') !== defaultOrigin && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  data-testid="email-api-playground-base-url-reset"
+                  onClick={handleResetBaseUrl}
+                >
+                  {t('targetBaseUrlResetButton')}
+                </Button>
+              )}
+            </div>
+            {baseUrlErrorText ? (
+              <p
+                id={targetBaseUrlErrorId}
+                role="alert"
+                className="text-xs font-medium text-destructive"
+                data-testid="email-api-playground-base-url-error"
+              >
+                {baseUrlErrorText}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">{t('targetBaseUrlHint')}</p>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('snippetGroupLabel')}>
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('snippetWorkflowGroupLabel')}>
               <Button
                 type="button"
                 size="sm"
-                variant={snippetTab === 'curl' ? 'default' : 'outline'}
+                variant={snippetWorkflow === 'send' ? 'default' : 'outline'}
                 className={TOUCH_BUTTON}
-                aria-pressed={snippetTab === 'curl'}
-                data-testid="email-api-playground-snippet-curl"
-                onClick={() => setSnippetTab('curl')}
+                aria-pressed={snippetWorkflow === 'send'}
+                data-testid="email-api-playground-workflow-send"
+                onClick={() => setSnippetWorkflow('send')}
               >
-                {t('snippetCurlTab')}
+                {t('snippetWorkflowSend')}
               </Button>
               <Button
                 type="button"
                 size="sm"
-                variant={snippetTab === 'typescript' ? 'default' : 'outline'}
+                variant={snippetWorkflow === 'status' ? 'default' : 'outline'}
                 className={TOUCH_BUTTON}
-                aria-pressed={snippetTab === 'typescript'}
-                data-testid="email-api-playground-snippet-ts"
-                onClick={() => setSnippetTab('typescript')}
+                aria-pressed={snippetWorkflow === 'status'}
+                data-testid="email-api-playground-workflow-status"
+                onClick={() => setSnippetWorkflow('status')}
               >
-                {t('snippetTypeScriptTab')}
+                {t('snippetWorkflowStatus')}
               </Button>
               <Button
                 type="button"
                 size="sm"
-                variant={snippetTab === 'discovery' ? 'default' : 'outline'}
+                variant={snippetWorkflow === 'discovery' ? 'default' : 'outline'}
                 className={TOUCH_BUTTON}
-                aria-pressed={snippetTab === 'discovery'}
+                aria-pressed={snippetWorkflow === 'discovery'}
                 data-testid="email-api-playground-snippet-discovery"
-                onClick={() => setSnippetTab('discovery')}
+                onClick={() => setSnippetWorkflow('discovery')}
               >
-                {t('snippetDiscoveryTab')}
+                {t('snippetWorkflowDiscovery')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={snippetWorkflow === 'contacts' ? 'default' : 'outline'}
+                className={TOUCH_BUTTON}
+                aria-pressed={snippetWorkflow === 'contacts'}
+                data-testid="email-api-playground-workflow-contacts"
+                onClick={() => setSnippetWorkflow('contacts')}
+              >
+                {t('snippetWorkflowContacts')}
               </Button>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              data-testid="email-api-playground-copy-snippet"
-              onClick={() => void handleCopyText(activeSnippet, snippetTab)}
-            >
-              {t('copySnippetButton')}
-            </Button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('snippetLanguageGroupLabel')}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={snippetLanguage === 'curl' ? 'default' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  aria-pressed={snippetLanguage === 'curl'}
+                  data-testid="email-api-playground-snippet-curl"
+                  onClick={() => setSnippetLanguage('curl')}
+                >
+                  {t('snippetCurlTab')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={snippetLanguage === 'typescript' ? 'default' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  aria-pressed={snippetLanguage === 'typescript'}
+                  data-testid="email-api-playground-snippet-ts"
+                  onClick={() => setSnippetLanguage('typescript')}
+                >
+                  {t('snippetTypeScriptTab')}
+                </Button>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={TOUCH_BUTTON}
+                data-testid="email-api-playground-copy-snippet"
+                onClick={() => void handleCopyText(activeSnippet, `${snippetWorkflow}-${snippetLanguage}`)}
+              >
+                {t('copySnippetButton')}
+              </Button>
+            </div>
           </div>
 
           <pre
@@ -1103,22 +1336,48 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
           </div>
         )}
 
-        <div className="space-y-2 border-t border-border pt-3" data-testid="email-api-webhook-hmac-section">
+        <div className="space-y-3 border-t border-border pt-3" data-testid="email-api-webhook-hmac-section">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="space-y-0.5">
               <h3 className="text-sm font-medium text-foreground">{t('webhookHmacTitle')}</h3>
               <p className="text-xs text-muted-foreground">{t('webhookHmacSubtitle')}</p>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className={TOUCH_BUTTON}
-              data-testid="email-api-webhook-copy-hmac"
-              onClick={() => void handleCopyText(webhookVerifySnippet, 'hmac')}
-            >
-              {t('copyHmacButton')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('webhookHmacRuntimeGroupLabel')}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={hmacRuntime === 'node' ? 'default' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  aria-pressed={hmacRuntime === 'node'}
+                  data-testid="email-api-webhook-hmac-node"
+                  onClick={() => setHmacRuntime('node')}
+                >
+                  {t('webhookHmacNodeTab')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={hmacRuntime === 'webcrypto' ? 'default' : 'outline'}
+                  className={TOUCH_BUTTON}
+                  aria-pressed={hmacRuntime === 'webcrypto'}
+                  data-testid="email-api-webhook-hmac-webcrypto"
+                  onClick={() => setHmacRuntime('webcrypto')}
+                >
+                  {t('webhookHmacWebCryptoTab')}
+                </Button>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className={TOUCH_BUTTON}
+                data-testid="email-api-webhook-copy-hmac"
+                onClick={() => void handleCopyText(webhookVerifySnippet, `hmac-${hmacRuntime}`)}
+              >
+                {t('copyHmacButton')}
+              </Button>
+            </div>
           </div>
           <pre
             className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs text-foreground"
@@ -1126,6 +1385,189 @@ export function EmailApiPlaygroundCard({ orgSlug, apiOrigin }: EmailApiPlaygroun
           >
             {webhookVerifySnippet}
           </pre>
+        </div>
+
+        <div className="space-y-3 border-t border-border pt-3" data-testid="email-api-webhook-verifier">
+          <div className="space-y-0.5">
+            <h3 className="text-sm font-medium text-foreground">{t('verifierTitle')}</h3>
+            <p className="text-xs text-muted-foreground">{t('verifierSubtitle')}</p>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor={verifierPayloadId} className="block text-xs font-medium text-foreground">
+              {t('verifierPayloadLabel')}
+            </label>
+            <Textarea
+              id={verifierPayloadId}
+              rows={3}
+              className="min-h-20 font-mono text-xs"
+              data-testid="email-api-webhook-verifier-payload"
+              placeholder={t('verifierPayloadPlaceholder')}
+              value={verifierPayload}
+              onChange={(e) => setVerifierPayload(e.target.value)}
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={verifierTimestampId} className="block text-xs font-medium text-foreground">
+                {t('verifierTimestampLabel')}
+              </label>
+              <Input
+                id={verifierTimestampId}
+                type="text"
+                inputMode="numeric"
+                className="min-h-11 font-mono text-xs"
+                data-testid="email-api-webhook-verifier-timestamp"
+                placeholder={t('verifierTimestampPlaceholder')}
+                value={verifierTimestamp}
+                onChange={(e) => setVerifierTimestamp(e.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor={verifierSecretId} className="block text-xs font-medium text-foreground">
+                {t('verifierSecretLabel')}
+              </label>
+              <div className="flex items-center gap-2">
+                <Input
+                  id={verifierSecretId}
+                  type={verifierShowSecret ? 'text' : 'password'}
+                  autoComplete="off"
+                  className="min-h-11 flex-1 font-mono text-xs"
+                  data-testid="email-api-webhook-verifier-secret"
+                  placeholder={t('verifierSecretPlaceholder')}
+                  value={verifierSecret}
+                  onChange={(e) => setVerifierSecret(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className={TOUCH_BUTTON}
+                  data-testid="email-api-webhook-verifier-toggle-secret"
+                  aria-pressed={verifierShowSecret}
+                  onClick={() => setVerifierShowSecret((prev) => !prev)}
+                >
+                  {verifierShowSecret ? t('verifierHideSecretButton') : t('verifierShowSecretButton')}
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor={verifierSignatureId} className="block text-xs font-medium text-foreground">
+              {t('verifierSignatureLabel')}
+            </label>
+            <Input
+              id={verifierSignatureId}
+              type="text"
+              className="min-h-11 font-mono text-xs"
+              data-testid="email-api-webhook-verifier-signature"
+              placeholder={t('verifierSignaturePlaceholder')}
+              value={verifierSignature}
+              onChange={(e) => setVerifierSignature(e.target.value)}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              className={TOUCH_BUTTON}
+              data-testid="email-api-webhook-verifier-submit"
+              disabled={verifierBusy}
+              onClick={() => void handleVerifyWebhook()}
+            >
+              {t('verifierVerifyButton')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              data-testid="email-api-webhook-verifier-sample"
+              disabled={verifierBusy}
+              onClick={() => void handleLoadSampleWebhook()}
+            >
+              {t('verifierLoadSampleButton')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className={TOUCH_BUTTON}
+              data-testid="email-api-webhook-verifier-clear"
+              disabled={verifierBusy}
+              onClick={handleClearVerifier}
+            >
+              {t('verifierClearButton')}
+            </Button>
+          </div>
+
+          {verifierResult && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+              data-testid="email-api-webhook-verifier-result"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant={verifierResult.valid ? 'secondary' : 'destructive'}
+                  data-testid="email-api-webhook-verifier-status-badge"
+                >
+                  {verifierResult.status === 'valid'
+                    ? t('verifierStatusValid')
+                    : verifierResult.status === 'stale_timestamp'
+                      ? t('verifierStatusStale')
+                      : verifierResult.status === 'invalid_signature'
+                        ? t('verifierStatusMismatch')
+                        : t('verifierStatusInvalidInput')}
+                </Badge>
+                {verifierResult.errorCode ? (
+                  <span className="text-destructive">{verifierErrorMessage(verifierResult.errorCode)}</span>
+                ) : (
+                  <span className="text-foreground">
+                    {verifierResult.signatureMatch && verifierResult.matchedIndex !== null
+                      ? t('verifierSignatureMatched', {
+                          index: String(verifierResult.matchedIndex + 1),
+                          count: String(verifierResult.candidateCount),
+                        })
+                      : t('verifierSignatureFailed', {
+                          count: String(verifierResult.candidateCount),
+                        })}
+                  </span>
+                )}
+              </div>
+
+              {verifierResult.skewSeconds !== null && (
+                <p
+                  className={verifierResult.timestampValid ? 'text-muted-foreground' : 'font-medium text-destructive'}
+                  data-testid="email-api-webhook-verifier-skew"
+                >
+                  {verifierResult.timestampValid
+                    ? t('verifierTimestampValid', {
+                        tolerance: String(verifierResult.toleranceSeconds),
+                        skew: String(verifierResult.skewSeconds),
+                      })
+                    : t('verifierTimestampStale', {
+                        tolerance: String(verifierResult.toleranceSeconds),
+                        skew: String(verifierResult.skewSeconds),
+                      })}
+                </p>
+              )}
+
+              {verifierResult.expectedHex && (
+                <div className="space-y-1">
+                  <p className="font-medium text-foreground">{t('verifierExpectedDigestLabel')}</p>
+                  <p
+                    className="break-all rounded border border-border bg-background px-2 py-1.5 font-mono text-xs text-foreground"
+                    data-testid="email-api-webhook-verifier-digest"
+                  >
+                    {verifierResult.expectedHex}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {copiedNotice && (
