@@ -178,6 +178,8 @@ export const TAB_GROUPS: readonly TabGroup[] = [
   { menu: 'tasks', tabs: [{ path: 'tasks', label: 'tasksTab' }, { path: 'my-work', label: 'myWorkTab' }] },
   // Liên hệ (lean nav F5, #4795): the people, then the companies they work at (the same parties, two kinds).
   { menu: 'contacts', tabs: [{ path: 'contacts', label: 'contacts' }, { path: 'companies', label: 'companies' }] },
+  // Deals (#10657): the pipeline board/list, org-wide quotes, and org-wide sales orders.
+  { menu: 'deals', tabs: [{ path: 'deals', label: 'deals' }, { path: 'quotes', label: 'quotes' }, { path: 'orders', label: 'salesOrders' }] },
   // Bài đăng (lean nav F5, #4795): the posts, then their updates.
   { menu: 'social', tabs: [{ path: 'social', label: 'socialPosts' }, { path: 'social/notifications', label: 'socialNotifications' }] },
   // Chứng từ (lean nav F3, #4793; Wave 5C-B2, #10103): the proposals waiting, every document, the cash and bank vouchers, and standalone TK 141 advances & expense claims.
@@ -295,6 +297,8 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   signVerify: 'xac minh tep xac minh pdf kiem tra sha256 chung chi verify esign',
   signSettings: 'chu ky so con dau ca vietqr api key stamp signature certificate esign',
   // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
+  quotes: 'bao gia quote quotes proposal',
+  salesOrders: 'don ban don hang sales order orders',
   employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
   hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',
   recruiting: 'tuyen dung ung vien phong van thu moi tiep nhan recruiting hiring candidates interviews offers hr',

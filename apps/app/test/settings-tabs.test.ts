@@ -82,7 +82,7 @@ describe('the sidebar menu of Settings (#4499)', () => {
   it('retires horizontal ScreenTabs from OrgLayout while keeping TAB_GROUPS for deep-link active state (#7972)', () => {
     const layout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
     expect(layout).not.toContain('ScreenTabs');
-    expect(TAB_GROUPS).toHaveLength(10);
+    expect(TAB_GROUPS).toHaveLength(11);
   });
 });
 

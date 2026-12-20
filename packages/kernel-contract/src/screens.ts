@@ -196,6 +196,9 @@ const CRM_SCREENS = {
     { path: 'bookings' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
+    // Org-wide Quotes and Sales Orders workspaces (#10657): tabs of Deals, found in Ctrl K.
+    { path: 'quotes', app: 'crm', find: 'quotes' },
+    { path: 'orders', app: 'crm', find: 'salesOrders' },
     { path: 'contacts' },
     { path: 'contacts/$contactId', app: 'crm' },
     { path: 'contacts/import' },

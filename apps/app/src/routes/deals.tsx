@@ -25,6 +25,7 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
 import { PipelineStagesDialog } from '../components/pipeline-stages-dialog.tsx';
 import { SalesWeekCard } from '../components/sales-week-card.tsx';
 import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
@@ -462,6 +463,7 @@ export function DealsPage() {
       <header className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
           <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('title')}</h1>
+          <DealsWorkspaceTabs active="deals" slug={slug} />
           <Tabs className="max-w-full" value={view} onValueChange={(v) => setView(v as View)}>
             <TabsList className="scroll-fade-x max-w-full justify-start overflow-x-auto" aria-label={t('view.label')}>
               <TabsTrigger value="board">{t('view.board')}</TabsTrigger>
