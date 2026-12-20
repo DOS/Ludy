@@ -2,11 +2,12 @@
 // Client-side Vietnamese diacritic-insensitive transcript search, speaker aggregation, combined filtering, and quote formatting (#9662, hardened in #10883).
 // Operates strictly over already-loaded RLS-authorized transcript rows; zero extra RPCs and zero raw HTML.
 import { formatHighlightTimestamp, isHighlightedSegment, type HighlightRange } from './highlights.ts';
-import { foldWord, markMatches } from './search-fold.ts';
+import { foldWord, type MarkedPart } from './search-fold.ts';
 import { lineMatches, type LineFilter } from './transcript-filters.ts';
 
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu;
 const FORMAT_CHARS_RE = /\p{Cf}/gu;
+const FORMAT_CHAR_SINGLE_RE = /^\p{Cf}$/u;
 const WHITESPACE_RE = /\s+/gu;
 
 export const TRANSCRIPT_SEARCH_MAX_TERMS = 8;
@@ -104,6 +105,46 @@ function stripLoneSurrogatesAndControls(text: string): string {
 function normalizeForSearch(raw: string): string {
   if (raw.length === 0) return '';
   return stripLoneSurrogatesAndControls(raw).replace(FORMAT_CHARS_RE, '').normalize('NFC');
+}
+
+function scrubTextWithMap(raw: string): { text: string; rawIndices: number[] } {
+  if (raw.length === 0) return { text: '', rawIndices: [] };
+  let text = '';
+  const rawIndices: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : -1;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        const isTag = code === 0xdb40 && next >= 0xdc00 && next <= 0xdc7f;
+        const pair = raw.slice(i, i + 2);
+        if (!isTag && !FORMAT_CHAR_SINGLE_RE.test(pair)) {
+          text += pair;
+          rawIndices.push(i, i + 1);
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isWhitespaceControl(code)) {
+      text += ' ';
+      rawIndices.push(i);
+      continue;
+    }
+    if (isStrippedBmpChar(code)) {
+      continue;
+    }
+    const ch = raw.charAt(i);
+    if (code >= 0x00ad && FORMAT_CHAR_SINGLE_RE.test(ch)) {
+      continue;
+    }
+    text += ch;
+    rawIndices.push(i);
+  }
+  return { text, rawIndices };
 }
 
 function sanitizeInlineText(value: unknown): string {
@@ -215,6 +256,10 @@ export function filterTranscriptSegments<
   if (lineFilter === null && speaker === '' && terms.length === 0 && !highlightsOnly) {
     return segments as T[];
   }
+  const activeHighlights = highlightsOnly && Array.isArray(highlights) && highlights.length > 0 ? highlights : null;
+  if (highlightsOnly && activeHighlights === null) {
+    return [];
+  }
   const validPreFolded =
     Array.isArray(preFoldedWords) && preFoldedWords.length === segments.length
       ? preFoldedWords
@@ -224,16 +269,14 @@ export function filterTranscriptSegments<
     const seg = segments[i];
     if (!seg || typeof seg !== 'object') continue;
     if (speaker !== '' && canonicalSpeakerLabel(seg.speakerLabel) !== speaker) continue;
-    if (highlightsOnly) {
+    if (activeHighlights !== null) {
       if (
-        !Array.isArray(highlights) ||
-        highlights.length === 0 ||
         typeof seg.startSeconds !== 'number' ||
         !Number.isFinite(seg.startSeconds) ||
         seg.startSeconds < 0 ||
         !isHighlightedSegment(
           { startSeconds: seg.startSeconds === 0 ? 0 : seg.startSeconds, ...(seg.stage !== undefined ? { stage: seg.stage } : {}) },
-          highlights,
+          activeHighlights,
         )
       ) {
         continue;
@@ -262,7 +305,7 @@ export function stepMatchIndex(current: number, delta: -1 | 1, total: number): n
   const stepRem = rawStep % count;
   const step = stepRem < 0 ? stepRem + count : stepRem;
   const next = step >= count - normalized ? normalized - (count - step) : normalized + step;
-  return next === 0 ? 0 : next;
+  return next === 0 || next >= count ? 0 : next;
 }
 
 /** Formats seconds as zero-padded mm:ss (or hh:mm:ss from 1 hour) for copied quotes. */
@@ -296,4 +339,32 @@ export async function copyTranscriptQuote(
   }
 }
 
-export { markMatches };
+/**
+ * Splits a transcript line into unmarked/marked runs whose words start with any parsed search term.
+ * Aligns with parseSearchTerms and foldSegmentWords on NFD Vietnamese and invisible/control chars
+ * while returning exact slices of the original line (zero raw HTML).
+ */
+export function markMatches(line: string, typed: string): MarkedPart[] {
+  const rawLine = safeString(line);
+  const wanted = parseSearchTerms(typed);
+  if (wanted.length === 0 || rawLine.length === 0) return [{ text: rawLine, mark: false }];
+  const { text: clean, rawIndices } = scrubTextWithMap(rawLine);
+  const parts: MarkedPart[] = [];
+  let at = 0;
+  for (const match of clean.matchAll(WORD)) {
+    const cleanStart = match.index ?? 0;
+    const token = match[0];
+    if (token.length === 0) continue;
+    const folded = foldWord(token.normalize('NFC'));
+    if (folded === '' || !wanted.some((w) => folded.startsWith(w))) continue;
+    const rawStart = rawIndices[cleanStart];
+    const rawLast = rawIndices[cleanStart + token.length - 1];
+    if (rawStart === undefined || rawLast === undefined || rawStart < at) continue;
+    const rawEnd = rawLast + 1;
+    if (rawStart > at) parts.push({ text: rawLine.slice(at, rawStart), mark: false });
+    parts.push({ text: rawLine.slice(rawStart, rawEnd), mark: true });
+    at = rawEnd;
+  }
+  if (at < rawLine.length) parts.push({ text: rawLine.slice(at), mark: false });
+  return parts;
+}

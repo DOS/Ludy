@@ -15,6 +15,7 @@ import {
   filterTranscriptSegments,
   foldSegmentWords,
   formatTranscriptQuote,
+  markMatches,
   parseSearchTerms,
   stepMatchIndex,
   textMatchesQuery,
@@ -76,6 +77,25 @@ describe('web transcript-search hardening (#10883): NFD tokenization & bounded p
     expect(parsed).toHaveLength(1);
     expect(parsed[0]).toBe('a'.repeat(TRANSCRIPT_SEARCH_MAX_QUERY_CHARS - 1));
   });
+
+  it('aligns markMatches highlighting with NFD tokenization, invisible scrubbing, and deduplicated terms', () => {
+    const joined = (parts: ReturnType<typeof markMatches>) => parts.map((p) => (p.mark ? `[${p.text}]` : p.text)).join('');
+
+    // NFD "ho\u0323p" highlights as a single word for "hop" and never falsely highlights trailing "p".
+    expect(joined(markMatches('Buổi ho\u0323p hôm nay', 'hop'))).toBe('Buổi [ho\u0323p] hôm nay');
+    expect(markMatches('Buổi ho\u0323p hôm nay', 'p')).toEqual([{ text: 'Buổi ho\u0323p hôm nay', mark: false }]);
+
+    // Invisible/bidi/surrogate chars inside a word do not break marking and original raw slices are preserved verbatim.
+    const rawInvisible = 'Gửi ba\u200B\u0301o \u202Egia\u0301\u2069 và ho\uD800\u0323p';
+    const markedInvisible = markMatches(rawInvisible, 'bao gia hop');
+    expect(joined(markedInvisible)).toBe('Gửi [ba\u200B\u0301o] \u202E[gia\u0301]\u2069 và [ho\uD800\u0323p]');
+    expect(markedInvisible.map((p) => p.text).join('')).toBe(rawInvisible);
+
+    // Deduplicated query beyond 8 repeated words highlights subsequent distinct terms identically to filtering.
+    expect(joined(markMatches('Báo giá chốt hôm nay', 'bao bao bao bao bao bao bao bao chot'))).toBe(
+      '[Báo] giá [chốt] hôm nay',
+    );
+  });
 });
 
 describe('web transcript-search hardening (#10883): finite integer stepMatchIndex', () => {
@@ -103,9 +123,10 @@ describe('web transcript-search hardening (#10883): finite integer stepMatchInde
     expect(stepMatchIndex(Number.POSITIVE_INFINITY, -1, 3)).toBe(2);
     expect(stepMatchIndex(Number.NEGATIVE_INFINITY, 1, 3)).toBe(1);
 
-    // Overflow-safe at MAX_SAFE_INTEGER.
+    // Overflow-safe at MAX_SAFE_INTEGER and ultra-large non-safe totals > 2^53.
     expect(stepMatchIndex(Number.MAX_SAFE_INTEGER - 1, 1, Number.MAX_SAFE_INTEGER)).toBe(0);
     expect(stepMatchIndex(0, -1, Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER - 1);
+    expect(Object.is(stepMatchIndex(-1, -1, 1e20), 0)).toBe(true);
 
     // Defensive guard on invalid runtime delta.
     const badDelta = stepMatchIndex(-0, Number.NaN as unknown as 1, 3);
