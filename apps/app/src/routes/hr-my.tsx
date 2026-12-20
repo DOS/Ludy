@@ -415,12 +415,24 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
   const orgRole = meQ.data?.orgs.find((o) => o.slug === slug)?.role;
   const isOrgManagerRole = orgRole === 'owner' || orgRole === 'admin';
-  const canMountBranchQueue = Boolean(orgRole) && !isOrgManagerRole;
+  const isMemberRole = orgRole === 'member';
+  const currentUserId = meQ.data?.userId ?? null;
 
   const profileQ = useQuery({ ...orpc.hr.self.profile.get.queryOptions({ input: {} }), ...ONCE });
   const profile = profileQ.data;
   const linked = profile?.linked === true;
   const managesTeam = (profile?.managesDepartmentCount ?? 0) > 0;
+  // Probe active work locations (STAFF_ROLES, HTTP 200 for members) to mount the branch expense queue
+  // only for actual branch managers, avoiding HTTP 403 noise for regular employees.
+  const branchLocationsProbeQ = useQuery({
+    ...orpc.hr.workLocations.list.queryOptions({ input: { includeArchived: false } }),
+    ...ONCE,
+    enabled: Boolean(profile) && isMemberRole && Boolean(currentUserId),
+    retry: false,
+  });
+  const managesBranch =
+    Boolean(currentUserId) &&
+    (branchLocationsProbeQ.data?.locations ?? []).some((loc) => loc.managerUserId === currentUserId);
   const managerConsoleProbeQ = useQuery({
     ...orpc.hr.team.managerConsole.read.queryOptions({ input: {} }),
     ...ONCE,
@@ -748,7 +760,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
         </Card>
       )}
 
-      {profile && !linked && !effectiveManagesTeam && canMountBranchQueue && (
+      {profile && !linked && !effectiveManagesTeam && managesBranch && (
         <HrStaffExpensesQueue
           key={slug || 'default'}
           mode="branch_self"
@@ -1472,12 +1484,12 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </div>
             )}
             {linked && <HrSelfDependentsCard linked={linked} />}
-            {(linked || managesTeam || canMountBranchQueue) && (
+            {(linked || managesTeam || managesBranch) && (
               <HrSelfAdvanceTripCards
                 key={slug || 'default'}
                 linked={linked}
                 prefill={advancePrefill}
-                showBranchStaffExpenseQueue={canMountBranchQueue}
+                showBranchStaffExpenseQueue={managesBranch}
                 scrollBranchStaffExpenseQueue={deepLinkedStaffExpenses}
               />
             )}

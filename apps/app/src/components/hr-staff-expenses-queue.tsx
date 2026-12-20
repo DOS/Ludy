@@ -907,7 +907,7 @@ export function HrStaffExpensesQueue({
                 inputMode="decimal"
                 value={policyMonthlyCap}
                 onChange={(e) => {
-                  setPolicyMonthlyCap(normalizeMoneyString(e.target.value));
+                  setPolicyMonthlyCap(e.target.value);
                   setPolicySavedNotice(false);
                 }}
                 placeholder={t('policyMonthlySoftCapPlaceholder')}
@@ -925,7 +925,7 @@ export function HrStaffExpensesQueue({
                 inputMode="decimal"
                 value={policyBranchMaxApprove}
                 onChange={(e) => {
-                  setPolicyBranchMaxApprove(normalizeMoneyString(e.target.value));
+                  setPolicyBranchMaxApprove(e.target.value);
                   setPolicySavedNotice(false);
                 }}
                 className={PHONE_TARGET}
@@ -942,7 +942,7 @@ export function HrStaffExpensesQueue({
                 inputMode="decimal"
                 value={policyVatThreshold}
                 onChange={(e) => {
-                  setPolicyVatThreshold(normalizeMoneyString(e.target.value));
+                  setPolicyVatThreshold(e.target.value);
                   setPolicySavedNotice(false);
                 }}
                 className={PHONE_TARGET}

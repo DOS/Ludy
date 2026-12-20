@@ -324,13 +324,18 @@ export function HrSelfStaffExpensesCard({
     rejectedTotal: '0',
   };
 
-  // Auto-select the employee's home branch when the org has branches configured and the user has not chosen otherwise.
+  // Auto-select the employee's active home branch when the org has branches configured and the user has not chosen otherwise.
+  // Never default to an archived homeLocationId that is no longer in the active workLocations list.
+  const activeHomeLocationId =
+    homeLocationId && workLocations.some((wl) => wl.id === homeLocationId)
+      ? homeLocationId
+      : '';
   const effectiveWorkLocationId =
     workLocations.length === 0
       ? ''
       : workLocationTouched
         ? workLocationId
-        : (homeLocationId ?? '');
+        : activeHomeLocationId;
 
   const effectivePolicy = useMemo(
     () =>
@@ -362,7 +367,7 @@ export function HrSelfStaffExpensesCard({
     setExpenseOn(vietnamToday());
     setAmount('');
     setWorkLocationTouched(false);
-    setWorkLocationId(homeLocationId ?? '');
+    setWorkLocationId(activeHomeLocationId);
     setVendorName('');
     setInvoiceNumber('');
     setHasVatInvoice(false);
@@ -380,7 +385,11 @@ export function HrSelfStaffExpensesCard({
     setExpenseOn(item.expenseOn);
     setAmount(locale === 'vi' ? item.amount.replace('.', ',') : item.amount);
     setWorkLocationTouched(true);
-    setWorkLocationId(item.workLocationId ?? '');
+    setWorkLocationId(
+      item.workLocationId && workLocations.some((wl) => wl.id === item.workLocationId)
+        ? item.workLocationId
+        : '',
+    );
     setVendorName(item.vendorName ?? '');
     setInvoiceNumber(item.invoiceNumber ?? '');
     setHasVatInvoice(item.hasVatInvoice);
@@ -1077,7 +1086,7 @@ export function HrSelfStaffExpensesCard({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={submitDraft.isPending || cancelExpense.isPending}
+                      disabled={formBusy || submitDraft.isPending || cancelExpense.isPending}
                       aria-label={t('editDraftAria', { date: item.expenseOn })}
                       className={PHONE_TARGET}
                       onClick={() => startEditDraft(item)}
@@ -1091,7 +1100,7 @@ export function HrSelfStaffExpensesCard({
                       type="button"
                       size="sm"
                       loading={submitDraft.isPending && submitDraft.variables === item.id}
-                      disabled={submitDraft.isPending || cancelExpense.isPending}
+                      disabled={formBusy || submitDraft.isPending || cancelExpense.isPending}
                       aria-label={t('submitDraftAria', { date: item.expenseOn })}
                       className={PHONE_TARGET}
                       onClick={() => submitDraft.mutate(item.id)}
@@ -1106,7 +1115,7 @@ export function HrSelfStaffExpensesCard({
                       size="sm"
                       variant="ghost"
                       loading={cancelExpense.isPending && cancelExpense.variables === item.id}
-                      disabled={submitDraft.isPending || cancelExpense.isPending}
+                      disabled={formBusy || submitDraft.isPending || cancelExpense.isPending}
                       aria-label={t('cancelAria', { date: item.expenseOn })}
                       className={PHONE_TARGET}
                       onClick={() => cancelExpense.mutate(item.id)}
