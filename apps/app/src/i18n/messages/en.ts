@@ -30861,8 +30861,8 @@ export const en = {
       badgeDeterministic: 'Rule-based template',
       taintedReviewBadge: 'Draft requiring human review',
       dismissBtn: 'Dismiss',
-      insertClausesBtn: 'Insert into draft',
-      insertedToast: 'Inserted drafted clauses into the note field for review',
+      insertClausesBtn: 'Add to draft',
+      insertedToast: 'Added drafted clauses to the note field for review',
       clausesSafetyHint: 'These clauses are draft-only suggestions and are only included in the PDF after you insert them and confirm submission.',
       followupSafetyHint: 'This draft is copy-only for human review. Nothing is sent automatically by email or chat.',
       followupSubjectLabel: 'Follow-up subject',
@@ -46646,6 +46646,9 @@ export const en = {
       },
       embeds: {
         resolve: 'Read live project and task metadata for note embeds',
+      },
+      esign_handoff: {
+        vy_draft_source: 'Read project eSign source facts for {gm} to draft clauses and follow-ups',
       },
       expense: {
         cost_audit_source: 'Gather deterministic expense, voucher, and margin audit data for a project',

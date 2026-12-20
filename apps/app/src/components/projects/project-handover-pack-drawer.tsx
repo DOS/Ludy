@@ -615,6 +615,7 @@ function HandoverPackEsignCard({
   pack,
   project,
   slug,
+  canManage,
   isArchived,
   providerDefaultName,
   esignVySlot,
@@ -623,6 +624,7 @@ function HandoverPackEsignCard({
   pack: ProjectHandoverPack;
   project: HandoverPackDrawerProject;
   slug: string;
+  canManage: boolean;
   isArchived: boolean;
   providerDefaultName?: string | null | undefined;
   esignVySlot?: ReactNode | undefined;
@@ -827,7 +829,8 @@ function HandoverPackEsignCard({
           )}
         </div>
 
-        {!isArchived &&
+        {canManage &&
+          !isArchived &&
           activeEnvelopeId &&
           (statusKey === 'sent' || statusKey === 'in_progress') && (
             <ProjectEsignVyBar
@@ -1411,6 +1414,7 @@ function ClientHandoverTabPanel({
           pack={pack}
           project={project}
           slug={slug}
+          canManage={canManage}
           isArchived={isArchived}
           providerDefaultName={providerDefaultName}
           esignVySlot={esignVySlot}

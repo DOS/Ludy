@@ -218,7 +218,7 @@ export async function prepareProjectEsignHandoffDraft(
       out.source === 'deterministic' &&
       (out.fallbackReason === 'ai_off' ||
         out.fallbackReason === 'budget_exceeded' ||
-        out.fallbackReason === 'empty')
+        out.fallbackReason === 'unavailable')
     ) {
       ticket.refund?.();
     }

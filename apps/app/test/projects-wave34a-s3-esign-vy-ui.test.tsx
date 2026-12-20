@@ -2,7 +2,7 @@
 // Mounted DOM & unit tests for Wave 34A Slice 3 (#10710):
 // - ProjectEsignVyBar inside ProjectChangeOrderEsignDialog (addendum_clauses) & ProjectHandoverEsignDialog (handover_clauses):
 //   zero RPC calls on mount, explicit click triggers projects.esignHandoff.vyDraft, tainted badge displayed,
-//   textarea never auto-filled until manager clicks Insert into draft.
+//   textarea never auto-filled until manager clicks Add to draft.
 // - ProjectEsignVyBar unsigned_followup mode: stats badges, editable subject/body, copy-only clipboard action
 //   with zero outbound email/chat/sign RPCs; mounted on pending CO rows, hidden for Sign-off / private / non-manager.
 // - VI/EN i18n parity for projects.esignVy & aiMeter.features.projects_esign_handoff_draft:

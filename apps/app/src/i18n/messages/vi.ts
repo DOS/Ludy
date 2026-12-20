@@ -46672,6 +46672,9 @@ export const vi = {
       embeds: {
         resolve: 'Đọc thông tin dự án và công việc cho thẻ nhúng ghi chú',
       },
+      esign_handoff: {
+        vy_draft_source: 'Đọc dữ liệu nguồn eSign của dự án để {gm} soạn điều khoản và tin nhắc ký',
+      },
       expense: {
         cost_audit_source: 'Tổng hợp dữ liệu đối soát chi phí, chứng từ và biên lợi nhuận cho dự án',
         create: 'Ghi nhận khoản chi phí mới cho dự án',

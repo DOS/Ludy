@@ -511,7 +511,10 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
 
     // Release kill switch and test DraftBudget saturation -> aiState: 'busy'
     await withAdmin((c) =>
-      c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now() WHERE id = $1`, [ksSignId]),
+      c.query(
+        `UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE id = $1`,
+        [ksSignId, owner.userId],
+      ),
     );
     const saturatedBudget = new DraftBudget({ perUserPerMinute: 1, perOrgPerMinute: 1 });
     const held = saturatedBudget.take(orgId, owner.userId);
@@ -525,7 +528,7 @@ suite('Wave 34A Slice 3: Metered @Vy eSign Handoff Drafter (#10710)', () => {
       owner.userId,
       addendumSource,
     );
-    held.release();
+    if (held.allowed) held.release();
     expect(busyRes.aiState).toBe('busy');
     expect(busyRes.fallbackReason).toBe('busy');
     expect(readerSpy).not.toHaveBeenCalled();

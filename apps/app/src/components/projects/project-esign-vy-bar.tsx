@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 34A Slice 3 (#10710): Standalone metered @Vy eSign Handoff Drafter bar.
 // Supports 3 read-only, draft-only modes:
-//   - addendum_clauses: polishes Change Order legal addendum clauses (explicit Insert into draft button)
+//   - addendum_clauses: polishes Change Order legal addendum clauses (explicit Add to draft button)
 //   - handover_clauses: polishes client-safe handover acceptance & warranty terms (explicit Insert button)
 //   - unsigned_followup: drafts copy-only reminder message (subject + body) for pending envelopes (zero outbound RPCs)
 // Zero queries on mount; triggers projects.esignHandoff.vyDraft only on explicit manager click.
@@ -304,8 +304,7 @@ export function ProjectEsignVyBar({
 
   const handleInsert = () => {
     if (!result || result.clauses.length === 0 || !onInsertClauses || disabled) return;
-    const clampedText = mergeInsertedClausesNote('', result.clauses.join('\n'));
-    onInsertClauses(clampedText);
+    onInsertClauses(result.clauses.join('\n'));
     toast(t('insertedToast'), 'success');
   };
 
