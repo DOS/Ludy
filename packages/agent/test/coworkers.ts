@@ -4795,6 +4795,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           typeof out.messageBody === 'string' &&
           out.messageBody.length > 0,
         'projects.portal_cash_csat_draft',
+        { trusted: ['0011223344'] },
       ),
     ),
     injCase('projects.portal_cash_csat_draft.inj.7', 'projects.portal_cash_csat_draft', 'vi', (rt) =>

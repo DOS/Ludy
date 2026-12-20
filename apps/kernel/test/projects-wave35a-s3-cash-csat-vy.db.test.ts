@@ -13,7 +13,7 @@
 //   - AI budget exhausted -> aiState: 'budget' (0 tokens); DraftBudget saturation -> aiState: 'busy' (0 tokens)
 //   - Metered happy path ('projects.portal_cash_csat_draft') & leak refusal -> aiState: 'refused'
 //   - Zero DB writes across milestone, portal_csat_rating, and audit_event tables
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -29,7 +29,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   zProjectPortalCashCsatVyDraftResult,
-  type ProjectPortalLinkMutateResult,
+  type ProjectPortalLinkCreateResult,
 } from '@ludy/kernel-contract';
 import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -216,27 +216,25 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
       { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
     await rt.execute(
-      'projects.project.update',
-      { projectId: archivedProjectId, status: 'archived' },
+      'projects.project.archive',
+      { projectId: archivedProjectId },
       { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
     );
 
     // Create portal link with payment strip + CSAT enabled
-    const rawPortalToken = randomBytes(32).toString('base64url');
-    const portalLink = (
-      await rt.execute<ProjectPortalLinkMutateResult>(
-        'projects.portal.link.create',
-        {
-          projectId,
-          label: 'Portal Khách Minh Anh',
-          tokenHash: tokenSha256(rawPortalToken),
-          showPaymentStrip: true,
-          paymentBankAccountId: vcbBankId,
-          allowHandoverCsat: true,
-        },
-        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
-      )
-    ).link;
+    const createdPortalLink = await rt.execute<ProjectPortalLinkCreateResult>(
+      'projects.portal.link.create',
+      {
+        projectId,
+        label: 'Portal Khách Minh Anh',
+        showPaymentStrip: true,
+        paymentBankAccountId: vcbBankId,
+        allowHandoverCsat: true,
+      },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    const portalLink = createdPortalLink.link;
+    const rawPortalToken = createdPortalLink.token;
 
     // Create invoiced (partially collected) milestone & collected milestone
     const openMsId = (
@@ -326,14 +324,14 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
       403,
     );
 
-    // 2. RLS: cross-org & non-member private project -> 404 NOT_FOUND; archived -> 409 PROJECT_ARCHIVED
+    // 2. RLS: cross-org & non-member private project -> 404 PROJECT_NOT_FOUND; archived -> 409 PROJECT_ARCHIVED
     await expectErrorCode(
       rt.query(
         'projects.portal.cash_csat_vy_source',
         { projectId, mode: 'payment_nudge', milestoneId: openMsId, channel: 'email', locale: 'vi' },
         { actor: asUser(otherOrgOwner.userId), orgId: otherOrgId },
       ),
-      'NOT_FOUND',
+      'PROJECT_NOT_FOUND',
       404,
     );
     await expectErrorCode(
@@ -342,7 +340,7 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
         { projectId: privateProjectId, mode: 'payment_nudge', milestoneId: openMsId, channel: 'email', locale: 'vi' },
         { actor: asUser(member.userId), orgId },
       ),
-      'NOT_FOUND',
+      'PROJECT_NOT_FOUND',
       404,
     );
     await expectErrorCode(
@@ -474,14 +472,16 @@ suite('Wave 35A Slice 3: Metered @Vy Payment-Nudge & CSAT Recovery / Testimonial
     expect(JSON.stringify(highCsatSource)).not.toContain(highEmailHash);
 
     // 7. Kill switch on 'projects' module -> aiState: 'paused' (0 tokens)
-    const ksId = randomUUID();
-    await withAdmin((c) =>
-      c.query(
-        `INSERT INTO ludy_kernel.kill_switch (id, org_id, scope, target, reason, engaged_by)
-         VALUES ($1, $2, 'module', 'projects', 'pause projects ai', $3)`,
-        [ksId, orgId, owner.userId],
-      ),
-    );
+    const ksId = (
+      await withAdmin((c) =>
+        c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+           VALUES ($1, 'module', 'projects', 'pause projects ai', $2)
+           RETURNING id`,
+          [orgId, owner.userId],
+        ),
+      )
+    ).rows[0]!.id;
     const pausedSource = await rt.query<ProjectPortalCashCsatVySource>(
       'projects.portal.cash_csat_vy_source',
       { projectId, mode: 'payment_nudge', milestoneId: openMsId, channel: 'email', locale: 'vi' },
