@@ -257,7 +257,7 @@ export function RiskControlView({ slug }: { slug: string }) {
 
   const combinedHighCount =
     !hasSummaryError && !hasAuditError && summary && audit
-      ? summary.severityCounts.high + audit.counts.high + (audit.supplierRisk?.summary.highCount ?? 0)
+      ? summary.severityCounts.high + audit.counts.high
       : null;
 
   const openVyDrawer = () => {

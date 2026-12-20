@@ -136,7 +136,7 @@ export function SupplierRiskPanel({
     [month, legalEntityId],
   );
 
-  const standaloneEnabled = ready && externalScan === undefined && !scanPending && !scanError;
+  const standaloneEnabled = ready && externalScan === undefined && !scanPending;
   const standaloneScanQuery = useQuery<SupplierRiskScanOut>({
     ...orpc.financeMonthEnd.supplierRisk.queryOptions({ input: queryInput }),
     enabled: standaloneEnabled,
@@ -144,10 +144,13 @@ export function SupplierRiskPanel({
 
   const scan = externalScan ?? standaloneScanQuery.data;
   const effectiveError =
-    scanError ??
-    (externalScan === undefined && standaloneEnabled && standaloneScanQuery.isError
-      ? standaloneScanQuery.error
-      : null);
+    scan !== undefined
+      ? null
+      : standaloneEnabled
+        ? standaloneScanQuery.isError
+          ? standaloneScanQuery.error
+          : null
+        : scanError ?? null;
   const isPending =
     !effectiveError &&
     (scanPending || (!ready && externalScan === undefined) || (standaloneEnabled && standaloneScanQuery.isPending));
@@ -164,6 +167,37 @@ export function SupplierRiskPanel({
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const scanDigest = useMemo(() => {
+    if (!scan) return null;
+    const s = scan.summary;
+    return [
+      scan.asOfDate,
+      s.totalFindings,
+      s.highCount,
+      s.mediumCount,
+      s.lowCount,
+      s.totalVatExposure,
+      s.totalCitExposure,
+      s.totalExposure,
+      s.affectedDocumentCount,
+      s.scannedDocumentCount,
+      s.truncated ? '1' : '0',
+    ].join('|');
+  }, [scan]);
+
+  const prevScanDigestRef = useRef<string | null>(null);
+  const refetchSummary = summaryQuery.refetch;
+  useEffect(() => {
+    if (scanDigest === null) {
+      prevScanDigestRef.current = null;
+      return;
+    }
+    if (prevScanDigestRef.current !== null && prevScanDigestRef.current !== scanDigest) {
+      void refetchSummary();
+    }
+    prevScanDigestRef.current = scanDigest;
+  }, [scanDigest, refetchSummary]);
 
   const findingsByCode = useMemo(() => {
     const grouped: Record<SupplierRiskCodeContract, SupplierRiskFindingContract[]> = {
@@ -201,7 +235,7 @@ export function SupplierRiskPanel({
     });
   };
 
-  const lySummaryData = summaryQuery.data;
+  const lySummaryData = summaryQuery.isFetching ? undefined : summaryQuery.data;
   const aiUsed = lySummaryData?.ai === 'used';
   const localDeterministicSummary = useMemo(() => {
     if (!scan) return '';
@@ -426,6 +460,10 @@ export function SupplierRiskPanel({
 
                           const windowFrom = metricString(finding.metrics, 'windowFrom');
                           const windowTo = metricString(finding.metrics, 'windowTo');
+                          const spansCrossMonth =
+                            finding.code === 'split_5m_cluster' &&
+                            Boolean(windowFrom && windowTo && windowFrom.slice(0, 7) !== windowTo.slice(0, 7));
+                          const documentSearch = spansCrossMonth ? {} : { q: month };
                           const clusterTotal = metricString(finding.metrics, 'clusterTotal');
                           const monthlyTotal = metricString(finding.metrics, 'monthlyTotal');
                           const overdueCount = metricNumber(finding.metrics, 'overdueCount');
@@ -560,7 +598,7 @@ export function SupplierRiskPanel({
                                 <Link
                                   to="/$slug/documents"
                                   params={{ slug }}
-                                  search={{ q: month }}
+                                  search={documentSearch}
                                   className={ACTION_LINK_CLASS}
                                   data-testid={`supplier-risk-link-docs-${finding.code}-${idx}`}
                                 >

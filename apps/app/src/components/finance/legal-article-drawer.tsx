@@ -26,7 +26,6 @@ import {
   SheetTitle,
 } from '@ludy/ui/components/sheet';
 import { cn } from '@ludy/ui/lib/utils';
-import { CodeText } from '../ui.tsx';
 
 export const VAT_THRESHOLD_TRANSITION_DATE = '2025-07-01';
 
@@ -126,10 +125,14 @@ export function LegalArticleDrawer({
   const [localRefId, setLocalRefId] = useState<string | null>(null);
 
   useEffect(() => {
-    setLocalRefId(null);
-  }, [open, legalRefId, asOfDate]);
+    if (!open) setLocalRefId(null);
+  }, [open]);
 
-  const effectiveRefId = localRefId ?? legalRefId ?? null;
+  useEffect(() => {
+    setLocalRefId(null);
+  }, [legalRefId, asOfDate]);
+
+  const effectiveRefId = onSelectCitation ? (legalRefId ?? null) : (localRefId ?? legalRefId ?? null);
   const normalizedDate = useMemo(() => normalizeAsOfDate(asOfDate), [asOfDate]);
   const resolved = useMemo(
     () => safeResolveLegalCitation(effectiveRefId, normalizedDate),
@@ -193,7 +196,7 @@ export function LegalArticleDrawer({
               <section className="space-y-1.5" aria-labelledby={drawerId ? `${drawerId}-summary` : undefined}>
                 <h3
                   id={drawerId ? `${drawerId}-summary` : undefined}
-                  className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+                  className="text-xs font-semibold text-muted-foreground"
                 >
                   {t('summaryHeading')}
                 </h3>
@@ -209,7 +212,7 @@ export function LegalArticleDrawer({
                 className="rounded-lg border border-border bg-muted/30 p-3 space-y-2"
                 data-testid="legal-drawer-effective-range"
               >
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('effectiveRangeHeading')}
                 </h3>
                 <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
@@ -252,7 +255,7 @@ export function LegalArticleDrawer({
                   className="rounded-lg border border-border bg-card p-3 space-y-1.5"
                   data-testid="legal-drawer-amendment-note"
                 >
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
                     {t('amendmentHeading')}
                   </h3>
                   <p className="text-xs leading-relaxed text-foreground">{amendedNote}</p>
@@ -290,13 +293,15 @@ export function LegalArticleDrawer({
               ) : null}
 
               <section className="space-y-1.5 border-t border-border pt-3" data-testid="legal-drawer-source">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('officialSourceHeading')}
                 </h3>
                 <p className="text-xs font-medium text-foreground">{citation.officialSourceLabel}</p>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                   <span>{t('referenceCodeLabel')}:</span>
-                  <CodeText className="break-all text-xs">{citation.id}</CodeText>
+                  <span data-slot="code-text" className="font-mono tabular-nums break-all text-xs">
+                    {citation.id}
+                  </span>
                 </div>
                 <p className="text-xs text-muted-foreground">{t('offlineNote')}</p>
               </section>
