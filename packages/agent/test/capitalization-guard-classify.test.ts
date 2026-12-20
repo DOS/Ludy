@@ -13,7 +13,7 @@ import {
 describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
   it('enforces PII-free prompt payloads via PiiShield (zero vendor, MST, bank, phone, email, or exact VND)', () => {
     const raw =
-      'HĐ 0000123 - Công ty TNHH Điện Máy Hoàng Minh MST 0100000000 STK 19000000001122 LH 0900000000 sales@example.com - Mua máy lạnh công nghiệp 5HP';
+      'HĐ 0000123 - Công ty TNHH Điện Máy Hoàng Minh MST 0100000000 STK 19000000001122 LH 0900000000 sales@example.com - Mua máy lạnh công nghiệp 5HP giá 42.500.000 VND';
     const sanitized = sanitizeCapitalizationDescription(raw, {
       parties: ['Công ty TNHH Điện Máy Hoàng Minh'],
       taxCodes: ['0100000000'],
@@ -29,6 +29,15 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
     expect(sanitized).not.toContain('0900000000');
     expect(sanitized).not.toContain('sales@example.com');
     expect(sanitized).not.toContain('0000123');
+    expect(sanitized).not.toContain('42.500.000');
+
+    // Also strips unaccented company prefixes and formatted comma amounts even without registered knownPii.
+    const unaccented = sanitizeCapitalizationDescription(
+      'Cong ty TNHH Dien May Beta - Mua may in laser 18,500,000 đ',
+    );
+    expect(unaccented).toContain('Mua may in laser');
+    expect(unaccented).not.toContain('Beta');
+    expect(unaccented).not.toContain('18,500,000');
 
     const prompt = capitalizationGuardClassifyPrompt({
       language: 'vi',
@@ -130,7 +139,7 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
 
     expect(
       checkCapitalizationGuardClassifyOutput(
-        { language: 'vi', candidates: [facts.candidates[1]!] },
+        { language: 'vi', candidates: [{ ...facts.candidates[1]!, row: 1 }] },
         {
           items: [
             {
@@ -145,9 +154,27 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
       ),
     ).toEqual({ kind: 'none', code: 'INVALID_USEFUL_LIFE' });
 
+    // Refuses tscd_211_213 verdict on items strictly below 30M VND (Circular 45 threshold invariant).
     expect(
       checkCapitalizationGuardClassifyOutput(
-        { language: 'vi', candidates: [facts.candidates[2]!] },
+        { language: 'vi', candidates: [{ ...facts.candidates[1]!, row: 1 }] },
+        {
+          items: [
+            {
+              row: 1,
+              verdict: 'tscd_211_213',
+              usefulLifeMonths: 36,
+              confidence: 'medium',
+              reason: 'Gợi ý vốn hóa TSCĐ vào TK 2111 theo TT 45.',
+            },
+          ],
+        },
+      ),
+    ).toEqual({ kind: 'none', code: 'INVALID_VERDICT' });
+
+    expect(
+      checkCapitalizationGuardClassifyOutput(
+        { language: 'vi', candidates: [{ ...facts.candidates[2]!, row: 1 }] },
         {
           items: [
             {
@@ -236,7 +263,7 @@ describe('TT45 Capitalization Guard Ly classifier (#10815)', () => {
     let seenPrompt = '';
     let seenTokens = 0;
     const coworker = new CapitalizationGuardClassifyCoworker(
-      { baseUrl: 'http://localhost:9999/v1', apiKey: 'test', model: 'test' },
+      { baseURL: 'http://localhost:9999/v1', apiKey: 'test', model: 'test' },
       async ({ prompt }) => {
         seenPrompt = prompt;
         return {

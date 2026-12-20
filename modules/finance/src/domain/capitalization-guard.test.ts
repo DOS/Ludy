@@ -137,6 +137,11 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
     expect(matchPrepaidHeuristics('Mua điều hòa inverter phòng họp')).toContain('office_furniture_appliance');
     expect(matchPrepaidHeuristics('Mua công cụ dụng cụ văn phòng')).toContain('ccdc_tool');
     expect(matchPrepaidHeuristics('Tiền điện tháng 03 và nước uống văn phòng')).toEqual([]);
+    // Does not falsely match Jan-Mar / Q1-Q3 date phrases or monthly payroll BHXH/BHYT/BHTN.
+    expect(matchPrepaidHeuristics('Chi phí điện nước tháng 1 năm 2026')).toEqual([]);
+    expect(matchPrepaidHeuristics('Phí giao hàng quý 2 năm 2026')).toEqual([]);
+    expect(matchPrepaidHeuristics('Đóng bảo hiểm xã hội và bảo hiểm y tế tháng 03')).toEqual([]);
+    expect(matchPrepaidHeuristics('Prepaid amortization expense')).toContain('insurance_rent_prepaid');
   });
 
   it('maps suggested asset accounts accurately for both TT133 and TT99 regimes', () => {
@@ -260,6 +265,84 @@ describe('TT45 Capitalization Guard domain detector (#10815)', () => {
         ],
       ),
     ).toBe(false);
+
+    // Tagged reclassification for line 1 must NOT exclude a sibling line 2 on the same entryId with identical account & amount.
+    const siblingReport = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt133',
+      chartVersion: '2026.1',
+      fromDate: '2026-03-01',
+      toDate: '2026-03-31',
+      lockedThrough: null,
+      openFallbackDate: '2026-03-31',
+      lines: [
+        makeLine({ entryId: ENTRY_A, lineNo: 1, debitAmount: '40000000', invoiceNumber: '0000211' }),
+        makeLine({ entryId: ENTRY_A, lineNo: 2, debitAmount: '40000000', invoiceNumber: '0000211' }),
+      ],
+      priorReclassifications: [
+        {
+          entryId: ENTRY_RECLASS,
+          entryDate: '2026-03-20',
+          creditAccountCode: '6422',
+          creditAmount: '40000000',
+          hasAssetDebit: true,
+          description: `Kết chuyển TSCĐ ${buildReclassificationTag(ENTRY_A, 1)}`,
+          memo: null,
+        },
+        // Unrelated entry mentioning TK 211 (no invoice context) must NOT exclude invoice 0000211.
+        {
+          entryId: '33333333-3333-4333-8333-333333333339',
+          entryDate: '2026-03-21',
+          creditAccountCode: '6422',
+          creditAmount: '40000000',
+          hasAssetDebit: true,
+          description: 'Kết chuyển TK 211 cho tài sản khác',
+          memo: null,
+        },
+      ],
+    });
+    expect(siblingReport.candidates).toHaveLength(1);
+    expect(siblingReport.candidates[0]?.lineNo).toBe(2);
+  });
+
+  it('resolves proposal accounts per proposal date across TT133 -> TT99 regime switch and strips reserved voucher tags', () => {
+    const report = detectCapitalizationCandidates({
+      legalEntityId: LE_ID,
+      regime: 'tt99',
+      chartVersion: '2026.1',
+      fromDate: '2025-12-01',
+      toDate: '2026-01-31',
+      lockedThrough: null,
+      openFallbackDate: '2026-01-31',
+      booksRows: [
+        { regime: 'tt99', version: '2026.1', effectiveFrom: '2026-01-01' },
+        { regime: 'tt133', version: '2026.1', effectiveFrom: '2025-01-01' },
+      ],
+      lines: [
+        makeLine({
+          entryId: ENTRY_A,
+          entryDate: '2025-12-20',
+          invoiceNumber: null,
+          debitAmount: '50000000',
+          description: '[vat-offset:2025-12] Bản quyền phần mềm ERP',
+          aiDescription: 'Bản quyền phần mềm ERP',
+        }),
+        makeLine({
+          entryId: ENTRY_B,
+          entryDate: '2026-01-15',
+          debitAmount: '50000000',
+          description: 'Bản quyền phần mềm ERP',
+        }),
+      ],
+      priorReclassifications: [],
+    });
+
+    const tt133Candidate = report.candidates.find((c) => c.entryId === ENTRY_A);
+    const tt99Candidate = report.candidates.find((c) => c.entryId === ENTRY_B);
+    // 2025 unlocked entry uses TT133 intangible account 2113, while 2026 entry uses TT99 intangible account 213.
+    expect(tt133Candidate?.reclassificationProposal.suggestedAssetAccount).toBe('2113');
+    expect(tt133Candidate?.reclassificationProposal.input.description).not.toContain('[vat-offset:');
+    expect(tt99Candidate?.reclassificationProposal.suggestedAssetAccount).toBe('213');
   });
 
   it('generates balanced human-approved journal_voucher proposal drafts and respects period locks', () => {

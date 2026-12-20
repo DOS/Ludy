@@ -26,7 +26,8 @@ import {
   type CapitalizationReclassificationProposal,
   type CapitalizationSeverity,
 } from '@ludy/kernel-contract';
-import { Decimal, money, sum, toMoney } from '@ludy/l10n-vn';
+import { Decimal, money, sum, toMoney, type DecimalValue } from '@ludy/l10n-vn';
+import { booksFromRows, type BooksRow } from '../books.ts';
 
 export const CAPITALIZATION_TSCD_THRESHOLD_VND = '30000000';
 export const CAPITALIZATION_PREPAID_MIN_VND = '10000000';
@@ -54,6 +55,8 @@ export interface RawExpenseDebitLine {
   debitAmount: string;
   creditAmount?: string | undefined;
   description: string;
+  /** Pure item description (e.g. purchase_line.description) without vendor-bearing journal memo, used for AI sanitization when present. */
+  aiDescription?: string | undefined;
   isReversed?: boolean | undefined;
   isReversal?: boolean | undefined;
   isVoided?: boolean | undefined;
@@ -79,6 +82,10 @@ export interface DetectCapitalizationGuardInput {
   toDate: string;
   lockedThrough: string | null;
   openFallbackDate: string;
+  /** Entity books rows sorted by effectiveFrom so each proposal picks the chart in force on its actual date. */
+  booksRows?: readonly BooksRow[] | undefined;
+  /** True when the underlying bounded SQL scan hit its safety cap before domain filtering. */
+  scanCapped?: boolean | undefined;
   lines: readonly RawExpenseDebitLine[];
   priorReclassifications: readonly PriorReclassificationCredit[];
   limit?: number | undefined;
@@ -112,12 +119,12 @@ const PREPAID_HEURISTIC_RULES: readonly HeuristicRule[] = [
   {
     label: 'insurance_rent_prepaid',
     pattern:
-      /\b(?:bao hiem|insurance|thue van phong|thue nha|thue mat bang|thue kho|office rent|warehouse rent|rent|lease|tien thue|chi phi tra truoc|tra truoc|prepaid|phan bo|amortiz)\b/i,
+      /\b(?:bao hiem(?!\s+(?:xa hoi|y te|that nghiep))|insurance|thue van phong|thue nha|thue mat bang|thue kho|office rent|warehouse rent|rent|lease|tien thue|chi phi tra truoc|tra truoc|prepaid|phan bo|amortiz[a-z]*)\b/i,
   },
   {
     label: 'multi_period_term',
     pattern:
-      /\b(?:6 thang|12 thang|18 thang|24 thang|36 thang|1 nam|2 nam|3 nam|6 months|12 months|18 months|24 months|36 months|1 year|2 years|3 years|multi period|nhieu ky|bao tri nam|annual maintenance)\b/i,
+      /(?:\b(?:6 thang|12 thang|18 thang|24 thang|36 thang|6 months|12 months|18 months|24 months|36 months|1 year|2 years|3 years|multi period|nhieu ky|bao tri nam|annual maintenance)\b|(?<!\b(?:thang|quy)\s)\b(?:1 nam|2 nam|3 nam)\b(?!\s+\d{4}))/i,
   },
 ];
 
@@ -144,7 +151,7 @@ export function resolveCapitalizationExpensePrefix(
   return null;
 }
 
-export function classifyCapitalizationAmountBand(amountVnd: string | Decimal): CapitalizationAmountBand {
+export function classifyCapitalizationAmountBand(amountVnd: string | DecimalValue): CapitalizationAmountBand {
   const amt = typeof amountVnd === 'string' ? money(amountVnd) : amountVnd;
   if (amt.lessThan(CAPITALIZATION_BAND_15M_VND)) return '10m_to_15m';
   if (amt.lessThan(CAPITALIZATION_TSCD_THRESHOLD_VND)) return '15m_to_30m';
@@ -199,11 +206,28 @@ function normalizeInvoiceRef(value: string | null): string | null {
   return squeezed.toLowerCase();
 }
 
+const ANY_RECLASS_TAG_RE = /\[cap-reclass:[0-9a-f-]+:\d+\]/i;
+const INVOICE_CONTEXT_MARKER_RE = /(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv)\b/i;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesInvoiceReference(text: string, invoiceRef: string): boolean {
+  if (!INVOICE_CONTEXT_MARKER_RE.test(text)) return false;
+  if (/^\d+$/.test(invoiceRef)) {
+    const re = new RegExp(`(?<!\\d)0*${escapeRegExp(invoiceRef)}(?!\\d)`);
+    return re.test(text);
+  }
+  const re = new RegExp(`(?<![a-z0-9])${escapeRegExp(invoiceRef)}(?![a-z0-9])`, 'i');
+  return re.test(text);
+}
+
 export function isExcludedByPriorReclassification(
   line: Pick<
     RawExpenseDebitLine,
     'entryId' | 'lineNo' | 'entryDate' | 'accountCode' | 'sourceId' | 'invoiceNumber'
-  > & { netAmount: Decimal },
+  > & { netAmount: DecimalValue },
   priorReclassifications: readonly PriorReclassificationCredit[],
 ): boolean {
   if (priorReclassifications.length === 0) return false;
@@ -214,21 +238,23 @@ export function isExcludedByPriorReclassification(
 
   for (const prior of priorReclassifications) {
     if (prior.entryId.toLowerCase() === entryIdLower) continue;
-    const combinedLower = `${prior.description} ${prior.memo ?? ''}`.toLowerCase();
-    if (combinedLower.includes(tag)) {
-      return true;
-    }
     if (!prior.hasAssetDebit) continue;
     if (prior.entryDate < line.entryDate) continue;
     if (prior.creditAccountCode !== line.accountCode) continue;
     if (!money(prior.creditAmount).equals(line.netAmount)) continue;
 
+    const combined = `${prior.description} ${prior.memo ?? ''}`;
+    const combinedLower = combined.toLowerCase();
+    // When a reclassification carries a canonical [cap-reclass:<entryId>:<lineNo>] tag, match strictly
+    // by exact (entryId, lineNo) tag so reclassifying line 1 never hides a sibling line 2 on the same entry.
+    if (ANY_RECLASS_TAG_RE.test(combinedLower)) {
+      if (combinedLower.includes(tag)) return true;
+      continue;
+    }
+
     if (combinedLower.includes(entryIdLower)) return true;
     if (sourceIdLower && combinedLower.includes(sourceIdLower)) return true;
-    if (invoiceRef !== null) {
-      const compactCombined = combinedLower.replace(/\s+/g, '');
-      if (compactCombined.includes(invoiceRef)) return true;
-    }
+    if (invoiceRef !== null && matchesInvoiceReference(combined, invoiceRef)) return true;
   }
   return false;
 }
@@ -304,7 +330,8 @@ export function buildReclassificationProposal(
     params.kind === 'tscd_candidate'
       ? `Kết chuyển TSCĐ sang TK ${suggestedAssetAccount} (TT 45/2013)`
       : `Kết chuyển CCDC/chi phí trả trước sang TK ${suggestedAssetAccount} (TT 96/2015)`;
-  const refPart = params.invoiceNumber ? `HĐ ${params.invoiceNumber}` : params.description.slice(0, 80);
+  const safeDescSnippet = params.description.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const refPart = params.invoiceNumber ? `HĐ ${params.invoiceNumber}` : safeDescSnippet || 'chứng từ gốc';
   const voucherDescription = clampWithSuffix(`${label} - ${refPart}`, reclassificationTag, MAX_VOUCHER_DESC_LEN);
 
   const debitMemo = clampWithSuffix(
@@ -371,7 +398,7 @@ export function detectCapitalizationCandidates(
 
   const matched: Array<{
     candidate: Omit<CapitalizationGuardCandidate, 'classification'>;
-    netDecimal: Decimal;
+    netDecimal: DecimalValue;
   }> = [];
 
   for (const line of input.lines) {
@@ -422,17 +449,32 @@ export function detectCapitalizationCandidates(
     const netAmount = toMoney(netDecimal);
     const amountBand = classifyCapitalizationAmountBand(netDecimal);
 
-    const sanitizedDescription = sanitizeCapitalizationDescription(line.description, {
-      parties: line.partyName ? [line.partyName] : [],
-      taxCodes: line.partyTaxCode ? [line.partyTaxCode] : [],
-    });
+    const sanitizedDescription = sanitizeCapitalizationDescription(
+      line.aiDescription && line.aiDescription.trim() !== '' ? line.aiDescription : line.description,
+      {
+        parties: line.partyName ? [line.partyName] : [],
+        taxCodes: line.partyTaxCode ? [line.partyTaxCode] : [],
+      },
+    );
+
+    const proposalDate = resolveReclassificationDate(
+      line.entryDate,
+      input.lockedThrough,
+      input.openFallbackDate,
+    );
+    const proposalRegime: 'tt133' | 'tt99' =
+      input.booksRows && input.booksRows.length > 0
+        ? booksFromRows(input.booksRows, proposalDate).regime === 'tt99'
+          ? 'tt99'
+          : 'tt133'
+        : input.regime;
 
     const reclassificationProposal = buildReclassificationProposal({
       entryId: line.entryId,
       lineNo: line.lineNo,
       entryDate: line.entryDate,
       legalEntityId: input.legalEntityId,
-      regime: input.regime,
+      regime: proposalRegime,
       kind,
       originalExpenseAccount: line.accountCode,
       netAmount,
@@ -491,7 +533,7 @@ export function detectCapitalizationCandidates(
   const prepaidExposureVnd = toMoney(sum(prepaidItems.map((m) => m.netDecimal)));
   const totalAtRiskVnd = toMoney(sum(matched.map((m) => m.netDecimal)));
 
-  const truncated = matched.length > limit;
+  const truncated = matched.length > limit || Boolean(input.scanCapped);
   const page = matched.slice(0, limit);
 
   const fallbackClassifications = deterministicCapitalizationGuardClassifyFallback({

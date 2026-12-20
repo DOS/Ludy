@@ -14,9 +14,10 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { booksOn, dayAfter } from './books.ts';
+import { booksFromRows, dayAfter, entityBooksRows } from './books.ts';
 import {
   CAPITALIZATION_PREPAID_MIN_VND,
+  CAPITALIZATION_RECLASS_TAG_PREFIX,
   CAPITALIZATION_TSCD_THRESHOLD_VND,
   detectCapitalizationCandidates,
   type PriorReclassificationCredit,
@@ -27,11 +28,12 @@ import { databaseToday, periodLockedThrough } from './period-lock.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MAX_SCAN_SPAN_DAYS = 366;
-const TSCD_SCAN_CAP = CAPITALIZATION_GUARD_LIMIT_MAX + 1;
-const PREPAID_SCAN_CAP = 400;
-const RECLASS_SCAN_CAP = 500;
+const TSCD_SCAN_CAP = 500;
+const PREPAID_SCAN_CAP = 800;
+const RECLASS_SCAN_CAP = 1000;
 
 interface ExpenseLineRow {
+  bucket: 'tscd' | 'prepaid';
   entry_id: string;
   line_no: number;
   entry_date: string;
@@ -134,7 +136,7 @@ function assetPrefixPredicate(col: ReturnType<typeof sql.ref>) {
   )`;
 }
 
-function chooseLineDescription(row: ExpenseLineRow): string {
+function chooseDisplayDescription(row: ExpenseLineRow): string {
   const parts: string[] = [];
   if (row.purchase_descriptions && row.purchase_descriptions.trim() !== '') {
     parts.push(row.purchase_descriptions.trim());
@@ -148,6 +150,20 @@ function chooseLineDescription(row: ExpenseLineRow): string {
   return parts.join(' - ').slice(0, 500);
 }
 
+/**
+ * Picks item-only text for AI sanitization: when purchase_line descriptions exist, use them alone
+ * so vendor names embedded in journalMemo() never enter the AI sanitization path.
+ */
+function chooseAiDescription(row: ExpenseLineRow): string {
+  if (row.purchase_descriptions && row.purchase_descriptions.trim() !== '') {
+    return row.purchase_descriptions.trim().slice(0, 500);
+  }
+  if (row.line_memo && row.line_memo.trim() !== '') {
+    return row.line_memo.trim().slice(0, 500);
+  }
+  return row.entry_description.trim().slice(0, 500);
+}
+
 export async function financeCapitalizationGuard(
   ctx: QueryContext,
   input: CapitalizationGuardInput = {},
@@ -159,96 +175,34 @@ export async function financeCapitalizationGuard(
 
   const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   const openFallbackDate = lockedThrough && today <= lockedThrough ? dayAfter(lockedThrough) : today;
-  const books = await booksOn(ctx, legalEntityId, openFallbackDate);
-  const regime: 'tt133' | 'tt99' = books.regime === 'tt99' ? 'tt99' : 'tt133';
+  // Read the entity's books history once so each reclassification proposal resolves the chart in force on its actual date.
+  const booksRows = await entityBooksRows(ctx, legalEntityId);
+  const defaultBooks = booksFromRows(booksRows, openFallbackDate);
+  const regime: 'tt133' | 'tt99' = defaultBooks.regime === 'tt99' ? 'tt99' : 'tt133';
   const limit = Math.min(
     Math.max(1, Math.trunc(input.limit ?? CAPITALIZATION_GUARD_LIMIT_DEFAULT)),
     CAPITALIZATION_GUARD_LIMIT_MAX,
   );
 
-  // Query 1: single bounded CTE driven by journal_entry_entity_date_idx + leakproof account prefixes.
-  // Separates >= 30M TSCD candidates (zero false negatives) from 10M-30M prepaid candidates so
-  // lower-value expense lines can never crowd out high-severity >= 30M candidates.
+  // Query 1: sargable scan driven by journal_entry_entity_date_idx + leakproof account prefixes.
+  // Filters high-value expense debit lines BEFORE checking depreciation_line, purchase_document_void,
+  // fixed_asset, or aggregating purchase_line descriptions/parties so non-expense entries incur zero extra probes.
   const { rows: expenseRows } = await sql<ExpenseLineRow>`
-    WITH window_entries AS MATERIALIZED (
-      SELECT e.org_id, e.id, e.entry_date, e.source_type, e.source_id, e.description
-      FROM ludy_finance.journal_entry e
-      WHERE e.org_id = ${ctx.orgId}::uuid
-        AND e.legal_entity_id = ${legalEntityId}::uuid
-        AND e.entry_date >= ${fromDate}::date
-        AND e.entry_date <= ${toDate}::date
-        AND e.reverses_entry_id IS NULL
-        AND NOT EXISTS (
-          SELECT 1
-          FROM ludy_finance.journal_entry rv
-          WHERE rv.org_id = e.org_id
-            AND rv.reverses_entry_id = e.id
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM ludy_finance.depreciation_line dl
-          WHERE dl.org_id = e.org_id
-            AND dl.entry_id = e.id
-        )
-        AND (
-          e.source_type <> 'finance.purchase_document'
-          OR NOT EXISTS (
-            SELECT 1
-            FROM ludy_finance.purchase_document_void pv
-            WHERE pv.org_id = e.org_id
-              AND pv.document_id = e.source_id
-          )
-        )
-        AND (
-          SELECT pg_catalog.bool_or(
-            c.account_code LIKE '911%'
-            OR (c.credit > 0 AND (c.account_code LIKE '214%' OR c.account_code LIKE '242%'))
-          )
-          FROM ludy_finance.journal_line c
-          WHERE c.org_id = e.org_id
-            AND c.entry_id = e.id
-        ) IS NOT TRUE
-    ),
-    candidate_lines AS MATERIALIZED (
+    WITH raw_expense_lines AS (
       SELECT
+        e.org_id,
         e.id AS entry_id,
         jl.line_no,
-        pg_catalog.to_char(e.entry_date, 'YYYY-MM-DD') AS entry_date,
+        e.entry_date,
         e.source_type,
         e.source_id,
-        pd.invoice_number,
-        pd.invoice_series,
-        COALESCE(
-          jl.party_id,
-          pd.party_id,
-          (
-            SELECT CASE
-              WHEN pg_catalog.min(plp.party_id::text) = pg_catalog.max(plp.party_id::text)
-              THEN pg_catalog.min(plp.party_id::text)::uuid
-            END
-            FROM ludy_finance.journal_line plp
-            WHERE plp.org_id = e.org_id
-              AND plp.entry_id = e.id
-              AND plp.party_id IS NOT NULL
-          )
-        ) AS party_id,
-        jl.account_code,
-        jl.debit::text AS debit,
-        jl.credit::text AS credit,
         e.description AS entry_description,
-        jl.memo AS line_memo,
-        CASE
-          WHEN e.source_type = 'finance.purchase_document' AND e.source_id IS NOT NULL THEN (
-            SELECT pg_catalog.string_agg(pl.description, '; ' ORDER BY pl.line_no)
-            FROM ludy_finance.purchase_line pl
-            WHERE pl.org_id = e.org_id
-              AND pl.document_id = e.source_id
-              AND pl.debit_account = jl.account_code
-          )
-          ELSE NULL
-        END AS purchase_descriptions,
-        jl.debit AS debit_num
-      FROM window_entries e
+        jl.account_code,
+        jl.debit,
+        jl.credit,
+        jl.party_id AS line_party_id,
+        jl.memo AS line_memo
+      FROM ludy_finance.journal_entry e
       CROSS JOIN LATERAL (
         SELECT l.line_no, l.account_code, l.debit, l.credit, l.party_id, l.memo
         FROM ludy_finance.journal_line l
@@ -258,57 +212,152 @@ export async function financeCapitalizationGuard(
           AND l.debit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
           AND ${expensePrefixPredicate(sql.ref('l.account_code'))}
       ) jl
-      LEFT JOIN ludy_finance.purchase_document pd
-        ON pd.org_id = e.org_id
-        AND e.source_type = 'finance.purchase_document'
-        AND pd.id = e.source_id
-      WHERE (
-        e.source_type <> 'finance.purchase_document'
-        OR e.source_id IS NULL
-        OR NOT EXISTS (
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${legalEntityId}::uuid
+        AND e.entry_date >= ${fromDate}::date
+        AND e.entry_date <= ${toDate}::date
+        AND e.reverses_entry_id IS NULL
+        AND e.source_type <> 'finance.opening_balance'
+        AND NOT EXISTS (
           SELECT 1
-          FROM ludy_finance.fixed_asset fa
-          WHERE fa.org_id = e.org_id
-            AND fa.legal_entity_id = ${legalEntityId}::uuid
-            AND fa.source_document_id = e.source_id
-            AND fa.ended_month IS NULL
+          FROM ludy_finance.journal_entry rv
+          WHERE rv.org_id = e.org_id
+            AND rv.legal_entity_id = ${legalEntityId}::uuid
+            AND rv.reverses_entry_id = e.id
         )
-      )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_finance.depreciation_line dl
+          WHERE dl.org_id = e.org_id
+            AND dl.legal_entity_id = ${legalEntityId}::uuid
+            AND dl.entry_id = e.id
+        )
+        AND (
+          e.source_type <> 'finance.purchase_document'
+          OR e.source_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ludy_finance.purchase_document_void pv
+            WHERE pv.org_id = e.org_id
+              AND pv.legal_entity_id = ${legalEntityId}::uuid
+              AND pv.document_id = e.source_id
+          )
+        )
+        AND (
+          -- Exclude year-end 911 closing entries and pure depreciation/prepaid allocation entries
+          -- (entries where EVERY credit line is on 214% or 242%); mixed manual vouchers with Cr 331/112 stay visible.
+          SELECT (
+            COALESCE(pg_catalog.bool_or(c.account_code LIKE '911%'), false)
+            OR COALESCE(
+              pg_catalog.bool_and(c.account_code LIKE '214%' OR c.account_code LIKE '242%')
+              FILTER (WHERE c.credit > 0),
+              false
+            )
+          )
+          FROM ludy_finance.journal_line c
+          WHERE c.org_id = e.org_id
+            AND c.legal_entity_id = ${legalEntityId}::uuid
+            AND c.entry_id = e.id
+        ) IS NOT TRUE
+        AND (
+          -- Scope active fixed_asset exclusion to the same purchase_line debit_account so an asset
+          -- registered on a 211/242 line of a mixed invoice never hides a direct-expensed 64x/627/154 line.
+          e.source_type <> 'finance.purchase_document'
+          OR e.source_id IS NULL
+          OR NOT EXISTS (
+            SELECT 1
+            FROM ludy_finance.fixed_asset fa
+            JOIN ludy_finance.purchase_line fpl
+              ON fpl.org_id = fa.org_id
+              AND fpl.legal_entity_id = ${legalEntityId}::uuid
+              AND fpl.document_id = fa.source_document_id
+              AND fpl.line_no = fa.source_line_no
+            WHERE fa.org_id = e.org_id
+              AND fa.legal_entity_id = ${legalEntityId}::uuid
+              AND fa.source_document_id = e.source_id
+              AND fa.ended_month IS NULL
+              AND fpl.debit_account = jl.account_code
+          )
+        )
     ),
-    tscd_rows AS (
-      SELECT
-        entry_id, line_no, entry_date, source_type, source_id,
-        invoice_number, invoice_series, party_id, account_code,
-        debit, credit, entry_description, line_memo, purchase_descriptions
-      FROM candidate_lines
-      WHERE debit_num >= ${CAPITALIZATION_TSCD_THRESHOLD_VND}::numeric
-      ORDER BY debit_num DESC, entry_date DESC, entry_id, line_no
+    tscd_bounded AS (
+      SELECT 'tscd'::text AS bucket, r.*
+      FROM raw_expense_lines r
+      WHERE r.debit >= ${CAPITALIZATION_TSCD_THRESHOLD_VND}::numeric
+      ORDER BY r.debit DESC, r.entry_date DESC, r.entry_id, r.line_no
       LIMIT ${TSCD_SCAN_CAP}
     ),
-    prepaid_rows AS (
-      SELECT
-        entry_id, line_no, entry_date, source_type, source_id,
-        invoice_number, invoice_series, party_id, account_code,
-        debit, credit, entry_description, line_memo, purchase_descriptions
-      FROM candidate_lines
-      WHERE debit_num < ${CAPITALIZATION_TSCD_THRESHOLD_VND}::numeric
-      ORDER BY debit_num DESC, entry_date DESC, entry_id, line_no
+    prepaid_bounded AS (
+      SELECT 'prepaid'::text AS bucket, r.*
+      FROM raw_expense_lines r
+      WHERE r.debit < ${CAPITALIZATION_TSCD_THRESHOLD_VND}::numeric
+      ORDER BY r.debit DESC, r.entry_date DESC, r.entry_id, r.line_no
       LIMIT ${PREPAID_SCAN_CAP}
+    ),
+    bounded_lines AS (
+      SELECT * FROM tscd_bounded
+      UNION ALL
+      SELECT * FROM prepaid_bounded
     )
-    SELECT * FROM tscd_rows
-    UNION ALL
-    SELECT * FROM prepaid_rows
+    SELECT
+      b.bucket,
+      b.entry_id,
+      b.line_no,
+      pg_catalog.to_char(b.entry_date, 'YYYY-MM-DD') AS entry_date,
+      b.source_type,
+      b.source_id,
+      pd.invoice_number,
+      pd.invoice_series,
+      COALESCE(
+        b.line_party_id,
+        pd.party_id,
+        (
+          SELECT CASE
+            WHEN pg_catalog.min(plp.party_id::text) = pg_catalog.max(plp.party_id::text)
+            THEN pg_catalog.min(plp.party_id::text)::uuid
+          END
+          FROM ludy_finance.journal_line plp
+          WHERE plp.org_id = b.org_id
+            AND plp.legal_entity_id = ${legalEntityId}::uuid
+            AND plp.entry_id = b.entry_id
+            AND plp.party_id IS NOT NULL
+        )
+      ) AS party_id,
+      b.account_code,
+      b.debit::text AS debit,
+      b.credit::text AS credit,
+      b.entry_description,
+      b.line_memo,
+      CASE
+        WHEN b.source_type = 'finance.purchase_document' AND b.source_id IS NOT NULL THEN (
+          SELECT pg_catalog.string_agg(pl.description, '; ' ORDER BY pl.line_no)
+          FROM ludy_finance.purchase_line pl
+          WHERE pl.org_id = b.org_id
+            AND pl.legal_entity_id = ${legalEntityId}::uuid
+            AND pl.document_id = b.source_id
+            AND pl.debit_account = b.account_code
+        )
+        ELSE NULL
+      END AS purchase_descriptions
+    FROM bounded_lines b
+    LEFT JOIN ludy_finance.purchase_document pd
+      ON pd.org_id = b.org_id
+      AND pd.legal_entity_id = ${legalEntityId}::uuid
+      AND b.source_type = 'finance.purchase_document'
+      AND pd.id = b.source_id
   `.execute(ctx.trx);
 
   if (expenseRows.length === 0) {
     return detectCapitalizationCandidates({
       legalEntityId,
       regime,
-      chartVersion: books.version,
+      chartVersion: defaultBooks.version,
       fromDate,
       toDate,
       lockedThrough,
       openFallbackDate,
+      booksRows,
+      scanCapped: false,
       lines: [],
       priorReclassifications: [],
       limit,
@@ -316,9 +365,20 @@ export async function financeCapitalizationGuard(
     });
   }
 
-  // Query 2: single bounded read of non-reversed asset-debit entries (211/213/242) that credit one
-  // of the scanned expense accounts on or after fromDate, using journal_line_entity_acct_pat_idx.
+  let tscdScanned = 0;
+  let prepaidScanned = 0;
+  for (const r of expenseRows) {
+    if (r.bucket === 'tscd') tscdScanned += 1;
+    else prepaidScanned += 1;
+  }
+  const scanCapped = tscdScanned >= TSCD_SCAN_CAP || prepaidScanned >= PREPAID_SCAN_CAP;
+
+  // Query 2: bounded read of non-reversed asset-debit entries (211/213/242) that credit one of the
+  // candidate accounts with a matching candidate debit amount (or carry a canonical [cap-reclass: tag),
+  // driven by journal_line_entity_acct_pat_idx.
   const matchedAccounts = [...new Set(expenseRows.map((r) => r.account_code))];
+  const matchedAmounts = [...new Set(expenseRows.map((r) => r.debit))];
+  const reclassTagLike = `%${CAPITALIZATION_RECLASS_TAG_PREFIX}%`;
   const { rows: reclassRows } = await sql<ReclassCreditRow>`
     WITH asset_debits AS MATERIALIZED (
       SELECT DISTINCT al.org_id, al.entry_id
@@ -346,14 +406,19 @@ export async function financeCapitalizationGuard(
         SELECT 1
         FROM ludy_finance.journal_entry rv
         WHERE rv.org_id = re.org_id
+          AND rv.legal_entity_id = ${legalEntityId}::uuid
           AND rv.reverses_entry_id = re.id
       )
     JOIN ludy_finance.journal_line rc
       ON rc.org_id = re.org_id
       AND rc.legal_entity_id = ${legalEntityId}::uuid
       AND rc.entry_id = re.id
-      AND rc.credit >= ${CAPITALIZATION_PREPAID_MIN_VND}::numeric
       AND rc.account_code = ANY(${matchedAccounts}::text[])
+      AND (
+        rc.credit = ANY(${matchedAmounts}::numeric[])
+        OR re.description ILIKE ${reclassTagLike}
+        OR COALESCE(rc.memo, '') ILIKE ${reclassTagLike}
+      )
     ORDER BY re.entry_date DESC, re.id, rc.line_no
     LIMIT ${RECLASS_SCAN_CAP}
   `.execute(ctx.trx);
@@ -390,7 +455,8 @@ export async function financeCapitalizationGuard(
       accountCode: row.account_code,
       debitAmount: row.debit,
       creditAmount: row.credit,
-      description: chooseLineDescription(row),
+      description: chooseDisplayDescription(row),
+      aiDescription: chooseAiDescription(row),
     };
   });
 
@@ -407,11 +473,13 @@ export async function financeCapitalizationGuard(
   return detectCapitalizationCandidates({
     legalEntityId,
     regime,
-    chartVersion: books.version,
+    chartVersion: defaultBooks.version,
     fromDate,
     toDate,
     lockedThrough,
     openFallbackDate,
+    booksRows,
+    scanCapped,
     lines,
     priorReclassifications,
     limit,

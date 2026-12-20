@@ -66,7 +66,7 @@ describe('finance-capitalization-guard-ai (#10815)', () => {
 
   it('returns deterministic fallback cleanly when AI is off or budget is exhausted', async () => {
     const report = sampleReport();
-    const offAi = capitalizationGuardAi(null, new DraftBudget(5, 20));
+    const offAi = capitalizationGuardAi(null, new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 20 }));
     const offRes = await enrichCapitalizationGuardWithLy(offAi, ORG_ID, USER_ID, report, 'vi');
     expect(offRes.ai).toBe('off');
     expect(offRes.fallback).toBe(true);
@@ -79,7 +79,7 @@ describe('finance-capitalization-guard-ai (#10815)', () => {
           throw new AiBudgetExhaustedError('org', 'monthly budget spent');
         },
       },
-      new DraftBudget(5, 20),
+      new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 20 }),
     );
     const cappedRes = await enrichCapitalizationGuardWithLy(cappedAi, ORG_ID, USER_ID, report, 'vi');
     expect(cappedRes.ai).toBe('budget');
@@ -108,7 +108,7 @@ describe('finance-capitalization-guard-ai (#10815)', () => {
           };
         },
       },
-      new DraftBudget(5, 20),
+      new DraftBudget({ perUserPerMinute: 5, perOrgPerMinute: 20 }),
     );
 
     const first = await enrichCapitalizationGuardWithLy(ai, ORG_ID, USER_ID, report, 'vi', () => 1_000);

@@ -87,11 +87,15 @@ const TSCD_BANDS = new Set<CapGuardAmountBand>(['30m_to_100m', '100m_to_500m', '
 
 const PLACEHOLDER_RE = /\[(?:PARTY|TAX|PHONE|EMAIL|BANK)_\d+\]/g;
 const COMPANY_FRAGMENT_RE =
-  /(?<![\p{L}\p{N}])(?:công\s+ty\s+(?:tnhh|cổ\s+phần|cp|mtv|tư\s+nhân|hợp\s+danh)|cty\s+(?:tnhh|cp)|ctcp|doanh\s+nghiệp\s+tư\s+nhân|dntn|hộ\s+kinh\s+doanh|hkd)\b[^,;|\n-]*/giu;
+  /(?<![\p{L}\p{N}])(?:công\s+ty\s+(?:tnhh|cổ\s+phần|cp|mtv|tư\s+nhân|hợp\s+danh)|cong\s+ty\s+(?:tnhh|co\s+phan|cp|mtv|tu\s+nhan|hop\s+danh)|cty\s+(?:tnhh|cp)|ctcp|doanh\s+nghiệp\s+tư\s+nhân|doanh\s+nghiep\s+tu\s+nhan|dntn|hộ\s+kinh\s+doanh|ho\s+kinh\s+doanh|hkd)\b[^,;|\n-]*/giu;
 const INVOICE_REF_RE =
   /(?<![\p{L}\p{N}])(?:hđ|hd|hóa\s+đơn|hoa\s+don|invoice|inv|số\s+hđ|so\s+hd)\s*(?:số|so|no\.?|#|:)?\s*[a-z0-9/-]{3,24}\b/giu;
 const TAX_LABEL_RE = /(?<![\p{L}\p{N}])(?:mst|mã\s+số\s+thuế|ma\s+so\s+thue|tax\s*code)\s*[:#.-]?\s*/giu;
 const BANK_LABEL_RE = /(?<![\p{L}\p{N}])(?:stk|tknh|số\s+tài\s+khoản|so\s+tai\s+khoan|bank\s+account|iban)\s*[:#.-]?\s*/giu;
+const FORMATTED_MONEY_RE =
+  /(?<![\p{L}\p{N}])\d{1,3}(?:[.,\s]\d{3})+(?:[.,]\d{1,4})?(?:\s*(?:đ|₫|vnđ|vnd|đồng|dong))?(?![\p{L}\p{N}])/giu;
+const CURRENCY_AMOUNT_RE =
+  /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?\s*(?:đ|₫|vnđ|vnd|đồng|dong|triệu|trieu|tr)(?![\p{L}\p{N}])/giu;
 const LONG_DIGIT_RUN_RE = /(?<![\p{L}\p{N}])\d{7,20}(?![\p{L}\p{N}])/gu;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
@@ -118,12 +122,20 @@ const BASE_ALLOWED_REASON_NUMBERS = new Set<string>([
   '60',
   '72',
   '96',
+  '99',
   '120',
+  '133',
+  '154',
   '211',
   '213',
   '242',
+  '627',
+  '641',
+  '642',
   '2013',
   '2015',
+  '2111',
+  '2113',
 ]);
 
 function normalizeAscii(text: string): string {
@@ -162,6 +174,8 @@ export function sanitizeCapitalizationDescription(
     .replace(INVOICE_REF_RE, ' ')
     .replace(TAX_LABEL_RE, ' ')
     .replace(BANK_LABEL_RE, ' ')
+    .replace(FORMATTED_MONEY_RE, ' ')
+    .replace(CURRENCY_AMOUNT_RE, ' ')
     .replace(LONG_DIGIT_RUN_RE, ' ')
     .replace(/[\s,;|/-]+/g, ' ')
     .trim();
@@ -316,14 +330,16 @@ export function checkCapitalizationGuardClassifyOutput(
   if (!output || !Array.isArray(output.items) || output.items.length === 0) {
     return { kind: 'none', code: 'EMPTY' };
   }
-  const expectedRows = new Set(facts.candidates.map((c) => c.row));
-  if (output.items.length !== expectedRows.size) {
+  const candidateByRow = new Map<number, CapGuardClassifyCandidateFact>();
+  for (const c of facts.candidates) candidateByRow.set(c.row, c);
+  if (output.items.length !== candidateByRow.size) {
     return { kind: 'none', code: 'ROW_MISMATCH' };
   }
   const seen = new Set<number>();
   const validated: CapGuardClassifySuggestion[] = [];
   for (const item of output.items) {
-    if (!Number.isInteger(item.row) || !expectedRows.has(item.row) || seen.has(item.row)) {
+    const candidate = Number.isInteger(item.row) ? candidateByRow.get(item.row) : undefined;
+    if (!candidate || seen.has(item.row)) {
       return { kind: 'none', code: 'ROW_MISMATCH' };
     }
     seen.add(item.row);
@@ -331,6 +347,10 @@ export function checkCapitalizationGuardClassifyOutput(
       return { kind: 'none', code: 'INVALID_VERDICT' };
     }
     const verdict = item.verdict as CapGuardVerdict;
+    // Enforce Circular 45/2013 Art. 3 threshold deterministically: items below 30M VND can never be TSCD.
+    if (verdict === 'tscd_211_213' && !TSCD_BANDS.has(candidate.amountBand)) {
+      return { kind: 'none', code: 'INVALID_VERDICT' };
+    }
     const months = item.usefulLifeMonths;
     if (verdict === 'tscd_211_213') {
       if (months === null || !Number.isInteger(months) || months < CAP_GUARD_TSCD_MIN_MONTHS || months > CAP_GUARD_TSCD_MAX_MONTHS) {
