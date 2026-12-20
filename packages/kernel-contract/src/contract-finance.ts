@@ -329,6 +329,8 @@ import {
   zSupplierPaymentConfirm,
   zSupplierPaymentList,
   zSupplierPaymentListInput,
+  zSupplierPaymentVietQr,
+  zSupplierPaymentVietQrQuery,
 } from './supplier-payment.ts';
 import {
   zEInvoiceNotice,
@@ -875,6 +877,8 @@ export const financeContractParts = {
     payableLine: oc.input(zSupplierPayableLineAsk).output(zSupplierPayableLine),
     confirmAccount: oc.input(zSupplierPaymentConfirm).output(zSupplierPayment),
     cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
+    // MFA-gated VietQR scan-to-pay read for one approved VND supplier payment (#10711).
+    vietqr: oc.input(zSupplierPaymentVietQrQuery).output(zSupplierPaymentVietQr),
   },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),

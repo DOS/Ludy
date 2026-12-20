@@ -110,6 +110,28 @@ export const zSupplierPaymentBankFileExport = z.strictObject({
 });
 export type SupplierPaymentBankFileExport = z.infer<typeof zSupplierPaymentBankFileExport>;
 
+// MFA-gated VietQR scan-to-pay read for one approved VND supplier payment (#10711).
+// Mirrors every security invariant of `finance.supplier_payment.bank_file.get`: owner/admin only,
+// fresh MFA step-up (policy P11), before_read metadata-only audit, 24-hour new/changed-account hold
+// on the database clock, and unsealing the pinned bank account strictly scoped to (org_id, legal_entity_id, party_id).
+export const zSupplierPaymentVietQrQuery = z.strictObject({ paymentId: z.uuid() });
+export type SupplierPaymentVietQrQuery = z.infer<typeof zSupplierPaymentVietQrQuery>;
+export const zSupplierPaymentVietQr = z.strictObject({
+  paymentId: z.uuid(),
+  supplierName: z.string(),
+  bankName: z.string(),
+  bankBin: z.string().regex(/^[0-9]{6}$/),
+  accountNumber: z.string(),
+  accountHolder: z.string(),
+  amount: zAmount,
+  currency: z.literal('VND'),
+  memo: z.string().regex(/^[A-Za-z0-9]{1,25}$/),
+  qrPayload: z.string().min(12),
+  invoiceNumber: z.string(),
+  dueDate: zLocalDate.nullable(),
+});
+export type SupplierPaymentVietQr = z.infer<typeof zSupplierPaymentVietQr>;
+
 // The settlement of an approved payment (#3113 S3c, #3700): a bank statement line that is the transfer of the payment records it as a payment voucher (giấy báo Nợ, Dr 331 with the supplier, Cr the
 // bank account of the line) and the payment becomes `paid`, in one approved step. Ludy never moves money: the voucher records a transfer the business made. The request is a proposal
 // (`finance.supplier_payment.settle.record`, asked for through kernel.proposal.request with the payment and the line); its payload is a voucher that names the payment, and the server builds every

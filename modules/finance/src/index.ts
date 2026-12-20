@@ -195,6 +195,13 @@ import { supplierBankAccountCommands, supplierBankAccountQueries } from './suppl
 import { supplierPaymentCommands, supplierPaymentQueries } from './supplier-payment.ts';
 import { supplierPaymentPayableQueries } from './supplier-payment-payable.ts';
 import { supplierPaymentBankFileCommands, supplierPaymentBankFileQueries } from './supplier-payment-bank-file.ts';
+import {
+  SUPPLIER_VIETQR_MEMO_PREFIX,
+  buildSupplierPaymentVietQrMemo,
+  resolveSupplierBankForVietQr,
+  supplierPaymentVietQrQueries,
+} from './supplier-payment-vietqr.ts';
+export { SUPPLIER_VIETQR_MEMO_PREFIX, buildSupplierPaymentVietQrMemo, resolveSupplierBankForVietQr };
 import { supplierPaymentSettleCommands, supplierPaymentSettleQueries } from './supplier-payment-settle.ts';
 import { bankMultiMatchCandidates } from './bank-multi-match.ts';
 import { documentRequestCommands, documentRequestQueries } from './document-request.ts';
@@ -769,6 +776,7 @@ export const financeQueries: FinanceQueryList = [
   ...supplierPaymentQueries,
   ...supplierPaymentPayableQueries,
   ...supplierPaymentBankFileQueries,
+  ...supplierPaymentVietQrQueries,
   ...supplierPaymentSettleQueries,
   ...orderHandoffQueries,
   ...einvoiceConnectionQueries,
