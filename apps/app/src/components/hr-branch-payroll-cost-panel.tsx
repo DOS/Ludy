@@ -25,6 +25,12 @@ import { client, errorMessage, orpc } from '../lib/api.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
+const REFRESH_ON_MOUNT = {
+  staleTime: 0,
+  refetchOnMount: 'always',
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
 const NUM = 'text-right font-sans tabular-nums whitespace-nowrap';
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const PHONE_SELECT = 'max-md:[&_select]:min-h-11';
@@ -165,7 +171,7 @@ export function HrBranchPayrollCostPanel({
       },
     }),
     enabled: queryEnabled,
-    ...ONCE,
+    ...REFRESH_ON_MOUNT,
   });
 
   const exportXlsx = useMutation({
