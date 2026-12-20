@@ -27383,15 +27383,16 @@ export const en = {
     },
     emailWebhooks: {
       sectionTitle: 'Email delivery webhooks',
+      combinedSectionTitle: 'API keys & email webhooks',
       title: 'Email delivery webhooks',
       subtitle: 'Receive signed HTTPS notifications when External Email API messages are delivered, bounced, complained, or unsubscribed.',
       endpointCountBadge: '{count} / 10 endpoints',
       memberReadOnlyNotice: 'Only workspace owners and admins can configure email webhooks or inspect delivery logs.',
       privacyIsolationNotice: 'Only External Email API messages and API-managed unsubscribes trigger webhooks. Payloads contain IDs only, never email addresses or message content.',
-      privacyIsolationInfo: 'Payloads are signed with HMAC-SHA256 (Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id) and carry only eventId, eventType, occurredAt, orgId, status, and opaque messageId/contactId/topicId. Internal HR, signing, finance, campaign, and auth emails are strictly excluded.',
+      privacyIsolationInfo: 'Payloads are signed with HMAC-SHA256 signature headers and carry only eventId, eventType, occurredAt, orgId, status, and opaque messageId/contactId/topicId. Internal HR, signing, finance, campaign, and auth emails are strictly excluded.',
       brokerMissingNotice: 'Webhook signing is unavailable because the server encryption key (CREDENTIAL_KEY) is not configured.',
       secretRevealTitle: 'Save the signing secret for {url} ({hint})',
-      secretRevealHint: 'This secret is shown only once. Store it in your webhook receiver to verify Ludy-Signature headers.',
+      secretRevealHint: 'This secret is shown only once. Store it in your webhook receiver to verify HMAC-SHA256 signature headers.',
       copySecretButton: 'Copy secret',
       secretCopiedToast: 'Copied webhook signing secret',
       dismissSecretButton: 'Done',
@@ -41674,6 +41675,12 @@ export const en = {
         list: 'List email contacts and their subscription status',
         opt_out: 'Record marketing email opt-out for a contact from chat',
       },
+      hook: {
+        delivery: 'Read one queued email webhook delivery payload for the worker',
+        queued: 'Mark a queued email webhook delivery as handed to the worker',
+        record: 'Record the delivery outcome of an outbound email webhook',
+        target: 'Read the sealed target URL and signing secrets for an email webhook',
+      },
       import: {
         commit: 'Import email contacts from CSV',
         preview: 'Preview classification of email contacts from CSV',
@@ -41755,6 +41762,16 @@ export const en = {
       },
       wake: {
         facts: 'Read which email topics gained confirmed subscribers without a welcome email',
+      },
+      webhook: {
+        create: 'Register a signed outbound email delivery webhook endpoint',
+        delete: 'Delete an outbound email delivery webhook endpoint',
+        deliveries: 'List recent delivery attempts for email webhooks',
+        enqueue_mail_event: 'Queue outbound email webhook deliveries for a mail delivery event',
+        list: 'List configured outbound email delivery webhooks',
+        ping: 'Queue a signed test ping delivery for an email webhook',
+        rotate_secret: 'Rotate the HMAC signing secret of an email webhook',
+        update: 'Update an outbound email delivery webhook endpoint',
       },
       welcome: {
         enqueue: 'Queue a one-time welcome email after a contact confirms topic subscription',

@@ -554,7 +554,7 @@ BEGIN
       p_event_type,
       'queued',
       v_payload,
-      v_now
+      pg_catalog.clock_timestamp()
     );
     v_count := v_count + 1;
   END LOOP;

@@ -408,7 +408,6 @@ const emailWebhookEnqueueMailEvent = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
-  target: (input) => ({ type: 'kernel.mail_message', id: input.messageId }),
   writes: [EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE],
   handler: async (ctx, input): Promise<{ enqueued: number }> => {
     assertWebhookSystem(ctx);

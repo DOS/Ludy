@@ -27403,15 +27403,16 @@ export const vi = {
     },
     emailWebhooks: {
       sectionTitle: 'Webhook trạng thái email',
+      combinedSectionTitle: 'Khóa API & webhook email',
       title: 'Webhook trạng thái email',
       subtitle: 'Nhận thông báo HTTPS có chữ ký khi thư gửi qua API Email được giao, trả lại, bị báo xấu hoặc hủy đăng ký.',
       endpointCountBadge: '{count} / 10 địa chỉ',
       memberReadOnlyNotice: 'Chỉ chủ sở hữu và quản trị viên tổ chức mới được xem, cấu hình webhook email hoặc nhật ký gửi.',
       privacyIsolationNotice: 'Chỉ gửi sự kiện của API Email và hủy đăng ký qua API. Dữ liệu chỉ chứa mã định danh, không chứa địa chỉ email hay nội dung thư.',
-      privacyIsolationInfo: 'Mỗi yêu cầu được ký HMAC-SHA256 (Ludy-Signature, Ludy-Timestamp, Ludy-Event-Id) và chỉ gồm eventId, eventType, occurredAt, orgId, status cùng mã messageId, contactId hoặc topicId. Email nhân sự, ký kết, tài chính, chiến dịch và xác thực nội bộ luôn được tách biệt.',
+      privacyIsolationInfo: 'Mỗi yêu cầu được ký bằng header chữ ký HMAC-SHA256 và chỉ gồm eventId, eventType, occurredAt, orgId, status cùng mã messageId, contactId hoặc topicId. Email nhân sự, ký kết, tài chính, chiến dịch và xác thực nội bộ luôn được tách biệt.',
       brokerMissingNotice: 'Chưa thể ký webhook vì máy chủ chưa cấu hình khóa mã hóa kết nối (CREDENTIAL_KEY).',
       secretRevealTitle: 'Hãy lưu khóa bí mật cho {url} ({hint})',
-      secretRevealHint: 'Khóa này chỉ hiển thị một lần. Hãy lưu vào hệ thống nhận để kiểm tra chữ ký Ludy-Signature.',
+      secretRevealHint: 'Khóa này chỉ hiển thị một lần. Hãy lưu vào hệ thống nhận để kiểm tra header chữ ký HMAC-SHA256.',
       copySecretButton: 'Sao chép khóa',
       secretCopiedToast: 'Đã sao chép khóa bí mật webhook',
       dismissSecretButton: 'Đã lưu',
@@ -41698,6 +41699,12 @@ export const vi = {
         list: 'Xem danh sách liên hệ email và trạng thái đồng ý',
         opt_out: 'Ghi nhận ngừng gửi email tiếp thị cho liên hệ từ hội thoại',
       },
+      hook: {
+        delivery: 'Đọc dữ liệu một lượt gửi webhook email đang chờ cho worker',
+        queued: 'Đánh dấu lượt gửi webhook email đã được giao cho worker',
+        record: 'Ghi nhận kết quả gửi đi của một webhook email',
+        target: 'Đọc địa chỉ nhận và khóa ký đã mã hóa của một webhook email',
+      },
       import: {
         commit: 'Nhập danh sách liên hệ email từ tệp CSV',
         preview: 'Xem trước phân loại danh sách liên hệ email từ CSV',
@@ -41779,6 +41786,16 @@ export const vi = {
       },
       wake: {
         facts: 'Cho hệ thống đánh thức AI xem chủ đề mới có người xác nhận nhưng chưa có thư chào mừng',
+      },
+      webhook: {
+        create: 'Đăng ký một địa chỉ webhook nhận sự kiện trạng thái email có chữ ký',
+        delete: 'Xóa một địa chỉ webhook nhận sự kiện trạng thái email',
+        deliveries: 'Xem lịch sử các lượt gửi sự kiện webhook email gần đây',
+        enqueue_mail_event: 'Đưa sự kiện trạng thái gửi thư vào hàng đợi webhook email',
+        list: 'Xem danh sách địa chỉ webhook trạng thái email đã cấu hình',
+        ping: 'Xếp hàng gửi một sự kiện kiểm tra có chữ ký tới webhook email',
+        rotate_secret: 'Xoay khóa ký HMAC của một địa chỉ webhook email',
+        update: 'Cập nhật cấu hình một địa chỉ webhook trạng thái email',
       },
       welcome: {
         enqueue: 'Đưa một thư chào mừng vào hàng đợi sau khi khách xác nhận đăng ký chủ đề',

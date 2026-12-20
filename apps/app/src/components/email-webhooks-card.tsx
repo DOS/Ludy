@@ -641,11 +641,6 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
   const [stepUpAction, setStepUpAction] = useState<EmailWebhookStepUpAction | null>(null);
   const [createSuccessVersion, setCreateSuccessVersion] = useState(0);
 
-  const webhooksQuery = useQuery({
-    ...orpc.email.webhooks.list.queryOptions({ input: {} }),
-    enabled: Boolean(slug && canManage),
-  });
-
   const deliveriesQuery = useQuery({
     ...orpc.email.webhooks.deliveries.queryOptions({
       input: {
@@ -654,6 +649,18 @@ export function EmailWebhooksCard({ slug, role }: { slug: string; role: string |
       },
     }),
     enabled: Boolean(slug && canManage),
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => item.status === 'queued') ? 10_000 : false,
+  });
+
+  const hasQueuedDeliveries = Boolean(
+    deliveriesQuery.data?.items.some((item) => item.status === 'queued'),
+  );
+
+  const webhooksQuery = useQuery({
+    ...orpc.email.webhooks.list.queryOptions({ input: {} }),
+    enabled: Boolean(slug && canManage),
+    refetchInterval: hasQueuedDeliveries ? 10_000 : false,
   });
 
   const invalidateAll = async () => {

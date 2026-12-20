@@ -237,11 +237,11 @@ UPDATE ludy_email.webhook_endpoint
 -- ---------------------------------------------------------------------------
 -- 4. Isolation: mail_message.source = 'email.api_v1' and API-managed contacts
 -- ---------------------------------------------------------------------------
-INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, subject, payload, message_id_header, status, sent_at)
+INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, subject, payload, message_id_header, status)
 VALUES
-  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000301', 'transactional', 'email.api_v1', 'email.api_v1', ludy_kernel.mail_address_hash('api-user@example.test'), 'Receipt', '{}'::jsonb, '<m301@example.test>', 'sent', now()),
-  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000302', 'marketing', 'email.campaign', 'email.campaign', ludy_kernel.mail_address_hash('camp-user@example.test'), 'Promo', '{}'::jsonb, '<m302@example.test>', 'sent', now()),
-  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000303', 'transactional', 'email.api_v1.doi', 'email.signup_confirm', ludy_kernel.mail_address_hash('doi-user@example.test'), 'Confirm', '{}'::jsonb, '<m303@example.test>', 'sent', now());
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000301', 'transactional', 'email.api_v1', 'email.api_v1', ludy_kernel.mail_address_hash('api-user@example.test'), 'Receipt', '{}'::jsonb, '<m301@example.test>', 'sending'),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000302', 'marketing', 'email.campaign', 'email.campaign', ludy_kernel.mail_address_hash('camp-user@example.test'), 'Promo', '{}'::jsonb, '<m302@example.test>', 'sending'),
+  (current_setting('test.o_a')::uuid, '00000000-0000-7000-8000-000000000303', 'transactional', 'email.api_v1.doi', 'email.signup_confirm', ludy_kernel.mail_address_hash('doi-user@example.test'), 'Confirm', '{}'::jsonb, '<m303@example.test>', 'sending');
 
 -- Enter sealed system context for Org A
 SELECT ludy_kernel.enter_system_context(current_setting('test.o_a')::uuid);

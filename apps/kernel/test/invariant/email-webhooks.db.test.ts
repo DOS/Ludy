@@ -206,7 +206,7 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
       AUTH_JWT_SECRET: SECRET,
       AUTH_ISSUER: ISSUER,
       AUTH_SESSION_CHECK: 'off',
-      PUBLIC_URL: 'https://app.example.test',
+      PUBLIC_URL: 'http://localhost:8080',
       MAIL_PROVIDER: 'smtp',
       SMTP_FROM: 'Ludy Test <noreply@example.test>',
       MIGRATIONS_DIR: MIGRATIONS,
@@ -393,12 +393,26 @@ suite('External Email API v1.1 Slice 3 signed outbound webhooks (#10370)', () =>
 
     await withAdmin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, subject, payload, message_id_header, status, sent_at, provider, provider_message_id)
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, subject, payload, message_id_header, status)
          VALUES
-           ($1, $2, 'transactional', 'email.api_v1', 'email.api_v1', ludy_kernel.mail_address_hash('buyer-wh@example.test'), 'Receipt', '{}'::jsonb, '<api-1@example.test>', 'sent', now(), 'resend', 'prov-api-1'),
-           ($1, $3, 'marketing', 'email.campaign', 'email.campaign', ludy_kernel.mail_address_hash('camp-wh@example.test'), 'Promo', '{}'::jsonb, '<camp-1@example.test>', 'sent', now(), 'resend', 'prov-camp-1'),
-           ($1, $4, 'transactional', 'email.api_v1.doi', 'email.signup_confirm', ludy_kernel.mail_address_hash('doi-wh@example.test'), 'Confirm', '{}'::jsonb, '<doi-1@example.test>', 'sent', now(), 'resend', 'prov-doi-1'),
-           ($1, $5, 'transactional', 'hr.payslip', 'hr.payslip', ludy_kernel.mail_address_hash('hr-wh@example.test'), 'Payslip', '{}'::jsonb, '<hr-1@example.test>', 'sent', now(), 'resend', 'prov-hr-1')`,
+           ($1, $2, 'transactional', 'email.api_v1', 'email.api_v1', ludy_kernel.mail_address_hash('buyer-wh@example.test'), 'Receipt', '{}'::jsonb, '<api-1@example.test>', 'sending'),
+           ($1, $3, 'marketing', 'email.campaign', 'email.campaign', ludy_kernel.mail_address_hash('camp-wh@example.test'), 'Promo', '{}'::jsonb, '<camp-1@example.test>', 'sending'),
+           ($1, $4, 'transactional', 'email.api_v1.doi', 'email.signup_confirm', ludy_kernel.mail_address_hash('doi-wh@example.test'), 'Confirm', '{}'::jsonb, '<doi-1@example.test>', 'sending'),
+           ($1, $5, 'transactional', 'hr.payslip', 'hr.payslip', ludy_kernel.mail_address_hash('hr-wh@example.test'), 'Payslip', '{}'::jsonb, '<hr-1@example.test>', 'sending')`,
+        [orgA.orgId, apiMsgId, campMsgId, doiMsgId, hrMsgId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent',
+                sent_at = now(),
+                provider = 'resend',
+                provider_message_id = CASE id
+                  WHEN $2 THEN 'prov-api-1'
+                  WHEN $3 THEN 'prov-camp-1'
+                  WHEN $4 THEN 'prov-doi-1'
+                  ELSE 'prov-hr-1'
+                END
+          WHERE org_id = $1 AND id IN ($2, $3, $4, $5)`,
         [orgA.orgId, apiMsgId, campMsgId, doiMsgId, hrMsgId],
       );
     });
