@@ -882,6 +882,10 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.expensesMissingVoucher',
       'projects.expensesUnbilledPassthrough',
       'projects.portalDocRequestsOverdue',
+      'projects.timesheetUnsubmittedDrafts',
+      'projects.timesheetPendingApproval',
+      'projects.timeUnbilledStale',
+      'projects.changeOrdersPendingClient',
       'projects.more',
     ];
 
@@ -899,6 +903,10 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
     }
     expect(isManagerOnlyProjectTodayKey('projects.taskOverdueDays')).toBe(false);
     expect(isManagerOnlyProjectTodayKey('projects.portalDocRequestsOverdue')).toBe(false);
+    expect(isManagerOnlyProjectTodayKey('projects.timesheetUnsubmittedDrafts')).toBe(false);
+    expect(isManagerOnlyProjectTodayKey('projects.timesheetPendingApproval')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.timeUnbilledStale')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.changeOrdersPendingClient')).toBe(true);
 
     const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).sort();
     const enKeys = Object.keys(TEAMWORK_MESSAGES_EN).sort();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageCardKind, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
+import { BLOCKING_CHECK_IDS, UNCLASSIFIED_ACCOUNT_CODE, isEngageCardKind, isInflow, vietnamToday, type CashVoucherProposal, type InboxJournalVoucherProposal } from '@ludy/kernel-contract';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -403,9 +403,24 @@ export function VoucherCard({
   const t = useTranslations('inboxDetail');
   const root = useTranslations();
   const f = useFormat();
-  const journal = previewVoucherJournal(voucher);
+  const journal = previewVoucherJournal(voucher, { feeMemo: t('voucherFeeMemo') });
   const pending = attribution?.pending ?? code === null;
   const fxLines = voucher.lines.flatMap((l) => (l.fxSettlement ? [{ account: l.account, fx: l.fxSettlement }] : []));
+  const feeSettlement = voucher.lines.length === 1 ? voucher.feeSettlement : undefined;
+  const feeControlAccount = voucher.lines[0]?.account ?? (isInflow(voucher.type) ? '131' : '331');
+  const feeFormula = feeSettlement
+    ? isInflow(voucher.type)
+      ? t('voucherFeeFormulaAr', {
+          cashAccount: voucher.cashAccount,
+          feeAccount: feeSettlement.feeAccount,
+          controlAccount: feeControlAccount,
+        })
+      : t('voucherFeeFormulaAp', {
+          cashAccount: voucher.cashAccount,
+          feeAccount: feeSettlement.feeAccount,
+          controlAccount: feeControlAccount,
+        })
+    : null;
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="voucher-card">
       <CardProposalHeader
@@ -445,6 +460,33 @@ export function VoucherCard({
           </div>
         )}
       </div>
+      {feeSettlement && feeFormula && (
+        <div className="space-y-2 rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fee-settlement">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-medium text-subtle-foreground">{t('voucherFeeTitle')}</p>
+            <Badge
+              variant="outline"
+              className="h-auto max-w-full whitespace-normal text-left font-mono text-xs"
+              data-testid="voucher-fee-formula"
+            >
+              {feeFormula}
+            </Badge>
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-foreground tabular-nums">
+            <span>{t('voucherFeeBankAmount', { amount: f.money(voucher.total) })}</span>
+            <span className="font-medium text-warning">
+              {t('voucherFeeAmount', {
+                account: accountName(feeSettlement.feeAccount)
+                  ? `${feeSettlement.feeAccount} ${accountName(feeSettlement.feeAccount)}`
+                  : feeSettlement.feeAccount,
+                amount: f.money(feeSettlement.feeAmount),
+              })}
+            </span>
+            <span>{t('voucherFeeInvoiceAmount', { amount: f.money(feeSettlement.invoiceOpenAmount) })}</span>
+          </div>
+          {voucher.lines[0]?.memo && <p className="text-muted-foreground">{voucher.lines[0].memo}</p>}
+        </div>
+      )}
       {fxLines.length > 0 && (
         <div className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs" data-testid="voucher-fx-settlements">
           <p className="font-medium text-subtle-foreground">{t('voucherFxTitle')}</p>

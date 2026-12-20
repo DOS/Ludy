@@ -604,6 +604,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectClientDeliveryBrief: async () => ({
+      output: {
+        healthVerdict: 'watch',
+        renewalReadiness: 'needs_attention',
+        summary:
+          'Tai khoan Cong ty Minh Anh hien co 2 du an (1 dang chay, 1 hoan thanh, tien do trung binh 80%), can xu ly 1 tai lieu cong khach hang dang cho truoc khi de xuat gia han.',
+        highlights: [
+          '1 du an da hoan thanh va xuat ban goi ban giao len cong khach hang.',
+          'Tien do trung binh dat 80%.',
+        ],
+        risks: ['Con 1 tai lieu khach hang chua tai len tren cong.'],
+        nextSteps: ['Nhac khach hang bo sung 1 tai lieu con thieu truoc khi trao doi gia han.'],
+      },
+      usage: zeroUsage,
+    }),
     projectScheduleRiskAssist: async () => ({
       output: {
         summary: 'Du an co 1 cong viec qua han can dieu chinh han chot sang ngay lam viec tiep theo.',
@@ -728,6 +743,67 @@ function createStubRuntime() {
             rationale: 'Ra soat chung tu khoan 5.000.000 VND da qua 7 ngay de gui duyet.',
           },
         ],
+      },
+      usage: zeroUsage,
+    }),
+    projectMessengerThreadActions: async () => ({
+      output: {
+        summary: 'Nhom da thong nhat ke hoach kiem thu va chuan bi ban giao giao dien moi.',
+        proposedTasks: [
+          {
+            title: 'Hoan thien kiem thu giao dien ban giao',
+            description: 'Ra soat danh muc kiem thu truoc buoi hop chot tuan nay.',
+            priority: 'high',
+            issueType: 'task',
+            sourceMessageId: '01950000-0000-7000-8000-000000000801',
+            rationale: 'Duoc nhac trong tin nhan phan cong kiem thu cua Minh.',
+          },
+        ],
+        decisionNoteDraft: {
+          title: 'Quyet dinh chot pham vi ban giao tuan nay',
+          context: 'Nhom trao doi ve lich kiem thu va ban giao giao dien.',
+          decision: 'Thong nhat chot pham vi kiem thu truoc khi ban giao.',
+          actionItems: ['Hoan thien kiem thu giao dien ban giao'],
+        },
+      },
+      usage: zeroUsage,
+    }),
+    projectTimeBillingAudit: async () => ({
+      output: {
+        summary:
+          'Dự án Triển khai ERP SME có 2 lượt chấm công với tổng 10 giờ, trong đó 1 lượt tính phí 6 giờ trị giá 3.000.000 VND đã duyệt quá 7 ngày chưa lập hóa đơn.',
+        highlights: [
+          'Công việc Thiết kế luồng thanh toán có 6 giờ trị giá 3.000.000 VND đã chờ 14 ngày chưa lập nháp hóa đơn.',
+          'Tổng giờ tính phí đã duyệt chưa lập hóa đơn hiện là 6 giờ tương ứng 3.000.000 VND.',
+        ],
+        recommendedActions: [
+          {
+            kind: 'create_finance_invoice_draft',
+            priority: 'high',
+            flagCode: 'STALE_UNBILLED_BILLABLE_HOURS',
+            citedEntryIds: ['01900000-0000-7000-8000-000000000992'],
+            label: 'Lập nháp hóa đơn cho giờ công quá hạn',
+            rationale: 'Rà soát 1 lượt tính phí 6 giờ trị giá 3.000.000 VND đã duyệt quá 7 ngày.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    projectChangeOrderDraft: async () => ({
+      output: {
+        summary:
+          'Dự án Triển khai cổng khách hàng SME ghi nhận 1 công việc vượt 3 giờ, 1 mốc quá hạn 5 ngày và 1 yêu cầu chỉnh sửa đang mở.',
+        title: 'Phụ lục điều chỉnh phạm vi luồng duyệt báo giá',
+        description:
+          'Bổ sung 3 giờ triển khai cho công việc Thiết kế luồng duyệt báo giá với giá trị 1.500.000 VND theo đơn giá 500.000 VND/giờ và điều chỉnh tiến độ thêm 5 ngày.',
+        suggestedAmountDelta: '1500000.00',
+        suggestedHoursDeltaMinutes: 180,
+        suggestedScheduleDeltaDays: 5,
+        rationale:
+          'Đề xuất dựa trên 1 công việc vượt 180 phút, 1 mốc trễ 5 ngày và 1 phản hồi cần chỉnh sửa để quản lý thẩm định.',
+        citedTaskIds: ['01900000-0000-7000-8000-000000000971'],
+        citedMilestoneIds: ['01900000-0000-7000-8000-000000000972'],
+        citedFeedbackIds: ['01900000-0000-7000-8000-000000000973'],
       },
       usage: zeroUsage,
     }),
@@ -1405,6 +1481,20 @@ function createStubRuntime() {
         ],
         nextActions: [
           'Duyệt nhanh 1 đơn sạch và kiểm tra lịch thay thế cho 2 đơn trùng ngày D2, D3.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
+    hrAttendancePayBrief: async () => ({
+      output: {
+        summary:
+          'Kỳ 2026-10: 3/5 nhân sự đạt thưởng Chuyên cần, 1 nhân sự suýt đạt, 1 nhân sự vượt trần miễn thuế phụ cấp ăn trưa 1.200.000 đồng và 1/2 chi nhánh tăng chi phí nhân công.',
+        highlights: [
+          'E1 suýt đạt thưởng 500.000 đồng do đi trễ 1 lần; E2 có 200.000 đồng phụ cấp ăn trưa chịu thuế.',
+          'B1 có chi phí nhân công 60.000.000 đồng, tăng 33,3% so với 45.000.000 đồng tháng trước.',
+        ],
+        nextActions: [
+          'HR kiểm tra lại chấm công của E1 và chủ doanh nghiệp rà soát chi phí điều chuyển tại B1 trước khi duyệt kỳ lương.',
         ],
       },
       usage: zeroUsage,

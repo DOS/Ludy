@@ -43,42 +43,44 @@ test('a contact lists the meetings linked to it that the reader may read, with t
   link(shared, an);
   link(lans, an);
 
-  const sheetOf = async (p: typeof page, id: string) => {
+  const detailOf = async (p: typeof page, id: string) => {
+    // Legacy ?c=<id> links redirect to the dedicated Contact Detail page (#10565).
     await p.goto(`/${slug}/contacts?c=${id}`);
-    const sheet = p.getByTestId('contact-sheet');
-    await expect(sheet).toBeVisible();
-    await sheet.getByTestId('contact-tab-deals').click();
-    return sheet;
+    await expect(p).toHaveURL(new RegExp(`/${slug}/contacts/${id}$`));
+    const detail = p.getByTestId('contact-detail-page');
+    await expect(detail).toBeVisible();
+    await detail.getByTestId('party-tab-calls').click();
+    return detail;
   };
 
   await test.step('the owner sees the one meeting linked to the person that they read, with its counts', async () => {
-    const sheet = await sheetOf(page, an);
-    const rows = sheet.getByTestId('linked-meeting');
+    const detail = await detailOf(page, an);
+    const rows = detail.getByTestId('linked-meeting');
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText('Họp báo giá cho anh An');
     await expect(rows.first()).toContainText('Toàn tổ chức');
     await expect(rows.first()).toContainText('2 quyết định');
     await expect(rows.first()).toContainText('2 việc còn mở');
-    // The meeting of Lan, for her attendees only, is not a row for the owner, and its title is nowhere on the sheet.
-    await expect(sheet).not.toContainText('Họp riêng của Lan');
-    await expect(sheet).not.toContainText('Họp không liên quan');
+    // The meeting of Lan, for her attendees only, is not a row for the owner, and its title is nowhere on the page.
+    await expect(detail).not.toContainText('Họp riêng của Lan');
+    await expect(detail).not.toContainText('Họp không liên quan');
   });
 
   await test.step('a click on the meeting opens it', async () => {
-    await page.getByTestId('contact-sheet').getByTestId('linked-meeting').getByRole('link', { name: 'Họp báo giá cho anh An' }).click();
+    await page.getByTestId('contact-detail-page').getByTestId('linked-meeting').getByRole('link', { name: 'Họp báo giá cho anh An' }).click();
     await expect(page).toHaveURL(new RegExp(`/${slug}/meetings/${shared}$`));
   });
 
   await test.step('a person with no linked meeting is told so', async () => {
-    const sheet = await sheetOf(page, binh);
-    await expect(sheet.getByTestId('linked-meetings')).toContainText('Chưa có cuộc họp nào được ghi lại cho mục này.');
-    await expect(sheet.getByTestId('linked-meeting')).toHaveCount(0);
+    const detail = await detailOf(page, binh);
+    await expect(detail.getByTestId('linked-meetings')).toContainText('Chưa có cuộc họp nào được ghi lại cho mục này.');
+    await expect(detail.getByTestId('linked-meeting')).toHaveCount(0);
   });
 
   await test.step('Lan, who recorded the private meeting, sees both meetings linked to the person', async () => {
     try {
-      const sheet = await sheetOf(lanPage, an);
-      const rows = sheet.getByTestId('linked-meeting');
+      const detail = await detailOf(lanPage, an);
+      const rows = detail.getByTestId('linked-meeting');
       await expect(rows).toHaveCount(2);
       await expect(rows.filter({ hasText: 'Họp riêng của Lan về anh An' })).toContainText('Người tham gia');
       await expect(rows.filter({ hasText: 'Họp báo giá cho anh An' })).toContainText('Toàn tổ chức');
@@ -94,11 +96,11 @@ test('a contact lists the meetings linked to it that the reader may read, with t
       if (/by_?target/i.test(r.url())) listAsked += 1;
     });
     try {
-      const sheet = await sheetOf(viewerPage, an);
-      await expect(sheet.getByTestId('contact-deals')).toBeVisible();
+      const detail = await detailOf(viewerPage, an);
+      await expect(detail.getByTestId('contact-conversations')).toBeVisible();
       // The list is not drawn while the org is read, and not for a viewer afterwards: wait until the page is quiet, then check nothing was drawn and nothing was asked.
       await viewerPage.waitForLoadState('networkidle');
-      await expect(sheet.getByTestId('linked-meetings')).toHaveCount(0);
+      await expect(detail.getByTestId('linked-meetings')).toHaveCount(0);
       expect(listAsked).toBe(0);
     } finally {
       await viewerPage.close();

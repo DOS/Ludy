@@ -35,6 +35,19 @@ vi.mock('@tanstack/react-router', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/dialog', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    Dialog: ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? h('div', { 'data-slot': 'dialog' }, children) : null),
+    DialogContent: ({ children, closeLabel, ...rest }: { children?: ReactNode; closeLabel?: string; [k: string]: unknown }) =>
+      h('section', { role: 'dialog', 'data-slot': 'dialog-content', 'data-close-label': closeLabel, ...rest }, children),
+    DialogHeader: ({ children, className }: { children?: ReactNode; className?: string }) => h('header', { 'data-slot': 'dialog-header', className }, children),
+    DialogTitle: ({ children, className }: { children?: ReactNode; className?: string }) => h('h2', { 'data-slot': 'dialog-title', className }, children),
+    DialogDescription: ({ children, className }: { children?: ReactNode; className?: string }) => h('p', { 'data-slot': 'dialog-description', className }, children),
+    DialogFooter: ({ children, className }: { children?: ReactNode; className?: string }) => h('footer', { 'data-slot': 'dialog-footer', className }, children),
+  };
+});
+
 vi.mock('@ludy/ui/components/sheet', async () => {
   const { createElement: h } = await import('react');
   return {

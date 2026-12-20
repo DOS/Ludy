@@ -150,9 +150,16 @@ export const zSignTemplateRoleKey = z.string().regex(SIGN_TEMPLATE_ROLE_KEY_PATT
 
 export type ZSignPublicViewInputShape = {
     token: string;
+    embedOrgSlug?: string | undefined;
   };
 export const zSignPublicViewInput: z.ZodType<ZSignPublicViewInputShape, ZSignPublicViewInputShape> = z.strictObject({
   token: zSignToken,
+  embedOrgSlug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/)
+    .optional(),
 });
 
 export const zSignPublicPdfInput = z

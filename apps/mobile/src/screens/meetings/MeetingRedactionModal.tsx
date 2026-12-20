@@ -54,6 +54,19 @@ const REDACT_CANDIDATES_STALE_MS = 5 * 60_000;
 interface QueryReasonError extends Error {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
+  isStaleSession?: true;
+  scope?: string;
+  epoch?: number;
+}
+
+function createStaleSessionError(): QueryReasonError {
+  return Object.assign(new Error('stale-session'), {
+    isStaleSession: true as const,
+  });
+}
+
+function isStaleSessionError(err: QueryReasonError | null | undefined): boolean {
+  return Boolean(err && err.isStaleSession === true);
 }
 
 export interface MeetingRedactionModalProps {
@@ -120,17 +133,42 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     tokens: new Map(),
   }));
   const [submitting, setSubmitting] = useState(false);
+  const [rescanning, setRescanning] = useState(false);
   const [submitError, setSubmitError] = useState<{
     reason: MeetingActionFailureReason;
     text: string;
   } | null>(null);
 
+  const isOpen =
+    visible &&
+    canRedact &&
+    role !== 'viewer' &&
+    isRecorder &&
+    !isReadOnly &&
+    userId !== null &&
+    userId.trim() !== '';
+
+  const redactCandidatesQueryKey = useMemo(
+    () =>
+      ['meetings', 'redact-candidates', serverUrl, orgSlug, userId ?? '', meetingId] as const,
+    [serverUrl, orgSlug, userId, meetingId],
+  );
+
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const rescanningRef = useRef(false);
+  const rescanSeqRef = useRef(0);
+  const confirmAlertOpenRef = useRef(false);
+  const confirmAlertTokenRef = useRef(0);
   const requestSeqRef = useRef(0);
   const wasOpenRef = useRef(false);
+  const lastCandidatesStampRef = useRef<string | null>(null);
+  const isOpenRef = useRef(isOpen);
   const scopeRef = useRef(currentScope);
   const onCloseRef = useRef(onClose);
+  const onRedactedRef = useRef(onRedacted);
+  const onScopeRevokedRef = useRef(onScopeRevoked);
+  const onMeetingNotFoundRef = useRef(onMeetingNotFound);
   const revokedErrRef = useRef<Error | null>(null);
   const notFoundErrRef = useRef<Error | null>(null);
 
@@ -138,8 +176,18 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actingRef.current = false;
+      rescanningRef.current = false;
+      rescanSeqRef.current += 1;
+      confirmAlertTokenRef.current += 1;
+      confirmAlertOpenRef.current = false;
+      requestSeqRef.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   useEffect(() => {
     scopeRef.current = currentScope;
@@ -150,37 +198,73 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   }, [onClose]);
 
   useEffect(() => {
+    onRedactedRef.current = onRedacted;
+  }, [onRedacted]);
+
+  useEffect(() => {
+    onScopeRevokedRef.current = onScopeRevoked;
+  }, [onScopeRevoked]);
+
+  useEffect(() => {
+    onMeetingNotFoundRef.current = onMeetingNotFound;
+  }, [onMeetingNotFound]);
+
+  useEffect(() => {
     actingRef.current = false;
+    rescanningRef.current = false;
+    rescanSeqRef.current += 1;
+    confirmAlertTokenRef.current += 1;
+    confirmAlertOpenRef.current = false;
     requestSeqRef.current += 1;
     wasOpenRef.current = false;
+    lastCandidatesStampRef.current = null;
     revokedErrRef.current = null;
     notFoundErrRef.current = null;
     setSelection({ selected: new Set(), tokens: new Map() });
     setSubmitting(false);
+    setRescanning(false);
     setSubmitError(null);
   }, [currentScope]);
 
   useEffect(() => {
+    let observedEpoch = meetingsCache.epoch();
     return session.subscribe(() => {
       const cur = session.state();
       const bound = session.boundUserId();
+      const curEpoch = meetingsCache.epoch();
+      const epochChanged = curEpoch !== observedEpoch;
+      observedEpoch = curEpoch;
       const stillValid =
+        !epochChanged &&
         cur.status === 'active' &&
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
+        bound !== null &&
+        userId !== null &&
+        userId.trim() !== '' &&
+        bound === userId;
+      if (!stillValid) {
         actingRef.current = false;
+        rescanningRef.current = false;
+        rescanSeqRef.current += 1;
+        confirmAlertTokenRef.current += 1;
+        confirmAlertOpenRef.current = false;
         requestSeqRef.current += 1;
-        setSubmitting(false);
-        setSubmitError(null);
-        onCloseRef.current();
+        wasOpenRef.current = false;
+        lastCandidatesStampRef.current = null;
+        void qc.cancelQueries({ queryKey: redactCandidatesQueryKey, exact: true });
+        qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
+        if (mountedRef.current) {
+          setSelection({ selected: new Set(), tokens: new Map() });
+          setSubmitting(false);
+          setRescanning(false);
+          setSubmitError(null);
+          onCloseRef.current();
+        }
       }
     });
-  }, [serverUrl, orgSlug, userId]);
-
-  const isOpen = visible && canRedact && role !== 'viewer' && isRecorder && !isReadOnly;
+  }, [serverUrl, orgSlug, userId, qc, redactCandidatesQueryKey]);
 
   const isSameReadableTenantSessionEpoch = useCallback(
     (startEpoch: number): boolean => {
@@ -191,7 +275,10 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
         cur.status === 'active' &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId)
+        bound !== null &&
+        userId !== null &&
+        userId.trim() !== '' &&
+        bound === userId
       );
     },
     [serverUrl, orgSlug, userId],
@@ -217,22 +304,28 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     [isSameTenantSessionEpoch],
   );
 
-  const redactCandidatesQueryKey = useMemo(
-    () =>
-      ['meetings', 'redact-candidates', serverUrl, orgSlug, userId ?? '', meetingId] as const,
-    [serverUrl, orgSlug, userId, meetingId],
-  );
-
   // CRITICAL: audited read. Enabled ONLY when the recorder explicitly opens this modal.
   const candidatesQuery = useQuery<MeetingRedactionCandidates, QueryReasonError>({
     queryKey: redactCandidatesQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const scopeAtStart = currentScope;
+      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+        throw createStaleSessionError();
+      }
       const outcome = await loadMeetingRedactionCandidates(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (
+              !signal.aborted &&
+              scopeRef.current === scopeAtStart &&
+              isSameTenantSessionEpoch(startEpoch)
+            ) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -242,14 +335,22 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
         },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
-        throw new Error('stale-session');
+      if (
+        signal.aborted ||
+        !mountedRef.current ||
+        !isOpenRef.current ||
+        scopeRef.current !== scopeAtStart ||
+        !isSameTenantSessionEpoch(startEpoch)
+      ) {
+        throw createStaleSessionError();
       }
 
       if (!outcome.ok) {
         throw Object.assign(new Error(outcome.reason), {
           reason: outcome.reason,
           retryAfterSeconds: outcome.retryAfterSeconds ?? null,
+          scope: scopeAtStart,
+          epoch: startEpoch,
         });
       }
 
@@ -266,25 +367,36 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
 
   useEffect(() => {
     const err = candidatesQuery.error;
-    if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
+    if (!err || isStaleSessionError(err)) {
+      revokedErrRef.current = null;
+      notFoundErrRef.current = null;
+      return;
+    }
+    const errMatchesScope =
+      (err.scope === undefined || err.scope === scopeRef.current) &&
+      (err.epoch === undefined || isSameReadableTenantSessionEpoch(err.epoch));
+    if (!errMatchesScope) {
+      return;
+    }
+    if (err.reason === 'module-disabled' || err.reason === 'auth') {
       if (err !== revokedErrRef.current) {
         revokedErrRef.current = err;
         onCloseRef.current();
-        onScopeRevoked();
+        onScopeRevokedRef.current();
       }
     } else {
       revokedErrRef.current = null;
     }
-    if (err && err.reason === 'not-found') {
+    if (err.reason === 'not-found') {
       if (err !== notFoundErrRef.current) {
         notFoundErrRef.current = err;
         onCloseRef.current();
-        onMeetingNotFound();
+        onMeetingNotFoundRef.current();
       }
     } else {
       notFoundErrRef.current = null;
     }
-  }, [candidatesQuery.error, onScopeRevoked, onMeetingNotFound]);
+  }, [candidatesQuery.error, isSameReadableTenantSessionEpoch]);
 
   const candidates = candidatesQuery.data?.candidates ?? EMPTY_CANDIDATES;
   const candidateFingerprint = useMemo(
@@ -296,6 +408,16 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     if (!isOpen) {
       if (wasOpenRef.current) {
         wasOpenRef.current = false;
+        lastCandidatesStampRef.current = null;
+        confirmAlertTokenRef.current += 1;
+        confirmAlertOpenRef.current = false;
+        rescanningRef.current = false;
+        rescanSeqRef.current += 1;
+        setRescanning(false);
+        setSelection({ selected: new Set(), tokens: new Map() });
+        if (!actingRef.current) {
+          requestSeqRef.current += 1;
+        }
         // Purge raw detected PII from React Query memory as soon as the modal closes so reopening
         // always reflects edits made to any draft surface and never retains PII in memory.
         qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
@@ -304,10 +426,21 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
     }
     const justOpened = !wasOpenRef.current;
     wasOpenRef.current = true;
+    const currentCandidatesStamp = `${candidateFingerprint}@${candidatesQuery.dataUpdatedAt}`;
     if (justOpened) {
+      lastCandidatesStampRef.current = currentCandidatesStamp;
+      if (!actingRef.current && !rescanningRef.current) {
+        requestSeqRef.current += 1;
+      }
       setSubmitError(null);
       setSelection(syncRedactionSelectedKeys(candidates, new Set(), new Map()));
       return;
+    }
+    if (lastCandidatesStampRef.current !== currentCandidatesStamp) {
+      lastCandidatesStampRef.current = currentCandidatesStamp;
+      if (!actingRef.current && !rescanningRef.current) {
+        requestSeqRef.current += 1;
+      }
     }
     setSelection((prev) => syncRedactionSelectedKeys(candidates, prev.selected, prev.tokens));
   }, [isOpen, candidateFingerprint, candidatesQuery.dataUpdatedAt, candidates, qc, redactCandidatesQueryKey]);
@@ -334,6 +467,10 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   }, [candidates, selection.selected]);
 
   const handleToggleCandidate = useCallback((key: string, checked: boolean) => {
+    if (actingRef.current) return;
+    if (!rescanningRef.current) {
+      requestSeqRef.current += 1;
+    }
     setSelection((prev) => ({
       selected: toggleRedactionCandidateKey(prev.selected, key, checked),
       tokens: prev.tokens,
@@ -343,6 +480,10 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
 
   const handleToggleGroup = useCallback(
     (surface: MeetingRedactionSurface, selectGroup: boolean) => {
+      if (actingRef.current) return;
+      if (!rescanningRef.current) {
+        requestSeqRef.current += 1;
+      }
       setSelection((prev) => ({
         selected: toggleRedactionSurfaceGroup(candidates, prev.selected, surface, selectGroup),
         tokens: prev.tokens,
@@ -353,6 +494,10 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   );
 
   const handleSelectAll = useCallback(() => {
+    if (actingRef.current) return;
+    if (!rescanningRef.current) {
+      requestSeqRef.current += 1;
+    }
     setSelection((prev) => ({
       selected: defaultRedactionSelectedKeys(candidates),
       tokens: prev.tokens,
@@ -361,6 +506,10 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   }, [candidates]);
 
   const handleClearAll = useCallback(() => {
+    if (actingRef.current) return;
+    if (!rescanningRef.current) {
+      requestSeqRef.current += 1;
+    }
     setSelection((prev) => ({
       selected: new Set(),
       tokens: prev.tokens,
@@ -369,22 +518,80 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   }, []);
 
   const handleRescan = useCallback(
-    (resetSelection: boolean) => {
-      if (submitting) return;
+    async (resetSelection: boolean) => {
+      if (
+        submitting ||
+        actingRef.current ||
+        rescanningRef.current ||
+        candidatesQuery.isFetching ||
+        !isOpenRef.current
+      ) {
+        return;
+      }
+      const activeScope = scopeRef.current;
+      const startEpoch = meetingsCache.epoch();
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        return;
+      }
+      const seq = ++requestSeqRef.current;
+      const rescanSeq = ++rescanSeqRef.current;
+      confirmAlertTokenRef.current += 1;
+      confirmAlertOpenRef.current = false;
+      rescanningRef.current = true;
+      setRescanning(true);
       setSubmitError(null);
       if (resetSelection) {
         setSelection({ selected: new Set(), tokens: new Map() });
       }
-      void onReloadDraftSources();
-      void refetchCandidates();
+      try {
+        try {
+          await onReloadDraftSources();
+        } catch {
+          // Ignore draft source reload errors so candidate rescan can still recover cleanly.
+        }
+        if (
+          !mountedRef.current ||
+          !isOpenRef.current ||
+          scopeRef.current !== activeScope ||
+          requestSeqRef.current !== seq ||
+          rescanSeqRef.current !== rescanSeq ||
+          !isSameTenantEpoch(activeScope, startEpoch)
+        ) {
+          return;
+        }
+        try {
+          await refetchCandidates();
+        } catch {
+          // Query error state surfaces candidate fetch failures without unhandled rejections.
+        }
+      } finally {
+        if (scopeRef.current === activeScope && rescanSeqRef.current === rescanSeq) {
+          rescanningRef.current = false;
+          if (mountedRef.current) {
+            setRescanning(false);
+          }
+        }
+      }
     },
-    [submitting, onReloadDraftSources, refetchCandidates],
+    [
+      submitting,
+      candidatesQuery.isFetching,
+      isSameTenantEpoch,
+      onReloadDraftSources,
+      refetchCandidates,
+    ],
   );
 
   function handleRequestClose() {
-    if (submitting) return;
+    if (actingRef.current || submitting) return;
+    confirmAlertTokenRef.current += 1;
+    confirmAlertOpenRef.current = false;
+    rescanningRef.current = false;
+    rescanSeqRef.current += 1;
+    requestSeqRef.current += 1;
+    setRescanning(false);
     setSubmitError(null);
-    onClose();
+    onCloseRef.current();
   }
 
   async function executeRedaction(
@@ -414,7 +621,11 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => {
+            if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+              void session.reportKernelError(err);
+            }
+          },
         },
         {
           meetingId,
@@ -432,13 +643,13 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
           return;
         }
         if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          onClose();
-          onScopeRevoked();
+          onCloseRef.current();
+          onScopeRevokedRef.current();
           return;
         }
         if (outcome.reason === 'not-found') {
-          onClose();
-          onMeetingNotFound();
+          onCloseRef.current();
+          onMeetingNotFoundRef.current();
           return;
         }
         setSubmitError({
@@ -450,25 +661,47 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
 
       // CRITICAL: purge pre-redaction offline snapshot and cached PII even if unmounted or flipped offline mid-mutation.
       if (isSameReadableTenantSessionEpoch(startEpoch)) {
-        const curSession = session.state();
-        const flippedOffline = curSession.status === 'active' && curSession.readOnly;
-        await meetingsCache
-          .evictMeeting({
-            serverUrl,
-            orgSlug,
-            userId,
-            meetingId,
-            expectedEpoch: startEpoch,
-          })
+        await Promise.resolve()
+          .then(() =>
+            meetingsCache.evictMeeting({
+              serverUrl,
+              orgSlug,
+              userId,
+              meetingId,
+              expectedEpoch: startEpoch,
+            }),
+          )
           .catch(() => undefined);
-        await invalidateMeetingQueriesAfterRedaction(qc, {
-          serverUrl,
-          orgSlug,
-          userId,
-          meetingId,
-          removeCachedMeetingData: flippedOffline,
-        });
-        await onRedacted(outcome.value);
+        if (isSameReadableTenantSessionEpoch(startEpoch)) {
+          const curSession = session.state();
+          const flippedOffline = curSession.status === 'active' && curSession.readOnly === true;
+          await Promise.resolve()
+            .then(() =>
+              invalidateMeetingQueriesAfterRedaction(qc, {
+                serverUrl,
+                orgSlug,
+                userId,
+                meetingId,
+                removeCachedMeetingData: flippedOffline,
+              }),
+            )
+            .catch(() => {
+              try {
+                qc.removeQueries({ queryKey: redactCandidatesQueryKey, exact: true });
+              } catch {
+                // Best-effort purge of raw PII candidates even if full invalidation failed.
+              }
+            });
+        }
+        if (
+          mountedRef.current &&
+          scopeRef.current === activeScope &&
+          isSameReadableTenantSessionEpoch(startEpoch)
+        ) {
+          await Promise.resolve()
+            .then(() => onRedactedRef.current(outcome.value))
+            .catch(() => undefined);
+        }
       }
 
       if (
@@ -479,7 +712,14 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
       ) {
         setSubmitError(null);
         setSelection({ selected: new Set(), tokens: new Map() });
-        onClose();
+        onCloseRef.current();
+      }
+    } catch {
+      if (isSameTenantEpoch(activeScope, startEpoch) && requestSeqRef.current === seq) {
+        setSubmitError({
+          reason: 'refused',
+          text: t('meetings.detail.error.refused'),
+        });
       }
     } finally {
       if (scopeRef.current === activeScope && requestSeqRef.current === seq) {
@@ -492,44 +732,86 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
   }
 
   function handleConfirmPress() {
-    if (submitting || actingRef.current || selectedCount === 0 || !isOpen) return;
+    if (
+      submitting ||
+      actingRef.current ||
+      rescanningRef.current ||
+      candidatesQuery.isFetching ||
+      confirmAlertOpenRef.current ||
+      selectedCount === 0 ||
+      !isOpen
+    ) {
+      return;
+    }
     const snapshotCandidates = candidates;
     const snapshotSelected = new Set(selection.selected);
     const activeScope = currentScope;
     const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantEpoch(activeScope, startEpoch)) {
+      return;
+    }
+    const confirmSeq = requestSeqRef.current;
+    const alertToken = ++confirmAlertTokenRef.current;
+    confirmAlertOpenRef.current = true;
 
-    Alert.alert(
-      t('meetings.detail.redaction.confirmAlertTitle', { count: String(selectedCount) }),
-      t('meetings.detail.redaction.confirmAlertBody'),
-      [
-        {
-          text: t('meetings.detail.redaction.confirmAlertCancel'),
-          style: 'cancel',
-        },
-        {
-          text: t('meetings.detail.redaction.confirmAlertAction'),
-          style: 'destructive',
-          onPress: () => {
-            void executeRedaction(snapshotCandidates, snapshotSelected, activeScope, startEpoch);
+    const releaseAlertLock = () => {
+      if (confirmAlertTokenRef.current === alertToken) {
+        confirmAlertOpenRef.current = false;
+      }
+    };
+
+    try {
+      Alert.alert(
+        t('meetings.detail.redaction.confirmAlertTitle', { count: String(selectedCount) }),
+        t('meetings.detail.redaction.confirmAlertBody'),
+        [
+          {
+            text: t('meetings.detail.redaction.confirmAlertCancel'),
+            style: 'cancel',
+            onPress: releaseAlertLock,
           },
+          {
+            text: t('meetings.detail.redaction.confirmAlertAction'),
+            style: 'destructive',
+            onPress: () => {
+              releaseAlertLock();
+              if (
+                !mountedRef.current ||
+                !isOpenRef.current ||
+                scopeRef.current !== activeScope ||
+                requestSeqRef.current !== confirmSeq ||
+                !isSameTenantEpoch(activeScope, startEpoch)
+              ) {
+                return;
+              }
+              void executeRedaction(snapshotCandidates, snapshotSelected, activeScope, startEpoch);
+            },
+          },
+        ],
+        {
+          cancelable: true,
+          onDismiss: releaseAlertLock,
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertLock();
+    }
   }
 
   const queryError = candidatesQuery.error;
   const queryErrorText =
-    queryError && queryError.reason
-      ? formatRedactionOutcomeError({
-          reason: queryError.reason,
-          retryAfterSeconds: queryError.retryAfterSeconds ?? null,
-        })
-      : queryError
-        ? t('meetings.detail.error.refused')
-        : null;
+    !queryError || isStaleSessionError(queryError)
+      ? null
+      : queryError.reason
+        ? formatRedactionOutcomeError({
+            reason: queryError.reason,
+            retryAfterSeconds: queryError.retryAfterSeconds ?? null,
+          })
+        : t('meetings.detail.error.refused');
   const activeErrorText = submitError?.text ?? queryErrorText;
   const showReloadAction =
     Boolean(queryErrorText) || isRedactionReloadableReason(submitError?.reason);
+  const isRescanBusy = rescanning || candidatesQuery.isFetching;
 
   return (
     <Modal animationType="slide" visible={isOpen} onRequestClose={handleRequestClose}>
@@ -614,13 +896,13 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
               />
               <SecondaryButton
                 label={
-                  candidatesQuery.isFetching
+                  isRescanBusy
                     ? t('meetings.detail.redaction.rescanning')
                     : t('meetings.detail.redaction.rescan')
                 }
-                busy={candidatesQuery.isFetching}
-                disabled={submitting}
-                onPress={() => handleRescan(false)}
+                busy={isRescanBusy}
+                disabled={submitting || isRescanBusy}
+                onPress={() => void handleRescan(false)}
               />
             </View>
           </View>
@@ -632,7 +914,10 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
             </View>
           ) : null}
 
-          {!candidatesQuery.isPending && candidates.length === 0 && !activeErrorText ? (
+          {!candidatesQuery.isPending &&
+          !isStaleSessionError(queryError) &&
+          candidates.length === 0 &&
+          !activeErrorText ? (
             <Banner tone="info">
               <Body tone="muted">{t('meetings.detail.redaction.empty')}</Body>
             </Banner>
@@ -782,9 +1067,9 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
                   <View style={{ alignSelf: 'flex-start' }}>
                     <SecondaryButton
                       label={t('meetings.detail.redaction.reloadPrompt')}
-                      busy={candidatesQuery.isFetching}
-                      disabled={submitting}
-                      onPress={() => handleRescan(true)}
+                      busy={isRescanBusy}
+                      disabled={submitting || isRescanBusy}
+                      onPress={() => void handleRescan(true)}
                     />
                   </View>
                 ) : null}
@@ -802,7 +1087,7 @@ export function MeetingRedactionModal(props: MeetingRedactionModalProps) {
                     })
               }
               busy={submitting}
-              disabled={submitting || selectedCount === 0 || isReadOnly}
+              disabled={submitting || isRescanBusy || selectedCount === 0 || isReadOnly}
               onPress={handleConfirmPress}
             />
             <SecondaryButton

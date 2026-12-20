@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Multi-page pure-JS PDF canvas viewer with an exact normalized [0..1] overlay frame (#3325),
 // lazy continuous multi-page rendering, fit-to-width scaling, and page-jump navigation (#8052).
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -89,7 +89,7 @@ export function isCurrentPdfTargetRendered(params: {
   );
 }
 
-export function PdfCanvasViewer({
+export const PdfCanvasViewer = memo(function PdfCanvasViewer({
   pdfBytes,
   pageNumber,
   pageCount,
@@ -839,4 +839,4 @@ export function PdfCanvasViewer({
       )}
     </div>
   );
-}
+});

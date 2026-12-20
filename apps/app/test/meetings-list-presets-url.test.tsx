@@ -748,8 +748,8 @@ describe('MeetingDecisions quick date presets & 1-click plain-text copy DOM (#96
       });
       await flushMicrotasks();
       expect(preset7d?.getAttribute('aria-pressed')).toBe('true');
-      expect((container.querySelector('#decisions-from') as FakeDomNode | null)?.value).toBe(expected7d.from);
-      expect((container.querySelector('#decisions-to') as FakeDomNode | null)?.value).toBe(expected7d.to);
+      expect((container.querySelector('[data-testid="decisions-from"]') as FakeDomNode | null)?.value).toBe(expected7d.from);
+      expect((container.querySelector('[data-testid="decisions-to"]') as FakeDomNode | null)?.value).toBe(expected7d.to);
       expect(mockState.decisionCalls.some((c) => c.from === expected7d.from && c.to === expected7d.to)).toBe(true);
 
       // Clicking active preset toggles it off.
@@ -757,8 +757,8 @@ describe('MeetingDecisions quick date presets & 1-click plain-text copy DOM (#96
         if (preset7d) clickNode(preset7d);
       });
       expect(preset7d?.getAttribute('aria-pressed')).toBe('false');
-      expect((container.querySelector('#decisions-from') as FakeDomNode | null)?.value).toBe('');
-      expect((container.querySelector('#decisions-to') as FakeDomNode | null)?.value).toBe('');
+      expect((container.querySelector('[data-testid="decisions-from"]') as FakeDomNode | null)?.value).toBe('');
+      expect((container.querySelector('[data-testid="decisions-to"]') as FakeDomNode | null)?.value).toBe('');
 
       // Apply this_quarter preset.
       const expectedQ = decisionDatePresetRange('this_quarter');
@@ -767,7 +767,7 @@ describe('MeetingDecisions quick date presets & 1-click plain-text copy DOM (#96
       });
       await flushMicrotasks();
       expect(presetQuarter?.getAttribute('aria-pressed')).toBe('true');
-      expect((container.querySelector('#decisions-from') as FakeDomNode | null)?.value).toBe(expectedQ.from);
+      expect((container.querySelector('[data-testid="decisions-from"]') as FakeDomNode | null)?.value).toBe(expectedQ.from);
 
       // 1-click Copy formats visible RLS-authorized rows cleanly.
       await act(async () => {

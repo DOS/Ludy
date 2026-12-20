@@ -492,6 +492,23 @@ export async function runSignView(
   }
   const resolved = await resolvePublicToken(runtime, billing, tokenHash, true);
   if (!resolved) return { status: 'not_found' };
+  if (parsed.data.embedOrgSlug !== undefined) {
+    const embedOrgSlug = parsed.data.embedOrgSlug;
+    const embedRow = await runtime.orgless(async (db) => {
+      const { rows } = await sql<{ resolved: { orgId?: string; origins?: unknown } | null }>`
+        SELECT ludy_sign.public_embed_frame_ancestors(${embedOrgSlug}::text) AS resolved
+      `.execute(db);
+      return rows[0]?.resolved ?? null;
+    });
+    if (
+      !embedRow?.orgId ||
+      embedRow.orgId !== resolved.orgId ||
+      !Array.isArray(embedRow.origins) ||
+      embedRow.origins.length === 0
+    ) {
+      return { status: 'not_found' };
+    }
+  }
   const view = await runtime.orgless(async (db) => {
     const { rows } = await sql<{ view: SignPublicView | null }>`
       SELECT ludy_sign.public_record_view(
@@ -628,7 +645,7 @@ export async function runSignOtpRequest(
     return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
   const resolved = await resolvePublicToken(runtime, billing, tokenHash, false);
-  if (!resolved) return { status: 'not_found' };
+  if (!resolved || resolved.passcodeRequired) return { status: 'not_found' };
   type SqlOtpRequestRow =
     | ({ status: 'ok' } & SignPublicOtpRequestResult)
     | SqlErrorPayload
@@ -682,7 +699,7 @@ export async function runSignOtpVerify(
     return { status: 'rate_limited', retryAfterSeconds: decision.retryAfterSeconds };
   }
   const resolved = await resolvePublicToken(runtime, billing, tokenHash, false);
-  if (!resolved) return { status: 'not_found' };
+  if (!resolved || resolved.passcodeRequired) return { status: 'not_found' };
 
   const parsed = zSignPublicOtpVerifyInput.safeParse(body);
   if (!parsed.success) {

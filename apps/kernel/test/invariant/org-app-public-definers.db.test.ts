@@ -53,64 +53,14 @@ interface PendingEntry {
 // #10250 (Projects Wave 32B Slice 1, graduated from Step 0 #10264): ludy_projects.portal_document_request_preflight and portal_document_request_record_upload graduated to CHECKED below.
 // #10247 (Wave 35B Slice 102): ludy_sign.public_request_otp(text,text,text) graduated to CHECKED below.
 // #10368 (External Email API v1 Slice 1, graduated from Step 0 #10378): ludy_email.api_v1_{resolve_send_context,send,message_get} graduated to CHECKED below.
+// #10401 (Projects Wave 33B Slice 1, graduated from Step 0 #10407): ludy_projects.portal_change_order_decide graduated to CHECKED below.
+// #10369 (External Email API v1 Slice 2, graduated from Step 0 #10459): ludy_email.api_v1_{contact_upsert,subscription_record,audience_members_mutate,sequence_enroll} graduated to CHECKED and ludy_email.mcp_api_v1_messages graduated to EXEMPT below.
+const WIKI_SHARE_PENDING: PendingEntry = { reason: '#10619 (Wave 34D Slice 1 multi-page Wiki share links, Main S1 PR pending)', expires: '2027-02-28' };
 const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #10401 (Projects Wave 33B Slice 1, Step 0 pre-registration): public Client Portal scope change order decision RPC.
-  {
-    fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)',
-    app: 'projects',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'projects-portal.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10401 (Wave 33B Slice 1 Step 0: public Client Portal scope change order decision RPC enforcing org_app_on(org_id, projects), live portal link, active creator, private-project access, optional OTP email hash, sent-only status, and tainted = true)',
-    expires: '2027-07-31',
-  },
-  // #10369 (External Email API v1 Slice 2, Step 0 pre-registration): email:contacts API v1 SQL definers.
-  {
-    fn: 'ludy_email.api_v1_contact_upsert(text,text,text,text,text,text,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10369 (External Email API v1 Slice 2 Step 0: org-scoped CRM party and email contact_point upsert gated by api_key scope email:contacts, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_subscription_record(text,text,text,uuid,text,uuid,text,text,jsonb,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10369 (External Email API v1 Slice 2 Step 0: org-scoped marketing consent and subscription sync gated by api_key scope email:contacts, org_app_on(org_id, email), edge entitledTo, and strict refusal of PDPL erasure/complaint suppressions)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_audience_members_mutate(text,uuid,text,uuid[])',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10369 (External Email API v1 Slice 2 Step 0: static audience member add/remove gated by api_key scope email:contacts, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_sequence_enroll(text,text,text,uuid,uuid,text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10369 (External Email API v1 Slice 2 Step 0: approved active sequence enrollment gated by api_key scope email:contacts, org_app_on(org_id, email), edge entitledTo, active subscription, and suppression refusal)',
-    expires: '2027-07-31',
-  },
+  { fn: 'ludy_notes.notebook_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
+  { fn: 'ludy_notes.notebook_share_link_open(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
+  { fn: 'ludy_notes.notebook_share_otp_request(text,text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
+  { fn: 'ludy_notes.notebook_share_otp_verify(text,text,text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true, ...WIKI_SHARE_PENDING },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -118,49 +68,9 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
 // not gate on org_app_on on purpose (a stream that ended must end its capture even when the app was switched off meanwhile, a keeping duty). They write org rows, so the promotion target is CHECKED (which
 // verifies the org_app_on claim in the SQL body) for ring and launch claim; the date is the longest this may stay pending.
 const BOT_RTMS_PENDING: PendingEntry = { reason: '#7112 (meeting bot RTMS wiring, launch route not built yet)', expires: '2027-01-31' };
-const EMAIL_WEBHOOK_PENDING: PendingEntry = { reason: '#10370 (External Email API v1.1 Slice 3 outbound webhooks, Step 1 pending)', expires: '2027-02-28' };
 const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pending: PendingEntry]> = [
   // #10094 (Stage 38B S38B-1): all 8 ludy_hr sealed rotating QR & kiosk PIN definers graduated to EXEMPT below.
-  [
-    'ludy_email.webhook_create(uuid,text,text[],boolean,text,text,text)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_delete(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_deliveries_list(uuid,integer)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_enqueue_event(text,uuid,text,timestamp with time zone,uuid,uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_list()',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_ping(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_rotate_secret(uuid,text,text,text)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
-  [
-    'ludy_email.webhook_update(uuid,text,text[],boolean)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)',
-    EMAIL_WEBHOOK_PENDING,
-  ],
+  // #10370 (External Email API v1.1 Slice 3): all 8 ludy_email.webhook_* sealed definers graduated to EXEMPT below.
   [
     'ludy_meetings.bot_rtms_launch_claim(text)',
     'orgless launch claim for the bot agent (claims one bound, unlaunched session and replaces its grant hash in one statement; only a waiting, unexpired session; org_app_on, active tenant and recorder checked in SQL; reached only through the launch route behind the deployment secret, which waits for the owner decision on ADR-0052)',
@@ -170,11 +80,6 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_meetings.action_item_dismiss(uuid,uuid)',
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
-  ],
-  [
-    'ludy_email.mcp_api_v1_messages(integer,text)',
-    'sealed-context definer answering aggregated status counts and non-PII status rows for source = email.api_v1 messages only inside owner/admin company MCP read contexts (#10369; requires ctx_verified, agent actor, mcp_company kind, org_app_on email, active owner/admin grantor, and ludy.read scope; excludes HR/eSign/Finance/campaign mail and returns zero recipient PII, subject, or payload)',
-    { reason: '#10369 (External Email API v1 Slice 2 Step 0: ludy_email_api_messages MCP read tool sealed definer)', expires: '2027-07-31' },
   ],
   [
     'ludy_messenger.caller_org_role()',
@@ -220,6 +125,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_kernel.claim_welcome_mail(uuid)',
     'kernel core platform definer atomically stamping welcome_mail_sent_at once per user inside sealed user context (kernel.onboarding.welcome.enqueue); refuses member_briefing/agent with AGENT_FORBIDDEN and cross-user/unsealed calls with WELCOME_MAIL_SELF_ONLY (#10383)',
     { reason: '#10383 (one-time Ludy welcome email atomic claim, Step 1 PR pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_notes.personal_erase_notebook_share_machinery(text)',
+    'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off',
+    WIKI_SHARE_PENDING,
   ],
 ];
 
@@ -337,6 +247,7 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_projects.portal_deliverable_download(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_document_request_preflight(text,uuid,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.portal_document_request_record_upload(text,uuid,text,text,text,text,bigint,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_projects.portal_change_order_decide(text,uuid,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-portal.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_view_v2(text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.project_intake_form_submit(text,text,text,text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'projects-intake-link.ts', secdef: true, appExecutable: true },
@@ -358,6 +269,10 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.api_v1_resolve_send_context(text,text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_send(text,text,text,text,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_message_get(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_contact_upsert(text,text,text,text,text,text,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_subscription_record(text,text,text,uuid,text,uuid,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_audience_members_mutate(text,uuid,text,uuid[])', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_sequence_enroll(text,text,text,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },
@@ -413,10 +328,19 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_email.chat_opt_out_suppress(uuid,uuid)', 'sealed-context definer (requires ctx_org_id and either an active user actor or ctx_mcp_engage_write); validates party and inbound chat message in the sealed org and inserts marketing unsubscribe_all rows into ludy_kernel.mail_suppression without reading or returning suppression rows or PII; only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.dkim_key_put(uuid,text,bytea)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.domain_held_elsewhere(text)', 'sealed-context definer (requires ctx_org_id and system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_email.mcp_api_v1_messages(integer,text)', 'sealed-context definer answering aggregated 30-day status counts and non-PII status rows strictly for source = email.api_v1 messages inside owner/admin company MCP read contexts (#10369, graduated from Step 0 #10459; caller in modules/email/src/mcp.ts behind Runtime MODULE_OFF + entitlement; SQL re-enforces ctx_verified, agent actor, mcp_company kind, org_app_on email, active owner/admin grantor, and ludy.read scope; excludes HR/eSign/Finance/campaign mail and returns zero recipient PII, subject, or payload)'],
   ['ludy_email.opt_in_token_put(uuid,uuid,text,timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement'],
   ['ludy_email.personal_data_erase_opt_in_tokens(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.personal_data_erase_unsubscribe_revocations(uuid[])', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
   ['ludy_email.unsubscribe_token_revoke(text,uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id or system actor); only reachable after Runtime enforces MODULE_OFF and entitlement'],
+  ['ludy_email.webhook_create(uuid,text,text[],boolean,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_delete(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_deliveries_list(uuid,integer)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_enqueue_event(text,uuid,text,timestamp with time zone,uuid,uuid)', 'sealed-context definer (requires ctx_org_id and org_app_on email; enforces mail_message.source = email.api_v1 and contact_is_api_managed); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_ping(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_rotate_secret(uuid,text,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
+  ['ludy_email.webhook_update(uuid,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#10370)'],
   ['ludy_finance.account_number_is_own(text)', 'sealed-context definer (requires ctx_org_id); only reachable inside Runtime-gated finance bank-rule and voucher commands/queries'],
   ['ludy_finance.bank_account_rule_hash(integer,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_finance.bank_feed_hook_set(uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

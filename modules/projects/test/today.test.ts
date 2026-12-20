@@ -4,18 +4,24 @@
 import { describe, expect, it } from 'vitest';
 import { TODAY_ITEMS_MAX, todayCoworkerKey, zTodayItems } from '@ludy/kernel-contract';
 import {
+  CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS,
   EXPENSE_MISSING_VOUCHER_STALE_DAYS,
   projectsTodayItemsOf,
   STUCK_WAITING_DAYS,
+  TIME_UNBILLED_STALE_DAYS,
+  TIMESHEET_PENDING_APPROVAL_STALE_DAYS,
+  type ProjectTodayChangeOrderRow,
   type ProjectTodayExpenseRow,
   type ProjectTodayPortalDocRequestRow,
   type ProjectTodayRow,
+  type ProjectTodayTimesheetRow,
 } from '../src/today.ts';
 
 const ME = '0190c4a1-0000-7000-8000-000000000001';
 const OTHER = '0190c4a1-0000-7000-8000-000000000002';
 const AGENT = '0190c4a1-0000-7000-8000-000000000003';
 const PROJECT_ID = '0190c4a1-0000-7000-8000-000000000100';
+const PROJECT_2 = '0190c4a1-0000-7000-8000-000000000101';
 const SEAT_ME = '0190c4a1-0000-7000-8000-000000000201';
 const SEAT_VACANT = '0190c4a1-0000-7000-8000-000000000202';
 const SEAT_AGENT = '0190c4a1-0000-7000-8000-000000000203';
@@ -631,5 +637,257 @@ describe('projects.today pure projection (#2596)', () => {
       portalDocRequestRows: [docRow({ ownerUserId: ME, linkCreatedBy: ME })],
     });
     expect(viewerDocItems).toEqual([]);
+  });
+
+  it('emits PII-free timesheet draft, pending approval, and stale unbilled time alerts with role scoping (#10494)', () => {
+    expect(TIMESHEET_PENDING_APPROVAL_STALE_DAYS).toBe(3);
+    expect(TIME_UNBILLED_STALE_DAYS).toBe(7);
+
+    // NOW = 2026-11-10 10:00+07:00 (Tuesday); current VN week starts 2026-11-09 00:00+07:00 = 2026-11-08T17:00:00.000Z.
+    const PROJECT_2 = '0190c4a1-0000-7000-8000-000000000102';
+    const priorWeekStart = new Date('2026-11-06T02:00:00.000Z'); // Friday prior VN week
+    const thisWeekStart = new Date('2026-11-09T02:00:00.000Z'); // Monday current VN week
+    const submittedOver3d = new Date(NOW.getTime() - 3 * 86_400_000 - 60_000);
+    const submittedUnder3d = new Date(NOW.getTime() - 3 * 86_400_000 + 60_000);
+    const approvedOver7d = new Date(NOW.getTime() - 7 * 86_400_000 - 60_000);
+    const approvedUnder7d = new Date(NOW.getTime() - 7 * 86_400_000 + 60_000);
+
+    const tsRow = (over: Partial<ProjectTodayTimesheetRow> = {}): ProjectTodayTimesheetRow => ({
+      entryId: taskId(800),
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      userId: OTHER,
+      approvalStatus: 'draft',
+      startedAt: priorWeekStart,
+      submittedAt: null,
+      approvedAt: null,
+      billable: true,
+      billedAt: null,
+      financeDraftId: null,
+      durationMinutes: 120,
+      hourlyRate: '500000.0000',
+      currency: 'VND',
+      ...over,
+    });
+
+    // Manager who also has own prior-week draft sees all 3 alerts on single project -> /projects/:id?view=time
+    const managerItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'owner',
+      now: NOW,
+      timesheetRows: [
+        // Own prior-week draft (counted) + duplicate entryId (deduped)
+        tsRow({ entryId: taskId(801), userId: ME, approvalStatus: 'draft', startedAt: priorWeekStart }),
+        tsRow({ entryId: taskId(801), userId: ME, approvalStatus: 'draft', startedAt: priorWeekStart }),
+        // Own current-week draft -> NOT counted
+        tsRow({ entryId: taskId(802), userId: ME, approvalStatus: 'draft', startedAt: thisWeekStart }),
+        // Another user's prior-week draft -> NOT counted for ME's personal draft alert
+        tsRow({ entryId: taskId(803), userId: OTHER, approvalStatus: 'draft', startedAt: priorWeekStart }),
+        // Submitted > 3d (counted) vs < 3d (not counted)
+        tsRow({ entryId: taskId(804), approvalStatus: 'submitted', submittedAt: submittedOver3d }),
+        tsRow({ entryId: taskId(805), approvalStatus: 'submitted', submittedAt: submittedUnder3d }),
+        // Approved billable unbilled > 7d (counted: 120m * 500000/h = 1,000,000 + 90m * 600000/h = 900,000 => 1,900,000.00 VND)
+        tsRow({
+          entryId: taskId(806),
+          approvalStatus: 'approved',
+          approvedAt: approvedOver7d,
+          durationMinutes: 120,
+          hourlyRate: '500000.0000',
+        }),
+        tsRow({
+          entryId: taskId(807),
+          approvalStatus: 'approved',
+          approvedAt: approvedOver7d,
+          durationMinutes: 90,
+          hourlyRate: '600000.0000',
+        }),
+        // Approved < 7d -> NOT counted
+        tsRow({ entryId: taskId(808), approvalStatus: 'approved', approvedAt: approvedUnder7d }),
+        // Approved non-billable -> NOT counted
+        tsRow({ entryId: taskId(809), approvalStatus: 'approved', approvedAt: approvedOver7d, billable: false }),
+        // Approved already billed / linked to finance draft -> NOT counted
+        tsRow({
+          entryId: taskId(810),
+          approvalStatus: 'approved',
+          approvedAt: approvedOver7d,
+          billedAt: NOW,
+          financeDraftId: taskId(950),
+        }),
+      ],
+    });
+
+    expect(zTodayItems.safeParse(managerItems).success).toBe(true);
+    expect(managerItems.find((i) => i.id === 'timesheet-unsubmitted-drafts')).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'timesheet-unsubmitted-drafts',
+      title: { key: 'projects.timesheetUnsubmittedDrafts', params: { count: 1 } },
+      count: 1,
+      severity: 'warn',
+      href: `/projects/${PROJECT_ID}?view=time`,
+    });
+    expect(managerItems.find((i) => i.id === 'timesheet-pending-approval')).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'timesheet-pending-approval',
+      title: { key: 'projects.timesheetPendingApproval', params: { count: 1 } },
+      count: 1,
+      severity: 'warn',
+      href: `/projects/${PROJECT_ID}?view=time`,
+    });
+    expect(managerItems.find((i) => i.id === 'time-unbilled-stale')).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'time-unbilled-stale',
+      title: { key: 'projects.timeUnbilledStale', params: { count: 2 } },
+      count: 2,
+      severity: 'warn',
+      amount: '1900000.00',
+      currency: 'VND',
+      href: `/projects/${PROJECT_ID}?view=time`,
+    });
+
+    // Multi-project + mixed currency omits amount/currency and links to /projects?view=portfolio
+    const multiItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'admin',
+      now: NOW,
+      timesheetRows: [
+        tsRow({
+          entryId: taskId(811),
+          projectId: PROJECT_ID,
+          approvalStatus: 'approved',
+          approvedAt: approvedOver7d,
+          currency: 'VND',
+          hourlyRate: '500000.0000',
+        }),
+        tsRow({
+          entryId: taskId(812),
+          projectId: PROJECT_2,
+          approvalStatus: 'approved',
+          approvedAt: approvedOver7d,
+          currency: 'USD',
+          hourlyRate: '80.0000',
+        }),
+      ],
+    });
+    const multiUnbilled = multiItems.find((i) => i.id === 'time-unbilled-stale');
+    expect(multiUnbilled).toEqual({
+      kind: 'flag',
+      app: 'projects',
+      id: 'time-unbilled-stale',
+      title: { key: 'projects.timeUnbilledStale', params: { count: 2 } },
+      count: 2,
+      severity: 'warn',
+      href: '/projects?view=portfolio',
+    });
+    expect(multiUnbilled?.amount).toBeUndefined();
+    expect(multiUnbilled?.currency).toBeUndefined();
+
+    // Non-managing member sees ONLY own unsubmitted drafts, NEVER manager approval/unbilled alerts
+    const memberItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      timesheetRows: [
+        tsRow({ entryId: taskId(820), ownerUserId: ME, userId: OTHER, approvalStatus: 'draft', startedAt: priorWeekStart }),
+        tsRow({ entryId: taskId(821), ownerUserId: ME, userId: OTHER, approvalStatus: 'submitted', submittedAt: submittedOver3d }),
+        tsRow({ entryId: taskId(822), ownerUserId: ME, userId: OTHER, approvalStatus: 'approved', approvedAt: approvedOver7d }),
+      ],
+    });
+    expect(memberItems.map((i) => i.id)).toEqual(['timesheet-unsubmitted-drafts']);
+
+    // Viewer receives ZERO timesheet alerts
+    const viewerTsItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      timesheetRows: [
+        tsRow({ entryId: taskId(830), userId: ME, approvalStatus: 'draft', startedAt: priorWeekStart }),
+        tsRow({ entryId: taskId(831), approvalStatus: 'approved', approvedAt: approvedOver7d }),
+      ],
+    });
+    expect(viewerTsItems).toEqual([]);
+  });
+
+  it('emits manager-only projects.changeOrdersPendingClient alert for sent change orders older than 3 days (Wave 33B Slice 2, #10493)', () => {
+    const DAY_MS = 86_400_000;
+    const staleDate = new Date(NOW.getTime() - (CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS + 60_000)).toISOString();
+    const exactBoundaryDate = new Date(NOW.getTime() - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS).toISOString();
+    const recentDate = new Date(NOW.getTime() - 2 * DAY_MS).toISOString();
+
+    const coRow = (over: Partial<ProjectTodayChangeOrderRow> = {}): ProjectTodayChangeOrderRow => ({
+      changeOrderId: taskId(801),
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      status: 'sent',
+      updatedAt: staleDate,
+      ...over,
+    });
+
+    // Single project -> links to /projects/:id?view=time, ignores <= 3d boundary and deduplicates changeOrderId
+    const singleItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      changeOrderRows: [
+        coRow({ changeOrderId: taskId(801), updatedAt: staleDate }),
+        coRow({ changeOrderId: taskId(801), updatedAt: staleDate }),
+        coRow({ changeOrderId: taskId(802), updatedAt: exactBoundaryDate }),
+        coRow({ changeOrderId: taskId(803), updatedAt: recentDate }),
+      ],
+    });
+    expect(zTodayItems.safeParse(singleItems).success).toBe(true);
+    expect(singleItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'change-orders-pending-client',
+        title: { key: 'projects.changeOrdersPendingClient', params: { count: 1 } },
+        count: 1,
+        severity: 'warn',
+        href: `/projects/${PROJECT_ID}?view=time`,
+      },
+    ]);
+
+    // Multi-project visible to admin -> links to /projects?view=portfolio
+    const adminMultiItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      changeOrderRows: [
+        coRow({ changeOrderId: taskId(804), projectId: PROJECT_ID, ownerUserId: ME }),
+        coRow({ changeOrderId: taskId(805), projectId: PROJECT_2, ownerUserId: OTHER }),
+      ],
+    });
+    expect(zTodayItems.safeParse(adminMultiItems).success).toBe(true);
+    expect(adminMultiItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'change-orders-pending-client',
+        title: { key: 'projects.changeOrdersPendingClient', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?view=portfolio',
+      },
+    ]);
+
+    // Non-owning member and viewer receive ZERO alerts
+    const ordinaryMemberItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      changeOrderRows: [coRow({ changeOrderId: taskId(806), ownerUserId: ME })],
+    });
+    expect(ordinaryMemberItems).toEqual([]);
+
+    const viewerItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      changeOrderRows: [coRow({ changeOrderId: taskId(807), ownerUserId: ME })],
+    });
+    expect(viewerItems).toEqual([]);
   });
 });

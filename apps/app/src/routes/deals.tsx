@@ -21,6 +21,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { ContactHygieneBadges, indexHygieneBatch } from '../components/crm-hygiene-badge.tsx';
 import { DealBoard, DealsEmpty } from '../components/deal-board.tsx';
 import { CreateDealDialog } from '../components/deal-create-dialog.tsx';
+import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
@@ -192,6 +193,7 @@ export function DealsPage() {
   const members = org.data?.members ?? [];
   const canManage = role === 'owner' || role === 'admin';
   const [createDialog, setCreateDialog] = useState<{ open: boolean; initialStageId?: string | null }>({ open: false });
+  const [importOpen, setImportOpen] = useState(false);
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
   const routeSearch = useSearch({ strict: false }) as { deal?: string; quote?: string; tab?: View } | undefined;
@@ -394,6 +396,17 @@ export function DealsPage() {
               {t('editStages')}
             </Link>
           )}
+          {canEdit && !noDeals && (view === 'board' || view === 'list') && (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="deals-import-csv-btn"
+              className={`shrink-0 ${PHONE_TARGET}`}
+              onClick={() => setImportOpen(true)}
+            >
+              {t('importCsv.button')}
+            </Button>
+          )}
           {canEdit && !noDeals && (
             <Button size="sm" className={`shrink-0 ${PHONE_TARGET}`} onClick={() => setCreateDialog({ open: true })}>
               {t('add')}
@@ -469,6 +482,7 @@ export function DealsPage() {
               members={members}
               canEdit={canEdit}
               onAdd={(stageId) => setCreateDialog({ open: true, ...(stageId ? { initialStageId: stageId } : {}) })}
+              onImportCsv={() => setImportOpen(true)}
               onOpen={(deal) => openDealDetail(deal.id)}
               filters={applied.all.length > 0 ? applied : undefined}
               onShowAll={(kind) => {
@@ -483,7 +497,7 @@ export function DealsPage() {
           ) : (deals.error || stages.error) && rows.length === 0 ? (
             <LoadError error={deals.error ?? stages.error} refetch={() => Promise.all([deals.refetch(), stages.refetch()])} isFetching={deals.isFetching || stages.isFetching} />
           ) : rows.length === 0 ? (
-            filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setCreateDialog({ open: true })} />
+            filtered ? <Empty title={t('filters.noMatch')} /> : <DealsEmpty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} canEdit={canEdit} onAdd={() => setCreateDialog({ open: true })} onImportCsv={() => setImportOpen(true)} />
           ) : (
             <>
               <DataTable head={head} numeric={[3]} stacked>
@@ -509,6 +523,7 @@ export function DealsPage() {
         stages={stages.data}
         initialStageId={createDialog.initialStageId ?? null}
       />
+      <DealImportDialog open={importOpen} onOpenChange={setImportOpen} stages={stageList} />
     </div>
   );
 }

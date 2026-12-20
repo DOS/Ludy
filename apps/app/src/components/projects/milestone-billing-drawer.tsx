@@ -51,7 +51,8 @@ export interface MilestoneBillingDrawerProject {
   name: string;
   status: ProjectStatus;
   visibility: ProjectVisibility;
-  clientPartyId?: string | null;
+  clientPartyId?: string | null | undefined;
+  targetOn?: string | null | undefined;
 }
 
 export interface MilestoneBillingDrawerProps {

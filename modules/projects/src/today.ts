@@ -11,6 +11,7 @@ import type { MemberRole } from '@ludy/db';
 import {
   TODAY_ITEMS_MAX,
   vietnamToday,
+  weekdayOf,
   zTodayItems,
   type ProjectBillingMode,
   type ProjectBudgetCurrency,
@@ -22,6 +23,7 @@ import {
   type ProjectRetainerCadence,
   type ProjectRetainerRenewalStatus,
   type ProjectRetainerRolloverMode,
+  type ProjectTimeApprovalStatus,
   type TodayItem,
   type TodayTitle,
 } from '@ludy/kernel-contract';
@@ -47,11 +49,33 @@ const PROJECT_TODAY_MILESTONE_BILLING_LIMIT = 500;
 const PROJECT_TODAY_RETAINER_LIMIT = 200;
 const PROJECT_TODAY_EXPENSE_ALERT_LIMIT = 500;
 const PROJECT_TODAY_PORTAL_DOC_LIMIT = 500;
+const PROJECT_TODAY_TIMESHEET_LIMIT = 200;
+const PROJECT_TODAY_CHANGE_ORDER_LIMIT = 200;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
+export const TIMESHEET_PENDING_APPROVAL_STALE_DAYS = 3;
+export const TIME_UNBILLED_STALE_DAYS = 7;
+export const CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS = 3;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
 
+
+export interface ProjectTodayTimesheetRow {
+  entryId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  userId: string | null;
+  approvalStatus: ProjectTimeApprovalStatus;
+  startedAt: Date | string;
+  submittedAt: Date | string | null;
+  approvedAt: Date | string | null;
+  billable: boolean;
+  billedAt: Date | string | null;
+  financeDraftId: string | null;
+  durationMinutes: number;
+  hourlyRate: string | null;
+  currency: ProjectBudgetCurrency;
+}
 
 export interface ProjectTodayRetainerRow {
   projectId: string;
@@ -67,6 +91,14 @@ export interface ProjectTodayPortalDocRequestRow {
   linkCreatedBy: string | null;
   status: 'requested' | 'reupload_requested';
   dueOn: string;
+}
+
+export interface ProjectTodayChangeOrderRow {
+  changeOrderId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  status: 'sent';
+  updatedAt: Date | string;
 }
 
 export interface ProjectTodayExpenseRow {
@@ -162,6 +194,12 @@ function toDate(value: Date | string): Date {
   return value instanceof Date ? value : new Date(value);
 }
 
+function vnWeekStartMonday(dateVn: string): string {
+  const wd = weekdayOf(dateVn);
+  const [y, m, d] = dateVn.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d - (wd - 1))).toISOString().slice(0, 10);
+}
+
 function overdueTitle(isMine: boolean, overdueDays: number): TodayTitle {
   if (isMine) {
     return overdueDays >= 1
@@ -191,6 +229,8 @@ export function projectsTodayItemsOf(
     retainerRows?: readonly ProjectTodayRetainerRow[] | undefined;
     expenseRows?: readonly ProjectTodayExpenseRow[] | undefined;
     portalDocRequestRows?: readonly ProjectTodayPortalDocRequestRow[] | undefined;
+    timesheetRows?: readonly ProjectTodayTimesheetRow[] | undefined;
+    changeOrderRows?: readonly ProjectTodayChangeOrderRow[] | undefined;
     financeActive?: boolean | undefined;
   },
 ): TodayItem[] {
@@ -708,6 +748,191 @@ export function projectsTodayItemsOf(
     }
   }
 
+  // Deterministic 0-LLM PII-free timesheet & unbilled time alerts (Wave 33D Slice 3, #10494).
+  // Emits counts and single-currency billable totals only (zero project, task, or member free text):
+  // - timesheet-unsubmitted-drafts: member-scoped own completed draft entries from prior VN weeks.
+  // - timesheet-pending-approval: manager-scoped submitted entries waiting > 3 days.
+  // - time-unbilled-stale: manager-scoped approved billable unbilled entries older than 7 days.
+  {
+    const currentWeekStartVn = vnWeekStartMonday(todayVn);
+    const currentWeekStartMs = Date.parse(`${currentWeekStartVn}T00:00:00.000+07:00`);
+    const pendingApprovalCutoffMs = nowMs - TIMESHEET_PENDING_APPROVAL_STALE_DAYS * DAY_MS;
+    const unbilledStaleCutoffMs = nowMs - TIME_UNBILLED_STALE_DAYS * DAY_MS;
+
+    const seenEntryIds = new Set<string>();
+    let unsubmittedDraftCount = 0;
+    const unsubmittedDraftProjectIds = new Set<string>();
+
+    let pendingApprovalCount = 0;
+    const pendingApprovalProjectIds = new Set<string>();
+
+    let unbilledStaleCount = 0;
+    const unbilledStaleProjectIds = new Set<string>();
+    const unbilledStaleCurrencies = new Set<ProjectBudgetCurrency>();
+    let unbilledStaleTotalDec = money('0');
+
+    for (const tsRow of options.timesheetRows ?? []) {
+      if (seenEntryIds.has(tsRow.entryId)) continue;
+      seenEntryIds.add(tsRow.entryId);
+
+      const startedMs = toDate(tsRow.startedAt).getTime();
+      if (
+        tsRow.approvalStatus === 'draft' &&
+        tsRow.userId !== null &&
+        tsRow.userId.toLowerCase() === userId.toLowerCase() &&
+        !Number.isNaN(startedMs) &&
+        startedMs < currentWeekStartMs
+      ) {
+        unsubmittedDraftCount += 1;
+        unsubmittedDraftProjectIds.add(tsRow.projectId);
+        continue;
+      }
+
+      if (!canManageProject(role, userId, tsRow.ownerUserId)) continue;
+
+      if (tsRow.approvalStatus === 'submitted' && tsRow.submittedAt !== null) {
+        const submittedMs = toDate(tsRow.submittedAt).getTime();
+        if (!Number.isNaN(submittedMs) && submittedMs < pendingApprovalCutoffMs) {
+          pendingApprovalCount += 1;
+          pendingApprovalProjectIds.add(tsRow.projectId);
+        }
+        continue;
+      }
+
+      if (
+        tsRow.approvalStatus === 'approved' &&
+        tsRow.billable &&
+        tsRow.billedAt === null &&
+        tsRow.financeDraftId === null &&
+        tsRow.approvedAt !== null
+      ) {
+        const approvedMs = toDate(tsRow.approvedAt).getTime();
+        if (!Number.isNaN(approvedMs) && approvedMs < unbilledStaleCutoffMs) {
+          unbilledStaleCount += 1;
+          unbilledStaleProjectIds.add(tsRow.projectId);
+          unbilledStaleCurrencies.add(tsRow.currency);
+          if (tsRow.durationMinutes > 0 && tsRow.hourlyRate !== null) {
+            const rateDec = money(tsRow.hourlyRate);
+            if (rateDec.isFinite() && rateDec.greaterThan(0)) {
+              const entryAmt = new Decimal(tsRow.durationMinutes)
+                .mul(rateDec)
+                .div(60)
+                .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+              unbilledStaleTotalDec = unbilledStaleTotalDec.plus(entryAmt);
+            }
+          }
+        }
+      }
+    }
+
+    if (unsubmittedDraftCount > 0) {
+      const singleProjectId =
+        unsubmittedDraftProjectIds.size === 1 ? ([...unsubmittedDraftProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -unsubmittedDraftCount,
+        dedupeKey: 'timesheet-unsubmitted-drafts',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'timesheet-unsubmitted-drafts',
+          title: { key: 'projects.timesheetUnsubmittedDrafts', params: { count: unsubmittedDraftCount } },
+          count: unsubmittedDraftCount,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+
+    if (pendingApprovalCount > 0) {
+      const singleProjectId =
+        pendingApprovalProjectIds.size === 1 ? ([...pendingApprovalProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -pendingApprovalCount,
+        dedupeKey: 'timesheet-pending-approval',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'timesheet-pending-approval',
+          title: { key: 'projects.timesheetPendingApproval', params: { count: pendingApprovalCount } },
+          count: pendingApprovalCount,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+
+    if (unbilledStaleCount > 0) {
+      const singleProjectId =
+        unbilledStaleProjectIds.size === 1 ? ([...unbilledStaleProjectIds][0] ?? null) : null;
+      const singleCurrency =
+        unbilledStaleCurrencies.size === 1 ? ([...unbilledStaleCurrencies][0] ?? null) : null;
+      const formattedTotal = unbilledStaleTotalDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+      const includeMoney =
+        singleCurrency !== null && unbilledStaleTotalDec.greaterThan(0) && TODAY_AMOUNT_RE.test(formattedTotal);
+      prioritized.push({
+        priority: 1,
+        sortMs: -unbilledStaleCount,
+        dedupeKey: 'time-unbilled-stale',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'time-unbilled-stale',
+          title: { key: 'projects.timeUnbilledStale', params: { count: unbilledStaleCount } },
+          count: unbilledStaleCount,
+          severity: 'warn',
+          ...(includeMoney ? { amount: formattedTotal, currency: singleCurrency } : {}),
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
+  // Deterministic 0-LLM PII-free stale change orders awaiting client decision > 3 days (Wave 33B Slice 2, #10493).
+  // Manager-only (org owner/admin or project owner); emits counts only (never change-order titles, amounts, or client names).
+  {
+    const changeOrderStaleCutoffMs = nowMs - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS;
+    const seenChangeOrderIds = new Set<string>();
+    const pendingProjectIds = new Set<string>();
+    for (const coRow of options.changeOrderRows ?? []) {
+      if (!canManageProject(role, userId, coRow.ownerUserId)) continue;
+      if (coRow.status !== 'sent') continue;
+      const updatedMs = toDate(coRow.updatedAt).getTime();
+      if (Number.isNaN(updatedMs) || updatedMs >= changeOrderStaleCutoffMs) continue;
+      if (seenChangeOrderIds.has(coRow.changeOrderId)) continue;
+      seenChangeOrderIds.add(coRow.changeOrderId);
+      pendingProjectIds.add(coRow.projectId);
+    }
+
+    if (seenChangeOrderIds.size > 0) {
+      const singleProjectId =
+        pendingProjectIds.size === 1 ? ([...pendingProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -seenChangeOrderIds.size,
+        dedupeKey: 'change-orders-pending-client',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'change-orders-pending-client',
+          title: { key: 'projects.changeOrdersPendingClient', params: { count: seenChangeOrderIds.size } },
+          count: seenChangeOrderIds.size,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}?view=time` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   for (const row of rows) {
     if (row.status === 'done' || row.status === 'cancelled') continue;
 
@@ -953,6 +1178,7 @@ export const projectsToday = defineQuery({
         ? sql<boolean>`TRUE`
         : sql<boolean>`p.owner_user_id = ${userId}`;
     const acceptedStaleCutoff = new Date(now.getTime() - ACCEPTED_UNBILLED_STALE_DAYS * DAY_MS);
+    const changeOrderStaleCutoff = new Date(now.getTime() - CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS * DAY_MS);
     const financeActive =
       ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
     const expenseStaleCutoffVn = vietnamToday(
@@ -970,6 +1196,11 @@ export const projectsToday = defineQuery({
         ? sql<boolean>`TRUE`
         : sql<boolean>`(p.owner_user_id = ${userId}::uuid OR pl.created_by = ${userId}::uuid)`;
 
+    const currentWeekStartVn = vnWeekStartMonday(todayVn);
+    const currentWeekStart = new Date(Date.parse(`${currentWeekStartVn}T00:00:00.000+07:00`));
+    const pendingApprovalCutoff = new Date(now.getTime() - TIMESHEET_PENDING_APPROVAL_STALE_DAYS * DAY_MS);
+    const unbilledStaleCutoff = new Date(now.getTime() - TIME_UNBILLED_STALE_DAYS * DAY_MS);
+
     const [
       rows,
       budgetAggRes,
@@ -978,6 +1209,8 @@ export const projectsToday = defineQuery({
       retainerRows,
       expenseAlertRes,
       portalDocRequestRes,
+      timesheetAlertRes,
+      changeOrderRes,
     ] = await Promise.all([
       base
         .select([
@@ -1395,6 +1628,134 @@ export const projectsToday = defineQuery({
           AND ${isPortalDocScopedExpr}
         ORDER BY pdr.due_on ASC, pdr.id ASC
         LIMIT ${PROJECT_TODAY_PORTAL_DOC_LIMIT}`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS (Wave 33D Slice 3, #10494):
+      // private projects invisible to the caller never enter this read; members only see own prior-week draft
+      // entries unless they manage the project.
+      sql<{
+        entry_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        user_id: string | null;
+        approval_status: string;
+        started_at: Date | string;
+        submitted_at: Date | string | null;
+        approved_at: Date | string | null;
+        billable: boolean;
+        billed_at: Date | string | null;
+        finance_draft_id: string | null;
+        duration_minutes: number;
+        hourly_rate: string | null;
+        currency: string;
+      }>`
+        WITH eligible AS NOT MATERIALIZED (
+          SELECT
+            te.id AS entry_id,
+            te.project_id,
+            p.owner_user_id,
+            te.user_id,
+            te.approval_status,
+            te.started_at,
+            te.submitted_at,
+            te.approved_at,
+            te.billable,
+            te.billed_at,
+            te.finance_draft_id,
+            te.duration_minutes::int AS duration_minutes,
+            te.hourly_rate::text AS hourly_rate,
+            p.budget_currency AS currency,
+            (${isBudgetManagerExpr}) AS is_manager
+          FROM ludy_projects.time_entry te
+          JOIN ludy_projects.project p
+            ON p.org_id = te.org_id
+           AND p.id = te.project_id
+          WHERE te.org_id = ${ctx.orgId}::uuid
+            AND p.org_id = ${ctx.orgId}::uuid
+            AND NOT p.is_template
+            AND p.status = 'active'
+            AND te.ended_at IS NOT NULL
+            AND te.duration_minutes IS NOT NULL
+            AND te.duration_minutes > 0
+            AND (
+              te.task_id IS NULL
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_kernel.task t
+                WHERE t.org_id = te.org_id
+                  AND t.id = te.task_id
+              )
+            )
+        )
+        (
+          SELECT
+            entry_id, project_id, owner_user_id, user_id, approval_status,
+            started_at, submitted_at, approved_at, billable, billed_at,
+            finance_draft_id, duration_minutes, hourly_rate, currency
+          FROM eligible
+          WHERE user_id = ${userId}::uuid
+            AND approval_status = 'draft'
+            AND started_at < ${currentWeekStart}
+          ORDER BY started_at ASC, entry_id ASC
+          LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
+        )
+        UNION ALL
+        (
+          SELECT
+            entry_id, project_id, owner_user_id, user_id, approval_status,
+            started_at, submitted_at, approved_at, billable, billed_at,
+            finance_draft_id, duration_minutes, hourly_rate, currency
+          FROM eligible
+          WHERE is_manager
+            AND approval_status = 'submitted'
+            AND submitted_at IS NOT NULL
+            AND submitted_at < ${pendingApprovalCutoff}
+          ORDER BY submitted_at ASC, entry_id ASC
+          LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
+        )
+        UNION ALL
+        (
+          SELECT
+            entry_id, project_id, owner_user_id, user_id, approval_status,
+            started_at, submitted_at, approved_at, billable, billed_at,
+            finance_draft_id, duration_minutes, hourly_rate, currency
+          FROM eligible
+          WHERE is_manager
+            AND approval_status = 'approved'
+            AND billable IS TRUE
+            AND billed_at IS NULL
+            AND finance_draft_id IS NULL
+            AND approved_at IS NOT NULL
+            AND approved_at < ${unbilledStaleCutoff}
+          ORDER BY approved_at ASC, entry_id ASC
+          LIMIT ${PROJECT_TODAY_TIMESHEET_LIMIT}
+        )`.execute(ctx.trx),
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 33B Slice 2, #10493).
+      // Private projects invisible to the caller never enter this read; non-managing members and viewers receive [].
+      sql<{
+        change_order_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        status: string;
+        updated_at: Date | string;
+      }>`
+        SELECT
+          pco.id AS change_order_id,
+          pco.project_id,
+          p.owner_user_id,
+          pco.status,
+          pco.updated_at
+        FROM ludy_projects.project_change_order pco
+        JOIN ludy_projects.project p
+          ON p.org_id = pco.org_id
+         AND p.id = pco.project_id
+        WHERE pco.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status = 'active'
+          AND pco.status = 'sent'
+          AND pco.updated_at < ${changeOrderStaleCutoff}
+          AND ${isBudgetManagerExpr}
+        ORDER BY pco.updated_at ASC, pco.id ASC
+        LIMIT ${PROJECT_TODAY_CHANGE_ORDER_LIMIT}`.execute(ctx.trx),
     ]);
 
     const budgetRows: ProjectTodayBudgetRow[] = budgetAggRes.rows.map((r) => ({
@@ -1494,6 +1855,33 @@ export const projectsToday = defineQuery({
         dueOn: r.due_on,
       }));
 
+    const timesheetRows: ProjectTodayTimesheetRow[] = timesheetAlertRes.rows.map((r) => ({
+      entryId: r.entry_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      userId: r.user_id,
+      approvalStatus: r.approval_status as ProjectTimeApprovalStatus,
+      startedAt: r.started_at,
+      submittedAt: r.submitted_at,
+      approvedAt: r.approved_at,
+      billable: Boolean(r.billable),
+      billedAt: r.billed_at,
+      financeDraftId: r.finance_draft_id,
+      durationMinutes: Number(r.duration_minutes ?? 0),
+      hourlyRate: r.hourly_rate,
+      currency: r.currency as ProjectBudgetCurrency,
+    }));
+
+    const changeOrderRows: ProjectTodayChangeOrderRow[] = changeOrderRes.rows
+      .filter((r) => r.status === 'sent')
+      .map((r) => ({
+        changeOrderId: r.change_order_id,
+        projectId: r.project_id,
+        ownerUserId: r.owner_user_id,
+        status: 'sent' as const,
+        updatedAt: r.updated_at,
+      }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -1504,6 +1892,8 @@ export const projectsToday = defineQuery({
       retainerRows,
       expenseRows,
       portalDocRequestRows,
+      timesheetRows,
+      changeOrderRows,
       financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),
     });

@@ -19,10 +19,11 @@ import type {
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
-import { buildMinutes, type MinutesMeeting } from '../src/lib/minutes.ts';
+import { buildMinutes, type MinutesMeeting, type MinutesModel } from '../src/lib/minutes.ts';
 import {
   canCopyFormalMinutes,
   countLinesAndChars,
+  cutCodePoints,
   formatConciseChatRecapPlainText,
   formatFollowupEmailPlainText,
   formatFormalMinutesPlainText,
@@ -41,6 +42,13 @@ const state = vi.hoisted(() => ({
   rpcCalls: [] as string[],
   chatRecapAnswer: null as ChatRecapAnswer | null,
   followupWordingResult: null as { ai: 'used'; words: { lead: string; closing: string } } | null,
+  applyMinutesVersionOverride: null as
+    | ((
+        model: MinutesModel,
+        version: MinutesVersion,
+        actual: typeof import('../src/lib/minutes.ts').applyMinutesVersion,
+      ) => MinutesModel)
+    | null,
 }));
 
 vi.mock('../src/lib/api.ts', async () => {
@@ -114,6 +122,17 @@ vi.mock('../src/lib/api.ts', async () => {
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'meetings'] }),
 }));
+
+vi.mock('../src/lib/minutes.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/minutes.ts')>();
+  return {
+    ...actual,
+    applyMinutesVersion: (model: MinutesModel, version: MinutesVersion) =>
+      state.applyMinutesVersionOverride
+        ? state.applyMinutesVersionOverride(model, version, actual.applyMinutesVersion)
+        : actual.applyMinutesVersion(model, version),
+  };
+});
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => <a {...rest}>{children}</a>,
@@ -603,6 +622,284 @@ describe('meeting-minutes-workbench pure helpers (#9744)', () => {
     });
     expect(personal).toBe('Tiêu đề: Cảm ơn anh chị đã tham dự\n\nXin chào anh chị,\n\nRất vui được trao đổi hôm nay.');
   });
+
+  it('validates Gregorian calendar dates strictly via UTC round-trip and falls back to spoken when (#10556)', () => {
+    const draftModel = buildMinutes(
+      baseMeeting,
+      sampleResults({ published: null, draft: sampleResult('draft', 'Nháp', [], false), items: [] }),
+      () => 'Anh Nam',
+    );
+
+    const draftTextVi = formatFormalMinutesPlainText({
+      company: 'Ánh Dương',
+      title: 'Họp lịch biểu',
+      model: draftModel,
+      locale: 'vi',
+      draftFallback: {
+        summary: 'Kiểm tra ngày hạn',
+        decisions: [],
+        items: [
+          { title: 'Ngày nhuận hợp lệ', who: 'Lan', whenDate: '2028-02-29', when: 'Cuối tháng 2' },
+          { title: 'Năm thế kỷ nhuận', who: 'Lan', whenDate: '2000-02-29', when: 'Tháng 2' },
+          { title: 'Ngày 31 tháng 2 bất hợp lệ', who: 'Lan', whenDate: '2026-02-31', when: 'Thứ Sáu\u2028tuần này' },
+          { title: 'Ngày 31 tháng 4 bất hợp lệ', who: 'Lan', whenDate: '2026-04-31', when: 'Cuối tháng 4' },
+          { title: 'Tháng 13 bất hợp lệ', who: 'Lan', whenDate: '2026-13-45', when: '' },
+          { title: 'Ngày 0000 bất hợp lệ', who: 'Lan', whenDate: '0000-00-00', when: 'Tuần sau' },
+          { title: 'Năm không nhuận', who: 'Lan', whenDate: '2026-02-29', when: '' },
+          { title: 'Thế kỷ không nhuận', who: 'Lan', whenDate: '2100-02-29', when: '' },
+        ],
+        tainted: false,
+      },
+    });
+    expect(draftTextVi).toContain('1. Ngày nhuận hợp lệ (Lan | Hạn: 29/02/2028)');
+    expect(draftTextVi).toContain('2. Năm thế kỷ nhuận (Lan | Hạn: 29/02/2000)');
+    expect(draftTextVi).toContain('3. Ngày 31 tháng 2 bất hợp lệ (Lan | Hạn: Thứ Sáu tuần này)');
+    expect(draftTextVi).toContain('4. Ngày 31 tháng 4 bất hợp lệ (Lan | Hạn: Cuối tháng 4)');
+    expect(draftTextVi).toContain('5. Tháng 13 bất hợp lệ (Lan)');
+    expect(draftTextVi).toContain('6. Ngày 0000 bất hợp lệ (Lan | Hạn: Tuần sau)');
+    expect(draftTextVi).toContain('7. Năm không nhuận (Lan)');
+    expect(draftTextVi).toContain('8. Thế kỷ không nhuận (Lan)');
+    expect(draftTextVi).not.toContain('31/02/2026');
+    expect(draftTextVi).not.toContain('31/04/2026');
+    expect(draftTextVi).not.toContain('45/13/2026');
+    expect(draftTextVi).not.toContain('00/00/0000');
+    expect(draftTextVi).not.toContain('29/02/2026');
+    expect(draftTextVi).not.toContain('29/02/2100');
+
+    // Also verifies year < 100 UTC round-trip (proleptic Gregorian leap vs non-leap) and English ISO output in Zalo recap.
+    const recapEn = formatConciseChatRecapPlainText({
+      title: 'Calendar checks',
+      language: 'en',
+      published: true,
+      decisions: [],
+      items: [
+        { title: 'Valid leap day', who: 'Lan', whenDate: '2028-02-29' },
+        { title: 'Year under 100 valid leap', who: 'Lan', whenDate: '0004-02-29' },
+        { title: 'Year under 100 invalid leap', who: 'Lan', whenDate: '0050-02-29', when: 'Next week' },
+        { title: 'Invalid month 13', who: 'Lan', whenDate: '2026-13-01', when: '' },
+      ],
+    });
+    expect(recapEn).toContain('• Valid leap day (Lan, 2028-02-29)');
+    expect(recapEn).toContain('• Year under 100 valid leap (Lan, 0004-02-29)');
+    expect(recapEn).toContain('• Year under 100 invalid leap (Lan, Next week)');
+    expect(recapEn).toContain('• Invalid month 13 (Lan)');
+    expect(recapEn).not.toContain('0050-02-29');
+    expect(recapEn).not.toContain('2026-13-01');
+  });
+
+  it('sanitizes Unicode line/paragraph separators (U+0085, U+2028, U+2029) and lone surrogates consistently (#10556)', () => {
+    expect(countLinesAndChars('Dòng 1\u0085Dòng 2\u2028Dòng 3\u2029Dòng 4')).toEqual({ lines: 4, chars: 27 });
+    expect(countLinesAndChars('\u0085\u2028\u2029')).toEqual({ lines: 0, chars: 3 });
+    expect(countLinesAndChars('A\uD800B\uDC00C')).toEqual({ lines: 1, chars: 5 });
+
+    const email = formatFollowupEmailPlainText({
+      style: 'personal_note',
+      lang: 'en',
+      subject: 'Sync\u0085Bcc: evil@example.test\u2028X-Inject: 1\u2029End\uD800',
+      noteBody: 'Line 1\u0085Line 2\u2028Line 3\u2029Line 4\uDC00',
+    });
+    expect(email.isWellFormed()).toBe(true);
+    const [subjectLine, bodyBlock] = email.split('\n\n');
+    expect(subjectLine).toBe('Subject: Sync Bcc: evil@example.test X-Inject: 1 End\uFFFD');
+    expect(subjectLine).not.toMatch(/[\r\n\u0085\u2028\u2029]/);
+    expect(bodyBlock).toBe('Line 1\nLine 2\nLine 3\nLine 4\uFFFD');
+
+    const model = buildMinutes(
+      baseMeeting,
+      sampleResults({
+        published: sampleResult('published', 'Đoạn 1\u0085Đoạn 2\u2028Đoạn 3\u2029Đoạn 4\uD800', ['Chốt\u2028gói\u2029chuẩn']),
+      }),
+      () => 'Anh Nam\u0085Phòng IT',
+    );
+    const formatted = formatFormalMinutesPlainText({
+      company: 'Ánh\u2028Dương\uDC00',
+      title: 'Họp\u0085giao\u2029ban',
+      place: 'Tầng\u20283\u0085Phòng A',
+      model,
+    });
+    expect(formatted.isWellFormed()).toBe(true);
+    expect(formatted).not.toMatch(/[\u0085\u2028\u2029]/);
+    expect(formatted).toContain('ÁNH DƯƠNG\uFFFD');
+    expect(formatted).toContain('V/v: Họp giao ban');
+    expect(formatted).toContain('Địa điểm: Tầng 3 Phòng A');
+    expect(formatted).toContain('Thành phần tham dự: Anh Nam Phòng IT (Người ghi biên bản)');
+    expect(formatted).toContain('Đoạn 1\nĐoạn 2\nĐoạn 3\nĐoạn 4\uFFFD');
+    expect(formatted).toContain('1. Chốt gói chuẩn');
+  });
+
+  it('guards cutCodePoints against max <= 1, non-finite limits, and unpaired surrogates (#10556)', () => {
+    expect(cutCodePoints('Xin chào', 0)).toBe('');
+    expect(cutCodePoints('Xin chào', -5)).toBe('');
+    expect(cutCodePoints('Xin chào', 0.5)).toBe('');
+    expect(cutCodePoints('Xin chào', Number.NaN)).toBe('');
+    expect(cutCodePoints('Xin chào', Number.POSITIVE_INFINITY)).toBe('');
+    expect(cutCodePoints('Xin chào', Number.NEGATIVE_INFINITY)).toBe('');
+    expect(cutCodePoints('Xin chào', 1)).toBe('…');
+    expect(cutCodePoints('A', 1)).toBe('A');
+    expect(cutCodePoints('😀', 1)).toBe('😀');
+    expect(cutCodePoints('', 1)).toBe('');
+    expect(cutCodePoints('Xin chào', 4)).toBe('Xin…');
+    expect(cutCodePoints('😀😁😂😃', 3)).toBe('😀😁…');
+    const shortSurrogate = cutCodePoints('A\uD800B', 5);
+    expect(shortSurrogate).toBe('A\uFFFDB');
+    expect(shortSurrogate.isWellFormed()).toBe(true);
+    const truncatedSurrogate = cutCodePoints('A\uD800BC', 3);
+    expect(truncatedSurrogate).toBe('A\uFFFD…');
+    expect(truncatedSurrogate.isWellFormed()).toBe(true);
+  });
+
+  it('fails closed in canCopyFormalMinutes on NaN, negative, or non-finite transcriptUnread (#10556)', () => {
+    const cleanDraft = sampleResult('draft', 'Nháp thủ công', [], false);
+    expect(
+      canCopyFormalMinutes({
+        isRecorder: true,
+        published: null,
+        draft: cleanDraft,
+        items: [],
+        transcriptUnread: 0,
+      }),
+    ).toBe(true);
+    for (const badUnread of [Number.NaN, -1, -0.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1]) {
+      expect(
+        canCopyFormalMinutes({
+          isRecorder: true,
+          published: null,
+          draft: cleanDraft,
+          items: [],
+          transcriptUnread: badUnread,
+        }),
+      ).toBe(false);
+    }
+    // Published minutes remain copyable regardless of unread transcript count.
+    expect(
+      canCopyFormalMinutes({
+        isRecorder: false,
+        published: sampleResult('published', 'Đã chia sẻ'),
+        draft: null,
+        items: [],
+        transcriptUnread: Number.NaN,
+      }),
+    ).toBe(true);
+  });
+
+  it('sanitizes clock fields, preserves bilingual keyed section headings, and returns empty string for empty published minutes (#10556)', () => {
+    const dirtyClockModel: MinutesModel = {
+      published: true,
+      newerDraft: false,
+      from: {
+        time: '09:00\u2028\u202E',
+        day: '18\u0085',
+        month: '12\u2029',
+        year: '2026\uD800',
+      },
+      to: {
+        time: '10:30\nInjected\u200F',
+        day: '18',
+        month: '12',
+        year: '2026',
+      },
+      recorder: 'Anh Nam',
+      attendees: ['Anh Nam'],
+      sections: [{ key: null, title: null, text: 'Nội dung hợp lệ.' }],
+      conclusions: [],
+      actions: [],
+    };
+    const sanitizedClock = formatFormalMinutesPlainText({
+      company: 'Ánh Dương',
+      title: 'Họp tuần',
+      model: dirtyClockModel,
+    });
+    expect(sanitizedClock.isWellFormed()).toBe(true);
+    expect(sanitizedClock).not.toMatch(/[\u0085\u2028\u2029\u202E\u200F]/);
+    expect(sanitizedClock).toContain('Thời gian: Từ 09:00 đến 10:30 Injected, ngày 18 tháng 12 năm 2026\uFFFD');
+
+    // When model.to.time contains only unsafe characters, fall back cleanly to timeStart.
+    const emptyToTime = formatFormalMinutesPlainText({
+      company: 'Ánh Dương',
+      title: 'Họp tuần',
+      model: {
+        ...dirtyClockModel,
+        from: { time: '09:00', day: '18', month: '12', year: '2026' },
+        to: { time: '\u202E\t\u0085', day: '18', month: '12', year: '2026' },
+      },
+    });
+    expect(emptyToTime).toContain('Thời gian: Từ 09:00, ngày 18 tháng 12 năm 2026');
+    expect(emptyToTime).not.toContain('đến ,');
+
+    // Bilingual mode preserves keyed section headings inside [Bản dịch] (matching original/translated modes).
+    const keyedModel: MinutesModel = {
+      published: true,
+      newerDraft: false,
+      from: { time: '09:00', day: '18', month: '12', year: '2026' },
+      to: { time: '10:00', day: '18', month: '12', year: '2026' },
+      recorder: 'Anh Nam',
+      attendees: ['Anh Nam'],
+      sections: [
+        { key: 'done', title: 'Đã hoàn thành', text: 'Chốt thiết kế.' },
+        { key: 'next', title: null, text: 'Triển khai tuần sau.' },
+      ],
+      conclusions: [],
+      actions: [],
+    };
+    try {
+      state.applyMinutesVersionOverride = (model) => ({
+        ...model,
+        sections: [
+          { key: 'done', title: 'Completed\u2028Phase', text: 'Design finalized.' },
+          { key: 'next', title: null, text: 'Roll out next week.' },
+        ],
+      });
+      const bilingual = formatFormalMinutesPlainText({
+        company: 'Ánh Dương',
+        title: 'Họp giao ban',
+        model: keyedModel,
+        translatedVersion: enVersion,
+        displayMode: 'bilingual',
+        locale: 'vi',
+        sectionTitleOf: (key) => (key === 'next' ? 'Kế hoạch tiếp theo' : key),
+      });
+      expect(bilingual).toContain('1. Đã hoàn thành\nChốt thiết kế.');
+      expect(bilingual).toContain('2. Kế hoạch tiếp theo\nTriển khai tuần sau.');
+      expect(bilingual).toContain(
+        '[Bản dịch]\n1. Completed Phase\nDesign finalized.\n\n2. Kế hoạch tiếp theo\nRoll out next week.',
+      );
+    } finally {
+      state.applyMinutesVersionOverride = null;
+    }
+
+    // Empty published minutes (or only unsafe/whitespace content) returns '' consistently with draft mode.
+    const emptyPublished: MinutesModel = {
+      published: true,
+      newerDraft: false,
+      from: { time: '09:00', day: '18', month: '12', year: '2026' },
+      to: null,
+      recorder: 'Anh Nam',
+      attendees: ['Anh Nam'],
+      sections: [],
+      conclusions: [],
+      actions: [],
+    };
+    expect(
+      formatFormalMinutesPlainText({
+        company: 'Ánh Dương',
+        title: 'Họp trống',
+        model: emptyPublished,
+      }),
+    ).toBe('');
+
+    expect(
+      formatFormalMinutesPlainText({
+        company: 'Ánh Dương',
+        title: 'Họp toàn ký tự ẩn',
+        model: {
+          ...emptyPublished,
+          sections: [{ key: 'done', title: 'Tiến độ', text: '  \u202E\u0085\u2028  ' }],
+          conclusions: ['\u200F\t  '],
+          actions: [{ title: '\u2029\u202E  ', owner: 'Lan', due: '18/12/2026' }],
+        },
+      }),
+    ).toBe('');
+  });
 });
 
 describe('Formal Minutes & Post-Meeting Distribution Workbench DOM flows (#9744)', () => {
@@ -611,6 +908,7 @@ describe('Formal Minutes & Post-Meeting Distribution Workbench DOM flows (#9744)
     state.rpcCalls.length = 0;
     state.chatRecapAnswer = null;
     state.followupWordingResult = null;
+    state.applyMinutesVersionOverride = null;
     state.routeParams = { slug: 'cong-ty', id: MEETING_A };
   });
 

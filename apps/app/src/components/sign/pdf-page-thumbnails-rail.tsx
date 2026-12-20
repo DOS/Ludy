@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Lazy-rendered PDF page thumbnails rail with per-page field count badges and multi-doc switcher (Slice 87, #8763).
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -37,7 +37,7 @@ export interface PdfPageThumbnailsRailProps {
 const THUMB_SCALE = 0.22;
 const INITIAL_EAGER_THUMBS = 4;
 
-function ThumbnailCanvas({
+const ThumbnailCanvas = memo(function ThumbnailCanvas({
   doc,
   pageNumber,
   eager,
@@ -56,8 +56,10 @@ function ThumbnailCanvas({
   useEffect(() => {
     if (eager) {
       setVisible(true);
-      return;
     }
+  }, [eager]);
+
+  useEffect(() => {
     const node = hostRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') {
       setVisible(true);
@@ -65,10 +67,9 @@ function ThumbnailCanvas({
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
+        const latest = entries[entries.length - 1];
+        if (!latest) return;
+        setVisible(latest.isIntersecting);
       },
       { rootMargin: '120px' },
     );
@@ -76,15 +77,21 @@ function ThumbnailCanvas({
     return () => {
       observer.disconnect();
     };
-  }, [eager]);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!doc || !visible || !canvas) return;
+    if (!doc || !visible || !canvas) {
+      if (canvas) {
+        releaseCanvasMemory(canvas);
+      }
+      setRendered(false);
+      return;
+    }
     const controller = new AbortController();
     setRendered(false);
     void doc
-      .renderPage(pageNumber, canvas, THUMB_SCALE, controller.signal)
+      .renderPage(pageNumber, canvas, THUMB_SCALE, controller.signal, { skipImageCheck: true })
       .then(() => {
         if (!controller.signal.aborted) {
           setRendered(true);
@@ -121,7 +128,7 @@ function ThumbnailCanvas({
       ) : null}
     </div>
   );
-}
+});
 
 function areBytesIdentical(a: Uint8Array | null, b: Uint8Array | null): boolean {
   if (a === b) return true;
@@ -132,7 +139,7 @@ function areBytesIdentical(a: Uint8Array | null, b: Uint8Array | null): boolean 
   return true;
 }
 
-export function PdfPageThumbnailsRail({
+export const PdfPageThumbnailsRail = memo(function PdfPageThumbnailsRail({
   pdfBytes,
   pageCount,
   activePage,
@@ -457,4 +464,4 @@ export function PdfPageThumbnailsRail({
       </ul>
     </div>
   );
-}
+});

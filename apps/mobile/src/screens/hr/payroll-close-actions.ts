@@ -4,19 +4,32 @@
 
 import type { LudyClient } from '@ludy/client';
 import type { Locale } from '../approvals/format.ts';
+import type { OrgRole } from '../conversations/model.ts';
 import {
+  canAccessHrSelfService,
+  classifyHrActionError,
+  type HrActionFailureReason,
+} from './model.ts';
+import {
+  buildAttendancePayPreviewInput,
+  buildBranchPayrollCostInput,
   buildPayrollCloseHubAiStatusInput,
   buildPayrollCloseHubAuditInput,
   buildPayrollCloseHubReadInput,
   buildPayrollRunIdInput,
   buildPayrollRunsListInput,
+  buildSelfAttendancePayInput,
+  canAccessPayrollClose,
   classifyPayrollCloseError,
+  type HrAttendancePayPreviewResult,
   type HrBankFileSummary,
+  type HrBranchPayrollCostResult,
   type HrPayrollCloseHubAiStatus,
   type HrPayrollCloseHubAuditResult,
   type HrPayrollCloseHubResult,
   type HrPayrollRunListResult,
   type HrPayrollVietQrList,
+  type HrSelfAttendancePayResult,
   type PayrollCloseFailureReason,
 } from './payroll-close-model.ts';
 
@@ -157,5 +170,99 @@ export async function loadHrPayrollVietQrList(
     return { ok: true, value };
   } catch (error) {
     return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrBranchPayrollCost(
+  deps: PayrollCloseActionDeps,
+  params?: {
+    runId?: string | null;
+    month?: string | null;
+    legalEntityId?: string | null;
+    lang?: Locale;
+  },
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrBranchPayrollCostResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrBranchPayrollCostResult>(deps);
+  if (blocked) return blocked;
+  const built = buildBranchPayrollCostInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.branchCost.get(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export async function loadHrAttendancePayPreview(
+  deps: PayrollCloseActionDeps,
+  runId: string,
+  role?: OrgRole,
+): Promise<PayrollCloseActionOutcome<HrAttendancePayPreviewResult>> {
+  if (role !== undefined && !canAccessPayrollClose(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  const blocked = guardGateAndNetwork<HrAttendancePayPreviewResult>(deps);
+  if (blocked) return blocked;
+  const built = buildAttendancePayPreviewInput(runId);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.payroll.attendancePay.preview(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    return mapPayrollCloseError(error, deps.onKernelError);
+  }
+}
+
+export interface SelfAttendancePayActionDeps {
+  client: LudyClient;
+  isOffline?: boolean;
+  onKernelError?: (error: unknown) => void;
+}
+
+export type SelfAttendancePayFailureReason = HrActionFailureReason | 'invalid-month';
+
+export type SelfAttendancePayActionOutcome<T> =
+  | { ok: true; value: T }
+  | {
+      ok: false;
+      reason: SelfAttendancePayFailureReason;
+      code?: string | null;
+      status?: number | null;
+      message?: string;
+    };
+
+export async function loadHrSelfAttendancePay(
+  deps: SelfAttendancePayActionDeps,
+  params?: { month?: string | null },
+  role?: OrgRole,
+): Promise<SelfAttendancePayActionOutcome<HrSelfAttendancePayResult>> {
+  if (role !== undefined && !canAccessHrSelfService(role)) {
+    return { ok: false, reason: 'forbidden' };
+  }
+  if (deps.isOffline) {
+    return { ok: false, reason: 'offline' };
+  }
+  const built = buildSelfAttendancePayInput(params);
+  if (!built.ok) return { ok: false, reason: built.reason };
+  try {
+    const value = await deps.client.hr.self.attendancePay.get(built.payload);
+    return { ok: true, value };
+  } catch (error) {
+    const classified = classifyHrActionError(error);
+    if (classified.reason === 'auth') {
+      deps.onKernelError?.(error);
+    }
+    return {
+      ok: false,
+      reason: classified.reason,
+      code: classified.code,
+      status: classified.status,
+      message: classified.message,
+    };
   }
 }

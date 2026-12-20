@@ -393,8 +393,12 @@ import {
   EMAIL_API_V1_IP_PER_MINUTE,
   EMAIL_API_V1_KEY_PER_MINUTE,
   EMAIL_API_V1_MAX_BODY_BYTES,
+  runEmailApiV1AudienceMembersMutate,
+  runEmailApiV1ContactUpsert,
   runEmailApiV1MessageGet,
   runEmailApiV1Send,
+  runEmailApiV1SequenceEnroll,
+  runEmailApiV1SubscriptionRecord,
   type EmailApiV1Outcome,
 } from './email-api-v1.ts';
 import {
@@ -429,6 +433,8 @@ import {
   verifyRoadmapVoterClaim,
 } from './projects-public-roadmap.ts';
 import {
+  PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -444,6 +450,7 @@ import {
   formatClearPortalSessionCookie,
   formatPortalSessionSetCookie,
   handleProjectPortalDocumentRequestDownload,
+  portalChangeOrderDecide,
   portalDeliverableDownload,
   portalDocumentRequestUpload,
   portalFeedbackSubmit,
@@ -914,6 +921,8 @@ export interface HttpDeps {
     docRequestUploads: RateLimiter;
     docRequestTokenUploads: RateLimiter;
     docRequestUploadSlots: ConcurrencyLimiter;
+    changeOrderDecides: RateLimiter;
+    changeOrderTokenDecides: RateLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -4629,6 +4638,107 @@ export function createHttpApp(deps: HttpDeps) {
         return problem(c, error);
       }
     });
+
+    app.post('/api/v1/email/contacts/upsert', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1ContactUpsert(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.created ? 201 : 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/subscriptions', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1SubscriptionRecord(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.confirmationQueued ? 202 : 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/audiences/:id/members', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1AudienceMembersMutate(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          'add',
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.delete('/api/v1/email/audiences/:id/members', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1AudienceMembersMutate(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          'remove',
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/email/sequences/:id/enroll', emailApiV1Guard, emailApiV1BodyLimit(EMAIL_API_V1_MAX_BODY_BYTES), async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runEmailApiV1SequenceEnroll(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          c.req.param('id'),
+          rawBody,
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        if (res.replayed) c.header('idempotency-replayed', 'true');
+        return c.json(res.data, res.data.alreadyEnrolled ? 200 : 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
   }
 
   // Orgless public Projects Roadmap routes (#4399, ADR-0057, ADR-0053, #203):
@@ -4832,6 +4942,12 @@ export function createHttpApp(deps: HttpDeps) {
         total: PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
         perKey: PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT,
       });
+    const portalChangeOrderDecideLimit =
+      deps.portalLimits?.changeOrderDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE });
+    const portalChangeOrderTokenDecideLimit =
+      deps.portalLimits?.changeOrderTokenDecides ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -5187,6 +5303,61 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
           return c.json(res.result, 201);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal scope change order decision (#10401, Wave 33B Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(8192), optional OTP session, writes tainted = true
+    // only via portalChangeOrderDecide, never mutates project budget/schedule.
+    const portalChangeOrderPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalChangeOrderTokenDecideLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/change-order/decide',
+      portalEdgeGuard(portalChangeOrderDecideLimit),
+      portalChangeOrderPreBodyTokenGuard,
+      portalBodyLimit(8192),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalChangeOrderDecide(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 200);
         } catch (error) {
           return problem(c, error);
         }

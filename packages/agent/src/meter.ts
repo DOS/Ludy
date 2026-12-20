@@ -276,8 +276,14 @@ export const AI_FEATURES = {
   'projects.sop_advisor': 'projects',
   // Vy's on-demand Project Expense Cost & Receipt Auditor (#10308, Wave 32C Slice 3): read-only, manager-gated, <<< >>> fenced expense titles/vendors/notes, deterministic decimal.js metrics & flags, fail-closed verifier + 100% deterministic AI-off fallback.
   'projects.expense_cost_audit': 'projects',
+  // Vy's on-demand Unbilled Time & Timesheet Auditor (#10494, Wave 33D Slice 3): read-only, manager-gated, <<< >>> fenced task/member labels, deterministic decimal.js metrics & flags, fail-closed verifier + 100% deterministic AI-off fallback.
+  'projects.time_billing_audit': 'projects',
+  // Vy's on-demand Scope Creep Detector & Change-Order Drafter (#10549, Wave 33B Slice 3): read-only, manager-gated, <<< >>> fenced untrusted text, zero client PII, strict decimal.js rate/amount grounding (null when unrated), fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.change_order_draft': 'projects',
   // Vy's on-demand CRM Quote Scope-to-Plan Kickoff Advisor (#10315, Wave 32A Slice 3): proposal-only, caller-scoped crm.quote.get + PII-stripped quote lines + active SOP playbooks (no Wiki markdown per ADR-0037), <<< >>> fenced text, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
   'projects.crm_kickoff_plan': 'projects',
+  // Vy's on-demand Messenger Thread-to-Action & Decision Packager (#10474, Wave 33C Slice 3): read-only, caller-scoped Messenger reads, <<< >>> fenced untrusted text, strict sourceMessageId grounding, ADR-0037 private visibility lock, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.messenger_thread_actions': 'projects',
   // Vy's cycle summary for one project sprint/cycle (#4361): transient 3 to 5 plain sentences from deterministic cycle metrics and task titles/comments only, never reading notes.
   'projects.cycle_summary': 'projects',
   // Vy's duplicate-idea suggestions on a public roadmap board (#4400): reads bounded item titles/summaries only, never auto-merges.
@@ -292,6 +298,8 @@ export const AI_FEATURES = {
   'projects.portal_reply_draft': 'projects',
   // Vy's client-safe missing-docs reminder drafter for client portal document requests (#10331, Wave 32B Slice 3): zero tools, <<< >>> fenced untrusted text, link-free Zalo + Email drafts, fail-closed verifier, 100% deterministic VI/EN fallback across polite/firm/empty; zero DB writes and zero auto-send.
   'projects.portal_doc_reminder_draft': 'projects',
+  // Vy's metered client account delivery health & renewal brief inside Customer 360 Projects Strip (#10461, Wave 33A Slice 3): zero tools, <<< >>> fenced party/project/milestone names, strict financial/PII exclusion, fail-closed verifier + 100% deterministic VI/EN fallback; zero DB writes.
+  'projects.client_delivery_brief': 'projects',
   // Vy's schedule & deadline risk helper (#8918, Wave 19C Slice 4): <<< >>> fenced board tasks/milestones/seats, strict taskId & weekday YYYY-MM-DD grounding, deterministic AI-off fallback, strictly read-only.
   'projects.schedule_risk_assist': 'projects',
   // Vy's omnichannel roadmap signal match suggestions (#4492): suggests up to 3 existing items or 1 tainted new-idea draft, never writes signals.
@@ -416,6 +424,8 @@ export const AI_FEATURES = {
   'hr.payroll_close_audit': 'hr',
   // Ly's zero-PII L1 Team Manager Console coverage advisor (#9076 Stage 29 S29-1): reads anonymized D1..D14 coverage buckets, M1..Mk OT cap percentages, and aggregate L1 queue counts only (0 names, 0 employee codes, 0 UUIDs, 0 salaries, 0 PII).
   'hr.team_manager_coverage_advise': 'hr',
+  // Ly's pseudonymized attendance-driven payroll & multi-branch labor cost brief (#10360 Stage 39A S39A-2): reads E1..En employee aliases, B1..Bn branch aliases, decimal totals, and closed check codes only (0 names, 0 codes/IDs/CCCD/bank PII); tainted output, human approval required, deterministic AI-off fallback.
+  'hr.attendance_pay_brief': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

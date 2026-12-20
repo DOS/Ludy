@@ -7,9 +7,27 @@ import {
 import {
   zProjectMessengerCardPreviewInput,
   zProjectMessengerCardPreviewResult,
+  zProjectMessengerThreadActionsInput,
+  zProjectMessengerThreadActionsResult,
   zProjectTaskFromMessengerMessageInput,
   zProjectTaskFromMessengerMessageResult,
 } from './projects-messenger.ts';
+import {
+  zProjectChangeOrderApplyInput,
+  zProjectChangeOrderApplyResult,
+  zProjectChangeOrderCancelInput,
+  zProjectChangeOrderCreateInput,
+  zProjectChangeOrderGetInput,
+  zProjectChangeOrderGetResult,
+  zProjectChangeOrderListInput,
+  zProjectChangeOrderListResult,
+  zProjectChangeOrderMutateResult,
+  zProjectChangeOrderRecordInternalDecisionInput,
+  zProjectChangeOrderSendToPortalInput,
+  zProjectChangeOrderUpdateInput,
+  zProjectChangeOrderVyDraftInput,
+  zProjectChangeOrderVyDraftResult,
+} from './projects-change-orders.ts';
 import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
@@ -235,6 +253,8 @@ import {
   zProjectTimeUnmarkHrPayoutResult,
   zProjectTimeWeeklyGridInput,
   zProjectTimeWeeklyGridResult,
+  zProjectTimeBillingAuditInput,
+  zProjectTimeBillingAuditResult,
   zProjectExpenseCostAuditInput,
   zProjectExpenseCostAuditResult,
   zProjectExpenseCreateInput,
@@ -577,6 +597,10 @@ import {
   zProjectPortalUpdateSaveDraftInput,
 } from './projects-portal.ts';
 import {
+  zProjectClientDeliveryBriefInput,
+  zProjectClientDeliveryBriefResult,
+} from './projects-client-delivery-brief.ts';
+import {
   zRoadmapAdminItem,
   zRoadmapAnnouncement,
   zRoadmapAnnouncementCreateInput,
@@ -730,6 +754,8 @@ import {
   zEmailAudienceList,
   zEmailAudienceListInput,
   zEmailAudienceMembersAddResult,
+  zEmailApiUsageOverviewInput,
+  zEmailApiUsageOverviewResult,
   zEmailAudienceMembersMutateCall,
   zEmailAudienceMembersRemoveResult,
   zEmailAudiencePreviewCountInput,
@@ -824,6 +850,19 @@ import {
   zEmailTopicUpdateCall,
   zEmailUnsubscribeTokenRevokeCall,
   zEmailUnsubscribeTokenRevokeResult,
+  zEmailWebhookCreateInput,
+  zEmailWebhookDeleteInput,
+  zEmailWebhookDeleteResult,
+  zEmailWebhookDeliveriesInput,
+  zEmailWebhookDeliveriesResult,
+  zEmailWebhookListInput,
+  zEmailWebhookListResult,
+  zEmailWebhookPingInput,
+  zEmailWebhookPingResult,
+  zEmailWebhookRecord,
+  zEmailWebhookRotateSecretInput,
+  zEmailWebhookUpdateInput,
+  zEmailWebhookWithSecretResult,
 } from './email.ts';
 
   // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
@@ -858,6 +897,7 @@ export const emailContract = {
   archiveTemplate: oc.input(zEmailTemplateRefCall).output(zEmailTemplateSummary),
   deleteTemplate: oc.input(zEmailTemplateRefCall).output(z.strictObject({ deleted: z.literal(true) })),
   messages: oc.input(zEmailMessageListInput).output(zEmailMessageListResult),
+  apiUsageOverview: oc.input(zEmailApiUsageOverviewInput).output(zEmailApiUsageOverviewResult),
   revokeUnsubscribeToken: oc.input(zEmailUnsubscribeTokenRevokeCall).output(zEmailUnsubscribeTokenRevokeResult),
   audiences: oc.input(zEmailAudienceListInput).output(zEmailAudienceList),
   audience: oc.input(zEmailAudienceGetInput).output(zEmailAudienceDetail),
@@ -899,6 +939,15 @@ export const emailContract = {
   resumeSequence: oc.input(zEmailSequenceRefCall).output(zEmailSequenceDetail),
   stopSequenceEnrollment: oc.input(zEmailSequenceStopEnrollmentCall).output(zEmailSequenceEnrollmentView),
   draftSequenceWithAi: oc.input(zEmailSequenceAiDraftCall).output(zEmailSequenceAiDraftResult),
+  webhooks: {
+    list: oc.input(zEmailWebhookListInput).output(zEmailWebhookListResult),
+    deliveries: oc.input(zEmailWebhookDeliveriesInput).output(zEmailWebhookDeliveriesResult),
+    create: oc.input(zEmailWebhookCreateInput).output(zEmailWebhookWithSecretResult),
+    update: oc.input(zEmailWebhookUpdateInput).output(zEmailWebhookRecord),
+    rotateSecret: oc.input(zEmailWebhookRotateSecretInput).output(zEmailWebhookWithSecretResult),
+    delete: oc.input(zEmailWebhookDeleteInput).output(zEmailWebhookDeleteResult),
+    ping: oc.input(zEmailWebhookPingInput).output(zEmailWebhookPingResult),
+  },
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every
@@ -1049,6 +1098,9 @@ export const projectsContract = {
     .output(zProjectCreateFromTemplateResult),
   byCrmSource: oc.input(zProjectByCrmSourceInput).output(zProjectByCrmSourceResult),
   byParty: oc.input(zProjectByPartyInput).output(zProjectByPartyResult),
+  clientDeliveryBrief: oc
+    .input(zProjectClientDeliveryBriefInput)
+    .output(zProjectClientDeliveryBriefResult),
   createFromCrmQuote: oc
     .input(
       zProjectCreateFromCrmQuoteFields
@@ -1606,6 +1658,9 @@ export const projectsContract = {
     unmarkHrPayout: oc
       .input(zProjectTimeUnmarkHrPayoutInput.extend({ idempotencyKey: zId }))
       .output(zProjectTimeUnmarkHrPayoutResult),
+    vyBillingAudit: oc
+      .input(zProjectTimeBillingAuditInput)
+      .output(zProjectTimeBillingAuditResult),
   },
   handoverPack: {
     generateDraft: oc
@@ -1835,6 +1890,34 @@ export const projectsContract = {
     cardPreview: oc
       .input(zProjectMessengerCardPreviewInput)
       .output(zProjectMessengerCardPreviewResult),
+    threadActions: oc
+      .input(zProjectMessengerThreadActionsInput)
+      .output(zProjectMessengerThreadActionsResult),
+  },
+  changeOrders: {
+    list: oc.input(zProjectChangeOrderListInput).output(zProjectChangeOrderListResult),
+    get: oc.input(zProjectChangeOrderGetInput).output(zProjectChangeOrderGetResult),
+    create: oc
+      .input(zProjectChangeOrderCreateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    update: oc
+      .input(zProjectChangeOrderUpdateInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    sendToPortal: oc
+      .input(zProjectChangeOrderSendToPortalInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    recordInternalDecision: oc
+      .input(zProjectChangeOrderRecordInternalDecisionInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    apply: oc
+      .input(zProjectChangeOrderApplyInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderApplyResult),
+    cancel: oc
+      .input(zProjectChangeOrderCancelInput.extend({ idempotencyKey: zId }))
+      .output(zProjectChangeOrderMutateResult),
+    vyDraft: oc
+      .input(zProjectChangeOrderVyDraftInput)
+      .output(zProjectChangeOrderVyDraftResult),
   },
 };
 

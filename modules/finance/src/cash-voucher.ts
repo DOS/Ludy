@@ -553,6 +553,7 @@ export async function recordVoucherPayload(
       partyGroupId,
       lines: payload.lines,
       invoiceAllocations: payload.invoiceAllocations,
+      excludeProposalId: ctx.proposalId,
     });
   }
   if (payload.feeSettlement) {
@@ -674,14 +675,12 @@ export async function recordVoucherPayload(
         })
       : null;
   const matchedDocumentId =
-    payload.invoiceAllocations && payload.invoiceAllocations.length === 1
+    payload.invoiceAllocations?.length === 1
       ? payload.invoiceAllocations[0]!.documentId
-      : undefined;
-  if (payload.bankLineId) {
-    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payload.bankLineId], matchedDocumentId);
-  }
-  if (payload.counterBankLineId) {
-    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, [payload.counterBankLineId]);
+      : payload.feeSettlement?.documentId;
+  const bankLineIds = [payload.bankLineId, payload.counterBankLineId].filter((id): id is string => Boolean(id));
+  if (bankLineIds.length > 0) {
+    await autoCloseDocumentRequestsForBankLines(ctx.trx, ctx.orgId, bankLineIds, matchedDocumentId);
   }
 
   ctx.audit({

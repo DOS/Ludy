@@ -94,6 +94,7 @@ const zHrPayrollInputsObject = z.strictObject({
   // (`true` = synced from ledger, `false` = manual/imported, `null` = pre-upgrade row whose provenance has not been stamped yet).
   unpaidLeaveDays: zHrDays.default('0'),
   unpaidLeaveFromLedger: z.boolean().nullable().default(null),
+  attendanceWorkedDays: zHrBhxhDays.nullable().optional(),
   daysNotEmployed: zHrDays.default('0'),
   workedHours: zHrHours.nullable().default(null),
   pieceCount: zHrWorkUnits.nullable().default(null),

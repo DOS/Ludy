@@ -4,7 +4,7 @@
 // The click is one server command (#5787, #5789): it writes the proposal as the model's text (tainted, so the recorder still reads it before it is shared), in one transaction,
 // and asks before it replaces a draft of the recorder's own.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { NotesMinutesAnswer, NotesMinutesApply, NotesMinutesStatus } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -20,6 +20,9 @@ import {
 } from '../lib/meeting-notes-focus-workbench.ts';
 
 type CopyFeedbackState = 'idle' | 'copied' | 'failed';
+
+// The status read is a gate for the button, not a live feed: no refetch on window focus (#10467). A write or an apply invalidates it for its own meeting.
+const READ_ONCE = { refetchOnWindowFocus: false } as const;
 
 const NOTES_MINUTES_RUN_CODES = [
   'NOTES_MINUTES_UNPARSABLE',
@@ -74,6 +77,7 @@ export function NotesMinutesBody({
   onRun,
   onApply,
   onClear,
+  busy = false,
 }: {
   meetingId: string;
   status: NotesMinutesStatus;
@@ -86,6 +90,8 @@ export function NotesMinutesBody({
   onRun: () => void;
   onApply: (draft: NotesMinutesAnswer, replace: boolean, draftVersion?: string) => void;
   onClear?: (() => void) | undefined;
+  // True while a write or an apply the screen no longer shows (cleared mid-flight) has not settled yet: the buttons stay disabled until it has (#10467).
+  busy?: boolean | undefined;
 }) {
   const t = useTranslations('meetings.notesMinutes');
   const f = useFormat();
@@ -95,30 +101,10 @@ export function NotesMinutesBody({
   const replaceNeeded = isDraftExists(applyError) || isDraftChanged(applyError);
   const replaceVersion = replaceNeeded ? draftVersionOf(applyError) : undefined;
 
-  const copyScopeKey = `${meetingId}:${answer?.runId ?? ''}:${answer?.state ?? ''}`;
-  const [copyFeedback, setCopyFeedback] = useState<CopyFeedbackState>('idle');
-  const runButtonRef = useRef<HTMLButtonElement | null>(null);
-  const mountedRef = useRef(true);
-  const latestScopeRef = useRef(copyScopeKey);
-  latestScopeRef.current = copyScopeKey;
-  const lastScopeRef = useRef(copyScopeKey);
-  const copySeqRef = useRef(0);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      copySeqRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (lastScopeRef.current !== copyScopeKey) {
-      lastScopeRef.current = copyScopeKey;
-      copySeqRef.current += 1;
-      setCopyFeedback('idle');
-    }
-  }, [copyScopeKey]);
+  const baseId = useId();
+  const titleId = `${baseId}-title`;
+  const estimateId = `${baseId}-estimate`;
+  const replaceWarningId = `${baseId}-replace-warning`;
 
   const blockedMessage =
     status.reason === 'no_notes'
@@ -147,33 +133,69 @@ export function NotesMinutesBody({
         })
       : '';
 
+  // The copy feedback belongs to the text that was copied: new text (even under the same run id) resets it (#10467).
+  const copyScopeKey = `${meetingId}:${answer?.runId ?? ''}:${answer?.state ?? ''}:${plainPreview}`;
+  const [copyFeedback, setCopyFeedback] = useState<CopyFeedbackState>('idle');
+  const runButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mountedRef = useRef(true);
+  const latestScopeRef = useRef(copyScopeKey);
+  const lastScopeRef = useRef(copyScopeKey);
+  const copySeqRef = useRef(0);
+  // One clipboard write at a time: a second click while one is in flight does nothing (#10467).
+  const copyInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    latestScopeRef.current = copyScopeKey;
+    if (lastScopeRef.current !== copyScopeKey) {
+      lastScopeRef.current = copyScopeKey;
+      copySeqRef.current += 1;
+      copyInFlightRef.current = false;
+      setCopyFeedback('idle');
+    }
+  }, [copyScopeKey]);
+
   const handleCopyDraft = () => {
-    if (plainPreview === '') return;
+    if (plainPreview === '' || copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
     const seq = (copySeqRef.current += 1);
     const activeScope = copyScopeKey;
+    const settle = (next: CopyFeedbackState) => {
+      if (copySeqRef.current === seq) copyInFlightRef.current = false;
+      if (!mountedRef.current || copySeqRef.current !== seq || latestScopeRef.current !== activeScope) return;
+      setCopyFeedback(next);
+    };
     void copyWorkbenchText(plainPreview).then(
-      (ok) => {
-        if (!mountedRef.current || copySeqRef.current !== seq || latestScopeRef.current !== activeScope) return;
-        setCopyFeedback(ok ? 'copied' : 'failed');
-      },
-      () => {
-        if (!mountedRef.current || copySeqRef.current !== seq || latestScopeRef.current !== activeScope) return;
-        setCopyFeedback('failed');
-      },
+      (ok) => settle(ok ? 'copied' : 'failed'),
+      () => settle('failed'),
     );
   };
 
   const handleClear = () => {
     copySeqRef.current += 1;
+    copyInFlightRef.current = false;
     setCopyFeedback('idle');
     onClear?.();
-    runButtonRef.current?.focus();
+    // Focus only a run button that is still there and enabled: a disabled or detached one would drop focus to the page (#10467).
+    const runButton = runButtonRef.current;
+    if (mountedRef.current && runButton !== null && !runButton.disabled && runButton.isConnected !== false) {
+      runButton.focus();
+    }
   };
 
+  const runDescribedBy = totalTokens > 0 ? estimateId : undefined;
+
   return (
-    <Card data-testid="meeting-notes-minutes" data-meeting-id={meetingId}>
+    <Card role="region" aria-labelledby={titleId} data-testid="meeting-notes-minutes" data-meeting-id={meetingId}>
       <CardHeader>
-        <CardTitle role="heading" aria-level={2} className="text-base font-medium">
+        <CardTitle id={titleId} role="heading" aria-level={2} className="text-base font-medium">
           {t('title')}
         </CardTitle>
         <CardDescription className="text-xs text-muted-foreground">{t('hint')}</CardDescription>
@@ -189,13 +211,15 @@ export function NotesMinutesBody({
               variant="outline"
               className="min-h-11"
               loading={running}
-              disabled={running || applying}
+              disabled={running || applying || busy}
+              aria-describedby={runDescribedBy}
               onClick={onRun}
+              data-testid="notes-minutes-run"
             >
               {answer ? t('restart') : t('button')}
             </Button>
             {totalTokens > 0 && (
-              <p className="text-xs text-muted-foreground">
+              <p id={estimateId} className="text-xs text-muted-foreground" data-testid="notes-minutes-estimate">
                 {estimateCost !== null
                   ? t('estimateCost', { tokens: f.number(totalTokens), cost: f.aiAmount(estimateCost) })
                   : t('estimateTokens', { tokens: f.number(totalTokens) })}
@@ -284,7 +308,7 @@ export function NotesMinutesBody({
             )}
 
             {replaceNeeded && (
-              <p role="alert" className="text-sm text-destructive" data-testid="notes-minutes-replace-warning">
+              <p id={replaceWarningId} role="alert" className="text-sm text-destructive" data-testid="notes-minutes-replace-warning">
                 {isDraftChanged(applyError) ? t('replaceChangedWarning') : t('replaceWarning')}
               </p>
             )}
@@ -293,9 +317,11 @@ export function NotesMinutesBody({
                 type="button"
                 className="min-h-11"
                 loading={applying}
-                disabled={applying || applied || answer.runId === null}
+                disabled={applying || applied || busy || running || answer.runId === null}
                 variant={replaceNeeded ? 'destructive' : 'default'}
+                aria-describedby={replaceNeeded ? replaceWarningId : undefined}
                 onClick={() => onApply(answer, replaceNeeded, replaceVersion)}
+                data-testid="notes-minutes-apply"
               >
                 {replaceNeeded ? t('replaceButton') : t('applyButton')}
               </Button>
@@ -337,74 +363,88 @@ export function NotesMinutesBody({
   );
 }
 
+// Keyed by meeting: switching meetings mounts a fresh panel, so nothing an old meeting's run or apply settles can reach the new one (M1 -> M2 -> M1 included; #10467).
 export function MeetingNotesMinutes({ meetingId }: { meetingId: string }) {
+  return <MeetingNotesMinutesPanel key={meetingId} meetingId={meetingId} />;
+}
+
+type WriteVars = { meetingId: string; seq: number };
+type ApplyVars = {
+  meetingId: string;
+  draft: NotesMinutesAnswer;
+  replace: boolean;
+  draftVersion?: string | undefined;
+  seq: number;
+};
+
+function MeetingNotesMinutesPanel({ meetingId }: { meetingId: string }) {
   const [appliedState, setAppliedState] = useState<{ meetingId: string; runId: string } | null>(null);
+  // True while a write or an apply is in flight, cleared or not: the buttons stay disabled until it settles.
+  const [locked, setLocked] = useState(false);
   const mountedRef = useRef(true);
-  const latestMeetingIdRef = useRef(meetingId);
-  latestMeetingIdRef.current = meetingId;
-  const lastMeetingIdRef = useRef(meetingId);
+  const meetingIdRef = useRef(meetingId);
+  const writeSeqRef = useRef(0);
   const applySeqRef = useRef(0);
+  // Synchronous locks: a same-tick double click cannot start a second metered write or a second apply, and a write and an apply never run at once (#10467).
+  const writeInFlightRef = useRef(false);
+  const applyInFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
+    meetingIdRef.current = meetingId;
     return () => {
       mountedRef.current = false;
+      writeSeqRef.current += 1;
       applySeqRef.current += 1;
     };
-  }, []);
+  }, [meetingId]);
 
-  const status = useQuery(orpc.meetings.notesMinutes.status.queryOptions({ input: { meetingId } }));
+  const status = useQuery({ ...orpc.meetings.notesMinutes.status.queryOptions({ input: { meetingId } }), ...READ_ONCE });
   const write = useMutation({
-    mutationFn: (vars: { meetingId: string }) => orpc.meetings.notesMinutes.write.call({ meetingId: vars.meetingId }),
-    onMutate: (vars) => {
-      if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId) {
-        setAppliedState(null);
-      }
+    mutationFn: (vars: WriteVars) => orpc.meetings.notesMinutes.write.call({ meetingId: vars.meetingId }),
+    onSettled: (_data, _error, vars) => {
+      // A run spends budget whatever it returns: the estimate and the reason are read again, for this meeting only.
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key({ input: { meetingId: vars.meetingId } }) });
     },
   });
   const apply = useMutation({
-    mutationFn: async (vars: {
-      meetingId: string;
-      draft: NotesMinutesAnswer;
-      replace: boolean;
-      draftVersion?: string | undefined;
-      seq: number;
-    }) => {
+    mutationFn: async (vars: ApplyVars) => {
       const payload = buildApplyPayload(vars.meetingId, vars.draft, vars.replace, vars.draftVersion);
       if (payload === null) return null;
-      try {
-        return await orpc.meetings.notesMinutes.apply.call(payload);
-      } finally {
-        await queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key() });
-        await queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key() });
-      }
+      const result = await orpc.meetings.notesMinutes.apply.call(payload);
+      // Only a written draft changes what the results and redaction screens read; a refusal (DRAFT_EXISTS, DRAFT_CHANGED) changed nothing (#10467).
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: orpc.meetings.results.key({ input: { meetingId: vars.meetingId } }) }),
+        queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input: { meetingId: vars.meetingId } }) }),
+        queryClient.invalidateQueries({ queryKey: orpc.meetings.notesMinutes.status.key({ input: { meetingId: vars.meetingId } }) }),
+      ]);
+      return result;
     },
     onSuccess: (result, vars) => {
       if (result === null || vars.draft.runId === null) return;
-      if (mountedRef.current && latestMeetingIdRef.current === vars.meetingId && applySeqRef.current === vars.seq) {
+      if (mountedRef.current && meetingIdRef.current === vars.meetingId && applySeqRef.current === vars.seq) {
         setAppliedState({ meetingId: vars.meetingId, runId: vars.draft.runId });
       }
     },
   });
 
   const writeResetRef = useRef(write.reset);
-  writeResetRef.current = write.reset;
   const applyResetRef = useRef(apply.reset);
-  applyResetRef.current = apply.reset;
-
   useEffect(() => {
-    if (lastMeetingIdRef.current !== meetingId) {
-      lastMeetingIdRef.current = meetingId;
-      applySeqRef.current += 1;
-      writeResetRef.current();
-      applyResetRef.current();
-      setAppliedState(null);
-    }
-  }, [meetingId]);
+    writeResetRef.current = write.reset;
+    applyResetRef.current = apply.reset;
+  });
 
-  const isUnavailable = status.data !== undefined && !status.data.available;
+  const releaseLock = () => {
+    if (mountedRef.current && !writeInFlightRef.current && !applyInFlightRef.current) setLocked(false);
+  };
+
+  // Losing availability drops the panel's work, except when the reason is the budget the last run just spent: that run's draft stays and can still be applied (#10467 review).
+  const unavailableReason = status.data !== undefined && !status.data.available ? (status.data.reason ?? 'unavailable') : null;
+  const isUnavailable = unavailableReason !== null && unavailableReason !== 'budget';
   useEffect(() => {
     if (isUnavailable) {
+      writeSeqRef.current += 1;
       applySeqRef.current += 1;
       writeResetRef.current();
       applyResetRef.current();
@@ -417,7 +457,9 @@ export function MeetingNotesMinutes({ meetingId }: { meetingId: string }) {
     return null;
   }
 
-  const writeMatches = write.variables?.meetingId === meetingId;
+  // The seq refs are read here because every bump comes with a state change (reset, setLocked, mutate) that re-renders.
+  // Only the latest run is shown: a run the recorder cleared, or one superseded by a later run, never repopulates the panel.
+  const writeMatches = write.variables?.meetingId === meetingId && write.variables.seq === writeSeqRef.current;
   const activeAnswer = writeMatches ? write.data : undefined;
   const applyMatches =
     apply.variables?.meetingId === meetingId &&
@@ -441,17 +483,38 @@ export function MeetingNotesMinutes({ meetingId }: { meetingId: string }) {
       applying={apply.isPending && applyMatches}
       applied={applied}
       applyError={applyMatches ? apply.error : null}
+      busy={locked}
       onRun={() => {
+        if (writeInFlightRef.current || applyInFlightRef.current) return;
+        writeInFlightRef.current = true;
+        setLocked(true);
+        const seq = (writeSeqRef.current += 1);
         applySeqRef.current += 1;
         apply.reset();
         setAppliedState(null);
-        write.mutate({ meetingId });
+        write
+          .mutateAsync({ meetingId, seq })
+          .catch(() => undefined)
+          .finally(() => {
+            writeInFlightRef.current = false;
+            releaseLock();
+          });
       }}
       onApply={(draft, replace, draftVersion) => {
+        if (applyInFlightRef.current || writeInFlightRef.current) return;
+        applyInFlightRef.current = true;
+        setLocked(true);
         const seq = (applySeqRef.current += 1);
-        apply.mutate({ meetingId, draft, replace, draftVersion, seq });
+        apply
+          .mutateAsync({ meetingId, draft, replace, draftVersion, seq })
+          .catch(() => undefined)
+          .finally(() => {
+            applyInFlightRef.current = false;
+            releaseLock();
+          });
       }}
       onClear={() => {
+        writeSeqRef.current += 1;
         applySeqRef.current += 1;
         write.reset();
         apply.reset();

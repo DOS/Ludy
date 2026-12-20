@@ -401,6 +401,217 @@ describe('meeting-share-governance-workbench pure helpers (#9807)', () => {
     expect(formatZaloCopyFallback(`Line 1 ${RAW_UUID}\u202e\n\n\n  Indented ()\u0007`)).toBe('Line 1\n\n  Indented ()');
     expect(sanitizeShareCopyText(`Hello\r\n  World () ${RAW_UUID}`)).toBe('Hello\n  World ()');
   });
+
+  it('hardens surrogate, invisible-format, Unicode line-separator, and non-string sanitization (#10601)', () => {
+    expect(sanitizeShareCopyText(null as unknown as string)).toBe('');
+    expect(sanitizeShareCopyText(undefined as unknown as string)).toBe('');
+    expect(sanitizeShareCopyText(42 as unknown as string)).toBe('');
+
+    // Strips lone UTF-16 surrogates (high, low, reversed) without emitting U+FFFD while preserving valid emoji pairs.
+    const withSurrogates = 'Keep \uD800mid\uDC00 and \uDC00\uD800 emoji \uD83C\uDF89';
+    const cleanedSurrogates = sanitizeShareCopyText(withSurrogates);
+    expect(cleanedSurrogates).toBe('Keep mid and emoji \uD83C\uDF89');
+    expect(cleanedSurrogates).not.toContain('\uFFFD');
+
+    // Strips invisible format characters (ZWSP, ZWNJ, ZWJ, WJ, soft hyphen, BOM) even inside a raw UUID.
+    const uuidWithZwsp = `${RAW_UUID.slice(0, 8)}\u200B${RAW_UUID.slice(8)}`;
+    expect(sanitizeShareCopyText(`A\u200BB\u200CC\u200DD\u2060E\u00ADF\uFEFF ${uuidWithZwsp}`)).toBe('ABCDEF');
+
+    // Normalizes NEL (U+0085), LS (U+2028), and PS (U+2029) to newlines in multiline copy and spaces in inline copy.
+    expect(sanitizeShareCopyText('One\u0085Two\u2028Three\u2029Four')).toBe('One\nTwo\nThree\nFour');
+    const inlineCopy = formatFollowupVyStatusCopy(
+      [
+        {
+          itemId: ITEM_1,
+          title: 'Line1\u0085Line2\u2028Line3\u2029Line4\u200B\uD800',
+          status: 'confirmed',
+          quote: null,
+          address: null,
+          conversationId: null,
+          repliedAt: null,
+        },
+      ],
+      {
+        heading: 'Heading',
+        draftLabel: 'Draft',
+        statusLabels: { confirmed: 'OK', disputed: 'Disputed', no_word: 'No word' },
+      },
+    );
+    expect(inlineCopy).toContain('- [OK] Line1 Line2 Line3 Line4');
+    expect(inlineCopy).not.toContain('\u2028');
+    expect(inlineCopy).not.toContain('\u2029');
+    expect(inlineCopy).not.toContain('\u0085');
+    expect(inlineCopy).not.toContain('\u200B');
+    expect(inlineCopy).not.toContain('\uFFFD');
+  });
+
+  it('fails closed on expired/rollover/malformed dates, normalizes non-finite nowMs, and guards views and filters (#10601)', () => {
+    const items: MinutesLinkItem[] = [
+      // Claimed state: 'live' but expiresAt is in the past -> must fail closed as ended.
+      { id: LINK_1, state: 'live', createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-12-17T23:59:59.000Z', revokedAt: null, views: 0, firstViewedAt: '' },
+      // Claimed state: 'live' with V8 rollover date 2026-02-30 -> must fail closed as ended.
+      { id: LINK_2, state: 'live', createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-02-30T00:00:00Z', revokedAt: null, views: Number.NaN, firstViewedAt: null },
+      // Claimed state: 'live' with non-leap 2026-02-29 -> must fail closed as ended.
+      { id: LINK_3, state: 'live', createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-02-29T00:00:00Z', revokedAt: null, views: -2, firstViewedAt: null },
+      // Valid timezone-offset timestamp within 48h -> live + expiring_soon, valid views -> viewed.
+      { id: LINK_4, state: 'live', createdAt: '2026-12-01T00:00:00.000Z', expiresAt: '2026-12-19T07:00:00+07:00', revokedAt: null, views: 1, firstViewedAt: '2026-12-10T00:00:00Z' },
+    ];
+    expect(countMinutesLinks(items, NOW)).toEqual({
+      all: 4,
+      live: 1,
+      viewed: 1,
+      never_viewed: 1,
+      expiring_soon: 1,
+      ended: 3,
+    });
+    expect(filterMinutesLinks(items, 'live', NOW).map((i) => i.id)).toEqual([LINK_4]);
+    expect(filterMinutesLinks(items, 'expiring_soon', NOW).map((i) => i.id)).toEqual([LINK_4]);
+    expect(filterMinutesLinks(items, 'ended', NOW).map((i) => i.id)).toEqual([LINK_1, LINK_2, LINK_3]);
+    expect(filterMinutesLinks(items, 'never_viewed', NOW).map((i) => i.id)).toEqual([LINK_1]);
+    expect(filterMinutesLinks(items, 'viewed', NOW).map((i) => i.id)).toEqual([LINK_4]);
+    expect(filterMinutesLinks(items, 'unknown' as unknown as (typeof MINUTES_LINK_FILTERS)[number], NOW)).toEqual([]);
+
+    // Strict Gregorian check: valid leap day, year < 100 handling, invalid April 31, and invalid time/offset.
+    const calendarCases: MinutesLinkItem[] = [
+      { id: LINK_1, state: 'live', createdAt: '2024-01-01T00:00:00Z', expiresAt: '2024-02-29T12:00:00Z', revokedAt: null, views: 0, firstViewedAt: null },
+      { id: LINK_2, state: 'live', createdAt: '0050-01-01T00:00:00Z', expiresAt: '0050-02-28T12:00:00Z', revokedAt: null, views: 0, firstViewedAt: null },
+      { id: LINK_3, state: 'live', createdAt: '0050-01-01T00:00:00Z', expiresAt: '0050-02-29T12:00:00Z', revokedAt: null, views: 0, firstViewedAt: null },
+      { id: LINK_4, state: 'live', createdAt: '2026-01-01T00:00:00Z', expiresAt: '2026-04-31T00:00:00Z', revokedAt: null, views: 0, firstViewedAt: null },
+    ];
+    const year49 = Date.parse('0049-01-01T00:00:00.000Z');
+    expect(filterMinutesLinks(calendarCases, 'live', year49).map((i) => i.id)).toEqual([LINK_1, LINK_2]);
+    expect(filterMinutesLinks(calendarCases, 'ended', year49).map((i) => i.id)).toEqual([LINK_3, LINK_4]);
+
+    // Non-finite nowMs falls back to Date.now(); org links guard non-string query and canOpenMeeting views hiding.
+    const orgItems: OrgMinutesLinkItem[] = [
+      {
+        id: LINK_1,
+        meetingId: MEETING_1,
+        meetingTitle: 'Future link',
+        canOpenMeeting: true,
+        createdByName: 'Lan',
+        createdAt: '2026-12-01T00:00:00Z',
+        expiresAt: '2099-01-01T00:00:00Z',
+        views: Number.POSITIVE_INFINITY,
+        firstViewedAt: null,
+      },
+      {
+        id: LINK_2,
+        meetingId: MEETING_2,
+        meetingTitle: 'Hidden secret',
+        canOpenMeeting: false,
+        createdByName: 'Hung',
+        createdAt: '2020-01-01T00:00:00Z',
+        expiresAt: '2020-01-02T00:00:00Z',
+        views: 5,
+        firstViewedAt: '2020-01-01T01:00:00Z',
+      },
+    ];
+    expect(countMinutesLinks(orgItems, Number.NaN)).toEqual({
+      all: 2,
+      live: 1,
+      viewed: 0,
+      never_viewed: 0,
+      expiring_soon: 0,
+      ended: 1,
+    });
+    expect(filterOrgMinutesLinks(orgItems, 'live', null as unknown as string, Number.POSITIVE_INFINITY).map((i) => i.id)).toEqual([LINK_1]);
+    expect(filterOrgMinutesLinks(orgItems, 'unknown' as unknown as (typeof MINUTES_LINK_FILTERS)[number], 'lan', NOW)).toEqual([]);
+  });
+
+  it('rejects non-http(s), credentialed, whitespace, and malformed URLs in formatMinutesLinkInviteMessage (#10601)', () => {
+    const labels = { intro: 'Minutes link:', expiresLine: 'Expires soon' };
+    const badUrls = [
+      'javascript:alert(1)',
+      'java\u200Bscript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'mailto:user@example.test',
+      '//evil.example.test/-/minutes#tok',
+      'not a url',
+      'https://app.example.test/-/minutes#tok extra',
+      'https://app.example.test/-/minutes\n#tok',
+      'https://app.example.test/-/minutes\u2028#tok',
+      'https://user:pass@app.example.test/-/minutes#tok',
+      null as unknown as string,
+    ];
+    for (const url of badUrls) {
+      expect(formatMinutesLinkInviteMessage({ url, labels })).toBe('');
+    }
+    expect(formatMinutesLinkInviteMessage({ url: `http://localhost:3000/-/minutes#${TOKEN}`, labels })).toContain(
+      `http://localhost:3000/-/minutes#${TOKEN}`,
+    );
+  });
+
+  it('guards prototype-property lookups in segment summary/filter and Vy status copy (#10601)', () => {
+    const segments = [{ key: 'toString' }, { key: 'constructor' }, { key: 'valueOf' }, { key: 'summary' }];
+    const draft: Record<string, string> = { summary: 'Done' };
+    expect(summarizeVersionSegments(segments, draft, [])).toEqual({
+      total: 4,
+      filled: 1,
+      missing: 3,
+      refused: 0,
+      flagged: 0,
+      needsReview: 0,
+    });
+    expect(filterVersionSegments(segments, 'missing', draft, []).map((s) => s.key)).toEqual(['toString', 'constructor', 'valueOf']);
+    expect(filterVersionSegments(segments, 'unknown' as unknown as (typeof VERSION_SEGMENT_FILTERS)[number], draft, [])).toEqual([]);
+
+    const ownProtoDraft = Object.assign(Object.create(null) as Record<string, string>, { constructor: 'Own value' });
+    expect(summarizeVersionSegments([{ key: 'constructor' }], ownProtoDraft, []).filled).toBe(1);
+
+    const weirdVyItems = [
+      { itemId: ITEM_1, title: 'Check prototype', status: 'toString' as unknown as 'confirmed', quote: null, address: null, conversationId: null, repliedAt: null },
+      { itemId: ITEM_2, title: 'Check constructor', status: 'constructor' as unknown as 'no_word', quote: null, address: null, conversationId: null, repliedAt: null },
+      { itemId: ITEM_3, title: 'Real no word', status: 'no_word' as const, quote: null, address: null, conversationId: null, repliedAt: null },
+    ];
+    expect(countFollowupVyItems(weirdVyItems)).toEqual({ all: 3, confirmed: 0, disputed: 0, no_word: 1 });
+    const copy = formatFollowupVyStatusCopy(weirdVyItems, {
+      heading: 'Check',
+      draftLabel: 'Draft',
+      statusLabels: { confirmed: 'Confirmed', disputed: 'Disputed', no_word: 'No word' },
+    });
+    expect(copy).toContain('- Check prototype');
+    expect(copy).toContain('- Check constructor');
+    expect(copy).toContain('- [No word] Real no word');
+    expect(copy).not.toContain('function toString');
+    expect(copy).not.toContain('native code');
+  });
+
+  it('treats blank repliedAt as awaiting and deduplicates awaiting emails case-insensitively (#10601)', () => {
+    const recipients: FollowupReplies['recipients'] = [
+      { address: 'lan@example.test', repliedAt: '2026-12-10T09:00:00.000Z', conversationId: THREAD_1 },
+      { address: 'Minh@Example.test', repliedAt: '', conversationId: null },
+      { address: 'minh@example.test', repliedAt: '   ', conversationId: null },
+      { address: 'MINH\u200B@EXAMPLE.TEST', repliedAt: null, conversationId: null },
+      { address: 'hoa@example.test', repliedAt: null, conversationId: null },
+    ];
+    expect(countFollowupRecipients(recipients)).toEqual({ all: 5, replied: 1, awaiting: 4 });
+    expect(filterFollowupRecipients(recipients, 'replied').map((r) => r.address)).toEqual(['lan@example.test']);
+    expect(filterFollowupRecipients(recipients, 'awaiting')).toHaveLength(4);
+    expect(filterFollowupRecipients(recipients, 'unknown' as unknown as (typeof FOLLOWUP_RECIPIENT_FILTERS)[number])).toEqual([]);
+    expect(formatFollowupAwaitingCopy(recipients, { heading: 'Awaiting:', status: 'No reply' })).toBe(
+      'Awaiting:\n- Minh@Example.test (No reply)\n- hoa@example.test (No reply)',
+    );
+  });
+
+  it('enforces finite integer bounds in computeZaloBudget for NaN, Infinity, negative, and fractional inputs (#10601)', () => {
+    expect(computeZaloBudget(Number.NaN, 100)).toEqual({ length: 0, max: 100, remaining: 100, percent: 0, tone: 'ok' });
+    expect(computeZaloBudget(Number.NEGATIVE_INFINITY, 100)).toEqual({ length: 0, max: 100, remaining: 100, percent: 0, tone: 'ok' });
+    expect(computeZaloBudget(-12, 100)).toEqual({ length: 0, max: 100, remaining: 100, percent: 0, tone: 'ok' });
+    expect(computeZaloBudget(Number.POSITIVE_INFINITY, 100)).toEqual({ length: 101, max: 100, remaining: -1, percent: 100, tone: 'over' });
+    expect(computeZaloBudget(85.9, 100.8)).toEqual({ length: 85, max: 100, remaining: 15, percent: 85, tone: 'near' });
+    expect(computeZaloBudget(10, Number.NaN)).toEqual({
+      length: 10,
+      max: MEETING_ZALO_DRAFT_MAX,
+      remaining: MEETING_ZALO_DRAFT_MAX - 10,
+      percent: Math.min(100, Math.round((10 / MEETING_ZALO_DRAFT_MAX) * 100)),
+      tone: 'ok',
+    });
+    expect(computeZaloBudget(10, Number.POSITIVE_INFINITY).max).toBe(MEETING_ZALO_DRAFT_MAX);
+    expect(computeZaloBudget(10, 0).max).toBe(MEETING_ZALO_DRAFT_MAX);
+    expect(computeZaloBudget(10, -5).max).toBe(MEETING_ZALO_DRAFT_MAX);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -57,6 +57,14 @@ import {
   type ReviewLaborComplianceOptions,
 } from './labor-coworker.ts';
 import {
+  askAttendancePayBrief,
+  createHrAttendancePayBriefGenerator,
+  type AskAttendancePayBriefOptions,
+  type HrAttendancePayBriefGenerator,
+  type HrAttendancePayBriefInput,
+  type HrAttendancePayBriefOutcome,
+} from './hr-attendance-pay-coworker.ts';
+import {
   createCvExtractGenerator,
   createRecruitingBriefGenerator,
   proposeCvCandidateDraft,
@@ -221,6 +229,14 @@ import {
   type ProjectPortalDocReminderGenerator,
 } from './project-portal-doc-reminder.ts';
 import {
+  createProjectClientDeliveryBriefGenerator,
+  generateProjectClientDeliveryBrief,
+  type GenerateProjectClientDeliveryBriefOptions,
+  type ProjectClientDeliveryBriefGenerator,
+  type ProjectClientDeliveryBriefInput,
+  type ProjectClientDeliveryBriefOutput,
+} from './project-client-delivery-brief.ts';
+import {
   createProjectScheduleAssistGenerator,
   projectScheduleRiskAssist,
   type ProjectScheduleAssistGenerator,
@@ -299,6 +315,22 @@ import {
   type RunProjectExpenseCostAuditOptions,
 } from './project-expense-cost-audit.ts';
 import {
+  createProjectTimeBillingAuditGenerator,
+  runProjectTimeBillingAudit,
+  type ProjectTimeBillingAuditAgentInput,
+  type ProjectTimeBillingAuditAgentOutput,
+  type ProjectTimeBillingAuditGenerator,
+  type RunProjectTimeBillingAuditOptions,
+} from './project-time-billing-audit.ts';
+import {
+  createProjectChangeOrderDraftGenerator,
+  runProjectChangeOrderDraft,
+  type ProjectChangeOrderDraftAgentInput,
+  type ProjectChangeOrderDraftAgentOutput,
+  type ProjectChangeOrderDraftGenerator,
+  type RunProjectChangeOrderDraftOptions,
+} from './project-change-order-draft.ts';
+import {
   createProjectCrmKickoffPlanGenerator,
   runProjectCrmKickoffPlan,
   type ProjectCrmKickoffPlanAgentInput,
@@ -306,6 +338,14 @@ import {
   type ProjectCrmKickoffPlanGenerator,
   type RunProjectCrmKickoffPlanOptions,
 } from './project-crm-kickoff.ts';
+import {
+  createProjectMessengerThreadActionsGenerator,
+  runProjectMessengerThreadActions,
+  type ProjectMessengerThreadActionsAgentInput,
+  type ProjectMessengerThreadActionsAgentOutput,
+  type ProjectMessengerThreadActionsGenerator,
+  type RunProjectMessengerThreadActionsOptions,
+} from './project-messenger-thread-actions.ts';
 import {
   createProjectCashGapBriefGenerator,
   runProjectCashGapBrief,
@@ -1314,7 +1354,11 @@ export class InboxReader {
   private readonly generateProjectBulkTriageSuggest: ProjectBulkTriageGenerator;
   private readonly generateProjectSopAdvisor: ProjectSopAdvisorGenerator;
   private readonly generateProjectExpenseCostAudit: ProjectExpenseCostAuditGenerator;
+  private readonly generateProjectTimeBillingAudit: ProjectTimeBillingAuditGenerator;
+  private readonly generateProjectChangeOrderDraft: ProjectChangeOrderDraftGenerator;
   private readonly generateProjectCrmKickoffPlan: ProjectCrmKickoffPlanGenerator;
+  private readonly generateProjectMessengerThreadActions: ProjectMessengerThreadActionsGenerator;
+  private readonly generateProjectClientDeliveryBrief: ProjectClientDeliveryBriefGenerator;
   private readonly generateLaborCheck: LaborComplianceGenerator;
   private readonly generateRecruitingBrief: RecruitingBriefGenerator;
   private readonly generateAttendanceAnomalies: AttendanceAnomalyGenerator;
@@ -1357,6 +1401,7 @@ export class InboxReader {
   private readonly generateHrSelfPayslipVarianceExplain: HrSelfPayslipVarianceGenerator;
   private readonly generateHrPayrollCloseAudit: HrPayrollCloseAuditGenerator;
   private readonly generateHrTeamManagerCoverageAdvise: HrTeamManagerCoverageAdviseGenerator;
+  private readonly generateHrAttendancePayBrief: HrAttendancePayBriefGenerator;
   private readonly generateHrC12Summary: HrC12SummaryGenerator;
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly payroll: PayrollCoworker;
@@ -1375,7 +1420,7 @@ export class InboxReader {
   private readonly askBooks: AskBooksCoworker;
 
   // The generators replace the model calls in tests; by default both go to the deployment's OpenAI-compatible endpoint, through the AI meter.
-  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; reminderDraft?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; companyDossier?: CompanyDossierGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; monthEndSummary?: MonthEndSummaryGenerator; taxCalendarBrief?: TaxCalendarBriefGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; budgetAlert?: BudgetAlertGenerator; recurringSalesBrief?: RecurringSalesBriefGenerator; documentRequestAssist?: DocumentRequestAssistGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockCosting?: StockCostingGenerator; stockTransferSuggest?: StockTransferSuggestGenerator; stockExpiryAlert?: StockExpiryAlertGenerator; marketplaceStockAnomaly?: MarketplaceStockAnomalyGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectTriageIntakeAssist?: ProjectTriageIntakeAssistGenerator; projectIntakeReplyDraft?: ProjectIntakeReplyDraftGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectAutomationRuleDraft?: ProjectAutomationRuleDraftGenerator; projectAutomationVySuggest?: ProjectAutomationVySuggestGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; projectGoalCheckinDraft?: ProjectGoalCheckinGenerator; projectCustomFieldSchema?: ProjectCustomFieldSchemaGenerator; projectCustomFieldFill?: ProjectCustomFieldFillGenerator; projectMetaFieldSchema?: ProjectMetaFieldSchemaGenerator; projectCommsThreadDigest?: ProjectCommsThreadDigestGenerator; projectCommsDecisionNoteDraft?: ProjectCommsDecisionNoteGenerator; projectCommsBlockerSummary?: ProjectCommsBlockerSummaryGenerator; projectPortalFeedbackDigest?: ProjectPortalFeedbackDigestGenerator; projectPortalReplyDraft?: ProjectPortalReplyDraftGenerator; projectPortalDocReminderDraft?: ProjectPortalDocReminderGenerator; projectScheduleRiskAssist?: ProjectScheduleAssistGenerator; projectBudgetHealthBrief?: ProjectBudgetHealthGenerator; projectPortfolioExecutiveBrief?: ProjectPortfolioBriefGenerator; projectOkrRiskBrief?: ProjectOkrRiskBriefGenerator; projectCashGapBrief?: ProjectCashGapBriefGenerator; projectRetainerAdvisor?: ProjectRetainerAdvisorGenerator; teamworkMobileDailyBrief?: TeamworkMobileDailyBriefGenerator; projectHandoverClientSummary?: ProjectClientHandoverGenerator; projectHandoverRetroDraft?: ProjectInternalRetroGenerator; projectBulkTriageSuggest?: ProjectBulkTriageGenerator; projectSopAdvisor?: ProjectSopAdvisorGenerator; projectExpenseCostAudit?: ProjectExpenseCostAuditGenerator; projectCrmKickoffPlan?: ProjectCrmKickoffPlanGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrEmployeeDocumentChecklistSummary?: HrEmployeeDocChecklistGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; hrApprovalTriage?: HrApprovalTriageGenerator; hrReviewDraft?: HrReviewDraftGenerator; hrCandidateEmailDraft?: HrCandidateEmailDraftGenerator; hrCandidateScreenDraft?: HrCandidateScreenGenerator; hrC12Summary?: HrC12SummaryGenerator; hrPitFinalizationSummary?: HrPitFinalizationGenerator; hrContractorPayoutCheck?: HrContractorCheckGenerator; hrPreboardingReadiness?: HrPreboardingReadinessGenerator; hrShiftScheduleCheck?: HrShiftScheduleCheckGenerator; hrTimesheetFreezeCheck?: HrTimesheetFreezeCheckGenerator; hrPayrollVarianceDigest?: HrPayrollVarianceDigestGenerator; hrPayrollGlReconcileExplain?: HrPayrollGlReconcileGenerator; hrPayrollPitAnnualExplain?: HrPayrollPitAnnualGenerator; hrPayrollBhxhReconcileExplain?: HrPayrollBhxhReconcileGenerator; hrOffboardingExplain?: HrOffboardingExplainGenerator; hrContractConversionAudit?: HrContractConversionAuditGenerator; enrichmentPrioritize?: EnrichmentPrioritizeGenerator | undefined; enrichmentSignature?: EnrichmentSignatureGenerator | undefined; pipelineInsights?: PipelineInsightsGenerator | undefined; hrSelfPayslipVarianceExplain?: HrSelfPayslipVarianceGenerator; hrPayrollCloseAudit?: HrPayrollCloseAuditGenerator; hrTeamManagerCoverageAdvise?: HrTeamManagerCoverageAdviseGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
+  constructor(config: AiConfig, generators: { intents?: IntentGenerator; rank?: RankGenerator; companyRank?: CompanyRankGenerator; reminder?: ReminderGenerator; reminderDraft?: ReminderGenerator; followup?: FollowupGenerator; meetingReminder?: MeetingReminderGenerator; crmFollowup?: CrmFollowupGenerator; meetingBrief?: MeetingBriefGenerator; meetingResearch?: MeetingResearchGenerator; contactProfile?: ContactProfileGenerator | undefined; companyDossier?: CompanyDossierGenerator | undefined; taskTitle?: ConversationTaskTitleGenerator | undefined; overview?: OverviewGenerator; monthClose?: MonthCloseGenerator; monthEndSummary?: MonthEndSummaryGenerator; taxCalendarBrief?: TaxCalendarBriefGenerator; yearEnd?: YearEndGenerator; householdQtt?: HouseholdQttGenerator; vatWorking?: VatWorkingGenerator; cashForecast?: CashForecastGenerator; budgetAlert?: BudgetAlertGenerator; recurringSalesBrief?: RecurringSalesBriefGenerator; documentRequestAssist?: DocumentRequestAssistGenerator; vatLate?: VatLateGenerator; payrollMatch?: PayrollMatchGenerator; signDepositMatch?: SignDepositMatchGenerator; einvoiceReason?: EInvoiceReasonGenerator; einvoiceRate?: EInvoiceRateGenerator; marketplaceLine?: MarketplaceLineGenerator; supplierPayableLine?: SupplierPayableLineGenerator; misaCheckLine?: MisaCheckLineGenerator; misaAmisBlockerNotes?: MisaAmisBlockerNotesGenerator; marketplaceFeeNotes?: MarketplaceFeeNotesGenerator; marketplaceProposalNote?: MarketplaceProposalNoteGenerator; originalDifferenceNote?: OriginalDifferenceNoteGenerator; marketplaceColumns?: MarketplaceColumnsGenerator; bankCandidatesLine?: BankCandidatesLineGenerator; bankLineAccount?: BankLineAccountGenerator; stockSurplus?: StockSurplusGenerator; stockCosting?: StockCostingGenerator; stockTransferSuggest?: StockTransferSuggestGenerator; stockExpiryAlert?: StockExpiryAlertGenerator; marketplaceStockAnomaly?: MarketplaceStockAnomalyGenerator; stockMatch?: StockMatchGenerator; reorder?: ReorderGenerator; einvoiceDraft?: EInvoiceDraftGenerator; quoteLines?: QuoteLinesGenerator; projectWeeklyStatus?: ProjectWeeklyStatusGenerator; projectCycleSummary?: ProjectCycleSummaryGenerator; roadmapDedupe?: RoadmapDedupeGenerator; roadmapChangelogDraft?: RoadmapChangelogDraftGenerator; portalStatusDraft?: PortalStatusDraftGenerator; meetingPortalUpdateDraft?: MeetingPortalUpdateDraftGenerator; roadmapSignalMatch?: RoadmapSignalMatchGenerator; projectTriageAssist?: ProjectTriageAssistGenerator; projectTriageIntakeAssist?: ProjectTriageIntakeAssistGenerator; projectIntakeReplyDraft?: ProjectIntakeReplyDraftGenerator; projectIssueTriageSuggest?: ProjectIssueTriageGenerator; projectAutomationRuleDraft?: ProjectAutomationRuleDraftGenerator; projectAutomationVySuggest?: ProjectAutomationVySuggestGenerator; projectGithubPrSummary?: ProjectGithubPrSummaryGenerator; projectGithubIssueMatch?: ProjectGithubIssueMatchGenerator; projectWorkloadRebalanceAssist?: ProjectWorkloadRebalanceAssistGenerator; projectDeliveryInsights?: ProjectDeliveryInsightsGenerator; projectGoalCheckinDraft?: ProjectGoalCheckinGenerator; projectCustomFieldSchema?: ProjectCustomFieldSchemaGenerator; projectCustomFieldFill?: ProjectCustomFieldFillGenerator; projectMetaFieldSchema?: ProjectMetaFieldSchemaGenerator; projectCommsThreadDigest?: ProjectCommsThreadDigestGenerator; projectCommsDecisionNoteDraft?: ProjectCommsDecisionNoteGenerator; projectCommsBlockerSummary?: ProjectCommsBlockerSummaryGenerator; projectPortalFeedbackDigest?: ProjectPortalFeedbackDigestGenerator; projectPortalReplyDraft?: ProjectPortalReplyDraftGenerator; projectPortalDocReminderDraft?: ProjectPortalDocReminderGenerator; projectClientDeliveryBrief?: ProjectClientDeliveryBriefGenerator; projectScheduleRiskAssist?: ProjectScheduleAssistGenerator; projectBudgetHealthBrief?: ProjectBudgetHealthGenerator; projectPortfolioExecutiveBrief?: ProjectPortfolioBriefGenerator; projectOkrRiskBrief?: ProjectOkrRiskBriefGenerator; projectCashGapBrief?: ProjectCashGapBriefGenerator; projectRetainerAdvisor?: ProjectRetainerAdvisorGenerator; teamworkMobileDailyBrief?: TeamworkMobileDailyBriefGenerator; projectHandoverClientSummary?: ProjectClientHandoverGenerator; projectHandoverRetroDraft?: ProjectInternalRetroGenerator; projectBulkTriageSuggest?: ProjectBulkTriageGenerator; projectSopAdvisor?: ProjectSopAdvisorGenerator; projectExpenseCostAudit?: ProjectExpenseCostAuditGenerator; projectTimeBillingAudit?: ProjectTimeBillingAuditGenerator; projectChangeOrderDraft?: ProjectChangeOrderDraftGenerator; projectCrmKickoffPlan?: ProjectCrmKickoffPlanGenerator; projectMessengerThreadActions?: ProjectMessengerThreadActionsGenerator; laborCheck?: LaborComplianceGenerator; recruitingBrief?: RecruitingBriefGenerator; attendanceAnomalies?: AttendanceAnomalyGenerator; cvExtract?: CvExtractGenerator; hrProbationSummary?: HrProbationSummaryGenerator; hrRequestDraft?: HrSelfRequestDraftGenerator; hrPolicyQa?: HrSelfPolicyQaGenerator; hrAddendumCheck?: HrAddendumCheckGenerator; hrOkrCheckinDraft?: HrOkrCheckinDraftGenerator; shiftCoverageSuggest?: ShiftCoverageGenerator; hrExecutiveDigest?: ExecutiveDigestGenerator; absenceCoverageSummary?: AbsenceCoverageGenerator; receiptOcr?: HrReceiptOcrGenerator; hrRaiseImpactSummary?: RaiseImpactGenerator; hrJdDraft?: HrJdDraftGenerator; hrScorecardSummary?: HrScorecardSummaryGenerator; hrOneOnOneSummary?: HrOneOnOneSummaryGenerator; hrPulseSummary?: HrPulseSummaryGenerator; hrPayslipDeliverySummary?: HrPayslipDeliveryGenerator; hrSalaryAdvanceSummary?: HrSalaryAdvanceSummaryGenerator; hrAssetClearanceSummary?: HrAssetClearanceGenerator; hrCertificateComplianceSummary?: HrCertComplianceGenerator; hrEmployeeDocumentChecklistSummary?: HrEmployeeDocChecklistGenerator; hrRecognitionDisciplineSummary?: HrRecognitionDisciplineGenerator; hrApprovalTriage?: HrApprovalTriageGenerator; hrReviewDraft?: HrReviewDraftGenerator; hrCandidateEmailDraft?: HrCandidateEmailDraftGenerator; hrCandidateScreenDraft?: HrCandidateScreenGenerator; hrC12Summary?: HrC12SummaryGenerator; hrPitFinalizationSummary?: HrPitFinalizationGenerator; hrContractorPayoutCheck?: HrContractorCheckGenerator; hrPreboardingReadiness?: HrPreboardingReadinessGenerator; hrShiftScheduleCheck?: HrShiftScheduleCheckGenerator; hrTimesheetFreezeCheck?: HrTimesheetFreezeCheckGenerator; hrPayrollVarianceDigest?: HrPayrollVarianceDigestGenerator; hrPayrollGlReconcileExplain?: HrPayrollGlReconcileGenerator; hrPayrollPitAnnualExplain?: HrPayrollPitAnnualGenerator; hrPayrollBhxhReconcileExplain?: HrPayrollBhxhReconcileGenerator; hrOffboardingExplain?: HrOffboardingExplainGenerator; hrContractConversionAudit?: HrContractConversionAuditGenerator; enrichmentPrioritize?: EnrichmentPrioritizeGenerator | undefined; enrichmentSignature?: EnrichmentSignatureGenerator | undefined; pipelineInsights?: PipelineInsightsGenerator | undefined; hrSelfPayslipVarianceExplain?: HrSelfPayslipVarianceGenerator; hrPayrollCloseAudit?: HrPayrollCloseAuditGenerator; hrTeamManagerCoverageAdvise?: HrTeamManagerCoverageAdviseGenerator; hrAttendancePayBrief?: HrAttendancePayBriefGenerator; signAcceptanceDraft?: SignAcceptanceDraftGenerator; payroll?: ConstructorParameters<typeof PayrollCoworker>[1] } = {}) {
     this.payroll = new PayrollCoworker(config, generators.payroll);
     this.expenseVariance = new ExpenseVarianceCoworker(config);
     this.unusualEntries = new UnusualEntriesCoworker(config);
@@ -1413,6 +1458,8 @@ export class InboxReader {
       generators.projectPortalReplyDraft ?? createProjectPortalReplyDraftGenerator(config);
     this.generateProjectPortalDocReminderDraft =
       generators.projectPortalDocReminderDraft ?? createProjectPortalDocReminderGenerator(config);
+    this.generateProjectClientDeliveryBrief =
+      generators.projectClientDeliveryBrief ?? createProjectClientDeliveryBriefGenerator(config);
     this.generateProjectScheduleRiskAssist =
       generators.projectScheduleRiskAssist ?? createProjectScheduleAssistGenerator(config);
     this.generateProjectBudgetHealthBrief = generators.projectBudgetHealthBrief ?? createProjectBudgetHealthGenerator(config);
@@ -1430,8 +1477,15 @@ export class InboxReader {
     this.generateProjectSopAdvisor = generators.projectSopAdvisor ?? createProjectSopAdvisorGenerator(config);
     this.generateProjectExpenseCostAudit =
       generators.projectExpenseCostAudit ?? createProjectExpenseCostAuditGenerator(config);
+    this.generateProjectTimeBillingAudit =
+      generators.projectTimeBillingAudit ?? createProjectTimeBillingAuditGenerator(config);
+    this.generateProjectChangeOrderDraft =
+      generators.projectChangeOrderDraft ?? createProjectChangeOrderDraftGenerator(config);
     this.generateProjectCrmKickoffPlan =
       generators.projectCrmKickoffPlan ?? createProjectCrmKickoffPlanGenerator(config);
+    this.generateProjectMessengerThreadActions =
+      generators.projectMessengerThreadActions ??
+      createProjectMessengerThreadActionsGenerator(config);
     this.generateProjectTriageIntakeAssist =
       generators.projectTriageIntakeAssist ?? createProjectTriageIntakeAssistGenerator(config);
     this.generateProjectIntakeReplyDraft =
@@ -1491,6 +1545,8 @@ export class InboxReader {
       generators.hrPayrollCloseAudit ?? createHrPayrollCloseAuditGenerator(config);
     this.generateHrTeamManagerCoverageAdvise =
       generators.hrTeamManagerCoverageAdvise ?? createHrTeamManagerCoverageAdviseGenerator(config);
+    this.generateHrAttendancePayBrief =
+      generators.hrAttendancePayBrief ?? createHrAttendancePayBriefGenerator(config);
     this.generateHrC12Summary = generators.hrC12Summary ?? createHrC12SummaryGenerator(config);
     this.generateSignAcceptanceDraft = generators.signAcceptanceDraft ?? createSignAcceptanceDraftGenerator(config);
     const timeoutMs = config.timeoutMs ?? 60_000;
@@ -2378,6 +2434,15 @@ export class InboxReader {
       generate: this.generateProjectPortalDocReminderDraft,
     });
   }
+  projectClientDeliveryBrief(
+    input: ProjectClientDeliveryBriefInput,
+    options?: Omit<GenerateProjectClientDeliveryBriefOptions, 'generate'>,
+  ): Promise<ProjectClientDeliveryBriefOutput> {
+    return generateProjectClientDeliveryBrief(input, {
+      ...options,
+      generate: this.generateProjectClientDeliveryBrief,
+    });
+  }
   projectScheduleRiskAssist(
     input: ProjectScheduleAssistInput,
     options?: Omit<ProjectScheduleRiskAssistOptions, 'generate'>,
@@ -2456,11 +2521,38 @@ export class InboxReader {
       generate: this.generateProjectExpenseCostAudit,
     });
   }
+  projectTimeBillingAudit(
+    input: ProjectTimeBillingAuditAgentInput,
+    options?: Omit<RunProjectTimeBillingAuditOptions, 'generate'>,
+  ): Promise<ProjectTimeBillingAuditAgentOutput> {
+    return runProjectTimeBillingAudit(input, {
+      ...options,
+      generate: this.generateProjectTimeBillingAudit,
+    });
+  }
+  projectChangeOrderDraft(
+    input: ProjectChangeOrderDraftAgentInput,
+    options?: Omit<RunProjectChangeOrderDraftOptions, 'generate'>,
+  ): Promise<ProjectChangeOrderDraftAgentOutput> {
+    return runProjectChangeOrderDraft(input, {
+      ...options,
+      generate: this.generateProjectChangeOrderDraft,
+    });
+  }
   projectCrmKickoffPlan(
     input: ProjectCrmKickoffPlanAgentInput,
     options?: Omit<RunProjectCrmKickoffPlanOptions, 'generate'>,
   ): Promise<ProjectCrmKickoffPlanAgentOutput> {
     return runProjectCrmKickoffPlan(input, { ...options, generate: this.generateProjectCrmKickoffPlan });
+  }
+  projectMessengerThreadActions(
+    input: ProjectMessengerThreadActionsAgentInput,
+    options?: Omit<RunProjectMessengerThreadActionsOptions, 'generate'>,
+  ): Promise<ProjectMessengerThreadActionsAgentOutput> {
+    return runProjectMessengerThreadActions(input, {
+      ...options,
+      generate: this.generateProjectMessengerThreadActions,
+    });
   }
   projectCashGapBrief(
     input: ProjectCashGapBriefInput,
@@ -2745,6 +2837,15 @@ export class InboxReader {
     return adviseTeamManagerCoverageWithLy(input, {
       ...options,
       generate: this.generateHrTeamManagerCoverageAdvise,
+    });
+  }
+  hrAttendancePayBrief(
+    input: HrAttendancePayBriefInput,
+    options?: Omit<AskAttendancePayBriefOptions, 'generate'>,
+  ): Promise<HrAttendancePayBriefOutcome> {
+    return askAttendancePayBrief(input, {
+      ...options,
+      generate: this.generateHrAttendancePayBrief,
     });
   }
   signAcceptanceDraft(request: SignAcceptanceDraftRequest, onUsage?: (usage: AiUsage) => void): Promise<SignAcceptanceDraftOutcome> {

@@ -923,3 +923,33 @@ export const hrManifest = defineModule({
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.
   ...MODULE_SCREENS.hr,
 });
+
+// Shared write-column list for `ludy_hr.payroll_branch_allocation` (defined in the leaf manifest
+// module so `payroll-run.ts`, `attendance-pay.ts`, and `branch-payroll-cost.ts` never hit a
+// circular ESM top-level TDZ when registering command writes).
+export const BRANCH_ALLOCATION_WRITE_COLUMNS = [
+  'id',
+  'legal_entity_id',
+  'run_id',
+  'month',
+  'work_location_id',
+  'employee_count',
+  'gross_vnd',
+  'employer_bhxh_vnd',
+  'employer_bhyt_vnd',
+  'employer_bhtn_vnd',
+  'employer_union_vnd',
+  'overtime_vnd',
+  'attendance_bonus_vnd',
+  'per_day_allowance_vnd',
+  'net_vnd',
+  'employer_cost_vnd',
+  'floater_hours_lent',
+  'floater_hours_borrowed',
+  'floater_cost_lent_vnd',
+  'floater_cost_borrowed_vnd',
+  'allocation_method',
+  'computed_at',
+  'frozen_at',
+  'updated_at',
+] as const;

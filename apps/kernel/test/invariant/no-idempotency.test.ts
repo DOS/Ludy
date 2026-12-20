@@ -88,7 +88,12 @@ interface PendingNoIdempotency {
 }
 // #9888 (Wave 5B-1): finance.balance_confirmation.create and finance.balance_confirmation.link_rotate graduated to active list below.
 // #10094 (Stage 38B S38B-1): hr.kiosk.device.pair and hr.kiosk.device.rotateToken graduated to active list below.
-const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {};
+const PENDING_NO_IDEMPOTENCY_COMMANDS: Readonly<Record<string, PendingNoIdempotency>> = {
+  'notes.notebook_share_link.create': {
+    reason: '#10619 (Wave 34D Slice 1: returns one-time raw multi-page Wiki capability token that is hashed before storage and must never be cached in command_idempotency, mirroring notes.share_link.create)',
+    expires: '2027-02-28',
+  },
+};
 
 // What is wrong between the commands that declare noIdempotency and the two lists, one line each.
 function noIdempotencyListProblems(

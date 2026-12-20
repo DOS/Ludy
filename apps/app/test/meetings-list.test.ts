@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { MeetingListItem, MeetingSummary } from '@ludy/kernel-contract';
 import {
   EMPTY_MEETING_FILTER,
+  buildMeetingsFilterUrl,
+  buildMeetingsTabUrl,
   countActiveMeetingFilters,
   entityChoicesOf,
   filterAndSortMeetings,
@@ -11,6 +13,13 @@ import {
   hasLabel,
   labelChoicesOf,
   labelsByMeetingOf,
+  meetingDateRangeBounds,
+  parseMeetingsFilterUrl,
+  parseMeetingsTab,
+  sliceMeetingRowBadges,
+  type MeetingListFilter,
+  type MeetingSort,
+  type MeetingsTab,
 } from '../src/lib/meetings-list.ts';
 
 function meeting(over: Partial<MeetingSummary> = {}): MeetingSummary {
@@ -280,5 +289,135 @@ describe('meetings-list helpers (#4477)', () => {
     expect(formatMeetingDuration(90, labels)).toBe('1 min');
     expect(formatMeetingDuration(3600, labels)).toBe('1 h');
     expect(formatMeetingDuration(5400, labels)).toBe('1 h 30 min');
+  });
+});
+
+describe('meetings-list hardening (#10517)', () => {
+  const NOW = new Date('2026-11-20T05:00:00.000Z');
+
+  it('falls back to the real clock on an invalid now and returns null for an unknown range', () => {
+    expect(() => meetingDateRangeBounds('7d', new Date(Number.NaN))).not.toThrow();
+    expect(meetingDateRangeBounds('7d', new Date(Number.NaN))).not.toBeNull();
+    expect(meetingDateRangeBounds('bogus' as never, NOW)).toBeNull();
+    expect(meetingDateRangeBounds('7d', NOW)).toEqual({ from: '2026-11-14', to: '2026-11-20' });
+    expect(() => filterAndSortMeetings([meeting()], { ...EMPTY_MEETING_FILTER, dateRange: '30d' }, 'started_desc', new Map(), undefined, { now: new Date('x') })).not.toThrow();
+  });
+
+  it('uses createdAt when startedAt is an invalid timestamp', () => {
+    const bad = meeting({ id: '00000000-0000-4000-8000-000000000009', startedAt: 'invalid', createdAt: '2026-11-19T02:00:00.000Z' });
+    const empty = meeting({ id: '00000000-0000-4000-8000-000000000008', startedAt: '', createdAt: '2026-11-18T02:00:00.000Z' });
+    const ok = meeting({ id: '00000000-0000-4000-8000-000000000007', startedAt: '2026-11-20T02:00:00.000Z' });
+    expect(filterAndSortMeetings([bad, ok, empty], { ...EMPTY_MEETING_FILTER, dateRange: '7d' }, 'started_desc', new Map(), undefined, { now: NOW }).map((m) => m.id)).toEqual([
+      ok.id,
+      bad.id,
+      empty.id,
+    ]);
+  });
+
+  it('strips C1 and bidi controls from the search and never splits a surrogate pair', () => {
+    const parsed = parseMeetingsFilterUrl(`?q=${encodeURIComponent('a\u0085b\u202Ec\u2066d\u200Fe\u061Cf')}`);
+    expect(parsed.filter.search).toBe('abcdef');
+    const astral = '😀'.repeat(250);
+    const cut = parseMeetingsFilterUrl(`?q=${encodeURIComponent(astral)}`).filter.search;
+    expect(Array.from(cut)).toHaveLength(200);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut)).toBe(false);
+    const url = buildMeetingsFilterUrl({ pathname: '/meetings' }, { filter: { ...EMPTY_MEETING_FILTER, search: 'x\uD800y\u202Ez' }, sort: 'started_desc' });
+    expect(new URLSearchParams(url.split('?')[1]).get('q')).toBe('xyz');
+  });
+
+  it('writes only allowlisted filter and sort values to the URL', () => {
+    const corrupted = {
+      ...EMPTY_MEETING_FILTER,
+      status: 'hacked',
+      visibility: 'everyone',
+      media: 'smell',
+      platform: 'javascript:',
+      dateRange: '999d',
+    } as unknown as MeetingListFilter;
+    expect(buildMeetingsFilterUrl({ pathname: '/meetings', search: '?keep=1' }, { filter: corrupted, sort: 'nope' as unknown as MeetingSort })).toBe('/meetings?keep=1');
+    const good = buildMeetingsFilterUrl(
+      { pathname: '/meetings' },
+      { filter: { ...EMPTY_MEETING_FILTER, status: 'ready', media: 'video', dateRange: '30d' }, sort: 'title_asc' },
+    );
+    expect(parseMeetingsFilterUrl(good.slice(good.indexOf('?')))).toEqual({
+      filter: { ...EMPTY_MEETING_FILTER, status: 'ready', media: 'video', dateRange: '30d' },
+      sort: 'title_asc',
+    });
+  });
+
+  it('falls back to a valid legacy tab and validates the tab and path it writes', () => {
+    expect(parseMeetingsTab('?meetingsTab=invalid&tab=decisions')).toBe('decisions');
+    expect(parseMeetingsTab('?meetingsTab=%20actions%20')).toBe('actions');
+    expect(parseMeetingsTab('?meetingsTab=today&tab=decisions')).toBe('today');
+    expect(parseMeetingsTab('?meetingsTab=x&tab=y')).toBe('recorded');
+    expect(buildMeetingsTabUrl({ pathname: '/meetings', search: '?tab=x&a=1' }, 'bogus' as unknown as MeetingsTab)).toBe('/meetings?a=1');
+    expect(buildMeetingsTabUrl({ pathname: '//evil.example/meetings' }, 'today')).toBe('/evil.example/meetings?meetingsTab=today');
+  });
+
+  it('matches mixed-case UUIDs for mine, entity filters and the server match set', () => {
+    const USER = '11111111-1111-4111-8111-11111111aaaa';
+    const PARTY = '00000000-0000-4000-8000-0000000000ab';
+    const rows: MeetingListItem[] = [
+      { ...meeting({ id: '00000000-0000-4000-8000-00000000000A', recorderUserId: USER.toUpperCase() }), labels: [], links: [{ kind: 'party', id: PARTY.toUpperCase(), name: 'Hoa Sen' }] },
+      { ...meeting({ id: '00000000-0000-4000-8000-00000000000b', recorderUserId: '22222222-2222-4222-8222-222222222222' }), labels: [], links: [] },
+    ];
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, mineOnly: true }, 'started_desc', new Map(), undefined, { currentUserId: USER }).map((m) => m.id)).toEqual([rows[0]!.id]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, partyId: PARTY }, 'started_desc').map((m) => m.id)).toEqual([rows[0]!.id]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, partyId: PARTY }, 'started_desc', new Map(), new Set([rows[0]!.id.toLowerCase()])).map((m) => m.id)).toEqual([rows[0]!.id]);
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, mineOnly: true }, 'started_desc', new Map(), undefined, { currentUserId: '' })).toEqual([]);
+  });
+
+  it('matches an NFD Vietnamese title against an NFC query', () => {
+    const nfd = meeting({ title: 'Họp khách hàng'.normalize('NFD') });
+    expect(filterAndSortMeetings([nfd], { ...EMPTY_MEETING_FILTER, search: 'khách hàng'.normalize('NFC') }, 'started_desc')).toHaveLength(1);
+  });
+
+  it('counts a label once per meeting whatever its case, and skips unknown or blank entity links', () => {
+    const rows: MeetingListItem[] = [
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000001' }), labels: ['Khách', 'khách'], links: [] },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000002' }), labels: ['KHÁCH'], links: [] },
+    ];
+    expect(labelChoicesOf(rows)).toEqual([{ label: 'Khách', count: 2 }]);
+    expect(hasLabel(labelsByMeetingOf(rows), rows[0]!.id, '   ')).toBe(false);
+
+    const PARTY = '00000000-0000-4000-8000-0000000000a1';
+    const linked: MeetingListItem[] = [
+      {
+        ...meeting({ id: '00000000-0000-4000-8000-000000000001' }),
+        labels: [],
+        links: [
+          { kind: 'party', id: PARTY, name: 'Hoa Sen' },
+          { kind: 'party', id: PARTY.toUpperCase(), name: 'Hoa Sen' },
+          { kind: 'vendor', id: '00000000-0000-4000-8000-0000000000c1', name: 'Lạ' } as never,
+          { kind: 'deal', id: '  ', name: 'Trống' },
+          { kind: 'project', id: '00000000-0000-4000-8000-0000000000b1', name: '   ' },
+        ],
+      },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000002' }), labels: [], links: [{ kind: 'party', id: PARTY.toUpperCase(), name: 'Hoa Sen' }] },
+    ];
+    expect(entityChoicesOf(linked)).toEqual({ parties: [{ id: PARTY, name: 'Hoa Sen', count: 2 }], deals: [], projects: [] });
+  });
+
+  it('freezes the default filter', () => {
+    expect(Object.isFrozen(EMPTY_MEETING_FILTER)).toBe(true);
+  });
+
+  it('rejects a NaN open-action count and sorts non-finite lengths last', () => {
+    const rows = [
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000001', lengthSeconds: Number.NaN }), openActionCount: Number.NaN },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000002', lengthSeconds: 60 }), openActionCount: 1 },
+      { ...meeting({ id: '00000000-0000-4000-8000-000000000003', lengthSeconds: Number.NEGATIVE_INFINITY }), openActionCount: 0 },
+    ];
+    expect(filterAndSortMeetings(rows, { ...EMPTY_MEETING_FILTER, hasOpenActions: true }, 'started_desc').map((m) => m.id)).toEqual([rows[1]!.id]);
+    expect(filterAndSortMeetings(rows, EMPTY_MEETING_FILTER, 'duration_desc').map((m) => m.id)).toEqual([rows[1]!.id, rows[0]!.id, rows[2]!.id]);
+  });
+
+  it('never yields a NaN badge overflow and formats an undefined duration as empty', () => {
+    expect(sliceMeetingRowBadges([1, 2, 3, 4], Number.NaN)).toEqual({ visible: [1, 2], overflow: [3, 4], overflowCount: 2 });
+    expect(sliceMeetingRowBadges([1, 2, 3], Number.POSITIVE_INFINITY)).toEqual({ visible: [1, 2, 3], overflow: [], overflowCount: 0 });
+    expect(sliceMeetingRowBadges([1, 2], Number.NEGATIVE_INFINITY)).toEqual({ visible: [], overflow: [1, 2], overflowCount: 2 });
+    const labels = { hours: () => 'h', hoursMinutes: () => 'hm', minutes: () => 'm', seconds: () => 's', empty: '-' };
+    expect(formatMeetingDuration(undefined, labels)).toBe('-');
+    expect(formatMeetingDuration(Number.NaN, labels)).toBe('-');
   });
 });

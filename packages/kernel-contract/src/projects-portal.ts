@@ -5,6 +5,11 @@
 // optional email OTP verification, opt-in tainted client feedback, and published status updates.
 import { z } from 'zod';
 import {
+  PROJECT_CHANGE_ORDER_PORTAL_LIMIT,
+  zProjectPortalPublicChangeOrder,
+  type ProjectPortalPublicChangeOrder,
+} from './projects-change-orders.ts';
+import {
   PROJECT_CUSTOM_FIELDS_MAX,
   zProjectPortalPublicCustomField,
   type ProjectPortalPublicCustomField,
@@ -618,6 +623,7 @@ export interface ProjectPortalPublicViewOpen {
   intakeForm?: ProjectPortalEmbeddedIntakeForm | null | undefined;
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
   documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
+  changeOrders?: ProjectPortalPublicChangeOrder[] | undefined;
 }
 
 export interface ProjectPortalPublicViewOpenInput {
@@ -636,6 +642,7 @@ export interface ProjectPortalPublicViewOpenInput {
   intakeForm?: ProjectPortalEmbeddedIntakeFormInput | null | undefined;
   esignAcceptance?: ProjectPortalPublicEsignAcceptance | null | undefined;
   documentRequests?: ProjectPortalPublicDocumentRequest[] | undefined;
+  changeOrders?: ProjectPortalPublicChangeOrder[] | undefined;
 }
 
 export const zProjectPortalPublicViewOpen: z.ZodType<
@@ -657,6 +664,10 @@ export const zProjectPortalPublicViewOpen: z.ZodType<
   intakeForm: zProjectPortalEmbeddedIntakeForm.nullable().optional(),
   esignAcceptance: zProjectPortalPublicEsignAcceptance.nullable().optional(),
   documentRequests: z.array(zProjectPortalPublicDocumentRequest).max(PROJECT_PORTAL_DOC_REQUESTS_MAX).optional(),
+  changeOrders: z
+    .array(zProjectPortalPublicChangeOrder)
+    .max(PROJECT_CHANGE_ORDER_PORTAL_LIMIT)
+    .optional(),
 });
 
 export type ProjectPortalPublicView = ProjectPortalPublicViewOtpRequired | ProjectPortalPublicViewOpen;

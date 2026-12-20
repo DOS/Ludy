@@ -275,4 +275,133 @@ suite('suggesting the minutes template (#4772)', () => {
     });
   });
 
+  describe('hardening (#10541)', () => {
+    const audioUsedAt = async (meetingId: string) =>
+      (await sqlAdmin<{ audio_used_at: Date | null }>(`SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2`, [orgId, meetingId])).rows[0]?.audio_used_at ?? null;
+    const insertSegment = (meetingId: string, stage: 'draft' | 'published', text: string, startSeconds = 0) =>
+      sqlAdmin(
+        `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, start_seconds, end_seconds, speaker_label, text, stage)
+         VALUES ($1, $2, $3, $4, $5, 'Hà', $6, $7)`,
+        [orgId, randomUUID(), meetingId, startSeconds, startSeconds + 5, text, stage],
+      );
+
+    it('enforces deterministic ctx.now retention expiry at Vietnam midnight on current and previous series meetings', async () => {
+      const seriesId = randomUUID();
+      const olderValid = await seedMeeting('recorder', { seriesId, template: 'briefing', startedAt: '2026-11-01T03:00:00Z' });
+      const newerExpiring = await seedMeeting('recorder', { seriesId, template: 'supplier', startedAt: '2026-11-08T03:00:00Z' });
+      const current = await seedMeeting('recorder', { seriesId, startedAt: '2026-11-15T03:00:00Z' });
+
+      await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = DATE '2026-12-30' WHERE org_id = $1 AND id = $2`, [orgId, olderValid]);
+      await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = DATE '2026-12-09' WHERE org_id = $1 AND id = $2`, [orgId, newerExpiring]);
+      await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = DATE '2026-12-10' WHERE org_id = $1 AND id = $2`, [orgId, current]);
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        // 2026-12-08T16:30:00Z = 2026-12-08 23:30 VN -> newerExpiring (2026-12-09) is still valid.
+        vi.setSystemTime(new Date('2026-12-08T16:30:00Z'));
+        expect(await suggest('recorder', current)).toEqual({ meetingId: current, state: 'suggested', template: 'supplier', reasons: ['series'] });
+
+        // 2026-12-08T17:30:00Z = 2026-12-09 00:30 VN -> newerExpiring expired; falls back to olderValid ('briefing').
+        vi.setSystemTime(new Date('2026-12-08T17:30:00Z'));
+        expect(await suggest('recorder', current)).toEqual({ meetingId: current, state: 'suggested', template: 'briefing', reasons: ['series'] });
+
+        // 2026-12-09T17:30:00Z = 2026-12-10 00:30 VN -> current meeting itself expired across suggest, status, and start.
+        vi.setSystemTime(new Date('2026-12-09T17:30:00Z'));
+        expect(await refuses(suggest('recorder', current))).toBe('MEETING_NOT_FOUND');
+        expect(
+          await refuses(runtime.query('meetings.template_suggest.status', { meetingId: current }, { actor: asUser('recorder'), orgId })),
+        ).toBe('MEETING_NOT_FOUND');
+        expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: current }))).toBe('MEETING_NOT_FOUND');
+        expect(await audioUsedAt(current)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('enforces stage-aware non-blank transcript checks without FOR SHARE on published segments', async () => {
+      // 1. Blank-only draft -> not_applicable in suggest and TRANSCRIPT_EMPTY in start, without marking audio_used_at.
+      const blankDraft = await seedMeeting('recorder', { title: 'Họp', transcript: false });
+      await insertSegment(blankDraft, 'draft', '   \t\u00a0\uFEFF\n ');
+      expect(await suggest('recorder', blankDraft)).toEqual({ meetingId: blankDraft, state: 'not_applicable', template: null, reasons: [] });
+      expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: blankDraft }))).toBe('TRANSCRIPT_EMPTY');
+      expect(await audioUsedAt(blankDraft)).toBeNull();
+
+      // 2. Blank-only draft masks non-blank published lines (readingStage === 'draft').
+      const masked = await seedMeeting('recorder', { title: 'Họp giao ban', transcript: false });
+      await insertSegment(masked, 'published', 'Nội dung đã xuất bản.');
+      await insertSegment(masked, 'draft', ' \t\n ');
+      expect(await suggest('recorder', masked)).toEqual({ meetingId: masked, state: 'not_applicable', template: null, reasons: [] });
+      expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: masked }))).toBe('TRANSCRIPT_EMPTY');
+      expect(await audioUsedAt(masked)).toBeNull();
+
+      // 3. Published-only non-blank transcript works for both code suggest and Vy start (proving no FOR SHARE on published segments).
+      const publishedSuggest = await seedMeeting('recorder', { title: 'Họp giao ban', transcript: false });
+      await insertSegment(publishedSuggest, 'published', 'Nội dung họp giao ban.');
+      expect(await suggest('recorder', publishedSuggest)).toEqual({ meetingId: publishedSuggest, state: 'suggested', template: 'briefing', reasons: ['title'] });
+
+      const publishedStart = await seedMeeting('recorder', { title: 'Họp', transcript: false });
+      await insertSegment(publishedStart, 'published', 'Nội dung đã xuất bản để Vy đọc.');
+      const started = await exec<{ meetingId: string; runId: string }>('recorder', 'meetings.template_suggest.start', { meetingId: publishedStart });
+      expect(started.meetingId).toBe(publishedStart);
+      expect(await audioUsedAt(publishedStart)).not.toBeNull();
+      await exec('recorder', 'kernel.member_vy.result.store', {
+        runId: started.runId,
+        outcome: { status: 'ready', body: JSON.stringify({ v: 1, suggested: 0, dropped: 0 }) },
+      });
+    });
+
+    it('enforces vyReason fail-closed and recorder-only checks on direct template_suggest.start before markAudioUsed, while code suggest works 100% with AI off', async () => {
+      const unknownMeeting = await seedMeeting('recorder', { title: 'Họp' });
+      const titleMeeting = await seedMeeting('recorder', { title: 'Họp gi\u200Bao \u202Eban\u202C tuần' });
+
+      // Attendee cannot read -> 404; attendee as reader -> 403 FORBIDDEN (checked BEFORE FOR SHARE), audio_used_at stays null.
+      expect(await refuses(exec('attendee', 'meetings.template_suggest.start', { meetingId: unknownMeeting }))).toBe('MEETING_NOT_FOUND');
+      await sqlAdmin(`INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)`, [orgId, randomUUID(), unknownMeeting, users.attendee]);
+      expect(await refuses(exec('attendee', 'meetings.template_suggest.start', { meetingId: unknownMeeting }))).toBe('FORBIDDEN');
+      expect(await audioUsedAt(unknownMeeting)).toBeNull();
+
+      // 1. Summary off -> SUMMARY_OFF (422), audio_used_at stays null; code suggest still works 100% with AI off.
+      setSummaryEnabled(false);
+      try {
+        expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: unknownMeeting }))).toBe('SUMMARY_OFF');
+        expect(await audioUsedAt(unknownMeeting)).toBeNull();
+        expect(await suggest('recorder', titleMeeting)).toEqual({ meetingId: titleMeeting, state: 'suggested', template: 'briefing', reasons: ['title'] });
+      } finally {
+        setSummaryEnabled(true);
+      }
+
+      // 2. vy.use denied -> VY_NOT_ALLOWED (403), audio_used_at stays null; code suggest still works.
+      await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false });
+      try {
+        expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: unknownMeeting }))).toBe('VY_NOT_ALLOWED');
+        expect(await audioUsedAt(unknownMeeting)).toBeNull();
+        expect(await suggest('recorder', titleMeeting)).toEqual({ meetingId: titleMeeting, state: 'suggested', template: 'briefing', reasons: ['title'] });
+      } finally {
+        await exec('owner', 'kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null });
+      }
+
+      // 3. Kill switch active -> AI_BUDGET_EXHAUSTED (422), audio_used_at stays null.
+      await sqlAdmin(`INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by) VALUES ($1, 'module', 'meetings', $2)`, [orgId, users.owner]);
+      try {
+        expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: unknownMeeting }))).toBe('AI_BUDGET_EXHAUSTED');
+        expect(await audioUsedAt(unknownMeeting)).toBeNull();
+      } finally {
+        await sqlAdmin(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgId, users.owner]);
+      }
+
+      // 4. Budget exhausted -> AI_BUDGET_EXHAUSTED (422), audio_used_at stays null.
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.budget_policy (org_id, scope, target, monthly_limit, warn_percent, hard_stop, updated_by)
+         VALUES ($1, 'org', '*', 0, 80, true, $2)`,
+        [orgId, users.owner],
+      );
+      try {
+        expect(await refuses(exec('recorder', 'meetings.template_suggest.start', { meetingId: unknownMeeting }))).toBe('AI_BUDGET_EXHAUSTED');
+        expect(await audioUsedAt(unknownMeeting)).toBeNull();
+      } finally {
+        await sqlAdmin(`DELETE FROM ludy_kernel.budget_policy WHERE org_id = $1 AND scope = 'org' AND target = '*'`, [orgId]);
+      }
+    });
+  });
+
 });

@@ -10,7 +10,9 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import {
+  SHARE_CHECK_LINES_MAX,
   SHARE_CHECK_SKIPPED_MAX,
+  shareCheckFlat,
   shareCheckLines,
   zMeetingRef,
   zShareCheckFacts,
@@ -21,19 +23,107 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay } from './retention.ts';
+import { ROLES, lockMeeting, userOf } from './transcript.ts';
 
 const SHARE_CHECK_FEATURE = 'meetings.share_check';
 
+/** Maximum published action_item rows fetched per share-check read (lines cap + skipped cap + 1 truncation sentinel). */
+export const SHARE_CHECK_ACTION_ITEMS_LIMIT = SHARE_CHECK_LINES_MAX + SHARE_CHECK_SKIPPED_MAX + 1;
+
+export interface ShareCheckActionItemRow {
+  title: string;
+  flagged: boolean;
+}
+
+export interface ShareCheckMeeting {
+  id: string;
+  recorder_user_id: string;
+  language: 'vi' | 'en';
+}
+
 type Published = { kind: 'not_published' } | ({ kind: 'ok'; language: 'vi' | 'en' } & Pick<ShareCheckFacts, 'lines' | 'skipped' | 'more'>);
 
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const recorderOnly = () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check the minutes before sharing them');
+
+// CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime,
+// so honor ctx.now whenever present and fall back to new Date() otherwise.
+export function clockNow(ctx: { now?: Date }): Date {
+  return 'now' in ctx && ctx.now instanceof Date ? ctx.now : new Date();
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the share-check DomainError code and HTTP status (fail closed). */
+export function assertShareCheckVyAllowed(reason: Awaited<ReturnType<typeof vyReason>>): void {
+  if (reason === null) return;
+  if (reason === 'off') throw new DomainError('SHARE_CHECK_OFF', 422, 'Vy checking the minutes before sharing is turned off for this workspace');
+  if (reason === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+  if (reason === 'paused' || reason === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+  throw new DomainError('SHARE_CHECK_OFF', 422, 'Vy checking the minutes before sharing is turned off for this workspace');
+}
+
+/**
+ * Pure aggregation over published summary, decisions, and bounded action-item rows.
+ * Counts only non-blank flagged titles via `shareCheckFlat` so control/zero-width/bidi-only titles do not
+ * falsely inflate `skipped`, saturates `skipped` at `SHARE_CHECK_SKIPPED_MAX`, and propagates `more: true`
+ * whenever either `shareCheckLines` truncates lines or the action-item query hits `SHARE_CHECK_ACTION_ITEMS_LIMIT`.
+ */
+export function buildShareCheckPayload(
+  summary: string,
+  decisions: readonly string[],
+  rows: readonly ShareCheckActionItemRow[],
+): Pick<ShareCheckFacts, 'lines' | 'skipped' | 'more'> {
+  const truncated = rows.length >= SHARE_CHECK_ACTION_ITEMS_LIMIT;
+  // An item flagged contact_in_title is counted and kept out, whatever the rule of today says of its title.
+  let flagged = 0;
+  const items: string[] = [];
+  for (const row of rows) {
+    if (row.flagged) {
+      if (shareCheckFlat(row.title) !== '') flagged += 1;
+    } else {
+      items.push(row.title);
+    }
+  }
+  const built = shareCheckLines({ summary, decisions, items });
+  return {
+    lines: built.lines,
+    skipped: Math.min(built.skipped + flagged, SHARE_CHECK_SKIPPED_MAX),
+    more: built.more || truncated,
+  };
+}
+
+// Loads the meeting metadata needed by share-check in one query (id, recorder_user_id, language, text_retention_date),
+// failing closed with 404 MEETING_NOT_FOUND when unreadable, deleted, or past its text retention date relative to ctx.now.
+export async function readShareCheckMeeting(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date },
+  meetingId: string,
+): Promise<ShareCheckMeeting> {
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', 'language', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(clockNow(ctx)))) {
+    throw notFound();
+  }
+  return {
+    id: meeting.id,
+    recorder_user_id: meeting.recorder_user_id,
+    language: meeting.language === 'en' ? 'en' : 'vi',
+  };
+}
+
 // The published minutes of one meeting as the numbered lines Vy would read, read as the caller. The recorder gate is the caller's: this only reads.
-async function readPublished(ctx: CommandContext | QueryContext, meetingId: string): Promise<Published> {
+async function readPublished(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  meeting: Pick<ShareCheckMeeting, 'id' | 'language'>,
+): Promise<Published> {
   const result = await ctx.trx
     .selectFrom('ludy_meetings.meeting_result')
     .select(['summary', 'decisions'])
     .where('org_id', '=', ctx.orgId)
-    .where('meeting_id', '=', meetingId)
+    .where('meeting_id', '=', meeting.id)
     .where('stage', '=', 'published')
     .executeTakeFirst();
   if (!result) return { kind: 'not_published' };
@@ -42,38 +132,22 @@ async function readPublished(ctx: CommandContext | QueryContext, meetingId: stri
     .selectFrom('ludy_meetings.action_item')
     .select(['title', sql<boolean>`pg_catalog.jsonb_exists(flags, 'contact_in_title')`.as('flagged')])
     .where('org_id', '=', ctx.orgId)
-    .where('meeting_id', '=', meetingId)
+    .where('meeting_id', '=', meeting.id)
     .where('stage', '=', 'published')
     .orderBy('transcript_seconds')
     .orderBy('created_at')
     .orderBy('id')
+    .limit(SHARE_CHECK_ACTION_ITEMS_LIMIT)
     .execute();
-  // An item flagged contact_in_title is counted and kept out, whatever the rule of today says of its title.
-  const flagged = rows.filter((row) => row.flagged && row.title.trim() !== '').length;
-  const built = shareCheckLines({ summary: result.summary, decisions, items: rows.filter((row) => !row.flagged).map((row) => row.title) });
-  const meeting = await ctx.trx
-    .selectFrom('ludy_meetings.meeting')
-    .select('language')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', meetingId)
-    .executeTakeFirstOrThrow();
-  return { kind: 'ok', language: meeting.language === 'en' ? 'en' : 'vi', lines: built.lines, skipped: Math.min(built.skipped + flagged, SHARE_CHECK_SKIPPED_MAX), more: built.more };
+  const payload = buildShareCheckPayload(result.summary, decisions, rows);
+  return { kind: 'ok', language: meeting.language, ...payload };
 }
 
 const notReady = (meetingId: string, reason: 'not_published' | 'empty' | 'not_recorder'): ShareCheckStatus =>
   zShareCheckStatus.parse({ meetingId, ready: false, notReadyReason: reason, lines: 0, skipped: 0, more: false, available: false, reason: null, estimate: null });
 
-// Whether the caller is the recorder of a meeting they can read (404 when they cannot read it at all).
-async function isRecorder(ctx: CommandContext | QueryContext, meetingId: string): Promise<boolean> {
-  const userId = userOf(ctx.actor);
-  const meeting = await openMeeting(ctx.trx, ctx.orgId, meetingId);
-  return meeting.recorder_user_id === userId;
-}
-
-const recorderOnly = () => new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can check the minutes before sharing them');
-
 /** The button: only the recorder gets a ready answer. The expected cost is added by the API route, which knows the price. */
-const shareCheckStatus = defineQuery({
+export const shareCheckStatus = defineQuery({
   name: 'meetings.share_check.status',
   input: zMeetingRef,
   access: ROLES,
@@ -81,8 +155,10 @@ const shareCheckStatus = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<ShareCheckStatus> => {
-    if (!(await isRecorder(ctx, input.meetingId))) return notReady(input.meetingId, 'not_recorder');
-    const data = await readPublished(ctx, input.meetingId);
+    const userId = userOf(ctx.actor);
+    const meeting = await readShareCheckMeeting(ctx, input.meetingId);
+    if (meeting.recorder_user_id !== userId) return notReady(input.meetingId, 'not_recorder');
+    const data = await readPublished(ctx, meeting);
     if (data.kind !== 'ok') return notReady(input.meetingId, data.kind);
     if (data.lines.length === 0) return notReady(input.meetingId, 'empty');
     const vy = await vyReason(ctx);
@@ -102,7 +178,7 @@ const shareCheckStatus = defineQuery({
 });
 
 /** Route-only query returning the numbered published lines for the check prompt (never a transcript line, a draft, a note or the meeting title). Recorder only. */
-const shareCheckFacts = defineQuery({
+export const shareCheckFacts = defineQuery({
   name: 'meetings.share_check.facts',
   input: zMeetingRef,
   access: ROLES,
@@ -110,15 +186,18 @@ const shareCheckFacts = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<ShareCheckFacts> => {
-    if (!(await isRecorder(ctx, input.meetingId))) throw recorderOnly();
-    const data = await readPublished(ctx, input.meetingId);
+    const userId = userOf(ctx.actor);
+    const meeting = await readShareCheckMeeting(ctx, input.meetingId);
+    if (meeting.recorder_user_id !== userId) throw recorderOnly();
+    assertShareCheckVyAllowed(await vyReason(ctx));
+    const data = await readPublished(ctx, meeting);
     if (data.kind === 'not_published') throw new DomainError('SHARE_CHECK_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
     return zShareCheckFacts.parse({ meetingId: input.meetingId, language: data.language, lines: data.lines, skipped: data.skipped, more: data.more });
   },
 });
 
 /** Starts the recorder's own ephemeral Vy run under meetings.share_check after enforcing every gate. The audit row holds ids only. */
-const shareCheckStart = defineCommand({
+export const shareCheckStart = defineCommand({
   name: 'meetings.share_check.start',
   input: zMeetingRef,
   risk: 'R1',
@@ -126,15 +205,28 @@ const shareCheckStart = defineCommand({
   access: ROLES,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
-    if (!(await isRecorder(ctx, input.meetingId))) throw recorderOnly();
-    const data = await readPublished(ctx, input.meetingId);
+    const userId = userOf(ctx.actor);
+    const preMeeting = await readShareCheckMeeting(ctx, input.meetingId);
+    if (preMeeting.recorder_user_id !== userId) throw recorderOnly();
+    try {
+      await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'MEETING_NOT_FOUND') {
+        // FOR NO KEY UPDATE evaluates meeting_update RLS (recorder_user_id = ctx_user_id()).
+        // Distinguish a concurrent recorder transfer on a still-readable, unexpired meeting (403)
+        // from concurrent deletion or retention expiry (404).
+        const readable = await readShareCheckMeeting(ctx, input.meetingId);
+        if (readable.recorder_user_id !== userId) throw recorderOnly();
+      }
+      throw error;
+    }
+    const meeting = await readShareCheckMeeting(ctx, input.meetingId);
+    if (meeting.recorder_user_id !== userId) throw recorderOnly();
+    const data = await readPublished(ctx, meeting);
     if (data.kind === 'not_published') throw new DomainError('SHARE_CHECK_NOT_PUBLISHED', 422, 'Meeting minutes are not published yet');
     // Nothing left to read after the contact rule: no run is opened (the status says so too).
     if (data.lines.length === 0) throw new DomainError('SHARE_CHECK_EMPTY', 422, 'There is nothing to check in these minutes');
-    const vy = await vyReason(ctx);
-    if (vy === 'off') throw new DomainError('SHARE_CHECK_OFF', 422, 'Vy checking the minutes before sharing is turned off for this workspace');
-    if (vy === 'forbidden') throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
-    if (vy === 'paused' || vy === 'budget') throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    assertShareCheckVyAllowed(await vyReason(ctx));
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', {
       feature: SHARE_CHECK_FEATURE,
       subjectType: SHARE_CHECK_FEATURE,

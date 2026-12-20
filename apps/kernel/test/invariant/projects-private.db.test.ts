@@ -573,6 +573,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'project_automation_rule',
           'project_automation_run',
           'project_calendar_feed',
+          'project_change_order',
           'project_column',
           'project_comms_channel',
           'project_comms_message',
