@@ -243,13 +243,20 @@ export function DealsPage() {
   const nextCount = useNextStepCount();
   const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
   // The first member to open the screen in an org with no pipeline gets the default stages.
-  const setup = useMutation(orpc.crm.pipeline.setup.mutationOptions({ onSuccess: (data) => {
+  const setup = useMutation(
+    orpc.crm.pipeline.setup.mutationOptions({
+      onSuccess: async (data) => {
         queryClient.setQueryData(orpc.crm.pipeline.stages.queryKey({ input: {} }), data);
+        // Cancel any in-flight board/list fetch that raced with pipeline setup so it refetches the newly created columns.
+        await queryClient.cancelQueries({ queryKey: orpc.crm.deals.board.key() });
+        await queryClient.cancelQueries({ queryKey: orpc.crm.deals.list.key() });
         refreshDeals();
       },
-    }));
+    }),
+  );
   const { mutate: setupStages } = setup;
   const needsSetup = canEdit && stages.data?.length === 0;
+  const pipelineReady = (!needsSetup || setup.isError) && !setup.isPending;
   useEffect(() => {
     if (needsSetup) setupStages({});
   }, [needsSetup, setupStages]);
@@ -352,7 +359,7 @@ export function DealsPage() {
   });
   const hygieneByParty = useMemo(() => indexHygieneBatch(hygieneBatch.data), [hygieneBatch.data]);
   // An org with no deal sees one action, the empty state's: the header's "Thêm deal" waits until there is a deal (#3647). The board's answer is the one DealBoard reads.
-  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: view === 'board' || view === 'reports' || stagesOpen });
+  const plainBoard = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: {} }), enabled: pipelineReady && (view === 'board' || view === 'reports' || stagesOpen) });
   const dealCountsByStage = useMemo(() => {
     if (!plainBoard.data) return undefined;
     const counts = new Map<string, number>();
@@ -364,7 +371,7 @@ export function DealsPage() {
   }, [plainBoard.data]);
   const noDeals =
     view === 'board'
-      ? !filtered && !plainBoard.error && isEmptyBoard(plainBoard.data)
+      ? !filtered && !plainBoard.error && (!pipelineReady || isEmptyBoard(plainBoard.data))
       : view === 'list' && !filtered && !deals.isPending && !stages.isPending && !deals.error && !stages.error && rows.length === 0;
   // Snapshot unfiltered list rows for list-view KPIs so mobile/list view does not fire an extra crm.deals.board query.
   const [unfilteredRows, setUnfilteredRows] = useState<Deal[] | null>(null);
@@ -582,6 +589,7 @@ export function DealsPage() {
           )}
           {view === 'board' ? (
             <DealBoard
+              enabled={pipelineReady}
               members={members}
               canEdit={canEdit}
               onAdd={(stageId) => setCreateDialog({ open: true, ...(stageId ? { initialStageId: stageId } : {}) })}
