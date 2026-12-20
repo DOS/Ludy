@@ -213,8 +213,8 @@ const OTHER_CURRENCIES_RE: Record<ProjectEsignHandoffCurrencyInput, RegExp> = {
 };
 
 const POSTFIX_MONEY_RE =
-  /([+-])?\s*(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong)(?![\p{L}\p{N}]))/giu;
-const PREFIX_MONEY_RE = /([+-])?\s*[€$£¥₫]\s*([+-])?\s*(\d+(?:[.,]\d+)*)/gu;
+  /(?:([+-])\s*)?(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong)(?![\p{L}\p{N}]))/giu;
+const PREFIX_MONEY_RE = /(?:([+-])\s*)?[€$£¥₫]\s*(?:([+-])\s*)?(\d+(?:[.,]\d+)*)/gu;
 const BARE_SIGNED_NUMBER_RE = /([+-])?\s*(\d+(?:[.,]\d+)*)/gu;
 const SCALED_MONEY_UNIT_RE =
   /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)*\s*(?:tỷ|ty|tỉ|ti|triệu|trieu|nghìn|ngàn|nghin|ngan|million|billion|thousand|tr|mn|bn|k)(?![\p{L}\p{N}])/iu;
@@ -241,18 +241,20 @@ const EARLIER_METRIC_SPAN_RE =
 const FOLLOWUP_CLAUSE_CONJUNCTION_RE =
   /(?<![a-z])(?:va|and|with|voi|while|nhung|but)(?![a-z])/g;
 const FOLLOWUP_RATIO_RE =
-  /(?<![a-z0-9/-])(\d+)\s*(?:\/|\s+(?:of|out\s+of|trong\s+so|tren)\s+)\s*(\d+)(?![a-z0-9/-])/g;
+  /(?<![a-z0-9/-])(\d+)(?:\s*\/\s*|\s+(?:of|out\s+of|trong\s+so|tren)\s+)(\d+)(?![a-z0-9/-])/g;
 const FOLLOWUP_STANDALONE_INT_RE = /(?<![a-z0-9/-])(?<!\d[.,])(\d+)(?![a-z0-9/-])(?![.,]\d)/g;
 const FOLLOWUP_DATE_PREFIX_RE =
   /(?:ngay|date|expires?\s+on|han\s+ky(?:\s+den)?(?:\s+ngay)?|deadline|until|by)\s*$/i;
 const FOLLOWUP_DAY_UNIT_AFTER_RE = /^\s*(?:days?|ngay)(?![a-z])/i;
 const FOLLOWUP_WAITING_CUE_RE =
   /(?<![a-z])(?:wait(?:ing|ed)?|await(?:ing|ed)?|overdue|pending\s+for|cho\s+ky|da\s+cho|cho\s+duyet)(?![a-z])/i;
+const FOLLOWUP_NEGATED_SIGNED_RE =
+  /(?<![a-z])(?:not|hasn['’]?t|haven['’]?t)\s+(?:yet\s+)?(?:signed|completed\s+sign(?:ing|atures?))(?![a-z])/g;
 const FOLLOWUP_PENDING_CUE_RE =
   /(?<![a-z])(?:pending|remaining|unsigned|uncompleted|incomplete|left\s+to\s+sign|still\s+to\s+sign|yet\s+to\s+sign|not\s+(?:yet\s+)?signed|have\s+not\s+signed|has\s+not\s+signed|awaiting\s+signature|waiting\s+to\s+sign|outstanding|con\s+lai|con\s+thieu|chua\s+ky|chua\s+hoan\s+tat|dang\s+cho|cho\s+ky|cho\s+hoan\s+tat|can\s+ky)(?![a-z])/i;
 const FOLLOWUP_PENDING_CON_BEFORE_RE = /(?<![a-z])con(?:\s+(?:lai|thieu))?\s*$/i;
 const FOLLOWUP_SIGNED_CUE_RE =
-  /(?<![a-z])(?:signed|have\s+signed|has\s+signed|completed\s+sign(?:ing|atures?)|already\s+signed|da\s+ky|da\s+hoan\s+tat(?:\s+ky)?|hoan\s+tat\s+ky)(?![a-z])/i;
+  /(?<![a-z])(?:signed|have\s+signed|has\s+signed|completed\s+sign(?:ing|atures?)|already\s+signed|da\s+ky|da\s+hoan\s+tat(?:\s+ky)?)(?![a-z])/i;
 const FOLLOWUP_TOTAL_CUE_RE = /(?<![a-z])(?:total(?:\s+of)?|tong(?:\s+so)?)(?![a-z])/i;
 const FOLLOWUP_SIGNER_NOUN_RE =
   /(?<![a-z])(?:signers?|signatures?|parties|recipients?|ben(?:\s+ky)?|nguoi(?:\s+ky)?|chu\s+ky)(?![a-z])/i;
@@ -427,6 +429,10 @@ function stripVerifiedMoneySpans(
     if (offset > 0 && /[\p{L}\p{N}_]/u.test(full[offset - 1]!)) {
       return match;
     }
+    const endOffset = offset + match.length;
+    if (endOffset < full.length && /[\p{L}\p{N}_]/u.test(full[endOffset]!)) {
+      return match;
+    }
     if (!allowedMoneyForms.has(rawNumber)) return match;
     if (!currencyRe.test(match) || otherCurrencyRe.test(match)) return match;
     return ' ';
@@ -528,18 +534,27 @@ function resolveHandoverCounts(h: ProjectEsignHandoverDraftInput): {
   return { totalMs, completedMs, totalDel, approvedDel };
 }
 
+function stripNeutralParentheticals(folded: string): string {
+  return folded.replace(/\([^()]{1,40}\)/g, (group) => {
+    if (
+      SCHEDULE_INCREASE_DIRECTION_CUE_RE.test(group) ||
+      SCHEDULE_DECREASE_DIRECTION_CUE_RE.test(group)
+    ) {
+      return group;
+    }
+    return ' ';
+  });
+}
+
 function extractAddendumLocalBefore(text: string, matchIndex: number): string {
-  const windowStart = Math.max(0, matchIndex - 48);
-  const beforeSlice = text.slice(windowStart, matchIndex);
-  const lastBreak = Math.max(
-    beforeSlice.lastIndexOf(','),
-    beforeSlice.lastIndexOf(';'),
-    beforeSlice.lastIndexOf('.'),
-    beforeSlice.lastIndexOf('\n'),
-    beforeSlice.lastIndexOf('('),
-    beforeSlice.lastIndexOf(')'),
-  );
-  let local = foldDiacritics(lastBreak >= 0 ? beforeSlice.slice(lastBreak + 1) : beforeSlice);
+  const windowStart = Math.max(0, matchIndex - 56);
+  const foldedSlice = stripNeutralParentheticals(foldDiacritics(text.slice(windowStart, matchIndex)));
+  const breakMatches = [...foldedSlice.matchAll(/[,;\n]|(?<!\d)\.(?!\d)/g)];
+  const lastBreak = breakMatches.at(-1);
+  let local =
+    lastBreak && lastBreak.index !== undefined
+      ? foldedSlice.slice(lastBreak.index + lastBreak[0].length)
+      : foldedSlice;
   const conjMatches = [...local.matchAll(CLAUSE_CONJUNCTION_RE)];
   const lastConj = conjMatches.at(-1);
   if (lastConj && lastConj.index !== undefined) {
@@ -555,10 +570,13 @@ function extractAddendumLocalBefore(text: string, matchIndex: number): string {
 }
 
 function extractAddendumLocalAfter(text: string, endIndex: number): string {
-  const rawAfter = foldDiacritics(text.slice(endIndex, Math.min(text.length, endIndex + 48)));
-  const stopMatch = /[,;.\n)]|(?<![a-z])(?:va|and|nhung|but|while|dong\s+thoi|cung\s+nhu)(?![a-z])/.exec(
-    rawAfter,
+  const rawAfter = stripNeutralParentheticals(
+    foldDiacritics(text.slice(endIndex, Math.min(text.length, endIndex + 56))),
   );
+  const stopMatch =
+    /[,;\n]|(?<!\d)\.(?!\d)|(?<![a-z])(?:va|and|nhung|but|while|dong\s+thoi|cung\s+nhu)(?![a-z])/.exec(
+      rawAfter,
+    );
   let local = stopMatch ? rawAfter.slice(0, stopMatch.index) : rawAfter;
   // If another numeric delta follows immediately after a direction cue (e.g. "10 gio giam 2 ngay"),
   // trim the trailing pre-cue belonging to that next number instead of attributing it to this span.
@@ -765,12 +783,17 @@ function verifyAddendumMoneyContext(
   return true;
 }
 
+function normalizeFollowupNegations(text: string): string {
+  return text.replace(FOLLOWUP_NEGATED_SIGNED_RE, 'unsigned');
+}
+
 function sliceFollowupClauseBefore(text: string, index: number): string {
   const raw = text.slice(Math.max(0, index - 48), index);
   const punctIdx = Math.max(
     raw.lastIndexOf(','),
     raw.lastIndexOf(';'),
     raw.lastIndexOf('.'),
+    raw.lastIndexOf(':'),
     raw.lastIndexOf('\n'),
     raw.lastIndexOf('!'),
     raw.lastIndexOf('?'),
@@ -788,7 +811,7 @@ function sliceFollowupClauseBefore(text: string, index: number): string {
 
 function sliceFollowupClauseAfter(text: string, endIndex: number): string {
   const raw = text.slice(endIndex, Math.min(text.length, endIndex + 48));
-  const stopMatch = /[,;.\n!?()]|\d|(?<![a-z])(?:va|and|with|voi|while|nhung|but)(?![a-z])/.exec(
+  const stopMatch = /[,;.:!\n?()]|\d|(?<![a-z])(?:va|and|with|voi|while|nhung|but)(?![a-z])/.exec(
     raw,
   );
   return stopMatch ? raw.slice(0, stopMatch.index) : raw;
@@ -798,8 +821,8 @@ function classifyFollowupCues(before: string, after: string): {
   hasPending: boolean;
   hasSigned: boolean;
 } {
-  const normBefore = before.replace(/(?<![a-z])not\s+(?:yet\s+)?signed(?![a-z])/g, 'unsigned');
-  const normAfter = after.replace(/(?<![a-z])not\s+(?:yet\s+)?signed(?![a-z])/g, 'unsigned');
+  const normBefore = normalizeFollowupNegations(before);
+  const normAfter = normalizeFollowupNegations(after);
   const afterPending = FOLLOWUP_PENDING_CUE_RE.test(normAfter);
   const afterSigned = FOLLOWUP_SIGNED_CUE_RE.test(normAfter);
   // When another number precedes this one in the same clause (e.g. "0 signed 1 pending"),
@@ -885,7 +908,7 @@ function verifyUnsignedFollowupCounts(
     }
 
     // Explicit denominator phrasing (e.g. "1 pending out of 2 total signers", "trong so 2 ben ky").
-    const afterNorm = localAfter.replace(/(?<![a-z])not\s+(?:yet\s+)?signed(?![a-z])/g, 'unsigned');
+    const afterNorm = normalizeFollowupNegations(localAfter);
     const afterHasRoleCue =
       FOLLOWUP_PENDING_CUE_RE.test(afterNorm) || FOLLOWUP_SIGNED_CUE_RE.test(afterNorm);
     const hasDenominatorPrefix = /(?<![a-z])(?:out\s+of|of|trong\s+so|tren)\s*$/i.test(localBefore);

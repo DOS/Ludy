@@ -536,7 +536,8 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
       expect(res.clauses[0]).toContain(formatted);
     }
 
-    // Signed currency starting with +84 matching exact amountDelta also passes, while real phone numbers are still refused.
+    // Signed currency starting with +84 matching exact amountDelta and prefix currency (+15M / unsigned 10-digit VND) also pass,
+    // while real phone numbers are still refused.
     const vnd84Addendum: ProjectEsignHandoffDraftAgentInput = {
       ...posAddendum,
       addendum: { ...posAddendum.addendum!, amountDelta: '84000000' },
@@ -545,11 +546,26 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
       verifyProjectEsignHandoffDraftOutput(
         {
           clauses: ['Điều 1. Giá trị điều chỉnh của phụ lục CO-004 là +84.000.000 VND.'],
-          summary: 'Phụ lục CO-004 điều chỉnh +84.000.000 VND.',
+          summary: 'Phụ lục CO-004 điều chỉnh ₫+84.000.000.',
           subject: null,
           body: null,
         },
         vnd84Addendum,
+      ),
+    ).toBe(true);
+    const vnd8400mAddendum: ProjectEsignHandoffDraftAgentInput = {
+      ...posAddendum,
+      addendum: { ...posAddendum.addendum!, amountDelta: '8400000000' },
+    };
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Giá trị điều chỉnh của phụ lục CO-004 là 8400000000 VND.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        vnd8400mAddendum,
       ),
     ).toBe(true);
     expect(
@@ -621,7 +637,7 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
         fuEn,
       ),
     ).toBe(false);
-    // Swapped VI counts must fail.
+    // Swapped VI counts (including "chưa hoàn tất ký") and EN contractions ("haven't signed") must fail.
     expect(
       verifyProjectEsignHandoffDraftOutput(
         {
@@ -633,6 +649,55 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
         fuVi,
       ),
     ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Nhắc ký phụ lục CO-004',
+          body: 'Hồ sơ đã chờ ký 4 ngày. Hiện tại 0 bên chưa hoàn tất ký.',
+        },
+        fuVi,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Nhắc ký phụ lục CO-004',
+          body: 'Hồ sơ đã chờ ký 4 ngày. Hiện tại 0/1 bên chưa hoàn tất ký.',
+        },
+        fuVi,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Reminder to sign CO-004',
+          body: "This document has been awaiting signature for 4 days. Currently 0 signers haven't signed.",
+        },
+        fuEn,
+      ),
+    ).toBe(false);
+    // Deterministic VI subject with a standalone number in documentTitle must pass cleanly.
+    const numberedTitleFuVi: ProjectEsignHandoffDraftAgentInput = {
+      ...fuVi,
+      projectName: 'Dự án Alpha',
+      followup: {
+        ...fuVi.followup!,
+        documentCode: null,
+        documentTitle: 'Phụ lục 2',
+      },
+    };
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        buildDeterministicProjectEsignHandoffDraft(numberedTitleFuVi),
+        numberedTitleFuVi,
+      ),
+    ).toBe(true);
     // Swapped waiting days ("awaiting signature for 1 day" when daysWaiting=4) must fail.
     expect(
       verifyProjectEsignHandoffDraftOutput(
@@ -675,6 +740,29 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
       verifyProjectEsignHandoffDraftOutput(
         {
           clauses: ['Clause 1. The amount of 15,000,000 VND will be deducted from the contract total.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        addendumInput('en'),
+      ),
+    ).toBe(false);
+    // Parenthetical code between cue and amount must not mask contradictory direction.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Clause 1. Reduces contract value (CO-004) by 15,000,000 VND.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        addendumInput('en'),
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Clause 1. The 15,000,000 VND (CO-004) will be deducted from the invoice.'],
           summary: null,
           subject: null,
           body: null,
