@@ -62,74 +62,128 @@ export interface TranscriptFilePreview {
   truncated: boolean;
 }
 
-const UUID_EXACT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_GLOBAL_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const UUID_BODY = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const UUID_EXACT_RE = new RegExp(`^${UUID_BODY}$`, 'i');
+const UUID_TEST_RE = new RegExp(`(?<![0-9a-f])${UUID_BODY}(?![0-9a-f])`, 'i');
+const UUID_GLOBAL_RE = new RegExp(
+  `\\(\\s*${UUID_BODY}\\s*\\)|(?<![0-9a-f])${UUID_BODY}(?![0-9a-f])`,
+  'gi',
+);
+const UNSAFE_FORMAT_RE = /\p{Cf}/u;
+const WHITESPACE_CHAR_RE = /\s/u;
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_CLOCK_SECONDS = 99 * 3600 + 59 * 60 + 59;
+const DEFAULT_PREVIEW_MAX_LINES = 2;
+const DEFAULT_PREVIEW_MAX_CHARS = 140;
+const TEXT_ENCODER = new TextEncoder();
 
-function isUnsafeCodePoint(code: number): boolean {
-  const isControl = code < 0x20 || (code >= 0x7f && code <= 0x9f);
-  const isBidi =
-    code === 0x061c ||
-    code === 0x200e ||
-    code === 0x200f ||
-    (code >= 0x202a && code <= 0x202e) ||
-    (code >= 0x2066 && code <= 0x2069);
-  return isControl || isBidi;
+function isUnsafeCodePoint(code: number, ch?: string): boolean {
+  if (code >= 0x20 && code <= 0x7e) return false;
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return true;
+  if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  if (code >= 0xd800 && code <= 0xdfff) return true;
+  if (code === 0x034f || (code >= 0xe0000 && code <= 0xe007f)) return true;
+  return UNSAFE_FORMAT_RE.test(ch ?? String.fromCodePoint(code));
 }
 
-/** Strips ASCII/C1 control characters and Unicode bidi controls while optionally preserving newlines. */
+/**
+ * Strips Unicode control/format/invisible characters, lone UTF-16 surrogates, and bidi controls,
+ * normalizes Unicode line breaks (CR/LF, NEL, LS, PS) while optionally preserving newlines,
+ * and normalizes text to NFC.
+ */
 export function stripUnsafeChars(value: string, preserveNewline: boolean): string {
+  if (typeof value !== 'string' || value === '') return '';
+  const normalizedBreaks = preserveNewline
+    ? value.replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n')
+    : value.replace(/\r\n?|\n|\u0085|\u2028|\u2029/g, ' ');
   let out = '';
-  for (const ch of value) {
-    const code = ch.codePointAt(0) ?? 0;
+  for (const ch of normalizedBreaks) {
     if (preserveNewline && ch === '\n') {
       out += '\n';
       continue;
     }
-    if (ch === '\t' || (!preserveNewline && (ch === '\n' || ch === '\r'))) {
+    if (ch === '\t') {
       out += ' ';
       continue;
     }
-    if (!isUnsafeCodePoint(code)) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (!isUnsafeCodePoint(code, ch)) {
       out += ch;
     }
   }
-  return out;
+  return out.normalize('NFC');
 }
 
 /** Sanitizes a single-line plain-text value for copy or preview output. */
 export function sanitizeWorkbenchInline(value: string | null | undefined): string {
-  if (!value) return '';
+  if (typeof value !== 'string' || value === '') return '';
   return stripUnsafeChars(value, false).replace(/\s+/gu, ' ').trim();
 }
 
 /** Sanitizes a multiline plain-text value while preserving line breaks. */
 export function sanitizeWorkbenchMultiline(value: string | null | undefined): string {
-  if (!value) return '';
-  const normalized = value.replace(/\r\n?/g, '\n');
-  const cleaned = stripUnsafeChars(normalized, true);
+  if (typeof value !== 'string' || value === '') return '';
+  const cleaned = stripUnsafeChars(value, true);
   return cleaned
     .split('\n')
-    .map((line) => line.replace(/[ \t]+$/gu, ''))
+    .map((line) => line.replace(/[\p{Zs}\t]+$/gu, ''))
     .join('\n')
     .trim();
 }
 
 function isRawUuid(value: string): boolean {
-  return UUID_EXACT_RE.test(value.trim());
+  return UUID_EXACT_RE.test(stripUnsafeChars(value, false).trim());
 }
 
 function stripEmbeddedUuids(value: string): string {
-  return value.replace(UUID_GLOBAL_RE, '').replace(/\s{2,}/gu, ' ').trim();
+  let next = stripUnsafeChars(value, false);
+  while (UUID_TEST_RE.test(next)) {
+    const replaced = next.replace(UUID_GLOBAL_RE, '');
+    if (replaced === next) break;
+    next = replaced;
+  }
+  return next.replace(/\s+/gu, ' ').trim();
+}
+
+function scrubInlineText(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value === '') return '';
+  return stripEmbeddedUuids(value);
+}
+
+function stripEmbeddedUuidsMultiline(value: string | null | undefined): string {
+  const cleaned = sanitizeWorkbenchMultiline(value);
+  if (cleaned === '') return '';
+  return cleaned
+    .split('\n')
+    .map((line) => {
+      if (!UUID_TEST_RE.test(line)) return line;
+      const indent = /^[ ]*/.exec(line)?.[0] ?? '';
+      let rest = line.slice(indent.length);
+      while (UUID_TEST_RE.test(rest)) {
+        const replaced = rest.replace(UUID_GLOBAL_RE, '');
+        if (replaced === rest) break;
+        rest = replaced;
+      }
+      const compact = rest.replace(/[\p{Zs}\t]{2,}/gu, ' ').trim();
+      return compact === '' ? '' : `${indent}${compact}`;
+    })
+    .join('\n')
+    .trim();
 }
 
 function safeOwnerLabel(value: string | null | undefined): string {
-  const clean = sanitizeWorkbenchInline(value);
-  if (clean === '' || isRawUuid(clean)) return '';
-  return stripEmbeddedUuids(clean);
+  if (typeof value !== 'string' || value === '') return '';
+  if (isRawUuid(value)) return '';
+  return stripEmbeddedUuids(value);
+}
+
+function normalizeClockSeconds(seconds: number): number | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
+  return Math.min(MAX_CLOCK_SECONDS, Math.floor(seconds));
 }
 
 function formatClockFallback(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
+  const safe = normalizeClockSeconds(seconds) ?? 0;
   const h = Math.floor(safe / 3600);
   const m = Math.floor((safe % 3600) / 60);
   const s = safe % 60;
@@ -138,21 +192,121 @@ function formatClockFallback(seconds: number): string {
     : `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function safeFormatClock(seconds: number, formatClock?: ((seconds: number) => string) | undefined): string {
+  const safeSeconds = normalizeClockSeconds(seconds) ?? 0;
+  if (typeof formatClock === 'function') {
+    try {
+      const raw = formatClock(safeSeconds);
+      if (typeof raw === 'string') {
+        const clean = scrubInlineText(raw);
+        if (clean !== '') return clean;
+      }
+    } catch {
+      // Fall back to deterministic clock formatter.
+    }
+  }
+  return formatClockFallback(safeSeconds);
+}
+
+function safeSectionHeading(
+  key: string | null,
+  sectionHeadingOf?: ((key: string) => string) | undefined,
+): string {
+  if (typeof key !== 'string' || typeof sectionHeadingOf !== 'function') return '';
+  try {
+    const raw = sectionHeadingOf(key);
+    if (typeof raw === 'string') return scrubInlineText(raw);
+  } catch {
+    // Fall back to sanitized section key label.
+  }
+  return scrubInlineText(key);
+}
+
+function safeCiteLine(noteLine: number, citeLine?: ((line: number) => string) | undefined): string {
+  if (typeof citeLine !== 'function') return '';
+  if (typeof noteLine !== 'number' || !Number.isFinite(noteLine) || noteLine < 1) return '';
+  const safeLine = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(noteLine));
+  try {
+    const raw = citeLine(safeLine);
+    return typeof raw === 'string' ? scrubInlineText(raw) : '';
+  } catch {
+    return '';
+  }
+}
+
+function normalizeValidIsoDay(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = sanitizeWorkbenchInline(value);
+  const match = ISO_DAY_RE.exec(clean);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(probe.getTime()) ||
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return clean;
+}
+
+function safeFormatDate(isoDay: string, formatDate?: ((iso: string) => string) | undefined): string {
+  if (typeof formatDate === 'function') {
+    try {
+      const raw = formatDate(isoDay);
+      if (typeof raw === 'string') {
+        const clean = scrubInlineText(raw);
+        if (clean !== '' && clean !== 'Invalid Date') return clean;
+      }
+    } catch {
+      // Fall back to validated ISO day string.
+    }
+  }
+  return isoDay;
+}
+
+function safeLabelCallback(value: string, labelFn?: ((arg: string) => string) | undefined): string {
+  if (typeof labelFn !== 'function') return value;
+  try {
+    const raw = labelFn(value);
+    return typeof raw === 'string' ? scrubInlineText(raw) : value;
+  } catch {
+    return value;
+  }
+}
+
+function normalizeOptionalCanonicalId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = sanitizeWorkbenchInline(value).toLowerCase();
+  return clean === '' ? null : clean;
+}
+
 function clipCodePoints(value: string, maxChars: number): { text: string; clipped: boolean } {
+  const safeMax = Number.isFinite(maxChars) ? Math.max(1, Math.floor(maxChars)) : DEFAULT_PREVIEW_MAX_CHARS;
   const chars = Array.from(value);
-  if (chars.length <= maxChars) return { text: value, clipped: false };
-  const kept = Math.max(1, maxChars - 3);
+  if (chars.length <= safeMax) return { text: value, clipped: false };
+  const kept = Math.max(1, safeMax - 3);
   return { text: `${chars.slice(0, kept).join('').trimEnd()}...`, clipped: true };
 }
 
-/** Copies sanitized plain text via the shared clipboard helper; returns false when nothing is copyable. */
+/** Copies sanitized plain text via the shared clipboard helper; returns false when nothing is copyable or copying fails. */
 export async function copyWorkbenchText(
   text: string,
   copyFn: (value: string) => Promise<boolean> = copyTextWithFallback,
 ): Promise<boolean> {
-  const clean = sanitizeWorkbenchMultiline(text);
+  const clean = stripEmbeddedUuidsMultiline(text);
   if (clean === '') return false;
-  return copyFn(clean);
+  if (typeof copyFn !== 'function') return false;
+  try {
+    return (await copyFn(clean)) === true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -161,11 +315,15 @@ export async function copyWorkbenchText(
 
 /** Computes live Unicode code-point usage against NOTES_BODY_MAX with >= 85% warning threshold. */
 export function getNotesCharBudget(text: string, max: number = NOTES_BODY_MAX): NotesCharBudget {
-  const safeMax = Math.max(1, Math.floor(max));
-  const used = Array.from(text).length;
+  const safeText = typeof text === 'string' ? text : '';
+  const safeMax =
+    typeof max === 'number' && Number.isFinite(max)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(max)))
+      : NOTES_BODY_MAX;
+  const used = Array.from(safeText).length;
   const remaining = Math.max(0, safeMax - used);
   const ratio = used / safeMax;
-  const percent = Math.min(100, Math.round(ratio * 100));
+  const percent = Math.min(100, Math.max(0, Math.round(ratio * 100)));
   const atLimit = used >= safeMax;
   const nearLimit = ratio >= NOTES_CHAR_WARNING_RATIO;
   const tone: NotesBudgetTone = atLimit ? 'limit' : nearLimit ? 'warning' : 'normal';
@@ -192,7 +350,7 @@ export function filterNotesPreviewSections(
   sections: readonly NotesPreview['enhanced']['sections'][number][],
   filter: NotesPreviewFilter,
 ): Array<NotesPreview['enhanced']['sections'][number]> {
-  if (filter === 'all') return [...sections];
+  if (filter !== 'own' && filter !== 'added') return [...sections];
   const wantOwn = filter === 'own';
   const out: Array<NotesPreview['enhanced']['sections'][number]> = [];
   for (const section of sections) {
@@ -204,9 +362,9 @@ export function filterNotesPreviewSections(
   return out;
 }
 
-/** Formats recorder rough notes as clean multiline plain text without control or bidi characters. */
+/** Formats recorder rough notes as clean multiline plain text without control, bidi, or raw UUID values. */
 export function formatNotesPlainText(text: string): string {
-  return sanitizeWorkbenchMultiline(text);
+  return stripEmbeddedUuidsMultiline(text);
 }
 
 export interface FormatNotesPreviewOptions {
@@ -222,28 +380,31 @@ export function formatNotesPreviewPlainText(
   options: FormatNotesPreviewOptions = {},
 ): string {
   const filter = options.filter ?? 'all';
-  const formatClock = options.formatClock ?? formatClockFallback;
-  const addedTag = sanitizeWorkbenchInline(options.addedTag);
+  const addedTag = scrubInlineText(options.addedTag);
   const filtered = filterNotesPreviewSections(sections, filter);
   const blocks: string[] = [];
 
   for (const section of filtered) {
     const itemLines: string[] = [];
     for (const line of section.lines) {
-      const cleanLine = sanitizeWorkbenchInline(line.text);
+      const cleanLine = scrubInlineText(line.text);
       if (cleanLine === '') continue;
       if (line.own) {
         itemLines.push(`- ${cleanLine}`);
       } else {
         const meta: string[] = [];
         if (addedTag !== '') meta.push(addedTag);
-        if (line.seconds !== null) meta.push(formatClock(line.seconds));
+        if (line.seconds !== null) {
+          const validSeconds = normalizeClockSeconds(line.seconds);
+          if (validSeconds !== null) {
+            meta.push(safeFormatClock(validSeconds, options.formatClock));
+          }
+        }
         itemLines.push(meta.length > 0 ? `- [${meta.join(' · ')}] ${cleanLine}` : `- ${cleanLine}`);
       }
     }
     if (itemLines.length === 0) continue;
-    const heading =
-      section.key !== null ? sanitizeWorkbenchInline(options.sectionHeadingOf?.(section.key) ?? '') : '';
+    const heading = safeSectionHeading(section.key, options.sectionHeadingOf);
     blocks.push(heading !== '' ? `${heading}\n${itemLines.join('\n')}` : itemLines.join('\n'));
   }
 
@@ -258,9 +419,15 @@ export function formatNotesPreviewPlainText(
 export function summarizeNotesMinutesDraft(
   answer: Pick<NotesMinutesAnswer, 'summary' | 'decisions' | 'items'>,
 ): NotesMinutesSummaryCounts {
-  const hasSummary = sanitizeWorkbenchMultiline(answer.summary) !== '';
-  const decisions = answer.decisions.length;
-  const items = answer.items.length;
+  const hasSummary = stripEmbeddedUuidsMultiline(answer.summary) !== '';
+  let decisions = 0;
+  for (const decision of answer.decisions) {
+    if (scrubInlineText(decision.text) !== '') decisions += 1;
+  }
+  let items = 0;
+  for (const item of answer.items) {
+    if (scrubInlineText(item.title) !== '') items += 1;
+  }
   const totalSections = (hasSummary ? 1 : 0) + (decisions > 0 ? 1 : 0) + (items > 0 ? 1 : 0);
   return { hasSummary, decisions, items, totalSections };
 }
@@ -279,21 +446,21 @@ export function formatNotesMinutesPlainText(
   options: FormatNotesMinutesOptions,
 ): string {
   const blocks: string[] = [];
-  const summaryHeading = sanitizeWorkbenchInline(options.summaryHeading);
-  const decisionsHeading = sanitizeWorkbenchInline(options.decisionsHeading);
-  const itemsHeading = sanitizeWorkbenchInline(options.itemsHeading);
-  const unassignedLabel = sanitizeWorkbenchInline(options.unassignedLabel);
+  const summaryHeading = scrubInlineText(options.summaryHeading);
+  const decisionsHeading = scrubInlineText(options.decisionsHeading);
+  const itemsHeading = scrubInlineText(options.itemsHeading);
+  const unassignedLabel = scrubInlineText(options.unassignedLabel);
 
-  const cleanSummary = sanitizeWorkbenchMultiline(answer.summary);
+  const cleanSummary = stripEmbeddedUuidsMultiline(answer.summary);
   if (cleanSummary !== '') {
     blocks.push(summaryHeading !== '' ? `${summaryHeading}\n${cleanSummary}` : cleanSummary);
   }
 
   const decisionLines: string[] = [];
   for (const decision of answer.decisions) {
-    const text = sanitizeWorkbenchInline(decision.text);
+    const text = scrubInlineText(decision.text);
     if (text === '') continue;
-    const cite = options.citeLine ? sanitizeWorkbenchInline(options.citeLine(decision.noteLine)) : '';
+    const cite = safeCiteLine(decision.noteLine, options.citeLine);
     decisionLines.push(cite !== '' ? `- ${text} (${cite})` : `- ${text}`);
   }
   if (decisionLines.length > 0) {
@@ -304,15 +471,15 @@ export function formatNotesMinutesPlainText(
 
   const itemLines: string[] = [];
   for (const item of answer.items) {
-    const title = sanitizeWorkbenchInline(item.title);
+    const title = scrubInlineText(item.title);
     if (title === '') continue;
     const meta: string[] = [];
     const owner = safeOwnerLabel(item.who);
     if (owner !== '') meta.push(owner);
     else if (unassignedLabel !== '') meta.push(unassignedLabel);
-    const when = sanitizeWorkbenchInline(item.when);
+    const when = scrubInlineText(item.when);
     if (when !== '') meta.push(when);
-    const cite = options.citeLine ? sanitizeWorkbenchInline(options.citeLine(item.noteLine)) : '';
+    const cite = safeCiteLine(item.noteLine, options.citeLine);
     if (cite !== '') meta.push(cite);
     itemLines.push(meta.length > 0 ? `- [ ] ${title} (${meta.join(' · ')})` : `- [ ] ${title}`);
   }
@@ -327,16 +494,16 @@ export function formatNotesMinutesPlainText(
 // 3. MeetingOpenFocus helpers
 // ---------------------------------------------------------------------------
 
-/** Produces a canonical key for slug + OpenFocusAsk filters independent of property order or undefined fields. */
+/** Produces a canonical key for slug + OpenFocusAsk filters independent of property order, casing, or NFD/NFC form. */
 export function canonicalOpenFocusAskKey(slug: string, ask: OpenFocusAsk): string {
   return JSON.stringify([
-    slug,
-    ask.partyId ?? null,
-    ask.dealId ?? null,
-    ask.projectId ?? null,
-    ask.ownerScope ?? null,
+    sanitizeWorkbenchInline(slug).toLowerCase(),
+    normalizeOptionalCanonicalId(ask.partyId),
+    normalizeOptionalCanonicalId(ask.dealId),
+    normalizeOptionalCanonicalId(ask.projectId),
+    normalizeOptionalCanonicalId(ask.ownerScope),
     ask.overdueOnly === true,
-    typeof ask.q === 'string' ? ask.q.trim() : '',
+    sanitizeWorkbenchInline(ask.q),
   ]);
 }
 
@@ -351,14 +518,14 @@ export function countOpenFocusPicks(picks: readonly OpenFocusPick[]): OpenFocusF
   return { all: picks.length, overdue, unassigned };
 }
 
-/** Filters Top-5 focus picks by all / overdue / unassigned. */
+/** Filters Top-5 focus picks by all / overdue / unassigned, defaulting unknown filter values to all. */
 export function filterOpenFocusPicks(
   picks: readonly OpenFocusPick[],
   filter: OpenFocusFilter,
 ): OpenFocusPick[] {
-  if (filter === 'all') return [...picks];
   if (filter === 'overdue') return picks.filter((pick) => pick.overdue);
-  return picks.filter((pick) => !pick.assigned);
+  if (filter === 'unassigned') return picks.filter((pick) => !pick.assigned);
+  return [...picks];
 }
 
 export interface FormatOpenFocusChecklistOptions {
@@ -383,35 +550,36 @@ export function formatOpenFocusChecklistPlainText(
   if (visible.length === 0) return '';
 
   const lines: string[] = [];
-  const heading = sanitizeWorkbenchInline(options.heading);
+  const heading = scrubInlineText(options.heading);
   if (heading !== '') lines.push(heading);
 
-  const overdueLabel = sanitizeWorkbenchInline(options.overdueLabel);
-  const unassignedLabel = sanitizeWorkbenchInline(options.unassignedLabel);
+  const overdueLabel = scrubInlineText(options.overdueLabel);
+  const unassignedLabel = scrubInlineText(options.unassignedLabel);
 
   let rowNumber = 0;
   for (const pick of visible) {
-    const title = sanitizeWorkbenchInline(pick.title);
+    const title = scrubInlineText(pick.title);
     if (title === '') continue;
     rowNumber += 1;
     const meta: string[] = [];
     if (pick.overdue && overdueLabel !== '') meta.push(overdueLabel);
-    if (pick.whenDate !== null) {
-      const formattedDate = options.formatDate ? options.formatDate(pick.whenDate) : pick.whenDate;
-      const due = sanitizeWorkbenchInline(options.dueLabel(formattedDate));
+    const validDate = normalizeValidIsoDay(pick.whenDate);
+    if (validDate !== null) {
+      const formattedDate = safeFormatDate(validDate, options.formatDate);
+      const due = safeLabelCallback(formattedDate, options.dueLabel);
       if (due !== '') meta.push(due);
     }
     if (!pick.assigned && unassignedLabel !== '') meta.push(unassignedLabel);
-    const meetingTitle = sanitizeWorkbenchInline(pick.meetingTitle);
+    const meetingTitle = scrubInlineText(pick.meetingTitle);
     if (meetingTitle !== '') {
-      const meeting = sanitizeWorkbenchInline(options.meetingLabel(meetingTitle));
+      const meeting = safeLabelCallback(meetingTitle, options.meetingLabel);
       if (meeting !== '') meta.push(meeting);
     }
     const rowLine =
       meta.length > 0 ? `${rowNumber}. [ ] ${title} (${meta.join(' · ')})` : `${rowNumber}. [ ] ${title}`;
     lines.push(rowLine);
     if (pick.reason !== null) {
-      const reason = sanitizeWorkbenchInline(pick.reason);
+      const reason = scrubInlineText(pick.reason);
       if (reason !== '') lines.push(`   ${reason}`);
     }
   }
@@ -426,7 +594,7 @@ export function formatOpenFocusChecklistPlainText(
 
 /** Formats a byte count into a deterministic compact size label (B / KB / MB). */
 export function formatFileSizeLabel(bytes: number): string {
-  const safe = Number.isFinite(bytes) && bytes > 0 ? Math.round(bytes) : 0;
+  const safe = typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? Math.round(bytes) : 0;
   if (safe < 1024) return `${safe} B`;
   const kb = safe / 1024;
   if (kb < 1024) {
@@ -442,9 +610,9 @@ export function formatFileSizeLabel(bytes: number): string {
 
 function hasVisibleInlineChar(rawLine: string): boolean {
   for (const ch of rawLine) {
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') continue;
+    if (WHITESPACE_CHAR_RE.test(ch)) continue;
     const code = ch.codePointAt(0) ?? 0;
-    if (!isUnsafeCodePoint(code)) return true;
+    if (!isUnsafeCodePoint(code, ch)) return true;
   }
   return false;
 }
@@ -452,17 +620,26 @@ function hasVisibleInlineChar(rawLine: string): boolean {
 /** Extracts up to `maxLines` sanitized non-empty preview lines from transcript text. */
 export function extractTranscriptPreviewLines(
   text: string,
-  maxLines = 2,
-  maxLineChars = 140,
+  maxLines = DEFAULT_PREVIEW_MAX_LINES,
+  maxLineChars = DEFAULT_PREVIEW_MAX_CHARS,
   stopAfterTruncated = false,
 ): { lines: string[]; totalNonEmptyLines: number; truncated: boolean } {
-  const safeMaxLines = Math.max(1, Math.floor(maxLines));
-  const safeMaxChars = Math.max(16, Math.floor(maxLineChars));
+  if (typeof text !== 'string' || text === '') {
+    return { lines: [], totalNonEmptyLines: 0, truncated: false };
+  }
+  const safeMaxLines =
+    typeof maxLines === 'number' && Number.isFinite(maxLines)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.floor(maxLines)))
+      : DEFAULT_PREVIEW_MAX_LINES;
+  const safeMaxChars =
+    typeof maxLineChars === 'number' && Number.isFinite(maxLineChars)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(16, Math.floor(maxLineChars)))
+      : DEFAULT_PREVIEW_MAX_CHARS;
   const preview: string[] = [];
   let totalNonEmptyLines = 0;
   let anyClipped = false;
 
-  const normalized = text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text;
+  const normalized = text.replace(/\r\n?|\u0085|\u2028|\u2029/g, '\n');
   let pos = 0;
   const len = normalized.length;
   while (pos <= len) {
@@ -491,7 +668,7 @@ export function extractTranscriptPreviewLines(
   };
 }
 
-function resolveTranscriptFormatLabel(name: string, fallbackFormat: PickedTranscriptFile['format']): string {
+function resolveTranscriptFormatLabel(name: string, fallbackFormat: string): string {
   const extMatch = /\.([a-z0-9]+)$/i.exec(name.trim());
   const ext = extMatch?.[1]?.toLowerCase();
   if (ext === 'docx' || ext === 'pdf' || ext === 'vtt' || ext === 'srt' || ext === 'txt') {
@@ -505,18 +682,24 @@ export function buildTranscriptFileSummary(
   file: PickedTranscriptFile,
   rawFileBytes?: number | null,
 ): TranscriptFilePreview {
-  const cleanName = sanitizeWorkbenchInline(file.name) || `transcript.${file.format}`;
-  const formatLabel = resolveTranscriptFormatLabel(cleanName, file.format);
+  const safeFormat = sanitizeWorkbenchInline(file.format) || 'txt';
+  const cleanName = sanitizeWorkbenchInline(file.name) || `transcript.${safeFormat}`;
+  const formatLabel = resolveTranscriptFormatLabel(cleanName, safeFormat);
+  const safeText = typeof file.text === 'string' ? file.text : '';
   const bytes =
     typeof rawFileBytes === 'number' && Number.isFinite(rawFileBytes) && rawFileBytes >= 0
       ? rawFileBytes
-      : new TextEncoder().encode(file.text).byteLength;
-  const preview = extractTranscriptPreviewLines(file.text, 2, 140, true);
+      : TEXT_ENCODER.encode(safeText).byteLength;
+  const linesCount =
+    typeof file.count === 'number' && Number.isFinite(file.count) && file.count > 0
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(file.count))
+      : 0;
+  const preview = extractTranscriptPreviewLines(safeText, DEFAULT_PREVIEW_MAX_LINES, DEFAULT_PREVIEW_MAX_CHARS, true);
   return {
     name: cleanName,
     formatLabel,
     sizeLabel: formatFileSizeLabel(bytes),
-    linesCount: file.count,
+    linesCount,
     previewLines: preview.lines,
     truncated: preview.truncated,
   };
