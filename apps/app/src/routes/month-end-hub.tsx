@@ -54,6 +54,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from '../components/date-input.tsx';
 import { CarryForwardPanel } from '../components/carry-forward-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CAPITALIZATION_GUARD_ANCHOR_ID } from '../components/finance/capitalization-guard-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
@@ -1779,6 +1780,21 @@ export function MonthEndHubView({
     staleTime: 60_000,
   });
 
+  // Lightweight deterministic TT45 capitalization guard check for the selected month (includeAi: false, zero AI tokens).
+  const capGuardQuery = useQuery({
+    ...orpc.fixedAssets.capitalizationGuard.queryOptions({
+      input: {
+        period: month,
+        ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
+        includeAi: false,
+        language: locale,
+      },
+    }),
+    enabled: entity.ready,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
   // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).
   useEffect(() => {
     if (initialTab !== undefined) return;
@@ -1891,6 +1907,55 @@ export function MonthEndHubView({
             )}
           </div>
         )}
+
+      {capGuardQuery.data && capGuardQuery.data.summary.totalCandidates > 0 && (
+        <div
+          className={cn(
+            'mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm',
+            capGuardQuery.data.summary.tscdCount > 0
+              ? 'border-destructive/30 bg-destructive/10'
+              : 'border-warning/40 bg-warning/10',
+          )}
+          role="region"
+          aria-label={t('capitalizationGuard.regionLabel')}
+          data-testid="month-end-cap-guard-alert"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">{t('capitalizationGuard.title')}</span>
+              {capGuardQuery.data.summary.tscdCount > 0 && (
+                <Badge variant="destructive" className="max-w-full whitespace-normal tabular-nums">
+                  {t('capitalizationGuard.highCount', {
+                    count: String(capGuardQuery.data.summary.tscdCount),
+                  })}
+                </Badge>
+              )}
+              {capGuardQuery.data.summary.prepaidCount > 0 && (
+                <Badge variant="warning" className="max-w-full whitespace-normal tabular-nums">
+                  {t('capitalizationGuard.mediumCount', {
+                    count: String(capGuardQuery.data.summary.prepaidCount),
+                  })}
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t('capitalizationGuard.summary', {
+                total: String(capGuardQuery.data.summary.totalCandidates),
+                amount: formatMoney(capGuardQuery.data.summary.totalAtRiskVnd, locale, 'VND'),
+              })}
+            </p>
+          </div>
+          <Link
+            to="/$slug/fixed-assets"
+            params={{ slug }}
+            hash={CAPITALIZATION_GUARD_ANCHOR_ID}
+            data-testid="month-end-cap-guard-link"
+            className="inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-border bg-background px-3.5 py-2 text-xs font-medium text-foreground whitespace-normal transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            {t('capitalizationGuard.reviewLink')}
+          </Link>
+        </div>
+      )}
 
       <StatStrip columns={4} className="mb-4" data-testid="month-end-stat-strip">
         <StatCard
