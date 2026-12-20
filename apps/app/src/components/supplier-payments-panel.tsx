@@ -141,7 +141,7 @@ export function SupplierPaymentsPanel({ names, legalEntityId }: { names: Readonl
       </div>
     );
   if (approved.length === 0 && stale.length === 0) return null;
-  const staleNames = [...new Set(stale.map((p) => names.get(p.partyId) ?? ''))].filter(Boolean).join(', ');
+  const staleNames = [...new Set(stale.map((p) => names.get(p.partyId)?.trim() ?? ''))].filter(Boolean).join(', ');
   const stepUp = isStepUpRequired(download.error);
   const refusal = download.error instanceof ApiError ? download.error : null;
   const refused = refusal?.paymentId ?? null;

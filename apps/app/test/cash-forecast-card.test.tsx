@@ -521,7 +521,7 @@ describe('CashForecastView', () => {
         ...baseDip,
         series: [],
         taxMarkers: [],
-        payableTermsDays: 45,
+        recurringExpenses: [],
         estimatedPayables: false,
         cashDipAlert: { ...baseDip.cashDipAlert!, projectedBalance: '-19000000', actionLinks: ['overdue_ar'] },
       }),

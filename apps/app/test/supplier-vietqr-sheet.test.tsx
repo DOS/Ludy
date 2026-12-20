@@ -312,8 +312,8 @@ describe('SupplierPaymentsPanel VietQR RBAC & AI-off deterministic entry (#10712
     expect(htmlVi).toContain('>Nhà cung cấp</span>');
     expect(htmlVi).toContain('aria-label="Chọn khoản chi cho Nhà cung cấp"');
     expect(htmlVi).toContain('aria-label="Quét VietQR cho Nhà cung cấp"');
-    expect(htmlVi).toContain('aria-label="Hủy khoản chi cho Nhà cung cấp"');
-    expect(htmlVi).toContain('aria-label="Ghi nhận đã kiểm tra tài khoản của Nhà cung cấp"');
+    expect(htmlVi).toContain('aria-label="Hủy khoản này cho Nhà cung cấp"');
+    expect(htmlVi).toContain('aria-label="Đã hỏi lại nhà cung cấp Nhà cung cấp"');
 
     const htmlEn = renderPanelHtml({ role: 'owner', payments: [heldPayment], locale: 'en', names: new Map() });
     expect(htmlEn).not.toContain(PARTY_ID);
@@ -1085,11 +1085,12 @@ describe('SupplierVietQrSheet DOM flows (#10712)', () => {
     const handoverReexportBtn = rootNode.querySelector('[data-testid="supplier-vietqr-handover-reexport-confirm"]') as FakeDomNode | null;
     expect(handoverReexportBtn?.className).toContain('max-w-full');
 
-    // Update cache so BASE_PAYMENT is cancelled -> sheet auto-closes immediately.
+    // Update cache so BASE_PAYMENT is cancelled while paymentB stays approved -> panel remains mounted and sheet auto-closes.
     await act(async () => {
-      testState.queryClient.setQueryData(['supplierPayment', 'list'], [{ ...BASE_PAYMENT, status: 'cancelled' }]);
+      testState.queryClient.setQueryData(['supplierPayment', 'list'], [paymentB, { ...BASE_PAYMENT, status: 'cancelled' }]);
     });
     await flushAsync();
+    expect(rootNode.querySelector('[data-testid="supplier-payments"]')).not.toBeNull();
     expect(rootNode.querySelector('[data-testid="supplier-vietqr-sheet"]')).toBeNull();
     expect(rootNode.querySelector('[data-testid="supplier-vietqr-svg"]')).toBeNull();
 

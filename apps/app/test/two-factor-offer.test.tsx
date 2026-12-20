@@ -39,8 +39,11 @@ vi.mock('@ludy/ui/components/dialog', async () => {
       return h('div', { role: 'dialog' }, children);
     },
     DialogHeader: ({ children }: { children?: ReactNode }) => h('div', null, children),
+    DialogFooter: ({ children }: { children?: ReactNode }) => h('div', null, children),
     DialogTitle: ({ children }: { children?: ReactNode }) => h('h2', null, children),
     DialogDescription: ({ children }: { children?: ReactNode }) => h('p', null, children),
+    DialogClose: ({ children }: { children?: ReactNode }) => h('button', { type: 'button' }, children),
+    DialogTrigger: ({ children }: { children?: ReactNode }) => h('button', { type: 'button' }, children),
   };
 });
 
