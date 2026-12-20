@@ -11,6 +11,7 @@ export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
+import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, withIntakeAiApplyAuth, type FinanceCommandList, type FinanceQueryList, type IntakeAiApplyGrant } from './intake.ts';
@@ -836,6 +837,7 @@ export const financeQueries: FinanceQueryList = [
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
   financeTaxCalendarHubQuery,
+  financeFixedAssetCapitalizationGuardQuery,
   printPayload,
 ];
 export {
@@ -887,6 +889,7 @@ export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/costing.ts';
 export * from './domain/fixed-assets-summary.ts';
+export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';
 export * from './domain/fct.ts';
 export * from './domain/fct-01ntnn-xml.ts';

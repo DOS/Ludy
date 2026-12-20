@@ -74,6 +74,8 @@ interface RawTaskAggRow {
   unestimated_task_count: number;
   task_overrun_minutes: number;
   unestimated_logged_minutes: number;
+  billable_task_overrun_minutes: number;
+  billable_unestimated_logged_minutes: number;
 }
 
 interface RawTaskEvidenceRow {
@@ -112,6 +114,7 @@ interface RawFeedbackEvidenceRow {
 
 interface RawExistingCoAggRow {
   total_count: number;
+  applied_hours_delta_minutes: string | number;
 }
 
 interface RawExistingCoRow {
@@ -264,11 +267,17 @@ export const projectChangeOrderDraftSource = defineQuery({
     }
 
     // 2. Overrun & unestimated tasks (exact totals + bounded LIMIT 30).
+    // Keep total logged minutes for scope-effort signals while separating billable overrun/unestimated
+    // minutes so non-billable rework never inflates groundedSuggestedAmountDelta.
     const { rows: taskAggRows } = await sql<RawTaskAggRow>`
       WITH task_time AS (
         SELECT
           te.task_id,
-          COALESCE(pg_catalog.sum(te.duration_minutes), 0)::int AS logged_minutes
+          COALESCE(pg_catalog.sum(te.duration_minutes), 0)::int AS logged_minutes,
+          COALESCE(
+            pg_catalog.sum(te.duration_minutes) FILTER (WHERE te.billable IS TRUE),
+            0
+          )::int AS billable_logged_minutes
         FROM ludy_projects.time_entry te
         WHERE te.org_id = ${ctx.orgId}::uuid
           AND te.project_id = ${project.id}::uuid
@@ -282,7 +291,8 @@ export const projectChangeOrderDraftSource = defineQuery({
         SELECT
           pt.task_id,
           pt.estimated_minutes,
-          COALESCE(tt.logged_minutes, 0)::int AS logged_minutes
+          COALESCE(tt.logged_minutes, 0)::int AS logged_minutes,
+          COALESCE(tt.billable_logged_minutes, 0)::int AS billable_logged_minutes
         FROM ludy_projects.project_task pt
         JOIN ludy_kernel.task t
           ON t.org_id = pt.org_id
@@ -331,7 +341,30 @@ export const projectChangeOrderDraftSource = defineQuery({
             END
           ),
           0
-        )::int AS unestimated_logged_minutes
+        )::int AS unestimated_logged_minutes,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN estimated_minutes IS NOT NULL
+                AND estimated_minutes > 0
+                AND billable_logged_minutes > estimated_minutes
+              THEN billable_logged_minutes - estimated_minutes
+              ELSE 0
+            END
+          ),
+          0
+        )::int AS billable_task_overrun_minutes,
+        COALESCE(
+          pg_catalog.sum(
+            CASE
+              WHEN (estimated_minutes IS NULL OR estimated_minutes = 0)
+                AND billable_logged_minutes > 0
+              THEN billable_logged_minutes
+              ELSE 0
+            END
+          ),
+          0
+        )::int AS billable_unestimated_logged_minutes
       FROM scoped_tasks`.execute(ctx.trx);
 
     const taskAgg = taskAggRows[0];
@@ -339,6 +372,14 @@ export const projectChangeOrderDraftSource = defineQuery({
     const unestimatedTaskCount = Math.max(0, Number(taskAgg?.unestimated_task_count ?? 0));
     const taskOverrunMinutes = Math.max(0, Number(taskAgg?.task_overrun_minutes ?? 0));
     const unestimatedLoggedMinutes = Math.max(0, Number(taskAgg?.unestimated_logged_minutes ?? 0));
+    const billableTaskOverrunMinutes = Math.max(
+      0,
+      Number(taskAgg?.billable_task_overrun_minutes ?? 0),
+    );
+    const billableUnestimatedLoggedMinutes = Math.max(
+      0,
+      Number(taskAgg?.billable_unestimated_logged_minutes ?? 0),
+    );
 
     const { rows: taskEvidenceRows } = await sql<RawTaskEvidenceRow>`
       WITH task_time AS (
@@ -536,13 +577,22 @@ export const projectChangeOrderDraftSource = defineQuery({
 
     // 5. Recent existing non-cancelled Change Orders (LIMIT 20, omitting decided_by_name, decided_by_email_hash, decision_note).
     const { rows: coAggRows } = await sql<RawExistingCoAggRow>`
-      SELECT COALESCE(pg_catalog.count(*), 0)::int AS total_count
+      SELECT
+        COALESCE(pg_catalog.count(*), 0)::int AS total_count,
+        COALESCE(
+          pg_catalog.sum(co.hours_delta_minutes) FILTER (WHERE co.status = 'applied'),
+          0
+        )::bigint AS applied_hours_delta_minutes
       FROM ludy_projects.project_change_order co
       WHERE co.org_id = ${ctx.orgId}::uuid
         AND co.project_id = ${project.id}::uuid
         AND co.status <> 'cancelled'`.execute(ctx.trx);
 
     const existingChangeOrderCount = Math.max(0, Number(coAggRows[0]?.total_count ?? 0));
+    const appliedHoursCoveredMinutes = Math.max(
+      0,
+      Number(coAggRows[0]?.applied_hours_delta_minutes ?? 0),
+    );
 
     const { rows: existingCoRows } = await sql<RawExistingCoRow>`
       SELECT
@@ -590,9 +640,15 @@ export const projectChangeOrderDraftSource = defineQuery({
       }
     }
 
+    // Net hours already covered by applied Change Orders out of task-level overrun/unestimated totals
+    // (project.budget_hours already incorporates applied Change Orders via projects.change_order.apply).
+    const netTaskAndUnestimatedMinutes = Math.max(
+      0,
+      taskOverrunMinutes + unestimatedLoggedMinutes - appliedHoursCoveredMinutes,
+    );
     const groundedOverrunMinutes = Math.max(
       projectHoursOverrunMinutes,
-      taskOverrunMinutes + unestimatedLoggedMinutes,
+      netTaskAndUnestimatedMinutes,
     );
     const groundedSuggestedHoursDeltaMinutes = Math.min(
       PROJECT_CHANGE_ORDER_HOURS_DELTA_MINUTES_MAX,
@@ -603,10 +659,25 @@ export const projectChangeOrderDraftSource = defineQuery({
       maxMilestoneSlipDays,
     );
 
+    // Price suggested amount delta strictly from billable overrun/unestimated minutes (net of applied COs)
+    // so non-billable rework stays visible as scope-effort signals without inflating billed amounts.
+    const netBillableTaskAndUnestimatedMinutes = Math.max(
+      0,
+      billableTaskOverrunMinutes + billableUnestimatedLoggedMinutes - appliedHoursCoveredMinutes,
+    );
+    const groundedBillableOverrunMinutes = Math.max(
+      projectHoursOverrunMinutes,
+      netBillableTaskAndUnestimatedMinutes,
+    );
+    const groundedBillableSuggestedHoursDeltaMinutes = Math.min(
+      PROJECT_CHANGE_ORDER_HOURS_DELTA_MINUTES_MAX,
+      groundedBillableOverrunMinutes,
+    );
+
     let groundedSuggestedAmountDelta: string | null = null;
-    if (groundedHourlyRate !== null && groundedSuggestedHoursDeltaMinutes > 0) {
+    if (groundedHourlyRate !== null && groundedBillableSuggestedHoursDeltaMinutes > 0) {
       const rawAmount = money(groundedHourlyRate)
-        .times(groundedSuggestedHoursDeltaMinutes)
+        .times(groundedBillableSuggestedHoursDeltaMinutes)
         .div(60)
         .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       const maxAbs = money(PROJECT_CHANGE_ORDER_AMOUNT_DELTA_MAX_ABS);

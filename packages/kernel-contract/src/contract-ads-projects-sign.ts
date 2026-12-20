@@ -321,6 +321,14 @@ import {
   zProjectHandoverPackUpdateFields,
   zProjectRetainerAdvisorInput,
   zProjectRetainerAdvisorResult,
+  zProjectRetainerMonthEndConsoleInput,
+  zProjectRetainerMonthEndConsoleResult,
+  zProjectRetainerBatchMonthEndRolloverInput,
+  zProjectRetainerBatchMonthEndRolloverResult,
+  zProjectRetainerBatchSpawnNextMonthTasksInput,
+  zProjectRetainerBatchSpawnNextMonthTasksResult,
+  zProjectRetainerBatchRequestBillingProposalsInput,
+  zProjectRetainerBatchRequestBillingProposalsResult,
   zTeamworkMobileDailyBriefInput,
   zTeamworkMobileDailyBriefResult,
   zProjectRetainerRolloverCycleInput,
@@ -664,7 +672,9 @@ import {
   zRoadmapSignalRollupResult,
 } from './projects-roadmap.ts';
 import {
+  PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE,
   PROJECT_TRIAGE_SOURCE_PAIR_ISSUE,
+  validProjectTriageSourceMessage,
   validProjectTriageSourcePair,
   zProjectIntakeReplyDraftInput,
   zProjectIntakeReplyDraftResult,
@@ -672,12 +682,16 @@ import {
   zProjectTriageAcceptResult,
   zProjectTriageAssistInput,
   zProjectTriageAssistResult,
+  zProjectTriageByConversationInput,
+  zProjectTriageByConversationResult,
   zProjectTriageCreateFields,
   zProjectTriageDeclineInput,
   zProjectTriageIntakeAssistInput,
   zProjectTriageIntakeAssistResult,
   zProjectTriageListInput,
   zProjectTriageListResult,
+  zProjectTriageMarkClientNotifiedInput,
+  zProjectTriageMarkClientNotifiedResult,
   zProjectTriageMergeInput,
   zProjectTriageMutateResult,
   zProjectTriageReopenInput,
@@ -1601,6 +1615,18 @@ export const projectsContract = {
       .input(zProjectRetainerRolloverCycleInput.extend({ idempotencyKey: zId }))
       .output(zProjectRetainerRolloverCycleResult),
     advisor: oc.input(zProjectRetainerAdvisorInput).output(zProjectRetainerAdvisorResult),
+    monthEndConsole: oc
+      .input(zProjectRetainerMonthEndConsoleInput)
+      .output(zProjectRetainerMonthEndConsoleResult),
+    batchMonthEndRollover: oc
+      .input(zProjectRetainerBatchMonthEndRolloverInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchMonthEndRolloverResult),
+    batchSpawnNextMonthTasks: oc
+      .input(zProjectRetainerBatchSpawnNextMonthTasksInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchSpawnNextMonthTasksResult),
+    batchRequestBillingProposals: oc
+      .input(zProjectRetainerBatchRequestBillingProposalsInput.extend({ idempotencyKey: zId }))
+      .output(zProjectRetainerBatchRequestBillingProposalsResult),
   },
   sopPlaybooks: {
     previewFromNote: oc
@@ -1753,10 +1779,15 @@ export const projectsContract = {
       .input(
         zProjectTriageCreateFields
           .extend({ idempotencyKey: zId })
-          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE),
+          .refine(validProjectTriageSourcePair, PROJECT_TRIAGE_SOURCE_PAIR_ISSUE)
+          .refine(validProjectTriageSourceMessage, PROJECT_TRIAGE_SOURCE_MESSAGE_ISSUE),
       )
       .output(zProjectTriageMutateResult),
     list: oc.input(zProjectTriageListInput).output(zProjectTriageListResult),
+    byConversation: oc.input(zProjectTriageByConversationInput).output(zProjectTriageByConversationResult),
+    markClientNotified: oc
+      .input(zProjectTriageMarkClientNotifiedInput.extend({ idempotencyKey: zId }))
+      .output(zProjectTriageMarkClientNotifiedResult),
     accept: oc
       .input(zProjectTriageAcceptInput.extend({ idempotencyKey: zId }))
       .output(zProjectTriageAcceptResult),

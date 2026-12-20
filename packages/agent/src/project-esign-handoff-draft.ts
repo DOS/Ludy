@@ -213,17 +213,51 @@ const OTHER_CURRENCIES_RE: Record<ProjectEsignHandoffCurrencyInput, RegExp> = {
 };
 
 const POSTFIX_MONEY_RE =
-  /([+-])?\s*(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong)(?![\p{L}\p{N}]))/giu;
-const PREFIX_MONEY_RE = /([+-])?\s*[€$£¥₫]\s*([+-])?\s*(\d+(?:[.,]\d+)*)/gu;
+  /(?:([+-])\s*)?(\d+(?:[.,]\d+)*)\s*(?:₫|€|\$|£|¥|(?:VND|VNĐ|USD|EUR|GBP|JPY|AUD|SGD|CAD|CNY|KRW|đồng|dong)(?![\p{L}\p{N}]))/giu;
+const PREFIX_MONEY_RE = /(?:([+-])\s*)?[€$£¥₫]\s*(?:([+-])\s*)?(\d+(?:[.,]\d+)*)/gu;
 const BARE_SIGNED_NUMBER_RE = /([+-])?\s*(\d+(?:[.,]\d+)*)/gu;
 const SCALED_MONEY_UNIT_RE =
   /(?<![\p{L}\p{N}])\d+(?:[.,]\d+)*\s*(?:tỷ|ty|tỉ|ti|triệu|trieu|nghìn|ngàn|nghin|ngan|million|billion|thousand|tr|mn|bn|k)(?![\p{L}\p{N}])/iu;
 const NON_MONEY_TIME_UNIT_AFTER_RE =
   /^\s*(?:giờ|gio|hours?|hrs?|h|phút|phut|mins?|minutes?|ngày|ngay|days?)(?![\p{L}\p{N}])/iu;
+const HOURS_DELTA_RE =
+  /([+-])?\s*(\d+(?:[.,]\d+)*)\s*(?:giờ|gio|hours?|hrs?|h)(?![\p{L}\p{N}:])/giu;
+const MINUTES_DELTA_RE =
+  /([+-])?\s*(\d+(?:[.,]\d+)*)\s*(?:phút|phut|mins?|minutes?)(?![\p{L}\p{N}])/giu;
+const SCHEDULE_DAYS_RE =
+  /([+-])?\s*(\d+(?:[.,]\d+)*)\s*(?:ngày|ngay|days?)(?![\p{L}\p{N}])/giu;
 const INCREASE_DIRECTION_CUE_RE =
-  /(?<![\p{L}])(?:tang|cong\s+them|bo\s+sung\s+them|increases?|increased|increasing|adds?|added|adding|additional|extra)(?![\p{L}])/iu;
+  /(?<![a-z])(?:tang|cong\s+them|bo\s+sung\s+them|increases?|increased|increasing|adds?|added|adding|additional|extra)(?![a-z])/i;
 const DECREASE_DIRECTION_CUE_RE =
-  /(?<![\p{L}])(?:giam|khau\s+tru|tru\s+bot|decreases?|decreased|decreasing|reduces?|reduced|reducing|reduction|deducts?|deducted|deducting|deduction|credits?|credited)(?![\p{L}])/iu;
+  /(?<![a-z])(?:giam|cat\s+giam|khau\s+tru|tru\s+bot|giam\s+tru|decreases?|decreased|decreasing|reduces?|reduced|reducing|reduction|deducts?|deducted|deducting|deduction|credits?|credited)(?![a-z])/i;
+const SCHEDULE_INCREASE_DIRECTION_CUE_RE =
+  /(?<![a-z])(?:tang|cong\s+them|bo\s+sung\s+them|gia\s+han|keo\s+dai|lui\s+(?:lich|han|tien\s+do|moc)|increases?|increased|increasing|adds?|added|adding|additional|extra|extends?|extended|extending|extension|delays?|delayed|push(?:es|ed|ing)?\s+back)(?![a-z])/i;
+const SCHEDULE_DECREASE_DIRECTION_CUE_RE =
+  /(?<![a-z])(?:giam|cat\s+giam|khau\s+tru|tru\s+bot|giam\s+tru|rut\s+ngan|day\s+som|som\s+hon|decreases?|decreased|decreasing|reduces?|reduced|reducing|reduction|deducts?|deducted|deducting|deduction|credits?|credited|shortens?|shortened|shortening|accelerates?|accelerated|earlier)(?![a-z])/i;
+const CLAUSE_CONJUNCTION_RE =
+  /(?<![a-z])(?:va|and|nhung|but|while|dong\s+thoi|cung\s+nhu)(?![a-z])/g;
+const EARLIER_METRIC_SPAN_RE =
+  /(?:[+-]?\s*\d+(?:[.,]\d+)*\s*(?:vnd|usd|eur|gbp|jpy|aud|sgd|cad|cny|krw|dong|gio|hours?|hrs?|h|phut|mins?|minutes?|ngay|days?)(?![a-z0-9])|[€$£¥₫]\s*[+-]?\s*\d+(?:[.,]\d+)*)/gi;
+const FOLLOWUP_CLAUSE_CONJUNCTION_RE =
+  /(?<![a-z])(?:va|and|with|voi|while|nhung|but)(?![a-z])/g;
+const FOLLOWUP_RATIO_RE =
+  /(?<![a-z0-9/-])(\d+)(?:\s*\/\s*|\s+(?:of|out\s+of|trong\s+so|tren)\s+)(\d+)(?![a-z0-9/-])/g;
+const FOLLOWUP_STANDALONE_INT_RE = /(?<![a-z0-9/-])(?<!\d[.,])(\d+)(?![a-z0-9/-])(?![.,]\d)/g;
+const FOLLOWUP_DATE_PREFIX_RE =
+  /(?:ngay|date|expires?\s+on|han\s+ky(?:\s+den)?(?:\s+ngay)?|deadline|until|by)\s*$/i;
+const FOLLOWUP_DAY_UNIT_AFTER_RE = /^\s*(?:days?|ngay)(?![a-z])/i;
+const FOLLOWUP_WAITING_CUE_RE =
+  /(?<![a-z])(?:wait(?:ing|ed)?|await(?:ing|ed)?|overdue|pending\s+for|cho\s+ky|da\s+cho|cho\s+duyet)(?![a-z])/i;
+const FOLLOWUP_NEGATED_SIGNED_RE =
+  /(?<![a-z])(?:not|hasn['’]?t|haven['’]?t)\s+(?:yet\s+)?(?:signed|completed\s+sign(?:ing|atures?))(?![a-z])/g;
+const FOLLOWUP_PENDING_CUE_RE =
+  /(?<![a-z])(?:pending|remaining|unsigned|uncompleted|incomplete|left\s+to\s+sign|still\s+to\s+sign|yet\s+to\s+sign|not\s+(?:yet\s+)?signed|have\s+not\s+signed|has\s+not\s+signed|awaiting\s+signature|waiting\s+to\s+sign|outstanding|con\s+lai|con\s+thieu|chua\s+ky|chua\s+hoan\s+tat|dang\s+cho|cho\s+ky|cho\s+hoan\s+tat|can\s+ky)(?![a-z])/i;
+const FOLLOWUP_PENDING_CON_BEFORE_RE = /(?<![a-z])con(?:\s+(?:lai|thieu))?\s*$/i;
+const FOLLOWUP_SIGNED_CUE_RE =
+  /(?<![a-z])(?:signed|have\s+signed|has\s+signed|completed\s+sign(?:ing|atures?)|already\s+signed|da\s+ky|da\s+hoan\s+tat(?:\s+ky)?)(?![a-z])/i;
+const FOLLOWUP_TOTAL_CUE_RE = /(?<![a-z])(?:total(?:\s+of)?|tong(?:\s+so)?)(?![a-z])/i;
+const FOLLOWUP_SIGNER_NOUN_RE =
+  /(?<![a-z])(?:signers?|signatures?|parties|recipients?|ben(?:\s+ky)?|nguoi(?:\s+ky)?|chu\s+ky)(?![a-z])/i;
 
 function foldDiacritics(text: string): string {
   return stripStealthControls(text)
@@ -376,9 +410,50 @@ function formatDisplayDate(isoDate: string | null | undefined, locale: ProjectEs
   return isoDate;
 }
 
+function stripVerifiedMoneySpans(
+  text: string,
+  allowedCurrency: ProjectEsignHandoffCurrencyInput | null,
+  allowedMoneyForms: ReadonlySet<string> | null | undefined,
+): string {
+  if (!allowedCurrency || !allowedMoneyForms || allowedMoneyForms.size === 0) {
+    return text;
+  }
+  const currencyRe = CURRENCY_PATTERNS[allowedCurrency];
+  const otherCurrencyRe = OTHER_CURRENCIES_RE[allowedCurrency];
+  const replaceVerified = (
+    match: string,
+    rawNumber: string,
+    offset: number,
+    full: string,
+  ): string => {
+    if (offset > 0 && /[\p{L}\p{N}_]/u.test(full[offset - 1]!)) {
+      return match;
+    }
+    const endOffset = offset + match.length;
+    if (endOffset < full.length && /[\p{L}\p{N}_]/u.test(full[endOffset]!)) {
+      return match;
+    }
+    if (!allowedMoneyForms.has(rawNumber)) return match;
+    if (!currencyRe.test(match) || otherCurrencyRe.test(match)) return match;
+    return ' ';
+  };
+  let stripped = text.replace(
+    POSTFIX_MONEY_RE,
+    (match, _sign, num, offset: number, full: string) =>
+      replaceVerified(match, String(num ?? ''), offset, full),
+  );
+  stripped = stripped.replace(
+    PREFIX_MONEY_RE,
+    (match, _sign1, _sign2, num, offset: number, full: string) =>
+      replaceVerified(match, String(num ?? ''), offset, full),
+  );
+  return stripped;
+}
+
 function containsUnsafeCommonText(
   text: string,
   allowedCurrency: ProjectEsignHandoffCurrencyInput | null,
+  allowedMoneyForms?: ReadonlySet<string> | null,
 ): boolean {
   if (!text) return false;
   if (EM_OR_EN_DASH_RE.test(text)) return true;
@@ -393,15 +468,23 @@ function containsUnsafeCommonText(
   }
   if (hasAutonomousActionDirective(text) || ALREADY_EXECUTED_CLAIM_RE.test(text)) return true;
   if (readsLikeInstruction(text)) return true;
+  const textForPhoneCheck = stripVerifiedMoneySpans(text, allowedCurrency, allowedMoneyForms);
   if (
-    hasObfuscatedContactOrLink(text, []) ||
+    hasObfuscatedContactOrLink(textForPhoneCheck, []) ||
     draftLinksOutside(text, []).length > 0 ||
     URL_OR_DOMAIN_RE.test(text) ||
     PORTAL_OR_SIGN_PATH_RE.test(text)
   ) {
     return true;
   }
-  if (hasAddress(text) || EMAIL_RE.test(text) || PHONE_RE.test(text) || HANDLE_RE.test(text)) return true;
+  if (
+    hasAddress(text) ||
+    EMAIL_RE.test(text) ||
+    PHONE_RE.test(textForPhoneCheck) ||
+    HANDLE_RE.test(text)
+  ) {
+    return true;
+  }
   if (UUID_LEAK_RE.test(text) || NON_ASCII_DIGIT_RE.test(text)) return true;
   if (SCALED_MONEY_UNIT_RE.test(text)) return true;
   if (ASSISTANT_WORD_RE.test(text)) return true;
@@ -451,6 +534,95 @@ function resolveHandoverCounts(h: ProjectEsignHandoverDraftInput): {
   return { totalMs, completedMs, totalDel, approvedDel };
 }
 
+function stripNeutralParentheticals(folded: string): string {
+  return folded.replace(/\([^()]{1,40}\)/g, (group) => {
+    if (
+      SCHEDULE_INCREASE_DIRECTION_CUE_RE.test(group) ||
+      SCHEDULE_DECREASE_DIRECTION_CUE_RE.test(group)
+    ) {
+      return group;
+    }
+    return ' ';
+  });
+}
+
+function extractAddendumLocalBefore(text: string, matchIndex: number): string {
+  const windowStart = Math.max(0, matchIndex - 56);
+  const foldedSlice = stripNeutralParentheticals(foldDiacritics(text.slice(windowStart, matchIndex)));
+  const breakMatches = [...foldedSlice.matchAll(/[,;\n]|(?<!\d)\.(?!\d)/g)];
+  const lastBreak = breakMatches.at(-1);
+  let local =
+    lastBreak && lastBreak.index !== undefined
+      ? foldedSlice.slice(lastBreak.index + lastBreak[0].length)
+      : foldedSlice;
+  const conjMatches = [...local.matchAll(CLAUSE_CONJUNCTION_RE)];
+  const lastConj = conjMatches.at(-1);
+  if (lastConj && lastConj.index !== undefined) {
+    local = local.slice(lastConj.index + lastConj[0].length);
+  }
+  // Do not inherit direction cues from an earlier metric span (e.g. "tang 10 gio giam 2 ngay").
+  const metricMatches = [...local.matchAll(EARLIER_METRIC_SPAN_RE)];
+  const lastMetric = metricMatches.at(-1);
+  if (lastMetric && lastMetric.index !== undefined) {
+    local = local.slice(lastMetric.index + lastMetric[0].length);
+  }
+  return local;
+}
+
+function extractAddendumLocalAfter(text: string, endIndex: number): string {
+  const rawAfter = stripNeutralParentheticals(
+    foldDiacritics(text.slice(endIndex, Math.min(text.length, endIndex + 56))),
+  );
+  const stopMatch =
+    /[,;\n]|(?<!\d)\.(?!\d)|(?<![a-z])(?:va|and|nhung|but|while|dong\s+thoi|cung\s+nhu)(?![a-z])/.exec(
+      rawAfter,
+    );
+  let local = stopMatch ? rawAfter.slice(0, stopMatch.index) : rawAfter;
+  // If another numeric delta follows immediately after a direction cue (e.g. "10 gio giam 2 ngay"),
+  // trim the trailing pre-cue belonging to that next number instead of attributing it to this span.
+  const nextDigitIdx = local.search(/\d/);
+  if (nextDigitIdx >= 0) {
+    local = local
+      .slice(0, nextDigitIdx)
+      .replace(
+        /(?<![a-z])(?:tang|cong\s+them|bo\s+sung\s+them|gia\s+han|keo\s+dai|lui\s+(?:lich|han|tien\s+do|moc)|giam|cat\s+giam|khau\s+tru|tru\s+bot|giam\s+tru|rut\s+ngan|day\s+som|som\s+hon|increases?|increased|increasing|adds?|added|adding|additional|extra|extends?|extended|extending|extension|delays?|delayed|push(?:es|ed|ing)?\s+back|decreases?|decreased|decreasing|reduces?|reduced|reducing|reduction|deducts?|deducted|deducting|deduction|credits?|credited|shortens?|shortened|shortening|accelerates?|accelerated|earlier)(?:\s+(?:by|them|di|xuong|len))?\s*[+-]?\s*$/i,
+        '',
+      );
+  }
+  return local;
+}
+
+function checkDeltaDirectionContext(
+  text: string,
+  startIndex: number,
+  endIndex: number,
+  explicitSign: string,
+  expectedSign: -1 | 0 | 1,
+  increaseCueRe: RegExp,
+  decreaseCueRe: RegExp,
+): boolean {
+  const localBefore = extractAddendumLocalBefore(text, startIndex);
+  const localAfter = extractAddendumLocalAfter(text, endIndex);
+  const beforeInc = increaseCueRe.test(localBefore);
+  const beforeDec = decreaseCueRe.test(localBefore);
+  const afterInc = increaseCueRe.test(localAfter);
+  const afterDec = decreaseCueRe.test(localAfter);
+
+  if (expectedSign < 0) {
+    if (explicitSign === '+') return false;
+    if (beforeInc && !beforeDec) return false;
+    if (afterInc && !afterDec) return false;
+  } else if (expectedSign > 0) {
+    if (explicitSign === '-') return false;
+    if (beforeDec && !beforeInc) return false;
+    if (afterDec && !afterInc) return false;
+  } else {
+    if (explicitSign === '+' || explicitSign === '-') return false;
+    if (beforeInc || beforeDec || afterInc || afterDec) return false;
+  }
+  return true;
+}
+
 function verifyAddendumMoneyContext(
   text: string,
   addendum: ProjectEsignAddendumDraftInput,
@@ -463,61 +635,122 @@ function verifyAddendumMoneyContext(
     return false;
   }
   const allowedMoneyForms = new Set(decimalNumberForms(addendum.amountDelta));
+  const amountExpectedSign: -1 | 0 | 1 = expectedDec.lt(0) ? -1 : expectedDec.gt(0) ? 1 : 0;
 
-  const checkMatch = (matchIndex: number, explicitSign: string, rawNumber: string): boolean => {
+  const checkMoneyMatch = (
+    matchIndex: number,
+    matchEnd: number,
+    explicitSign: string,
+    rawNumber: string,
+  ): boolean => {
     if (!allowedMoneyForms.has(rawNumber)) return false;
-    const windowStart = Math.max(0, matchIndex - 40);
-    const beforeSlice = text.slice(windowStart, matchIndex);
-    // Stop at the nearest clause/sentence separator so earlier clauses don't leak direction cues.
-    const lastBreak = Math.max(
-      beforeSlice.lastIndexOf(','),
-      beforeSlice.lastIndexOf(';'),
-      beforeSlice.lastIndexOf('.'),
-      beforeSlice.lastIndexOf('\n'),
+    return checkDeltaDirectionContext(
+      text,
+      matchIndex,
+      matchEnd,
+      explicitSign,
+      amountExpectedSign,
+      INCREASE_DIRECTION_CUE_RE,
+      DECREASE_DIRECTION_CUE_RE,
     );
-    const localBefore = foldDiacritics(
-      lastBreak >= 0 ? beforeSlice.slice(lastBreak + 1) : beforeSlice,
-    );
-    const hasIncreaseCue = INCREASE_DIRECTION_CUE_RE.test(localBefore);
-    const hasDecreaseCue = DECREASE_DIRECTION_CUE_RE.test(localBefore);
-
-    if (expectedDec.lt(0)) {
-      if (explicitSign === '+') return false;
-      if (hasIncreaseCue && !hasDecreaseCue) return false;
-    } else if (expectedDec.gt(0)) {
-      if (explicitSign === '-') return false;
-      if (hasDecreaseCue && !hasIncreaseCue) return false;
-    } else {
-      if (explicitSign === '+' || explicitSign === '-') return false;
-      if (hasIncreaseCue || hasDecreaseCue) return false;
-    }
-    return true;
   };
 
   const coveredSpans: Array<[number, number]> = [];
   for (const m of text.matchAll(POSTFIX_MONEY_RE)) {
     const idx = m.index ?? 0;
+    const end = idx + m[0].length;
     const sign = m[1] ?? '';
     const num = m[2] ?? '';
-    if (!checkMatch(idx, sign, num)) return false;
-    coveredSpans.push([idx, idx + m[0].length]);
+    if (!checkMoneyMatch(idx, end, sign, num)) return false;
+    coveredSpans.push([idx, end]);
   }
   for (const m of text.matchAll(PREFIX_MONEY_RE)) {
     const idx = m.index ?? 0;
+    const end = idx + m[0].length;
     const sign = m[1] || m[2] || '';
     const num = m[3] ?? '';
-    if (!checkMatch(idx, sign, num)) return false;
-    coveredSpans.push([idx, idx + m[0].length]);
+    if (!checkMoneyMatch(idx, end, sign, num)) return false;
+    coveredSpans.push([idx, end]);
+  }
+
+  // Verify direction cues and explicit signs on hoursDeltaMinutes and scheduleDeltaDays mentions.
+  const hoursDec = new Decimal(addendum.hoursDeltaMinutes).div(60);
+  const hoursForms = new Set<string>(decimalNumberForms(hoursDec.toFixed()));
+  const minutesForms = new Set<string>([String(Math.abs(Math.trunc(addendum.hoursDeltaMinutes)))]);
+  const scheduleDayForms = new Set<string>([String(Math.abs(Math.trunc(addendum.scheduleDeltaDays)))]);
+  const hoursExpectedSign: -1 | 0 | 1 =
+    addendum.hoursDeltaMinutes < 0 ? -1 : addendum.hoursDeltaMinutes > 0 ? 1 : 0;
+  const scheduleExpectedSign: -1 | 0 | 1 =
+    addendum.scheduleDeltaDays < 0 ? -1 : addendum.scheduleDeltaDays > 0 ? 1 : 0;
+
+  for (const m of text.matchAll(HOURS_DELTA_RE)) {
+    const idx = m.index ?? 0;
+    const end = idx + m[0].length;
+    const sign = m[1] ?? '';
+    const num = m[2] ?? '';
+    if (!hoursForms.has(num)) continue;
+    if (
+      !checkDeltaDirectionContext(
+        text,
+        idx,
+        end,
+        sign,
+        hoursExpectedSign,
+        INCREASE_DIRECTION_CUE_RE,
+        DECREASE_DIRECTION_CUE_RE,
+      )
+    ) {
+      return false;
+    }
+  }
+  for (const m of text.matchAll(MINUTES_DELTA_RE)) {
+    const idx = m.index ?? 0;
+    const end = idx + m[0].length;
+    const sign = m[1] ?? '';
+    const num = m[2] ?? '';
+    if (!minutesForms.has(num)) continue;
+    if (
+      !checkDeltaDirectionContext(
+        text,
+        idx,
+        end,
+        sign,
+        hoursExpectedSign,
+        INCREASE_DIRECTION_CUE_RE,
+        DECREASE_DIRECTION_CUE_RE,
+      )
+    ) {
+      return false;
+    }
+  }
+  for (const m of text.matchAll(SCHEDULE_DAYS_RE)) {
+    const idx = m.index ?? 0;
+    const end = idx + m[0].length;
+    const sign = m[1] ?? '';
+    const num = m[2] ?? '';
+    if (!scheduleDayForms.has(num)) continue;
+    if (
+      !checkDeltaDirectionContext(
+        text,
+        idx,
+        end,
+        sign,
+        scheduleExpectedSign,
+        SCHEDULE_INCREASE_DIRECTION_CUE_RE,
+        SCHEDULE_DECREASE_DIRECTION_CUE_RE,
+      )
+    ) {
+      return false;
+    }
   }
 
   // Reject bare (currency-less) mentions of a non-zero monetary amount delta so models cannot omit the
   // currency code or sneak a flipped sign past currency-anchored checks.
   if (!expectedDec.isZero()) {
-    const hoursDec = new Decimal(addendum.hoursDeltaMinutes).div(60);
     const nonMoneyMetricForms = new Set<string>([
-      ...decimalNumberForms(hoursDec.toFixed()),
-      String(Math.abs(Math.trunc(addendum.hoursDeltaMinutes))),
-      String(Math.abs(Math.trunc(addendum.scheduleDeltaDays))),
+      ...hoursForms,
+      ...minutesForms,
+      ...scheduleDayForms,
     ]);
 
     for (const m of text.matchAll(BARE_SIGNED_NUMBER_RE)) {
@@ -533,7 +766,11 @@ function verifyAddendumMoneyContext(
       // Allow leading clause ordinals (e.g. "1. " or "Điều 1. ")
       if (/^\s*(?:(?:Điều|Clause)\s+)?$/i.test(before) && /^[.)]\s/.test(after)) continue;
       // Allow code or date fragments (e.g. "CO-004", "2026-12-20", "20/12/2026")
-      if (/[A-Za-z][-/]$/.test(before) || (/[/-]$/.test(before) && /^\d/.test(after)) || (/^[-/]\d/.test(after) && /\d$/.test(before))) {
+      if (
+        /[A-Za-z][-/]$/.test(before) ||
+        (/[/-]$/.test(before) && /^\d/.test(after)) ||
+        (/^[-/]\d/.test(after) && /\d$/.test(before))
+      ) {
         continue;
       }
       // Allow non-money time/schedule metrics explicitly paired with a time unit
@@ -543,6 +780,162 @@ function verifyAddendumMoneyContext(
       return false;
     }
   }
+  return true;
+}
+
+function normalizeFollowupNegations(text: string): string {
+  return text.replace(FOLLOWUP_NEGATED_SIGNED_RE, 'unsigned');
+}
+
+function sliceFollowupClauseBefore(text: string, index: number): string {
+  const raw = text.slice(Math.max(0, index - 48), index);
+  const punctIdx = Math.max(
+    raw.lastIndexOf(','),
+    raw.lastIndexOf(';'),
+    raw.lastIndexOf('.'),
+    raw.lastIndexOf(':'),
+    raw.lastIndexOf('\n'),
+    raw.lastIndexOf('!'),
+    raw.lastIndexOf('?'),
+    raw.lastIndexOf('('),
+    raw.lastIndexOf(')'),
+  );
+  let local = punctIdx >= 0 ? raw.slice(punctIdx + 1) : raw;
+  const conjMatches = [...local.matchAll(FOLLOWUP_CLAUSE_CONJUNCTION_RE)];
+  const lastConj = conjMatches.at(-1);
+  if (lastConj && lastConj.index !== undefined) {
+    local = local.slice(lastConj.index + lastConj[0].length);
+  }
+  return local;
+}
+
+function sliceFollowupClauseAfter(text: string, endIndex: number): string {
+  const raw = text.slice(endIndex, Math.min(text.length, endIndex + 48));
+  const stopMatch = /[,;.:!\n?()]|\d|(?<![a-z])(?:va|and|with|voi|while|nhung|but)(?![a-z])/.exec(
+    raw,
+  );
+  return stopMatch ? raw.slice(0, stopMatch.index) : raw;
+}
+
+function classifyFollowupCues(before: string, after: string): {
+  hasPending: boolean;
+  hasSigned: boolean;
+} {
+  const normBefore = normalizeFollowupNegations(before);
+  const normAfter = normalizeFollowupNegations(after);
+  const afterPending = FOLLOWUP_PENDING_CUE_RE.test(normAfter);
+  const afterSigned = FOLLOWUP_SIGNED_CUE_RE.test(normAfter);
+  // When another number precedes this one in the same clause (e.g. "0 signed 1 pending"),
+  // prefer the unambiguous post-number cue so the prior number's cue does not bleed over.
+  if (/\d/.test(normBefore) && afterPending !== afterSigned) {
+    return { hasPending: afterPending, hasSigned: afterSigned };
+  }
+  const beforePending =
+    FOLLOWUP_PENDING_CUE_RE.test(normBefore) || FOLLOWUP_PENDING_CON_BEFORE_RE.test(normBefore);
+  const beforeSigned = FOLLOWUP_SIGNED_CUE_RE.test(normBefore);
+  return {
+    hasPending: beforePending || afterPending,
+    hasSigned: beforeSigned || afterSigned,
+  };
+}
+
+function verifyUnsignedFollowupCounts(
+  text: string,
+  followup: ProjectEsignUnsignedFollowupDraftInput,
+): boolean {
+  if (typeof text !== 'string') return false;
+  const daysWaiting = Math.max(0, Math.floor(followup.daysWaiting));
+  const pendingSignerCount = Math.max(0, Math.floor(followup.pendingSignerCount));
+  const signedCount = Math.max(0, Math.floor(followup.signedCount));
+  const totalSigners = Math.max(0, Math.floor(followup.totalSigners));
+
+  // Normalize optional plural suffix "(s)" so clause-boundary checks keep "signer(s)" intact.
+  const folded = foldDiacritics(text).replace(/\(s\)/g, 's');
+  const coveredSpans: Array<[number, number]> = [];
+
+  for (const m of folded.matchAll(FOLLOWUP_RATIO_RE)) {
+    const idx = m.index ?? 0;
+    const end = idx + m[0].length;
+    const beforeAll = folded.slice(Math.max(0, idx - 24), idx);
+    const afterAll = folded.slice(end, Math.min(folded.length, end + 12));
+    // Skip date fragments such as "27/12/2026" or "ngay 27/12".
+    if (/^\s*\/\s*\d{2,4}/.test(afterAll) || /\d\s*\/\s*$/.test(beforeAll)) continue;
+    if (FOLLOWUP_DATE_PREFIX_RE.test(beforeAll)) continue;
+
+    const num = Number.parseInt(m[1] ?? '', 10);
+    const den = Number.parseInt(m[2] ?? '', 10);
+    if (!Number.isFinite(num) || !Number.isFinite(den)) continue;
+
+    const localBefore = sliceFollowupClauseBefore(folded, idx);
+    const localAfter = sliceFollowupClauseAfter(folded, end);
+    const { hasPending, hasSigned } = classifyFollowupCues(localBefore, localAfter);
+    const hasSignerContext =
+      hasPending ||
+      hasSigned ||
+      FOLLOWUP_SIGNER_NOUN_RE.test(localBefore) ||
+      FOLLOWUP_SIGNER_NOUN_RE.test(localAfter);
+    if (!hasSignerContext) continue;
+
+    if (den !== totalSigners) return false;
+    if (hasPending && !hasSigned) {
+      if (num !== pendingSignerCount) return false;
+    } else if (hasSigned && !hasPending) {
+      if (num !== signedCount) return false;
+    } else {
+      // Neutral ratio like "0/1 signers" defaults to completed/signed progress.
+      if (num !== signedCount) return false;
+    }
+    coveredSpans.push([idx, end]);
+  }
+
+  for (const m of folded.matchAll(FOLLOWUP_STANDALONE_INT_RE)) {
+    const idx = m.index ?? 0;
+    const end = idx + m[0].length;
+    if (coveredSpans.some(([s, e]) => idx < e && end > s)) continue;
+
+    const num = Number.parseInt(m[1] ?? '', 10);
+    if (!Number.isFinite(num)) continue;
+
+    const localBefore = sliceFollowupClauseBefore(folded, idx);
+    const localAfter = sliceFollowupClauseAfter(folded, end);
+
+    // Day counts (e.g. "awaiting signature for 4 days", "da cho ky 4 ngay") are waiting durations,
+    // never signer counts.
+    if (FOLLOWUP_DAY_UNIT_AFTER_RE.test(localAfter)) {
+      if (FOLLOWUP_WAITING_CUE_RE.test(localBefore) || FOLLOWUP_WAITING_CUE_RE.test(localAfter)) {
+        if (num !== daysWaiting) return false;
+      }
+      continue;
+    }
+
+    // Explicit denominator phrasing (e.g. "1 pending out of 2 total signers", "trong so 2 ben ky").
+    const afterNorm = normalizeFollowupNegations(localAfter);
+    const afterHasRoleCue =
+      FOLLOWUP_PENDING_CUE_RE.test(afterNorm) || FOLLOWUP_SIGNED_CUE_RE.test(afterNorm);
+    const hasDenominatorPrefix = /(?<![a-z])(?:out\s+of|of|trong\s+so|tren)\s*$/i.test(localBefore);
+    const hasTotalCue =
+      FOLLOWUP_TOTAL_CUE_RE.test(localBefore) || FOLLOWUP_TOTAL_CUE_RE.test(localAfter);
+    const hasSignerNoun =
+      FOLLOWUP_SIGNER_NOUN_RE.test(localBefore) || FOLLOWUP_SIGNER_NOUN_RE.test(localAfter);
+    if (hasDenominatorPrefix && !afterHasRoleCue && hasSignerNoun) {
+      if (num !== totalSigners) return false;
+      continue;
+    }
+
+    const { hasPending, hasSigned } = classifyFollowupCues(localBefore, localAfter);
+    if (hasPending && !hasSigned) {
+      if (num !== pendingSignerCount) return false;
+      continue;
+    }
+    if (hasSigned && !hasPending) {
+      if (num !== signedCount) return false;
+      continue;
+    }
+    if (!hasPending && !hasSigned && hasTotalCue && hasSignerNoun) {
+      if (num !== totalSigners) return false;
+    }
+  }
+
   return true;
 }
 
@@ -620,13 +1013,18 @@ function isSafeFieldText(
   text: string,
   allowedNumberCorpus: string,
   allowedCurrency: ProjectEsignHandoffCurrencyInput | null,
-  options: { singleLine: boolean; maxLen: number; stripClauseOrdinal?: boolean },
+  options: {
+    singleLine: boolean;
+    maxLen: number;
+    stripClauseOrdinal?: boolean;
+    allowedMoneyForms?: ReadonlySet<string> | null;
+  },
 ): boolean {
   const trimmed = text.trim();
   if (trimmed.length === 0 || trimmed.length > options.maxLen) return false;
   if (options.singleLine && /[\r\n]/.test(trimmed)) return false;
   if (hasControlChar(trimmed, !options.singleLine)) return false;
-  if (containsUnsafeCommonText(trimmed, allowedCurrency)) return false;
+  if (containsUnsafeCommonText(trimmed, allowedCurrency, options.allowedMoneyForms)) return false;
 
   const textForNumbers = options.stripClauseOrdinal ? stripLeadingClauseNumber(trimmed) : trimmed;
   if (
@@ -650,6 +1048,10 @@ export function verifyProjectEsignHandoffDraftOutput(
   const corpus = buildAllowedNumberCorpus(input);
   const allowedCurrency =
     input.mode === 'addendum_clauses' && input.addendum ? input.addendum.currency : null;
+  const allowedMoneyForms =
+    input.mode === 'addendum_clauses' && input.addendum
+      ? new Set(decimalNumberForms(input.addendum.amountDelta))
+      : null;
 
   if (input.mode === 'addendum_clauses' || input.mode === 'handover_clauses') {
     if (!Array.isArray(raw.clauses) || raw.clauses.length === 0 || raw.clauses.length > PROJECT_ESIGN_HANDOFF_CLAUSES_MAX_COUNT) {
@@ -662,6 +1064,7 @@ export function verifyProjectEsignHandoffDraftOutput(
           singleLine: true,
           maxLen: PROJECT_ESIGN_HANDOFF_CLAUSE_MAX_CHARS,
           stripClauseOrdinal: true,
+          allowedMoneyForms,
         })
       ) {
         return false;
@@ -673,6 +1076,7 @@ export function verifyProjectEsignHandoffDraftOutput(
         !isSafeFieldText(raw.summary, corpus, allowedCurrency, {
           singleLine: false,
           maxLen: PROJECT_ESIGN_HANDOFF_SUMMARY_MAX_CHARS,
+          allowedMoneyForms,
         })
       ) {
         return false;
@@ -714,6 +1118,14 @@ export function verifyProjectEsignHandoffDraftOutput(
     })
   ) {
     return false;
+  }
+  if (input.followup) {
+    if (
+      !verifyUnsignedFollowupCounts(raw.subject, input.followup) ||
+      !verifyUnsignedFollowupCounts(raw.body, input.followup)
+    ) {
+      return false;
+    }
   }
   return true;
 }

@@ -142,6 +142,7 @@ import {
   projectRetainerQueries,
   type ProjectRetainerAdvisorInputs,
 } from './retainer.ts';
+import { projectRetainerOpsCommands, projectRetainerOpsQueries } from './retainer-ops.ts';
 import {
   projectChangeOrderApply,
   projectChangeOrderCancel,
@@ -727,10 +728,12 @@ import { roadmapMcpQueries } from './roadmap-mcp.ts';
 import {
   projectTriageAccept,
   projectTriageAssistSource,
+  projectTriageByConversation,
   projectTriageCommands,
   projectTriageCreate,
   projectTriageDecline,
   projectTriageList,
+  projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageQueries,
   projectTriageReopen,
@@ -752,9 +755,11 @@ export {
   type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
+  projectTriageByConversation,
   projectTriageCreate,
   projectTriageDecline,
   projectTriageList,
+  projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageReopen,
   projectTriageSnooze,
@@ -1103,6 +1108,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   ...projectExpenseCommands,
   ...projectExpenseFinanceHandoffCommands,
   ...projectRetainerCommands,
+  ...projectRetainerOpsCommands,
   ...projectSopPlaybookCommands,
   ...projectHandoverPackCommands,
   ...projectCrmKickoffCommands,
@@ -1175,6 +1181,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectExpenseFinanceHandoffQueries,
   ...projectExpenseCostAuditQueries,
   ...projectRetainerQueries,
+  ...projectRetainerOpsQueries,
   ...projectSopPlaybookQueries,
   ...projectHandoverPackQueries,
   ...projectCrmKickoffQueries,

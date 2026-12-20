@@ -15,6 +15,7 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
   AdvanceSettleCoworker,
@@ -1720,6 +1721,20 @@ function createStubRuntime() {
             contractMode: 'net',
             confidence: 'high',
             reason: 'Gợi ý nhóm Dịch vụ/SaaS (5% GTGT, 5% TNDN, NET theo TT 103); cần kiểm tra hợp đồng.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    })),
+    capitalizationGuardClassify: new CapitalizationGuardClassifyCoworker(STUB_CONFIG, async () => ({
+      output: {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Gợi ý vốn hóa TSCĐ vào TK 211 theo TT 45/2013 với thời gian khấu hao dự kiến 36 tháng.',
           },
         ],
       },

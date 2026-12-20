@@ -163,6 +163,149 @@ describe('consentBlocker', () => {
       ).toBe('consentMethod');
     }
   });
+
+  it('rejects lone UTF-16 surrogates, Hangul/Braille/Mongolian/CGJ/interlinear fillers, prototype-inherited flags, and throwing getters (#10777)', () => {
+    type ConsentBlockerInput = Parameters<typeof consentBlocker>[0];
+
+    // Expanded Unicode filler, separator, interlinear annotation, and lone-surrogate-only titles fail closed with 'title'.
+    for (const fillerOrSurrogateTitle of [
+      '\u034F',
+      '\u115F',
+      '\u1160',
+      '\u180B',
+      '\u180C',
+      '\u180D',
+      '\u180E',
+      '\u2028',
+      '\u2029',
+      '\u2800',
+      '\u3164',
+      '\uFFA0',
+      '\uFFF9',
+      '\uFFFA',
+      '\uFFFB',
+      '\uD83D',
+      '\uDC00',
+      '\uDC00\uD83D',
+      '\uD83D\u200B\uDE80',
+      ' \u2800\u3164\uFFA0\u115F\u1160\u034F\u180B\u180E\u2028\u2029\uFFF9\uFFFB\uD83D\t ',
+    ]) {
+      expect(consentBlocker({ title: fillerOrSurrogateTitle, consentMethod: 'in_call_chat', consentAgreed: true })).toBe('title');
+    }
+
+    // Valid surrogate pairs (emoji) and visible text mixed with fillers or lone surrogates remain accepted.
+    expect(consentBlocker({ title: '🚀', consentMethod: 'in_call_chat', consentAgreed: true })).toBeNull();
+    expect(consentBlocker({ title: '\u2800\u3164Họp\uD83D tuần\uFFF9', consentMethod: 'in_call_chat', consentAgreed: true })).toBeNull();
+
+    // Prototype-inherited consentAgreed, title, and consentMethod cannot bypass consentBlocker.
+    const inheritedAgreed = Object.assign(Object.create({ consentAgreed: true }), {
+      title: 'Standup',
+      consentMethod: 'in_call_chat',
+    }) as ConsentBlockerInput;
+    expect(consentBlocker(inheritedAgreed)).toBe('consentAgreed');
+
+    const inheritedTitle = Object.assign(Object.create({ title: 'Standup' }), {
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+    }) as ConsentBlockerInput;
+    expect(consentBlocker(inheritedTitle)).toBe('title');
+
+    const inheritedMethod = Object.assign(Object.create({ consentMethod: 'in_call_chat' }), {
+      title: 'Standup',
+      consentAgreed: true,
+    }) as ConsentBlockerInput;
+    expect(consentBlocker(inheritedMethod)).toBe('consentMethod');
+
+    // Inherited strictConsentPolicy is ignored (defaults to false when own property is absent; own strict flag wins).
+    const inheritedStrictProto = Object.assign(Object.create({ strictConsentPolicy: true }), {
+      title: 'Standup',
+      consentMethod: 'told_at_start',
+      consentAgreed: true,
+    }) as ConsentBlockerInput;
+    expect(consentBlocker(inheritedStrictProto)).toBeNull();
+
+    const inheritedNonStrictWithOwnStrict = Object.assign(Object.create({ strictConsentPolicy: false }), {
+      title: 'Standup',
+      consentMethod: 'told_at_start',
+      consentAgreed: true,
+      strictConsentPolicy: true,
+    }) as ConsentBlockerInput;
+    expect(consentBlocker(inheritedNonStrictWithOwnStrict)).toBe('consentMethod');
+
+    // Null-prototype objects with own valid properties pass cleanly.
+    const nullProtoValid = Object.assign(Object.create(null), {
+      title: 'Họp giao ban',
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+      strictConsentPolicy: true,
+    }) as ConsentBlockerInput;
+    expect(consentBlocker(nullProtoValid)).toBeNull();
+
+    // Explicit own strictConsentPolicy: undefined keeps non-strict default.
+    expect(
+      consentBlocker({
+        title: 'Standup',
+        consentMethod: 'told_at_start',
+        consentAgreed: true,
+        strictConsentPolicy: undefined,
+      }),
+    ).toBeNull();
+
+    // Throwing getters on any property fail closed without throwing.
+    const throwingTitle = {
+      get title(): string {
+        throw new Error('title boom');
+      },
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+    };
+    expect(consentBlocker(throwingTitle)).toBe('title');
+
+    const throwingMethod = {
+      title: 'Standup',
+      get consentMethod(): string {
+        throw new Error('method boom');
+      },
+      consentAgreed: true,
+    };
+    expect(consentBlocker(throwingMethod)).toBe('consentMethod');
+
+    const throwingStrictTold = {
+      title: 'Standup',
+      consentMethod: 'told_at_start',
+      consentAgreed: true,
+      get strictConsentPolicy(): boolean {
+        throw new Error('strict boom');
+      },
+    };
+    expect(consentBlocker(throwingStrictTold)).toBe('consentMethod');
+
+    const throwingStrictWritten = {
+      title: 'Standup',
+      consentMethod: 'in_call_chat',
+      consentAgreed: true,
+      get strictConsentPolicy(): boolean {
+        throw new Error('strict boom');
+      },
+    };
+    expect(consentBlocker(throwingStrictWritten)).toBeNull();
+
+    const throwingAgreed = {
+      title: 'Standup',
+      consentMethod: 'in_call_chat',
+      get consentAgreed(): boolean {
+        throw new Error('agreed boom');
+      },
+    };
+    expect(consentBlocker(throwingAgreed)).toBe('consentAgreed');
+
+    const revoked = Proxy.revocable(
+      { title: 'Standup', consentMethod: 'in_call_chat', consentAgreed: true },
+      {},
+    );
+    revoked.revoke();
+    expect(consentBlocker(revoked.proxy)).toBe('title');
+  });
 });
 
 describe('formatCaptureAlreadyRunning', () => {
@@ -249,6 +392,161 @@ describe('formatCaptureAlreadyRunning', () => {
     const nonBoolOwn = formatCaptureAlreadyRunning({ kind: 'app', since: validSince, own: 'true' } as unknown as DetailsArg, 'en');
     expect(nonBoolOwn).toContain('The Ludy app has been recording this meeting since ');
     expect(nonBoolOwn).not.toContain('You are already recording');
+  });
+
+  it('validates strict Gregorian ISO-8601 timestamps, blocks prototype/throwing reads, and uses explicit vi-VN/en-US locale with throw fallback (#10777)', () => {
+    type DetailsArg = Parameters<typeof formatCaptureAlreadyRunning>[0];
+    const validSince = '2026-11-24T09:00:00.000Z';
+
+    // Impossible Gregorian rollover dates and non-ISO date strings fall back to generic conflict copy.
+    for (const badSince of [
+      '2026-02-31T10:00:00Z',
+      '2026-02-29T10:00:00Z',
+      '2100-02-29T10:00:00Z',
+      '2026-04-31T10:00:00Z',
+      '2026-13-01T10:00:00Z',
+      '0050-01-01T10:00:00Z',
+      '2026-11-24T24:00:00Z',
+      '2026-11-24T10:60:00Z',
+      '2026-11-24T10:00:60Z',
+      '2026-11-24T10:00:00+25:00',
+      '2026-11-24T10:00:00+07:60',
+      '2026-11-24T10:00:00',
+      '2026-11-24',
+      '2026-11-24 09:00:00Z',
+      '2026-11-24T09:00:00+0700',
+      'Nov 24, 2026 09:00:00 GMT',
+      'Tue, 24 Nov 2026 09:00:00 GMT',
+      '2026/11/24 09:00:00',
+      `${' '.repeat(70)}2026-11-24T09:00:00Z`,
+    ]) {
+      expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: badSince }, 'en')).toBe(
+        'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
+      );
+      expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: badSince }, 'vi')).toBe(
+        'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
+      );
+    }
+
+    // Valid Gregorian leap-year dates, +/-HH:MM timezone offsets, and fractional/minute ISO timestamps succeed.
+    for (const goodSince of [
+      '2024-02-29T10:00:00Z',
+      '2000-02-29T10:00:00Z',
+      '2026-11-24T16:00:00+07:00',
+      '2026-11-24T04:00:00-05:00',
+      '2026-11-24T09:00:00.123456Z',
+      '2026-11-24T09:00Z',
+    ]) {
+      expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: goodSince }, 'en')).toContain(
+        'Ludy Desktop has been recording this meeting since ',
+      );
+      expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: goodSince }, 'vi')).toContain(
+        'Ứng dụng Ludy Desktop đang ghi cuộc họp này từ ',
+      );
+    }
+
+    // Positive and negative UTC offsets resolve to the exact same instant as Z.
+    const expectedUtcEn = formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince }, 'en');
+    const expectedUtcVi = formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince }, 'vi');
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: '2026-11-24T16:00:00+07:00' }, 'en')).toBe(expectedUtcEn);
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: '2026-11-24T04:00:00-05:00' }, 'en')).toBe(expectedUtcEn);
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: '2026-11-24T16:00:00+07:00' }, 'vi')).toBe(expectedUtcVi);
+    expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: '2026-11-24T04:00:00-05:00' }, 'vi')).toBe(expectedUtcVi);
+
+    // Prototype-inherited own cannot forge details.own; inherited kind/since fall back cleanly.
+    const inheritedOwn = Object.assign(Object.create({ own: true }), {
+      kind: 'desktop',
+      since: validSince,
+    }) as DetailsArg;
+    const inheritedOwnEn = formatCaptureAlreadyRunning(inheritedOwn, 'en');
+    expect(inheritedOwnEn).toContain('Ludy Desktop has been recording this meeting since ');
+    expect(inheritedOwnEn).not.toContain('You are already recording');
+
+    const inheritedKind = Object.assign(Object.create({ kind: 'desktop' }), {
+      since: validSince,
+    }) as DetailsArg;
+    expect(formatCaptureAlreadyRunning(inheritedKind, 'en')).toContain('already being recorded somewhere else');
+
+    const inheritedSince = Object.assign(Object.create({ since: validSince }), {
+      kind: 'desktop',
+    }) as DetailsArg;
+    expect(formatCaptureAlreadyRunning(inheritedSince, 'vi')).toContain('đang được ghi ở một nơi khác');
+
+    // Null-prototype details object with own properties works cleanly.
+    const nullProtoDetails = Object.assign(Object.create(null), {
+      kind: 'app',
+      since: validSince,
+      own: true,
+    }) as DetailsArg;
+    expect(formatCaptureAlreadyRunning(nullProtoDetails, 'en')).toContain(
+      'You are already recording a meeting (The Ludy app, since ',
+    );
+
+    // Throwing getters on since, kind, or own, and revoked Proxy fall back cleanly without throwing.
+    const throwingSince = {
+      kind: 'desktop',
+      get since(): string {
+        throw new Error('since boom');
+      },
+    } as unknown as DetailsArg;
+    expect(formatCaptureAlreadyRunning(throwingSince, 'en')).toContain('already being recorded somewhere else');
+
+    const throwingKind = {
+      get kind(): string {
+        throw new Error('kind boom');
+      },
+      since: validSince,
+    } as unknown as DetailsArg;
+    expect(formatCaptureAlreadyRunning(throwingKind, 'vi')).toContain('đang được ghi ở một nơi khác');
+
+    const throwingOwn = {
+      kind: 'desktop',
+      since: validSince,
+      get own(): true {
+        throw new Error('own boom');
+      },
+    } as unknown as DetailsArg;
+    expect(formatCaptureAlreadyRunning(throwingOwn, 'en')).toContain('already being recorded somewhere else');
+
+    const revokedDetails = Proxy.revocable({ kind: 'desktop' as const, since: validSince }, {});
+    revokedDetails.revoke();
+    expect(formatCaptureAlreadyRunning(revokedDetails.proxy, 'vi')).toContain('đang được ghi ở một nơi khác');
+
+    // Explicit locale ('vi-VN' vs 'en-US') is passed to toLocaleTimeString.
+    const localeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    try {
+      formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince }, 'vi');
+      expect(localeSpy).toHaveBeenLastCalledWith('vi-VN', { hour: '2-digit', minute: '2-digit' });
+
+      formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince }, 'en');
+      expect(localeSpy).toHaveBeenLastCalledWith('en-US', { hour: '2-digit', minute: '2-digit' });
+    } finally {
+      localeSpy.mockRestore();
+    }
+
+    // If toLocaleTimeString throws or returns blank output, fall back cleanly to generic conflict wording.
+    const throwSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString').mockImplementation(() => {
+      throw new RangeError('broken ICU locale');
+    });
+    try {
+      expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince, own: true }, 'en')).toBe(
+        'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
+      );
+      expect(formatCaptureAlreadyRunning({ kind: 'desktop', since: validSince, own: true }, 'vi')).toBe(
+        'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
+      );
+    } finally {
+      throwSpy.mockRestore();
+    }
+
+    const blankSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString').mockReturnValue('   ');
+    try {
+      expect(formatCaptureAlreadyRunning({ kind: 'app', since: validSince }, 'en')).toBe(
+        'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
+      );
+    } finally {
+      blankSpy.mockRestore();
+    }
   });
 });
 

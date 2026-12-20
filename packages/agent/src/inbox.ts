@@ -92,6 +92,11 @@ import {
   type FctClassifyResult,
 } from './fct-classify.ts';
 import {
+  CapitalizationGuardClassifyCoworker,
+  type CapGuardClassifyFacts,
+  type CapGuardClassifyResult,
+} from './capitalization-guard-classify.ts';
+import {
   TaxRiskExplanationDraftCoworker,
   type TaxRiskExplanationDraftFacts,
   type TaxRiskExplanationDraftResult,
@@ -1446,6 +1451,7 @@ export class InboxReader {
   private readonly quarterSummary: QuarterSummaryCoworker;
   private readonly citEstimate: CitEstimateCoworker;
   private readonly fctClassifyCoworker: FctClassifyCoworker;
+  private readonly capitalizationGuardClassifyCoworker: CapitalizationGuardClassifyCoworker;
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
@@ -1463,6 +1469,7 @@ export class InboxReader {
     this.quarterSummary = new QuarterSummaryCoworker(config);
     this.citEstimate = new CitEstimateCoworker(config);
     this.fctClassifyCoworker = new FctClassifyCoworker(config);
+    this.capitalizationGuardClassifyCoworker = new CapitalizationGuardClassifyCoworker(config);
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
@@ -2951,6 +2958,14 @@ export class InboxReader {
   /** Ly coworker's in-screen Foreign Contractor Tax (Circular 103/2014) classification assist (#8574, FCT-2). */
   classifyFct(facts: FctClassifyFacts, onUsage?: (usage: AiUsage) => void): Promise<FctClassifyResult> {
     return this.fctClassifyCoworker.classify(facts, onUsage);
+  }
+
+  /** Ly coworker's in-screen TT45 Capitalization Guard classification assist (#10815). */
+  classifyCapitalizationGuard(
+    facts: CapGuardClassifyFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<CapGuardClassifyResult> {
+    return this.capitalizationGuardClassifyCoworker.classify(facts, onUsage);
   }
 
   /** Ly coworker's in-screen tax-risk explanation drafter & supporting-document checklist (#8646, RISK-3). */
