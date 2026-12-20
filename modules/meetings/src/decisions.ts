@@ -37,9 +37,10 @@ import { ROLES, userOf } from './transcript.ts';
 const HELD_AT = sql`coalesce(m.started_at, m.created_at)`;
 // The day the meeting was held, in Vietnam.
 const HELD_ON = sql`(coalesce(m.started_at, m.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`;
-// Rejects strings composed solely of ASCII/Unicode whitespace, C0/C1 controls (excluding NUL which PG text forbids),
-// line/paragraph separators, BOM, and common zero-width/bidi format characters so SQL pagination and filtering stay aligned with clean().
-const SQL_BLANK_ONLY_PATTERN = '^[\u0001-\u0020\u007F-\u00A0\u00AD\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF]*$';
+// Complete Unicode Cc (excluding NUL, forbidden in PG text), Cf, and White_Space ranges so SQL
+// blank-row filtering is in exact parity with JS clean() on every valid PostgreSQL UTF-8 string.
+const SQL_BLANK_ONLY_PATTERN =
+  '^[\u0001-\u0020\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890-\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF\uFFF9-\uFFFB\u{110BD}\u{110CD}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0001}\u{E0020}-\u{E007F}]*$';
 const nonBlankDecisionTextSql = sql`(d.value #>> '{}') !~ ${SQL_BLANK_ONLY_PATTERN}`;
 // Requires at least one published decision that is a non-blank string, matching queryDecisionRows.
 const hasNonBlankDecisionSql = sql`EXISTS (
@@ -62,6 +63,13 @@ const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]+/gu;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function unpackLookup(resolved: unknown): { status: string; value: unknown } {
+  if (!isRecord(resolved) || typeof resolved.status !== 'string') {
+    return { status: 'error', value: undefined };
+  }
+  return { status: resolved.status, value: resolved.value };
 }
 
 function isModuleOffOrForbidden(error: unknown): boolean {
@@ -92,10 +100,19 @@ function sanitizeText(value: string): string {
     .trim();
 }
 
+// Truncates to at most `max` UTF-16 code units without splitting a surrogate pair, matching Zod's z.string().max().
+function sliceUtf16Safe(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  const prev = text.charCodeAt(end - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
 export function clean(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const text = sanitizeText(value);
-  return text === '' ? null : Array.from(text).slice(0, DECISION_TEXT_MAX).join('');
+  return text === '' ? null : sliceUtf16Safe(text, DECISION_TEXT_MAX);
 }
 
 export function wordsOf(q: string | undefined): string[] {
@@ -175,13 +192,13 @@ async function canReadFilterTargets(
   if (input.dealId !== undefined) {
     const dealId = input.dealId.toLowerCase();
     try {
-      const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
-        dealIds: [dealId],
-      });
-      const status: string = isRecord(resolved) && typeof resolved.status === 'string' ? resolved.status : 'error';
+      const { status, value } = unpackLookup(
+        await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', {
+          dealIds: [dealId],
+        }),
+      );
       if (status === 'ok') {
-        const entries = isRecord(resolved) ? resolved.value : undefined;
-        if (!Array.isArray(entries) || !entries.some((d) => isRecord(d) && typeof d.id === 'string' && d.id.toLowerCase() === dealId)) {
+        if (!Array.isArray(value) || !value.some((d) => isRecord(d) && typeof d.id === 'string' && d.id.toLowerCase() === dealId)) {
           return false;
         }
       } else if (status !== 'not_installed') {
@@ -195,13 +212,13 @@ async function canReadFilterTargets(
   if (input.projectId !== undefined) {
     const projectId = input.projectId.toLowerCase();
     try {
-      const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', {
-        projectIds: [projectId],
-      });
-      const status: string = isRecord(resolved) && typeof resolved.status === 'string' ? resolved.status : 'error';
+      const { status, value } = unpackLookup(
+        await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', {
+          projectIds: [projectId],
+        }),
+      );
       if (status === 'ok') {
-        const entries = isRecord(resolved) ? resolved.value : undefined;
-        if (!Array.isArray(entries) || !entries.some((p) => isRecord(p) && typeof p.id === 'string' && p.id.toLowerCase() === projectId)) {
+        if (!Array.isArray(value) || !value.some((p) => isRecord(p) && typeof p.id === 'string' && p.id.toLowerCase() === projectId)) {
           return false;
         }
       } else if (status !== 'not_installed') {
@@ -380,13 +397,13 @@ export const decisionRegisterList = defineQuery({
     let dealOptions: Array<{ id: string; name: string }> = [];
     if (readDeals.length > 0) {
       try {
-        const resolved = await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals });
-        const status: string = isRecord(resolved) && typeof resolved.status === 'string' ? resolved.status : 'error';
+        const { status, value } = unpackLookup(
+          await ctx.query<Array<{ id: string; title: string; partyName: string }>>('crm.deal.titles', { dealIds: readDeals }),
+        );
         if (status === 'ok') {
-          const entries = isRecord(resolved) ? resolved.value : undefined;
-          if (Array.isArray(entries)) {
+          if (Array.isArray(value)) {
             const byId = new Map<string, { title: string; partyName: string }>();
-            for (const entry of entries) {
+            for (const entry of value) {
               if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.title !== 'string') continue;
               const title = sanitizeText(entry.title);
               if (title === '') continue;
@@ -422,13 +439,13 @@ export const decisionRegisterList = defineQuery({
     let projectOptions: Array<{ id: string; name: string }> = [];
     if (readProjects.length > 0) {
       try {
-        const resolved = await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects });
-        const status: string = isRecord(resolved) && typeof resolved.status === 'string' ? resolved.status : 'error';
+        const { status, value } = unpackLookup(
+          await ctx.query<Array<{ id: string; name: string }>>('projects.project.titles', { projectIds: readProjects }),
+        );
         if (status === 'ok') {
-          const entries = isRecord(resolved) ? resolved.value : undefined;
-          if (Array.isArray(entries)) {
+          if (Array.isArray(value)) {
             const byId = new Map<string, { name: string }>();
-            for (const entry of entries) {
+            for (const entry of value) {
               if (!isRecord(entry) || typeof entry.id !== 'string' || typeof entry.name !== 'string') continue;
               const name = sanitizeText(entry.name);
               if (name === '') continue;

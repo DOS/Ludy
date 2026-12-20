@@ -207,7 +207,9 @@ describe('decisions pure helpers (#10700)', () => {
     expect(clean(123)).toBeNull();
     expect(clean('')).toBeNull();
     expect(clean('   \t\n\r  ')).toBeNull();
-    expect(clean('\u00A0\u3000\uFEFF\u200B\u200C\u200D\u202E\u2028\u2029\u0000\u0007\u0085\uD800\uDC00')).toBeNull();
+    expect(clean('\u00A0\u3000\uFEFF\u200B\u200C\u200D\u202E\u2028\u2029\u0000\u0007\u0085\uD800 \uDC00')).toBeNull();
+    expect(clean('\uD800')).toBeNull();
+    expect(clean('\uDC00')).toBeNull();
     expect(clean('\uDC00\uD800')).toBeNull();
 
     // Vietnamese NFD -> NFC, even when an invisible format char sits between base char and combining mark.
@@ -216,20 +218,22 @@ describe('decisions pure helpers (#10700)', () => {
     expect(cleaned).toBe('Chốt giá bán á');
     expect(cleaned).toBe(cleaned?.normalize('NFC'));
 
-    // Line/paragraph breaks separate words instead of concatenating them; controls/bidi are stripped.
-    const mixed = '  Chốt\u2028giá\u202910%\ncho\u0085đại\u0007\u202E\uFEFFlý\u00A0mới  ';
+    // Line/paragraph breaks separate words instead of concatenating them; controls/bidi are stripped without merging spaces.
+    const mixed = '  Chốt\u2028giá\u202910%\ncho\u0085đại \u0007\u202E\uFEFFlý\u00A0mới  ';
     const mixedOut = clean(mixed);
     expect(mixedOut).toBe('Chốt giá 10% cho đại lý mới');
     expect(/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(mixedOut ?? '')).toBe(false);
+    expect(clean('gi\u0007\u202E\uFEFFá')).toBe('giá');
 
     // Valid surrogate pair preserved while adjacent lone surrogates are stripped.
     expect(clean('\uD800Phát hành 🚀\uDC00')).toBe('Phát hành 🚀');
 
-    // Truncation uses Unicode code points so surrogate pairs are never split.
-    const overLongEmoji = '🚀'.repeat(DECISION_TEXT_MAX + 10);
+    // Truncation respects UTF-16 DECISION_TEXT_MAX (matching Zod z.string().max) without splitting surrogate pairs.
+    const overLongEmoji = '🚀'.repeat(DECISION_TEXT_MAX);
     const cappedEmoji = clean(overLongEmoji);
     expect(cappedEmoji).not.toBeNull();
-    expect(Array.from(cappedEmoji ?? '')).toHaveLength(DECISION_TEXT_MAX);
+    expect((cappedEmoji ?? '').length).toBeLessThanOrEqual(DECISION_TEXT_MAX);
+    expect(Array.from(cappedEmoji ?? '')).toHaveLength(Math.floor(DECISION_TEXT_MAX / 2));
   });
 
   it('wordsOf deduplicates Vietnamese NFD/NFC and case variants and ignores invisible-only tokens before slicing to DECISIONS_WORDS_MAX', () => {
@@ -566,9 +570,15 @@ describe('decisionRegisterList & decisionAskLines hardening (#10700)', () => {
     expect(atCapReal.hasMore).toBe(false);
     expect(atCapReal.capped).toBe(true);
 
-    // SQL query uses Unicode/invisible blank pattern instead of ASCII-only ^[[:space:]]*$.
+    // SQL query uses full Unicode Cc/Cf/White_Space blank pattern instead of ASCII-only ^[[:space:]]*$.
     const mainSql = hFalseMore.queries[0]?.sql ?? '';
     expect(mainSql).not.toContain('^[[:space:]]*$');
-    expect(hFalseMore.queries[0]?.parameters.some((p) => typeof p === 'string' && p.includes('\u200B'))).toBe(true);
+    const boundPattern = hFalseMore.queries[0]?.parameters.find(
+      (p): p is string => typeof p === 'string' && p.startsWith('^[') && p.endsWith(']*$'),
+    );
+    expect(boundPattern).toBeDefined();
+    const blankRe = new RegExp(boundPattern ?? '', 'u');
+    expect(blankRe.test('\u00A0\u3000\uFEFF\u200B\u061C\uFFF9\u{E0001}\u2028\u2029\u0007')).toBe(true);
+    expect(blankRe.test('Chốt giá')).toBe(false);
   });
 });
