@@ -419,6 +419,13 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     }
     const parsed = parsePdfBankStatement(pdfRead.text, { maxRows: EXTRACT_LIMITS.maxStatementRows });
     if (!parsed.recognized) return { handled: false };
+    // Refuse truncated PDF statements rather than silently staging an incomplete subset of rows.
+    if (pdfRead.text.length >= EXTRACT_LIMITS.maxTextChars || parsed.truncated) {
+      await record('failed', {
+        error: 'Sao kê PDF quá dài nên nội dung văn bản bị cắt bớt; hãy chia thành nhiều tệp theo tháng rồi tải lại',
+      });
+      return { handled: true };
+    }
     if (parsed.tooMany) {
       await record('failed', { error: TOO_MANY });
       return { handled: true };

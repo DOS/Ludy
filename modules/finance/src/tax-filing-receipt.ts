@@ -6,7 +6,7 @@
 // - finance.tax_filing_receipt.meta (read-only query returning blob metadata for readVerified download)
 import { sql } from 'kysely';
 import { z } from 'zod';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
 import type { MemberRole } from '@ludy/db';
 import { readAccessibleOrgFile } from '@ludy/kernel';
 import { zId } from '@ludy/kernel-contract';
@@ -18,6 +18,7 @@ import {
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import {
+  GNT_MAX_XML_BYTES,
   parseGntReceiptPdfText,
   parseGntReceiptXml,
   type GntReceiptParseResult,
@@ -493,20 +494,26 @@ export interface TaxFilingReceiptParseResult {
 }
 
 // Read-only authorization and file-binding query for GNT tax receipt auto-parsing (Wave 7B-2A, #10904):
-// enforces the exact same fail-closed RBAC + file access/source/creator/entity/size/MIME gate as
-// finance.tax_filing_receipt.record without ever writing to the database.
+// enforces the exact same fail-closed RBAC (owner/admin or finance.vat.file on legalEntityId) + file
+// access/source/creator/entity/size/MIME gate as finance.tax_filing_receipt.record without writing to the database.
 export const taxFilingReceiptParseTarget = defineQuery({
   name: 'finance.tax_filing_receipt.parse',
   input: zTaxFilingReceiptParseInput,
-  access: FILERS,
-  permission: 'finance.vat.file',
-  permissionScope: 'legal_entity',
+  access: ALL,
   handler: async (ctx, input): Promise<TaxFilingReceiptParseTarget> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được việc này');
     }
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    ctx.permissionEntity(legalEntityId);
+    if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+      const { rows } = await sql<{ entities: string[] | null }>`
+        SELECT ludy_kernel.ctx_permission_entities('finance.vat.file') AS entities
+      `.execute(ctx.trx);
+      const entities = rows[0]?.entities ?? [];
+      if (!entities.includes('*') && !entities.includes(legalEntityId)) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền đọc biên nhận nộp thuế cho pháp nhân này');
+      }
+    }
 
     const file = await readAccessibleOrgFile(ctx, input.fileId);
     if (file.id.toLowerCase() !== input.fileId.toLowerCase()) {
@@ -574,12 +581,23 @@ export async function parseUploadedTaxFilingReceipt(
     if (!deps.extract) {
       throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF chưa sẵn sàng');
     }
-    const pdfRead = await deps.extract.extract('pdf_text', bytes);
+    let pdfRead;
+    try {
+      pdfRead = await deps.extract.extract('pdf_text', bytes);
+    } catch (error) {
+      if (error instanceof ExtractServiceError) {
+        throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF tạm thời không sẵn sàng');
+      }
+      throw error;
+    }
     if (!pdfRead.ok) {
       throw new DomainError('INVALID', 422, pdfRead.message || 'Không thể đọc nội dung văn bản từ tệp PDF biên nhận');
     }
     parsed = parseGntReceiptPdfText(pdfRead.text);
   } else {
+    if (bytes.byteLength > GNT_MAX_XML_BYTES) {
+      throw new DomainError('INVALID', 422, 'Tệp XML biên nhận vượt quá giới hạn kích thước 2 MB');
+    }
     const xmlText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     parsed = parseGntReceiptXml(xmlText);
   }

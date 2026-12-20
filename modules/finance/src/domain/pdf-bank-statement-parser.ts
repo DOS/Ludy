@@ -39,6 +39,7 @@ export interface PdfBankStatementBalanceMismatch {
 export interface PdfBankStatementResult {
   recognized: boolean;
   tooMany: boolean;
+  truncated: boolean;
   bankCode: PdfBankCode;
   accountNumber: string | null;
   openingBalance: string | null;
@@ -46,6 +47,7 @@ export interface PdfBankStatementResult {
   balanceVerified: boolean;
   balanceMismatchCount: number;
   balanceMismatches: PdfBankStatementBalanceMismatch[];
+  skippedRowCount: number;
   rows: PdfBankStatementRow[];
   warnings: string[];
 }
@@ -88,7 +90,11 @@ export function parsePdfBankAmount(raw: string): DecimalValue | null {
   let compact = trimmed
     .replace(/[\s\u00a0\u202f]+/g, '')
     .replace(/(?:VND|VNĐ|đ|₫)$/i, '');
-  if (compact.startsWith('+')) compact = compact.slice(1);
+  if (compact.startsWith('+')) {
+    compact = compact.slice(1);
+    // Reject mixed signs such as "+-100".
+    if (compact.startsWith('-') || compact.startsWith('+')) return null;
+  }
   if (compact === '' || compact === '-') return null;
   if (compact.length > 32) return null;
   if (/[a-zA-Z]/.test(compact)) return null;
@@ -434,10 +440,14 @@ function findHeaderLayout(lines: readonly string[]): HeaderLayout | null {
 }
 
 const ACCOUNT_LABEL_RE =
-  /(?:so\s*tai\s*khoan|so\s*tk|\bstk\b|tai\s*khoan\s*(?:so|khach\s*hang|thanh\s*toan)?|account\s*(?:no\.?|number|#)|a\/c\s*no\.?|acct\s*no\.?)\s*[:#-]?\s*([0-9][0-9 .-]{5,24})/i;
+  /(?:so\s*tai\s*khoan|so\s*tk|\bstk\b|tai\s*khoan\s+(?:so|khach\s*hang|thanh\s*toan)|tai\s*khoan\s*[:#]|account\s*(?:no\.?|number|#)|a\/c\s*no\.?|acct\s*no\.?)\s*[:#-]?\s*([0-9][0-9 .-]{5,24})/i;
 
-function extractAccountNumber(lines: readonly string[]): string | null {
-  const limit = Math.min(lines.length, 80);
+const DATE_OR_PERIOD_CAPTURE_RE = /^(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{4})$/;
+
+function extractAccountNumber(lines: readonly string[], maxHeaderLines: number): string | null {
+  // Scan strictly above the transaction table header so counterparty accounts in descriptions are never captured.
+  const limit = Math.min(lines.length, maxHeaderLines);
+  const found = new Set<string>();
   for (let i = 0; i < limit; i += 1) {
     const raw = lines[i] ?? '';
     const folded = foldAscii(raw);
@@ -446,11 +456,18 @@ function extractAccountNumber(lines: readonly string[]): string | null {
     }
     const match = ACCOUNT_LABEL_RE.exec(folded);
     if (match?.[1]) {
-      const digits = match[1].replace(/\D/g, '');
-      if (digits.length >= 6 && digits.length <= 20) return digits;
+      const captured = match[1].trim();
+      if (DATE_OR_PERIOD_CAPTURE_RE.test(captured)) continue;
+      // Reject captures that start with a DD.MM.YYYY / DD/MM/YYYY date range (e.g. "01.09.2026 - 30.09.2026").
+      if (/^\d{1,2}[./-]\d{1,2}[./-]\d{4}/.test(captured)) continue;
+      const digits = captured.replace(/\D/g, '');
+      if (digits.length >= 6 && digits.length <= 20) found.add(digits);
     }
   }
-  return null;
+  // Fail closed when multiple distinct account numbers appear in header metadata.
+  if (found.size !== 1) return null;
+  const [only] = [...found];
+  return only ?? null;
 }
 
 const OPENING_LABELS = [
@@ -473,12 +490,36 @@ const CLOSING_LABELS = [
   'balance c/f',
 ];
 
-function extractLastAmountInLine(line: string): DecimalValue | null {
-  const tokens = line.split(/[|\t\s]+/).filter(Boolean);
-  for (let i = tokens.length - 1; i >= 0; i -= 1) {
-    const tok = tokens[i] ?? '';
-    // Skip currency code tokens sitting right after the amount.
+const COMPETING_BALANCE_STOP_WORDS = [
+  'so du cuoi',
+  'du cuoi',
+  'closing balance',
+  'ending balance',
+  'so du dau',
+  'du dau',
+  'opening balance',
+  'beginning balance',
+  'tong phat sinh',
+  'tong cong',
+  'total debit',
+  'total credit',
+  'trang ',
+  'page ',
+  'so luong',
+];
+
+function extractFirstAmountInSegment(segment: string): DecimalValue | null {
+  let bounded = segment;
+  for (const stop of COMPETING_BALANCE_STOP_WORDS) {
+    const idx = bounded.indexOf(stop);
+    if (idx > 0 && idx < bounded.length) {
+      bounded = bounded.slice(0, idx);
+    }
+  }
+  const tokens = bounded.split(/[|\t\s:()]+/).filter(Boolean);
+  for (const tok of tokens) {
     if (/^(?:VND|VNĐ|USD|EUR|đ|₫)$/i.test(tok)) continue;
+    if (!isLikelyAmountToken(tok)) continue;
     const parsed = parsePdfBankAmount(tok);
     if (parsed !== null) return parsed;
   }
@@ -488,19 +529,15 @@ function extractLastAmountInLine(line: string): DecimalValue | null {
 function extractLabeledBalance(lines: readonly string[], labels: readonly string[]): string | null {
   for (const line of lines) {
     const folded = foldAscii(line);
-    if (labels.some((label) => folded.includes(label))) {
-      // Extract the amount portion after the matched label so dates on the same line are skipped.
-      let bestPos = -1;
-      let bestLen = 0;
-      for (const label of labels) {
-        const pos = folded.indexOf(label);
-        if (pos >= 0 && pos >= bestPos) {
-          bestPos = pos;
-          bestLen = label.length;
-        }
-      }
-      const tail = bestPos >= 0 ? folded.slice(bestPos + bestLen) : folded;
-      const amount = extractLastAmountInLine(tail);
+    const matches: Array<{ pos: number; len: number }> = [];
+    for (const label of labels) {
+      const pos = folded.indexOf(label);
+      if (pos >= 0) matches.push({ pos, len: label.length });
+    }
+    matches.sort((a, b) => a.pos - b.pos || b.len - a.len);
+    for (const m of matches) {
+      const tail = folded.slice(m.pos + m.len);
+      const amount = extractFirstAmountInSegment(tail);
       if (amount !== null) return canonicalDecimal(amount);
     }
   }
@@ -584,6 +621,7 @@ function resolveTwoAmountSides(
   balanceVal: DecimalValue,
   prevBalance: DecimalValue | null,
   description: string,
+  signedColumn = false,
 ): { debit: DecimalValue | null; credit: DecimalValue | null } {
   const trimmed = amountRaw.trim();
   if (trimmed.startsWith('-')) {
@@ -601,13 +639,16 @@ function resolveTwoAmountSides(
       return { debit: absAmount, credit: null };
     }
   }
+  if (signedColumn) {
+    // In an explicit signed Amount column without '-', a positive figure is a credit.
+    return { debit: null, credit: absAmount };
+  }
   if (isCreditHint(description) && !isDebitHint(description)) {
     return { debit: null, credit: absAmount };
   }
   if (isDebitHint(description) && !isCreditHint(description)) {
     return { debit: absAmount, credit: null };
   }
-  // When direction cannot be disambiguated via balance or hints, default to credit only if positive balance grew or debit otherwise.
   if (prevBalance !== null && balanceVal.greaterThan(prevBalance)) {
     return { debit: null, credit: absAmount };
   }
@@ -644,7 +685,7 @@ function parseDelimitedRow(
     const amountVal = parsePdfBankAmount(amountRaw);
     if (!amountVal || amountVal.isZero()) return null;
     if (balance !== null) {
-      const resolved = resolveTwoAmountSides(amountRaw, amountVal, balance, prevBalance, description);
+      const resolved = resolveTwoAmountSides(amountRaw, amountVal, balance, prevBalance, description, true);
       debit = resolved.debit;
       credit = resolved.credit;
     } else if (amountVal.isNegative()) {
@@ -796,18 +837,23 @@ function parseSpaceSeparatedRow(
 
   // Helper to try matching trailing amounts: [...Description, Debit, Credit, Balance] or [...Description, Amount, Balance]
   const tryTrailing = (): ParsedLineCandidate | null => {
-    const n = work.length;
+    // Strip a trailing standalone currency token (e.g. "VND", "đ") so trailing amount positions align cleanly.
+    const trimmedWork =
+      work.length > 0 && /^(?:VND|VNĐ|USD|EUR|đ|₫)$/i.test(work[work.length - 1] ?? '')
+        ? work.slice(0, -1)
+        : work;
+    const n = trimmedWork.length;
     if (n >= 3) {
-      const t0 = work[n - 3] ?? '';
-      const t1 = work[n - 2] ?? '';
-      const t2 = work[n - 1] ?? '';
+      const t0 = trimmedWork[n - 3] ?? '';
+      const t1 = trimmedWork[n - 2] ?? '';
+      const t2 = trimmedWork[n - 1] ?? '';
       const a0 = parseCellAmountOrPlaceholder(t0);
       const a1 = parseCellAmountOrPlaceholder(t1);
       const a2 = isLikelyAmountToken(t2) ? parsePdfBankAmount(t2) : null;
       if (a0 !== null && a1 !== null && a2 !== null) {
         const assigned = assignThreeAmounts(a0, a1, a2, layout.creditBeforeDebit);
         if (assigned) {
-          const descTokens = work.slice(0, n - 3);
+          const descTokens = trimmedWork.slice(0, n - 3);
           const { refFound, desc } = extractRefFromDesc(descTokens, reference);
           return {
             date,
@@ -821,12 +867,12 @@ function parseSpaceSeparatedRow(
       }
     }
     if (n >= 2) {
-      const t0 = work[n - 2] ?? '';
-      const t1 = work[n - 1] ?? '';
+      const t0 = trimmedWork[n - 2] ?? '';
+      const t1 = trimmedWork[n - 1] ?? '';
       const a0 = isLikelyAmountToken(t0) ? parsePdfBankAmount(t0) : null;
       const a1 = isLikelyAmountToken(t1) ? parsePdfBankAmount(t1) : null;
       if (a0 !== null && !a0.isZero() && a1 !== null) {
-        const descTokens = work.slice(0, n - 2);
+        const descTokens = trimmedWork.slice(0, n - 2);
         const { refFound, desc } = extractRefFromDesc(descTokens, reference);
         const sides = resolveTwoAmountSides(t0, a0, a1, prevBalance, desc);
         return {
@@ -993,10 +1039,24 @@ export function verifyPdfBankRunningBalance(
   };
 }
 
-function emptyResult(bankCode: PdfBankCode, warnings: string[] = [], tooMany = false): PdfBankStatementResult {
+function startsWithTransactionDate(line: string): boolean {
+  const firstTokens = line.trim().split(/[|\t\s]+/).filter(Boolean).slice(0, 3);
+  if (firstTokens.length === 0) return false;
+  if (parsePdfBankDateToken(firstTokens[0] ?? '') !== null) return true;
+  if (/^\d{1,5}$/.test(firstTokens[0] ?? '') && parsePdfBankDateToken(firstTokens[1] ?? '') !== null) return true;
+  return false;
+}
+
+function emptyResult(
+  bankCode: PdfBankCode,
+  warnings: string[] = [],
+  tooMany = false,
+  truncated = false,
+): PdfBankStatementResult {
   return {
     recognized: false,
     tooMany,
+    truncated,
     bankCode,
     accountNumber: null,
     openingBalance: null,
@@ -1004,6 +1064,7 @@ function emptyResult(bankCode: PdfBankCode, warnings: string[] = [], tooMany = f
     balanceVerified: false,
     balanceMismatchCount: 0,
     balanceMismatches: [],
+    skippedRowCount: 0,
     rows: [],
     warnings,
   };
@@ -1024,14 +1085,17 @@ export function parsePdfBankStatement(
     return emptyResult('GENERIC', ['PDF text is empty or too short']);
   }
 
+  let truncated = false;
   let boundedText = rawText;
   if (boundedText.length > PDF_BANK_STATEMENT_MAX_TEXT_CHARS) {
+    truncated = true;
     boundedText = boundedText.slice(0, PDF_BANK_STATEMENT_MAX_TEXT_CHARS);
     warnings.push(`Input text exceeded ${PDF_BANK_STATEMENT_MAX_TEXT_CHARS} characters and was truncated`);
   }
 
   const rawLines = boundedText.split(/\r?\n/);
   if (rawLines.length > PDF_BANK_STATEMENT_MAX_LINES) {
+    truncated = true;
     warnings.push(`Input exceeded ${PDF_BANK_STATEMENT_MAX_LINES} lines and was truncated`);
   }
   const lines = rawLines
@@ -1046,13 +1110,13 @@ export function parsePdfBankStatement(
 
   // Reject invoices, tax receipts, and non-statement PDFs that lack explicit statement headers/tables.
   if (hasNonStatementMarker && !hasStatementContext) {
-    return emptyResult(bankCode, ['Document appears to be an invoice or tax receipt rather than a bank statement']);
+    return emptyResult(bankCode, ['Document appears to be an invoice or tax receipt rather than a bank statement'], false, truncated);
   }
   if (!hasStatementContext && !headerLayout) {
-    return emptyResult(bankCode, ['No bank statement header or transaction table detected']);
+    return emptyResult(bankCode, ['No bank statement header or transaction table detected'], false, truncated);
   }
 
-  const accountNumber = extractAccountNumber(lines);
+  const accountNumber = extractAccountNumber(lines, headerLayout ? headerLayout.headerLineIndex : 40);
   const openingBalance = extractLabeledBalance(lines, OPENING_LABELS);
   const closingBalanceExtracted = extractLabeledBalance(lines, CLOSING_LABELS);
 
@@ -1066,6 +1130,7 @@ export function parsePdfBankStatement(
   const rows: PdfBankStatementRow[] = [];
   let prevBalance: DecimalValue | null = openingBalance !== null ? new Decimal(openingBalance) : null;
   let tooMany = false;
+  let skippedRowCount = 0;
 
   for (let i = startIndex; i < lines.length; i += 1) {
     const line = (lines[i] ?? '').trim();
@@ -1111,6 +1176,15 @@ export function parsePdfBankStatement(
       continue;
     }
 
+    // Never swallow a malformed dated transaction row into the previous row's description.
+    if (startsWithTransactionDate(line)) {
+      skippedRowCount += 1;
+      if (skippedRowCount <= 20) {
+        warnings.push(`Skipped malformed transaction row at line ${i + 1}`);
+      }
+      continue;
+    }
+
     // Append wrapped multi-line description to the previous transaction row.
     const lastRow = rows[rows.length - 1];
     if (lastRow && !isNonContinuationLine(line)) {
@@ -1123,6 +1197,7 @@ export function parsePdfBankStatement(
     return {
       recognized: true,
       tooMany: true,
+      truncated,
       bankCode,
       accountNumber,
       openingBalance,
@@ -1130,13 +1205,14 @@ export function parsePdfBankStatement(
       balanceVerified: false,
       balanceMismatchCount: 0,
       balanceMismatches: [],
+      skippedRowCount,
       rows: [],
       warnings,
     };
   }
 
   if (rows.length === 0) {
-    return emptyResult(bankCode, [...warnings, 'No valid bank statement transaction rows parsed']);
+    return emptyResult(bankCode, [...warnings, 'No valid bank statement transaction rows parsed'], false, truncated);
   }
 
   const verification = verifyPdfBankRunningBalance(rows, openingBalance, closingBalanceExtracted);
@@ -1147,6 +1223,7 @@ export function parsePdfBankStatement(
   return {
     recognized: true,
     tooMany: false,
+    truncated,
     bankCode,
     accountNumber,
     openingBalance,
@@ -1154,6 +1231,7 @@ export function parsePdfBankStatement(
     balanceVerified: verification.balanceVerified,
     balanceMismatchCount: verification.balanceMismatchCount,
     balanceMismatches: verification.balanceMismatches,
+    skippedRowCount,
     rows,
     warnings: [...warnings, ...verification.warnings],
   };

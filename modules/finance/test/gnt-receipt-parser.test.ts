@@ -62,9 +62,10 @@ describe('gnt-receipt-parser XML', () => {
       { subcode: '2862', taxPeriod: '00/CN/2026', expectedPeriod: '2026', taxType: 'business_license', returnKind: null },
       { subcode: '2863', taxPeriod: 'CN/2026', expectedPeriod: '2026', taxType: 'business_license', returnKind: null },
       { subcode: '2864', taxPeriod: '2026', expectedPeriod: '2026', taxType: 'business_license', returnKind: null },
-      { subcode: '4911', taxPeriod: '09/2026', expectedPeriod: '2026-09', taxType: 'late_interest', returnKind: 'vat_01_gtgt' },
+      { subcode: '4911', taxPeriod: '09/2026', expectedPeriod: '2026-09', taxType: 'late_interest', returnKind: null },
       { subcode: '4917', taxPeriod: '09/2026', expectedPeriod: '2026-09', taxType: 'late_interest', returnKind: 'pit_05_kk' },
-      { subcode: '4931', taxPeriod: 'Q3/2026', expectedPeriod: '2026-Q3', taxType: 'late_interest', returnKind: 'cit_03_tndn' },
+      { subcode: '4918', taxPeriod: 'Q3/2026', expectedPeriod: '2026-Q3', taxType: 'late_interest', returnKind: 'cit_03_tndn' },
+      { subcode: '4931', taxPeriod: '09/2026', expectedPeriod: '2026-09', taxType: 'late_interest', returnKind: 'vat_01_gtgt' },
     ] as const;
 
     for (const c of cases) {
@@ -160,6 +161,53 @@ describe('gnt-receipt-parser XML', () => {
 
     const eInvoice = '<HDon><DLHDon><TTChung><SHDon>0000123</SHDon></TTChung></DLHDon></HDon>';
     expect(parseGntReceiptXml(eInvoice).recognized).toBe(false);
+
+    // HTKK financial statement XML shares HSoThueDTu envelope and must NOT be misread as a GNT receipt.
+    const htkkFs = '<HSoThueDTu><HSoKhaiThue><TTinChung><ngayLap>2026-03-31</ngayLap></TTinChung><BCTC><tongCong>500000000</tongCong></BCTC></HSoKhaiThue></HSoThueDTu>';
+    expect(parseGntReceiptXml(htkkFs).recognized).toBe(false);
+  });
+
+  it('handles nested BKCTiet wrappers without double-counting, separates header totals from item amounts, and bounds oversized subcodes', () => {
+    const nestedXml = `<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu>
+  <GiayNopTien>
+    <TTinChung>
+      <soChungTu>GNT-NESTED-01</soChungTu>
+      <ngayNop>2026-10-20</ngayNop>
+      <mst>0100000001</mst>
+    </TTinChung>
+    <BKCTiet>
+      <CTietNopTien>
+        <tieuMuc>1701</tieuMuc>
+        <kyThue>09/2026</kyThue>
+        <soTienNop>100000</soTienNop>
+      </CTietNopTien>
+      <CTietNopTien>
+        <tieuMuc>4931</tieuMuc>
+        <kyThue>09/2026</kyThue>
+        <soTienNop>200000</soTienNop>
+      </CTietNopTien>
+    </BKCTiet>
+  </GiayNopTien>
+</HSoThueDTu>`;
+    const nestedRes = parseGntReceiptXml(nestedXml);
+    expect(nestedRes.recognized).toBe(true);
+    expect(nestedRes.items).toHaveLength(2);
+    expect(nestedRes.amount).toBe('300000');
+    expect(nestedRes.confidence).toBe('high');
+
+    const longSubcodeXml = `<?xml version="1.0" encoding="UTF-8"?>
+<GiayNopTien>
+  <soChungTu>GNT-LONG-SUB</soChungTu>
+  <ngayNop>2026-10-20</ngayNop>
+  <CTietNopTien>
+    <tieuMuc>${'1'.repeat(40)}</tieuMuc>
+    <soTien>500000</soTien>
+  </CTietNopTien>
+</GiayNopTien>`;
+    const longRes = parseGntReceiptXml(longSubcodeXml);
+    expect(longRes.items).toHaveLength(0);
+    expect(longRes.warnings.some((w) => w.includes('exceeds 20 digits'))).toBe(true);
   });
 });
 
@@ -235,6 +283,7 @@ describe('gnt-receipt-parser PDF text', () => {
 
   it('normalizes period formats and rejects non-GNT PDF text', () => {
     expect(normalizeGntTaxPeriod('00/09/2026')).toBe('2026-09');
+    expect(normalizeGntTaxPeriod('00/00/2026')).toBe('2026');
     expect(normalizeGntTaxPeriod('Quý III/2026')).toBe('2026-Q3');
     expect(normalizeGntTaxPeriod('00/CN/2026')).toBe('2026');
     expect(normalizeGntTaxPeriod('Tháng 2/2026')).toBe('2026-02');

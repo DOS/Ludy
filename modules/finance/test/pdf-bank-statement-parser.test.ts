@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
-import type { ExtractClient } from '@ludy/extract-contract';
+import { EXTRACT_LIMITS, type ExtractClient } from '@ludy/extract-contract';
 import { sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import {
   PDF_BANK_STATEMENT_MAX_TEXT_CHARS,
@@ -15,7 +15,7 @@ import {
 const VCB_STATEMENT_TEXT = [
   'NGAN HANG TMCP NGOAI THUONG VIET NAM - VIETCOMBANK',
   'SAO KE TAI KHOAN / ACCOUNT STATEMENT',
-  'So tai khoan: 0011000001',
+  'So tai khoan: 0011000002',
   'So du dau ky: 100.000.000 VND',
   'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
   '01/09/2026 | 5201.12345 | 0 | 15.500.000 | 115.500.000 | KHACH HANG ALPHA THANH TOAN HD 001',
@@ -64,7 +64,7 @@ describe('pdf-bank-statement-parser', () => {
     expect(res.recognized).toBe(true);
     expect(res.tooMany).toBe(false);
     expect(res.bankCode).toBe('VCB');
-    expect(res.accountNumber).toBe('0011000001');
+    expect(res.accountNumber).toBe('0011000002');
     expect(res.openingBalance).toBe('100000000');
     expect(res.closingBalance).toBe('113200000');
     expect(res.balanceVerified).toBe(true);
@@ -207,7 +207,7 @@ describe('pdf-bank-statement-parser', () => {
     const corrupted = [
       'VIETCOMBANK',
       'SAO KE TAI KHOAN',
-      'So tai khoan: 0011000001',
+      'So tai khoan: 0011000002',
       'So du dau ky: 10.000.000',
       'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
       '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Thu tien',
@@ -239,6 +239,7 @@ describe('pdf-bank-statement-parser', () => {
     expect(parsePdfBankAmount('1,234,567.50')?.toFixed()).toBe('1234567.5');
     expect(parsePdfBankAmount('1,234,567.00 VND')?.toFixed()).toBe('1234567');
     expect(parsePdfBankAmount('1e5')).toBeNull();
+    expect(parsePdfBankAmount('+-100')).toBeNull();
     expect(parsePdfBankAmount('5201.12345')).toBeNull();
     expect(parsePdfBankAmount('99999999999999999')).toBeNull();
     expect(parsePdfBankAmount('-')).toBeNull();
@@ -246,7 +247,7 @@ describe('pdf-bank-statement-parser', () => {
     // Classic IEEE-754 float drift case (0.1 + 0.2 !== 0.3 in JS Number) must pass cleanly via decimal.js.
     const precisionStmt = [
       'BANK STATEMENT',
-      'Account No: 0011000001',
+      'Account No: 0011000002',
       'Opening Balance: 999,999,999,999.10',
       'Date | Description | Debit | Credit | Balance',
       '01/09/2026 | Precision check | 0 | 0.20 | 999,999,999,999.30',
@@ -264,7 +265,7 @@ describe('pdf-bank-statement-parser', () => {
       'Mau so: 1/001  Ky hieu: C26TAA',
       'Ngay 15/09/2026',
       'Don vi ban hang: CONG TY TNHH ALPHA',
-      'So tai khoan: 0011000001 tai Vietcombank',
+      'So tai khoan: 0011000002 tai Vietcombank',
       'Tong tien thanh toan: 11.000.000 VND',
     ].join('\n');
     expect(parsePdfBankStatement(vatInvoice).recognized).toBe(false);
@@ -292,7 +293,7 @@ describe('pdf-bank-statement-parser', () => {
     const overLimit = [
       'VIETCOMBANK',
       'SAO KE TAI KHOAN',
-      'So tai khoan: 0011000001',
+      'So tai khoan: 0011000002',
       'So du dau ky: 1,000,000',
       'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
       ...rows,
@@ -308,6 +309,37 @@ describe('pdf-bank-statement-parser', () => {
     const res = parsePdfBankStatement(oversized);
     expect(Date.now() - start).toBeLessThan(1000);
     expect(res.recognized).toBe(false);
+  });
+
+  it('ignores dates in statement titles, ignores counterparty STK in descriptions, parses multi-label balance lines, and skips malformed dated rows', () => {
+    const tricky = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN 01.09.2026 - 30.09.2026',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000 VND | So du cuoi ky: 12.000.000 VND Trang 1',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Chuyen tien den STK: 9998887776',
+      '02/09/2026 | 5201.00002 | 500.000 | 500.000 | 12.000.000 | Dong loi ca no va co',
+    ].join('\n');
+
+    const res = parsePdfBankStatement(tricky);
+    expect(res.recognized).toBe(true);
+    expect(res.accountNumber).toBe('0011000002');
+    expect(res.openingBalance).toBe('10000000');
+    expect(res.closingBalance).toBe('12000000');
+    expect(res.balanceVerified).toBe(true);
+    expect(res.rows).toHaveLength(1);
+    expect(res.skippedRowCount).toBe(1);
+    expect(res.rows[0]?.description).not.toContain('Dong loi ca no va co');
+
+    // Missing owner account above table must NOT capture counterparty STK from transaction description.
+    const noOwnerAccount = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Chuyen tien den STK: 9998887776',
+    ].join('\n');
+    expect(parsePdfBankStatement(noOwnerAccount).accountNumber).toBeNull();
   });
 
   it('converts parsed PDF rows to BankStatementRow format cleanly', () => {
@@ -352,8 +384,8 @@ describe('readStatementFile PDF staging integration', () => {
     outcome: 'staged',
     summary: {
       state: 'staged',
-      accountNumber: '0011000001',
-      accountMask: '******0001',
+      accountNumber: '0011000002',
+      accountMask: '******0002',
       bankAccount: '1121',
       legalEntityId: '0190a000-0000-7000-8000-0000000000e1',
       filename: 'sao-ke-vcb.pdf',
@@ -422,7 +454,7 @@ describe('readStatementFile PDF staging integration', () => {
     expect(h.stages).toHaveLength(1);
     expect(h.stages[0]).toMatchObject({
       fileId: FILE,
-      accountNumber: '0011000001',
+      accountNumber: '0011000002',
     });
     expect(h.executes.map((e) => e.name)).toEqual(['kernel.extraction.record']);
     expect(h.executes[0]?.input).toMatchObject({
@@ -440,6 +472,15 @@ describe('readStatementFile PDF staging integration', () => {
     const h = makeHarness(broken);
     expect(await h.run()).toEqual({ handled: true });
     expect(String(h.executes[0]?.input['summary'])).toContain('cảnh báo lệch số dư lũy kế');
+  });
+
+  it('refuses truncated PDF statements instead of staging an incomplete subset of rows', async () => {
+    const padded = `${VCB_STATEMENT_TEXT}\n${' '.repeat(EXTRACT_LIMITS.maxTextChars)}`;
+    const h = makeHarness(padded);
+    expect(await h.run()).toEqual({ handled: true });
+    expect(h.stages).toEqual([]);
+    expect(h.executes[0]?.input).toMatchObject({ status: 'failed' });
+    expect(String(h.executes[0]?.input['error'])).toContain('bị cắt bớt');
   });
 
   it('returns handled: false for non-statement invoice PDFs so invoice extraction continues unchanged', async () => {

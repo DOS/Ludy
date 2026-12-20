@@ -75,31 +75,37 @@ export const GNT_SUBCODE_TABLE: Readonly<Record<string, GntSubcodeInfo>> = Objec
   '4911': {
     subcode: '4911',
     taxType: 'late_interest',
-    label: 'Tiền chậm nộp thuế GTGT (Late-payment interest)',
-    suggestedReturnKind: 'vat_01_gtgt',
+    label: 'Tiền chậm nộp các khoản khác do ngành thuế quản lý (Late-payment interest)',
+    suggestedReturnKind: null,
   },
   '4917': {
     subcode: '4917',
     taxType: 'late_interest',
-    label: 'Tiền chậm nộp thuế TNCN (Late-payment interest)',
+    label: 'Tiền chậm nộp thuế TNCN (PIT late-payment interest)',
     suggestedReturnKind: 'pit_05_kk',
+  },
+  '4918': {
+    subcode: '4918',
+    taxType: 'late_interest',
+    label: 'Tiền chậm nộp thuế TNDN (CIT late-payment interest)',
+    suggestedReturnKind: 'cit_03_tndn',
   },
   '4931': {
     subcode: '4931',
     taxType: 'late_interest',
-    label: 'Tiền chậm nộp thuế TNDN (Late-payment interest)',
-    suggestedReturnKind: 'cit_03_tndn',
+    label: 'Tiền chậm nộp thuế GTGT (VAT late-payment interest)',
+    suggestedReturnKind: 'vat_01_gtgt',
   },
 });
 
 export function lookupGntSubcode(rawSubcode: string): GntSubcodeInfo {
-  const code = rawSubcode.trim();
+  const code = rawSubcode.trim().slice(0, 20);
   const known = GNT_SUBCODE_TABLE[code];
   if (known) return known;
   return {
     subcode: code,
     taxType: 'other',
-    label: `Tiểu mục NSNN ${code}`,
+    label: `Tiểu mục NSNN ${code}`.slice(0, 200),
     suggestedReturnKind: null,
   };
 }
@@ -286,6 +292,10 @@ export function normalizeGntTaxPeriod(raw: string): string | null {
   const annual = /(?:^|\/|\s)(?:cn|nam)(?:\s*\/\s*|\s+)(20\d{2}|2100)\b/.exec(folded);
   if (annual?.[1]) return annual[1];
 
+  // TCT eTax annual format: 00/00/2026
+  const dmyZero = /^00\/00\/(20\d{2}|2100)$/.exec(trimmed);
+  if (dmyZero?.[1]) return dmyZero[1];
+
   // TCT eTax monthly format: 00/09/2026 or DD/MM/YYYY
   const dmy = /^(\d{2})\/(\d{2})\/(20\d{2}|2100)$/.exec(trimmed);
   if (dmy?.[2] && dmy[3]) {
@@ -443,7 +453,7 @@ function parseSafeXmlTree(xml: string): { ok: true; root: XmlNode } | { ok: fals
       const closeName = stripNamespacePrefix(inner.slice(1).trim()).toLowerCase();
       const top = stack.pop();
       if (!top || top.tagLower !== closeName) {
-        return { ok: false, error: `Malformed XML: mismatched closing tag </${closeName}>` };
+        return { ok: false, error: `Malformed XML: mismatched closing tag </${closeName.slice(0, 60)}>` };
       }
       pos = gt + 1;
       continue;
@@ -498,8 +508,9 @@ function parseSafeXmlTree(xml: string): { ok: true; root: XmlNode } | { ok: fals
 function collectNodesByTags(root: XmlNode, tagSet: ReadonlySet<string>): XmlNode[] {
   const out: XmlNode[] = [];
   const queue: XmlNode[] = [root];
-  while (queue.length > 0) {
-    const current = queue.shift();
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
     if (!current) break;
     if (tagSet.has(current.tagLower)) {
       out.push(current);
@@ -511,13 +522,35 @@ function collectNodesByTags(root: XmlNode, tagSet: ReadonlySet<string>): XmlNode
   return out;
 }
 
-function findFirstText(root: XmlNode, candidateTags: readonly string[]): string | null {
+function hasDescendantInTags(node: XmlNode, tagSet: ReadonlySet<string>): boolean {
+  const queue: XmlNode[] = [...node.children];
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
+    if (!current) break;
+    if (tagSet.has(current.tagLower)) return true;
+    for (const child of current.children) {
+      queue.push(child);
+    }
+  }
+  return false;
+}
+
+function findFirstText(
+  root: XmlNode,
+  candidateTags: readonly string[],
+  excludedSubtrees?: ReadonlySet<string>,
+): string | null {
   const tagSet = new Set(candidateTags.map((t) => t.toLowerCase()));
   const queue: XmlNode[] = [root];
+  let head = 0;
   const foundByTag = new Map<string, string>();
-  while (queue.length > 0) {
-    const current = queue.shift();
+  while (head < queue.length) {
+    const current = queue[head++];
     if (!current) break;
+    if (current !== root && excludedSubtrees?.has(current.tagLower)) {
+      continue;
+    }
     if (tagSet.has(current.tagLower) && !foundByTag.has(current.tagLower)) {
       const val = current.text.trim();
       if (val.length > 0) foundByTag.set(current.tagLower, val.slice(0, 500));
@@ -531,6 +564,10 @@ function findFirstText(root: XmlNode, candidateTags: readonly string[]): string 
     if (val) return val;
   }
   return null;
+}
+
+function clampWarnings(warnings: readonly string[]): string[] {
+  return warnings.slice(0, 50).map((w) => w.slice(0, 500));
 }
 
 function buildEmptyGntResult(sourceFormat: 'xml' | 'pdf_text', warnings: string[]): GntReceiptParseResult {
@@ -552,7 +589,7 @@ function buildEmptyGntResult(sourceFormat: 'xml' | 'pdf_text', warnings: string[
     taxPeriod: null,
     items: [],
     confidence: 'low',
-    warnings,
+    warnings: clampWarnings(warnings),
   };
 }
 
@@ -571,6 +608,7 @@ function computeConfidence(fields: {
   return 'low';
 }
 
+// Explicit GNT-specific markers only (excludes generic envelope HSoThueDTu shared with HTKK financial statements).
 const GNT_XML_MARKER_TAGS = new Set([
   'giaynoptien',
   'gnt',
@@ -578,14 +616,12 @@ const GNT_XML_MARKER_TAGS = new Set([
   'ndunggnt',
   'ctietnoptien',
   'chitietnoptien',
-  'bkctiet',
   'tieumuc',
   'mandkt',
   'matieumuc',
   'ndkt',
   'tenkbnn',
   'khobac',
-  'hsothuedtu',
 ]);
 
 const GNT_ITEM_CONTAINER_TAGS = new Set([
@@ -620,53 +656,49 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
   }
 
   const receiptNumber =
-    findFirstText(root, [
-      'soChungTu',
-      'soCT',
-      'maThamChieu',
-      'soGNT',
-      'soThamChieu',
-      'soGiaoDich',
-      'soThongBao',
-      'soTBao',
-    ])?.slice(0, 120) ?? null;
+    findFirstText(
+      root,
+      ['soChungTu', 'soCT', 'maThamChieu', 'soGNT', 'soThamChieu', 'soGiaoDich', 'soThongBao', 'soTBao'],
+      GNT_ITEM_CONTAINER_TAGS,
+    )?.slice(0, 120) ?? null;
 
-  const rawDate = findFirstText(root, [
-    'ngayNop',
-    'ngayLap',
-    'ngayChungTu',
-    'ngayCT',
-    'ngayGiaoDich',
-    'ngayHachToan',
-    'ngayNopTien',
-    'ngay',
-  ]);
+  const rawDate = findFirstText(
+    root,
+    ['ngayNop', 'ngayLap', 'ngayChungTu', 'ngayCT', 'ngayGiaoDich', 'ngayHachToan', 'ngayNopTien', 'ngay'],
+    GNT_ITEM_CONTAINER_TAGS,
+  );
   const paymentDate = rawDate ? parseGntDate(rawDate) : null;
   if (rawDate && !paymentDate) {
     warnings.push(`Could not parse payment date "${rawDate.slice(0, 40)}"`);
   }
 
-  const rawTaxCode = findFirstText(root, ['mst', 'maSoThue', 'mstNNT', 'mstNguoiNop', 'mstNguoiNopThue']);
+  const rawTaxCode = findFirstText(
+    root,
+    ['mst', 'maSoThue', 'mstNNT', 'mstNguoiNop', 'mstNguoiNopThue'],
+    GNT_ITEM_CONTAINER_TAGS,
+  );
   const taxpayerTaxCode = normalizeTaxCode(rawTaxCode);
   if (rawTaxCode && !taxpayerTaxCode) {
     warnings.push('Taxpayer tax code (MST) format is invalid');
   }
 
   const taxpayerName =
-    findFirstText(root, ['tenNNT', 'tenNguoiNop', 'tenNguoiNopThue', 'nguoiNopThue'])?.slice(0, 200) ?? null;
+    findFirstText(root, ['tenNNT', 'tenNguoiNop', 'tenNguoiNopThue', 'nguoiNopThue'], GNT_ITEM_CONTAINER_TAGS)?.slice(0, 200) ?? null;
   const treasuryName =
-    findFirstText(root, ['tenKBNN', 'tenKhoBac', 'khoBac', 'tenCQThu', 'coQuanThu'])?.slice(0, 200) ?? null;
+    findFirstText(root, ['tenKBNN', 'tenKhoBac', 'khoBac', 'tenCQThu', 'coQuanThu'], GNT_ITEM_CONTAINER_TAGS)?.slice(0, 200) ?? null;
   const bankName =
-    findFirstText(root, ['tenNHTrichNo', 'nganHangTrichNo', 'tenNganHang', 'tenNH', 'nganHang'])?.slice(0, 200) ?? null;
+    findFirstText(root, ['tenNHTrichNo', 'nganHangTrichNo', 'tenNganHang', 'tenNH', 'nganHang'], GNT_ITEM_CONTAINER_TAGS)?.slice(0, 200) ?? null;
 
-  const rawCurrency = findFirstText(root, ['loaiTien', 'maNT', 'dvtte', 'currency']);
+  const rawCurrency = findFirstText(root, ['loaiTien', 'maNT', 'dvtte', 'currency'], GNT_ITEM_CONTAINER_TAGS);
   const currency = rawCurrency && /^[A-Z]{3}$/i.test(rawCurrency.trim()) ? rawCurrency.trim().toUpperCase() : 'VND';
 
-  const headerPeriodRaw = findFirstText(root, ['kyThue', 'kyTinhThue']);
+  const headerPeriodRaw = findFirstText(root, ['kyThue', 'kyTinhThue'], GNT_ITEM_CONTAINER_TAGS);
   const headerPeriod = headerPeriodRaw ? normalizeGntTaxPeriod(headerPeriodRaw) : null;
 
-  // Parse budget subcode line items.
-  const containerNodes = collectNodesByTags(root, GNT_ITEM_CONTAINER_TAGS);
+  // Parse leaf budget subcode line items only so parent wrappers (<BKCTiet><CTietNopTien>...) never double-count item #1.
+  const containerNodes = collectNodesByTags(root, GNT_ITEM_CONTAINER_TAGS).filter(
+    (node) => !hasDescendantInTags(node, GNT_ITEM_CONTAINER_TAGS),
+  );
   const items: GntSubcodeItem[] = [];
 
   for (const container of containerNodes) {
@@ -679,6 +711,10 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
     if (!rawSubcode && !rawItemAmount) continue;
 
     const subcodeDigits = rawSubcode?.replace(/\D/g, '') ?? '';
+    if (subcodeDigits.length > 20) {
+      warnings.push(`Budget subcode "${subcodeDigits.slice(0, 20)}..." exceeds 20 digits and was skipped`);
+      continue;
+    }
     const itemAmountVal = rawItemAmount ? parseGntAmount(rawItemAmount) : null;
     if (!subcodeDigits || !itemAmountVal || itemAmountVal.isZero()) {
       continue;
@@ -695,7 +731,7 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
     const description = findFirstText(container, ['noiDung', 'ndungKT', 'tenTieuMuc', 'dienGiai'])?.slice(0, 300) ?? null;
 
     items.push({
-      subcode: subcodeDigits,
+      subcode: info.subcode,
       taxType: info.taxType,
       taxTypeLabel: info.label,
       suggestedReturnKind: info.suggestedReturnKind,
@@ -709,29 +745,37 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
   // Fallback for flat GNT XML where subcode & amount sit directly under root without an item wrapper.
   if (items.length === 0) {
     const flatSubcode = findFirstText(root, ['tieuMuc', 'maNDKT', 'maTieuMuc', 'ndkt', 'subcode'])?.replace(/\D/g, '') ?? '';
-    const flatAmountRaw = findFirstText(root, ['soTien', 'soTienVND', 'soTienNop', 'tongTien', 'tongSoTien']);
-    const flatAmountVal = flatAmountRaw ? parseGntAmount(flatAmountRaw) : null;
-    if (flatSubcode && flatAmountVal && !flatAmountVal.isZero()) {
-      const info = lookupGntSubcode(flatSubcode);
-      if (info.taxType === 'other') {
-        warnings.push(`Unrecognized budget subcode "${flatSubcode}"; verify tax type manually`);
+    if (flatSubcode.length > 20) {
+      warnings.push(`Budget subcode "${flatSubcode.slice(0, 20)}..." exceeds 20 digits and was skipped`);
+    } else {
+      const flatAmountRaw = findFirstText(root, ['soTien', 'soTienVND', 'soTienNop', 'tongTien', 'tongSoTien']);
+      const flatAmountVal = flatAmountRaw ? parseGntAmount(flatAmountRaw) : null;
+      if (flatSubcode && flatAmountVal && !flatAmountVal.isZero()) {
+        const info = lookupGntSubcode(flatSubcode);
+        if (info.taxType === 'other') {
+          warnings.push(`Unrecognized budget subcode "${flatSubcode}"; verify tax type manually`);
+        }
+        const chapterRaw = findFirstText(root, ['maChuong', 'chuong']);
+        items.push({
+          subcode: info.subcode,
+          taxType: info.taxType,
+          taxTypeLabel: info.label,
+          suggestedReturnKind: info.suggestedReturnKind,
+          chapterCode: chapterRaw ? chapterRaw.replace(/\D/g, '').slice(0, 10) || null : null,
+          taxPeriod: headerPeriod,
+          amount: canonicalDecimal(flatAmountVal),
+          description: findFirstText(root, ['noiDung', 'ndungKT', 'tenTieuMuc', 'dienGiai'])?.slice(0, 300) ?? null,
+        });
       }
-      const chapterRaw = findFirstText(root, ['maChuong', 'chuong']);
-      items.push({
-        subcode: flatSubcode,
-        taxType: info.taxType,
-        taxTypeLabel: info.label,
-        suggestedReturnKind: info.suggestedReturnKind,
-        chapterCode: chapterRaw ? chapterRaw.replace(/\D/g, '').slice(0, 10) || null : null,
-        taxPeriod: headerPeriod,
-        amount: canonicalDecimal(flatAmountVal),
-        description: findFirstText(root, ['noiDung', 'ndungKT', 'tenTieuMuc', 'dienGiai'])?.slice(0, 300) ?? null,
-      });
     }
   }
 
-  // Compute and cross-check total amount via strict decimal.js.
-  const headerTotalRaw = findFirstText(root, ['tongTien', 'tongSoTien', 'tongCong', 'soTienNop']);
+  // Compute and cross-check total amount via strict decimal.js (header total excludes item containers).
+  const headerTotalTags =
+    items.length > 0
+      ? ['tongTien', 'tongSoTien', 'tongCong', 'tongSoTienNop']
+      : ['tongTien', 'tongSoTien', 'tongCong', 'tongSoTienNop', 'soTienNop'];
+  const headerTotalRaw = findFirstText(root, headerTotalTags, GNT_ITEM_CONTAINER_TAGS);
   const headerTotalVal = headerTotalRaw ? parseGntAmount(headerTotalRaw) : null;
   let totalAmount: string | null = null;
   let hasAmountMismatch = false;
@@ -788,7 +832,7 @@ export function parseGntReceiptXml(xml: string): GntReceiptParseResult {
     taxPeriod,
     items,
     confidence,
-    warnings: warnings.slice(0, 50),
+    warnings: clampWarnings(warnings),
   };
 }
 
@@ -908,16 +952,27 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
 
   // Extract budget subcode items from tabular or labeled rows.
   const items: GntSubcodeItem[] = [];
-  const seenItemKeys = new Set<string>();
 
-  const SUBCODE_RE = /\b(1701|1001|1052|2862|2863|2864|4911|4917|4931)\b/;
+  const SUBCODE_RE = /\b(1701|1001|1052|2862|2863|2864|4911|4917|4918|4931)\b/;
   const LABELED_SUBCODE_RE = /(?:Tiểu\s*mục|Tieu\s*muc|Mã\s*NDKT|Ma\s*NDKT|\bNDKT\b)\s*[:#-]?\s*(\d{4})\b/i;
+  const HEADER_META_KEYWORDS = [
+    'so tai khoan',
+    'tai khoan',
+    'ma so thue',
+    'mst:',
+    'so chung tu',
+    'ma tham chieu',
+    'dia chi',
+    'nguoi nop thue',
+  ];
 
   for (const line of lines) {
     if (items.length >= GNT_MAX_ITEMS) break;
 
     const labeledMatch = LABELED_SUBCODE_RE.exec(line);
-    const knownMatch = SUBCODE_RE.exec(line);
+    const foldedLine = foldAscii(line);
+    const isHeaderMetaLine = HEADER_META_KEYWORDS.some((kw) => foldedLine.includes(kw));
+    const knownMatch = !isHeaderMetaLine ? SUBCODE_RE.exec(line) : null;
     const subcode = labeledMatch?.[1] ?? knownMatch?.[1] ?? null;
     if (!subcode) continue;
 
@@ -953,11 +1008,11 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
       }
     }
     if (!linePeriod) {
-      const qMatch = /(?:Quý|Quy)\s*(?:IV|III|II|I|[1-4])\s*[/\s-]\s*(?:năm\s*)?(20\d{2}|2100)/i.exec(line);
+      const qMatch = /(?:Quý|Quy)\s*(?:IV|III|II|I|[1-4])(?:\s*[/-]\s*|\s+)(?:năm\s*)?(20\d{2}|2100)/i.exec(line);
       if (qMatch?.[0]) linePeriod = normalizeGntTaxPeriod(qMatch[0]);
     }
     if (!linePeriod) {
-      const yearMatch = /(?:Năm|Nam|\bCN)\s*[/\s-]?\s*(20\d{2}|2100)\b/i.exec(line);
+      const yearMatch = /(?:Năm|Nam|\bCN)(?:\s*[/-]\s*|\s+)(20\d{2}|2100)\b/i.exec(line);
       if (yearMatch?.[1]) linePeriod = yearMatch[1];
     }
 
@@ -965,16 +1020,12 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     const chapterCode = chapterMatch?.[1] ?? null;
 
     if (itemAmount) {
-      const key = `${subcode}|${canonicalDecimal(itemAmount)}|${linePeriod ?? ''}`;
-      if (seenItemKeys.has(key)) continue;
-      seenItemKeys.add(key);
-
       const info = lookupGntSubcode(subcode);
       if (info.taxType === 'other') {
         warnings.push(`Unrecognized budget subcode "${subcode}"; verify tax type manually`);
       }
       items.push({
-        subcode,
+        subcode: info.subcode,
         taxType: info.taxType,
         taxTypeLabel: info.label,
         suggestedReturnKind: info.suggestedReturnKind,
@@ -1019,8 +1070,11 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
       null;
     if (fallbackSubcode) {
       const info = lookupGntSubcode(fallbackSubcode);
+      if (info.taxType === 'other') {
+        warnings.push(`Unrecognized budget subcode "${info.subcode}"; verify tax type manually`);
+      }
       items.push({
-        subcode: fallbackSubcode,
+        subcode: info.subcode,
         taxType: info.taxType,
         taxTypeLabel: info.label,
         suggestedReturnKind: info.suggestedReturnKind,
@@ -1086,6 +1140,6 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     taxPeriod,
     items,
     confidence,
-    warnings: warnings.slice(0, 50),
+    warnings: clampWarnings(warnings),
   };
 }

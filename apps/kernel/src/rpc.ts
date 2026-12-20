@@ -13,7 +13,7 @@ import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient
 import { githubHookKeyHash, githubOAuthStateDigest } from './projects-github-webhook.ts';
 import { listeningHookKeyHash } from './social-listening-webhook.ts';
 import { runSocialListeningAiTriage } from './social-listening-ai.ts';
-import { runHrIdOcrAutofill } from './hr-id-ocr.ts';
+import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import { hrReceiptOcrAi, runHrReceiptOcrAutofill, runHrStaffExpenseOcrAutofill } from './hr-receipt-ocr.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
@@ -8962,8 +8962,9 @@ export function createRpcHandler(
             if (!store) {
               throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
             }
+            const extractClient = extract ?? getRuntimeExtractClient(runtime);
             return parseUploadedTaxFilingReceipt(
-              { store, ...(extract ? { extract } : {}) },
+              { store, ...(extractClient ? { extract: extractClient } : {}) },
               {
                 ...target,
                 sha256: file.sha256.toLowerCase(),
