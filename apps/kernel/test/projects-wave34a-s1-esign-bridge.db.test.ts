@@ -861,6 +861,24 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
     expect(linkedPack.pack.snapshot.esign?.envelopeId).toBe(packEnv1);
     expect(linkedPack.pack.snapshot.internalMargin?.grossMarginAmount).toBe('45000000.0000');
 
+    // Handover clientSummaryMd is locked while an active/completed eSign envelope is linked,
+    // while internal retrospective notes remain editable.
+    await expectDomainError(
+      rtFull.execute(
+        'projects.handover_pack.update',
+        { projectId, packId: packDraft.id, clientSummaryMd: 'Tampered summary after linking eSign' },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+      'HANDOVER_PACK_ESIGN_LOCKED',
+      409,
+    );
+    const retroUpdated = await rtFull.execute<ProjectHandoverPackMutateResult>(
+      'projects.handover_pack.update',
+      { projectId, packId: packDraft.id, retroWhatWentWell: 'Smooth delivery and clear client communication' },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(retroUpdated.pack.retroWhatWentWell).toBe('Smooth delivery and clear client communication');
+
     // Mark packEnv1 completed -> sync_esign records certificateCode & signedAt and NEVER auto-approves or auto-publishes!
     const packCompletedIso = '2026-12-20T11:30:00.000Z';
     await setEnvelopeState(orgId, packEnv1, {
@@ -922,6 +940,7 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
       totalSigners: 1,
       canSync: false,
       needsSync: false,
+      needsRelink: false,
     });
     expect(JSON.stringify(viewerPackStatus)).not.toContain('handover-client@example.com');
     expect(JSON.stringify(viewerPackStatus)).not.toContain('45000000');

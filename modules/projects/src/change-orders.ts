@@ -1599,7 +1599,6 @@ export const projectChangeOrderSyncEsign = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_change_order', [
       'status',
-      'portal_link_id',
       'approved_via',
       'decided_by_name',
       'decided_by_user_id',
@@ -1680,13 +1679,11 @@ export const projectChangeOrderSyncEsign = defineCommand({
     const decidedByName = await resolveEsignDecidedByName(signers, expectedSignerStatus, ctx.trx, userId);
     const decidedAtRaw = envelope.status === 'completed' ? envelope.completedAt : envelope.declinedAt;
     const decidedAt = decidedAtRaw ? new Date(decidedAtRaw) : ctx.now;
-    const nextPortalLinkId = existing.status === 'draft' ? null : existing.portal_link_id;
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_change_order')
       .set({
         status: targetStatus,
-        portal_link_id: nextPortalLinkId,
         approved_via: 'esign',
         decided_by_name: decidedByName,
         decided_by_user_id: null,
@@ -1779,8 +1776,9 @@ export const projectChangeOrderEsignStatus = defineQuery({
         const lookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', { envelopeId });
         if (
           lookup.status === 'ok' &&
-          lookup.value.envelope.sourceKind === 'project_acceptance' &&
-          lookup.value.envelope.sourceId === project.id
+          (lookup.value.envelope.sourceKind === 'standalone' ||
+            (lookup.value.envelope.sourceKind === 'project_acceptance' &&
+              lookup.value.envelope.sourceId === project.id))
         ) {
           envelopeMap.set(envelopeId, lookup.value);
         }

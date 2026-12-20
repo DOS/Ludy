@@ -128,7 +128,9 @@ function groupThousands(intDigits: string): string {
   return intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-function formatDecimalAmount(value: Decimal, currency: string, signed: boolean): string {
+type DecimalValue = InstanceType<typeof Decimal>;
+
+function formatDecimalAmount(value: DecimalValue, currency: string, signed: boolean): string {
   const upperCurrency = sanitizePdfUserText(currency, 'VND').toUpperCase() || 'VND';
   const isVnd = upperCurrency === 'VND';
   const rounded = isVnd
@@ -143,7 +145,7 @@ function formatDecimalAmount(value: Decimal, currency: string, signed: boolean):
   return `${sign}${formatted} ${upperCurrency}`;
 }
 
-function tryParseDecimal(raw: string | null | undefined): Decimal | null {
+function tryParseDecimal(raw: string | null | undefined): DecimalValue | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -155,7 +157,7 @@ function tryParseDecimal(raw: string | null | undefined): Decimal | null {
   }
 }
 
-function formatDecimalHours(value: Decimal, signed: boolean): string {
+function formatDecimalHours(value: DecimalValue, signed: boolean): string {
   const rounded = value.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const sign = rounded.isNegative() ? '-' : signed && !rounded.isZero() ? '+' : '';
   return `${sign}${rounded.abs().toFixed(2)}`;

@@ -6,7 +6,6 @@
 // {{signature, r1}} / {{date, r1}} / {{signature, r2}} tags for crove-extract pdf_inspect & pdf_seal.
 import {
   PDF_PAGE_BOTTOM_Y,
-  PDF_PAGE_TOP_Y,
   appendDualPartySignatureBlock,
   assembleSimplePdfBytes,
   createPdfLineComposer,
@@ -14,16 +13,13 @@ import {
   stripUnsafePdfControlChars,
   toPdfAsciiText,
   wrapPdfTextLines,
-  type PdfTextDraw,
 } from './pdf-builder.ts';
 
 export {
   PDF_PAGE_BOTTOM_Y,
-  PDF_PAGE_TOP_Y,
   assembleSimplePdfBytes,
   createPdfLineComposer,
   wrapPdfTextLines,
-  type PdfTextDraw,
 };
 
 export interface ProjectAcceptancePdfInput {

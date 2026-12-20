@@ -939,6 +939,36 @@ export const projectHandoverPackUpdate = defineCommand({
       );
     }
 
+    if (changingClientSummary) {
+      const storedEsign = parseSnapshot(existing.snapshot_json, existing, false).esign ?? null;
+      if (storedEsign !== null) {
+        let linkedStillActive = true;
+        if (await isSignModuleActive(ctx)) {
+          try {
+            const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+              envelopeId: storedEsign.envelopeId,
+            });
+            linkedStillActive =
+              priorLookup.status !== 'ok' ||
+              !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'SIGN_ENVELOPE_NOT_FOUND') {
+              linkedStillActive = false;
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (linkedStillActive) {
+          throw new DomainError(
+            'HANDOVER_PACK_ESIGN_LOCKED',
+            409,
+            'Bản tóm tắt khách hàng đang gắn hồ sơ eSign hoạt động hoặc đã ký nên không thể chỉnh sửa; bạn vẫn có thể cập nhật phần tổng kết nội bộ',
+          );
+        }
+      }
+    }
+
     if (changingClientSummary && existing.status === 'approved' && !isManager) {
       throw new DomainError(
         'FORBIDDEN',
@@ -2224,6 +2254,7 @@ export const projectHandoverPackEsignStatus = defineQuery({
         totalSigners: 0,
         canSync: false,
         needsSync: false,
+        needsRelink: false,
       };
     }
 
@@ -2248,6 +2279,7 @@ export const projectHandoverPackEsignStatus = defineQuery({
         totalSigners: 0,
         canSync: false,
         needsSync: false,
+        needsRelink: false,
       };
     }
 
@@ -2279,6 +2311,8 @@ export const projectHandoverPackEsignStatus = defineQuery({
       envelope !== null &&
       envelope.status === 'completed' &&
       (storedEsign.signedAt === null || (liveCert !== null && storedCert !== liveCert));
+    const needsRelink =
+      envelope === null || TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status);
 
     return {
       projectId: project.id,
@@ -2300,6 +2334,7 @@ export const projectHandoverPackEsignStatus = defineQuery({
       totalSigners: counts.totalSigners,
       canSync: isManager && !isArchived && needsSync,
       needsSync,
+      needsRelink,
     };
   },
 });

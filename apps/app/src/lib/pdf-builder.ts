@@ -37,7 +37,7 @@ export interface PdfDualSignatureBlockOptions {
   rightCaption: string;
 }
 
-export const PDF_PAGE_TOP_Y = 790;
+const PDF_PAGE_TOP_Y = 790;
 export const PDF_PAGE_BOTTOM_Y = 62;
 const PDF_SIGNATURE_COLUMN_MAX_CHARS = 36;
 

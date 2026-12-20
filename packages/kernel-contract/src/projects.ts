@@ -5156,6 +5156,7 @@ export const zProjectHandoverPackEsignStatusResult = z.object({
   totalSigners: z.number().int().min(0),
   canSync: z.boolean(),
   needsSync: z.boolean(),
+  needsRelink: z.boolean(),
 });
 export type ProjectHandoverPackEsignStatusResult = z.infer<typeof zProjectHandoverPackEsignStatusResult>;
 
