@@ -157,6 +157,8 @@ const CompaniesPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 
 const ContactsPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'ContactsPage');
 const DealDetailPage = lazyRouteComponent(() => import('./routes/deal-detail.tsx'), 'DealDetailPage');
 const DealsPage = lazyRouteComponent(() => import('./routes/deals.tsx'), 'DealsPage');
+const QuotesPage = lazyRouteComponent(() => import('./routes/quotes.tsx'), 'QuotesPage');
+const SalesOrdersPage = lazyRouteComponent(() => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');
 const NotesPage = lazyRouteComponent(() => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyRouteComponent(() => import('./routes/my-work.tsx'), 'MyWorkPage');
 const VatPage = lazyRouteComponent(() => import('./routes/vat.tsx'), 'VatPage');
@@ -1449,6 +1451,36 @@ const dealDetailRoute = createRoute({
   },
   component: DealDetailPage,
 });
+const QUOTE_WORKSPACE_STATUSES = new Set(['draft', 'sent', 'accepted', 'declined', 'superseded']);
+// Org-wide Quotes workspace (#10657), grouped under Deals tabs.
+const quotesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'quotes',
+  validateSearch: (search: Record<string, unknown>): { status?: 'draft' | 'sent' | 'accepted' | 'declined' | 'superseded'; q?: string } => ({
+    ...(typeof search.status === 'string' && QUOTE_WORKSPACE_STATUSES.has(search.status)
+      ? { status: search.status as 'draft' | 'sent' | 'accepted' | 'declined' | 'superseded' }
+      : {}),
+    ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
+  }),
+  loader: ({ params }) => {
+    const reportOpts = orpc.crm.quotes.report.queryOptions({ input: { days: null } });
+    prefetchActiveOrg(params.slug, { ...reportOpts, queryKey: [...reportOpts.queryKey, params.slug] });
+  },
+  component: QuotesPage,
+});
+const SALES_ORDER_WORKSPACE_STATUSES = new Set(['confirmed', 'cancelled']);
+// Org-wide Sales Orders workspace (#10657), grouped under Deals tabs.
+const salesOrdersRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'orders',
+  validateSearch: (search: Record<string, unknown>): { status?: 'confirmed' | 'cancelled'; q?: string } => ({
+    ...(typeof search.status === 'string' && SALES_ORDER_WORKSPACE_STATUSES.has(search.status)
+      ? { status: search.status as 'confirmed' | 'cancelled' }
+      : {}),
+    ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
+  }),
+  component: SalesOrdersPage,
+});
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.
 const notesRoute = createRoute({
   getParentRoute: () => orgRoute,
@@ -1709,7 +1741,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({
