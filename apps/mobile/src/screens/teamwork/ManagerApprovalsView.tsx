@@ -32,8 +32,10 @@ import type {
   CachedSubmittedTimeEntry,
 } from './manager-approvals-cache.ts';
 import {
+  APPROVAL_TIME_SUMMARY_LIMIT,
   MAX_APPROVAL_PROJECTS,
   MAX_AUTOMATION_DECISION_NOTE_LEN,
+  MAX_TIMESHEET_PAGES_PER_PROJECT,
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
   automationActionLabelKey,
   automationProposalRequiresConfirmation,
@@ -955,6 +957,16 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
             {t('teamwork.managerApprovals.truncatedBanner', {
               shown: String(MAX_APPROVAL_PROJECTS),
               total: String(props.snapshot.totalManageableProjects),
+            })}
+          </Body>
+        </Banner>
+      ) : null}
+
+      {props.snapshot?.timesheetsTruncated ? (
+        <Banner tone="info">
+          <Body>
+            {t('teamwork.managerApprovals.timesheetsTruncatedBanner', {
+              limit: String(APPROVAL_TIME_SUMMARY_LIMIT * MAX_TIMESHEET_PAGES_PER_PROJECT),
             })}
           </Body>
         </Banner>

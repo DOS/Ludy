@@ -119,6 +119,7 @@ export interface CachedManagerApprovalsSnapshot {
   financeEnabled: boolean;
   projects: CachedManagerApprovalProject[];
   truncated: boolean;
+  timesheetsTruncated: boolean;
   totalManageableProjects: number;
   partialFailureCount: number;
   timesheets: CachedSubmittedTimeEntry[];
@@ -430,6 +431,7 @@ export function sanitizeManagerApprovalsSnapshot(
     financeEnabled: obj.financeEnabled !== false,
     projects,
     truncated: obj.truncated === true,
+    timesheetsTruncated: obj.timesheetsTruncated === true,
     totalManageableProjects:
       typeof obj.totalManageableProjects === 'number' &&
       Number.isFinite(obj.totalManageableProjects) &&
@@ -550,12 +552,14 @@ function fitToChunkBudget(
   let maxTimesheets = candidate.timesheets.length;
   let maxExpenses = candidate.expenses.length;
   let maxAutomations = candidate.automations.length;
+  const originalTimesheetCount = candidate.timesheets.length;
   while (chunks.length > MAX_CHUNKS && (maxTimesheets > 5 || maxExpenses > 5 || maxAutomations > 5)) {
     maxTimesheets = Math.max(5, Math.floor(maxTimesheets * 0.7));
     maxExpenses = Math.max(5, Math.floor(maxExpenses * 0.7));
     maxAutomations = Math.max(5, Math.floor(maxAutomations * 0.7));
     candidate = {
       ...candidate,
+      timesheetsTruncated: candidate.timesheetsTruncated || maxTimesheets < originalTimesheetCount,
       timesheets: candidate.timesheets.slice(0, maxTimesheets),
       expenses: candidate.expenses.slice(0, maxExpenses),
       automations: candidate.automations.slice(0, maxAutomations),
@@ -566,6 +570,7 @@ function fitToChunkBudget(
   if (chunks.length > MAX_CHUNKS) {
     candidate = {
       ...candidate,
+      timesheetsTruncated: candidate.timesheetsTruncated || originalTimesheetCount > 5,
       timesheets: candidate.timesheets.slice(0, 5).map((t) => ({ ...t, note: null })),
       expenses: candidate.expenses.slice(0, 5).map((e) => ({ ...e, note: null, proposalDecisionNote: null })),
       automations: candidate.automations.slice(0, 5).map((a) => ({ ...a, reason: null, payloadSummary: '' })),

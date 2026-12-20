@@ -17,7 +17,9 @@ import {
   type CachedManagerApprovalsSnapshot,
 } from '../src/screens/teamwork/manager-approvals-cache.ts';
 import {
+  APPROVAL_TIME_SUMMARY_LIMIT,
   MAX_APPROVAL_PROJECTS,
+  MAX_TIMESHEET_PAGES_PER_PROJECT,
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
   approveAutomationProposalOnServer,
   approveExpenseFinanceVoucherOnServer,
@@ -554,6 +556,7 @@ function makeCachedSnapshot(
     financeEnabled: true,
     projects: [{ id: PROJECT_1_ID, name: 'Triển khai bán lẻ Q4', status: 'active', currency: 'VND' }],
     truncated: false,
+    timesheetsTruncated: false,
     totalManageableProjects: 1,
     partialFailureCount: 0,
     timesheets: [
@@ -832,6 +835,101 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
     expect(mfaOutcome.ok).toBe(false);
     if (!mfaOutcome.ok) expect(mfaOutcome.kind).toBe('mfa');
     expect(onKernelError).toHaveBeenCalledTimes(1);
+  });
+
+  it('paginates timeSummary beyond 50 non-submitted entries to surface older submitted timesheets', async () => {
+    const base = makeTimeSummaryResult(PROJECT_1_ID);
+    const sampleSubmitted = base.entries[0]!;
+    const sampleDraft = base.entries[2]!;
+    const page0Drafts = Array.from({ length: APPROVAL_TIME_SUMMARY_LIMIT }, (_, i) => ({
+      ...sampleDraft,
+      id: `01950000-0000-7000-8000-0000000f${i.toString(16).padStart(4, '0')}`,
+      approvalStatus: 'draft' as const,
+      running: false,
+    }));
+    const page1OlderSubmitted = {
+      ...sampleSubmitted,
+      id: '01950000-0000-7000-8000-0000000ffff1',
+      approvalStatus: 'submitted' as const,
+      running: false,
+      canManage: true,
+    };
+
+    const timeSummaryMock = vi.fn(async ({ offset = 0 }: { projectId: string; limit?: number; offset?: number }) => {
+      if (offset === 0) {
+        return {
+          ...base,
+          entries: page0Drafts,
+          totalEntries: APPROVAL_TIME_SUMMARY_LIMIT + 1,
+          hasMore: true,
+        };
+      }
+      return {
+        ...base,
+        entries: [page1OlderSubmitted],
+        totalEntries: APPROVAL_TIME_SUMMARY_LIMIT + 1,
+        hasMore: false,
+      };
+    });
+
+    const client = makeFakeClient({
+      timeSummary: timeSummaryMock as unknown as ManagerApprovalsClient['projects']['timeSummary'],
+    });
+
+    const outcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(timeSummaryMock).toHaveBeenCalledTimes(2);
+    expect(timeSummaryMock).toHaveBeenNthCalledWith(2, {
+      projectId: PROJECT_1_ID,
+      limit: APPROVAL_TIME_SUMMARY_LIMIT,
+      offset: APPROVAL_TIME_SUMMARY_LIMIT,
+    });
+    expect(outcome.value.timesheets.map((t) => t.id)).toEqual([page1OlderSubmitted.id]);
+    expect(outcome.value.timesheetsTruncated).toBe(false);
+  });
+
+  it('caps timeSummary pagination at MAX_TIMESHEET_PAGES_PER_PROJECT and flags timesheetsTruncated', async () => {
+    const base = makeTimeSummaryResult(PROJECT_1_ID);
+    const sampleDraft = base.entries[2]!;
+    const timeSummaryMock = vi.fn(async ({ offset = 0 }: { projectId: string; limit?: number; offset?: number }) => {
+      const entries = Array.from({ length: APPROVAL_TIME_SUMMARY_LIMIT }, (_, i) => ({
+        ...sampleDraft,
+        id: `01950000-0000-7000-8000-000000e${(offset + i).toString(16).padStart(5, '0')}`,
+        approvalStatus: 'draft' as const,
+        running: false,
+      }));
+      return {
+        ...base,
+        entries,
+        totalEntries: 500,
+        hasMore: true,
+      };
+    });
+
+    const client = makeFakeClient({
+      timeSummary: timeSummaryMock as unknown as ManagerApprovalsClient['projects']['timeSummary'],
+    });
+
+    const outcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'owner',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(timeSummaryMock).toHaveBeenCalledTimes(MAX_TIMESHEET_PAGES_PER_PROJECT);
+    expect(outcome.value.timesheetsTruncated).toBe(true);
   });
 });
 

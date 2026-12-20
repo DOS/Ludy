@@ -261,6 +261,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     useState<TeamworkFeedbackBanner | null>(null);
   const [managerApprovalsNeedsMfa, setManagerApprovalsNeedsMfa] = useState(false);
   const managerApprovalLockRef = useRef(createManagerApprovalActionLock());
+  const managerApprovalMutationSeqRef = useRef(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [sopSnapshot, setSopSnapshot] = useState<CachedTeamworkSopSnapshot | null>(null);
   const [selectedSopNoteId, setSelectedSopNoteId] = useState<string | null>(null);
@@ -404,6 +405,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setManagerApprovalsFeedback(null);
       setManagerApprovalsNeedsMfa(false);
       managerApprovalLockRef.current = createManagerApprovalActionLock();
+      managerApprovalMutationSeqRef.current += 1;
       setSelectedProjectId(null);
       setSelectedSopNoteId(null);
       acknowledgingSopSeqRef.current += 1;
@@ -1002,6 +1004,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return { ok: false as const, kind: 'forbidden' as const, code: 'FORBIDDEN', message: null };
       }
       const startEpoch = teamworkManagerApprovalsCache.epoch();
+      const seqAtStart = managerApprovalMutationSeqRef.current;
       const outcome = await loadManagerApprovalsFromServer({
         client,
         role,
@@ -1027,7 +1030,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
         return outcome;
       }
-      if (isScopeStillActive()) {
+      if (isScopeStillActive() && managerApprovalMutationSeqRef.current === seqAtStart) {
         setManagerApprovalsNeedsMfa(false);
         setManagerApprovalsSnapshot(outcome.value);
         if (!outcome.partial) {
@@ -3330,7 +3333,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         return;
       }
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3358,6 +3362,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = removeTimesheetsFromSnapshot(
           managerApprovalsSnapshotRef.current,
@@ -3373,7 +3378,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         void managerApprovalsQuery.refetch();
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3401,7 +3406,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         return false;
       }
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return false;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3430,6 +3436,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return false;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = removeTimesheetsFromSnapshot(
           managerApprovalsSnapshotRef.current,
@@ -3446,7 +3453,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         void managerApprovalsQuery.refetch();
         return true;
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3475,7 +3482,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return;
       }
       const actionKey = `exp:${expense.id}`;
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3504,6 +3512,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
           voucherHandoffStatus: 'proposed',
@@ -3520,7 +3529,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         void managerApprovalsQuery.refetch();
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3549,7 +3558,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return;
       }
       const actionKey = `exp:${expense.id}`;
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3577,6 +3587,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
           voucherHandoffStatus: 'none',
@@ -3595,7 +3606,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         void managerApprovalsQuery.refetch();
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3626,7 +3637,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       const pending = expense.pendingInboxProposal;
       if (!pending) return;
       const actionKey = `exp:${expense.id}`;
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3681,6 +3693,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = removeExpenseFromSnapshot(managerApprovalsSnapshotRef.current, expense.id);
         setManagerApprovalsSnapshot(nextSnap);
@@ -3693,7 +3706,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         void managerApprovalsQuery.refetch();
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3725,7 +3738,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       const pending = expense.pendingInboxProposal;
       if (!pending) return false;
       const actionKey = `exp:${expense.id}`;
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return false;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3753,6 +3767,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return false;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = patchExpenseInSnapshot(managerApprovalsSnapshotRef.current, expense.id, {
           effectiveVoucherStatus: 'rejected',
@@ -3772,7 +3787,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         void managerApprovalsQuery.refetch();
         return true;
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3801,7 +3816,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return;
       }
       const actionKey = `auto:${proposal.id}`;
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3830,6 +3846,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = removeAutomationFromSnapshot(
           managerApprovalsSnapshotRef.current,
@@ -3843,7 +3860,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         });
         void managerApprovalsQuery.refetch();
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }
@@ -3872,7 +3889,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return false;
       }
       const actionKey = `auto:${proposal.id}`;
-      if (!managerApprovalLockRef.current.tryAcquire(actionKey)) return false;
+      const lock = managerApprovalLockRef.current;
+      if (!lock.tryAcquire(actionKey)) return false;
       setManagerBusyKey(actionKey, true);
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
@@ -3901,6 +3919,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return false;
         }
+        managerApprovalMutationSeqRef.current += 1;
         setManagerApprovalsNeedsMfa(false);
         const nextSnap = removeAutomationFromSnapshot(
           managerApprovalsSnapshotRef.current,
@@ -3915,7 +3934,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         void managerApprovalsQuery.refetch();
         return true;
       } finally {
-        managerApprovalLockRef.current.release(actionKey);
+        lock.release(actionKey);
         if (isScopeStillActive()) {
           setManagerBusyKey(actionKey, false);
         }

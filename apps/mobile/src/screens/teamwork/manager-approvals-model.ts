@@ -28,6 +28,7 @@ import { canUseTeamwork, isOrgManagerRole, type TeamworkErrorKind } from './mode
 export const MAX_APPROVAL_PROJECTS = 8;
 export const APPROVAL_PROJECTS_FETCH_LIMIT = 50;
 export const APPROVAL_TIME_SUMMARY_LIMIT = 50;
+export const MAX_TIMESHEET_PAGES_PER_PROJECT = 4;
 export const APPROVAL_EXPENSES_LIST_LIMIT = 50;
 export const APPROVAL_AUTOMATIONS_LIST_LIMIT = 30;
 export const MAX_TIMESHEET_BATCH_SIZE = 200;
@@ -557,6 +558,73 @@ export function countManagerApprovalItems(
   };
 }
 
+interface PaginatedTimeSummaryResult {
+  projectCurrency: string | undefined;
+  entries: ProjectTimeSummaryApiResult['entries'];
+  truncated: boolean;
+  pagePartialFailures: number;
+}
+
+async function fetchProjectTimeSummaryPages(
+  client: Pick<ManagerApprovalsClient, 'projects'>,
+  projectId: string,
+  onKernelError?: (error: unknown) => void,
+): Promise<PaginatedTimeSummaryResult> {
+  const entries: ProjectTimeSummaryApiResult['entries'] = [];
+  const seenIds = new Set<string>();
+  let projectCurrency: string | undefined;
+  let truncated = false;
+  let pagePartialFailures = 0;
+
+  for (let page = 0; page < MAX_TIMESHEET_PAGES_PER_PROJECT; page += 1) {
+    let summary: ProjectTimeSummaryApiResult;
+    try {
+      summary = await client.projects.timeSummary({
+        projectId,
+        limit: APPROVAL_TIME_SUMMARY_LIMIT,
+        ...(page > 0 ? { offset: page * APPROVAL_TIME_SUMMARY_LIMIT } : {}),
+      });
+    } catch (error) {
+      if (page === 0) {
+        throw error;
+      }
+      const mapped = normalizeManagerApprovalsError(error, onKernelError);
+      if (mapped.kind === 'auth' || mapped.kind === 'mfa') {
+        throw error;
+      }
+      truncated = true;
+      pagePartialFailures += 1;
+      break;
+    }
+
+    if (projectCurrency === undefined && summary.projectCurrency) {
+      projectCurrency = summary.projectCurrency;
+    }
+    for (const entry of summary.entries) {
+      if (seenIds.has(entry.id)) continue;
+      seenIds.add(entry.id);
+      entries.push(entry);
+    }
+
+    const hasMore =
+      summary.hasMore === true ||
+      (summary.hasMore === undefined && summary.entries.length >= APPROVAL_TIME_SUMMARY_LIMIT);
+    if (!hasMore || summary.entries.length === 0) {
+      break;
+    }
+    if (page === MAX_TIMESHEET_PAGES_PER_PROJECT - 1) {
+      truncated = true;
+    }
+  }
+
+  return {
+    projectCurrency,
+    entries,
+    truncated,
+    pagePartialFailures,
+  };
+}
+
 export async function loadManagerApprovalsFromServer(input: {
   client: ManagerApprovalsClient;
   role: string | null | undefined;
@@ -629,6 +697,7 @@ export async function loadManagerApprovalsFromServer(input: {
         financeEnabled: true,
         projects: [],
         truncated: false,
+        timesheetsTruncated: false,
         totalManageableProjects: 0,
         partialFailureCount: 0,
         timesheets: [],
@@ -643,10 +712,7 @@ export async function loadManagerApprovalsFromServer(input: {
     Promise.all(
       selected.map(async (project) => {
         const [timeRes, expRes, autoRes] = await Promise.allSettled([
-          input.client.projects.timeSummary({
-            projectId: project.id,
-            limit: APPROVAL_TIME_SUMMARY_LIMIT,
-          }),
+          fetchProjectTimeSummaryPages(input.client, project.id, input.onKernelError),
           input.client.projects.expenses.list({
             projectId: project.id,
             limit: APPROVAL_EXPENSES_LIST_LIMIT,
@@ -671,6 +737,9 @@ export async function loadManagerApprovalsFromServer(input: {
   let partialFailureCount = 0;
 
   for (const row of perProjectSettled) {
+    if (row.timeRes.status === 'fulfilled') {
+      partialFailureCount += row.timeRes.value.pagePartialFailures;
+    }
     for (const outcome of [row.timeRes, row.expRes, row.autoRes]) {
       totalPerProjectCalls += 1;
       if (outcome.status === 'fulfilled') {
@@ -798,6 +867,7 @@ export async function loadManagerApprovalsFromServer(input: {
   const timesheets: CachedSubmittedTimeEntry[] = [];
   const expenses: CachedManagerApprovalExpense[] = [];
   const automations: CachedAutomationProposal[] = [];
+  let timesheetsTruncated = false;
 
   for (const row of perProjectSettled) {
     const currencyFromTime =
@@ -815,6 +885,9 @@ export async function loadManagerApprovalsFromServer(input: {
 
     if (row.timeRes.status === 'fulfilled') {
       const summary = row.timeRes.value;
+      if (summary.truncated) {
+        timesheetsTruncated = true;
+      }
       for (const entry of summary.entries) {
         if (entry.approvalStatus !== 'submitted' || entry.running || !entry.canManage) {
           continue;
@@ -923,6 +996,7 @@ export async function loadManagerApprovalsFromServer(input: {
       financeEnabled: !anyFinanceDisabled,
       projects,
       truncated,
+      timesheetsTruncated,
       totalManageableProjects: totalManageable,
       partialFailureCount,
       timesheets,
