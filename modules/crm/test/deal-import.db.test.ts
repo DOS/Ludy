@@ -456,4 +456,150 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
       }),
     ).rejects.toMatchObject({ status: 403 } satisfies Partial<DomainError>);
   });
+
+  it('flags intra-batch contact key conflicts and cross-source matches as AMBIGUOUS_PARTY without creating orphan deals (#10606)', async () => {
+    const o = await createTestOrg();
+    await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Phạm Sẵn Có',
+      phone: '0907333444',
+    });
+
+    const result = await exec<DealImportCsvResult>(o, 'crm.deal.import_csv', {
+      createMissingParties: true,
+      skipDuplicates: true,
+      rows: [
+        // 1. Creates planned contact A (email alpha, name Nguyễn Trung A).
+        {
+          rowNo: 1,
+          title: 'Deal 1 Planned Alpha',
+          amount: '1000000',
+          contactName: 'Nguyễn Trung A',
+          contactEmail: 'alpha@conflict.example',
+        },
+        // 2. Creates planned contact B (email beta, phone 0908111222, same name Nguyễn Trung A).
+        {
+          rowNo: 2,
+          title: 'Deal 2 Planned Beta',
+          amount: '2000000',
+          contactName: 'Nguyễn Trung A',
+          contactEmail: 'beta@conflict.example',
+          contactPhone: '0908111222',
+        },
+        // 3. Email matches planned A while phone matches planned B -> AMBIGUOUS_PARTY.
+        {
+          rowNo: 3,
+          title: 'Deal 3 Intra-Batch Email/Phone Conflict',
+          amount: '3000000',
+          contactName: 'Xung Đột',
+          contactEmail: 'alpha@conflict.example',
+          contactPhone: '+84 908 111 222',
+        },
+        // 4. Name-only row matching two planned contacts with identical folded name -> AMBIGUOUS_PARTY.
+        {
+          rowNo: 4,
+          title: 'Deal 4 Intra-Batch Name Conflict',
+          amount: '4000000',
+          contactName: 'Nguyen Trung A',
+        },
+        // 5. Email matches planned A while phone matches existing DB contact -> AMBIGUOUS_PARTY.
+        {
+          rowNo: 5,
+          title: 'Deal 5 Cross-Source Conflict',
+          amount: '5000000',
+          contactName: 'Xung Đột Chéo',
+          contactEmail: 'alpha@conflict.example',
+          contactPhone: '0907333444',
+        },
+      ],
+    });
+
+    expect(result.totalRows).toBe(5);
+    expect(result.createdDeals).toBe(2);
+    expect(result.createdContacts).toBe(2);
+    expect(result.errorRows).toBe(3);
+    expect(result.skippedRows).toBe(3);
+    expect(result.rows.map((r) => [r.rowNo, r.status, r.errorCode])).toEqual([
+      [1, 'created', null],
+      [2, 'created', null],
+      [3, 'error', 'AMBIGUOUS_PARTY'],
+      [4, 'error', 'AMBIGUOUS_PARTY'],
+      [5, 'error', 'AMBIGUOUS_PARTY'],
+    ]);
+
+    const deals = await adminPool.query<{ title: string }>(
+      'SELECT title FROM ludy_crm.deal WHERE org_id = $1 ORDER BY title',
+      [o.orgId],
+    );
+    expect(deals.rows.map((r) => r.title)).toEqual(['Deal 1 Planned Alpha', 'Deal 2 Planned Beta']);
+  });
+
+  it('detects existing deals on merged alias parties via canonical duplicate_of during duplicate skipping (#10606)', async () => {
+    const o = await createTestOrg();
+    const coCanonical = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Công ty Cổ phần Trường Thịnh',
+    });
+    const coAlias = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'organization',
+      name: 'Trường Thịnh Cũ',
+    });
+    await exec<Deal>(o, 'crm.deal.create', {
+      partyId: coAlias.partyId,
+      title: 'Hợp đồng ERP 2026',
+      amount: '50000000',
+      expectedClose: null,
+    });
+    await adminPool.query(
+      'UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2',
+      [o.orgId, coAlias.partyId, coCanonical.partyId],
+    );
+
+    const personCanonical = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Lê Minh Châu',
+      email: 'chau@truongthinh.example',
+    });
+    const personAlias = await exec<{ partyId: string }>(o, 'kernel.party.create', {
+      kind: 'person',
+      name: 'Châu Hồ Sơ Cũ',
+      phone: '0911222333',
+    });
+    await exec<Deal>(o, 'crm.deal.create', {
+      partyId: personAlias.partyId,
+      title: 'Tư vấn cá nhân',
+      amount: '12000000',
+      expectedClose: null,
+    });
+    await adminPool.query(
+      'UPDATE ludy_kernel.party SET duplicate_of = $3 WHERE org_id = $1 AND id = $2',
+      [o.orgId, personAlias.partyId, personCanonical.partyId],
+    );
+
+    const result = await exec<DealImportCsvResult>(o, 'crm.deal.import_csv', {
+      createMissingParties: false,
+      skipDuplicates: true,
+      rows: [
+        // 1. Canonical company + folded title of deal stored under merged alias -> DUPLICATE_DEAL.
+        { rowNo: 1, title: 'hop dong erp 2026', amount: '50000000', companyName: 'Công ty Cổ phần Trường Thịnh' },
+        // 2. Alias company name + same title -> resolves to canonical and skips as DUPLICATE_DEAL.
+        { rowNo: 2, title: 'Hợp đồng ERP 2026', amount: '50000000', companyName: 'Trường Thịnh Cũ' },
+        // 3. Canonical person email + folded title of deal stored under merged person alias -> DUPLICATE_DEAL.
+        { rowNo: 3, title: 'tu van ca nhan', amount: '12000000', contactEmail: 'chau@truongthinh.example' },
+        // 4. Non-duplicate deal on canonical company -> created normally.
+        { rowNo: 4, title: 'Hợp đồng mở rộng mới', amount: '25000000', companyName: 'Công ty Cổ phần Trường Thịnh' },
+      ],
+    });
+
+    expect(result.totalRows).toBe(4);
+    expect(result.createdDeals).toBe(1);
+    expect(result.duplicateRows).toBe(3);
+    expect(result.errorRows).toBe(0);
+    expect(result.rows.map((r) => [r.rowNo, r.status, r.errorCode, r.partyId])).toEqual([
+      [1, 'skipped_duplicate', 'DUPLICATE_DEAL', coCanonical.partyId],
+      [2, 'skipped_duplicate', 'DUPLICATE_DEAL', coCanonical.partyId],
+      [3, 'skipped_duplicate', 'DUPLICATE_DEAL', personCanonical.partyId],
+      [4, 'created', null, coCanonical.partyId],
+    ]);
+  });
 });

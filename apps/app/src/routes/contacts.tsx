@@ -21,7 +21,7 @@ import {
   type TargetAccountTier,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
@@ -235,7 +235,12 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             </TabsList>
           </div>
           {canEdit && (
-            <Link to="/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+            <Link
+              to={mode === 'companies' ? '/$slug/companies/import' : '/$slug/contacts/import'}
+              params={{ slug }}
+              data-testid={mode === 'companies' ? 'companies-import-btn' : 'contacts-import-btn'}
+              className={buttonVariants({ variant: 'outline', size: 'sm', className: `shrink-0 ${PHONE_TARGET}` })}
+            >
               {t('importFile')}
             </Link>
           )}
@@ -412,7 +417,33 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           ) : contacts.error && rows.length === 0 ? (
             <LoadError error={contacts.error} refetch={contacts.refetch} isFetching={contacts.isFetching} />
           ) : rows.length === 0 ? (
-            <Empty title={filtered ? (mode === 'companies' ? t('companiesNoMatch') : t('noMatch')) : mode === 'companies' ? t('companiesEmpty') : t('empty')} hint={filtered ? undefined : mode === 'companies' ? t('companiesEmptyHint') : t('emptyHint')} />
+            <Empty
+              title={filtered ? (mode === 'companies' ? t('companiesNoMatch') : t('noMatch')) : mode === 'companies' ? t('companiesEmpty') : t('empty')}
+              hint={filtered ? undefined : mode === 'companies' ? t('companiesEmptyHint') : t('emptyHint')}
+              action={
+                !filtered && canEdit ? (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      className={PHONE_TARGET}
+                      data-testid={mode === 'companies' ? 'companies-empty-add' : 'contacts-empty-add'}
+                      onClick={() => setAdding(true)}
+                    >
+                      {mode === 'companies' ? t('addFirstCompany') : t('addFirstContact')}
+                    </Button>
+                    <Link
+                      to={mode === 'companies' ? '/$slug/companies/import' : '/$slug/contacts/import'}
+                      params={{ slug }}
+                      data-testid={mode === 'companies' ? 'companies-empty-import' : 'contacts-empty-import'}
+                      className={buttonVariants({ variant: 'outline', size: 'sm', className: PHONE_TARGET })}
+                    >
+                      {mode === 'companies' ? t('importCompaniesFile') : t('importContactsFile')}
+                    </Link>
+                  </div>
+                ) : undefined
+              }
+            />
           ) : (
             <>
               <DataTable head={head} stacked>
