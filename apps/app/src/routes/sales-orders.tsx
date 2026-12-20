@@ -173,20 +173,20 @@ export function SalesOrdersPage() {
 
   useEffect(() => {
     if (statusFilter === '' && !ordersQuery.isPlaceholderData && ordersQuery.data) {
-      setUnfilteredSnapshot({
-        slug,
-        items: loadedRows,
-        hasMore: Boolean(ordersQuery.hasNextPage),
-        capturedAt: ordersQuery.dataUpdatedAt,
-      });
-    } else if (
-      statusFilter !== '' &&
-      !ordersQuery.isPlaceholderData &&
-      ordersQuery.data &&
-      unfilteredSnapshot &&
-      ordersQuery.dataUpdatedAt > unfilteredSnapshot.capturedAt
-    ) {
-      setUnfilteredSnapshot(null);
+      const hasMore = Boolean(ordersQuery.hasNextPage);
+      const capturedAt = ordersQuery.dataUpdatedAt;
+      setUnfilteredSnapshot((prev) =>
+        prev &&
+        prev.slug === slug &&
+        prev.items === loadedRows &&
+        prev.hasMore === hasMore &&
+        prev.capturedAt === capturedAt
+          ? prev
+          : { slug, items: loadedRows, hasMore, capturedAt },
+      );
+    } else if (statusFilter !== '' && !ordersQuery.isPlaceholderData && ordersQuery.data) {
+      const updatedAt = ordersQuery.dataUpdatedAt;
+      setUnfilteredSnapshot((prev) => (prev && updatedAt > prev.capturedAt ? null : prev));
     }
   }, [
     slug,
@@ -196,7 +196,6 @@ export function SalesOrdersPage() {
     ordersQuery.hasNextPage,
     ordersQuery.dataUpdatedAt,
     loadedRows,
-    unfilteredSnapshot,
   ]);
 
   const currentUnfiltered =
