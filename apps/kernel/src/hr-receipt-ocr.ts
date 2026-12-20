@@ -21,6 +21,9 @@ import {
   type HrReceiptOcrAuthorizeResult,
   type HrReceiptOcrAutofillInput,
   type HrReceiptOcrAutofillResult,
+  type HrStaffExpenseCategoryValue,
+  type HrStaffExpenseOcrAutofillInput,
+  type HrStaffExpenseOcrAutofillResult,
 } from '@ludy/kernel-contract';
 import { DomainError, sha256Hex, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -99,35 +102,46 @@ function decodeBase64Strict(rawBase64: string): Uint8Array {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
-export async function runHrReceiptOcrAutofill(params: {
+function mapReceiptCategoryToStaffExpenseCategory(
+  category: HrReceiptOcrProposalDraft['category'],
+): HrStaffExpenseCategoryValue {
+  switch (category) {
+    case 'transport':
+      return 'transport_grab';
+    case 'meal':
+    case 'client_hospitality':
+      return 'client_hospitality';
+    case 'lodging':
+    case 'other':
+      return 'utilities_other';
+  }
+}
+
+async function runReceiptOcrCore(params: {
   runtime: Runtime;
   orgId: string;
   actor: UserActor;
-  mode: 'self' | 'admin';
-  input: HrReceiptOcrAutofillInput;
+  authorizeQuery: string;
+  auditCommand: string;
+  authInput: Record<string, unknown>;
+  fileName: string;
+  mimeType: HrReceiptOcrAllowedMime;
+  fileBase64: string;
   extract?: ExtractClient | undefined;
   ai?: HrReceiptOcrAi | undefined;
   meter?: AiMeter | 'runtime' | undefined;
   meterOptions?: MeterOptions | undefined;
 }): Promise<HrReceiptOcrAutofillResult> {
-  const authorizeQuery =
-    params.mode === 'self'
-      ? 'hr.self.business_trip_expense.ocr_authorize'
-      : 'hr.business_trip_expense.ocr_authorize';
-  const auditCommand =
-    params.mode === 'self'
-      ? 'hr.self.business_trip_expense.ocr_audit'
-      : 'hr.business_trip_expense.ocr_audit';
-  const authInput = params.input.tripRequestId
-    ? { tripRequestId: params.input.tripRequestId }
-    : {};
+  const authz = await params.runtime.query<HrReceiptOcrAuthorizeResult>(
+    params.authorizeQuery,
+    params.authInput,
+    {
+      actor: params.actor,
+      orgId: params.orgId,
+    },
+  );
 
-  const authz = await params.runtime.query<HrReceiptOcrAuthorizeResult>(authorizeQuery, authInput, {
-    actor: params.actor,
-    orgId: params.orgId,
-  });
-
-  const bytes = decodeBase64Strict(params.input.fileBase64);
+  const bytes = decodeBase64Strict(params.fileBase64);
   try {
     if (bytes.byteLength === 0) {
       throw new DomainError('HR_RECEIPT_OCR_INVALID', 422, 'Tệp chứng từ hoàn ứng rỗng');
@@ -139,7 +153,7 @@ export async function runHrReceiptOcrAutofill(params: {
         'Tệp chứng từ hoàn ứng vượt quá giới hạn 5 MB',
       );
     }
-    if (!matchesMimeMagic(params.input.mimeType, bytes)) {
+    if (!matchesMimeMagic(params.mimeType, bytes)) {
       throw new DomainError(
         'HR_RECEIPT_OCR_INVALID',
         422,
@@ -148,8 +162,8 @@ export async function runHrReceiptOcrAutofill(params: {
     }
 
     const receiptMeta: HrReceiptAttachmentMeta = {
-      filename: params.input.fileName.trim().slice(0, 255),
-      mimeType: params.input.mimeType,
+      filename: params.fileName.trim().slice(0, 255),
+      mimeType: params.mimeType,
       sizeBytes: bytes.byteLength,
       sha256: sha256Hex(bytes),
     };
@@ -236,8 +250,8 @@ export async function runHrReceiptOcrAutofill(params: {
       } else {
         const isStoppedNow = async (): Promise<boolean> => {
           const fresh = await params.runtime.query<HrReceiptOcrAuthorizeResult>(
-            authorizeQuery,
-            authInput,
+            params.authorizeQuery,
+            params.authInput,
             { actor: params.actor, orgId: params.orgId },
           );
           return fresh.aiStopped;
@@ -299,7 +313,7 @@ export async function runHrReceiptOcrAutofill(params: {
     }
 
     await params.runtime.execute(
-      auditCommand,
+      params.auditCommand,
       {
         format: draft.format,
         detectedFieldCount: draft.detectedFieldCount,
@@ -321,4 +335,79 @@ export async function runHrReceiptOcrAutofill(params: {
     // PDPL Law 91/2025/QH15: zero raw receipt document bytes immediately from memory.
     bytes.fill(0);
   }
+}
+
+export async function runHrReceiptOcrAutofill(params: {
+  runtime: Runtime;
+  orgId: string;
+  actor: UserActor;
+  mode: 'self' | 'admin';
+  input: HrReceiptOcrAutofillInput;
+  extract?: ExtractClient | undefined;
+  ai?: HrReceiptOcrAi | undefined;
+  meter?: AiMeter | 'runtime' | undefined;
+  meterOptions?: MeterOptions | undefined;
+}): Promise<HrReceiptOcrAutofillResult> {
+  return runReceiptOcrCore({
+    runtime: params.runtime,
+    orgId: params.orgId,
+    actor: params.actor,
+    authorizeQuery:
+      params.mode === 'self'
+        ? 'hr.self.business_trip_expense.ocr_authorize'
+        : 'hr.business_trip_expense.ocr_authorize',
+    auditCommand:
+      params.mode === 'self'
+        ? 'hr.self.business_trip_expense.ocr_audit'
+        : 'hr.business_trip_expense.ocr_audit',
+    authInput: params.input.tripRequestId ? { tripRequestId: params.input.tripRequestId } : {},
+    fileName: params.input.fileName,
+    mimeType: params.input.mimeType,
+    fileBase64: params.input.fileBase64,
+    extract: params.extract,
+    ai: params.ai,
+    meter: params.meter,
+    meterOptions: params.meterOptions,
+  });
+}
+
+export async function runHrStaffExpenseOcrAutofill(params: {
+  runtime: Runtime;
+  orgId: string;
+  actor: UserActor;
+  input: HrStaffExpenseOcrAutofillInput;
+  extract?: ExtractClient | undefined;
+  ai?: HrReceiptOcrAi | undefined;
+  meter?: AiMeter | 'runtime' | undefined;
+  meterOptions?: MeterOptions | undefined;
+}): Promise<HrStaffExpenseOcrAutofillResult> {
+  const result = await runReceiptOcrCore({
+    runtime: params.runtime,
+    orgId: params.orgId,
+    actor: params.actor,
+    authorizeQuery: 'hr.self.staff_expense.ocr_authorize',
+    auditCommand: 'hr.self.staff_expense.ocr_audit',
+    authInput: {},
+    fileName: params.input.fileName,
+    mimeType: params.input.mimeType,
+    fileBase64: params.input.fileBase64,
+    extract: params.extract,
+    ai: params.ai,
+    meter: params.meter,
+    meterOptions: params.meterOptions,
+  });
+  return {
+    available: result.available,
+    reason: result.reason,
+    receiptMeta: result.receiptMeta,
+    draft: result.draft
+      ? {
+          ...result.draft,
+          category: mapReceiptCategoryToStaffExpenseCategory(result.draft.category),
+        }
+      : null,
+    persistedRawImage: false,
+    tainted: true,
+    autoSaved: false,
+  };
 }

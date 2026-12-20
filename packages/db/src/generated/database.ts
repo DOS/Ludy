@@ -290,6 +290,8 @@ export interface LudyHrSchema {
   'ludy_hr.shift_staffing_target': HrShiftStaffingTargetTable;
   'ludy_hr.shift_swap_request': HrShiftSwapRequestTable;
   'ludy_hr.shift_template': HrShiftTemplateTable;
+  'ludy_hr.staff_expense_claim': HrStaffExpenseClaimTable;
+  'ludy_hr.staff_expense_policy': HrStaffExpensePolicyTable;
   'ludy_hr.timesheet_confirmation': HrTimesheetConfirmationTable;
   'ludy_hr.timesheet_period': HrTimesheetPeriodTable;
   'ludy_hr.work_location': HrWorkLocationTable;
@@ -5696,6 +5698,57 @@ export interface HrShiftTemplateTable {
   grace_early_minutes: Generated<number>;
   crosses_midnight: Generated<boolean>;
   archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.staff_expense_claim */
+export interface HrStaffExpenseClaimTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  department_id: ColumnType<string | null, string | null, NotGranted>;
+  work_location_id: string | null;
+  category: string;
+  expense_on: string;
+  amount: string;
+  vendor_name: string | null;
+  invoice_number: string | null;
+  has_vat_invoice: Generated<boolean>;
+  description: string | null;
+  receipt_filename: string | null;
+  receipt_mime_type: string | null;
+  receipt_size_bytes: number | null;
+  receipt_sha256: string | null;
+  ocr_suggested: Generated<boolean>;
+  status: Generated<string>;
+  settlement_mode: string | null;
+  settlement_month: string | null;
+  payroll_run_id: string | null;
+  finance_proposal_id: string | null;
+  settled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reviewed_by: string | null;
+  reviewed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  decision_note: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_hr.staff_expense_policy */
+export interface HrStaffExpensePolicyTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  work_location_id: string | null;
+  category: ColumnType<string, string, NotGranted>;
+  monthly_soft_cap_vnd: string | null;
+  branch_manager_max_approve_vnd: string | null;
+  vat_invoice_threshold_vnd: Generated<string>;
+  require_receipt: Generated<boolean>;
+  active: Generated<boolean>;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

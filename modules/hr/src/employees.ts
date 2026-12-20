@@ -1014,6 +1014,18 @@ export const employeeErase = defineCommand({
       'decision_note',
       'updated_at',
     ]),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'staff_expense_claim', [
+      'status',
+      'vendor_name',
+      'invoice_number',
+      'description',
+      'receipt_filename',
+      'receipt_mime_type',
+      'receipt_size_bytes',
+      'receipt_sha256',
+      'decision_note',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'contract_addendum', ['change_summary', 'previous_title', 'new_title', 'void_reason', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_asset_handover', ['serial_number', 'notes', 'acknowledged_note', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'employee_certificate', ['title', 'issuer', 'certificate_no', 'note', 'revoke_reason', 'updated_at']),
@@ -1176,6 +1188,14 @@ export const employeeErase = defineCommand({
       .execute();
     const cancelledTripExpenses = await ctx.trx
       .updateTable('ludy_hr.business_trip_expense')
+      .set({ status: 'cancelled', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where('status', 'in', ['draft', 'submitted'])
+      .returning('id')
+      .execute();
+    const cancelledStaffExpenses = await ctx.trx
+      .updateTable('ludy_hr.staff_expense_claim')
       .set({ status: 'cancelled', updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
@@ -1648,6 +1668,35 @@ export const employeeErase = defineCommand({
       )
       .returning('id')
       .execute();
+    const erasedStaffExpenses = await ctx.trx
+      .updateTable('ludy_hr.staff_expense_claim')
+      .set({
+        vendor_name: null,
+        invoice_number: null,
+        description: null,
+        receipt_filename: null,
+        receipt_mime_type: null,
+        receipt_size_bytes: null,
+        receipt_sha256: null,
+        decision_note: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('employee_id', '=', input.employeeId)
+      .where((eb) =>
+        eb.or([
+          eb('vendor_name', 'is not', null),
+          eb('invoice_number', 'is not', null),
+          eb('description', 'is not', null),
+          eb('receipt_filename', 'is not', null),
+          eb('receipt_mime_type', 'is not', null),
+          eb('receipt_size_bytes', 'is not', null),
+          eb('receipt_sha256', 'is not', null),
+          eb('decision_note', 'is not', null),
+        ]),
+      )
+      .returning('id')
+      .execute();
     const erasedRecurringAllowances = await ctx.trx
       .updateTable('ludy_hr.recurring_allowance')
       .set({ label: 'Phụ cấp', note: null, updated_at: ctx.now })
@@ -1856,6 +1905,7 @@ export const employeeErase = defineCommand({
       cancelledPayrollAdjustments: cancelledAdjustments.length,
       cancelledBusinessTrips: cancelledTrips.length,
       cancelledBusinessTripExpenses: cancelledTripExpenses.length,
+      cancelledStaffExpenses: cancelledStaffExpenses.length,
       cancelledShiftClaims: cancelledShiftClaims.length,
       cancelledShiftSwaps: cancelledShiftSwaps.length,
       cancelledKpiCommissions: cancelledKpiCommissions.length,
@@ -1882,6 +1932,7 @@ export const employeeErase = defineCommand({
       erasedPayslipReceipts: erasedPayslipReceipts.length,
       erasedTimesheetConfirmations: erasedTimesheetConfirmations.length,
       erasedBusinessTripExpenses: erasedTripExpenses.length,
+      erasedStaffExpenses: erasedStaffExpenses.length,
       erasedRecurringAllowances: erasedRecurringAllowances.length,
       erasedKpiCommissions: erasedKpiCommissions.length,
       cancelledCarryovers: cancelledCarryovers.length,

@@ -431,6 +431,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_email_api_webhooks.sql',
       // #10619 (Wave 34D Slice 1 Notes multi-page Wiki share links & onboarding SOP packs): org_purge restates the full table list adding the five ludy_notes wiki/onboarding tables ahead of ludy_notes.note and ludy_notes.notebook, preserving the meetings translation policy intact.
       'ludy_notes_wiki_and_onboarding_packs.sql',
+      // #10650 (HR Stage 39B S39B-1): org_purge restates the full table list adding ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy, preserving the meetings translation policy intact.
+      'ludy_hr_stage39b_staff_expenses_petty_cash.sql',
     ]);
   });
 });
