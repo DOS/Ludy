@@ -53,6 +53,7 @@ import {
   formatSignedDaysDelta,
   formatSignedHoursDelta,
 } from './portal-change-orders-card.tsx';
+import { ProjectEsignVyBar } from './project-esign-vy-bar.tsx';
 
 const zValidEmail = z.email().max(254);
 
@@ -744,8 +745,24 @@ export function ProjectChangeOrderEsignDialog({
             </div>
           )}
 
-          {vySlot && (
-            <div data-testid="co-esign-vy-slot">{vySlot}</div>
+          {(vySlot !== undefined ||
+            (project.visibility !== 'private' && project.status !== 'archived')) && (
+            <div data-testid="co-esign-vy-slot">
+              {vySlot !== undefined ? (
+                vySlot
+              ) : (
+                <ProjectEsignVyBar
+                  mode="addendum_clauses"
+                  slug={slug}
+                  projectId={project.id}
+                  changeOrderId={changeOrder.id}
+                  existingNotes={legalNote}
+                  disabled={submitting || pdfLocked}
+                  onInsertClauses={(text) => setLegalNote(text)}
+                  testIdPrefix="co-esign-vy"
+                />
+              )}
+            </div>
           )}
 
           <div className="space-y-1">
@@ -1307,8 +1324,24 @@ export function ProjectHandoverEsignDialog({
             </div>
           )}
 
-          {vySlot && (
-            <div data-testid="handover-esign-vy-slot">{vySlot}</div>
+          {(vySlot !== undefined ||
+            (project.visibility !== 'private' && project.status !== 'archived')) && (
+            <div data-testid="handover-esign-vy-slot">
+              {vySlot !== undefined ? (
+                vySlot
+              ) : (
+                <ProjectEsignVyBar
+                  mode="handover_clauses"
+                  slug={slug}
+                  projectId={project.id}
+                  packId={pack.id}
+                  existingNotes={warrantyNote}
+                  disabled={submitting || pdfLocked}
+                  onInsertClauses={(text) => setWarrantyNote(text)}
+                  testIdPrefix="handover-esign-vy"
+                />
+              )}
+            </div>
           )}
 
           <div className="space-y-1">

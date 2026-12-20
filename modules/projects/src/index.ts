@@ -181,6 +181,16 @@ export {
   type ProjectChangeOrderDraftSource,
 };
 import {
+  projectEsignHandoffDraftQueries,
+  projectEsignHandoffVyDraftSource,
+  type ProjectEsignHandoffVyDraftSource,
+} from './esign-handoff-draft.ts';
+export {
+  projectEsignHandoffDraftQueries,
+  projectEsignHandoffVyDraftSource,
+  type ProjectEsignHandoffVyDraftSource,
+};
+import {
   projectHandoverPackApprove,
   projectHandoverPackCommands,
   projectHandoverPackEsignStatus,
@@ -1174,5 +1184,6 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectPartySummaryQueries,
   ...projectChangeOrderQueries,
   ...projectChangeOrderDraftQueries,
+  ...projectEsignHandoffDraftQueries,
   ...projectClientDeliveryBriefQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

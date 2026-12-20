@@ -86,6 +86,7 @@ import {
   handoverEsignPollMs,
   normalizeEsignStatusKey,
 } from './project-esign-handoff-dialogs.tsx';
+import { ProjectEsignVyBar } from './project-esign-vy-bar.tsx';
 
 const ZERO = money('0');
 
@@ -825,6 +826,19 @@ function HandoverPackEsignCard({
             </Link>
           )}
         </div>
+
+        {!isArchived &&
+          activeEnvelopeId &&
+          (statusKey === 'sent' || statusKey === 'in_progress') && (
+            <ProjectEsignVyBar
+              mode="unsigned_followup"
+              slug={slug}
+              projectId={project.id}
+              packId={pack.id}
+              envelopeId={activeEnvelopeId}
+              testIdPrefix="handover-esign-followup-vy"
+            />
+          )}
 
         {dialogOpen && (
           <ProjectHandoverEsignDialog
