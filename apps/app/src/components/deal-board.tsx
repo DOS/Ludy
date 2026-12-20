@@ -42,6 +42,7 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { columnForecast, dealCloseDeltaDays, isDealOverdue, isEmptyBoard, moveCard, type Drop } from '../lib/deal-board.ts';
 import { stageVisualStyle } from '../lib/deal-stage-style.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 function MoreHorizontalIcon({ className }: { className?: string }) {
   return (
@@ -65,8 +66,20 @@ import { toast } from '../lib/toast.ts';
 import { runViewTransition } from '../lib/view-transition.ts';
 import { AiWrittenBadge, isAiWritten } from './ai-written-badge.tsx';
 
-// What an empty Deals screen offers (#3647): the one action, and the way to bring customers in first. There is no deal import; the deal needs a customer, so the file is of customers.
-export function DealsEmpty({ title, hint, canEdit, onAdd }: { title: string; hint?: string | undefined; canEdit: boolean; onAdd: () => void }) {
+// What an empty Deals screen offers (#3647, #10560): create a deal manually, import deals from CSV, or jump to contact import.
+export function DealsEmpty({
+  title,
+  hint,
+  canEdit,
+  onAdd,
+  onImportCsv,
+}: {
+  title: string;
+  hint?: string | undefined;
+  canEdit: boolean;
+  onAdd: () => void;
+  onImportCsv?: (() => void) | undefined;
+}) {
   const t = useTranslations('deals');
   const { slug } = useParams({ strict: false }) as { slug: string };
   return (
@@ -76,8 +89,15 @@ export function DealsEmpty({ title, hint, canEdit, onAdd }: { title: string; hin
       action={
         canEdit ? (
           <div className="flex flex-wrap justify-center gap-2">
-            <Button onClick={onAdd}>{t('add')}</Button>
-            <Link to="/$slug/contacts/import" params={{ slug }} className={buttonVariants({ variant: 'outline' })}>
+            <Button onClick={onAdd} className={PHONE_TARGET}>
+              {t('add')}
+            </Button>
+            {onImportCsv && (
+              <Button variant="outline" data-testid="deals-empty-import-csv-btn" className={PHONE_TARGET} onClick={onImportCsv}>
+                {t('importCsv.button')}
+              </Button>
+            )}
+            <Link to="/$slug/contacts/import" params={{ slug }} className={buttonVariants({ variant: 'ghost' })}>
               {t('importFile')}
             </Link>
           </div>
@@ -359,6 +379,8 @@ export function DealBoard({
   canEdit: boolean;
   // Opens the screen's "Thêm deal"; clicking a column's `+` button passes that stage's id.
   onAdd: (stageId?: string) => void;
+  // Opens the Deals CSV import modal (#10560) from the empty board state.
+  onImportCsv?: (() => void) | undefined;
   // Opens a deal's sheet.
   onOpen: (deal: Deal) => void;
   filters?: FilterAst | undefined;
@@ -455,7 +477,7 @@ export function DealBoard({
   if (board.isPending) return <BoardSkeleton label={t('board.loading')} />;
   if (columns.length === 0) return <Empty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} />;
   // No deal at all, no filter on: empty columns say nothing, so the screen says what to do. A deal closed more than 30 days ago is not on the board.
-  if (!filters && isEmptyBoard(board.data)) return <DealsEmpty title={t('board.emptyTitle')} hint={canEdit ? t('board.emptyHint') : undefined} canEdit={canEdit} onAdd={() => onAdd()} />;
+  if (!filters && isEmptyBoard(board.data)) return <DealsEmpty title={t('board.emptyTitle')} hint={canEdit ? t('board.emptyHint') : undefined} canEdit={canEdit} onAdd={() => onAdd()} onImportCsv={onImportCsv} />;
 
   let openStageIndex = 0;
 
