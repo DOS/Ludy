@@ -621,9 +621,9 @@ describe('meeting-notes-focus-workbench pure helpers', () => {
         {
           key: 'progress',
           lines: [
-            { own: false, text: 'NaN time', seconds: Number.NaN },
-            { own: false, text: 'Inf time', seconds: Number.POSITIVE_INFINITY },
-            { own: false, text: 'Neg time', seconds: -12 },
+            { own: false, text: 'Missing time', seconds: Number.NaN },
+            { own: false, text: 'Unbounded time', seconds: Number.POSITIVE_INFINITY },
+            { own: false, text: 'Negative time', seconds: -12 },
             { own: false, text: 'Zero time', seconds: 0 },
             { own: false, text: 'Hour time', seconds: 3661 },
             { own: false, text: 'Huge time', seconds: 1e12 },
@@ -633,7 +633,7 @@ describe('meeting-notes-focus-workbench pure helpers', () => {
       { addedTag: 'Added' },
     );
     expect(clockPreview).toBe(
-      '- [Added] NaN time\n- [Added] Inf time\n- [Added] Neg time\n- [Added · 0:00] Zero time\n- [Added · 1:01:01] Hour time\n- [Added · 99:59:59] Huge time',
+      '- [Added] Missing time\n- [Added] Unbounded time\n- [Added] Negative time\n- [Added · 0:00] Zero time\n- [Added · 1:01:01] Hour time\n- [Added · 99:59:59] Huge time',
     );
     expect(clockPreview).not.toContain('NaN');
     expect(clockPreview).not.toContain('Infinity');
@@ -715,12 +715,12 @@ describe('meeting-notes-focus-workbench pure helpers', () => {
       {
         summary: '',
         decisions: [
-          { text: 'NaN line', noteLine: Number.NaN },
+          { text: 'Invalid line', noteLine: Number.NaN },
           { text: 'Zero line', noteLine: 0 },
-          { text: 'Neg line', noteLine: -3 },
+          { text: 'Negative line', noteLine: -3 },
           { text: 'Float line', noteLine: 2.9 },
         ],
-        items: [{ title: 'Inf item', who: '', when: '', noteLine: Number.POSITIVE_INFINITY }],
+        items: [{ title: 'Unbounded item', who: '', when: '', noteLine: Number.POSITIVE_INFINITY }],
       },
       {
         summaryHeading: 'Summary',
