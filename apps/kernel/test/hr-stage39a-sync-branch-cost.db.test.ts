@@ -875,7 +875,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     const syncAuditRows = (
       await adminPool.query<{ detail: unknown }>(
         `SELECT detail FROM ludy_kernel.audit_event
-          WHERE org_id = $1 AND action = 'hr.payroll.run.sync_attendance_pay'`,
+          WHERE org_id = $1 AND command = 'hr.payroll.run.sync_attendance_pay'`,
         [o.orgId],
       )
     ).rows;
@@ -1000,7 +1000,7 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     const exportAuditRows = (
       await adminPool.query<{ detail: unknown }>(
         `SELECT detail FROM ludy_kernel.audit_event
-          WHERE org_id = $1 AND action = 'hr.payroll.branch_cost.export_xlsx'`,
+          WHERE org_id = $1 AND command = 'hr.payroll.branch_cost.export_xlsx'`,
         [o.orgId],
       )
     ).rows;
