@@ -334,7 +334,8 @@ export type ConsentGateValidationResult =
 /**
  * Enforces pre-audio recording validation before microphone capture can begin:
  * - Always requires an allowlisted non-viewer role (`owner`, `admin`, `member`),
- *   a valid meeting title (1..200 Unicode code points), and allowlisted language/visibility.
+ *   a valid meeting title (1..200 UTF-16 code units, matching server `zMeetingCreate`),
+ *   and allowlisted language/visibility.
  * - Under explicit `standard` org policy, allows 1-click start covered by Terms of Service,
  *   defaulting `consentMethod` to `'told_at_start'` and `consentNoticeVersion` to `CONSENT_NOTICE_VERSION`
  *   without requiring per-meeting consent checkbox interaction (still rejects `platform_notice` or unknown methods).
@@ -357,7 +358,9 @@ export function validatePreRecordingConsent(input: {
   if (title.length === 0) {
     return { ok: false, reason: 'empty_title' };
   }
-  if (Array.from(title).length > MEETING_TITLE_MAX) {
+  // Matches server `zMeetingCreate.title` (`z.string().trim().min(1).max(200)`) and queue rehydration
+  // (`recording-queue.ts` UTF-16 slice) so a captured recording is never rejected post-capture.
+  if (title.length > MEETING_TITLE_MAX) {
     return { ok: false, reason: 'title_too_long' };
   }
   if (!isMeetingLanguage(input.language)) {

@@ -224,7 +224,7 @@ describe('Requirement 1: fail-closed RBAC, consentPolicy, and field validation (
     ).toEqual({ ok: false, reason: 'invalid_visibility' });
   });
 
-  it('hardens normalizeMeetingTitle (non-string, NFC, controls/bidi/separators/lone surrogates) and counts title length by code points', () => {
+  it('hardens normalizeMeetingTitle (non-string, NFC, controls/bidi/separators/lone surrogates) and enforces server-aligned title length limit', () => {
     expect(normalizeMeetingTitle(null as unknown as string)).toBe('');
     expect(normalizeMeetingTitle(123 as unknown as string)).toBe('');
 
@@ -245,12 +245,12 @@ describe('Requirement 1: fail-closed RBAC, consentPolicy, and field validation (
       }),
     ).toEqual({ ok: false, reason: 'empty_title' });
 
-    // Exactly 200 emoji code points (400 UTF-16 code units) passes code-point limit; 201 fails.
-    const exact200Emoji = '🎉'.repeat(MEETING_TITLE_MAX);
-    expect(exact200Emoji.length).toBe(MEETING_TITLE_MAX * 2);
+    // 100 emoji (200 UTF-16 code units, matching server zMeetingCreate.title max(200)) passes; 101 fails pre-capture.
+    const exact100Emoji = '🎉'.repeat(MEETING_TITLE_MAX / 2);
+    expect(exact100Emoji.length).toBe(MEETING_TITLE_MAX);
     expect(
       validatePreRecordingConsent({
-        title: exact200Emoji,
+        title: exact100Emoji,
         language: 'vi',
         visibility: 'attendees',
         consentMethod: 'told_at_start',
@@ -258,11 +258,11 @@ describe('Requirement 1: fail-closed RBAC, consentPolicy, and field validation (
         consentPolicy: 'standard',
         role: 'member',
       }),
-    ).toMatchObject({ ok: true, value: { title: exact200Emoji } });
+    ).toMatchObject({ ok: true, value: { title: exact100Emoji } });
 
     expect(
       validatePreRecordingConsent({
-        title: '🎉'.repeat(MEETING_TITLE_MAX + 1),
+        title: '🎉'.repeat(MEETING_TITLE_MAX / 2 + 1),
         language: 'vi',
         visibility: 'attendees',
         consentMethod: 'told_at_start',
