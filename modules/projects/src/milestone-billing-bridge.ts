@@ -42,6 +42,7 @@ import {
   loadProject,
   loadProjectMilestoneBillingSummary,
   userOf,
+  type ProjectRow,
 } from './shared.ts';
 
 const TABLES = projectsManifest.tables;

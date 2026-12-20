@@ -413,8 +413,9 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
 
     // 1. Verify month_end_console as owner + assert <= 6 batched data queries
     let dataQueries = 0;
-    const origConnect = appPool!.connect.bind(appPool!);
-    appPool!.connect = (async () => {
+    const pool = appPool!;
+    const origConnect = pool.connect.bind(pool);
+    pool.connect = (async () => {
       const client = await origConnect();
       const origQuery = client.query.bind(client);
       const origRelease = client.release.bind(client);
@@ -436,7 +437,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
         return origRelease(err);
       }) as typeof client.release;
       return client;
-    }) as typeof appPool.connect;
+    }) as typeof pool.connect;
 
     let ownerConsole: ProjectRetainerMonthEndConsoleResult;
     try {
@@ -447,7 +448,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
         { billingMonth: '2026-05' },
       );
     } finally {
-      appPool!.connect = origConnect;
+      pool.connect = origConnect;
     }
 
     expect(dataQueries).toBeLessThanOrEqual(6);
