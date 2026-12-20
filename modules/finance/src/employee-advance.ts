@@ -1492,7 +1492,7 @@ export const expenseClaimApprove = defineCommand({
       ctx,
       legalEntityId,
       evaluated.lines.flatMap((l) => (l.purchaseDocumentId ? [l.purchaseDocumentId] : [])),
-      { excludeClaimId: lockedClaim.id, lock: true, claimDate: payload.claimDate },
+      { excludeClaimId: lockedClaim.id, lock: true, claimDate: payload.date },
     );
     assertPurchaseDocLineBounds(evaluated.lines, docMap);
 

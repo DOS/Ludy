@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -874,21 +874,19 @@ suite('finance document request', () => {
 
       // 4. sweepFinanceDocumentRequestReminders only invokes Runtime.execute for due orgs (never idleOrg)
       const executedOrgs: string[] = [];
-      const origExecute = workerRt.execute.bind(workerRt);
-      const executeSpy = vi.spyOn(workerRt, 'execute').mockImplementation(async (command, input, opts) => {
-        if (command === 'finance.document_request.queue_due_reminders' && opts?.orgId) {
-          executedOrgs.push(opts.orgId);
-        }
-        return origExecute(command, input, opts);
-      });
-      try {
-        const swept = await sweepFinanceDocumentRequestReminders({ runtime: workerRt, workerDb });
-        expect(swept.queued).toBeGreaterThanOrEqual(1);
-        expect(executedOrgs).toContain(dueOrg.orgId);
-        expect(executedOrgs).not.toContain(idleOrg.orgId);
-      } finally {
-        executeSpy.mockRestore();
-      }
+      const trackedRuntime = {
+        appOn: workerRt.appOn.bind(workerRt),
+        execute: async <T>(command: string, input: unknown, opts: Parameters<Runtime['execute']>[2]): Promise<T> => {
+          if (command === 'finance.document_request.queue_due_reminders' && opts?.orgId) {
+            executedOrgs.push(opts.orgId);
+          }
+          return workerRt.execute<T>(command, input, opts);
+        },
+      } as unknown as Runtime;
+      const swept = await sweepFinanceDocumentRequestReminders({ runtime: trackedRuntime, workerDb });
+      expect(swept.queued).toBeGreaterThanOrEqual(1);
+      expect(executedOrgs).toContain(dueOrg.orgId);
+      expect(executedOrgs).not.toContain(idleOrg.orgId);
     } finally {
       await workerPool.end();
     }
