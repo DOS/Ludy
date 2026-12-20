@@ -41255,6 +41255,8 @@ export const vi = {
       SUPPLIER_PAYMENT_SETTLE_PENDING: 'Khoản chi này đã có đề xuất ghi sổ đang chờ duyệt.',
       SUPPLIER_PAYMENT_SETTLE_MISMATCH: 'Đề xuất ghi sổ không khớp khoản chi đã duyệt; hãy lập lại đề xuất.',
       SUPPLIER_PAYMENT_PAID: 'Chứng từ này ghi sổ một khoản chi nhà cung cấp đã chi nên không đảo được.',
+      SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK: 'Ngân hàng của nhà cung cấp chưa có mã BIN VietQR được xác minh; hãy dùng file chuyển khoản ngân hàng.',
+      SUPPLIER_PAYMENT_VIETQR_PAYLOAD_INVALID: 'Không thể tạo mã VietQR hợp lệ từ thông tin tài khoản ngân hàng của nhà cung cấp.',
       EXPENSE_CLAIM_DOCUMENT_LINKED: 'Hóa đơn mua vào này đang gắn với đề nghị quyết toán / hoàn chi nhân viên nên không đảo được.',
       EMPLOYEE_ADVANCE_DISBURSED: 'Bút toán này ghi sổ khoản tạm ứng nhân viên đã giải ngân nên không đảo được.',
       EXPENSE_CLAIM_APPROVED: 'Bút toán này thuộc đề nghị quyết toán / hoàn chi nhân viên đã duyệt nên không đảo được.',
@@ -43231,6 +43233,9 @@ export const vi = {
         settle: {
           prepare: 'Lập đề xuất ghi sổ một khoản chi nhà cung cấp từ dòng sao kê ngân hàng',
           record: 'Ghi sổ giấy báo Nợ của khoản chi nhà cung cấp và đánh dấu đã chi',
+        },
+        vietqr: {
+          get: 'Lấy mã VietQR thanh toán khoản chi nhà cung cấp (cần xác thực hai lớp)',
         },
       },
       supplier_bank_account: {

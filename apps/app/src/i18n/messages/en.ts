@@ -41230,6 +41230,8 @@ export const en = {
       SUPPLIER_PAYMENT_SETTLE_PENDING: 'This payment already has a recording waiting for approval.',
       SUPPLIER_PAYMENT_SETTLE_MISMATCH: 'The recording does not match the approved payment; ask for it again.',
       SUPPLIER_PAYMENT_PAID: 'This voucher recorded a supplier payment that was paid, so it cannot be reversed.',
+      SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK: 'The supplier bank does not have a verified VietQR NAPAS BIN; use the bank transfer file instead.',
+      SUPPLIER_PAYMENT_VIETQR_PAYLOAD_INVALID: 'Could not build a valid VietQR payload from the supplier bank account details.',
       EXPENSE_CLAIM_DOCUMENT_LINKED: 'This purchase invoice is linked to an employee expense claim or reimbursement, so it cannot be reversed.',
       EMPLOYEE_ADVANCE_DISBURSED: 'This journal entry records a disbursed employee advance, so it cannot be reversed.',
       EXPENSE_CLAIM_APPROVED: 'This journal entry belongs to an approved employee expense claim or reimbursement, so it cannot be reversed.',
@@ -43207,6 +43209,9 @@ export const en = {
         settle: {
           prepare: 'Prepare the recording of a supplier payment from a bank statement line',
           record: 'Record the bank debit advice of a supplier payment and mark it paid',
+        },
+        vietqr: {
+          get: 'Get the VietQR scan-to-pay code for an approved supplier payment (needs a second factor)',
         },
       },
       supplier_bank_account: {

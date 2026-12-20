@@ -630,15 +630,12 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       ).rejects.toMatchObject({ code: 'SUPPLIER_PAYMENT_NOT_FOUND', status: 404 });
     });
 
-    // 4. Purchase document whose legal_entity_id differs from payment.legal_entity_id -> SUPPLIER_PAYMENT_DOCUMENT (409).
-    await unguarded((c) =>
-      c.query('UPDATE ludy_finance.purchase_document SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, docA, branchB]),
-    );
-    expect(await refusalOf(vietqrOf(o, paymentA.id, o.owner, 'fresh'))).toEqual({
-      code: 'SUPPLIER_PAYMENT_DOCUMENT',
-      status: 409,
-      paymentId: paymentA.id,
-    });
+    // 4. Database ENABLE ALWAYS trigger (`b_legal_entity`) blocks cross-entity reassignment of purchase_document even under replica role.
+    await expect(
+      unguarded((c) =>
+        c.query('UPDATE ludy_finance.purchase_document SET legal_entity_id = $3 WHERE org_id = $1 AND id = $2', [o.orgId, docA, branchB]),
+      ),
+    ).rejects.toThrow(/LEGAL_ENTITY_IMMUTABLE/);
   });
 
   it('serves `/api/rpc/supplierPayment/vietqr` over HTTP with Cache-Control: private, no-store and MFA step-up enforcement', async () => {

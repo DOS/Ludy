@@ -101,25 +101,30 @@ export function buildSupplierPaymentVietQrMemo(invoiceNumber: string | null | un
   return `${SUPPLIER_VIETQR_MEMO_PREFIX}${compact.slice(-MEMO_BODY_MAX)}`;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
- * Checks whether a bank statement description matches a supplier payment's invoice number either verbatim
- * (case-insensitive) or via the deterministic VietQR memo token (`TTHD...`) bounded by non-alphanumeric
- * delimiters (so a short memo like `TTHD1` never matches `TTHD12345`).
+ * Checks whether a bank statement description matches a supplier payment's invoice number either via
+ * the deterministic VietQR memo token (`TTHD...`) or the raw invoice number, both bounded by
+ * non-alphanumeric delimiters (so a short memo like `TTHD1` or invoice `1` never matches `TTHD12345`).
  */
 export function matchesSupplierPaymentMemo(
   description: string,
   invoiceNumber: string | null | undefined,
   paymentId: string,
 ): boolean {
-  const rawInvoice = invoiceNumber?.trim() ?? '';
-  if (rawInvoice !== '' && description.toLowerCase().includes(rawInvoice.toLowerCase())) {
-    return true;
-  }
   const foldedDesc = foldVietnamese(description).toUpperCase();
   if (foldedDesc.trim() === '') return false;
   const memo = buildSupplierPaymentVietQrMemo(invoiceNumber, paymentId);
   const tokenPattern = new RegExp(`(?<![A-Z0-9])${memo}(?![A-Z0-9])`);
-  return tokenPattern.test(foldedDesc);
+  if (tokenPattern.test(foldedDesc)) return true;
+
+  const rawInvoice = invoiceNumber?.trim() ?? '';
+  if (rawInvoice === '') return false;
+  const rawPattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rawInvoice)}(?![A-Za-z0-9])`, 'i');
+  return rawPattern.test(description);
 }
 
 interface VietQrCandidate {
