@@ -3,6 +3,7 @@ import { type DocumentRequestMatchCandidatesResult, type FinanceBooksHealthResul
 import { randomBytes, randomUUID } from 'node:crypto';
 import { implement, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
+import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ExtractClient } from '@ludy/extract-contract';
 import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, vietnamToday, zEmailSegmentFilter, zonedDate } from '@ludy/kernel-contract';
@@ -629,6 +630,7 @@ export interface RpcContext {
   user: AuthUser;
   orgSlug: string | null;
   acceptLanguage?: string | null;
+  resHeaders?: Headers;
 }
 
 function preferredWelcomeLanguage(acceptLanguage?: string | null): 'vi' | 'en' {
@@ -9228,6 +9230,13 @@ export function createRpcHandler(
       list: os.supplierPayment.list.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.list', input, { actor, orgId }))),
       confirmAccount: os.supplierPayment.confirmAccount.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.confirm_account', input, { actor, orgId }))),
       cancel: os.supplierPayment.cancel.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.cancel', input, { actor, orgId }))),
+      vietqr: os.supplierPayment.vietqr.handler(({ context, input }) => {
+        context.resHeaders?.set('cache-control', 'private, no-store');
+        return inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.vietqr.get', input, { actor, orgId }));
+      }),
+      confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId })),
+      ),
     },
     paymentCollection: {
       createIntent: os.paymentCollection.createIntent.handler(({ context, input }) =>
@@ -15908,5 +15917,5 @@ export function createRpcHandler(
     },
   });
 
-  return new RPCHandler(router);
+  return new RPCHandler(router, { plugins: [new ResponseHeadersPlugin()] });
 }
