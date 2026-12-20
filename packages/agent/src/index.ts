@@ -220,6 +220,7 @@ export * from './meeting-portal-update.ts';
 export * from './project-roadmap.ts';
 export * from './project-triage.ts';
 export * from './project-triage-intake.ts';
+export * from './project-triage-thread.ts';
 export * from './project-issue-triage.ts';
 export * from './project-github.ts';
 export * from './project-workload.ts';

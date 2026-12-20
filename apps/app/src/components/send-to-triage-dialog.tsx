@@ -6,16 +6,20 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import {
   PROJECT_TRIAGE_DESCRIPTION_MAX,
   PROJECT_TRIAGE_PRIORITIES,
   PROJECT_TRIAGE_TITLE_MAX,
+  type ProjectTriageExtractFromThreadResult,
   type ProjectTriageItem,
   type ProjectTriagePriority,
 } from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { AiActionButton } from './ai-action-button.tsx';
+import { AiWrittenBadge } from './ai-written-badge.tsx';
 import {
   Dialog,
   DialogClose,
@@ -32,6 +36,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
+import { useAiAvailability } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
   computeSlaPresetIso,
@@ -118,6 +123,7 @@ export function SendToTriageDialog({
   onCreated?: ((item: ProjectTriageItem) => void) | undefined;
 }) {
   const t = useTranslations('projects.triage');
+  const appLocale = useLocale();
   const projectsEnabled = useProjectsModuleInstalled();
   const [open, setOpen] = useState(false);
   const [projectId, setProjectId] = useState(defaultProjectId ?? '');
@@ -129,9 +135,14 @@ export function SendToTriageDialog({
   const [slaPreset, setSlaPreset] = useState<TriageSlaPreset>('none');
   const [customSlaLocal, setCustomSlaLocal] = useState('');
   const [createdResult, setCreatedResult] = useState<{ projectId: string; taskId: string | null } | null>(null);
+  const [vyExtractResult, setVyExtractResult] = useState<ProjectTriageExtractFromThreadResult | null>(null);
   const initializedOnOpenRef = useRef(false);
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const slaDueAtByKeyRef = useRef<{ key: string; value: string | null } | null>(null);
+
+  const aiAvailability = useAiAvailability('projects', {
+    enabled: open && projectsEnabled && sourceType === 'kernel.conversation',
+  });
 
   const wasOpenRef = useRef(false);
   const resolvedChannel = useMemo(() => {
@@ -170,17 +181,49 @@ export function SendToTriageDialog({
     }),
   );
 
+  const extractMutation = useMutation(
+    orpc.projects.triage.extractFromThread.mutationOptions({
+      onSuccess: (res) => {
+        setVyExtractResult(res);
+        setTitle(res.title);
+        setDescription(res.description);
+        setPriority(res.priority);
+        if (res.suggestedProjectId && writableProjects.some((p) => p.id === res.suggestedProjectId)) {
+          setProjectId(res.suggestedProjectId);
+        }
+        if (res.suggestedSlaHours === 4) {
+          setSlaPreset('4h');
+        } else if (res.suggestedSlaHours === 24) {
+          setSlaPreset('24h');
+        } else if (res.suggestedSlaHours === 48) {
+          setSlaPreset('48h');
+        } else if (res.suggestedSlaHours !== null && res.suggestedSlaHours > 0) {
+          setSlaPreset('custom');
+          setCustomSlaLocal(
+            toDatetimeLocalValue(new Date(Date.now() + res.suggestedSlaHours * 3_600_000).toISOString()),
+          );
+        }
+        idempotencyKeyRef.current = crypto.randomUUID();
+        slaDueAtByKeyRef.current = null;
+      },
+    }),
+  );
+
   const resetCreateMutationRef = useRef(createMutation.reset);
   resetCreateMutationRef.current = createMutation.reset;
+  const resetExtractMutationRef = useRef(extractMutation.reset);
+  resetExtractMutationRef.current = extractMutation.reset;
 
   useEffect(() => {
     setOpen(false);
     setCreatedResult(null);
+    setVyExtractResult(null);
     wasOpenRef.current = false;
     initializedOnOpenRef.current = false;
     idempotencyKeyRef.current = crypto.randomUUID();
     slaDueAtByKeyRef.current = null;
     resetCreateMutationRef.current();
+    resetExtractMutationRef.current();
   }, [sourceId]);
 
   useEffect(() => {
@@ -199,9 +242,11 @@ export function SendToTriageDialog({
     setSlaPreset('none');
     setCustomSlaLocal(toDatetimeLocalValue(computeSlaPresetIso('24h')));
     setCreatedResult(null);
+    setVyExtractResult(null);
     idempotencyKeyRef.current = crypto.randomUUID();
     slaDueAtByKeyRef.current = null;
     resetCreateMutationRef.current();
+    resetExtractMutationRef.current();
   }, [open, defaultTitle, defaultDescription]);
 
   useEffect(() => {
@@ -339,12 +384,98 @@ export function SendToTriageDialog({
           ) : (
             <form onSubmit={submit} className="space-y-4">
               {resolvedChannel && (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span>{t('ticketLoop.sendDialog.sourceChannelLabel')}:</span>
-                  <Badge variant="outline" data-testid="send-to-triage-channel-badge">
-                    {t(`ticketLoop.channels.${resolvedChannel}`)}
-                  </Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>{t('ticketLoop.sendDialog.sourceChannelLabel')}:</span>
+                    <Badge variant="outline" data-testid="send-to-triage-channel-badge">
+                      {t(`ticketLoop.channels.${resolvedChannel}`)}
+                    </Badge>
+                  </div>
+                  {sourceType === 'kernel.conversation' && (
+                    <AiActionButton
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aiModule="projects"
+                      blockedReason={
+                        aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop'
+                          ? undefined
+                          : null
+                      }
+                      className="min-h-11"
+                      loading={extractMutation.isPending}
+                      disabled={writableProjects.length === 0}
+                      onClick={() =>
+                        extractMutation.mutate({
+                          conversationId: sourceId,
+                          language: appLocale.startsWith('en') ? 'en' : 'vi',
+                        })
+                      }
+                      data-testid="send-to-triage-vy-extract-btn"
+                    >
+                      {extractMutation.isPending
+                        ? t('ticketLoop.vyExtract.loading')
+                        : t('ticketLoop.vyExtract.btn')}
+                    </AiActionButton>
+                  )}
                 </div>
+              )}
+
+              {!resolvedChannel && sourceType === 'kernel.conversation' && (
+                <div className="flex justify-end">
+                  <AiActionButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    aiModule="projects"
+                    blockedReason={
+                      aiAvailability.status === 'off' || aiAvailability.status === 'budgetStop'
+                        ? undefined
+                        : null
+                    }
+                    className="min-h-11"
+                    loading={extractMutation.isPending}
+                    disabled={writableProjects.length === 0}
+                    onClick={() =>
+                      extractMutation.mutate({
+                        conversationId: sourceId,
+                        language: appLocale.startsWith('en') ? 'en' : 'vi',
+                      })
+                    }
+                    data-testid="send-to-triage-vy-extract-btn"
+                  >
+                    {extractMutation.isPending
+                      ? t('ticketLoop.vyExtract.loading')
+                      : t('ticketLoop.vyExtract.btn')}
+                  </AiActionButton>
+                </div>
+              )}
+
+              {vyExtractResult && (
+                <Alert data-testid="send-to-triage-vy-extract-banner">
+                  <AlertDescription className="space-y-1.5">
+                    <AiWrittenBadge actorOrigin="mcp" tainted showHint />
+                    <p className="text-xs text-foreground">
+                      {vyExtractResult.usedAi
+                        ? t('ticketLoop.vyExtract.appliedHint')
+                        : t('ticketLoop.vyExtract.fallbackNote')}
+                    </p>
+                    {vyExtractResult.confidenceNote && (
+                      <p className="text-xs text-muted-foreground">{vyExtractResult.confidenceNote}</p>
+                    )}
+                    {vyExtractResult.suggestedAssigneeLabel && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('ticketLoop.vyExtract.suggestedAssignee', {
+                          label: vyExtractResult.suggestedAssigneeLabel,
+                        })}
+                      </p>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {extractMutation.isError && (
+                <ErrorText>{t('ticketLoop.vyExtract.failed')}</ErrorText>
               )}
 
               <div className="space-y-1.5">

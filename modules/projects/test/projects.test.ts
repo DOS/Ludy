@@ -628,6 +628,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.today',
       'projects.triage.by_conversation',
       'projects.triage.list',
+      'projects.triage.resolution_draft_source',
+      'projects.triage.thread_extract_source',
       'projects.triage.vy_inputs',
       'projects.triage_assist_source',
       'projects.unassigned_tasks',

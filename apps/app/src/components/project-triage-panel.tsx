@@ -43,6 +43,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { DateInput } from './date-input.tsx';
+import { ProjectTriageResolutionDraftDialog } from './projects/project-triage-resolution-draft-dialog.tsx';
 import { seatOptionLabel } from './project-task-dialog.tsx';
 import { ProjectTriageCustomAnswersList } from './projects/project-triage-custom-answers.tsx';
 import { ProjectTriageVyPanel, type ProjectTriageVyApplyPayload } from './projects/project-triage-vy-panel.tsx';
@@ -175,6 +176,7 @@ export function ProjectTriagePanel({
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [notifyingItemId, setNotifyingItemId] = useState<string | null>(null);
+  const [resolutionDraftItem, setResolutionDraftItem] = useState<ProjectTriageItem | null>(null);
   const notifyKeyByItemRef = useRef<Map<string, string>>(new Map());
   const channelChipGroupRef = useRef<HTMLDivElement | null>(null);
 
@@ -1001,6 +1003,18 @@ export function ProjectTriagePanel({
 
                   {hasCardActions && (
                     <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 px-3 py-2">
+                      {item.readyToNotifyClient && itemWritable && hasConversationLink && item.sourceId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-11"
+                          onClick={() => setResolutionDraftItem(item)}
+                          data-testid={`triage-draft-resolution-${item.id}`}
+                        >
+                          {t('ticketLoop.resolutionDraft.openBtn')}
+                        </Button>
+                      )}
                       {item.readyToNotifyClient && itemWritable && (
                         <Button
                           type="button"
@@ -1172,6 +1186,18 @@ export function ProjectTriagePanel({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
+                        {canWriteSelected && selectedItem.sourceType === 'kernel.conversation' && selectedItem.sourceId && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-11"
+                            onClick={() => setResolutionDraftItem(selectedItem)}
+                            data-testid="triage-detail-draft-resolution-btn"
+                          >
+                            {t('ticketLoop.resolutionDraft.openBtn')}
+                          </Button>
+                        )}
                         {canWriteSelected && (
                           <Button
                             type="button"
@@ -1880,6 +1906,23 @@ export function ProjectTriagePanel({
           </form>
         </DialogContent>
       </Dialog>
+
+      {resolutionDraftItem && (
+        <ProjectTriageResolutionDraftDialog
+          open={resolutionDraftItem !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setResolutionDraftItem(null);
+          }}
+          orgSlug={orgSlug}
+          triageItem={resolutionDraftItem}
+          mode="triage-panel"
+          canWrite={canWrite && !archivedProjectIds.has(resolutionDraftItem.projectId)}
+          onMarkedNotified={() => {
+            setLoadedMore(null);
+            invalidateTriageQueries();
+          }}
+        />
+      )}
     </div>
   );
 }

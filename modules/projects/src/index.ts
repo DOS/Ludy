@@ -759,9 +759,14 @@ import {
   projectTriageMerge,
   projectTriageQueries,
   projectTriageReopen,
+  projectTriageResolutionDraftSource,
   projectTriageSnooze,
+  projectTriageThreadExtractSource,
   projectTriageVyInputs,
   type ProjectTriageAssistSource,
+  type ProjectTriageResolutionDraftSource,
+  type ProjectTriageThreadExtractMessage,
+  type ProjectTriageThreadExtractSource,
   type ProjectTriageVyInputsSource,
 } from './triage.ts';
 import { roadmapSignalCommands, roadmapSignalQueries } from './roadmap-signals.ts';
@@ -774,6 +779,9 @@ export {
 } from './roadmap-mail.ts';
 export {
   type ProjectTriageAssistSource,
+  type ProjectTriageResolutionDraftSource,
+  type ProjectTriageThreadExtractMessage,
+  type ProjectTriageThreadExtractSource,
   type ProjectTriageVyInputsSource,
   projectTriageAccept,
   projectTriageAssistSource,
@@ -784,7 +792,9 @@ export {
   projectTriageMarkClientNotified,
   projectTriageMerge,
   projectTriageReopen,
+  projectTriageResolutionDraftSource,
   projectTriageSnooze,
+  projectTriageThreadExtractSource,
   projectTriageVyInputs,
 };
 export {
