@@ -111,7 +111,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
     const existingPerson = await exec<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Đặng Bảo Ngọc',
-      phone: '0988777666',
+      phone: '0999888777',
     });
     const sameNamePerson = await exec<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
@@ -180,7 +180,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           companyName: null,
           contactName: 'Ngọc Khách Quen',
           contactEmail: null,
-          contactPhone: '+84 988 777 666',
+          contactPhone: '+84 999 888 777',
           ownerName: null,
         },
         {
@@ -286,7 +286,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
 
     // Verify zero-PII audit payload for crm.deal.import_csv.
     const audit = await adminPool.query<{ detail: Record<string, unknown> }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.deal.import_csv' ORDER BY at DESC LIMIT 1",
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.deal.import_csv' ORDER BY occurred_at DESC, id DESC LIMIT 1",
       [o.orgId],
     );
     expect(audit.rows).toHaveLength(1);

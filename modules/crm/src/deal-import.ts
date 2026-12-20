@@ -368,7 +368,7 @@ export const dealImportCsv = defineCommand({
     const stages = await ensureStages(ctx);
     const stageResolver = buildStageResolver(stages);
 
-    const resultsByIndex: (DealImportRowResult | undefined)[] = new Array(input.rows.length);
+    const resultsByIndex: (DealImportRowResult | undefined)[] = Array.from({ length: input.rows.length });
     const validRows: ValidatedRow[] = [];
 
     for (let i = 0; i < input.rows.length; i++) {

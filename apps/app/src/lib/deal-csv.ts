@@ -185,7 +185,7 @@ export function normalizeDealAmount(raw: string): string | null {
     .replace(/\s*(?:vnd|vnđ|₫|đ)$/i, '')
     .trim();
 
-  if (cleaned === '' || /^-/.test(cleaned) || /[^0-9.,\s]/.test(cleaned)) return null;
+  if (cleaned === '' || cleaned.startsWith('-') || /[^0-9.,\s]/.test(cleaned)) return null;
   // Remove spaces used as thousand separators.
   cleaned = cleaned.replace(/\s+/g, '');
 
@@ -217,7 +217,7 @@ export function normalizeDealAmount(raw: string): string | null {
   } else if (dots === 1) {
     const [whole = '', frac = ''] = cleaned.split('.');
     if (whole === '' || frac === '') return null;
-    if (/^\d{3}$/.test(frac) && whole.length <= 3 && !/^0/.test(whole)) {
+    if (/^\d{3}$/.test(frac) && whole.length <= 3 && !whole.startsWith('0')) {
       // e.g. "15.000" -> 15000 (Vietnamese thousand separator).
       canonical = `${whole}${frac}`;
     } else if (/^\d{1,2}$/.test(frac)) {
@@ -228,7 +228,7 @@ export function normalizeDealAmount(raw: string): string | null {
   } else if (commas === 1) {
     const [whole = '', frac = ''] = cleaned.split(',');
     if (whole === '' || frac === '') return null;
-    if (/^\d{3}$/.test(frac) && whole.length <= 3 && !/^0/.test(whole)) {
+    if (/^\d{3}$/.test(frac) && whole.length <= 3 && !whole.startsWith('0')) {
       // e.g. "15,000" -> 15000 (EN thousand separator).
       canonical = `${whole}${frac}`;
     } else if (/^\d{1,2}$/.test(frac)) {

@@ -26,6 +26,7 @@ import {
 } from '@ludy/ui/components/dialog';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Switch } from '@ludy/ui/components/switch';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { refreshDeals } from './deal-form.tsx';
 import { ErrorText } from './ui.tsx';
@@ -364,7 +365,7 @@ function DealImportDialogBody({
                   !active && !done && 'border-border/70 bg-muted/40 text-muted-foreground',
                 )}
               >
-                <span className="inline-flex size-4 items-center justify-center rounded-full bg-background text-[11px] font-semibold">
+                <span className="inline-flex size-4 items-center justify-center rounded-full bg-background text-xs font-semibold">
                   {done ? <CheckIcon className="size-3" /> : idx + 1}
                 </span>
                 <span>{s.label}</span>
@@ -482,7 +483,7 @@ function DealImportDialogBody({
                   return (
                     <div key={`${colHeader}-${idx}`} className="rounded-lg border border-border/70 bg-card p-2.5">
                       <label className="block space-y-1">
-                        <span className="block truncate text-xs font-medium text-foreground" title={colHeader}>
+                        <span className="block truncate text-xs font-medium text-foreground">
                           {colHeader || t('importCsv.map.unnamedColumn', { index: idx + 1 })}
                         </span>
                         <NativeSelect
@@ -505,7 +506,7 @@ function DealImportDialogBody({
                         </NativeSelect>
                       </label>
                       {sampleVal && (
-                        <p className="mt-1 truncate text-[11px] text-muted-foreground" title={sampleVal}>
+                        <p className="mt-1 truncate text-xs text-muted-foreground">
                           {t('importCsv.map.sampleCell', { value: sampleVal })}
                         </p>
                       )}
@@ -563,57 +564,57 @@ function DealImportDialogBody({
               </Badge>
             </div>
 
-            <div className="overflow-x-auto rounded-lg border border-border/70">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead className="border-b border-border/70 bg-muted/40 text-muted-foreground">
-                  <tr>
-                    <th className="px-2.5 py-2 font-medium">#</th>
-                    <th className="px-2.5 py-2 font-medium">{t('importCsv.fields.title')}</th>
-                    <th className="px-2.5 py-2 font-medium">{t('importCsv.preview.customer')}</th>
-                    <th className="px-2.5 py-2 font-medium">{t('importCsv.fields.stageName')}</th>
-                    <th className="px-2.5 py-2 text-right font-medium">{t('importCsv.fields.amount')}</th>
-                    <th className="px-2.5 py-2 font-medium">{t('importCsv.fields.expectedClose')}</th>
-                    <th className="px-2.5 py-2 font-medium">{t('importCsv.preview.status')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
+            <div className="overflow-hidden rounded-lg border border-border/70">
+              <Table className="text-xs">
+                <TableHeader className="bg-muted/40 text-muted-foreground">
+                  <TableRow>
+                    <TableHead className="px-2.5">#</TableHead>
+                    <TableHead className="px-2.5">{t('importCsv.fields.title')}</TableHead>
+                    <TableHead className="px-2.5">{t('importCsv.preview.customer')}</TableHead>
+                    <TableHead className="px-2.5">{t('importCsv.fields.stageName')}</TableHead>
+                    <TableHead className="px-2.5 text-right">{t('importCsv.fields.amount')}</TableHead>
+                    <TableHead className="px-2.5">{t('importCsv.fields.expectedClose')}</TableHead>
+                    <TableHead className="px-2.5">{t('importCsv.preview.status')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {preview.items.slice(0, PREVIEW_ROW_CAP).map((row) => {
                     const customer = [row.payload.companyName, row.payload.contactName].filter(Boolean).join(' / ') || row.payload.contactEmail || row.payload.contactPhone || '';
                     return (
-                      <tr key={row.rowNo} className={cn(row.errorCode !== null && 'bg-destructive/5')}>
-                        <td className="px-2.5 py-2 tabular-nums text-muted-foreground">{row.rowNo}</td>
-                        <td className="max-w-[180px] truncate px-2.5 py-2 font-medium text-foreground" title={row.payload.title}>
+                      <TableRow key={row.rowNo} className={cn(row.errorCode !== null && 'bg-destructive/5')}>
+                        <TableCell className="px-2.5 py-2 tabular-nums text-muted-foreground">{row.rowNo}</TableCell>
+                        <TableCell className="max-w-[180px] truncate px-2.5 py-2 font-medium text-foreground">
                           {row.payload.title || '-'}
-                        </td>
-                        <td className="max-w-[180px] truncate px-2.5 py-2 text-foreground" title={customer}>
+                        </TableCell>
+                        <TableCell className="max-w-[180px] truncate px-2.5 py-2 text-foreground">
                           {customer || '-'}
-                        </td>
-                        <td className="px-2.5 py-2">
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2">
                           <span className="text-foreground">{row.resolvedStageName}</span>
                           {row.stageFallback && row.errorCode === null && (
-                            <Badge variant="warning" className="ml-1.5 text-[10px]">
+                            <Badge variant="warning" className="ml-1.5 text-xs">
                               {t('importCsv.preview.stageDefaulted')}
                             </Badge>
                           )}
-                        </td>
-                        <td className="px-2.5 py-2 text-right tabular-nums text-foreground">
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2 text-right tabular-nums text-foreground">
                           {row.normalizedAmount !== null ? formatMoney(row.normalizedAmount, locale) : row.payload.amount || '-'}
-                        </td>
-                        <td className="px-2.5 py-2 tabular-nums text-muted-foreground">
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2 tabular-nums text-muted-foreground">
                           {row.payload.expectedClose ?? '-'}
-                        </td>
-                        <td className="px-2.5 py-2">
+                        </TableCell>
+                        <TableCell className="px-2.5 py-2">
                           {row.errorCode === null ? (
                             <Badge variant="success">{t('importCsv.preview.valid')}</Badge>
                           ) : (
                             <Badge variant="destructive">{reasonLabel(row.errorCode)}</Badge>
                           )}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     );
                   })}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
             {preview.items.length > PREVIEW_ROW_CAP && (
               <p className="text-xs text-muted-foreground">
@@ -648,7 +649,7 @@ function DealImportDialogBody({
                 <p data-testid="deal-import-stat-parties" className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
                   {summary.createdCompanies + summary.createdContacts}
                 </p>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                <p className="mt-0.5 text-xs text-muted-foreground">
                   {t('importCsv.summary.newPartiesDetail', {
                     companies: summary.createdCompanies,
                     contacts: summary.createdContacts,
@@ -687,31 +688,31 @@ function DealImportDialogBody({
                     {t('importCsv.summary.downloadRejects')}
                   </Button>
                 </div>
-                <div className="max-h-56 overflow-y-auto rounded-lg border border-border/70">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead className="sticky top-0 border-b border-border/70 bg-muted/80 text-muted-foreground backdrop-blur">
-                      <tr>
-                        <th className="px-2.5 py-2 font-medium">#</th>
-                        <th className="px-2.5 py-2 font-medium">{t('importCsv.fields.title')}</th>
-                        <th className="px-2.5 py-2 font-medium">{t('importCsv.preview.customer')}</th>
-                        <th className="px-2.5 py-2 font-medium">{t('importCsv.summary.reasonColumn')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border/60">
+                <div className="overflow-hidden rounded-lg border border-border/70">
+                  <Table container={{ className: 'max-h-56 overflow-y-auto' }} className="text-xs">
+                    <TableHeader className="sticky top-0 bg-muted/80 text-muted-foreground backdrop-blur">
+                      <TableRow>
+                        <TableHead className="px-2.5">#</TableHead>
+                        <TableHead className="px-2.5">{t('importCsv.fields.title')}</TableHead>
+                        <TableHead className="px-2.5">{t('importCsv.preview.customer')}</TableHead>
+                        <TableHead className="px-2.5">{t('importCsv.summary.reasonColumn')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
                       {summary.failedRows.map((row) => (
-                        <tr key={`${row.rowNo}-${row.errorCode}`}>
-                          <td className="px-2.5 py-2 tabular-nums text-muted-foreground">{row.rowNo}</td>
-                          <td className="max-w-[180px] truncate px-2.5 py-2 text-foreground">{row.title || '-'}</td>
-                          <td className="max-w-[180px] truncate px-2.5 py-2 text-muted-foreground">{row.customer || '-'}</td>
-                          <td className="px-2.5 py-2">
+                        <TableRow key={`${row.rowNo}-${row.errorCode}`}>
+                          <TableCell className="px-2.5 py-2 tabular-nums text-muted-foreground">{row.rowNo}</TableCell>
+                          <TableCell className="max-w-[180px] truncate px-2.5 py-2 text-foreground">{row.title || '-'}</TableCell>
+                          <TableCell className="max-w-[180px] truncate px-2.5 py-2 text-muted-foreground">{row.customer || '-'}</TableCell>
+                          <TableCell className="px-2.5 py-2">
                             <Badge variant={row.status === 'skipped_duplicate' ? 'warning' : 'destructive'}>
                               {reasonLabel(row.errorCode)}
                             </Badge>
-                          </td>
-                        </tr>
+                          </TableCell>
+                        </TableRow>
                       ))}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
                 </div>
               </div>
             )}
