@@ -388,7 +388,7 @@ async function replaceLiveNotes(
     when_parsed: parseWhen(item.when, meetingDay),
     transcript_seconds: item.seconds,
     stage: 'draft' as const,
-    flags: sql`${JSON.stringify(itemFlags(item.title))}::jsonb`,
+    flags: sql<string>`${JSON.stringify(itemFlags(item.title))}::jsonb`,
     tainted: true,
     source_run_id: runId,
   }));

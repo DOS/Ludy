@@ -244,7 +244,13 @@ suite('meetings live-notes hardening (#10819)', () => {
     }
 
     // Real DB expiry boundary: expires_at <= ctx.now fails closed as 404 LIVE_NOTES_NOT_FOUND.
-    await sqlAdmin(`UPDATE ludy_kernel.member_vy_result SET expires_at = now() - interval '1 second' WHERE org_id = $1 AND run_id = $2`, [orgId, notesRunId]);
+    await sqlAdmin(
+      `UPDATE ludy_kernel.member_vy_result
+          SET created_at = now() - interval '2 minutes',
+              expires_at = now() - interval '1 minute'
+        WHERE org_id = $1 AND run_id = $2`,
+      [orgId, notesRunId],
+    );
     expect(await refuses(copyNotes('recorder', notesMeetingId, notesRunId))).toEqual({ code: 'LIVE_NOTES_NOT_FOUND', status: 404 });
     expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE meeting_id = $1', [notesMeetingId])).toBe(0);
   });
