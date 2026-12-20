@@ -1148,8 +1148,16 @@ const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journa
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });
 // The print view of one posted cash voucher (#6814): a sibling of the list, so it is not drawn inside it; the shell around it hides itself when printing.
 const voucherPrintRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers/$id/print', component: VoucherPrintPage });
-// The register of fixed assets and prepaid costs (issue #919).
-const fixedAssetsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'fixed-assets', component: FixedAssetsPage });
+// The register of fixed assets and prepaid costs (issue #919); optional ?period=YYYY-MM&guard=open deep-links the TT45 guard (#10817).
+const fixedAssetsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'fixed-assets',
+  validateSearch: (search: Record<string, unknown>): { period?: string; guard?: 'open' } => ({
+    ...(typeof search.period === 'string' && /^(20\d{2}|2100)-(0[1-9]|1[0-2])$/.test(search.period) ? { period: search.period } : {}),
+    ...(search.guard === 'open' ? { guard: 'open' as const } : {}),
+  }),
+  component: FixedAssetsPage,
+});
 const financeBudgetsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'budgets', component: FinanceBudgetsPage });
 // VAT working per month or quarter (issue #316); ?period= keeps the one picked (#1513), as on the portal list.
 const vatRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vat', validateSearch: parsePeriodSearch, component: VatPage });

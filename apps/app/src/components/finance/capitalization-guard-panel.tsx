@@ -103,6 +103,19 @@ export function isBalancedReclassificationDraft(
   }
 }
 
+/** Computes actual Debit and Credit line totals via decimal.js so any discrepancy is surfaced faithfully in preview tables. */
+export function computeProposalTotals(
+  proposal: CapitalizationReclassificationProposal,
+): { totalDebit: string; totalCredit: string } {
+  try {
+    const totalDebit = sum(proposal.input.lines.map((l) => l.debit)).toFixed();
+    const totalCredit = sum(proposal.input.lines.map((l) => l.credit)).toFixed();
+    return { totalDebit, totalCredit };
+  } catch {
+    return { totalDebit: proposal.amount, totalCredit: proposal.amount };
+  }
+}
+
 /** Compact display reference for the underlying source document or journal line. */
 export function formatCandidateDocumentRef(
   candidate: Pick<CapitalizationGuardCandidate, 'invoiceSeries' | 'invoiceNumber' | 'entryId' | 'lineNo'>,
@@ -234,6 +247,9 @@ export function CapitalizationGuardPanel({
   const sectionRef = useRef<HTMLElement | null>(null);
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const reclassTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const activeScope = `${entity.legalEntityId ?? ''}|${period ?? ''}`;
+  const activeScopeRef = useRef(activeScope);
+  activeScopeRef.current = activeScope;
 
   const [severityFilter, setSeverityFilter] = useState<CapitalizationSeverityFilter>('all');
   const [legalDrawer, setLegalDrawer] = useState<ActiveLegalDrawerState | null>(null);
@@ -297,12 +313,24 @@ export function CapitalizationGuardPanel({
       ? aiQuery.data
       : baseReport;
 
-  // Reset transient drawers and submitted cache when switching legal entity or period.
+  const requestMutation = useMutation(
+    orpc.inbox.request.mutationOptions({
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: orpc.fixedAssets.capitalizationGuard.key() });
+        void queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() });
+      },
+    }),
+  );
+  const requestResetRef = useRef(requestMutation.reset);
+  requestResetRef.current = requestMutation.reset;
+
+  // Reset transient drawers, mutation state, and submitted cache when switching legal entity or period.
   useEffect(() => {
     setLegalDrawer(null);
     setReclassDrawer(null);
     setSeverityFilter('all');
     setSubmittedProposals({});
+    requestResetRef.current();
   }, [entity.legalEntityId, period]);
 
   // Scroll into view cleanly when navigated via #capitalization-guard deep-link.
@@ -313,21 +341,13 @@ export function CapitalizationGuardPanel({
     }
   }, [highlighted]);
 
-  const requestMutation = useMutation(
-    orpc.inbox.request.mutationOptions({
-      onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: orpc.fixedAssets.capitalizationGuard.key() });
-        void queryClient.invalidateQueries({ queryKey: orpc.inbox.list.key() });
-      },
-    }),
-  );
-
   const openLegalSheet = (
     candidate: CapitalizationGuardCandidate,
     trigger: HTMLButtonElement | null,
   ) => {
     const resolved = resolveCandidateLegalCitation(candidate.legalRefId, candidate.entryDate);
     if (!resolved) return;
+    setReclassDrawer(null);
     legalTriggerRef.current = trigger;
     setLegalDrawer({
       candidateKey: candidate.candidateKey,
@@ -342,6 +362,7 @@ export function CapitalizationGuardPanel({
     trigger: HTMLButtonElement | null,
   ) => {
     if (!canReclassify) return;
+    setLegalDrawer(null);
     reclassTriggerRef.current = trigger;
     requestMutation.reset();
     setReclassDrawer({
@@ -355,6 +376,7 @@ export function CapitalizationGuardPanel({
     const candidateKey = reclassDrawer.candidate.candidateKey;
     const proposal = reclassDrawer.candidate.reclassificationProposal;
     if (!isBalancedReclassificationDraft(proposal)) return;
+    const submittedScope = activeScopeRef.current;
     requestMutation.mutate(
       {
         command: JOURNAL_VOUCHER_COMMAND,
@@ -370,6 +392,7 @@ export function CapitalizationGuardPanel({
       },
       {
         onSuccess: (data) => {
+          if (activeScopeRef.current !== submittedScope) return;
           setSubmittedProposals((prev) => ({
             ...prev,
             [candidateKey]: data.proposalId,
@@ -430,6 +453,9 @@ export function CapitalizationGuardPanel({
   const activeReclassBalanced = activeReclassProposal
     ? isBalancedReclassificationDraft(activeReclassProposal)
     : false;
+  const activeReclassTotals = activeReclassProposal
+    ? computeProposalTotals(activeReclassProposal)
+    : null;
   const activeCreatedProposalId = reclassDrawer
     ? (submittedProposals[reclassDrawer.candidate.candidateKey] ?? null)
     : null;
@@ -458,13 +484,13 @@ export function CapitalizationGuardPanel({
             <h2 id={headingId} className="text-sm font-semibold text-foreground">
               {t('title')}
             </h2>
-            <Badge variant="outline" className="max-w-full whitespace-normal">
+            <Badge variant="outline" className="h-auto max-w-full whitespace-normal text-left">
               {report.regime.toUpperCase()}
             </Badge>
             {hasCandidates && report.summary.tscdCount > 0 && (
               <Badge
                 variant="destructive"
-                className="max-w-full whitespace-normal tabular-nums"
+                className="h-auto max-w-full whitespace-normal text-left tabular-nums"
                 data-testid="cap-guard-high-count"
               >
                 {t('badges.highCount', { count: String(report.summary.tscdCount) })}
@@ -473,7 +499,7 @@ export function CapitalizationGuardPanel({
             {hasCandidates && report.summary.prepaidCount > 0 && (
               <Badge
                 variant="warning"
-                className="max-w-full whitespace-normal tabular-nums"
+                className="h-auto max-w-full whitespace-normal text-left tabular-nums"
                 data-testid="cap-guard-medium-count"
               >
                 {t('badges.mediumCount', { count: String(report.summary.prepaidCount) })}
@@ -550,13 +576,19 @@ export function CapitalizationGuardPanel({
           >
             {(
               [
-                { key: 'all', label: t('filters.all', { count: String(report.candidates.length) }) },
+                {
+                  key: 'all',
+                  count: report.candidates.length,
+                  label: t('filters.all', { count: String(report.candidates.length) }),
+                },
                 {
                   key: 'high',
+                  count: report.summary.tscdCount,
                   label: t('filters.high', { count: String(report.summary.tscdCount) }),
                 },
                 {
                   key: 'medium',
+                  count: report.summary.prepaidCount,
                   label: t('filters.medium', { count: String(report.summary.prepaidCount) }),
                 },
               ] as const
@@ -569,6 +601,7 @@ export function CapitalizationGuardPanel({
                   size="sm"
                   variant={active ? 'default' : 'outline'}
                   aria-pressed={active}
+                  disabled={!active && item.count === 0}
                   className="min-h-11 max-w-full whitespace-normal"
                   onClick={() => setSeverityFilter(item.key)}
                   data-testid={`cap-guard-filter-${item.key}`}
@@ -610,7 +643,7 @@ export function CapitalizationGuardPanel({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant={candidate.severity === 'high' ? 'destructive' : 'warning'}
-                          className="max-w-full whitespace-normal"
+                          className="h-auto max-w-full whitespace-normal text-left"
                         >
                           {candidate.severity === 'high' ? t('severity.high') : t('severity.medium')}
                         </Badge>
@@ -619,7 +652,7 @@ export function CapitalizationGuardPanel({
                             candidate.classification.verdict,
                             isAiClassification,
                           )}
-                          className="max-w-full whitespace-normal"
+                          className="h-auto max-w-full whitespace-normal text-left"
                           data-testid={`cap-guard-verdict-${candidate.candidateKey}`}
                           data-classification-source={candidate.classification.source}
                         >
@@ -632,7 +665,7 @@ export function CapitalizationGuardPanel({
                         {candidate.classification.usefulLifeMonths !== null && (
                           <Badge
                             variant="outline"
-                            className="max-w-full whitespace-normal tabular-nums"
+                            className="h-auto max-w-full whitespace-normal text-left tabular-nums"
                             data-testid={`cap-guard-months-${candidate.candidateKey}`}
                           >
                             {t('suggestedMonths', {
@@ -1012,12 +1045,22 @@ export function CapitalizationGuardPanel({
                       </tbody>
                       <tfoot className="border-t border-border bg-muted/20 font-semibold">
                         <tr>
-                          <td className="px-3 py-2 text-foreground">{t('columns.total')}</td>
+                          <th scope="row" className="px-3 py-2 text-left font-semibold text-foreground">
+                            {t('columns.total')}
+                          </th>
                           <td className="px-3 py-2 text-right tabular-nums text-foreground">
-                            {formatMoney(activeReclassProposal.amount, locale, 'VND')}
+                            {formatMoney(
+                              activeReclassTotals?.totalDebit ?? activeReclassProposal.amount,
+                              locale,
+                              'VND',
+                            )}
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums text-foreground">
-                            {formatMoney(activeReclassProposal.amount, locale, 'VND')}
+                            {formatMoney(
+                              activeReclassTotals?.totalCredit ?? activeReclassProposal.amount,
+                              locale,
+                              'VND',
+                            )}
                           </td>
                         </tr>
                       </tfoot>

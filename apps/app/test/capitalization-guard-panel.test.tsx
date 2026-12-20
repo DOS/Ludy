@@ -658,6 +658,7 @@ describe('CapitalizationGuardPanel interactive DOM flows (#10817)', () => {
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -774,6 +775,7 @@ describe('CapitalizationGuardPanel interactive DOM flows (#10817)', () => {
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     await act(async () => {
       root.render(

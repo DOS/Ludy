@@ -675,9 +675,11 @@ export function FixedAssetsPage() {
     readGuardPeriodFromSearch(location.searchStr),
   );
   useEffect(() => {
-    const next = readGuardPeriodFromSearch(location.searchStr);
-    if (next) setGuardPeriod(next);
+    setGuardPeriod(readGuardPeriodFromSearch(location.searchStr));
   }, [location.searchStr]);
+  useEffect(() => {
+    setAdding(null);
+  }, [entity.legalEntityId]);
   const guardHighlighted =
     location.hash === `#${CAPITALIZATION_GUARD_ANCHOR_ID}` ||
     location.hash === CAPITALIZATION_GUARD_ANCHOR_ID ||

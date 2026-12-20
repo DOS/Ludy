@@ -1924,14 +1924,14 @@ export function MonthEndHubView({
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium text-foreground">{t('capitalizationGuard.title')}</span>
               {capGuardQuery.data.summary.tscdCount > 0 && (
-                <Badge variant="destructive" className="max-w-full whitespace-normal tabular-nums">
+                <Badge variant="destructive" className="h-auto max-w-full whitespace-normal text-left tabular-nums">
                   {t('capitalizationGuard.highCount', {
                     count: String(capGuardQuery.data.summary.tscdCount),
                   })}
                 </Badge>
               )}
               {capGuardQuery.data.summary.prepaidCount > 0 && (
-                <Badge variant="warning" className="max-w-full whitespace-normal tabular-nums">
+                <Badge variant="warning" className="h-auto max-w-full whitespace-normal text-left tabular-nums">
                   {t('capitalizationGuard.mediumCount', {
                     count: String(capGuardQuery.data.summary.prepaidCount),
                   })}
@@ -1948,6 +1948,7 @@ export function MonthEndHubView({
           <Link
             to="/$slug/fixed-assets"
             params={{ slug }}
+            search={{ period: month }}
             hash={CAPITALIZATION_GUARD_ANCHOR_ID}
             data-testid="month-end-cap-guard-link"
             className="inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-border bg-background px-3.5 py-2 text-xs font-medium text-foreground whitespace-normal transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"

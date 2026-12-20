@@ -683,7 +683,7 @@ describe('MonthEndHubView rendering', () => {
     });
     expect(html).toContain('data-testid="month-end-cap-guard-alert"');
     expect(html).toContain('data-testid="month-end-cap-guard-link"');
-    expect(html).toContain('href="/demo/fixed-assets#capitalization-guard"');
+    expect(html).toContain('href="/demo/fixed-assets?period=2026-10#capitalization-guard"');
     expect(html).toMatch(/63[.,\s]000[.,\s]000/);
 
     const capQuery = recordedQueries.find(
