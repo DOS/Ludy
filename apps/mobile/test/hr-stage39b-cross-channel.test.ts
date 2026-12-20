@@ -93,7 +93,10 @@ const ASCII_STRIPPED_VI_RE =
   /\b(khoan chi|chi phi|quy lat vat|hoan ung|quyet toan|chi nhanh|hoa don|bien lai|nhan vien|quan ly|duyet chi|phieu chi)\b/i;
 
 function stripJsComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/gm, '$1');
+  return source.replace(
+    /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (_match, stringLiteral: string | undefined) => stringLiteral ?? '',
+  );
 }
 
 function collectSourceFiles(dir: string): string[] {
@@ -507,24 +510,36 @@ describe('HR Stage 39B S39B-5 Mobile cross-channel security & compliance verific
         {
           id: 'staff-expense-pending',
           category: 'staff_expense_pending',
-          bucket: 'attention',
-          count: 2,
-          dueDate: null,
-          daysRemaining: null,
-          severity: 'warn',
           href: '/hr/employees',
-          tabHint: 'staff_expenses',
+        },
+        { canOpenTeam: true },
+      ),
+    ).toEqual({ kind: 'web-only', guidanceKey: 'hr.ops.feed.guidance.employees' });
+    expect(
+      resolveActionFeedNavigation(
+        {
+          id: 'petty-cash-cap-warning',
+          category: 'petty_cash_cap_warning',
+          href: '/hr/employees',
         },
         { canOpenTeam: true },
       ),
     ).toEqual({ kind: 'web-only', guidanceKey: 'hr.ops.feed.guidance.employees' });
 
-    expect(parseNativePushRoute('/hoa-mai/hr/employees?tab=approvals&section=staff_expenses')).toEqual({
+    expect(
+      parseNativePushRoute({ path: '/hoa-mai/hr/employees?tab=approvals&section=staff_expenses' }),
+    ).toEqual({
       kind: 'hr',
       orgSlug: 'hoa-mai',
       tab: 'team',
     });
-    expect(parseNativePushRoute('/hoa-mai/hr/my?tab=staff_expenses')).toBeNull();
+    expect(parseNativePushRoute({ kind: 'hr.approval_waiting', orgSlug: 'hoa-mai' })).toEqual({
+      kind: 'hr',
+      orgSlug: 'hoa-mai',
+      tab: 'team',
+    });
+    expect(parseNativePushRoute({ path: '/hoa-mai/hr/my?tab=staff_expenses' })).toBeNull();
+    expect(parseNativePushRoute('/hoa-mai/hr/employees?tab=approvals')).toBeNull();
   });
 
   it('enforces Vy-only #1210 compliance, strict vi/en i18n parity, and mobile hygiene rules', () => {

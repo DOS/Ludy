@@ -297,7 +297,10 @@ const ASCII_STRIPPED_VI_RE =
   /\b(khoan chi|chi phi|quy lat vat|hoan ung|quyet toan|chi nhanh|hoa don|bien lai|nhan vien|quan ly|duyet chi|phieu chi)\b/i;
 
 function stripJsComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/gm, '$1');
+  return source.replace(
+    /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (_match, stringLiteral: string | undefined) => stringLiteral ?? '',
+  );
 }
 
 function collectLeafStrings(obj: unknown, prefix = '', out = new Map<string, string>()): Map<string, string> {

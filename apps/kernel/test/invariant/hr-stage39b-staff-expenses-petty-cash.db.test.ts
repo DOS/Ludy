@@ -352,6 +352,9 @@ suite(
       adminPool = createRawPool({ connectionString: adminUrl, max: 4 });
       appPool = createDbPool({ connectionString: appUrl.toString(), max: 8 }, dbIds);
       workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
+      adminPool.on('error', () => {});
+      appPool.on('error', () => {});
+      workerPool.on('error', () => {});
 
       rt = new Runtime(createDb(appPool), {
         manifests: TEST_MANIFESTS,
@@ -1314,12 +1317,18 @@ suite(
       const syncedLine = syncedSheet.lines.find((l) => l.employeeId === empAId)!;
       expect(syncedLine.figures).not.toBeNull();
       const expectedReimb = money('420000.50').plus('350000.25');
-      expect(toMoney(money(syncedLine.inputs.expenseReimbursement))).toBe(toMoney(expectedReimb));
+      expect(typeof syncedLine.inputs.expenseReimbursement).toBe('string');
+      expect(toMoney(money(syncedLine.inputs.expenseReimbursement as string))).toBe(
+        toMoney(expectedReimb),
+      );
       expect(toMoney(money(syncedLine.figures!.gross))).toBe(toMoney(money(baseGross)));
       expect(toMoney(money(syncedLine.figures!.employeeInsurance))).toBe(toMoney(money(baseIns)));
       expect(toMoney(money(syncedLine.figures!.taxableIncome))).toBe(toMoney(money(baseTaxable)));
       expect(toMoney(money(syncedLine.figures!.pit))).toBe(toMoney(money(basePit)));
-      expect(toMoney(money(syncedLine.figures!.net))).toBe(toMoney(money(baseNet).plus(expectedReimb)));
+      // Payroll calculator rounds non-taxable expenseReimbursement to whole VND (ROUND_HALF_UP) when adding to net.
+      expect(toMoney(money(syncedLine.figures!.net))).toBe(
+        toMoney(money(baseNet).plus(expectedReimb.toDecimalPlaces(0))),
+      );
 
       // Mutual exclusion: payroll-settled claim refuses second payroll or voucher settlement (409)
       await expect(
@@ -1815,19 +1824,28 @@ suite(
         await o.exec(o.owner, 'hr.business_trip.approve_l1', { requestId: trip.requestId });
       }
       await o.exec(o.owner, 'hr.business_trip.approve_final', { requestId: trip.requestId });
-      await o.exec<HrTripExpenseActionResult>(o.staffA, 'hr.self.business_trip_expense.submit', {
-        tripRequestId: trip.requestId,
-        category: 'transport',
-        expenseOn: '2026-10-05',
-        amount: '310000',
-        vendorName: 'Taxi Mai Linh',
-        invoiceNumber: 'ML-TRIP-01',
-        receipt: {
-          filename: 'trip-receipt.pdf',
-          mimeType: 'application/pdf',
-          sizeBytes: 1024,
-          sha256: crossTableSha,
+      const tripExp = await o.exec<HrTripExpenseActionResult>(
+        o.staffA,
+        'hr.self.business_trip_expense.submit',
+        {
+          tripRequestId: trip.requestId,
+          category: 'transport',
+          expenseOn: '2026-10-05',
+          amount: '310000',
+          vendorName: 'Taxi Mai Linh',
+          invoiceNumber: 'ML-TRIP-01',
+          receipt: {
+            filename: 'trip-receipt.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 1024,
+            sha256: crossTableSha,
+          },
         },
+      );
+      await o.exec<HrTripExpenseActionResult>(o.owner, 'hr.business_trip_expense.approve', {
+        expenseId: tripExp.expenseId,
+        settlementMode: 'payroll',
+        settlementMonth: '2026-10',
       });
 
       // Verify pre-submit cross-table duplicate check detects SHA-256 against business_trip_expense
