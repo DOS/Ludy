@@ -2559,5 +2559,140 @@ export const zEmailApiPlaygroundTestSendResult: z.ZodType<
   queuedAt: z.string(),
 });
 
+// Sequence step-level funnel analytics and Uy optimization summary (#10762).
+export const EMAIL_SEQUENCE_FUNNEL_DATE_RANGES = ['7d', '30d', '90d', 'all'] as const;
+export type EmailSequenceFunnelDateRange = (typeof EMAIL_SEQUENCE_FUNNEL_DATE_RANGES)[number];
+
+export const EMAIL_SEQUENCE_FUNNEL_STATUS_FILTERS = ['all', 'active', 'completed', 'stopped', 'paused'] as const;
+export type EmailSequenceFunnelStatusFilter = (typeof EMAIL_SEQUENCE_FUNNEL_STATUS_FILTERS)[number];
+
+export const EMAIL_SEQUENCE_FUNNEL_FINDING_CODES = [
+  'low_sample',
+  'high_bounce_step',
+  'high_unsubscribe_step',
+  'steep_dropoff_step',
+  'strong_reply_step',
+  'healthy_funnel',
+] as const;
+export type EmailSequenceFunnelFindingCode = (typeof EMAIL_SEQUENCE_FUNNEL_FINDING_CODES)[number];
+
+export const EMAIL_SEQUENCE_FUNNEL_FINDING_SEVERITIES = ['info', 'warning', 'positive'] as const;
+export type EmailSequenceFunnelFindingSeverity = (typeof EMAIL_SEQUENCE_FUNNEL_FINDING_SEVERITIES)[number];
+
+export const zEmailSequenceFunnelInput = z.strictObject({
+  sequenceId: zId,
+  dateRange: z.enum(EMAIL_SEQUENCE_FUNNEL_DATE_RANGES).default('30d'),
+  statusFilter: z.enum(EMAIL_SEQUENCE_FUNNEL_STATUS_FILTERS).default('all'),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailSequenceFunnelInput = z.infer<typeof zEmailSequenceFunnelInput>;
+
+export const zEmailSequenceFunnelStep = z.strictObject({
+  stepId: zId,
+  stepOrder: z.number().int().min(1).max(EMAIL_SEQUENCE_MAX_STEPS),
+  delayHours: z.number().int().min(0).max(EMAIL_SEQUENCE_MAX_DELAY_HOURS),
+  subject: z.string(),
+  reached: z.number().int().min(0),
+  waiting: z.number().int().min(0),
+  progressedToNext: z.number().int().min(0),
+  sent: z.number().int().min(0),
+  delivered: z.number().int().min(0),
+  bounced: z.number().int().min(0),
+  hardBounced: z.number().int().min(0),
+  softBounced: z.number().int().min(0),
+  complained: z.number().int().min(0),
+  queued: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  replied: z.number().int().min(0),
+  unsubscribed: z.number().int().min(0),
+  suppressed: z.number().int().min(0),
+  manualStopped: z.number().int().min(0),
+  negativeExits: z.number().int().min(0),
+  deliveryRatePct: z.number().min(0).max(100).nullable(),
+  bounceRatePct: z.number().min(0).max(100).nullable(),
+  replyRatePct: z.number().min(0).max(100).nullable(),
+  unsubscribeRatePct: z.number().min(0).max(100).nullable(),
+  negativeExitRatePct: z.number().min(0).max(100).nullable(),
+  conversionFromPrevPct: z.number().min(0).max(100).nullable(),
+  dropoffFromPrevPct: z.number().min(0).max(100).nullable(),
+  reachSharePct: z.number().min(0).max(100).nullable(),
+});
+export type EmailSequenceFunnelStep = z.infer<typeof zEmailSequenceFunnelStep>;
+
+export const zEmailSequenceFunnelKpis = z.strictObject({
+  enrolled: z.number().int().min(0),
+  active: z.number().int().min(0),
+  completed: z.number().int().min(0),
+  completionRatePct: z.number().min(0).max(100).nullable(),
+  totalSent: z.number().int().min(0),
+  delivered: z.number().int().min(0),
+  deliveryRatePct: z.number().min(0).max(100).nullable(),
+  bounced: z.number().int().min(0),
+  hardBounced: z.number().int().min(0),
+  softBounced: z.number().int().min(0),
+  bounceRatePct: z.number().min(0).max(100).nullable(),
+  complained: z.number().int().min(0),
+  replied: z.number().int().min(0),
+  replyRatePct: z.number().min(0).max(100).nullable(),
+  unsubscribed: z.number().int().min(0),
+  suppressed: z.number().int().min(0),
+  manualStopped: z.number().int().min(0),
+  negativeExits: z.number().int().min(0),
+  negativeExitRatePct: z.number().min(0).max(100).nullable(),
+  paused: z.number().int().min(0),
+  preStep1Stopped: z.number().int().min(0),
+});
+export type EmailSequenceFunnelKpis = z.infer<typeof zEmailSequenceFunnelKpis>;
+
+export const zEmailSequenceFunnelFinding = z.strictObject({
+  code: z.enum(EMAIL_SEQUENCE_FUNNEL_FINDING_CODES),
+  severity: z.enum(EMAIL_SEQUENCE_FUNNEL_FINDING_SEVERITIES),
+  stepOrder: z.number().int().min(1).max(EMAIL_SEQUENCE_MAX_STEPS).nullable(),
+  title: z.string(),
+  detail: z.string(),
+  recommendation: z.string(),
+});
+export type EmailSequenceFunnelFinding = z.infer<typeof zEmailSequenceFunnelFinding>;
+
+export const zEmailSequenceFunnel = z.strictObject({
+  sequence: z.strictObject({
+    id: zId,
+    name: z.string(),
+    status: z.enum(EMAIL_SEQUENCE_STATUSES),
+    topicName: z.string(),
+    stepCount: z.number().int().min(0),
+    stopOnReply: z.boolean(),
+    stopOnUnsubscribe: z.boolean(),
+  }),
+  filters: z.strictObject({
+    dateRange: z.enum(EMAIL_SEQUENCE_FUNNEL_DATE_RANGES),
+    statusFilter: z.enum(EMAIL_SEQUENCE_FUNNEL_STATUS_FILTERS),
+    language: z.enum(EMAIL_TEMPLATE_LOCALES),
+  }),
+  truncated: z.boolean(),
+  trackingCapabilities: z.strictObject({
+    openTrackingSupported: z.literal(false),
+    clickTrackingSupported: z.literal(false),
+  }),
+  kpis: zEmailSequenceFunnelKpis,
+  steps: z.array(zEmailSequenceFunnelStep),
+  uyFindings: z.array(zEmailSequenceFunnelFinding),
+});
+export type EmailSequenceFunnel = z.infer<typeof zEmailSequenceFunnel>;
+
+export const zEmailSequenceFunnelAiSummaryCall = z.strictObject({
+  sequenceId: zId,
+  dateRange: z.enum(EMAIL_SEQUENCE_FUNNEL_DATE_RANGES).default('30d'),
+  statusFilter: z.enum(EMAIL_SEQUENCE_FUNNEL_STATUS_FILTERS).default('all'),
+  language: z.enum(EMAIL_TEMPLATE_LOCALES).default('vi'),
+});
+export type EmailSequenceFunnelAiSummaryCall = z.infer<typeof zEmailSequenceFunnelAiSummaryCall>;
+
+export const zEmailSequenceFunnelAiSummaryResult = z.strictObject({
+  overview: z.string(),
+  takeaways: z.array(z.string()).min(1).max(3),
+  tainted: z.literal(true),
+});
+export type EmailSequenceFunnelAiSummaryResult = z.infer<typeof zEmailSequenceFunnelAiSummaryResult>;
 
 
