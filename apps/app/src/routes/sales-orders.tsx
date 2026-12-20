@@ -68,7 +68,7 @@ export function summarizeSalesOrders(items: readonly SalesOrderSummary[]): Sales
   let cancelledTotal = new Decimal(0);
 
   for (const order of items) {
-    let amount: Decimal | null = null;
+    let amount: InstanceType<typeof Decimal> | null = null;
     try {
       const parsed = new Decimal(order.total);
       if (parsed.isFinite()) amount = parsed;
@@ -143,6 +143,7 @@ export function SalesOrdersPage() {
     slug: string;
     items: readonly SalesOrderSummary[];
     hasMore: boolean;
+    capturedAt: number;
   } | null>(null);
 
   useEffect(() => {
@@ -176,16 +177,47 @@ export function SalesOrdersPage() {
         slug,
         items: loadedRows,
         hasMore: Boolean(ordersQuery.hasNextPage),
+        capturedAt: ordersQuery.dataUpdatedAt,
       });
+    } else if (
+      statusFilter !== '' &&
+      !ordersQuery.isPlaceholderData &&
+      ordersQuery.data &&
+      unfilteredSnapshot &&
+      ordersQuery.dataUpdatedAt > unfilteredSnapshot.capturedAt
+    ) {
+      setUnfilteredSnapshot(null);
     }
-  }, [slug, statusFilter, ordersQuery.isPlaceholderData, ordersQuery.data, ordersQuery.hasNextPage, loadedRows]);
+  }, [
+    slug,
+    statusFilter,
+    ordersQuery.isPlaceholderData,
+    ordersQuery.data,
+    ordersQuery.hasNextPage,
+    ordersQuery.dataUpdatedAt,
+    loadedRows,
+    unfilteredSnapshot,
+  ]);
 
   const currentUnfiltered =
     statusFilter === '' && !ordersQuery.isPlaceholderData && ordersQuery.data
-      ? { slug, items: loadedRows, hasMore: Boolean(ordersQuery.hasNextPage) }
+      ? {
+          slug,
+          items: loadedRows,
+          hasMore: Boolean(ordersQuery.hasNextPage),
+          capturedAt: ordersQuery.dataUpdatedAt,
+        }
       : null;
-  const activeUnfiltered =
-    currentUnfiltered ?? (unfilteredSnapshot?.slug === slug ? unfilteredSnapshot : null);
+  const snapshotFresh =
+    unfilteredSnapshot !== null &&
+    unfilteredSnapshot.slug === slug &&
+    !(
+      statusFilter !== '' &&
+      Boolean(ordersQuery.data) &&
+      !ordersQuery.isPlaceholderData &&
+      ordersQuery.dataUpdatedAt > unfilteredSnapshot.capturedAt
+    );
+  const activeUnfiltered = currentUnfiltered ?? (snapshotFresh ? unfilteredSnapshot : null);
   const kpiSource = activeUnfiltered ? activeUnfiltered.items : loadedRows;
   const kpi = useMemo(() => summarizeSalesOrders(kpiSource), [kpiSource]);
   const confirmedComplete = activeUnfiltered

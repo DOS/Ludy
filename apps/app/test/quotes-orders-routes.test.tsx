@@ -53,6 +53,7 @@ const testState = vi.hoisted(() => ({
     ],
   } as QuoteReport,
   quotePages: [] as Array<{ items: QuoteSummary[]; next: { createdAt: string; id: string } | null }>,
+  quoteReportShouldFail: false,
   quoteListCalls: [] as Array<Record<string, unknown>>,
   orderPages: [] as Array<{ items: SalesOrderSummary[]; next: { createdAt: string; id: string } | null }>,
   orderListCalls: [] as Array<Record<string, unknown>>,
@@ -137,7 +138,10 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: input === undefined ? path : [...path, input],
               queryFn: async () => {
                 if (route === 'org.get') return { role: testState.role, members: [] };
-                if (route === 'crm.quotes.report') return testState.quoteReport;
+                if (route === 'crm.quotes.report') {
+                  if (testState.quoteReportShouldFail) throw new Error('REPORT_UNAVAILABLE');
+                  return testState.quoteReport;
+                }
                 if (route === 'financeSalesOrders.settlement') {
                   testState.settlementCalls.push(input ?? {});
                   if (testState.settlementShouldFail) throw new Error('FORBIDDEN');
@@ -346,6 +350,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     testState.modules = ['kernel', 'crm', 'finance'];
     testState.searchParams = {};
     testState.quotePages = [];
+    testState.quoteReportShouldFail = false;
     testState.quoteListCalls = [];
     testState.orderPages = [];
     testState.orderListCalls = [];
@@ -652,6 +657,45 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     }
   });
 
+  it('shows unavailable KPI placeholders and a retry button when crm.quotes.report fails instead of fake 0 totals', async () => {
+    const q1 = makeQuote(QUOTE_1_ID, { status: 'sent', number: 'BG-2026-0001', total: '3300000' });
+    testState.quotePages = [{ items: [q1], next: null }];
+    testState.quoteReportShouldFail = true;
+
+    const { container, root } = mountIntoScopedDom(domHarness);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuotesPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () =>
+        container.querySelector('[data-testid="quotes-report-error"]') !== null &&
+        container.querySelectorAll('[data-testid="quote-workspace-row"]').length === 1,
+      'quote report error banner with loaded row',
+    );
+    const sentCard = container.querySelector('[data-testid="quotes-stat-sent"]');
+    expect(sentCard?.textContent).toContain('Không tải được');
+    expect(sentCard?.textContent).not.toContain('0 ₫');
+
+    testState.quoteReportShouldFail = false;
+    const retryBtn = container.querySelector('[data-testid="quotes-report-retry"]');
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(retryBtn!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="quotes-report-error"]') === null,
+      'quote report recovered after retry',
+    );
+    expect(container.querySelector('[data-testid="quotes-stat-sent"]')?.textContent).toContain('8.800.000');
+  });
+
   it('withholds org-wide money totals while more pages exist, reveals exact Decimal total once fully loaded, and shows Finance chips only when enabled', async () => {
     const o1 = makeOrder(ORDER_1_ID, { status: 'confirmed', total: '3300000', lineCount: 2 });
     const o2 = makeOrder(ORDER_2_ID, {
@@ -735,17 +779,29 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(testState.orderListCalls.some((call) => JSON.stringify(call.cursor) === JSON.stringify(nextCursor))).toBe(true);
     expect(container.querySelector('[data-testid="orders-stat-confirmed"]')?.textContent).toContain('5.500.000');
 
-    // Clicking cancelled KPI card filters to cancelled orders.
+    // Clicking cancelled KPI card filters to cancelled orders and replaces stale unfiltered snapshot with fresher filtered data.
+    const o4Cancelled = makeOrder('00000000-0000-4000-8000-000000000240', {
+      number: 'DH-2026-0004',
+      buyerName: 'Công ty Mới Hủy',
+      status: 'cancelled',
+      total: '900000',
+    });
+    testState.orderPages = [{ items: [o1, o2, o4Cancelled], next: null }];
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    });
     const cancelledCard = container.querySelector('[data-testid="orders-stat-cancelled"]');
     expect(cancelledCard).not.toBeNull();
     await act(async () => {
       clickNode(cancelledCard!);
     });
     await waitUntil(
-      () => container.querySelectorAll('[data-testid="order-workspace-row"]').length === 1,
-      'filtered to 1 cancelled order',
+      () => container.querySelectorAll('[data-testid="order-workspace-row"]').length === 2,
+      'filtered to 2 fresher cancelled orders',
     );
     expect(testState.orderListCalls.some((call) => call.status === 'cancelled')).toBe(true);
+    expect(container.querySelector('[data-testid="orders-stat-cancelled"]')?.textContent).toContain('2.000.000');
+    expect(container.querySelector('[data-testid="orders-stat-confirmed"]')?.textContent).toContain('Chưa tải');
 
     await domHarness.teardownScopedDom();
 

@@ -141,6 +141,7 @@ export function QuotesPage() {
     queryKey: [...reportOptions.queryKey, slug],
     retry: false,
   });
+  const reportReady = Boolean(reportQuery.data) && !reportQuery.isError;
   const kpi = useMemo(() => summarizeQuoteReport(reportQuery.data), [reportQuery.data]);
 
   const listOptions = orpc.crm.quotes.list.infiniteOptions({
@@ -224,14 +225,42 @@ export function QuotesPage() {
               density="compact"
               data-testid={`quotes-stat-${status}`}
               label={t(`status.${status}`)}
-              value={<MoneyText>{formatMoney(bucket.total, locale, 'VND')}</MoneyText>}
-              hint={t('workspace.quoteCount', { count: String(bucket.count) })}
+              value={reportReady ? <MoneyText>{formatMoney(bucket.total, locale, 'VND')}</MoneyText> : '-'}
+              hint={
+                reportReady
+                  ? t('workspace.quoteCount', { count: String(bucket.count) })
+                  : reportQuery.isError
+                    ? t('workspace.kpiUnavailable')
+                    : t('workspace.kpiLoading')
+              }
               active={statusFilter === status}
               onClick={() => toggleKpiStatus(status)}
             />
           );
         })}
       </StatStrip>
+
+      {reportQuery.isError && (
+        <div
+          role="alert"
+          data-testid="quotes-report-error"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+        >
+          <span>{t('workspace.kpiError')}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            loading={reportQuery.isFetching}
+            disabled={reportQuery.isFetching}
+            onClick={() => void reportQuery.refetch()}
+            data-testid="quotes-report-retry"
+          >
+            {t('workspace.retry')}
+          </Button>
+        </div>
+      )}
 
       <FilterBar
         variant="embedded"
