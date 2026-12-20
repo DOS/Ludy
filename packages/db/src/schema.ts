@@ -3634,6 +3634,9 @@ export type ProjectsRoadmapSignalTable = Refine<
 export const PROJECT_TRIAGE_SOURCE_TYPES = ['roadmap.item', 'kernel.conversation', 'meetings.meeting', 'manual', 'projects.intake_form'] as const;
 export type ProjectTriageSourceType = (typeof PROJECT_TRIAGE_SOURCE_TYPES)[number];
 
+export const PROJECT_TRIAGE_SOURCE_CHANNELS = ['zalo', 'messenger', 'email', 'whatsapp', 'portal', 'manual', 'other'] as const;
+export type ProjectTriageSourceChannel = (typeof PROJECT_TRIAGE_SOURCE_CHANNELS)[number];
+
 export const PROJECT_TRIAGE_STATUSES = ['pending', 'snoozed', 'accepted', 'merged', 'declined'] as const;
 export type ProjectTriageStatus = (typeof PROJECT_TRIAGE_STATUSES)[number];
 
@@ -3806,6 +3809,7 @@ export type ProjectsProjectTriageItemTable = Refine<
   G.ProjectsProjectTriageItemTable,
   {
     source_type: ProjectTriageSourceType;
+    source_channel: Generated<ProjectTriageSourceChannel>;
     status: Generated<ProjectTriageStatus>;
     priority: Generated<ProjectTriagePriority>;
   }

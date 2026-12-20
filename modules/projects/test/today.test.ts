@@ -1084,4 +1084,85 @@ describe('projects.today pure projection (#2596)', () => {
     });
     expect(viewerItems).toEqual([]);
   });
+
+  it('emits projects.triageReadyToNotify for owners/admins/triagers/assignees and suppresses for unrelated members and viewers (#10805)', () => {
+    const triRow = (overrides: {
+      triageItemId: string;
+      projectId?: string;
+      ownerUserId?: string | null;
+      triagedBy?: string | null;
+      assigneeHolderUserId?: string | null;
+    }) => ({
+      triageItemId: overrides.triageItemId,
+      projectId: overrides.projectId ?? PROJECT_ID,
+      ownerUserId: overrides.ownerUserId ?? OTHER,
+      triagedBy: overrides.triagedBy ?? null,
+      assigneeHolderUserId: overrides.assigneeHolderUserId ?? null,
+    });
+
+    // Member who triaged one item and was assigned another (plus duplicate id and an out-of-scope item) sees count = 2.
+    const memberScoped = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      triageNotifyRows: [
+        triRow({ triageItemId: taskId(951), triagedBy: ME }),
+        triRow({ triageItemId: taskId(951), triagedBy: ME }),
+        triRow({ triageItemId: taskId(952), assigneeHolderUserId: ME }),
+        triRow({ triageItemId: taskId(953), ownerUserId: OTHER, triagedBy: OTHER, assigneeHolderUserId: OTHER }),
+      ],
+    });
+    expect(zTodayItems.safeParse(memberScoped).success).toBe(true);
+    expect(memberScoped).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'triage-ready-to-notify',
+        title: { key: 'projects.triageReadyToNotify', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?tab=triage&notify=pending',
+      },
+    ]);
+
+    // Org admin sees all visible ready-to-notify rows.
+    const adminItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      triageNotifyRows: [
+        triRow({ triageItemId: taskId(954), ownerUserId: OTHER }),
+        triRow({ triageItemId: taskId(955), projectId: PROJECT_2, ownerUserId: ME }),
+      ],
+    });
+    expect(adminItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'triage-ready-to-notify',
+        title: { key: 'projects.triageReadyToNotify', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?tab=triage&notify=pending',
+      },
+    ]);
+
+    // Unrelated ordinary member and viewer receive zero alerts.
+    expect(
+      projectsTodayItemsOf([], {
+        userId: ME,
+        role: 'member',
+        now: NOW,
+        triageNotifyRows: [triRow({ triageItemId: taskId(956), ownerUserId: OTHER, triagedBy: OTHER })],
+      }),
+    ).toEqual([]);
+    expect(
+      projectsTodayItemsOf([], {
+        userId: ME,
+        role: 'viewer',
+        now: NOW,
+        triageNotifyRows: [triRow({ triageItemId: taskId(957), ownerUserId: ME, triagedBy: ME, assigneeHolderUserId: ME })],
+      }),
+    ).toEqual([]);
+  });
 });
