@@ -610,7 +610,7 @@ export function TodoSourceBadge({ sourceNote, slug }: { sourceNote: TodoSourceNo
         data-testid="todo-source-note"
         aria-label={t('openSourceNote', { title: sourceNote.title ?? '' })}
         className={cn(
-          'inline-flex min-w-0 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+          'inline-flex min-w-6 max-md:min-w-11 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
           PHONE_TARGET,
         )}
       >
@@ -638,7 +638,7 @@ export function TodoSourceDetail({ sourceNote, slug }: { sourceNote: TodoSourceN
           params={{ slug }}
           search={{ note: sourceNote.id }}
           data-testid="todo-detail-source-note"
-          className={cn('inline-flex min-w-0 max-w-full items-center min-h-6 text-link hover:underline', PHONE_TARGET)}
+          className={cn('inline-flex min-w-6 max-md:min-w-11 max-w-full items-center min-h-6 text-link hover:underline', PHONE_TARGET)}
         >
           <span className="truncate">{sourceNote.title ?? ''}</span>
         </Link>
@@ -694,7 +694,7 @@ export function TaskRow({
       <Link
         to="/$slug/tasks/$id"
         params={{ slug, id: task.id }}
-        className={cn('inline-flex min-w-0 max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
+        className={cn('inline-flex min-w-[min(10rem,100%)] max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
       >
         <span className="truncate">{taskTitleText(task)}</span>
       </Link>
@@ -704,7 +704,7 @@ export function TaskRow({
           params={{ slug, id: task.project.id }}
           data-testid="my-work-task-project"
           className={cn(
-            'inline-flex min-w-0 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            'inline-flex min-w-6 max-md:min-w-11 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
             PHONE_TARGET,
           )}
         >
@@ -801,7 +801,7 @@ export function TaskTableRow({
           <Link
             to="/$slug/tasks/$id"
             params={{ slug, id: task.id }}
-            className={cn('inline-flex min-w-0 max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
+            className={cn('inline-flex min-w-[min(10rem,100%)] max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
           >
             <span className="truncate">{taskTitleText(task)}</span>
           </Link>
@@ -811,7 +811,7 @@ export function TaskTableRow({
               params={{ slug, id: task.project.id }}
               data-testid="my-work-task-project"
               className={cn(
-                'inline-flex min-w-0 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'inline-flex min-w-6 max-md:min-w-11 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 PHONE_TARGET,
               )}
             >

@@ -116,10 +116,15 @@ function extractAnchor(html: string, href: string): { classes: string[]; innerHt
   };
 }
 
-function assertTouchTargetLink(html: string, href: string, expectedText: string) {
+function assertTouchTargetLink(
+  html: string,
+  href: string,
+  expectedText: string,
+  expectedMinWidthClass: string,
+) {
   const { classes, innerHtml } = extractAnchor(html, href);
   expect(classes).toContain('inline-flex');
-  expect(classes).toContain('min-w-0');
+  expect(classes).toContain(expectedMinWidthClass);
   expect(classes).toContain('max-w-full');
   expect(classes).toContain('items-center');
   expect(classes).toContain('min-h-6');
@@ -177,8 +182,8 @@ describe('My Work link touch-target sizing (#10927)', () => {
       </ul>,
     );
 
-    assertTouchTargetLink(html, '/demo/tasks/task-1', sampleTask.title);
-    assertTouchTargetLink(html, '/demo/projects/proj-1', sampleTask.project!.name);
+    assertTouchTargetLink(html, '/demo/tasks/task-1', sampleTask.title, 'min-w-[min(10rem,100%)]');
+    assertTouchTargetLink(html, '/demo/projects/proj-1', sampleTask.project!.name, 'min-w-6');
     expect(html).toContain('data-testid="my-work-task-project"');
   });
 
@@ -195,16 +200,16 @@ describe('My Work link touch-target sizing (#10927)', () => {
       </div>,
     );
 
-    assertTouchTargetLink(html, '/demo/tasks/task-1', sampleTask.title);
-    assertTouchTargetLink(html, '/demo/projects/proj-1', sampleTask.project!.name);
+    assertTouchTargetLink(html, '/demo/tasks/task-1', sampleTask.title, 'min-w-[min(10rem,100%)]');
+    assertTouchTargetLink(html, '/demo/projects/proj-1', sampleTask.project!.name, 'min-w-6');
     expect(html).toContain('data-testid="my-work-task-project"');
   });
 
   it('applies min-h-6, PHONE_TARGET, and inner truncate span to source note links', () => {
     const badgeHtml = renderWithProviders(<TodoSourceBadge sourceNote={sampleSourceNote} slug="demo" />);
-    assertTouchTargetLink(badgeHtml, '/demo/notes', sampleSourceNote.title!);
+    assertTouchTargetLink(badgeHtml, '/demo/notes', sampleSourceNote.title!, 'min-w-6');
 
     const detailHtml = renderWithProviders(<TodoSourceDetail sourceNote={sampleSourceNote} slug="demo" />);
-    assertTouchTargetLink(detailHtml, '/demo/notes', sampleSourceNote.title!);
+    assertTouchTargetLink(detailHtml, '/demo/notes', sampleSourceNote.title!, 'min-w-6');
   });
 });
