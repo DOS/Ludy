@@ -473,11 +473,11 @@ function buildActionCapabilityMap(
       if (b.canManage && b.billingReadyToPropose) {
         entry.proposeBillingMilestoneIds.add(b.milestoneId);
       }
-      if (b.billingProposalId !== null) {
+      if (b.billingProposalId !== null && b.billingStatus === 'invoice_proposed') {
         entry.approvalQueueMilestoneIds.add(b.milestoneId);
       }
     }
-    if (b.billingProposalId !== null) {
+    if (b.billingProposalId !== null && b.billingStatus === 'invoice_proposed') {
       entry.hasApprovalQueueProposal = true;
     }
     if (b.canManage && (!b.milestoneMaterialized || !b.nextMilestoneMaterialized)) {
@@ -660,7 +660,7 @@ export function buildDeterministicRetainerMonthEndBrief(
             : `${projectLabel} has ${formatPrimaryDecimal(b.amount, language)} ${b.currency} ready for invoice draft approval.`,
         canExecute: true,
       });
-    } else if (b.billingProposalId !== null) {
+    } else if (b.billingProposalId !== null && b.billingStatus === 'invoice_proposed') {
       pushAction({
         kind: 'review_approval_queue',
         projectId: b.projectId,

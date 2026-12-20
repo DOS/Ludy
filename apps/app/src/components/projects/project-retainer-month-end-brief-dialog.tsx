@@ -434,7 +434,22 @@ function ProjectRetainerMonthEndBriefDialogContent({
           className="flex-1 space-y-4 overflow-y-auto px-5 py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {fetchMutation.isPending && !brief && <ListSkeleton rows={4} />}
-          {loadError && <ErrorText>{loadError}</ErrorText>}
+          {loadError && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ErrorText>{loadError}</ErrorText>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 md:min-h-9"
+                disabled={fetchMutation.isPending}
+                onClick={handleRefresh}
+                data-testid="retainer-brief-retry-btn"
+              >
+                {t('refreshBtn')}
+              </Button>
+            </div>
+          )}
           {actionError && <ErrorText>{actionError}</ErrorText>}
 
           {actionFeedback && (
@@ -652,7 +667,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
                               params={{ slug, id: act.projectId }}
                               onClick={() => {
                                 if (act.kind === 'review_approval_queue') {
-                                  setPendingProjectView(act.projectId, 'billing');
+                                  setPendingProjectView(act.projectId, 'automations');
                                 }
                                 onOpenChange(false);
                               }}
@@ -791,7 +806,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
                             to="/$slug/projects/$id"
                             params={{ slug, id: item.projectId }}
                             onClick={() => {
-                              setPendingProjectView(item.projectId, 'billing');
+                              setPendingProjectView(item.projectId, 'automations');
                               onOpenChange(false);
                             }}
                             className="font-semibold text-foreground underline-offset-2 hover:underline"

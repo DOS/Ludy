@@ -1396,7 +1396,7 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
         amount: row.feeAmount ?? '0',
         dueOn: row.billingDueOn ?? row.endOn,
         billingStatus: row.billingStatus,
-        billingProposalId: row.billingProposalId,
+        billingProposalId: row.billingStatus === 'invoice_proposed' ? row.billingProposalId : null,
         billingReadyToPropose: row.billingReadyToPropose,
         milestoneMaterialized: row.milestoneMaterialized,
         nextMilestoneMaterialized: row.nextMilestoneMaterialized,

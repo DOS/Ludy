@@ -221,11 +221,16 @@ describe('project-retainer-month-end-brief-ai (Wave 35D Slice 3)', () => {
       record: async () => {},
     };
     const reader = {
-      projectRetainerMonthEndBrief: async () =>
-        metered('projects.retainer_month_end_brief', async () => {
+      projectRetainerMonthEndBrief: async () => {
+        const res = await metered('projects.retainer_month_end_brief', async () => {
           calls += 1;
-          return makeAiOut();
-        }),
+          return {
+            output: makeAiOut(),
+            usage: { inputTokens: 100, outputTokens: 50 },
+          };
+        });
+        return res.output;
+      },
     };
     const ai = projectRetainerMonthEndBriefAi(reader, new DraftBudget(), cache);
     const src = makeSource();
