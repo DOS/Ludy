@@ -200,7 +200,7 @@ export function ProjectPortalCsatPanel({
           queryClient,
           [
             orpc.projects.portal.csat.list.queryOptions({ input: { projectId, portalLinkId } }).queryKey,
-            orpc.projects.today.key(),
+            orpc.today.key(),
           ],
           ctx,
         );
@@ -231,8 +231,14 @@ export function ProjectPortalCsatPanel({
 
   const handleResolve = (item: ProjectPortalCsatItem, status: ProjectPortalCsatResolveStatus) => {
     if (!canManage || resolvingIdsRef.current.has(item.id)) return;
-    const rawDraft = noteDrafts[item.id] ?? item.recoveryNote ?? '';
+    const hasDraft = item.id in noteDrafts;
+    const rawDraft = hasDraft ? (noteDrafts[item.id] ?? '') : (item.recoveryNote ?? '');
     const trimmedNote = rawDraft.trim();
+    const recoveryNotePayload = trimmedNote
+      ? { recoveryNote: trimmedNote }
+      : hasDraft && item.recoveryNote
+        ? { recoveryNote: null }
+        : {};
     resolvingIdsRef.current.add(item.id);
     setResolvingIds((prev) => new Set(prev).add(item.id));
     resolveMutation.mutate({
@@ -240,7 +246,7 @@ export function ProjectPortalCsatPanel({
       ratingId: item.id,
       status,
       idempotencyKey: crypto.randomUUID(),
-      ...(trimmedNote ? { recoveryNote: trimmedNote } : {}),
+      ...recoveryNotePayload,
     });
   };
 

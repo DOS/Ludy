@@ -680,6 +680,33 @@ describe('Wave 35A Slice 2: Public Portal opt-in cards (VietQR, Retainer, CSAT)'
     expect(historyTable?.textContent).toContain('2026-11');
 
     await mounted.unmount();
+
+    // Pre-created future cycle must not replace the active cycle as "current".
+    const withFutureCycle = makeRetainerStatement({
+      cycles: [
+        {
+          milestoneId: '00000000-0000-4000-8000-000000000299',
+          name: 'Tháng 01/2099',
+          periodKey: '2099-01',
+          startOn: '2099-01-01',
+          endOn: '2099-01-31',
+          hoursCap: '40.00',
+          carryInHours: '0.00',
+          effectiveCapHours: '40.00',
+          billableMinutes: 0,
+          usedBillableHours: '0.00',
+          remainingHours: '40.00',
+          overageHours: '0.00',
+          burnPct: '0.0',
+          burnStatus: 'healthy',
+          billingStatus: 'none',
+        },
+        ...statement.cycles,
+      ],
+    });
+    const futureHtml = renderSsr('vi', <PortalRetainerStatementCard retainerStatement={withFutureCycle} />);
+    expect(futureHtml).toContain('38.00 giờ');
+    expect(futureHtml).toContain('45.00 giờ');
   });
 
   it('supports keyboard 1-5 star radiogroup, gates testimonial consent to rating >= 4, and submits read-only CSAT', async () => {
@@ -924,6 +951,40 @@ describe('Wave 35A Slice 2: Internal Portal Settings & CSAT Recovery Panel', () 
     ]);
 
     await mounted.unmount();
+
+    // Clearing an existing recoveryNote explicitly sends recoveryNote: null.
+    rpcControls.csatResolveCalls.length = 0;
+    const clearMounted = mountNode(
+      <ProjectPortalCsatPanel
+        projectId={PROJECT_1}
+        portalLinkId={LINK_1}
+        canManageLink={true}
+        initialData={makeAdminCsatData({
+          ratings: [
+            makeAdminCsatItem({
+              recoveryStatus: 'acknowledged',
+              recoveryNote: 'Ghi chú cũ cần xóa',
+            }),
+          ],
+        })}
+      />,
+    );
+    await act(async () => {
+      setInputValue(findByTestId(clearMounted.container, `portal-csat-recovery-note-input-${CSAT_1}`)!, '   ');
+    });
+    await act(async () => {
+      clickNode(findByTestId(clearMounted.container, `portal-csat-resolve-btn-${CSAT_1}`)!);
+    });
+    expect(rpcControls.csatResolveCalls).toEqual([
+      {
+        projectId: PROJECT_1,
+        ratingId: CSAT_1,
+        status: 'resolved',
+        idempotencyKey: expect.any(String),
+        recoveryNote: null,
+      },
+    ]);
+    await clearMounted.unmount();
 
     // Non-manager view hides action buttons and shows read-only hint.
     const readOnlyHtml = renderSsr(

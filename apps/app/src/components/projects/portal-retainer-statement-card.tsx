@@ -6,9 +6,10 @@
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Decimal, money } from '@ludy/l10n-vn';
-import type {
-  ProjectPortalPublicRetainerCycle,
-  ProjectPortalPublicRetainerStatement,
+import {
+  vietnamToday,
+  type ProjectPortalPublicRetainerCycle,
+  type ProjectPortalPublicRetainerStatement,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -75,8 +76,21 @@ export function PortalRetainerStatementCard({
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyRegionId = useId();
 
-  const currentCycle = retainerStatement.cycles[0] ?? null;
-  const pastCycles = retainerStatement.cycles.slice(1);
+  const todayVn = vietnamToday(new Date());
+  const currentCycle =
+    retainerStatement.cycles.find(
+      (cycle) =>
+        cycle.startOn !== null &&
+        cycle.endOn !== null &&
+        cycle.startOn <= todayVn &&
+        cycle.endOn >= todayVn,
+    ) ??
+    retainerStatement.cycles.find((cycle) => cycle.startOn !== null && cycle.startOn <= todayVn) ??
+    retainerStatement.cycles[0] ??
+    null;
+  const pastCycles = currentCycle
+    ? retainerStatement.cycles.filter((cycle) => cycle.milestoneId !== currentCycle.milestoneId)
+    : [];
 
   const rolloverText =
     retainerStatement.rolloverMode === 'carry_unused'
