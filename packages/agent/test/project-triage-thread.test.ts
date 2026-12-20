@@ -205,7 +205,7 @@ describe('Wave 35B Slice 3: @Vy Thread-to-Task Extractor (#10908)', () => {
 
     const budget = await extractTriageTaskFromThread(input, {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budget.aiState).toBe('budget');
@@ -347,7 +347,7 @@ describe('Wave 35B Slice 3: @Vy Client Resolution Reply Drafter (#10908)', () =>
 
     const budget = await draftClientResolutionReply(makeResolutionInput(), {
       generate: async () => {
-        throw new AiBudgetExhaustedError('projects');
+        throw new AiBudgetExhaustedError('module', null);
       },
     });
     expect(budget.aiState).toBe('budget');

@@ -1916,7 +1916,7 @@ export function ProjectTriagePanel({
           orgSlug={orgSlug}
           triageItem={resolutionDraftItem}
           mode="triage-panel"
-          canWrite={canWrite && !archivedProjectIds.has(resolutionDraftItem.projectId)}
+          canWrite={projects.some((p) => p.id === resolutionDraftItem.projectId && p.canWrite)}
           onMarkedNotified={() => {
             setLoadedMore(null);
             invalidateTriageQueries();

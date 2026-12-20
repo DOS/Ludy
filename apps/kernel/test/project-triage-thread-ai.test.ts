@@ -44,7 +44,8 @@ function makeExtractSource(
     messages: [
       {
         direction: 'in',
-        at: '2026-12-20T09:00:00.000Z',
+        authorKind: 'contact',
+        sentAt: '2026-12-20T09:00:00.000Z',
         body: 'Shop kiem tra giup em don hang Q4 bi giao cham.',
       },
     ],
@@ -86,7 +87,8 @@ function makeResolutionSource(
     recentMessages: [
       {
         direction: 'in',
-        at: '2026-12-20T09:00:00.000Z',
+        authorKind: 'contact',
+        sentAt: '2026-12-20T09:00:00.000Z',
         body: 'Khi nao ben em giao hang vay shop?',
       },
     ],
@@ -163,6 +165,7 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
       return {
         aiState: 'used',
         usedAi: true,
+        tainted: true,
         title: 'Xu ly giao hang Q4',
         description: 'Khach hoi tien do giao don Q4.',
         priority: 'high',
@@ -172,6 +175,7 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
         suggestedAssigneeLabel: null,
         suggestedSlaHours: 8,
         confidenceNote: 'Tin nhan neu ro don Q4.',
+        humanApprovalRequired: true,
       };
     });
     const ai = projectTriageThreadAi({ extractFromThread }, budget);
@@ -196,10 +200,11 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
       {
         extractFromThread: async () => {
           calls += 1;
-          if (calls === 1) throw new AiBudgetExhaustedError('projects.triage_assist');
+          if (calls === 1) throw new AiBudgetExhaustedError('module', null);
           return {
             aiState: 'used',
             usedAi: true,
+            tainted: true,
             title: 'Retry succeeded after refund',
             description: 'Desc',
             priority: 'medium',
@@ -209,6 +214,7 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
             suggestedAssigneeLabel: null,
             suggestedSlaHours: null,
             confidenceNote: 'OK',
+            humanApprovalRequired: true,
           };
         },
       },
@@ -317,9 +323,11 @@ describe('project-triage-thread-ai kernel orchestrator (#10908)', () => {
         draftResolutionReply: async () => ({
           aiState: 'used',
           usedAi: true,
+          tainted: true,
           subject: null,
           body: 'Chao chi Lan, don hang Q4 da duoc xep lich giao chieu nay a.',
           truncated: false,
+          humanApprovalRequired: true,
         }),
       },
       new DraftBudget(),
