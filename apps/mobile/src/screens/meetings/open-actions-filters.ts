@@ -64,9 +64,9 @@ export type OpenActionsListEntry =
 
 export { normalizeOpenActionsSearchQuery };
 
-const CONTACT_EMAIL_RE = /[^\s@]+@[^\s@.]+\.[^\s@]+/;
 const CONTACT_URL_RE = /(?:https?:\/\/|\b(?:www\.|mailto:|tel:))/i;
-const FORMAT_CHAR_RE = /\p{Cf}+/gu;
+const INVISIBLE_FORMAT_RE = /[\u00AD\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]+/gu;
+const ALL_FORMAT_RE = /\p{Cf}+/gu;
 const SINGLE_LINE_WS_RE = /[\p{Cc}\p{Zl}\p{Zp}\u2028\u2029\s]+/gu;
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_RE =
@@ -108,13 +108,44 @@ function flattenSingleLine(value: unknown): string {
   if (wellFormed === '') return '';
   return wellFormed
     .replaceAll('\u0000', '')
-    .replace(FORMAT_CHAR_RE, '')
+    .replace(INVISIBLE_FORMAT_RE, '')
     .replace(SINGLE_LINE_WS_RE, ' ')
     .trim();
 }
 
 function normalizeIdentifier(value: unknown): string {
   return flattenSingleLine(value).toLowerCase();
+}
+
+function isEmailTokenChar(ch: string): boolean {
+  return ch !== '' && ch !== '@' && ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r';
+}
+
+function hasEmailAddress(text: string): boolean {
+  let cursor = 0;
+  while (cursor < text.length) {
+    const at = text.indexOf('@', cursor);
+    if (at === -1) return false;
+    const hasLocal = at > 0 && isEmailTokenChar(text[at - 1] ?? '');
+    let i = at + 1;
+    let domainLabelLen = 0;
+    let sawDot = false;
+    let afterDotLen = 0;
+    while (i < text.length && isEmailTokenChar(text[i] ?? '')) {
+      const ch = text[i] ?? '';
+      if (ch === '.') {
+        if (domainLabelLen > 0) sawDot = true;
+      } else if (sawDot) {
+        afterDotLen += 1;
+      } else {
+        domainLabelLen += 1;
+      }
+      i += 1;
+    }
+    if (hasLocal && sawDot && afterDotLen > 0) return true;
+    cursor = i > at + 1 ? i : at + 1;
+  }
+  return false;
 }
 
 function hasPhoneNumber(text: string): boolean {
@@ -137,14 +168,22 @@ function hasPhoneNumber(text: string): boolean {
 }
 
 function containsContactOrUrl(text: string): boolean {
-  return CONTACT_EMAIL_RE.test(text) || CONTACT_URL_RE.test(text) || hasPhoneNumber(text);
+  return hasEmailAddress(text) || CONTACT_URL_RE.test(text) || hasPhoneNumber(text);
 }
 
 function cleanChecklistOwner(value: unknown): string | null {
   const text = flattenSingleLine(value);
   if (text === '') return null;
-  const nfkc = flattenSingleLine(text.normalize('NFKC'));
-  if (nfkc === '' || containsContactOrUrl(text) || containsContactOrUrl(nfkc)) return null;
+  const rawProbe = text.replace(ALL_FORMAT_RE, '').trim();
+  const nfkcProbe = flattenSingleLine(text.normalize('NFKC')).replace(ALL_FORMAT_RE, '').trim();
+  if (
+    rawProbe === '' ||
+    nfkcProbe === '' ||
+    containsContactOrUrl(rawProbe) ||
+    containsContactOrUrl(nfkcProbe)
+  ) {
+    return null;
+  }
   return text;
 }
 
@@ -437,17 +476,10 @@ function formatChecklistRowLine(
 }
 
 function filterChecklistCandidateRows(rows: readonly OpenActionItemRow[]): OpenActionItemRow[] {
-  if (!Array.isArray(rows)) return [];
-  const seenIds = new Set<string>();
+  const uniqueRows = dedupeValidRows(rows);
   const out: OpenActionItemRow[] = [];
-  for (const row of rows) {
-    if (!isObjectRow(row)) continue;
+  for (const row of uniqueRows) {
     if (flattenSingleLine(row.title) === '') continue;
-    const id = normalizeIdentifier(row.id);
-    if (id !== '') {
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-    }
     out.push(row);
   }
   return out;
@@ -513,6 +545,7 @@ export function formatOpenActionsChecklistForShare(input: {
     }
   } else {
     const groups = groupOpenActionsByOwner(candidates, unassignedLabel);
+    const mergedSections = new Map<string, { label: string; lines: string[] }>();
     for (const group of groups) {
       const groupLines: string[] = [];
       for (const row of group.rows) {
@@ -527,8 +560,17 @@ export function formatOpenActionsChecklistForShare(input: {
       }
       if (groupLines.length === 0) continue;
       const safeLabel = cleanChecklistOwner(group.label) ?? unassignedLabel;
-      bodyLines.push('', safeLabel, ...groupLines);
-      emittedCount += groupLines.length;
+      const sectionKey = safeLabel.normalize('NFC').toLowerCase();
+      const existing = mergedSections.get(sectionKey);
+      if (existing) {
+        existing.lines.push(...groupLines);
+      } else {
+        mergedSections.set(sectionKey, { label: safeLabel, lines: groupLines });
+      }
+    }
+    for (const section of mergedSections.values()) {
+      bodyLines.push('', section.label, ...section.lines);
+      emittedCount += section.lines.length;
     }
   }
 

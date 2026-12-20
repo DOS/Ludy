@@ -51,9 +51,9 @@ function makeRow(overrides: Partial<OpenActionItemRow> = {}): OpenActionItemRow 
 }
 
 describe('open-actions-filters hardening (#10632)', () => {
-  it('scrubs lone UTF-16 surrogates, Unicode line/paragraph separators, and bidi chars while keeping valid emoji', () => {
+  it('scrubs lone UTF-16 surrogates, Unicode line/paragraph separators, and bidi chars while keeping valid and ZWJ emoji', () => {
     const row = makeRow({
-      title: 'Gửi\u2028báo\u2029giá\uD83D \uDC00 cho\u202E khách 😀',
+      title: 'Gửi\u2028báo\u2029giá\uD83D \uDC00 cho\u202E khách 😀 👨‍👩‍👧',
       meetingTitle: 'Họp\u2028đầu\u2029tuần\uD83D',
       who: 'L\u202Ean\u200B',
       assigneeSeat: null,
@@ -71,7 +71,9 @@ describe('open-actions-filters hardening (#10632)', () => {
     expect(checklist).not.toContain('\u202E');
     expect(checklist).not.toContain('\u200B');
     expect(checklist).not.toContain('\uD83D ');
-    expect(checklist).toContain('- [ ] Gửi báo giá cho khách 😀 (Lan | Hạn: 18/12/2026 | Họp đầu tuần)');
+    expect(checklist).toContain(
+      '- [ ] Gửi báo giá cho khách 😀 👨‍👩‍👧 (Lan | Hạn: 18/12/2026 | Họp đầu tuần)',
+    );
   });
 
   it('scrubs NFKC full-width contacts, bidi-obfuscated contacts, and URLs from checklist owner labels', () => {
@@ -80,6 +82,7 @@ describe('open-actions-filters hardening (#10632)', () => {
       '＋８４ ９０１ ２３４ ５６７',
       'ｌａｎ＠ｅｘａｍｐｌｅ．ｃｏｍ',
       'lan\u200B@example.com',
+      'lan\u200D@example.com',
       '090\u200B123\u200B4567',
       'https://zalo.me/secret',
       'HTTP://evil.example/path',
@@ -130,6 +133,46 @@ describe('open-actions-filters hardening (#10632)', () => {
     });
     expect(safeChecklist).toContain('(Hotel: Minh |');
     expect(safeChecklist).toContain('(Nhóm 2 |');
+
+    // Linear-time (zero ReDoS) email scan on large malformed owner string without a dot
+    const adversarialOwner = `${'a'.repeat(30000)}@${'b'.repeat(30000)}`;
+    const t0 = performance.now();
+    const res = formatOpenActionsChecklistForShare({
+      rows: [makeRow({ id: ITEM_1, who: adversarialOwner, whoUserId: null, assigneeSeat: null })],
+      groupBy: 'flat',
+      locale: 'vi',
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(res).toContain(adversarialOwner);
+    expect(elapsedMs).toBeLessThan(250);
+
+    // Owner-mode share merges contact-scrubbed owner groups with unassigned rows into one heading
+    const mergedOwnerShare = formatOpenActionsChecklistForShare({
+      rows: [
+        makeRow({
+          id: ITEM_1,
+          title: 'Gọi lại khách A',
+          who: '０９０１２３４５６７',
+          whoUserId: null,
+          assigneeSeat: null,
+          assigned: false,
+        }),
+        makeRow({
+          id: ITEM_2,
+          title: 'Kiểm tra kho B',
+          who: '',
+          whoUserId: null,
+          assigneeSeat: null,
+          assigned: false,
+        }),
+      ],
+      groupBy: 'owner',
+      locale: 'vi',
+    });
+    expect(mergedOwnerShare).not.toBeNull();
+    expect(mergedOwnerShare?.match(/\n\nChưa giao\n/g)).toHaveLength(1);
+    expect(mergedOwnerShare).toContain('Gọi lại khách A');
+    expect(mergedOwnerShare).toContain('Kiểm tra kho B');
   });
 
   it('normalizes NFD/NFC Vietnamese text, case, and control/bidi chars in countOpenActionsSearchWords', () => {
@@ -138,9 +181,10 @@ describe('open-actions-filters hardening (#10632)', () => {
     expect(countOpenActionsSearchWords('\u200B\u202E\u0000\u2028\u2029   ')).toBe(0);
     expect(countOpenActionsSearchWords(null)).toBe(0);
 
-    // Words beyond OPEN_ACTIONS_SEARCH_MAX (200 chars) align with normalizeOpenActionsSearchQuery truncation
-    const longPrefix = `${'a'.repeat(198)} `;
-    expect(countOpenActionsSearchWords(`${longPrefix}extra1 extra2 extra3`)).toBe(1);
+    // Words beyond OPEN_ACTIONS_SEARCH_MAX (200 code units) align with normalizeOpenActionsSearchQuery truncation
+    expect(countOpenActionsSearchWords(`${'a'.repeat(199)} extra1 extra2 extra3`)).toBe(1);
+    // 198 'a' + ' ' + 'e' fits in 200 code units, producing 2 tokens while ignoring later words
+    expect(countOpenActionsSearchWords(`${'a'.repeat(198)} extra1 extra2 extra3`)).toBe(2);
   });
 
   it('ignores blank or whitespace-only entity filter IDs in hasActiveOpenActionsQueryFilters', () => {
@@ -313,6 +357,7 @@ describe('open-actions-filters hardening (#10632)', () => {
     ).toBeNull();
 
     const rows = [
+      makeRow({ id: '   ', title: 'Missing id should be skipped' }),
       makeRow({ id: ITEM_1, title: '  \u200B\u2028  ', meetingId: MEETING_1 }),
       makeRow({
         id: ITEM_2,
@@ -351,6 +396,7 @@ describe('open-actions-filters hardening (#10632)', () => {
     const flatVi = formatOpenActionsChecklistForShare({ rows, groupBy: 'flat', locale: 'vi' });
     expect(flatVi).not.toBeNull();
     expect(flatVi).toContain('Danh sách việc mở (3)');
+    expect(flatVi).not.toContain('Missing id should be skipped');
     expect(flatVi).not.toContain('- [ ]  ');
     expect(flatVi).not.toContain('Duplicate row should be deduped');
     expect(flatVi).not.toContain('31/02/2026');
