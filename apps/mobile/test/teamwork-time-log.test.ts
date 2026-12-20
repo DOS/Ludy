@@ -1161,7 +1161,11 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
 
     const clampedClient = makeClient({
       stopTime: vi.fn(async () => ({
-        entry: makeEntry({ durationMinutes: PROJECT_TIME_DURATION_MAX }),
+        entry: makeEntry({
+          startedAt: '2026-12-01T02:00:00.000Z',
+          endedAt: '2026-12-20T03:30:00.000Z',
+          durationMinutes: PROJECT_TIME_DURATION_MAX,
+        }),
         clampedToMax: true,
       })),
     });

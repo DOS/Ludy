@@ -516,7 +516,7 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
     // 1. Verified signed currency (+15.000.000 VND and +15000000 VND) stays source:'ai' instead of false-positive phone leak_refused.
     for (const formatted of ['+15.000.000 VND', '+15000000 VND']) {
       const { meter } = makeMeter();
-      const res = await withAiScope(meter, () =>
+      const res = await withAiScope({ orgId: 'org-1', meter }, () =>
         draftProjectEsignHandoff(posAddendum, {
           generate: async () => ({
             output: {
