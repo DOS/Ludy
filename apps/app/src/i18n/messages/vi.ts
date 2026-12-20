@@ -55547,9 +55547,9 @@ export const vi = {
     effectiveOngoing: 'Đang hiện hành',
     vatTransitionHeading: 'Mốc chuyển tiếp ngưỡng thanh toán không tiền mặt 01/07/2025',
     vatTransitionPost20250701:
-      'Từ 01/07/2025, ngưỡng thanh toán không dùng tiền mặt giảm từ 20.000.000 đ xuống 5.000.000 đ (đã gồm thuế GTGT) theo Luật Thuế GTGT 48/2024/QH15 Điều 14 và Nghị định 181/2025/NĐ-CP Điều 26.',
+      'Từ 01/07/2025, ngưỡng không tiền mặt giảm từ 20 triệu xuống 5 triệu đồng theo Luật GTGT 48/2024 và NĐ 181/2025.',
     vatTransitionPre20250701:
-      'Trước 01/07/2025, áp dụng ngưỡng 20.000.000 đ (đã gồm thuế GTGT) theo Thông tư 219/2013/TT-BTC Điều 15. Từ 01/07/2025 trở đi, ngưỡng mới là 5.000.000 đ.',
+      'Trước 01/07/2025 áp dụng ngưỡng 20 triệu đồng theo TT 219/2013 Điều 15; từ 01/07/2025 giảm xuống 5 triệu đồng.',
     amendmentHeading: 'Ghi chú sửa đổi, thay thế',
     activeReplacementHeading: 'Văn bản thay thế hoặc sửa đổi đang có hiệu lực',
     activePredecessorHeading: 'Văn bản áp dụng tại ngày chứng từ này',
@@ -55567,11 +55567,12 @@ export const vi = {
   supplierRisk: {
     title: 'Rủi ro nhà cung cấp và tách nhỏ hóa đơn 5 triệu',
     subtitle:
-      'Quét 4 nhóm rủi ro thanh tra thuế thường gặp: cụm hóa đơn 4-5 triệu trong 7 ngày, hóa đơn dịch vụ số tròn triệu thiếu hồ sơ, hóa đơn trả chậm quá hạn hoặc thiếu hợp đồng, và mã số thuế người bán rủi ro.',
+      'Quét 4 nhóm rủi ro thuế: cụm tách nhỏ 4-5 triệu, dịch vụ tròn triệu thiếu hồ sơ, công nợ trả chậm và MST rủi ro.',
     cleanBadge: 'Không phát hiện rủi ro',
     truncatedBadge: 'Quét chưa đủ',
     groupCleanBadge: 'An toàn',
     groupEmptyTruncated: 'Chưa thấy phát hiện trong phần đã quét; cần rà soát thêm do dữ liệu kỳ vượt giới hạn quét.',
+    groupCappedHidden: 'Có {count} cảnh báo thuộc nhóm này đang bị ẩn do vượt giới hạn hiển thị của kỳ.',
     findingCountBadge: '{count} cảnh báo',
     emptyTitle: 'Chưa có dữ liệu quét rủi ro nhà cung cấp',
     emptyBody: 'Chọn kỳ kế toán có phát sinh hóa đơn mua vào để kiểm tra 4 nhóm rủi ro nhà cung cấp.',
@@ -55615,35 +55616,35 @@ export const vi = {
       aiSource: 'Chỉ tổng hợp số lượng cảnh báo và tổng tiền thuế rủi ro, không gửi tên nhà cung cấp hay mã số thuế.',
       fallbackSource: 'Tóm tắt tự động từ bộ quy tắc kiểm soát (hoạt động đầy đủ ngay cả khi tắt AI).',
       fallbackClean:
-        'Kỳ {month} đã quét {scanned} chứng từ mua vào và chưa ghi nhận cảnh báo tách nhỏ hóa đơn 5 triệu, dịch vụ tròn triệu thiếu hồ sơ, công nợ trả chậm quá hạn hay mã số thuế rủi ro.',
+        'Kỳ {month} đã quét {scanned} chứng từ mua vào, chưa phát hiện cảnh báo rủi ro nhà cung cấp nào.',
       fallbackCleanTruncated:
-        'Kỳ {month} đã quét {scanned} chứng từ mua vào (dữ liệu vượt giới hạn quét) và chưa ghi nhận cảnh báo trong phần đã quét; nên kiểm tra bổ sung các chứng từ còn lại trước khi khóa kỳ.',
+        'Kỳ {month} đã quét {scanned} chứng từ (vượt giới hạn quét), chưa thấy cảnh báo trong phần đã quét; cần rà soát phần còn lại.',
       fallbackFindings:
-        'Kỳ {month} phát hiện {total} cảnh báo rủi ro nhà cung cấp ({high} mức cao) trên {docs} chứng từ với tổng ước tính rủi ro GTGT {vat} và TNDN {cit}. Nên ưu tiên xử lý các cảnh báo mức cao, bổ sung chứng từ chuyển khoản và hợp đồng trước khi khóa kỳ.',
+        'Kỳ {month}: {total} cảnh báo ({high} mức cao, {docs} chứng từ), rủi ro GTGT {vat} và TNDN {cit}. Cần xử lý mức cao trước khi khóa kỳ.',
     },
     groups: {
       split_5m_cluster: {
         title: '1. Cụm hóa đơn chia nhỏ 4-5 triệu trong 7 ngày',
         description:
-          'Từ 2 hóa đơn mua vào liên tiếp trong 7 ngày của cùng người bán, mỗi tờ từ 4 đến dưới 5 triệu đồng và cộng dồn từ 5 triệu trở lên nhưng chưa có chứng từ ngân hàng (áp dụng từ 01/07/2025).',
+          'Từ 2 hóa đơn 4 đến dưới 5 triệu cùng người bán trong 7 ngày, cộng dồn từ 5 triệu nhưng chưa chuyển khoản (từ 01/07/2025).',
         empty: 'Không phát hiện cụm hóa đơn nghi tách nhỏ dưới ngưỡng 5 triệu đồng trong kỳ này.',
       },
       round_service_undocumented: {
         title: '2. Hóa đơn dịch vụ số tròn triệu thiếu hồ sơ chứng minh',
         description:
-          'Hóa đơn chi phí dịch vụ có tổng tiền tròn triệu (từ 10 triệu/tờ hoặc từ 50 triệu/tháng mỗi nhà cung cấp) nhưng chưa đính kèm hợp đồng, biên bản nghiệm thu hoặc chứng từ chứng minh.',
+          'Hóa đơn dịch vụ tròn triệu (từ 10 triệu/tờ hoặc 50 triệu/tháng mỗi NCC) chưa có hợp đồng hoặc biên bản nghiệm thu.',
         empty: 'Không phát hiện hóa đơn dịch vụ số tròn triệu thiếu hồ sơ chứng minh trong kỳ này.',
       },
       deferred_5m_overdue_or_no_contract: {
         title: '3. Hóa đơn trả chậm từ ngưỡng quá hạn hoặc thiếu hợp đồng',
         description:
-          'Hóa đơn mua vào từ ngưỡng không dùng tiền mặt (5 triệu từ 01/07/2025; 20 triệu trước đó) đang treo công nợ quá hạn thanh toán chưa chuyển khoản đủ hoặc thiếu hợp đồng/đơn đặt hàng.',
+          'Hóa đơn trả chậm từ ngưỡng không tiền mặt (5 triệu từ 01/07/2025; 20 triệu trước đó) đã quá hạn hoặc thiếu hợp đồng.',
         empty: 'Tất cả hóa đơn trả chậm từ ngưỡng trong kỳ đều trong hạn và có đủ căn cứ hợp đồng.',
       },
       risky_seller_mst: {
         title: '4. Mã số thuế nhà cung cấp rủi ro',
         description:
-          'Hóa đơn mua vào của người bán có trạng thái mã số thuế ngừng hoạt động, tạm ngừng, bỏ địa chỉ kinh doanh hoặc không tìm thấy trên dữ liệu tra cứu.',
+          'Hóa đơn mua từ người bán có MST ngừng hoạt động, tạm ngừng, bỏ địa chỉ hoặc không tìm thấy.',
         empty: 'Chưa phát hiện hóa đơn nào từ nhà cung cấp có trạng thái mã số thuế rủi ro.',
       },
     },

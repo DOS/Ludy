@@ -110,7 +110,7 @@ function TaxRiskFindingLabel({ finding }: { finding: TaxRiskFindingContract }) {
   if (KNOWN_FINDING_CODES.has(finding.code)) {
     return (
       <>
-        {tCodes(finding.code as Parameters<typeof tCodes>[0], { count: String(finding.count) })}
+        {tCodes(finding.code as Exclude<Parameters<typeof tCodes>[0], 'generic'>, { count: String(finding.count) })}
       </>
     );
   }

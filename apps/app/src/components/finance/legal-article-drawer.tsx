@@ -46,7 +46,17 @@ export function isVatThresholdTransitionCitation(id: LegalCitationId): boolean {
 
 export function normalizeAsOfDate(asOfDate: string | null | undefined): string {
   const trimmed = asOfDate?.trim() ?? '';
-  if (ISO_DATE_RE.test(trimmed)) return trimmed;
+  if (ISO_DATE_RE.test(trimmed)) {
+    const [y, m, d] = trimmed.split('-').map(Number) as [number, number, number];
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    if (
+      probe.getUTCFullYear() === y &&
+      probe.getUTCMonth() === m - 1 &&
+      probe.getUTCDate() === d
+    ) {
+      return trimmed;
+    }
+  }
   return vietnamToday();
 }
 

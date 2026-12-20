@@ -143,6 +143,7 @@ describe('LegalCitationBadge & LegalArticleDrawer helpers (#10816)', () => {
 
 describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#10816)', () => {
   let harness: ReturnType<typeof createScopedDomHarness>;
+  let body: FakeDomNode;
 
   beforeEach(() => {
     sheetState.lastOpen = false;
@@ -151,7 +152,7 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
     sheetState.lastFinalFocus = undefined;
     sheetState.onOpenChange = null;
     harness = createScopedDomHarness();
-    harness.installScopedDom();
+    body = harness.installScopedDom();
   });
 
   afterEach(async () => {
@@ -180,8 +181,10 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
   });
 
   it('opens offline drawer on click, wires aria-controls & finalFocus, jumps to active replacement, and closes cleanly', async () => {
-    const container = new FakeDomNode('div');
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -241,6 +244,7 @@ describe('LegalCitationBadge & LegalArticleDrawer rendering and accessibility (#
     await act(async () => {
       root.unmount();
     });
+    harness.setMountedRoot(null);
   });
 
   it('renders English drawer content accurately for amended and pre-transition dates', () => {

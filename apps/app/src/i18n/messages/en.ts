@@ -55547,6 +55547,7 @@ export const en = {
     truncatedBadge: 'Partial scan',
     groupCleanBadge: 'Clean',
     groupEmptyTruncated: 'No findings in the scanned slice; review remaining period documents because the scan hit its row cap.',
+    groupCappedHidden: '{count} alert(s) in this group are hidden because the display cap was reached.',
     findingCountBadge: '{count} alerts',
     emptyTitle: 'No supplier risk scan data yet',
     emptyBody: 'Select an accounting period with purchase invoices to scan the 4 supplier risk groups.',

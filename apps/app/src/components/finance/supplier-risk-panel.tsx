@@ -10,7 +10,7 @@
 // PII-free executive summary card (with deterministic AI-off fallback; ZERO "Hoi Ly" chat buttons).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   SUPPLIER_RISK_CODE_VALUES,
@@ -94,12 +94,14 @@ export interface SupplierRiskPanelProps {
   /** Optional shared LegalArticleDrawer wiring when embedded inside a parent page. */
   activeCitationKey?: string | null | undefined;
   drawerId?: string | undefined;
-  onOpenCitation?: (
-    selectionKey: string,
-    resolved: ResolvedLegalCitation,
-    asOfDate: string,
-    triggerEl: HTMLButtonElement | null,
-  ) => void;
+  onOpenCitation?:
+    | ((
+        selectionKey: string,
+        resolved: ResolvedLegalCitation,
+        asOfDate: string,
+        triggerEl: HTMLButtonElement | null,
+      ) => void)
+    | undefined;
 }
 
 export function SupplierRiskPanel({
@@ -122,6 +124,10 @@ export function SupplierRiskPanel({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [localCitation, setLocalCitation] = useState<LegalCitationSelection | null>(null);
 
+  useEffect(() => {
+    setLocalCitation(null);
+  }, [month, legalEntityId]);
+
   const queryInput = useMemo(
     () => ({
       month,
@@ -130,14 +136,21 @@ export function SupplierRiskPanel({
     [month, legalEntityId],
   );
 
+  const standaloneEnabled = ready && externalScan === undefined && !scanPending && !scanError;
   const standaloneScanQuery = useQuery<SupplierRiskScanOut>({
     ...orpc.financeMonthEnd.supplierRisk.queryOptions({ input: queryInput }),
-    enabled: ready && externalScan === undefined && !scanPending && !scanError,
+    enabled: standaloneEnabled,
   });
 
   const scan = externalScan ?? standaloneScanQuery.data;
-  const isPending = scanPending || (externalScan === undefined && standaloneScanQuery.isPending);
-  const effectiveError = scanError ?? (externalScan === undefined && standaloneScanQuery.isError ? standaloneScanQuery.error : null);
+  const effectiveError =
+    scanError ??
+    (externalScan === undefined && standaloneEnabled && standaloneScanQuery.isError
+      ? standaloneScanQuery.error
+      : null);
+  const isPending =
+    !effectiveError &&
+    (scanPending || (!ready && externalScan === undefined) || (standaloneEnabled && standaloneScanQuery.isPending));
   const isFetching = scanFetching || standaloneScanQuery.isFetching;
 
   const summaryQuery = useQuery<SupplierRiskSummaryOut>({
@@ -394,7 +407,11 @@ export function SupplierRiskPanel({
 
                     {items.length === 0 ? (
                       <p className="text-xs text-muted-foreground" data-testid={`supplier-risk-group-empty-${code}`}>
-                        {scan.summary.truncated ? t('groupEmptyTruncated') : t(`groups.${code}.empty`)}
+                        {groupCount > 0 && scan.summary.truncated
+                          ? t('groupCappedHidden', { count: String(groupCount) })
+                          : scan.summary.truncated
+                            ? t('groupEmptyTruncated')
+                            : t(`groups.${code}.empty`)}
                       </p>
                     ) : (
                       <ul className="space-y-2.5" data-testid={`supplier-risk-list-${code}`}>
@@ -405,7 +422,7 @@ export function SupplierRiskPanel({
                             : t('sellerFallbackLabel', { key: finding.sellerKey });
                           const remediation = locale === 'en' ? finding.remediationEn : finding.remediationVi;
                           const docCount = finding.affectedDocumentIds.length;
-                          const searchQuery = finding.sellerTaxCode ? { q: finding.sellerTaxCode } : {};
+                          const vendorSearch = finding.sellerTaxCode ? { q: finding.sellerTaxCode } : {};
 
                           const windowFrom = metricString(finding.metrics, 'windowFrom');
                           const windowTo = metricString(finding.metrics, 'windowTo');
@@ -418,6 +435,12 @@ export function SupplierRiskPanel({
                             metricString(finding.metrics, 'mstStatus'),
                             t,
                           );
+                          const hasPatternMetrics =
+                            (finding.code === 'split_5m_cluster' && Boolean((windowFrom && windowTo) || clusterTotal)) ||
+                            (finding.code === 'round_service_undocumented' && Boolean(monthlyTotal)) ||
+                            (finding.code === 'deferred_5m_overdue_or_no_contract' &&
+                              ((overdueCount !== null && overdueCount > 0) ||
+                                (missingContractCount !== null && missingContractCount > 0)));
 
                           return (
                             <li
@@ -474,49 +497,51 @@ export function SupplierRiskPanel({
                               </div>
 
                               {/* Pattern-specific deterministic metrics */}
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                                {finding.code === 'split_5m_cluster' && windowFrom && windowTo ? (
-                                  <span>
-                                    {t('metrics.splitWindow', {
-                                      from: formatLegalDate(windowFrom, locale),
-                                      to: formatLegalDate(windowTo, locale),
-                                    })}
-                                  </span>
-                                ) : null}
-                                {finding.code === 'split_5m_cluster' && clusterTotal ? (
-                                  <span>
-                                    {t('metrics.clusterTotal', {
-                                      amount: formatMoney(clusterTotal, locale, 'VND'),
-                                    })}
-                                  </span>
-                                ) : null}
-                                {finding.code === 'round_service_undocumented' && monthlyTotal ? (
-                                  <span>
-                                    {t('metrics.monthlyTotal', {
-                                      amount: formatMoney(monthlyTotal, locale, 'VND'),
-                                    })}
-                                  </span>
-                                ) : null}
-                                {finding.code === 'deferred_5m_overdue_or_no_contract' &&
-                                overdueCount !== null &&
-                                overdueCount > 0 ? (
-                                  <span>
-                                    {t('metrics.overdueSummary', {
-                                      count: String(overdueCount),
-                                      days: String(maxDaysOverdue ?? 0),
-                                    })}
-                                  </span>
-                                ) : null}
-                                {finding.code === 'deferred_5m_overdue_or_no_contract' &&
-                                missingContractCount !== null &&
-                                missingContractCount > 0 ? (
-                                  <span>
-                                    {t('metrics.missingContract', {
-                                      count: String(missingContractCount),
-                                    })}
-                                  </span>
-                                ) : null}
-                              </div>
+                              {hasPatternMetrics ? (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                                  {finding.code === 'split_5m_cluster' && windowFrom && windowTo ? (
+                                    <span>
+                                      {t('metrics.splitWindow', {
+                                        from: formatLegalDate(windowFrom, locale),
+                                        to: formatLegalDate(windowTo, locale),
+                                      })}
+                                    </span>
+                                  ) : null}
+                                  {finding.code === 'split_5m_cluster' && clusterTotal ? (
+                                    <span>
+                                      {t('metrics.clusterTotal', {
+                                        amount: formatMoney(clusterTotal, locale, 'VND'),
+                                      })}
+                                    </span>
+                                  ) : null}
+                                  {finding.code === 'round_service_undocumented' && monthlyTotal ? (
+                                    <span>
+                                      {t('metrics.monthlyTotal', {
+                                        amount: formatMoney(monthlyTotal, locale, 'VND'),
+                                      })}
+                                    </span>
+                                  ) : null}
+                                  {finding.code === 'deferred_5m_overdue_or_no_contract' &&
+                                  overdueCount !== null &&
+                                  overdueCount > 0 ? (
+                                    <span>
+                                      {t('metrics.overdueSummary', {
+                                        count: String(overdueCount),
+                                        days: String(maxDaysOverdue ?? 0),
+                                      })}
+                                    </span>
+                                  ) : null}
+                                  {finding.code === 'deferred_5m_overdue_or_no_contract' &&
+                                  missingContractCount !== null &&
+                                  missingContractCount > 0 ? (
+                                    <span>
+                                      {t('metrics.missingContract', {
+                                        count: String(missingContractCount),
+                                      })}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              ) : null}
 
                               <p className="text-xs leading-relaxed text-foreground">{remediation}</p>
 
@@ -535,7 +560,7 @@ export function SupplierRiskPanel({
                                 <Link
                                   to="/$slug/documents"
                                   params={{ slug }}
-                                  search={searchQuery}
+                                  search={{ q: month }}
                                   className={ACTION_LINK_CLASS}
                                   data-testid={`supplier-risk-link-docs-${finding.code}-${idx}`}
                                 >
@@ -545,7 +570,7 @@ export function SupplierRiskPanel({
                                 <Link
                                   to="/$slug/vendors"
                                   params={{ slug }}
-                                  search={searchQuery}
+                                  search={vendorSearch}
                                   className={ACTION_LINK_CLASS}
                                   data-testid={`supplier-risk-link-vendor-${finding.code}-${idx}`}
                                 >

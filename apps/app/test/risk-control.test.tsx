@@ -411,8 +411,8 @@ describe('RiskControlView (#8259)', () => {
     expect(htmlVi).toContain('TT 96/2015/TT-BTC Điều 4');
     expect(htmlVi).toContain('NĐ 123/2020/NĐ-CP Điều 10');
 
-    // Deep-links to purchase docs, vendors, and Closed-Loop Document Requests
-    expect(htmlVi).toContain('/demo/documents?q=0101234567');
+    // Deep-links to purchase docs (filtered by period), vendors (filtered by MST), and Closed-Loop Document Requests
+    expect(htmlVi).toContain('/demo/documents?q=');
     expect(htmlVi).toContain('/demo/vendors?q=0101234567');
     expect(htmlVi).toContain('/demo/bank?');
     expect(htmlVi).toContain('docRequests=open');
