@@ -9390,6 +9390,7 @@ export const vi = {
       selfApprovedNotice: 'Khoản chi tự khai của chủ doanh nghiệp đã được duyệt ngay và sẵn sàng chốt thanh toán.',
       duplicateSubmitNoticeHelp: 'Đã lưu khoản chi kèm cảnh báo mềm: trùng thông tin hóa đơn, nhà cung cấp hoặc tệp chứng từ với {count, number} khoản khác.',
       errorReceiptRequired: 'Chính sách công ty bắt buộc đính kèm tệp chứng từ cho danh mục chi phí này.',
+      errorBranchForbidden: 'Bạn chỉ được gửi chi phí cho chi nhánh làm việc được phân công.',
       myExpensesTitle: 'Danh sách chi phí hàng ngày của bạn',
       myExpensesEmpty: 'Bạn chưa tạo khoản chi phí phát sinh nào.',
       vatBadge: 'Có VAT',

@@ -55,11 +55,42 @@ const EXPENSE_STATUS_BADGE: Record<
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
 export function normalizeStaffExpenseAmount(raw: string): string {
-  return raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
+  const compact = raw.trim().replace(/\s+/g, '');
+  if (!compact || !/^[\d.,]+$/.test(compact)) return compact;
+  const hasComma = compact.includes(',');
+  const hasDot = compact.includes('.');
+  if (hasComma && hasDot) {
+    const lastComma = compact.lastIndexOf(',');
+    const lastDot = compact.lastIndexOf('.');
+    if (lastDot > lastComma) {
+      const stripped = compact.replaceAll(',', '');
+      return stripped.split('.').some((p) => p === '') ? compact : stripped;
+    }
+    const dotParts = compact.slice(0, lastComma).split('.');
+    const decPart = compact.slice(lastComma + 1);
+    if (dotParts.some((p) => p === '') || !/^\d{1,2}$/.test(decPart)) return compact;
+    return `${dotParts.join('')}.${decPart}`;
+  }
+  if (hasComma) {
+    const parts = compact.split(',');
+    if (parts.some((p) => p === '')) return compact;
+    if (parts.length > 2 || (parts.length === 2 && parts[1]?.length === 3)) {
+      return parts.join('');
+    }
+    return compact.replace(',', '.');
+  }
+  if (hasDot) {
+    const parts = compact.split('.');
+    if (parts.some((p) => p === '')) return compact;
+    if (parts.length > 2) {
+      return parts.join('');
+    }
+  }
+  return compact;
 }
 
 export function isValidPositiveStaffExpenseMoney(raw: string): boolean {
-  const cleaned = normalizeStaffExpenseAmount(raw.trim());
+  const cleaned = normalizeStaffExpenseAmount(raw);
   if (!POSITIVE_MONEY_RE.test(cleaned)) return false;
   try {
     return money(cleaned).greaterThan(0);
@@ -243,7 +274,12 @@ export function HrSelfStaffExpensesCard({
   );
   const [ocrResult, setOcrResult] = useState<HrStaffExpenseOcrAutofillResult | null>(initialOcrResult);
   const [ocrSuggested, setOcrSuggested] = useState(() => Boolean(initialOcrResult?.draft));
-  const [ocrClientError, setOcrClientError] = useState<string | null>(null);
+  const [ocrClientError, setOcrClientError] = useState<
+    | { kind: 'unsupported_file' }
+    | { kind: 'file_too_large' }
+    | { kind: 'remote'; error: unknown }
+    | null
+  >(null);
   const [submitDuplicateCount, setSubmitDuplicateCount] = useState<number | null>(null);
   const [selfApprovedNotice, setSelfApprovedNotice] = useState(false);
   const skipSubmitDupClearRef = useRef(false);
@@ -346,10 +382,12 @@ export function HrSelfStaffExpensesCard({
     mutationFn: async (file: File) => {
       const mimeType = inferReceiptMimeType(file);
       if (!mimeType) {
-        throw new Error(t('ocrUnsupportedFile'));
+        setOcrClientError({ kind: 'unsupported_file' });
+        return null;
       }
       if (file.size === 0 || file.size > HR_RECEIPT_OCR_MAX_BYTES) {
-        throw new Error(t('ocrFileTooLarge'));
+        setOcrClientError({ kind: 'file_too_large' });
+        return null;
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       let fileBase64 = '';
@@ -365,6 +403,10 @@ export function HrSelfStaffExpensesCard({
       });
     },
     onSuccess: (res) => {
+      if (!res) {
+        setOcrResult(null);
+        return;
+      }
       setOcrClientError(null);
       setReceipt(res.receiptMeta);
       setOcrResult(res);
@@ -381,7 +423,7 @@ export function HrSelfStaffExpensesCard({
     },
     onError: (err) => {
       setOcrResult(null);
-      setOcrClientError(errorMessage(err));
+      setOcrClientError({ kind: 'remote', error: err });
     },
   });
 
@@ -391,8 +433,8 @@ export function HrSelfStaffExpensesCard({
         category,
         expenseOn,
         amount: cleanedAmount,
-        ...(workLocations.length > 0 && effectiveWorkLocationId
-          ? { workLocationId: effectiveWorkLocationId }
+        ...(workLocations.length > 0 && (workLocationTouched || effectiveWorkLocationId)
+          ? { workLocationId: effectiveWorkLocationId || null }
           : {}),
         ...(vendorName.trim() ? { vendorName: vendorName.trim() } : {}),
         ...(invoiceNumber.trim() ? { invoiceNumber: invoiceNumber.trim() } : {}),
@@ -443,11 +485,13 @@ export function HrSelfStaffExpensesCard({
   const submitDraft = useMutation({
     mutationFn: (claimId: string) => client.hr.self.staffExpense.submitDraft({ claimId }),
     onSuccess: async (res) => {
-      if (editingClaimId === res.claimId) resetForm();
+      const hasDup = res.duplicateWarning === true;
+      if (editingClaimId === res.claimId) {
+        skipSubmitDupClearRef.current = hasDup;
+        resetForm();
+      }
       setSelfApprovedNotice(res.selfApproved === true);
-      setSubmitDuplicateCount(
-        res.duplicateWarning ? Math.max(1, res.duplicateMatchCount ?? 1) : null,
-      );
+      setSubmitDuplicateCount(hasDup ? Math.max(1, res.duplicateMatchCount ?? 1) : null);
       await invalidateHr();
     },
   });
@@ -506,7 +550,10 @@ export function HrSelfStaffExpensesCard({
     }),
     enabled: dataOverride === undefined && debouncedProbe !== null,
     retry: false,
-    ...ONCE,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   const formDuplicateCount = Math.max(
@@ -536,14 +583,25 @@ export function HrSelfStaffExpensesCard({
     }
   };
 
+  const formatSelfExpenseError = (err: unknown): string | null => {
+    if (!err) return null;
+    const code = extractErrorCode(err);
+    if (code === 'HR_STAFF_EXPENSE_RECEIPT_REQUIRED') return t('errorReceiptRequired');
+    if (code === 'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN') return t('errorBranchForbidden');
+    return errorMessage(err);
+  };
+
   const formMutationError = editingClaimId ? updateDraft.error : submitExpense.error;
-  const formMutationErrorCode = extractErrorCode(formMutationError);
-  const formattedFormError =
-    formMutationErrorCode === 'HR_STAFF_EXPENSE_RECEIPT_REQUIRED'
-      ? t('errorReceiptRequired')
-      : formMutationError
-        ? errorMessage(formMutationError)
-        : null;
+  const formattedFormError = formatSelfExpenseError(formMutationError);
+  const formattedSubmitDraftError = formatSelfExpenseError(submitDraft.error);
+  const formattedOcrClientError =
+    ocrClientError?.kind === 'unsupported_file'
+      ? t('ocrUnsupportedFile')
+      : ocrClientError?.kind === 'file_too_large'
+        ? t('ocrFileTooLarge')
+        : ocrClientError?.kind === 'remote'
+          ? errorMessage(ocrClientError.error)
+          : null;
 
   return (
     <Card
@@ -647,7 +705,7 @@ export function HrSelfStaffExpensesCard({
                   {receipt.filename} ({Math.max(1, Math.ceil(receipt.sizeBytes / 1024))} KB)
                 </span>
                 {ocrResult?.draft && (
-                  <Badge variant="warning" data-testid="hr-staff-receipt-tainted-badge">
+                  <Badge variant="proposal" data-testid="hr-staff-receipt-tainted-badge">
                     {t('ocrTaintedBadge', { finance: financeName })}
                   </Badge>
                 )}
@@ -665,7 +723,7 @@ export function HrSelfStaffExpensesCard({
                 {t('receiptRequiredHint')}
               </p>
             )}
-            {ocrClientError && <ErrorText>{ocrClientError}</ErrorText>}
+            {formattedOcrClientError && <ErrorText>{formattedOcrClientError}</ErrorText>}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -845,7 +903,10 @@ export function HrSelfStaffExpensesCard({
                   loading={submitExpense.isPending && submitExpense.variables === true}
                   disabled={!canSaveForm}
                   className={PHONE_TARGET}
-                  onClick={() => submitExpense.mutate(true)}
+                  onClick={(e) => {
+                    if (e.currentTarget.form && !e.currentTarget.form.reportValidity()) return;
+                    submitExpense.mutate(true);
+                  }}
                   data-testid="hr-self-staff-expense-save-draft"
                 >
                   {t('saveDraftBtn')}
@@ -1016,7 +1077,7 @@ export function HrSelfStaffExpensesCard({
             ))}
           </div>
         )}
-        {submitDraft.error && <ErrorText>{errorMessage(submitDraft.error)}</ErrorText>}
+        {formattedSubmitDraftError && <ErrorText>{formattedSubmitDraftError}</ErrorText>}
         {cancelExpense.error && <ErrorText>{errorMessage(cancelExpense.error)}</ErrorText>}
       </div>
     </Card>

@@ -9369,6 +9369,7 @@ export const en = {
       selfApprovedNotice: 'Owner self-submitted claim was approved immediately and is ready for settlement.',
       duplicateSubmitNoticeHelp: 'Saved claim with a soft duplicate warning: matches invoice, vendor, or receipt hash of {count, number} other active claim(s).',
       errorReceiptRequired: 'Company policy requires attaching a receipt for this expense category.',
+      errorBranchForbidden: 'You can only submit expenses for your assigned work branch.',
       myExpensesTitle: 'Your daily expense claims',
       myExpensesEmpty: 'You have not created any daily operating expense claims yet.',
       vatBadge: 'VAT invoice',

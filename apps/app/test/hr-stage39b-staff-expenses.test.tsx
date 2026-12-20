@@ -57,7 +57,8 @@ vi.mock('../src/lib/api.ts', async () => {
         self: {
           staffExpense: {
             ocrAutofill: vi.fn(),
-            create: vi.fn(),
+            checkDuplicate: vi.fn(),
+            submit: vi.fn(),
             updateDraft: vi.fn(),
             submitDraft: vi.fn(),
             cancel: vi.fn(),
@@ -117,6 +118,8 @@ function makeClaim(over: Partial<HrStaffExpenseView> & { id: string }): HrStaffE
     legalEntityId: LE_ID,
     employeeId: EMP_ID,
     employeeName: 'Trần Minh Khôi',
+    departmentId: null,
+    departmentName: null,
     workLocationId: null,
     workLocationName: null,
     category: 'transport_grab',
@@ -138,6 +141,7 @@ function makeClaim(over: Partial<HrStaffExpenseView> & { id: string }): HrStaffE
     settlementMonth: null,
     payrollRunId: null,
     financeProposalId: null,
+    settledAt: null,
     reviewedBy: null,
     reviewedAt: null,
     decisionNote: null,
@@ -148,10 +152,9 @@ function makeClaim(over: Partial<HrStaffExpenseView> & { id: string }): HrStaffE
     canCancel: true,
     canApprove: true,
     canReject: true,
-    canSettle: false,
     exceedsBranchCap: false,
     branchCapVnd: '2000000',
-    missingVatAlert: false,
+    missingVatInvoiceWarning: false,
     duplicateWarning: false,
     duplicateMatchCount: 0,
     duplicateReasons: [],
@@ -168,9 +171,11 @@ function makePolicy(over: Partial<HrStaffExpensePolicyView> = {}): HrStaffExpens
     category: 'transport_grab',
     monthlySoftCapVnd: '5000000',
     branchManagerMaxApproveVnd: '2000000',
-    vatAlertThresholdVnd: '200000',
+    vatInvoiceThresholdVnd: '200000',
     requireReceipt: false,
+    active: true,
     isDefault: false,
+    createdAt: null,
     updatedAt: '2026-12-01T00:00:00.000Z',
     ...over,
   };
@@ -180,15 +185,12 @@ function makeBranch(id: string, name: string, code: string): HrWorkLocationView 
   return {
     id,
     legalEntityId: LE_ID,
-    name,
     code,
+    name,
     address: '123 Nguyễn Huệ, Q1',
-    latitude: null,
-    longitude: null,
-    geofenceRadiusMeters: 200,
-    active: true,
-    managerEmployeeId: null,
-    managerEmployeeName: null,
+    managerUserId: null,
+    managerName: null,
+    archivedAt: null,
     createdAt: '2026-10-01T00:00:00.000Z',
     updatedAt: '2026-10-01T00:00:00.000Z',
   };
@@ -239,10 +241,16 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
 
   it('validates decimal money strings and computes pre-submit duplicate counts cleanly', () => {
     expect(normalizeStaffExpenseAmount('1,250,000')).toBe('1250000');
+    expect(normalizeStaffExpenseAmount('1.250.000')).toBe('1250000');
+    expect(normalizeStaffExpenseAmount('1.250.000,50')).toBe('1250000.50');
     expect(normalizeStaffExpenseAmount(' 450 000.50 ')).toBe('450000.50');
+    expect(normalizeStaffExpenseAmount('1250,50')).toBe('1250.50');
     expect(isValidPositiveStaffExpenseMoney('250000')).toBe(true);
+    expect(isValidPositiveStaffExpenseMoney('1,250,000')).toBe(true);
     expect(isValidPositiveStaffExpenseMoney('0')).toBe(false);
     expect(isValidPositiveStaffExpenseMoney('-1000')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('100abc')).toBe(false);
+    expect(isValidPositiveStaffExpenseMoney('1..200')).toBe(false);
     expect(isValidPositiveStaffExpenseMoney('abc')).toBe(false);
 
     const existing: HrStaffExpenseView[] = [
@@ -321,12 +329,12 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     ).toBe(0);
 
     // Policy resolution prefers branch-specific override over company default
-    const orgPol = makePolicy({ workLocationId: null, vatAlertThresholdVnd: '200000' });
-    const branchPol = makePolicy({ workLocationId: BRANCH_A_ID, vatAlertThresholdVnd: '500000' });
-    expect(resolveEffectivePolicyForCategory([orgPol, branchPol], 'transport_grab', BRANCH_A_ID)?.vatAlertThresholdVnd).toBe(
+    const orgPol = makePolicy({ workLocationId: null, vatInvoiceThresholdVnd: '200000' });
+    const branchPol = makePolicy({ workLocationId: BRANCH_A_ID, vatInvoiceThresholdVnd: '500000' });
+    expect(resolveEffectivePolicyForCategory([orgPol, branchPol], 'transport_grab', BRANCH_A_ID).vatInvoiceThresholdVnd).toBe(
       '500000',
     );
-    expect(resolveEffectivePolicyForCategory([orgPol, branchPol], 'transport_grab', BRANCH_B_ID)?.vatAlertThresholdVnd).toBe(
+    expect(resolveEffectivePolicyForCategory([orgPol, branchPol], 'transport_grab', BRANCH_B_ID).vatInvoiceThresholdVnd).toBe(
       '200000',
     );
 
@@ -350,7 +358,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       canEditDraft: true,
       canSubmitDraft: true,
       canCancel: true,
-      missingVatAlert: true,
+      missingVatInvoiceWarning: true,
       duplicateWarning: true,
       duplicateMatchCount: 1,
       duplicateReasons: ['invoice_tuple'],
@@ -362,6 +370,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       hasVatInvoice: true,
       settlementMode: 'payroll_reimbursement',
       settlementMonth: '2026-12',
+      settledAt: '2026-12-12T10:00:00.000Z',
       canCancel: false,
     });
     const settledVoucherClaim = makeClaim({
@@ -370,18 +379,23 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       status: 'approved',
       settlementMode: 'finance_voucher',
       financeProposalId: PROPOSAL_ID,
+      settledAt: '2026-12-12T11:00:00.000Z',
       canCancel: false,
     });
 
     const singleLocationData: HrSelfStaffExpenseListResult = {
       employeeId: EMP_ID,
       employeeName: 'Trần Minh Khôi',
-      legalEntityId: LE_ID,
-      defaultWorkLocationId: null,
+      homeLocationId: null,
       workLocations: [],
       policies: [makePolicy()],
       items: [draftClaim, settledPayrollClaim, settledVoucherClaim],
-      totals: { draft: 1, submitted: 0, approved: 2, rejected: 0 },
+      totals: {
+        draftTotal: '250000',
+        submittedTotal: '0',
+        approvedTotal: '500000',
+        rejectedTotal: '0',
+      },
     };
 
     for (const locale of ['vi', 'en'] as const) {
@@ -392,16 +406,17 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
         expect(html).toContain(`value="${cat}"`);
       }
       // Single-location OPC/SME: branch selector MUST be completely absent
-      expect(html).not.toContain('hr-staff-expense-branch-select');
+      expect(html).not.toContain('hr-self-staff-expense-branch-field');
+      expect(html).not.toContain('hr-self-staff-expense-branch');
       // VAT checkbox, draft edit/submit/cancel controls, duplicate & missing-VAT & settlement badges
-      expect(html).toContain('staff-exp-has-vat');
+      expect(html).toContain('hr-self-staff-expense-vat');
       expect(html).toContain('hr-self-staff-expense-edit-draft');
       expect(html).toContain('hr-self-staff-expense-submit-draft');
       expect(html).toContain('hr-self-staff-expense-cancel');
-      expect(html).toContain('hr-self-staff-expense-missing-vat');
-      expect(html).toContain('hr-self-staff-expense-dup-badge');
-      expect(html).toContain('hr-self-staff-expense-settled-payroll');
-      expect(html).toContain('hr-self-staff-expense-settled-voucher');
+      expect(html).toContain('hr-self-staff-expense-missing-vat-badge');
+      expect(html).toContain('hr-self-staff-expense-duplicate-badge');
+      expect(html).toContain('hr-self-staff-expense-settlement-payroll');
+      expect(html).toContain('hr-self-staff-expense-settlement-voucher');
       // Mobile >=44px touch targets
       expect(html).toContain('min-h-11');
       // Zero #1210 violations
@@ -411,14 +426,15 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     // Multi-branch SME: branch selector appears
     const multiBranchData: HrSelfStaffExpenseListResult = {
       ...singleLocationData,
-      defaultWorkLocationId: BRANCH_A_ID,
+      homeLocationId: BRANCH_A_ID,
       workLocations: [
         { id: BRANCH_A_ID, name: 'Chi nhánh Q1', code: 'Q1' },
         { id: BRANCH_B_ID, name: 'Chi nhánh Thủ Đức', code: 'TD' },
       ],
     };
     const branchHtml = wrap(<HrSelfStaffExpensesCard dataOverride={multiBranchData} />, 'vi');
-    expect(branchHtml).toContain('hr-staff-expense-branch-select');
+    expect(branchHtml).toContain('hr-self-staff-expense-branch-field');
+    expect(branchHtml).toContain('hr-self-staff-expense-branch');
     expect(branchHtml).toContain('Chi nhánh Q1');
     expect(branchHtml).toContain('Chi nhánh Thủ Đức');
   });
@@ -432,7 +448,6 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       status: 'submitted',
       canApprove: true,
       canReject: true,
-      canSettle: false,
       exceedsBranchCap: false,
     });
     const overCap = makeClaim({
@@ -443,7 +458,6 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       status: 'submitted',
       canApprove: false,
       canReject: true,
-      canSettle: false,
       exceedsBranchCap: true,
       branchCapVnd: '2000000',
     });
@@ -455,15 +469,19 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       status: 'approved',
       canApprove: false,
       canReject: false,
-      canSettle: false,
     });
 
     const branchList: HrStaffExpenseListResult = {
       scope: 'branch',
-      managedWorkLocationIds: [BRANCH_A_ID],
+      managedLocationIds: [BRANCH_A_ID],
       canManagePolicies: false,
       items: [withinCap, overCap, alreadyApproved],
-      totals: { submitted: 2, approved: 1, rejected: 0 },
+      totals: {
+        draftTotal: '0',
+        submittedTotal: '4000000',
+        approvedTotal: '400000',
+        rejectedTotal: '0',
+      },
     };
 
     for (const locale of ['vi', 'en'] as const) {
@@ -483,6 +501,20 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       expect(html).not.toContain('hr-staff-expense-settle-voucher');
     }
 
+    // Even if server returned org scope inside branch_self mode, branch_self MUST hard-deny owner controls
+    const orgLeakAttempt: HrStaffExpenseListResult = {
+      ...branchList,
+      scope: 'org',
+      canManagePolicies: true,
+    };
+    const safeBranchHtml = wrap(
+      <HrStaffExpensesQueue mode="branch_self" listOverride={orgLeakAttempt} />,
+      'vi',
+    );
+    expect(safeBranchHtml).not.toContain('hr-staff-expense-policy-toggle');
+    expect(safeBranchHtml).not.toContain('hr-staff-expense-export-xlsx');
+    expect(safeBranchHtml).not.toContain('hr-staff-expense-settlement-controls');
+
     // Fail-closed in branch_self mode when caller is a regular employee (no branch queue data)
     const regularHtml = wrap(<HrStaffExpensesQueue mode="branch_self" />, 'vi');
     expect(regularHtml).toBe('');
@@ -493,7 +525,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       id: '00000000-0000-7000-8000-000000000041',
       status: 'submitted',
       ocrSuggested: true,
-      missingVatAlert: true,
+      missingVatInvoiceWarning: true,
       duplicateWarning: true,
       duplicateMatchCount: 2,
       duplicateReasons: ['invoice_tuple', 'receipt_sha256'],
@@ -506,33 +538,37 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       expenseOn: '2026-12-12',
       canApprove: false,
       canReject: false,
-      canSettle: true,
     });
     const approvedSettledPayroll = makeClaim({
       id: '00000000-0000-7000-8000-000000000043',
       status: 'approved',
       settlementMode: 'payroll_reimbursement',
       settlementMonth: '2026-11',
+      settledAt: '2026-12-12T10:00:00.000Z',
       canApprove: false,
       canReject: false,
-      canSettle: false,
     });
     const approvedSettledVoucher = makeClaim({
       id: '00000000-0000-7000-8000-000000000044',
       status: 'approved',
       settlementMode: 'finance_voucher',
       financeProposalId: PROPOSAL_ID,
+      settledAt: '2026-12-12T11:00:00.000Z',
       canApprove: false,
       canReject: false,
-      canSettle: false,
     });
 
     const orgList: HrStaffExpenseListResult = {
       scope: 'org',
-      managedWorkLocationIds: [],
+      managedLocationIds: [],
       canManagePolicies: true,
       items: [submittedWithBadges, approvedUnsettled, approvedSettledPayroll, approvedSettledVoucher],
-      totals: { submitted: 1, approved: 3, rejected: 0 },
+      totals: {
+        draftTotal: '0',
+        submittedTotal: '250000',
+        approvedTotal: '750000',
+        rejectedTotal: '0',
+      },
     };
 
     const policies: HrStaffExpensePolicyListResult = {
@@ -542,18 +578,41 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     };
 
     const deterministicBrief: HrStaffExpenseBriefResult = {
+      legalEntityId: LE_ID,
       month: '2026-12',
       scope: 'org',
       summary: 'Tổng hợp xác định 4 khoản chi trong tháng 2026-12.',
+      highlights: ['1 danh mục chạm hạn mức tháng.'],
       checks: [
-        { code: 'duplicate_receipt', severity: 'warn', count: 1, detail: '1 khoản nghi trùng chứng từ.' },
-        { code: 'monthly_soft_cap_alert', severity: 'critical', count: 1, detail: '1 danh mục vượt hạn mức tháng.' },
-        { code: 'missing_vat_invoice', severity: 'warn', count: 1, detail: '1 khoản thiếu hóa đơn VAT.' },
+        {
+          code: 'duplicate_receipt',
+          severity: 'warn',
+          count: 1,
+          llmCost: 0,
+          summaryVi: '1 khoản nghi trùng chứng từ.',
+          summaryEn: '1 possible duplicate receipt.',
+        },
+        {
+          code: 'monthly_soft_cap_alert',
+          severity: 'warn',
+          count: 1,
+          llmCost: 0,
+          summaryVi: '1 danh mục vượt hạn mức tháng.',
+          summaryEn: '1 category exceeded monthly soft cap.',
+        },
+        {
+          code: 'missing_vat_invoice',
+          severity: 'warn',
+          count: 1,
+          llmCost: 0,
+          summaryVi: '1 khoản thiếu hóa đơn VAT.',
+          summaryEn: '1 claim missing VAT invoice.',
+        },
       ],
       nextActions: ['Kiểm tra khoản nghi trùng trước khi duyệt.'],
       tainted: true,
       humanApprovalRequired: true,
-      ai: { ok: false, provider: null, model: null, fallback: true },
+      ai: { ok: false, reason: 'off' },
     };
 
     const lockedMonths = new Set<string>([`${LE_ID}:2026-12`]);
@@ -575,11 +634,14 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
 
     expect(html).toContain('hr-staff-expenses-queue');
     // Ly deterministic inline badges & brief panel (tainted + AI-off fallback)
-    expect(html).toContain('hr-staff-expense-check-duplicate');
-    expect(html).toContain('hr-staff-expense-check-missing-vat');
-    expect(html).toContain('hr-staff-expense-check-soft-cap');
+    expect(html).toContain('hr-staff-expense-strip-duplicate');
+    expect(html).toContain('hr-staff-expense-strip-missing-vat');
+    expect(html).toContain('hr-staff-expense-soft-cap-badge');
+    expect(html).toContain('hr-staff-expense-check-duplicate_receipt');
+    expect(html).toContain('hr-staff-expense-check-missing_vat_invoice');
+    expect(html).toContain('hr-staff-expense-check-monthly_soft_cap_alert');
     expect(html).toContain('hr-staff-expense-ly-brief-btn');
-    expect(html).toContain('hr-staff-expense-ly-brief-panel');
+    expect(html).toContain('hr-staff-expense-ly-brief');
     expect(html).toContain('Quy tắc xác định (AI tắt)');
     // Zero #1210 Ask-Ly chat triggers
     expect(html).not.toMatch(/Hỏi Ly|Ask Ly/i);
@@ -587,7 +649,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     // Owner/admin policy drawer & XLSX export; branch selector hidden when 0 workLocations
     expect(html).toContain('hr-staff-expense-policy-drawer');
     expect(html).toContain('hr-staff-expense-export-xlsx');
-    expect(html).not.toContain('hr-staff-expense-policy-branch-select');
+    expect(html).not.toContain('hr-staff-expense-policy-branch-wrap');
     expect(html).not.toContain('hr-staff-expense-branch-filter');
 
     // Unsettled approved claim has both settlement paths + locked-month warning for 2026-12
@@ -597,7 +659,8 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     expect(html).toContain('Bảng lương tháng 2026-12 đã chốt');
 
     // Already-settled claims show locked banner + disabled buttons + Finance proposal deep link
-    expect(html).toContain('hr-staff-expense-settled-locked');
+    expect(html).toContain('hr-staff-expense-settled-summary');
+    expect(html).toContain('hr-staff-expense-finance-proposal-link');
     expect(html).toContain(`/acme/inbox/${PROPOSAL_ID}`);
 
     // Multi-branch owner/admin: branch filter & policy branch selector appear
@@ -612,7 +675,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
       'en',
     );
     expect(multiBranchHtml).toContain('hr-staff-expense-branch-filter');
-    expect(multiBranchHtml).toContain('hr-staff-expense-policy-branch-select');
+    expect(multiBranchHtml).toContain('hr-staff-expense-policy-branch');
     expect(multiBranchHtml).toContain('Chi nhánh Q1');
   });
 
@@ -684,7 +747,7 @@ describe('HR Stage 39B Slice 3 Web UI & Watch Routing (#10652)', () => {
     expect(readsStaffExpensesSection('?tab=approvals')).toBe(false);
     expect(resolveHrMyTabParam('?tab=staff_expenses')).toBe('pay');
     expect(resolveHrMyTabParam('?tab=attendance')).toBe('attendance');
-    expect(resolveHrMyTabParam('')).toBe('pay');
+    expect(resolveHrMyTabParam('')).toBe('overview');
   });
 
   it('maintains strict VI/EN i18n key & placeholder parity, zero em/en dashes, and #1210 coworker rules', () => {

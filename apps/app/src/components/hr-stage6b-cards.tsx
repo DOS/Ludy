@@ -206,6 +206,8 @@ export interface HrSelfAdvanceTripCardsProps {
   initialLySummary?: HrSelfAdvanceSummaryResult | null;
   /** When true (non-admin user on /hr/my), mounts branch-scoped staff expense review queue (fails closed on 403). */
   showBranchStaffExpenseQueue?: boolean | undefined;
+  /** When true, scrolls and focuses the branch staff expense queue once loaded. */
+  scrollBranchStaffExpenseQueue?: boolean | undefined;
 }
 
 const INSTALLMENT_MONTH_OPTIONS = [1, 2, 3, 4, 5, 6, 9, 12] as const;
@@ -216,6 +218,7 @@ export function HrSelfAdvanceTripCards({
   initialPreview = null,
   initialLySummary = null,
   showBranchStaffExpenseQueue = false,
+  scrollBranchStaffExpenseQueue = false,
 }: HrSelfAdvanceTripCardsProps) {
   const t = useTranslations('hrMy.stage6b');
   const tAi = useTranslations('hrMy.stage6b.aiStates');
@@ -1104,7 +1107,9 @@ export function HrSelfAdvanceTripCards({
       </Card>
       <HrSelfTripExpensesCard />
       <HrSelfStaffExpensesCard />
-      {showBranchStaffExpenseQueue && <HrStaffExpensesQueue mode="branch_self" />}
+      {showBranchStaffExpenseQueue && (
+        <HrStaffExpensesQueue mode="branch_self" scrollOnReady={scrollBranchStaffExpenseQueue} />
+      )}
     </div>
   );
 }
@@ -1113,6 +1118,7 @@ export function HrStage6bApprovalQueues(
   props: {
     entities?: readonly { id: string; name: string }[];
     initialAdvanceSettings?: HrAdvanceSettings | null;
+    orgSlug?: string | undefined;
   } = {},
 ) {
   const t = useTranslations('hrEmployees.stage6bQueues');
@@ -1666,6 +1672,7 @@ export function HrStage6bApprovalQueues(
       <HrStaffExpensesQueue
         legalEntityId={legalEntityId || undefined}
         lockedRunMonths={lockedRunMonths}
+        orgSlug={props.orgSlug}
       />
     </div>
   );

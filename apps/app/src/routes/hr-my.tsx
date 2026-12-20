@@ -415,6 +415,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
   const orgRole = meQ.data?.orgs.find((o) => o.slug === slug)?.role;
   const isOrgManagerRole = orgRole === 'owner' || orgRole === 'admin';
+  const canMountBranchQueue = Boolean(orgRole) && !isOrgManagerRole;
 
   const profileQ = useQuery({ ...orpc.hr.self.profile.get.queryOptions({ input: {} }), ...ONCE });
   const profile = profileQ.data;
@@ -701,12 +702,18 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
       : false;
   useEffect(() => {
     if (!deepLinkedStaffExpenses || activeTab !== 'pay') return;
-    const targetId =
-      typeof document !== 'undefined' && document.getElementById('hr-branch-staff-expenses-queue')
-        ? 'hr-branch-staff-expenses-queue'
-        : 'hr-self-staff-expenses-card';
-    return scheduleScrollArrival(targetId, { focus: true });
-  }, [activeTab, deepLinkedStaffExpenses]);
+    if (!profile) return;
+    // Branch queue handles its own scroll once its query resolves via scrollOnReady;
+    // fallback here scrolls to the self staff expenses card for linked employees.
+    if (linked) {
+      const targetId =
+        typeof document !== 'undefined' && document.getElementById('hr-branch-staff-expenses-queue')
+          ? 'hr-branch-staff-expenses-queue'
+          : 'hr-self-staff-expenses-card';
+      return scheduleScrollArrival(targetId, { focus: true });
+    }
+    return undefined;
+  }, [activeTab, deepLinkedStaffExpenses, linked, profile]);
 
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
@@ -741,8 +748,12 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
         </Card>
       )}
 
-      {profile && !linked && !effectiveManagesTeam && !isOrgManagerRole && (
-        <HrStaffExpensesQueue mode="branch_self" />
+      {profile && !linked && !effectiveManagesTeam && canMountBranchQueue && (
+        <HrStaffExpensesQueue
+          key={slug || 'default'}
+          mode="branch_self"
+          scrollOnReady={deepLinkedStaffExpenses}
+        />
       )}
 
       {profile && (linked || effectiveManagesTeam || isOrgManagerRole) && (
@@ -1461,11 +1472,13 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </div>
             )}
             {linked && <HrSelfDependentsCard linked={linked} />}
-            {(linked || managesTeam || !isOrgManagerRole) && (
+            {(linked || managesTeam || canMountBranchQueue) && (
               <HrSelfAdvanceTripCards
+                key={slug || 'default'}
                 linked={linked}
                 prefill={advancePrefill}
-                showBranchStaffExpenseQueue={!isOrgManagerRole}
+                showBranchStaffExpenseQueue={canMountBranchQueue}
+                scrollBranchStaffExpenseQueue={deepLinkedStaffExpenses}
               />
             )}
           </TabsContent>

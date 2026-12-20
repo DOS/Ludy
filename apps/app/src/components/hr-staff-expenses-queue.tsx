@@ -3,7 +3,7 @@
 // Ly deterministic inline badges + task-framed brief (strictly #1210 compliant, zero "Hoi Ly" buttons),
 // owner/admin soft-cap policy drawer, single-shot mutual-exclusion payout settlement, and XLSX export.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   HR_STAFF_EXPENSE_CATEGORY_VALUES,
@@ -31,6 +31,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ErrorText } from './ui.tsx';
+import { normalizeStaffExpenseAmount } from './hr-self-staff-expenses-card.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
@@ -39,6 +40,7 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 const ONCE = { staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 const PHONE_SELECT_TARGET = 'max-md:min-h-11 [&_select]:max-md:min-h-11';
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const ACCOUNT_CODE_RE = /^[0-9]{3,8}$/;
 const POSITIVE_MONEY_RE = /^\d{1,16}(\.\d{1,2})?$/;
 const NON_NEGATIVE_MONEY_RE = /^\d{1,16}(\.\d{1,2})?$/;
 
@@ -55,10 +57,10 @@ const EXPENSE_STATUS_BADGE: Record<
 
 const invalidateHr = () => queryClient.invalidateQueries({ queryKey: orpc.hr.key() });
 
-const normalizeMoneyString = (raw: string) => raw.replaceAll(',', '.').replace(/[^\d.]/g, '');
+const normalizeMoneyString = (raw: string) => normalizeStaffExpenseAmount(raw);
 
 function isPositiveMoney(raw: string): boolean {
-  const cleaned = normalizeMoneyString(raw.trim());
+  const cleaned = normalizeMoneyString(raw);
   if (!POSITIVE_MONEY_RE.test(cleaned)) return false;
   try {
     return money(cleaned).greaterThan(0);
@@ -68,7 +70,7 @@ function isPositiveMoney(raw: string): boolean {
 }
 
 function isNonNegativeMoney(raw: string): boolean {
-  const cleaned = normalizeMoneyString(raw.trim());
+  const cleaned = normalizeMoneyString(raw);
   if (!NON_NEGATIVE_MONEY_RE.test(cleaned)) return false;
   try {
     return money(cleaned).greaterThanOrEqualTo(0);
@@ -186,6 +188,8 @@ export interface HrStaffExpensesQueueProps {
   mode?: 'admin' | 'branch_self' | undefined;
   /** Optional org slug for Finance proposal link construction. */
   orgSlug?: string | undefined;
+  /** When true in branch_self mode, scrolls and focuses the card once branch claims finish loading. */
+  scrollOnReady?: boolean | undefined;
   /** Optional initial state for policy settings drawer (useful for SSR/RTL testing). */
   initialPolicyDrawerOpen?: boolean | undefined;
   /** Optional overrides for SSR/unit testing. */
@@ -201,6 +205,7 @@ export function HrStaffExpensesQueue({
   lockedRunMonths: lockedRunMonthsProp,
   mode = 'admin',
   orgSlug: orgSlugProp,
+  scrollOnReady = false,
   initialPolicyDrawerOpen = false,
   listOverride,
   policiesOverride,
@@ -244,6 +249,19 @@ export function HrStaffExpensesQueue({
   );
   const [policyRequireReceipt, setPolicyRequireReceipt] = useState<boolean>(false);
   const [policySavedNotice, setPolicySavedNotice] = useState<boolean>(false);
+  const prevLegalEntityRef = useRef<string | undefined>(legalEntityId);
+  const scrolledOnReadyRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (prevLegalEntityRef.current === legalEntityId) return;
+    prevLegalEntityRef.current = legalEntityId;
+    setWorkLocationFilter('');
+    setPolicyBranchId('');
+    setLyBrief(null);
+    setSettlementNotice(null);
+    setExportNotice(null);
+    setPolicySavedNotice(false);
+  }, [legalEntityId]);
 
   const monthFilterTrimmed = monthFilter.trim();
   const monthFilterValid = MONTH_RE.test(monthFilterTrimmed);
@@ -260,14 +278,24 @@ export function HrStaffExpensesQueue({
       },
     }),
     enabled: listOverride === undefined,
-    retry: mode === 'branch_self' ? false : undefined,
+    ...(mode === 'branch_self' ? { retry: false } : {}),
     ...ONCE,
   });
 
   const listData = listOverride ?? listQuery.data;
-  const scope = listData?.scope ?? (mode === 'branch_self' ? 'branch' : 'org');
+  const scope = mode === 'branch_self' ? 'branch' : (listData?.scope ?? 'org');
   const canManagePolicies = listData?.canManagePolicies === true;
-  const isOwnerOrAdmin = scope === 'org' && canManagePolicies;
+  const isOwnerOrAdmin = mode !== 'branch_self' && scope === 'org' && canManagePolicies;
+
+  useEffect(() => {
+    if (!scrollOnReady || mode !== 'branch_self' || !listData || scrolledOnReadyRef.current) return;
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('hr-branch-staff-expenses-queue');
+    if (!el) return;
+    scrolledOnReadyRef.current = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.focus({ preventScroll: true });
+  }, [scrollOnReady, mode, listData]);
 
   // STRICT salary/payroll isolation: never query payroll runs, org workLocations, or policy settings
   // unless caller is verified owner/admin (`scope === 'org' && canManagePolicies === true`).
@@ -397,6 +425,11 @@ export function HrStaffExpensesQueue({
       });
       await invalidateHr();
     },
+    onError: (err) => {
+      if (extractStaffExpenseErrorCode(err) === 'HR_STAFF_EXPENSE_ALREADY_SETTLED') {
+        void invalidateHr();
+      }
+    },
   });
 
   const settleVoucherMut = useMutation({
@@ -424,6 +457,11 @@ export function HrStaffExpensesQueue({
       }));
       setSettlementNotice({ kind: 'voucher', proposalId: res.financeProposalId });
       await invalidateHr();
+    },
+    onError: (err) => {
+      if (extractStaffExpenseErrorCode(err) === 'HR_STAFF_EXPENSE_ALREADY_SETTLED') {
+        void invalidateHr();
+      }
     },
   });
 
@@ -625,7 +663,10 @@ export function HrStaffExpensesQueue({
           <NativeSelect
             id={`staff-exp-status-${mode}`}
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setLyBrief(null);
+            }}
             data-testid="hr-staff-expense-status-filter"
           >
             <NativeSelectOption value="">{t('allStatuses')}</NativeSelectOption>
@@ -644,7 +685,10 @@ export function HrStaffExpensesQueue({
           <NativeSelect
             id={`staff-exp-cat-${mode}`}
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setLyBrief(null);
+            }}
             data-testid="hr-staff-expense-category-filter"
           >
             <NativeSelectOption value="">{t('allCategories')}</NativeSelectOption>
@@ -663,7 +707,10 @@ export function HrStaffExpensesQueue({
           <Input
             id={`staff-exp-month-${mode}`}
             value={monthFilter}
-            onChange={(e) => setMonthFilter(e.target.value)}
+            onChange={(e) => {
+              setMonthFilter(e.target.value);
+              setLyBrief(null);
+            }}
             placeholder="YYYY-MM"
             className={PHONE_TARGET}
             data-testid="hr-staff-expense-month-filter"
@@ -678,7 +725,10 @@ export function HrStaffExpensesQueue({
             <NativeSelect
               id={`staff-exp-branch-${mode}`}
               value={workLocationFilter}
-              onChange={(e) => setWorkLocationFilter(e.target.value)}
+              onChange={(e) => {
+                setWorkLocationFilter(e.target.value);
+                setLyBrief(null);
+              }}
               data-testid="hr-staff-expense-branch-filter"
             >
               <NativeSelectOption value="">{t('allBranches')}</NativeSelectOption>
@@ -705,7 +755,7 @@ export function HrStaffExpensesQueue({
               <span className="text-sm font-semibold text-foreground">
                 {t('lyBriefTitle', { finance: financeName })} ({lyBrief.month})
               </span>
-              <Badge variant="warning" data-testid="hr-staff-expense-ly-tainted-badge">
+              <Badge variant="proposal" data-testid="hr-staff-expense-ly-tainted-badge">
                 {t('lyBriefTaintedBadge')}
               </Badge>
               <Badge variant="secondary" data-testid="hr-staff-expense-ly-mode-badge">
@@ -1292,6 +1342,8 @@ export function HrStaffExpensesQueue({
                                 </Label>
                                 <Input
                                   id={`settle-cash-${item.id}`}
+                                  inputMode="numeric"
+                                  maxLength={8}
                                   value={sDraft.cashAccount}
                                   onChange={(e) => updateSettlementDraft(item, { cashAccount: e.target.value })}
                                   className={PHONE_TARGET}
@@ -1304,6 +1356,8 @@ export function HrStaffExpensesQueue({
                                 </Label>
                                 <Input
                                   id={`settle-exp-${item.id}`}
+                                  inputMode="numeric"
+                                  maxLength={8}
                                   value={sDraft.expenseAccount}
                                   onChange={(e) => updateSettlementDraft(item, { expenseAccount: e.target.value })}
                                   className={PHONE_TARGET}
@@ -1316,7 +1370,11 @@ export function HrStaffExpensesQueue({
                               size="sm"
                               variant="outline"
                               loading={settleVoucherMut.isPending && settleVoucherMut.variables?.item.id === item.id}
-                              disabled={settleBusy}
+                              disabled={
+                                settleBusy ||
+                                (sDraft.cashAccount.trim() !== '' && !ACCOUNT_CODE_RE.test(sDraft.cashAccount.trim())) ||
+                                (sDraft.expenseAccount.trim() !== '' && !ACCOUNT_CODE_RE.test(sDraft.expenseAccount.trim()))
+                              }
                               className={PHONE_TARGET}
                               onClick={() => settleVoucherMut.mutate({ item, draft: sDraft })}
                               data-testid="hr-staff-expense-settle-voucher"

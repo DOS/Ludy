@@ -1745,9 +1745,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         });
       } else {
         const nextTab = resolveEmployeesTabParam(currentSearch, initialTab);
-        if (nextTab !== activeTab) {
-          setActiveTab(nextTab);
-        }
+        setActiveTab(nextTab);
         if (readsStaffExpensesSection(currentSearch)) {
           setScrollToStaffExpenses(true);
         }
@@ -1764,7 +1762,7 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
         window.removeEventListener('popstate', syncSearch);
       }
     };
-  }, [router, stripSearchParams, openEmployeeDetail, closeEmployeePeek, initialTab, activeTab]);
+  }, [router, stripSearchParams, openEmployeeDetail, closeEmployeePeek, initialTab]);
 
   const effectiveTab: HrEmployeesTab =
     !manager && (activeTab === 'approvals' || activeTab === 'records') ? 'directory' : activeTab;
@@ -2189,7 +2187,11 @@ export function HrEmployeesPage({ initialTab = 'directory' }: { initialTab?: HrE
             <DependentRequestQueue />
             <HrOnboardingReviewQueue />
             <HrOvertimeReviewQueue />
-            <HrStage6bApprovalQueues entities={entities} />
+            <HrStage6bApprovalQueues
+              key={(org.data?.slug ?? observedSlug) || 'default'}
+              entities={entities}
+              orgSlug={org.data?.slug ?? observedSlug}
+            />
             <HrStage11cAdminQueues signEnabled={signEnabled} entities={entities} orgName={org.data?.name ?? null} />
           </TabsContent>
         )}
