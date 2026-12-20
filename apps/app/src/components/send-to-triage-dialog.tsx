@@ -5,7 +5,7 @@
 // Pre-selects active project for 1-person SMEs and works 100% with AI off.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   PROJECT_TRIAGE_DESCRIPTION_MAX,
@@ -33,11 +33,11 @@ import { cn } from '@ludy/ui/lib/utils';
 import { DateInput } from './date-input.tsx';
 import { ErrorText } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import * as orgModules from '../lib/org-modules.ts';
 import {
   computeSlaPresetIso,
   invalidateTicketLoopQueries,
   mapChannelProviderToTriageChannel,
+  useProjectsModuleInstalled,
   type ChannelProvider,
   type TriageSlaPreset,
 } from '../lib/project-triage-ticket-loop.ts';
@@ -45,35 +45,6 @@ import { toast } from '../lib/toast.ts';
 
 export type SendToTriageSourceType = 'kernel.conversation' | 'meetings.meeting' | 'roadmap.item';
 export type { ChannelProvider };
-
-const NOOP_SUBSCRIBE = () => () => undefined;
-
-function readInstalledModulesSafe(): string[] {
-  try {
-    const list = orgModules.installedModules?.();
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
-
-function readSubscribeOrgModulesSafe(): (onStoreChange: () => void) => () => void {
-  try {
-    const sub = orgModules.subscribeOrgModules;
-    return typeof sub === 'function' ? sub : NOOP_SUBSCRIBE;
-  } catch {
-    return NOOP_SUBSCRIBE;
-  }
-}
-
-export function useProjectsModuleInstalled(): boolean {
-  const snapshot = useSyncExternalStore(
-    readSubscribeOrgModulesSafe(),
-    () => readInstalledModulesSafe().join(','),
-    () => readInstalledModulesSafe().join(','),
-  );
-  return snapshot.split(',').includes('projects');
-}
 
 function toDatetimeLocalValue(iso: string): string {
   const d = new Date(iso);

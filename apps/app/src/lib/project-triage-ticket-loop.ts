@@ -2,12 +2,44 @@
 // Pure deterministic helpers for Wave 35B Slice 2 (#10867):
 // Engage/Email <-> Projects Triage ticket loop (channel mapping, SLA countdown, pill status, cache invalidation).
 import type { QueryClient } from '@tanstack/react-query';
+import { useSyncExternalStore } from 'react';
 import type {
   ProjectTriageItem,
   ProjectTriageLinkedTaskStatus,
   ProjectTriageSourceChannel,
 } from '@ludy/kernel-contract';
 import { orpc } from './api.ts';
+import * as orgModules from './org-modules.ts';
+
+const NOOP_SUBSCRIBE = () => () => undefined;
+
+function readInstalledModulesSafe(): string[] {
+  try {
+    const list = orgModules.installedModules?.();
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function readSubscribeOrgModulesSafe(): (onStoreChange: () => void) => () => void {
+  try {
+    const sub = orgModules.subscribeOrgModules;
+    return typeof sub === 'function' ? sub : NOOP_SUBSCRIBE;
+  } catch {
+    return NOOP_SUBSCRIBE;
+  }
+}
+
+/** Reactive, partial-mock-safe check for whether the projects module is installed in the current org. */
+export function useProjectsModuleInstalled(): boolean {
+  const snapshot = useSyncExternalStore(
+    readSubscribeOrgModulesSafe(),
+    () => readInstalledModulesSafe().join(','),
+    () => readInstalledModulesSafe().join(','),
+  );
+  return snapshot.split(',').includes('projects');
+}
 
 export type ChannelProvider = string;
 export type TriageSlaPreset = 'none' | '4h' | '24h' | '48h' | 'custom';

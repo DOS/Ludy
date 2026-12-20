@@ -8,7 +8,7 @@ import { useEffect, useRef } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
-import { SendToTriageDialog, useProjectsModuleInstalled } from '../send-to-triage-dialog.tsx';
+import { SendToTriageDialog } from '../send-to-triage-dialog.tsx';
 import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import {
@@ -19,11 +19,10 @@ import {
   selectPrimaryConversationTriageItem,
   triageSlaBadgeVariant,
   triageSlaMessageKey,
+  useProjectsModuleInstalled,
   type ChannelProvider,
 } from '../../lib/project-triage-ticket-loop.ts';
 import { toast } from '../../lib/toast.ts';
-
-export { useProjectsModuleInstalled };
 
 export interface ConversationProjectTaskPillProps {
   slug: string;

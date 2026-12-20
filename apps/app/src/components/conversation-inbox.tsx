@@ -48,11 +48,11 @@ import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 import { DyActionBundleSection } from './dy-action-bundle-card.tsx';
+import { ConversationProjectTaskPill } from './projects/conversation-project-task-pill.tsx';
 import {
-  ConversationProjectTaskPill,
+  findLatestInboundMessageId,
   useProjectsModuleInstalled,
-} from './projects/conversation-project-task-pill.tsx';
-import { findLatestInboundMessageId } from '../lib/project-triage-ticket-loop.ts';
+} from '../lib/project-triage-ticket-loop.ts';
 import { useCoworkerNames } from '../lib/coworker-names.ts';
 
 export const STATUSES: readonly ConversationStatus[] = ['new', 'pending', 'resolved'];
