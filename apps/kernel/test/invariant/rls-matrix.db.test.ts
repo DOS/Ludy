@@ -61,6 +61,10 @@ const MACHINERY = new Set([
   'ludy_email.opt_in_token',
   // #543 (Email E6): hashed unsubscribe token revocation markers (token_sha256 only): reached only by definers, RLS enabled, no login role grant. Lands before its table (PENDING_TABLES).
   'ludy_email.unsubscribe_revocation',
+  // #10370 (External Email API v1.1 Slice 3, Step 0): outbound webhook endpoints with broker-sealed HMAC secrets (secret_envelope) and PII-minimal delivery logs:
+  // reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
+  'ludy_email.webhook_delivery',
+  'ludy_email.webhook_endpoint',
   // #10094 (Stage 38B, Step 0): per-branch/org 32-byte HMAC secret for rotating attendance QR (lqr1.*) and salted-scrypt employee kiosk PIN credentials:
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_hr.branch_qr_secret',
@@ -190,6 +194,9 @@ const PENDING_TABLES = new Set<string>([
   'ludy_email.template_version',
   // #542 (Email E5, step 1): subscription topics.
   'ludy_email.topic',
+  // #10370 (External Email API v1.1 Slice 3, step 0): MACHINERY outbound webhook endpoints and PII-minimal delivery logs. Land before their tables.
+  'ludy_email.webhook_delivery',
+  'ludy_email.webhook_endpoint',
   // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
@@ -1226,6 +1233,18 @@ const mailMessageRow = (o: { id: string }) => ({
   to_hash: hex64(),
   subject: 'RLS matrix',
   message_id_header: `<${randomUUID()}@rls.matrix>`,
+});
+// External Email API v1.1 Slice 3 (#10370): definer-only outbound webhook endpoint with broker-sealed HMAC secret.
+const emailWebhookEndpointRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  url: 'https://hooks.example.com/ludy-email',
+  events: '{email.delivered}',
+  enabled: 'true',
+  key_id: 'rls-matrix',
+  secret_envelope: 'A'.repeat(16),
+  secret_hint: 'whk_00000000',
+  created_by: o.owner,
 });
 // Crove Social (S3): a post, and a variant of it for a fresh channel connection (one variant per connection).
 const ZERO_HASH = `sha256:${'0'.repeat(64)}`;
@@ -3548,6 +3567,40 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     make: (o) => ({
       row: { org_id: o.id, id: randomUUID(), token_sha256: hex64() },
     }),
+  },
+  // Definer-only machinery (External Email API v1.1 Slice 3, #10370, step 0): outbound webhook delivery log carrying PII-minimal metadata only.
+  'ludy_email.webhook_delivery': {
+    make: (o) => {
+      const message = { ...mailMessageRow(o), source: 'email.api_v1' };
+      const endpoint = emailWebhookEndpointRow(o);
+      const id = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.mail_message', values: message },
+          { table: 'ludy_email.webhook_endpoint', values: endpoint },
+        ],
+        row: {
+          org_id: o.id,
+          id,
+          endpoint_id: endpoint.id,
+          message_id: message.id,
+          event_type: 'email.delivered',
+          status: 'queued',
+          payload_json: JSON.stringify({
+            eventId: id,
+            eventType: 'email.delivered',
+            occurredAt: '2026-12-20T00:00:00.000Z',
+            orgId: o.id,
+            messageId: message.id,
+            status: 'delivered',
+          }),
+        },
+      };
+    },
+  },
+  // Definer-only machinery (External Email API v1.1 Slice 3, #10370, step 0): outbound webhook endpoint with broker-sealed HMAC secret_envelope.
+  'ludy_email.webhook_endpoint': {
+    make: (o) => ({ row: emailWebhookEndpointRow(o) }),
   },
   // #9174 (Cross-App Deep Linking Wave 1A-2, step 0; docs/plan/cross-app-deep-linking.md 4.2): the link of an ad invoice (ludy_ads.ad_invoice, by id only, no cross-schema
   // foreign key) to the journal voucher its approved proposal posted. One row per invoice (UNIQUE (org_id, ad_invoice_id)), so every row gets an invoice id of its own; the entity is
