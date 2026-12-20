@@ -64,8 +64,11 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
   const dbName = `ludy_test_w35d_s1_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: Pool | undefined;
   let appPool: Pool | undefined;
+  let workerPool: Pool | undefined;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -145,21 +148,32 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
     appUrl.username = 'ludy_app';
     appUrl.password = 'w35d-s1-app-pw';
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'w35d-s1-worker-pw';
+
     adminPool = createPool({ connectionString: adminUrl, max: 2 });
     appPool = createPool({ connectionString: appUrl.toString(), max: 6 });
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 2 });
 
     db = createDb(appPool);
+    workerDb = createDb(workerPool);
+    const registry = {
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
+    };
     rt = new Runtime(db, {
       manifests: [kernelManifest.tables, projectsManifest.tables],
       stepUp: 'required',
-    }).register({
-      commands: [...kernelCommands, ...projectsCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
-    });
+    }).register(registry);
+    workerRt = new Runtime(workerDb, {
+      manifests: [kernelManifest.tables, projectsManifest.tables],
+      stepUp: 'required',
+    }).register(registry);
   }, 120_000);
 
   afterAll(async () => {
-    await Promise.allSettled([appPool?.end(), adminPool?.end()]);
+    await Promise.allSettled([appPool?.end(), workerPool?.end(), adminPool?.end()]);
     if (!ADMIN) return;
     const root = createPool({ connectionString: ADMIN, max: 1 });
     try {
@@ -966,7 +980,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
         [orgId, monthEndPb.id],
       );
     });
-    const workerDedupRun = await rt.execute<{ created: boolean; deduplicated: boolean; taskIds: string[] }>(
+    const workerDedupRun = await workerRt.execute<{ created: boolean; deduplicated: boolean; taskIds: string[] }>(
       'projects.sop_playbook.run_now',
       {
         playbookId: monthEndPb.id,

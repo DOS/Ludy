@@ -715,7 +715,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
           {data.canManageAny && data.totalsByCurrency.length > 0 && (
             <div className="space-y-2" data-testid="retainer-ops-currency-kpis">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-medium text-muted-foreground">
                   {t('kpi.financialSectionTitle')}
                 </h3>
                 <span className="text-xs text-muted-foreground">{t('kpi.currencySeparatedNote')}</span>

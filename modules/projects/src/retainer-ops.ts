@@ -1076,6 +1076,14 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
     let alreadyMaterializedCount = 0;
     let skippedCount = 0;
     const items: ProjectRetainerBatchMonthEndRolloverItem[] = [];
+    const auditOutcomes: Array<{
+      projectId: string;
+      status: ProjectRetainerBatchRolloverItemStatus;
+      periodKey: string | null;
+      milestoneId: string | null;
+      carryInHours: string | null;
+      tasksCreated: number;
+    }> = [];
 
     for (const projectId of sortedProjectIds) {
       const project = projectsById.get(projectId)!;
@@ -1089,11 +1097,27 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
           carryInHours: null,
           tasksCreated: 0,
         });
+        auditOutcomes.push({
+          projectId,
+          status: 'skipped_not_retainer',
+          periodKey: null,
+          milestoneId: null,
+          carryInHours: null,
+          tasksCreated: 0,
+        });
         continue;
       }
       if (project.retainer_cadence === null) {
         skippedCount += 1;
         items.push({
+          projectId,
+          status: 'skipped_cadence_unset',
+          periodKey: null,
+          milestoneId: null,
+          carryInHours: null,
+          tasksCreated: 0,
+        });
+        auditOutcomes.push({
           projectId,
           status: 'skipped_cadence_unset',
           periodKey: null,
@@ -1144,6 +1168,14 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
         carryInHours: res.carryInHours,
         tasksCreated: res.tasksCreated,
       });
+      auditOutcomes.push({
+        projectId,
+        status,
+        periodKey: res.periodKey,
+        milestoneId: res.milestoneId,
+        carryInHours: res.carryInHours,
+        tasksCreated: res.tasksCreated,
+      });
     }
 
     ctx.audit({
@@ -1154,14 +1186,7 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
       createdCount,
       alreadyMaterializedCount,
       skippedCount,
-      items: items.map((item) => ({
-        projectId: item.projectId,
-        status: item.status,
-        periodKey: item.periodKey,
-        milestoneId: item.milestoneId,
-        carryInHours: item.carryInHours,
-        tasksCreated: item.tasksCreated,
-      })),
+      batchOutcomes: auditOutcomes,
     });
 
     return {
@@ -1277,7 +1302,7 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
 
     if (activePlaybooks.length > MAX_BATCH_PLAYBOOKS) {
       throw new DomainError(
-        'BATCH_SPAWN_TOO_LARGE',
+        'VALIDATION',
         422,
         `Mỗi lượt tạo hàng loạt tối đa ${MAX_BATCH_PLAYBOOKS} quy trình SOP đang hoạt động; hãy chia nhỏ nhóm dự án`,
       );
@@ -1293,7 +1318,7 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
       totalBatchSteps += steps.length;
       if (totalBatchSteps > MAX_BATCH_STEPS) {
         throw new DomainError(
-          'BATCH_SPAWN_TOO_LARGE',
+          'VALIDATION',
           422,
           `Mỗi lượt tạo hàng loạt tối đa ${MAX_BATCH_STEPS} bước công việc SOP; hãy chia nhỏ nhóm dự án`,
         );
@@ -1368,6 +1393,14 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
     let totalTemplatesSpawned = 0;
     let totalTasksCreated = 0;
     const items: ProjectRetainerBatchSpawnNextMonthTasksItem[] = [];
+    const auditOutcomes: Array<{
+      projectId: string;
+      nextPeriodKey: string;
+      status: ProjectRetainerBatchSpawnItemStatus;
+      playbooksRun: number;
+      templatesSpawned: number;
+      tasksCreated: number;
+    }> = [];
 
     for (const projectId of sortedProjectIds) {
       const project = projectsById.get(projectId)!;
@@ -1387,6 +1420,14 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
           playbooksSkipped: 0,
           templatesSpawned: 0,
           templatesSkipped: 0,
+          tasksCreated: 0,
+        });
+        auditOutcomes.push({
+          projectId,
+          nextPeriodKey,
+          status: skipReason,
+          playbooksRun: 0,
+          templatesSpawned: 0,
           tasksCreated: 0,
         });
         continue;
@@ -1617,6 +1658,14 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
         templatesSkipped,
         tasksCreated: projectTasksCreated,
       });
+      auditOutcomes.push({
+        projectId,
+        nextPeriodKey,
+        status,
+        playbooksRun,
+        templatesSpawned,
+        tasksCreated: projectTasksCreated,
+      });
     }
 
     ctx.audit({
@@ -1629,15 +1678,7 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
       totalPlaybooksRun,
       totalTemplatesSpawned,
       totalTasksCreated,
-      items: items.map((item) => ({
-        projectId: item.projectId,
-        nextPeriodKey: item.nextPeriodKey,
-        runKey: item.runKey,
-        status: item.status,
-        playbooksRun: item.playbooksRun,
-        templatesSpawned: item.templatesSpawned,
-        tasksCreated: item.tasksCreated,
-      })),
+      batchOutcomes: auditOutcomes,
     });
 
     return {
@@ -1778,12 +1819,24 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
     let alreadyInvoicedCount = 0;
     let skippedCount = 0;
     const items: ProjectRetainerBatchRequestBillingProposalsItem[] = [];
+    const auditOutcomes: Array<{
+      milestoneId: string;
+      projectId: string;
+      status: ProjectRetainerBatchBillingItemStatus;
+      proposalId: string | null;
+    }> = [];
 
     for (const milestone of orderedMilestones) {
       const project = projectsById.get(milestone.project_id)!;
       if (milestone.status === 'archived') {
         skippedCount += 1;
         items.push({
+          milestoneId: milestone.id,
+          projectId: milestone.project_id,
+          status: 'skipped_archived',
+          proposalId: null,
+        });
+        auditOutcomes.push({
           milestoneId: milestone.id,
           projectId: milestone.project_id,
           status: 'skipped_archived',
@@ -1804,6 +1857,12 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
           status: 'skipped_not_billable',
           proposalId: null,
         });
+        auditOutcomes.push({
+          milestoneId: milestone.id,
+          projectId: milestone.project_id,
+          status: 'skipped_not_billable',
+          proposalId: null,
+        });
         continue;
       }
       if (
@@ -1814,6 +1873,12 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       ) {
         alreadyInvoicedCount += 1;
         items.push({
+          milestoneId: milestone.id,
+          projectId: milestone.project_id,
+          status: 'already_invoiced',
+          proposalId: milestone.billing_proposal_id,
+        });
+        auditOutcomes.push({
           milestoneId: milestone.id,
           projectId: milestone.project_id,
           status: 'already_invoiced',
@@ -1847,11 +1912,23 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
           status,
           proposalId: res.proposalId,
         });
+        auditOutcomes.push({
+          milestoneId: milestone.id,
+          projectId: milestone.project_id,
+          status,
+          proposalId: res.proposalId,
+        });
       } catch (error) {
         if (error instanceof DomainError) {
           if (error.code === 'MILESTONE_ALREADY_INVOICED') {
             alreadyInvoicedCount += 1;
             items.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'already_invoiced',
+              proposalId: milestone.billing_proposal_id,
+            });
+            auditOutcomes.push({
               milestoneId: milestone.id,
               projectId: milestone.project_id,
               status: 'already_invoiced',
@@ -1869,11 +1946,23 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
               status: 'skipped_archived',
               proposalId: null,
             });
+            auditOutcomes.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'skipped_archived',
+              proposalId: null,
+            });
             continue;
           }
           if (error.code === 'MILESTONE_NOT_BILLABLE') {
             skippedCount += 1;
             items.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'skipped_not_billable',
+              proposalId: null,
+            });
+            auditOutcomes.push({
               milestoneId: milestone.id,
               projectId: milestone.project_id,
               status: 'skipped_not_billable',
@@ -1894,12 +1983,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       skippedCount,
       vatRate: input.vatRate ?? '8%',
       createPaymentIntent: Boolean(input.createPaymentIntent),
-      items: items.map((item) => ({
-        milestoneId: item.milestoneId,
-        projectId: item.projectId,
-        status: item.status,
-        proposalId: item.proposalId,
-      })),
+      batchOutcomes: auditOutcomes,
     });
 
     return {
