@@ -25,6 +25,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { copyText, documentRequestShareUrl } from '../lib/document-request-link.ts';
+import { scrollBehavior } from '../lib/media.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { CoworkerAttribution } from './proposal-surface.tsx';
@@ -548,19 +549,19 @@ export function DocumentRequestListPanel({
 
   useEffect(() => {
     if (panelError) {
-      panelErrorRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      panelErrorRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
     }
   }, [panelError]);
 
   useEffect(() => {
     if (approveFeedback) {
-      approveFeedbackRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      approveFeedbackRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
     }
   }, [approveFeedback]);
 
   useEffect(() => {
     if (rotatedLink) {
-      rotatedLinkRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      rotatedLinkRef.current?.scrollIntoView?.({ behavior: scrollBehavior(), block: 'nearest' });
     }
   }, [rotatedLink]);
 
