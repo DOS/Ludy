@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, type Query } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -55,8 +55,11 @@ vi.mock('../src/lib/api.ts', () => {
   return { orpc: node([]), errorMessage: (e: unknown) => String(e), queryClient: {} };
 });
 
-const { CashForecastView } = await import('../src/components/cash-forecast-card.tsx');
+const { CashForecastView, EXPLAIN_TRANSIENT_RETRY_MS, cashForecastExplainFingerprint, cashForecastExplainRetryMs } = await import(
+  '../src/components/cash-forecast-card.tsx'
+);
 const { cashLine } = await import('../src/components/cash-forecast-line.tsx');
+const { hintMatches } = await import('../src/lib/stream.ts');
 
 const day = (n: number) => new Date(Date.UTC(2026, 11, 1 + n)).toISOString().slice(0, 10);
 const FORECAST: CashForecast = {
@@ -90,12 +93,13 @@ function card(
   role?: 'owner' | 'admin' | 'member',
 ): string {
   const qc = new QueryClient();
-  if (note) qc.setQueryData(['financeCashForecast', 'explain', 7], note);
+  const fp = cashForecastExplainFingerprint(data);
+  if (note) qc.setQueryData(['financeCashForecast', 'explain', fp], note);
   if (role) qc.setQueryData(['org', 'get'], { role });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-        <CashForecastView data={data} version={7} slug={slug} />
+        <CashForecastView data={data} slug={slug} />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -440,7 +444,7 @@ describe('CashForecastView', () => {
         actionLinks: ['overdue_ar', 'ap_batch'],
       },
     };
-    const htmlVi = card(dipForecast, { ai: 'off', text: null }, 'vi', 'acme');
+    const htmlVi = card(dipForecast, { ai: 'off', text: null }, 'vi', 'acme', 'owner');
     expect(htmlVi).toContain('role="alert"');
     expect(htmlVi).toContain('data-testid="cash-forecast-dip-alert"');
     expect(htmlVi).toContain('Cảnh báo thiếu hụt tiền mặt trong 30 ngày tới');
@@ -458,8 +462,12 @@ describe('CashForecastView', () => {
     expect(htmlVi).toContain('min-h-11');
     expect(htmlVi).not.toContain('cash-forecast-explanation');
 
+    // Admins also see the manager-only AP scheduling link.
+    const adminHtml = card(dipForecast, { ai: 'off', text: null }, 'vi', 'acme', 'admin');
+    expect(adminHtml).toContain('data-testid="cash-forecast-dip-link-ap-batch"');
+
     // Optional read-only Ly note renders alongside when AI is on, without any chat CTA.
-    const htmlWithAi = card(dipForecast, { ai: 'used', text: 'Số dư chạm đáy sau kỳ lương và thuế.' }, 'vi', 'acme');
+    const htmlWithAi = card(dipForecast, { ai: 'used', text: 'Số dư chạm đáy sau kỳ lương và thuế.' }, 'vi', 'acme', 'owner');
     expect(htmlWithAi).toContain('data-testid="cash-forecast-dip-alert"');
     expect(htmlWithAi).toContain('data-testid="cash-forecast-explanation"');
     expect(htmlWithAi).toContain('Số dư chạm đáy sau kỳ lương và thuế.');
@@ -476,17 +484,94 @@ describe('CashForecastView', () => {
         actionLinks: [],
       },
     };
-    const bareHtml = card(bareDip, null, 'en', 'acme');
+    const bareHtml = card(bareDip, null, 'en', 'acme', 'owner');
     expect(bareHtml).toContain('data-testid="cash-forecast-dip-alert"');
     expect(bareHtml).toContain('30-day cash-dip warning');
     expect(bareHtml).not.toContain('cash-forecast-dip-obligations');
     expect(bareHtml).not.toContain('cash-forecast-dip-link-overdue-ar');
     expect(bareHtml).not.toContain('cash-forecast-dip-link-ap-batch');
 
-    // Non-manager members do not see the manager-only #supplier-payable AP deep-link.
+    // Non-manager members and loading/error states (role: undefined) fail closed and hide the manager-only #supplier-payable AP link (#10782).
     const memberHtml = card(dipForecast, null, 'vi', 'acme', 'member');
     expect(memberHtml).toContain('data-testid="cash-forecast-dip-link-overdue-ar"');
     expect(memberHtml).not.toContain('cash-forecast-dip-link-ap-batch');
+
+    const loadingRoleHtml = card(dipForecast, null, 'vi', 'acme', undefined);
+    expect(loadingRoleHtml).toContain('data-testid="cash-forecast-dip-link-overdue-ar"');
+    expect(loadingRoleHtml).not.toContain('cash-forecast-dip-link-ap-batch');
+  });
+
+  it('produces a deterministic explain fingerprint over cashForecastFacts and avoids duplicate explain invalidations (#10782)', () => {
+    const baseDip: CashForecast = {
+      ...FORECAST,
+      topItems: [{ kind: 'payable', date: '2026-12-10', amount: '5000000', estimated: true }],
+      cashDipAlert: {
+        date: '2026-12-22',
+        projectedBalance: '-18500000',
+        shortfall: '18500000',
+        obligations: { payroll: '53500000', tax: '12000000', total: '65500000' },
+        actionLinks: ['overdue_ar', 'ap_batch'],
+      },
+    };
+    const baseline = cashForecastExplainFingerprint(baseDip);
+    // Identical facts on a fresh poll object yield the exact same fingerprint.
+    expect(cashForecastExplainFingerprint(structuredClone(baseDip))).toBe(baseline);
+
+    // Non-fact fields (series, markers, recurring preview, actionLinks, projectedBalance, etc.) do not churn explain.
+    expect(
+      cashForecastExplainFingerprint({
+        ...baseDip,
+        series: [],
+        taxMarkers: [],
+        recurringExpenses: [],
+        estimatedPayables: false,
+        cashDipAlert: { ...baseDip.cashDipAlert!, projectedBalance: '-19000000', actionLinks: ['overdue_ar'] },
+      }),
+    ).toBe(baseline);
+
+    // Changing any fact sent to cashForecastFacts changes the fingerprint.
+    const changedCases: CashForecast[] = [
+      { ...baseDip, asOf: '2026-12-02' },
+      { ...baseDip, openingCash: '11000000' },
+      { ...baseDip, low: { ...baseDip.low, balance: '2400000' } },
+      { ...baseDip, checkpoints: baseDip.checkpoints.map((c, idx) => (idx === 0 ? { ...c, payments: '16000000' } : c)) },
+      { ...baseDip, topItems: [{ kind: 'payable', date: '2026-12-10', amount: '5500000', estimated: true }] },
+      { ...baseDip, overdueReceiptsNotCounted: '4500000' },
+      { ...baseDip, unlinkedReceivablesNotCounted: '100000' },
+      { ...baseDip, notIncluded: ['payroll', 'tax'] },
+      { ...baseDip, cashDipAlert: { ...baseDip.cashDipAlert!, shortfall: '19500000' } },
+      { ...baseDip, cashDipAlert: { ...baseDip.cashDipAlert!, obligations: { ...baseDip.cashDipAlert!.obligations, tax: '13000000' } } },
+      { ...baseDip, cashDipAlert: null },
+      { ...baseDip, truncated: true },
+    ];
+    for (const mutated of changedCases) {
+      expect(cashForecastExplainFingerprint(mutated)).not.toBe(baseline);
+    }
+
+    // Terminal/stable states never poll on unchanged facts; transient failures recover after 5 min.
+    expect(cashForecastExplainRetryMs({ ai: 'used', text: 'ok' }, 'success')).toBe(false);
+    expect(cashForecastExplainRetryMs({ ai: 'quiet', text: null }, 'success')).toBe(false);
+    expect(cashForecastExplainRetryMs({ ai: 'off', text: null }, 'success')).toBe(false);
+    expect(cashForecastExplainRetryMs({ ai: 'busy', text: null }, 'success')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+    expect(cashForecastExplainRetryMs({ ai: 'budget', text: null }, 'success')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+    expect(cashForecastExplainRetryMs({ ai: 'failed', text: null }, 'success')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+    expect(cashForecastExplainRetryMs(undefined, 'error')).toBe(EXPLAIN_TRANSIENT_RETRY_MS);
+
+    // Stream hints invalidate financeCashForecast.get, never financeCashForecast.explain directly.
+    const getQuery = { queryKey: [['financeCashForecast', 'get'], { type: 'query', input: {} }], state: { data: undefined } } as unknown as Query;
+    const explainQuery = { queryKey: [['financeCashForecast', 'explain'], { type: 'query', input: {} }], state: { data: undefined } } as unknown as Query;
+    const sampleId = '0190a000-0000-7000-8000-0000000000aa';
+    for (const type of ['proposal', 'journal_entry'] as const) {
+      expect(hintMatches({ type, id: sampleId }, getQuery)).toBe(true);
+      expect(hintMatches({ type, id: sampleId }, explainQuery)).toBe(false);
+    }
+
+    // CashForecastItems invalidates get + items without broad financeCashForecast.key() invalidation of explain.
+    const itemsSrcPath = resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/cash-forecast-items.tsx');
+    const itemsSrc = readFileSync(itemsSrcPath, 'utf8');
+    expect(itemsSrc).toContain('orpc.financeCashForecast.get.key()');
+    expect(itemsSrc).toContain('orpc.financeCashForecast.items.key()');
+    expect(itemsSrc).not.toContain('orpc.financeCashForecast.key()');
   });
 
   it('keeps Wave 6C-1B VI/EN i18n keys in 1:1 parity and enforces DESIGN.md 1.1 no-Ly-chat rule (#10611, #1210)', () => {
