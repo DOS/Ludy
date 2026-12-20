@@ -606,7 +606,7 @@ describe('Teamwork deep-link parsing and resolution', () => {
     expect(
       resolveTeamworkDeepLink({ kind: 'teamwork', orgSlug: 'acme-co', section: 'projects', projectId: PROJECT_ID }, 'ACME-CO'),
     ).toEqual({
-      subTab: 'my-work',
+      subTab: 'projects',
       projectId: PROJECT_ID,
       noteId: null,
       showNotesBanner: false,

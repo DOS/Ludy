@@ -42,7 +42,7 @@ export type TodayListApiResult = Awaited<ReturnType<LudyClient['today']['list']>
 export type PortfolioOverviewApiResult = Awaited<ReturnType<LudyClient['projects']['portfolioOverview']>>;
 export type PortalLinkListApiResult = Awaited<ReturnType<LudyClient['projects']['portal']['linkList']>>;
 
-export type TeamworkSubTab = 'my-work' | 'alerts' | 'quick-capture';
+export type TeamworkSubTab = 'my-work' | 'projects' | 'alerts' | 'quick-capture';
 export type MyWorkSectionKey = CachedTodoDueGroup;
 
 export const MAX_PORTAL_ALERT_PROJECTS = 6;
@@ -510,7 +510,7 @@ export function resolveTeamworkDeepLink(
   }
   if (route.section === 'projects') {
     return {
-      subTab: 'my-work',
+      subTab: 'projects',
       projectId: route.projectId ?? null,
       noteId: null,
       showNotesBanner: false,
