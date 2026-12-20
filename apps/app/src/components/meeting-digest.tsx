@@ -84,6 +84,8 @@ export function MeetingDigest({ slug }: { slug: string }) {
   digestEpochRef.current = digestEpoch;
   // Held by the card, not by Vy's keyed part: a window switch remounts that part, and a fresh lock there would let a second metered run start while the first is still in flight.
   const [recapLock] = useState(createRunLock);
+  // The same run seen from the card, so a remounted Vy part still shows the run in flight instead of a button that does nothing.
+  const [recapBusy, setRecapBusy] = useState(false);
 
   const clearCopyFeedback = useCallback(() => {
     copyRequestSeqRef.current += 1;
@@ -449,6 +451,8 @@ export function MeetingDigest({ slug }: { slug: string }) {
               days={days}
               factsStale={factsStale}
               lock={recapLock}
+              busy={recapBusy}
+              onBusyChange={setRecapBusy}
               count={lines.length}
               pageKey={pageKey}
               onAnswerChange={(answer) => {
@@ -504,6 +508,8 @@ function VyWords({
   days,
   factsStale,
   lock,
+  busy,
+  onBusyChange,
   count,
   pageKey,
   onAnswerChange,
@@ -511,6 +517,8 @@ function VyWords({
   days: DigestAsk['days'];
   factsStale: boolean;
   lock: ReturnType<typeof createRunLock>;
+  busy: boolean;
+  onBusyChange: (busy: boolean) => void;
   count: number;
   pageKey: string;
   onAnswerChange: (answer: DigestAnswer | null) => void;
@@ -543,11 +551,13 @@ function VyWords({
     // A run spends the budget or finds it spent (AI_BUDGET_EXHAUSTED, AI_STOPPED): the status read once for five minutes is read again, so the button, its reason and its estimate say what holds now.
     onSettled: () => {
       lock.release();
+      onBusyChange(false);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.digest.status.queryOptions({ input: {} }).queryKey, exact: true });
     },
   });
   const run = () => {
     if (factsStale || !lock.tryAcquire()) return;
+    onBusyChange(true);
     recap.mutate();
   };
   if (!status.data) return null;
@@ -563,8 +573,8 @@ function VyWords({
           size="sm"
           variant="outline"
           className="max-md:min-h-11"
-          loading={recap.isPending}
-          disabled={recap.isPending || factsStale}
+          loading={recap.isPending || busy}
+          disabled={recap.isPending || busy || factsStale}
           blockedReason={blocked !== null ? ask(`blocked.${blocked}`) : null}
           blockedReasonId={blockedId}
           onClick={run}
@@ -581,8 +591,8 @@ function VyWords({
         {blocked === null && cost === null && tokens !== null && <span className="text-xs text-muted-foreground">{t('estimateTokens', { tokens: f.number(tokens) })}</span>}
       </div>
       {/* Only the short progress line is polite; an error is an alert of its own, and the sentences are not inside a live region, so a screen reader does not read the whole list aloud as it arrives (#10525). */}
-      <p role="status" aria-live="polite" className={recap.isPending ? 'text-xs' : 'sr-only'} data-testid="digest-recap-status">
-        {recap.isPending ? t('running') : recap.data?.state === 'written' ? t('answerTitle') : ''}
+      <p role="status" aria-live="polite" className={recap.isPending || busy ? 'text-xs' : 'sr-only'} data-testid="digest-recap-status">
+        {recap.isPending || busy ? t('running') : recap.data?.state === 'written' ? t('answerTitle') : ''}
       </p>
       <div className="space-y-2">
         {recap.error && <ErrorText>{errorMessage(recap.error)}</ErrorText>}
