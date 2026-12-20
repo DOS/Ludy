@@ -22,6 +22,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { copyPlainText, filterHrAttachTargets } from '../lib/meeting-governance-handoffs-workbench.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
@@ -55,6 +56,7 @@ interface AttachMutationVars {
   reqMeetingId: string;
   reqOrgId: string;
   reqOrgEpoch: number;
+  reqCacheEpoch: number;
   reqContextKey: string;
   reqEpoch: number;
   reqAttempt: number;
@@ -65,6 +67,7 @@ interface DetachMutationVars {
   reqMeetingId: string;
   reqOrgId: string;
   reqOrgEpoch: number;
+  reqCacheEpoch: number;
   reqContextKey: string;
   reqEpoch: number;
   reqAttempt: number;
@@ -158,13 +161,25 @@ export function MeetingHrAttachPanel({
   const lastContextKeyRef = useRef(contextKey);
   const effectiveFormOpen = formOpen && canAttach && lastContextKeyRef.current === contextKey;
 
-  const isSameOrgSession = (vars: { reqOrgId: string; reqOrgEpoch: number }): boolean =>
-    mountedRef.current &&
-    activeOrgIdRef.current === vars.reqOrgId &&
-    orgEpochRef.current === vars.reqOrgEpoch;
+  const isSameOrgCache = (vars: { reqOrgId: string; reqOrgEpoch: number; reqCacheEpoch: number }): boolean => {
+    if (getCacheEpoch(queryClient) !== vars.reqCacheEpoch) return false;
+    if (mountedRef.current) {
+      return activeOrgIdRef.current === vars.reqOrgId && orgEpochRef.current === vars.reqOrgEpoch;
+    }
+    if (typeof queryClient.getQueryData !== 'function') return false;
+    const cachedOrg = queryClient.getQueryData<{ orgId?: string }>(orpc.org.get.queryOptions().queryKey);
+    return (cachedOrg?.orgId ?? '') === vars.reqOrgId;
+  };
 
-  const isCurrentRequest = (vars: { reqOrgId: string; reqOrgEpoch: number; reqContextKey: string; reqEpoch: number }): boolean =>
-    isSameOrgSession(vars) &&
+  const isCurrentRequest = (vars: {
+    reqOrgId: string;
+    reqOrgEpoch: number;
+    reqCacheEpoch: number;
+    reqContextKey: string;
+    reqEpoch: number;
+  }): boolean =>
+    mountedRef.current &&
+    isSameOrgCache(vars) &&
     activeContextKeyRef.current === vars.reqContextKey &&
     contextEpochRef.current === vars.reqEpoch;
 
@@ -242,7 +257,7 @@ export function MeetingHrAttachPanel({
         ...(vars.repeat ? { confirmRepeat: true } : {}),
       }),
     onSuccess: async (res, vars) => {
-      if (isSameOrgSession(vars)) {
+      if (isSameOrgCache(vars)) {
         await Promise.all([
           queryClient.invalidateQueries({
             queryKey: orpc.meetings.minutesHr.list.queryKey({ input: { meetingId: vars.reqMeetingId } }),
@@ -279,7 +294,7 @@ export function MeetingHrAttachPanel({
     mutationFn: (vars: DetachMutationVars) =>
       orpc.meetings.minutesHr.detach.call({ meetingId: vars.reqMeetingId, copyId: vars.copyId }),
     onSuccess: async (_res, vars) => {
-      if (isSameOrgSession(vars)) {
+      if (isSameOrgCache(vars)) {
         await Promise.all([
           queryClient.invalidateQueries({
             queryKey: orpc.meetings.minutesHr.list.queryKey({ input: { meetingId: vars.reqMeetingId } }),
@@ -495,6 +510,7 @@ export function MeetingHrAttachPanel({
       reqMeetingId: meetingId,
       reqOrgId: activeOrgIdRef.current,
       reqOrgEpoch: orgEpochRef.current,
+      reqCacheEpoch: getCacheEpoch(queryClient),
       reqContextKey: activeContextKeyRef.current,
       reqEpoch: contextEpochRef.current,
       reqAttempt,
@@ -511,6 +527,7 @@ export function MeetingHrAttachPanel({
       reqMeetingId: meetingId,
       reqOrgId: activeOrgIdRef.current,
       reqOrgEpoch: orgEpochRef.current,
+      reqCacheEpoch: getCacheEpoch(queryClient),
       reqContextKey: activeContextKeyRef.current,
       reqEpoch: contextEpochRef.current,
       reqAttempt,
@@ -658,6 +675,7 @@ export function MeetingHrAttachPanel({
               <Label htmlFor={`${baseId}-subject`}>{t('subjectNameLabel')}</Label>
               <Input
                 id={`${baseId}-subject`}
+                type="text"
                 value={subjectName}
                 disabled={attach.isPending}
                 onChange={(ev) => handleSubjectNameChange(ev.target.value)}

@@ -521,6 +521,40 @@ describe('MeetingHrAttachPanel hardening regressions (#10683)', () => {
     });
     expect(view.container.querySelector('[data-testid="meeting-hr-attach-confirm-checkbox"]')?.checked).toBe(false);
     expect(view.container.querySelector('[data-testid="meeting-hr-attach-repeat-alert"]')).toBeNull();
+
+    // Unmounting while a same-org detach is in flight (e.g. navigating to an HR record screen)
+    // still invalidates caches for Org B without firing a stale toast.
+    await act(async () => {
+      mockState.client.setQueryData(['meetings', 'minutesHr', 'list', { input: { meetingId: MEETING_A } }], {
+        enabled: true,
+        legalSignOffReady: true,
+        items: [{ id: LINK_1, copyId: COPY_1, createdAt: '2026-12-18T08:00:00.000Z' }],
+      });
+      await flushMicrotasks();
+    });
+    const unmountDetach = createDeferred<MeetingsDetachHrResult>();
+    mockState.detachHandler = () => unmountDetach.promise;
+    invalidateSpy.mockClear();
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="meeting-hr-attach-detach"]'));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      clickNode(view.container.querySelector('[data-testid="mock-confirm-accept"]'));
+      await flushMicrotasks();
+    });
+    await view.render(null);
+    await act(async () => {
+      unmountDetach.resolve({ meetingId: MEETING_A, copyId: COPY_1, detached: true });
+      await flushMicrotasks();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['meetings', 'minutesHr', 'list', { input: { meetingId: MEETING_A } }],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['hr', 'minutesCopy'],
+    });
+    expect(mockState.toasts).toEqual([]);
   });
 
   it('snapshots mutation variables, synchronously locks rapid double-clicks on attach/repeat/detach/copy, scopes cache invalidation, and resets copy state on noticeLang switch', async () => {
@@ -544,6 +578,14 @@ describe('MeetingHrAttachPanel hardening regressions (#10683)', () => {
 
     const detachDeferred = createDeferred<MeetingsDetachHrResult>();
     mockState.detachHandler = () => detachDeferred.promise;
+    mockState.listHandler = async (input) => ({
+      enabled: true,
+      legalSignOffReady: true,
+      items:
+        input.meetingId === MEETING_A
+          ? [{ id: LINK_1, copyId: COPY_1, createdAt: '2026-12-18T08:00:00.000Z' }]
+          : [],
+    });
 
     seedBaseQueries({ orgId: ORG_A, role: 'owner', meetingId: MEETING_A });
     // Seed a second meeting in cache to prove invalidation is scoped to MEETING_A only.
