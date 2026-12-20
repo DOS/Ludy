@@ -457,7 +457,8 @@ describe('agenda ctx.now propagation and query hardening (#10795)', () => {
     ]);
 
     // Verify ctx.now Vietnam date was passed to prevMeetings retention filter.
-    const prevSql = h.queries.find((q) => q.sql.toLowerCase().includes('from ludy_meetings.meeting m'));
+    const prevSql = h.queries.find((q) => q.sql.toLowerCase().includes('text_retention_date'));
+    expect(prevSql).toBeDefined();
     expect(prevSql?.parameters).toContain('2026-12-21');
 
     // Verify deterministic ORDER BY and explicit LIMIT on meeting_result read.
