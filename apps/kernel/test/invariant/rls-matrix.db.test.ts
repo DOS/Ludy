@@ -225,6 +225,9 @@ const PENDING_TABLES = new Set<string>([
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
   // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
+  // Stage 39C HR (#10855, Step 0): sales commission plans and monthly commission statement lines. Land before their tables.
+  'ludy_hr.commission_plan',
+  'ludy_hr.commission_statement_line',
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -343,6 +346,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.candidate_stage_transition', () => 'false'], // HR, as above.
   ['ludy_hr.chat_channel', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin channel setup runs only in a user context.
   ['ludy_hr.chat_delivery', () => 'false'], // HR Stage 15 (#7123, #7126): closed to agent and sealed contexts (closed by member_vy_sealed_closed); owner/admin delivery log reads run only in a user context.
+  ['ludy_hr.commission_plan', () => 'false'], // HR Stage 39C (#10855): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin plan management, active L1 department-manager, and linked active employee reads run only in a user context.
+  ['ludy_hr.commission_statement_line', () => 'false'], // HR Stage 39C (#10855): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin, active L1 department-manager, and linked self-employee commission statements run only in a user context.
   ['ludy_hr.comp_off_entry', () => 'false'], // HR, as above.
   ['ludy_hr.contract_addendum', () => 'false'], // HR, as above.
   ['ludy_hr.contractor', () => 'false'], // HR Stage 16 (#7405, #7406): closed to agent and sealed contexts (mcp_sealed_closed); owner/admin contractor management runs only in a user context.
@@ -632,6 +637,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.candidate_stage_transition', 'false'],
   ['ludy_hr.chat_channel', 'false'],
   ['ludy_hr.chat_delivery', 'false'],
+  ['ludy_hr.commission_plan', 'false'],
+  ['ludy_hr.commission_statement_line', 'false'],
   ['ludy_hr.comp_off_entry', 'false'],
   ['ludy_hr.contract_addendum', 'false'],
   ['ludy_hr.contractor', 'false'],
@@ -5654,6 +5661,46 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           deep_link_path: '/hr/my',
           summary_meta: JSON.stringify({}),
           status: 'queued',
+        },
+      };
+    },
+  },
+  // #10855 (Stage 39C, Step 0): sales commission plan per legal entity and optional department/employee scope (owner/admin write and owner/admin, active L1 department-manager, or linked active employee read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows; omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.commission_plan': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: 'RLS matrix plan',
+        preset_kind: 'flat_rate',
+        recognition_basis: 'collected_131',
+        revenue_basis: 'subtotal_ex_vat',
+        flat_rate_pct: '5.000',
+        active: 'false',
+      },
+    }),
+  },
+  // #10855 (Stage 39C, Step 0): monthly sales commission statement line per employee (owner/admin, active L1 department-manager, and linked self-employee in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity('employee_id') and created_by for DEFAULT ludy_kernel.ctx_user_id(); source_order_id and clawback_of_line_id stay NULL to avoid anti-duplicate partial unique index collisions. Lands in PENDING_TABLES before its migration.
+  'ludy_hr.commission_statement_line': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          period_month: '2026-12',
+          employee_id: employee,
+          line_kind: 'commission',
+          source_kind: 'manual_batch',
+          settlement_state: 'manual',
+          split_pct: '100.000',
+          eligible_revenue_vnd: '10000000',
+          effective_rate_pct: '5.000',
+          commission_amount_vnd: '500000',
+          status: 'draft',
         },
       };
     },
