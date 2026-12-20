@@ -66,6 +66,12 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   if (base === '/hr/attendance' && (item.tabHint === 'kiosk_offline' || item.tabHint === 'kiosk_anomalies')) {
     return safeHrHref('/hr/attendance?tab=kiosk');
   }
+  if (base === '/hr/payroll' && item.tabHint === 'attendance_pay') {
+    return safeHrHref('/hr/payroll?tab=attendance_pay');
+  }
+  if (base === '/hr/payroll' && item.tabHint === 'branch_cost') {
+    return safeHrHref('/hr/payroll?tab=branch_cost');
+  }
   return base;
 }
 
