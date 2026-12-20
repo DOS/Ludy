@@ -69,13 +69,11 @@ CREATE TABLE IF NOT EXISTS ludy_projects.portal_csat_rating (
   CONSTRAINT portal_csat_rating_author_name_ck CHECK (
     pg_catalog.char_length(author_name) BETWEEN 1 AND 120
     AND author_name = pg_catalog.btrim(author_name)
-    AND pg_catalog.strpos(author_name, pg_catalog.chr(0)) = 0
   ),
   CONSTRAINT portal_csat_rating_note_ck CHECK (
     note IS NULL OR (
       pg_catalog.char_length(note) BETWEEN 1 AND 1000
       AND note = pg_catalog.btrim(note)
-      AND pg_catalog.strpos(note, pg_catalog.chr(0)) = 0
     )
   ),
   CONSTRAINT portal_csat_rating_testimonial_gate_ck CHECK (
@@ -92,7 +90,6 @@ CREATE TABLE IF NOT EXISTS ludy_projects.portal_csat_rating (
     recovery_note IS NULL OR (
       pg_catalog.char_length(recovery_note) BETWEEN 1 AND 1000
       AND recovery_note = pg_catalog.btrim(recovery_note)
-      AND pg_catalog.strpos(recovery_note, pg_catalog.chr(0)) = 0
     )
   ),
   CONSTRAINT portal_csat_rating_project_fk
@@ -247,7 +244,8 @@ BEGIN
 
   SELECT l.* INTO v_link
   FROM ludy_projects.portal_link l
-  WHERE l.token_hash = p_token_hash;
+  WHERE l.token_hash = p_token_hash
+  FOR SHARE;
 
   IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= v_now THEN
     RETURN NULL;
@@ -456,8 +454,7 @@ BEGIN
   END IF;
 
   v_author_name := pg_catalog.btrim(COALESCE(p_author_name, ''));
-  IF pg_catalog.char_length(v_author_name) NOT BETWEEN 1 AND 120
-     OR pg_catalog.strpos(v_author_name, pg_catalog.chr(0)) > 0 THEN
+  IF pg_catalog.char_length(v_author_name) NOT BETWEEN 1 AND 120 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -468,10 +465,7 @@ BEGIN
   END IF;
 
   v_note := NULLIF(pg_catalog.btrim(COALESCE(p_note, '')), '');
-  IF v_note IS NOT NULL AND (
-    pg_catalog.char_length(v_note) > 1000
-    OR pg_catalog.strpos(v_note, pg_catalog.chr(0)) > 0
-  ) THEN
+  IF v_note IS NOT NULL AND pg_catalog.char_length(v_note) > 1000 THEN
     RETURN pg_catalog.jsonb_build_object(
       'orgId', v_link.org_id,
       'status', 'error',
@@ -673,7 +667,8 @@ BEGIN
 
   SELECT l.* INTO v_link
   FROM ludy_projects.portal_link l
-  WHERE l.token_hash = p_token_hash;
+  WHERE l.token_hash = p_token_hash
+  FOR SHARE;
 
   IF v_link.id IS NULL OR v_link.revoked_at IS NOT NULL OR v_link.expires_at <= pg_catalog.now() THEN
     RETURN;
@@ -1548,7 +1543,13 @@ BEGIN
         pm.billing_status,
         pm.billing_due_on,
         pm.billing_currency,
-        COALESCE(pm.billed_amount, pm.billable_amount) AS effective_billed_amount,
+        CASE
+          WHEN pm.billing_status IN ('invoiced', 'partially_collected', 'collected')
+            THEN COALESCE(pm.billed_amount, pm.billable_amount)
+          WHEN pm.billed_amount IS NOT NULL AND pm.billed_amount > 0
+            THEN pm.billed_amount
+          ELSE 0::numeric
+        END AS effective_billed_amount,
         COALESCE(pm.collected_amount, 0::numeric) AS effective_collected_amount,
         pm.invoice_ref,
         pm.sort_key,
@@ -1568,8 +1569,13 @@ BEGIN
         ON v_finance_on
        AND pci.org_id = pm.org_id
        AND pci.id = pm.payment_intent_id
-       AND pci.status IN ('pending', 'partial')
-       AND (pci.expires_at IS NULL OR pci.expires_at > pg_catalog.now())
+       AND (
+         pci.status = 'paid'
+         OR (
+           pci.status IN ('pending', 'partial')
+           AND (pci.expires_at IS NULL OR pci.expires_at > pg_catalog.now())
+         )
+       )
        AND (
          v_creator_whole_org
          OR EXISTS (
@@ -1647,8 +1653,8 @@ BEGIN
                   AND te.billable = true
                   AND te.ended_at IS NOT NULL
                   AND te.duration_minutes IS NOT NULL
-                  AND (te.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= pm.retainer_period_start_on
-                  AND (te.started_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date <= pm.retainer_period_end_on
+                  AND te.started_at >= (pm.retainer_period_start_on::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
+                  AND te.started_at < ((pm.retainer_period_end_on + 1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh')
                   AND (
                     te.task_id IS NULL
                     OR EXISTS (

@@ -270,10 +270,10 @@ const zRawPortalPaymentIntent = z.strictObject({
   amount: z.string().max(40),
   paidAmount: z.string().max(40),
   currency: z.string().max(16),
-  paymentUrl: z.string().max(2048).nullable(),
-  qrData: z.string().max(1024).nullable(),
-  virtualAccountNumber: z.string().max(64).nullable(),
-  bankCode: z.string().max(32).nullable(),
+  paymentUrl: z.string().nullable(),
+  qrData: z.string().nullable(),
+  virtualAccountNumber: z.string().nullable(),
+  bankCode: z.string().nullable(),
   expiresAt: z.string().nullable(),
 });
 
@@ -281,7 +281,7 @@ const zRawPortalPaymentStrip = z.strictObject({
   currency: z.string().max(16),
   bankAccount: z
     .strictObject({
-      bankCode: z.string().max(32).nullable(),
+      bankCode: z.string().nullable(),
       accountNumber: z.string().min(1).max(64),
     })
     .nullable(),
@@ -289,13 +289,13 @@ const zRawPortalPaymentStrip = z.strictObject({
     .array(
       z.strictObject({
         milestoneId: zId,
-        name: z.string().max(120),
+        name: z.string(),
         billingStatus: z.enum(PROJECT_PORTAL_PAYMENT_BILLING_STATUSES),
         dueOn: zLocalDate.nullable(),
         currency: z.string().max(16),
         billedAmount: z.string().max(40),
         collectedAmount: z.string().max(40),
-        invoiceRef: z.string().max(120).nullable(),
+        invoiceRef: z.string().nullable(),
         paymentIntent: zRawPortalPaymentIntent.nullable(),
       }),
     )
@@ -313,7 +313,7 @@ const zRawPortalRetainerStatement = z.strictObject({
     .array(
       z.strictObject({
         milestoneId: zId,
-        name: z.string().max(120),
+        name: z.string(),
         periodKey: z.string().max(32),
         startOn: zLocalDate.nullable(),
         endOn: zLocalDate.nullable(),
@@ -325,6 +325,18 @@ const zRawPortalRetainerStatement = z.strictObject({
     )
     .max(PROJECT_PORTAL_RETAINER_CYCLES_MAX),
 });
+
+function clampText(value: string, maxLen: number): string {
+  const trimmed = value.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function clampNullableText(value: string | null, maxLen: number): string | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
 
 /**
  * Builds a bank-safe ASCII alphanumeric VietQR transfer memo (<= 25 chars, VIETQR_MEMO_PATTERN)
@@ -350,10 +362,7 @@ function enrichPortalPaymentStrip(
 
   let bankAccount: ProjectPortalPublicPaymentBankAccount | null = null;
   if (financeEntitled && data.bankAccount) {
-    const normalizedCode =
-      data.bankAccount.bankCode && data.bankAccount.bankCode.trim().length > 0
-        ? data.bankAccount.bankCode.trim().toUpperCase()
-        : null;
+    const normalizedCode = clampNullableText(data.bankAccount.bankCode, 32)?.toUpperCase() ?? null;
     const vnBank = normalizedCode ? bankByCode(normalizedCode) : undefined;
     bankAccount = {
       bankCode: normalizedCode,
@@ -370,60 +379,98 @@ function enrichPortalPaymentStrip(
 
   const milestones: ProjectPortalPublicPaymentMilestone[] = data.milestones.map((m) => {
     const billedDec = money(m.billedAmount);
-    const collectedDec = money(m.collectedAmount);
-    const diff = billedDec.minus(collectedDec);
-    const remainingDec = diff.gt(0) ? diff : new Decimal(0);
+    const baseCollectedDec = money(m.collectedAmount);
     const mCurrency = m.currency.trim().toUpperCase();
+    const rawIntent = financeEntitled ? m.paymentIntent : null;
+
+    // Reconcile Finance collection intent paid_amount and paid status ahead of async
+    // projects.milestone.sync_collection_from_event so clients never receive stale VietQR or pay links.
+    let effectiveCollectedDec = baseCollectedDec;
+    if (rawIntent) {
+      const intentCurrency = rawIntent.currency.trim().toUpperCase();
+      const intentPaidDec = money(rawIntent.paidAmount);
+      if (intentCurrency === mCurrency && intentPaidDec.gt(effectiveCollectedDec)) {
+        effectiveCollectedDec = intentPaidDec;
+      }
+      if (rawIntent.status === 'paid' && intentCurrency === mCurrency && billedDec.gt(effectiveCollectedDec)) {
+        effectiveCollectedDec = billedDec;
+      }
+    }
+
+    const diff = billedDec.minus(effectiveCollectedDec);
+    const remainingDec = rawIntent?.status === 'paid' || !diff.gt(0) ? new Decimal(0) : diff;
 
     if (mCurrency === stripCurrency) {
       totalBilled = totalBilled.plus(billedDec);
-      totalCollected = totalCollected.plus(collectedDec);
+      totalCollected = totalCollected.plus(effectiveCollectedDec);
       totalRemaining = totalRemaining.plus(remainingDec);
     }
 
     let paymentIntent: ProjectPortalPublicPaymentIntent | null = null;
-    if (financeEntitled && m.paymentIntent) {
+    if (rawIntent) {
+      const isPayableIntent = remainingDec.gt(0) && rawIntent.status !== 'paid';
+      const trimmedUrl = rawIntent.paymentUrl?.trim() ?? null;
       const safeUrl =
-        m.paymentIntent.paymentUrl && isSafeHttpsUrl(m.paymentIntent.paymentUrl)
-          ? m.paymentIntent.paymentUrl.trim()
+        isPayableIntent && trimmedUrl && trimmedUrl.length <= 2048 && isSafeHttpsUrl(trimmedUrl)
+          ? trimmedUrl
+          : null;
+      const safeQrData =
+        isPayableIntent && rawIntent.qrData && rawIntent.qrData.trim().length > 0 && rawIntent.qrData.trim().length <= 2000
+          ? rawIntent.qrData.trim()
           : null;
       paymentIntent = {
-        status: m.paymentIntent.status,
-        amount: toMoney(money(m.paymentIntent.amount)),
-        paidAmount: toMoney(money(m.paymentIntent.paidAmount)),
-        currency: m.paymentIntent.currency,
+        status: rawIntent.status,
+        amount: toMoney(money(rawIntent.amount)),
+        paidAmount: toMoney(money(rawIntent.paidAmount)),
+        currency: rawIntent.currency,
         paymentUrl: safeUrl,
-        qrData: m.paymentIntent.qrData,
-        virtualAccountNumber: m.paymentIntent.virtualAccountNumber,
-        bankCode: m.paymentIntent.bankCode,
-        expiresAt: m.paymentIntent.expiresAt,
+        qrData: safeQrData,
+        virtualAccountNumber: isPayableIntent ? clampNullableText(rawIntent.virtualAccountNumber, 64) : null,
+        bankCode: clampNullableText(rawIntent.bankCode, 32),
+        expiresAt: rawIntent.expiresAt,
       };
     }
 
+    const safeInvoiceRef = clampNullableText(m.invoiceRef, 120);
+    const isInvoicedOrBilled =
+      m.billingStatus === 'invoiced' ||
+      m.billingStatus === 'partially_collected' ||
+      m.billingStatus === 'collected' ||
+      billedDec.gt(0);
+
     let vietQrMemo: string | null = null;
     let vietQrPayload: string | null = null;
-    if (financeEntitled && bankAccount && remainingDec.gt(0)) {
-      const memo = buildPortalVietQrMemo(m.invoiceRef, m.milestoneId);
-      vietQrMemo = memo;
-      if (bankAccount.bankCode && mCurrency === 'VND' && remainingDec.isInteger()) {
-        vietQrPayload = vietQrForBank(bankAccount.bankCode, {
-          accountNumber: bankAccount.accountNumber,
-          amount: remainingDec.toFixed(0),
-          memo,
-        });
+    if (
+      financeEntitled &&
+      bankAccount &&
+      bankAccount.bankCode &&
+      isInvoicedOrBilled &&
+      remainingDec.gt(0) &&
+      mCurrency === 'VND' &&
+      remainingDec.isInteger()
+    ) {
+      const memo = buildPortalVietQrMemo(safeInvoiceRef, m.milestoneId);
+      const qr = vietQrForBank(bankAccount.bankCode, {
+        accountNumber: bankAccount.accountNumber,
+        amount: remainingDec.toFixed(0),
+        memo,
+      });
+      if (qr !== null) {
+        vietQrPayload = qr;
+        vietQrMemo = memo;
       }
     }
 
     return {
       milestoneId: m.milestoneId,
-      name: m.name,
+      name: clampText(m.name, 120),
       billingStatus: m.billingStatus,
       dueOn: m.dueOn,
       currency: m.currency,
       billedAmount: toMoney(billedDec),
-      collectedAmount: toMoney(collectedDec),
+      collectedAmount: toMoney(effectiveCollectedDec),
       remainingAmount: toMoney(remainingDec),
-      invoiceRef: m.invoiceRef,
+      invoiceRef: safeInvoiceRef,
       vietQrPayload,
       vietQrMemo,
       paymentUrl: paymentIntent?.paymentUrl ?? null,
@@ -466,7 +513,7 @@ function enrichPortalRetainerStatement(rawStatement: unknown): ProjectPortalPubl
     });
     return {
       milestoneId: c.milestoneId,
-      name: c.name,
+      name: clampText(c.name, 120),
       periodKey: c.periodKey,
       startOn: c.startOn,
       endOn: c.endOn,
@@ -502,8 +549,7 @@ export async function portalView(
 ): Promise<ProjectPortalPublicView | null> {
   const input = zPortalViewInput.safeParse(body);
   if (!input.success) return null;
-  const orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
-  if (!orgId) {
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token))) {
     return null;
   }
   const tokenHash = sha256Hex(input.data.token);
@@ -519,12 +565,21 @@ export async function portalView(
 
   const raw = { ...(page as Record<string, unknown>) };
   if (raw.requiresEmailOtp === false) {
-    if (raw.wikiGuide !== null && raw.wikiGuide !== undefined) {
+    const needsWikiEntitlement = raw.wikiGuide !== null && raw.wikiGuide !== undefined;
+    const needsFinanceEntitlement = raw.paymentStrip !== null && raw.paymentStrip !== undefined;
+    let orgId: string | null = null;
+    if (needsWikiEntitlement || needsFinanceEntitlement) {
+      orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
+      if (!orgId) {
+        return null;
+      }
+    }
+    if (needsWikiEntitlement && orgId) {
       if (!(await runtime.appEntitled(orgId, 'notes'))) {
         raw.wikiGuide = null;
       }
     }
-    if (raw.paymentStrip !== null && raw.paymentStrip !== undefined) {
+    if (needsFinanceEntitlement && orgId) {
       const financeEntitled = await runtime.appEntitled(orgId, 'finance');
       raw.paymentStrip = enrichPortalPaymentStrip(raw.paymentStrip, financeEntitled);
     }

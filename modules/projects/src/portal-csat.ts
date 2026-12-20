@@ -170,6 +170,21 @@ export const projectPortalCsatList = defineQuery({
     const userId = userOf(ctx.actor);
     const project = await loadProject(ctx.trx, ctx.orgId, input.projectId);
 
+    let summaryQuery = ctx.trx
+      .selectFrom('ludy_projects.portal_csat_rating')
+      .select([
+        sql<string>`pg_catalog.count(*)::text`.as('total_count'),
+        sql<string | null>`pg_catalog.sum(rating)::text`.as('rating_sum'),
+        sql<string>`pg_catalog.count(*) FILTER (WHERE recovery_status = 'needs_recovery')::text`.as('needs_recovery_count'),
+        sql<string>`pg_catalog.count(*) FILTER (WHERE recovery_status = 'acknowledged')::text`.as('acknowledged_count'),
+        sql<string>`pg_catalog.count(*) FILTER (WHERE recovery_status = 'resolved')::text`.as('resolved_count'),
+        sql<string>`pg_catalog.count(*) FILTER (WHERE allow_testimonial_use = true AND rating >= 4)::text`.as(
+          'testimonial_opt_in_count',
+        ),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id);
+
     let q = ctx.trx
       .selectFrom('ludy_projects.portal_csat_rating')
       .select(PORTAL_CSAT_SELECT)
@@ -177,18 +192,23 @@ export const projectPortalCsatList = defineQuery({
       .where('project_id', '=', project.id);
 
     if (input.portalLinkId !== undefined) {
+      summaryQuery = summaryQuery.where('portal_link_id', '=', input.portalLinkId);
       q = q.where('portal_link_id', '=', input.portalLinkId);
     }
     if (input.recoveryStatus !== undefined) {
+      summaryQuery = summaryQuery.where('recovery_status', '=', input.recoveryStatus);
       q = q.where('recovery_status', '=', input.recoveryStatus);
     }
 
-    const rows = await q
-      .orderBy(sql`(recovery_status = 'needs_recovery')`, 'desc')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(PORTAL_CSAT_LIST_LIMIT)
-      .execute();
+    const [agg, rows] = await Promise.all([
+      summaryQuery.executeTakeFirst(),
+      q
+        .orderBy(sql`(recovery_status = 'needs_recovery')`, 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(PORTAL_CSAT_LIST_LIMIT)
+        .execute(),
+    ]);
 
     const resolverIds = [
       ...new Set(rows.map((r) => r.resolved_by).filter((id): id is string => id !== null)),
@@ -196,32 +216,20 @@ export const projectPortalCsatList = defineQuery({
     const profiles = await memberProfilesMap(ctx.trx, resolverIds);
     const ratings = rows.map((r) => mapPortalCsatRow(r, profiles));
 
-    let ratingSum = new Decimal(0);
-    let needsRecoveryCount = 0;
-    let acknowledgedCount = 0;
-    let resolvedCount = 0;
-    let testimonialOptInCount = 0;
-    for (const item of ratings) {
-      ratingSum = ratingSum.plus(item.rating);
-      if (item.recoveryStatus === 'needs_recovery') needsRecoveryCount += 1;
-      else if (item.recoveryStatus === 'acknowledged') acknowledgedCount += 1;
-      else if (item.recoveryStatus === 'resolved') resolvedCount += 1;
-      if (item.allowTestimonialUse && item.rating >= 4) testimonialOptInCount += 1;
-    }
+    const totalCount = Number(agg?.total_count ?? '0');
+    const ratingSum = agg?.rating_sum ? new Decimal(agg.rating_sum) : new Decimal(0);
 
     return {
       projectId: project.id,
       canManage: canManageProject(ctx.role, userId, project.owner_user_id),
       summary: {
-        totalCount: ratings.length,
+        totalCount,
         averageRating:
-          ratings.length > 0
-            ? ratingSum.div(ratings.length).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
-            : null,
-        needsRecoveryCount,
-        acknowledgedCount,
-        resolvedCount,
-        testimonialOptInCount,
+          totalCount > 0 ? ratingSum.div(totalCount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2) : null,
+        needsRecoveryCount: Number(agg?.needs_recovery_count ?? '0'),
+        acknowledgedCount: Number(agg?.acknowledged_count ?? '0'),
+        resolvedCount: Number(agg?.resolved_count ?? '0'),
+        testimonialOptInCount: Number(agg?.testimonial_opt_in_count ?? '0'),
       },
       ratings,
     };
@@ -232,6 +240,7 @@ export const projectPortalCsatResolve = defineCommand({
   name: 'projects.portal.csat.resolve',
   input: zProjectPortalCsatResolveInput,
   risk: 'R1',
+  sideEffect: 'internal',
   access: WRITERS,
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'portal_csat_rating', [
@@ -261,6 +270,21 @@ export const projectPortalCsatResolve = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
     assertCanManage(ctx, project, userId);
+
+    if (existing.rating > 3 || existing.recovery_status === 'none') {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Chỉ áp dụng quy trình khắc phục cho đánh giá thấp từ 1 đến 3 sao',
+      );
+    }
+    if (existing.recovery_status === 'resolved' && input.status === 'acknowledged') {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Đánh giá đã hoàn tất xử lý, không thể chuyển về trạng thái tiếp nhận',
+      );
+    }
 
     const nextRecoveryNote =
       input.recoveryNote === undefined

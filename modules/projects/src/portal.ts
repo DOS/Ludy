@@ -252,8 +252,9 @@ async function assertPortalWikiNotebookValid(
 }
 
 async function assertPortalPaymentBankValid(
-  ctx: Pick<CommandContext, 'actor' | 'role' | 'query'>,
+  ctx: Pick<CommandContext, 'actor' | 'role' | 'orgId' | 'trx' | 'query'>,
   bankAccountId: string,
+  linkCreatorUserId?: string,
 ): Promise<void> {
   if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
     throw new DomainError(
@@ -270,13 +271,52 @@ async function assertPortalPaymentBankValid(
       'Ứng dụng Tài chính chưa được bật cho tổ chức này',
     );
   }
-  const banks = Array.isArray(res.value) ? (res.value as ReadonlyArray<{ id?: unknown }>) : [];
-  if (!banks.some((b) => b.id === bankAccountId)) {
+  const banks = Array.isArray(res.value)
+    ? (res.value as ReadonlyArray<{ id?: unknown; legalEntityId?: unknown }>)
+    : [];
+  const matched = banks.find((b) => b.id === bankAccountId);
+  if (!matched) {
     throw new DomainError(
       'PORTAL_PAYMENT_BANK_INVALID',
       422,
       'Tài khoản ngân hàng đã chọn không tồn tại hoặc nằm ngoài phạm vi pháp nhân của bạn',
     );
+  }
+  if (
+    linkCreatorUserId &&
+    linkCreatorUserId !== ctx.actor.userId &&
+    typeof matched.legalEntityId === 'string'
+  ) {
+    const { rows } = await sql<{ allowed: boolean }>`
+      SELECT (
+        EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member tm
+          WHERE tm.org_id = ${ctx.orgId}::uuid
+            AND tm.user_id = ${linkCreatorUserId}::uuid
+            AND tm.role IN ('owner', 'admin')
+        )
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = ${ctx.orgId}::uuid
+            AND ra.user_id = ${linkCreatorUserId}::uuid
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = ${ctx.orgId}::uuid
+            AND ra.user_id = ${linkCreatorUserId}::uuid
+            AND ra.legal_entity_id = ${matched.legalEntityId}::uuid
+        )
+      ) AS allowed`.execute(ctx.trx);
+    if (rows[0]?.allowed !== true) {
+      throw new DomainError(
+        'PORTAL_PAYMENT_BANK_INVALID',
+        422,
+        'Tài khoản ngân hàng nằm ngoài phạm vi pháp nhân của người tạo liên kết cổng khách hàng',
+      );
+    }
   }
 }
 
@@ -1095,17 +1135,24 @@ export const projectPortalLinkUpdate = defineCommand({
     const changingPaymentConfig =
       nextShowPaymentStrip !== existing.show_payment_strip ||
       nextPaymentBankAccountId !== existing.payment_bank_account_id;
-    if (changingPaymentConfig) {
+    const changingAccessOnPaymentLink =
+      (existing.show_payment_strip || nextShowPaymentStrip) &&
+      (input.allowedEmails !== undefined || input.expiresInDays !== undefined);
+    if (changingPaymentConfig || changingAccessOnPaymentLink) {
       if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
         throw new DomainError(
           'FORBIDDEN',
           403,
-          'Chỉ chủ sở hữu hoặc quản trị viên mới được bật thanh toán và chọn tài khoản ngân hàng trên cổng khách hàng',
+          'Chỉ chủ sở hữu hoặc quản trị viên mới được cấu hình thanh toán hoặc phạm vi truy cập trên liên kết có hiển thị thanh toán',
         );
       }
     }
-    if (input.paymentBankAccountId !== undefined && nextPaymentBankAccountId !== null) {
-      await assertPortalPaymentBankValid(ctx, nextPaymentBankAccountId);
+    if (
+      nextPaymentBankAccountId !== null &&
+      (nextPaymentBankAccountId !== existing.payment_bank_account_id ||
+        (!existing.show_payment_strip && nextShowPaymentStrip))
+    ) {
+      await assertPortalPaymentBankValid(ctx, nextPaymentBankAccountId, existing.created_by);
     }
 
     const changingRetainerOrCsat =
@@ -1184,6 +1231,13 @@ export const projectPortalLinkRotate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
     await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'xoay vòng mã liên kết');
+    if (existing.show_payment_strip && (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin'))) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên mới được xoay vòng mã của liên kết đang bật thông tin thanh toán',
+      );
+    }
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }

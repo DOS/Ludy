@@ -23,6 +23,7 @@ import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/
 import {
   PORTAL_SESSION_HEADER,
   PORTAL_TOKEN_HEADER,
+  vietnamToday,
   type ProjectHandoverPackMutateResult,
   type ProjectPortalCsatListResult,
   type ProjectPortalCsatResolveResult,
@@ -38,7 +39,7 @@ import {
   type BlobStore,
   type UserActor,
 } from '@ludy/kernel-runtime';
-import { resolveRetainerPeriodWindow, vietQrForBank, vnToday } from '@ludy/l10n-vn';
+import { resolveRetainerPeriodWindow, vietQrForBank } from '@ludy/l10n-vn';
 import type { MailProvider, OutboundMail } from '@ludy/mail';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
@@ -284,7 +285,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       queries: [...kernelQueries({ inboundDomain: 'in.w35a.test' }), ...projectsQueries],
     });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, orgPurgeCommand(), ...financeCommands, ...projectsCommands],
+      commands: [...kernelCommands, orgPurgeCommand({ store }), ...financeCommands, ...projectsCommands],
       queries: [...kernelQueries({ inboundDomain: 'in.w35a.test' }), ...financeQueries, ...projectsQueries],
     });
 
@@ -397,19 +398,20 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     expect(defaultLink.allowHandoverCsat).toBe(false);
 
     // Public portal view returns null for paymentStrip, retainerStatement, and csat while fail-closed.
-    const defaultView = await portalView(rt, defaultToken, undefined, Buffer.from('0'.repeat(32)));
-    expect(defaultView.status).toBe('ok');
-    if (defaultView.status === 'ok' && defaultView.view.status === 'open') {
-      expect(defaultView.view.paymentStrip).toBeNull();
-      expect(defaultView.view.retainerStatement).toBeNull();
-      expect(defaultView.view.csat).toBeNull();
+    const defaultView = await portalView(rt, { token: defaultToken });
+    expect(defaultView).not.toBeNull();
+    expect(defaultView!.requiresEmailOtp).toBe(false);
+    if (defaultView && !defaultView.requiresEmailOtp) {
+      expect(defaultView.paymentStrip).toBeNull();
+      expect(defaultView.retainerStatement).toBeNull();
+      expect(defaultView.csat).toBeNull();
     }
 
     // Legacy v1 view stays untouched and omits Wave 35A fields.
-    const legacyV1 = await portalViewLegacyV1(rt, defaultToken);
-    expect(legacyV1.status).toBe('ok');
-    if (legacyV1.status === 'ok') {
-      const legacyObj = legacyV1.view as Record<string, unknown>;
+    const legacyV1 = await portalViewLegacyV1(rt, { token: defaultToken });
+    expect(legacyV1).not.toBeNull();
+    if (legacyV1) {
+      const legacyObj = legacyV1 as unknown as Record<string, unknown>;
       expect('paymentStrip' in legacyObj).toBe(false);
       expect('retainerStatement' in legacyObj).toBe(false);
       expect('csat' in legacyObj).toBe(false);
@@ -520,6 +522,38 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     expect(updatedByProjOwner.link.showRetainerStatement).toBe(true);
     expect(updatedByProjOwner.link.allowHandoverCsat).toBe(true);
     expect(updatedByProjOwner.link.showPaymentStrip).toBe(false);
+
+    // Once an admin enables paymentStrip on a link created by a non-admin member, the non-admin creator
+    // cannot strip allowedEmails or rotate the capability token (403 FORBIDDEN).
+    const { link: memberLink } = await createPortalLink({
+      actor: plainMember,
+      projectId,
+      label: 'Portal Member Co Thanh Toan',
+      allowedEmails: ['client-pay@w35a.test'],
+    });
+    await rt.execute<ProjectPortalLinkMutateResult>(
+      'projects.portal.link.update',
+      { portalLinkId: memberLink.id, showPaymentStrip: true, paymentBankAccountId: vcbBankId },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.link.update',
+        { portalLinkId: memberLink.id, allowedEmails: [] },
+        { actor: asUser(plainMember), orgId, idempotencyKey: randomUUID() },
+      ),
+      'FORBIDDEN',
+      403,
+    );
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.link.rotate',
+        { portalLinkId: memberLink.id, tokenHash: tokenSha256(randomBytes(32).toString('base64url')) },
+        { actor: asUser(plainMember), orgId, idempotencyKey: randomUUID() },
+      ),
+      'FORBIDDEN',
+      403,
+    );
   });
 
   it('serves VietQR cash-collection strip with safe URL sanitization, Finance OFF stripping, and client-safe retainer statement', async () => {
@@ -533,7 +567,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     ).rows[0]!.id;
 
     // Configure retainer on the project.
-    const todayVn = vnToday();
+    const todayVn = vietnamToday();
     const currentWindow = resolveRetainerPeriodWindow(todayVn, 'monthly');
     await rt.execute(
       'projects.retainer.update_config',
@@ -606,6 +640,19 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       )
     ).milestone.id;
 
+    const msUnbilledAccepted = (
+      await rt.execute<{ milestone: { id: string } }>(
+        'projects.milestone.create',
+        {
+          projectId,
+          name: 'Dot 3 Da nghiem thu chua xuat hoa don',
+          billableAmount: '8000000',
+          billingCurrency: 'VND',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      )
+    ).milestone.id;
+
     const safeIntentId = randomUUID();
     const badUrlIntentId = randomUUID();
 
@@ -638,7 +685,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
 
       await c.query(
         `UPDATE ludy_projects.project_milestone
-            SET billing_status = 'accepted',
+            SET billing_status = 'invoiced',
                 billed_amount = 1200.0000,
                 collected_amount = 0.0000,
                 invoice_ref = 'USD-002',
@@ -655,6 +702,15 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
                 invoice_ref = 'HD-2027-000'
           WHERE org_id = $1 AND id = $2`,
         [orgId, msCollected],
+      );
+
+      await c.query(
+        `UPDATE ludy_projects.project_milestone
+            SET billing_status = 'accepted',
+                billed_amount = NULL,
+                collected_amount = 0.0000
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, msUnbilledAccepted],
       );
     });
 
@@ -695,8 +751,8 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     const resp = await postPortalView(app, token);
     expect(resp.status).toBe(200);
     const body = (await resp.json()) as ProjectPortalPublicView;
-    expect(body.status).toBe('open');
-    if (body.status !== 'open') throw new Error('expected open view');
+    expect(body.requiresEmailOtp).toBe(false);
+    if (body.requiresEmailOtp) throw new Error('expected open view');
 
     // Verify Payment Strip.
     expect(body.paymentStrip).not.toBeNull();
@@ -708,14 +764,14 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       accountNumber: '0011223344',
       vietQrSupported: true,
     });
-    expect(strip.totalBilledAmount).toBe('19000000.00');
-    expect(strip.totalCollectedAmount).toBe('9000000.00');
-    expect(strip.totalRemainingAmount).toBe('10000000.00');
+    expect(strip.totalBilledAmount).toBe('19000000');
+    expect(strip.totalCollectedAmount).toBe('9000000');
+    expect(strip.totalRemainingAmount).toBe('10000000');
     expect(strip.milestones.map((m) => m.milestoneId)).not.toContain(msHidden);
-    expect(strip.milestones).toHaveLength(3);
+    expect(strip.milestones).toHaveLength(4);
 
     const vndItem = strip.milestones.find((m) => m.milestoneId === msVnd)!;
-    expect(vndItem.remainingAmount).toBe('10000000.00');
+    expect(vndItem.remainingAmount).toBe('10000000');
     expect(vndItem.vietQrMemo).toBe(buildPortalVietQrMemo('HD-2027-001', msVnd));
     expect(vndItem.vietQrMemo).toBe('LDYHD2027001');
     expect(vndItem.vietQrPayload).toBe(
@@ -728,8 +784,8 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     expect(vndItem.paymentUrl).toBe('https://pay.ludy.example/p/safe-1');
     expect(vndItem.paymentIntent).toMatchObject({
       status: 'partial',
-      amount: '15000000.00',
-      paidAmount: '5000000.00',
+      amount: '15000000',
+      paidAmount: '5000000',
       paymentUrl: 'https://pay.ludy.example/p/safe-1',
       virtualAccountNumber: '9638881234',
       bankCode: 'VCB',
@@ -737,13 +793,57 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
 
     const usdItem = strip.milestones.find((m) => m.milestoneId === msUsd)!;
     expect(usdItem.vietQrPayload).toBeNull();
+    expect(usdItem.vietQrMemo).toBeNull();
     expect(usdItem.paymentUrl).toBeNull();
     expect(usdItem.paymentIntent?.paymentUrl).toBeNull();
 
     const collectedItem = strip.milestones.find((m) => m.milestoneId === msCollected)!;
-    expect(collectedItem.remainingAmount).toBe('0.00');
+    expect(collectedItem.remainingAmount).toBe('0');
     expect(collectedItem.vietQrPayload).toBeNull();
     expect(collectedItem.vietQrMemo).toBeNull();
+
+    // Unbilled accepted milestone has billedAmount = 0 and never emits VietQR payment instructions.
+    const unbilledItem = strip.milestones.find((m) => m.milestoneId === msUnbilledAccepted)!;
+    expect(unbilledItem.billedAmount).toBe('0');
+    expect(unbilledItem.remainingAmount).toBe('0');
+    expect(unbilledItem.vietQrPayload).toBeNull();
+    expect(unbilledItem.vietQrMemo).toBeNull();
+
+    // Reconcile Finance intent paid_amount / paid status immediately before async milestone sync.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_finance.payment_collection_intent
+            SET status = 'paid', paid_amount = 15000000.0000
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, safeIntentId],
+      ),
+    );
+    try {
+      const paidResp = await postPortalView(app, token);
+      expect(paidResp.status).toBe(200);
+      const paidBody = (await paidResp.json()) as ProjectPortalPublicView;
+      expect(paidBody.requiresEmailOtp).toBe(false);
+      if (!paidBody.requiresEmailOtp) {
+        const paidVnd = paidBody.paymentStrip!.milestones.find((m) => m.milestoneId === msVnd)!;
+        expect(paidVnd.collectedAmount).toBe('15000000');
+        expect(paidVnd.remainingAmount).toBe('0');
+        expect(paidVnd.vietQrPayload).toBeNull();
+        expect(paidVnd.vietQrMemo).toBeNull();
+        expect(paidVnd.paymentUrl).toBeNull();
+        expect(paidVnd.paymentIntent?.status).toBe('paid');
+        expect(paidVnd.paymentIntent?.paymentUrl).toBeNull();
+        expect(paidVnd.paymentIntent?.qrData).toBeNull();
+      }
+    } finally {
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_finance.payment_collection_intent
+              SET status = 'partial', paid_amount = 5000000.0000
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, safeIntentId],
+        ),
+      );
+    }
 
     // Verify Retainer Statement (billable-only, zero internal/non-billable leaks).
     expect(body.retainerStatement).not.toBeNull();
@@ -775,16 +875,17 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     expect(serialized).not.toContain(owner.email);
 
     // Finance app switched OFF -> bankAccount, paymentIntent, and vietQrPayload are stripped fail-closed.
-    await admin((c) =>
-      c.query(`INSERT INTO ludy_kernel.org_app (org_id, app, enabled) VALUES ($1, 'finance', false)
-               ON CONFLICT (org_id, app) DO UPDATE SET enabled = false`, [orgId]),
+    await rt.execute(
+      'kernel.org.set_app',
+      { module: 'finance', enabled: false },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     try {
       const finOffResp = await postPortalView(app, token);
       expect(finOffResp.status).toBe(200);
       const finOffBody = (await finOffResp.json()) as ProjectPortalPublicView;
-      expect(finOffBody.status).toBe('open');
-      if (finOffBody.status === 'open') {
+      expect(finOffBody.requiresEmailOtp).toBe(false);
+      if (!finOffBody.requiresEmailOtp) {
         expect(finOffBody.paymentStrip).not.toBeNull();
         expect(finOffBody.paymentStrip!.bankAccount).toBeNull();
         const vndOff = finOffBody.paymentStrip!.milestones.find((m) => m.milestoneId === msVnd)!;
@@ -794,8 +895,10 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
         expect(vndOff.paymentUrl).toBeNull();
       }
     } finally {
-      await admin((c) =>
-        c.query(`UPDATE ludy_kernel.org_app SET enabled = true WHERE org_id = $1 AND app = 'finance'`, [orgId]),
+      await rt.execute(
+        'kernel.org.set_app',
+        { module: 'finance', enabled: true },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       );
     }
   });
@@ -837,7 +940,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     const packA = (
       await rt.execute<ProjectHandoverPackMutateResult>(
         'projects.handover_pack.generate_draft',
-        { projectId, kind: 'completion', title: 'Ban giao cho Portal A' },
+        { projectId, kind: 'completion' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).pack;
@@ -855,7 +958,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     const packB = (
       await rt.execute<ProjectHandoverPackMutateResult>(
         'projects.handover_pack.generate_draft',
-        { projectId, kind: 'retainer_end', title: 'Ban giao cho Portal B' },
+        { projectId, kind: 'retainer_end' },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       )
     ).pack;
@@ -870,9 +973,15 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
-    // 1) Missing header token (even when placed in query string or body) -> opaque 404.
-    const missingHdr = await postCsat(app, {
+    // 1) Token in URL query string -> 400 PORTAL_QUERY_TOKEN_FORBIDDEN; missing header token (body only) -> opaque 404.
+    const queryTokenResp = await postCsat(app, {
       query: `?token=${tokenOpen}`,
+      body: { targetKind: 'project', targetId: projectId, rating: 5, authorName: 'Khach A' },
+    });
+    expect(queryTokenResp.status).toBe(400);
+    expect(((await queryTokenResp.json()) as { code: string }).code).toBe('PORTAL_QUERY_TOKEN_FORBIDDEN');
+
+    const missingHdr = await postCsat(app, {
       body: { token: tokenOpen, targetKind: 'project', targetId: projectId, rating: 5, authorName: 'Khach A' },
     });
     expect(missingHdr.status).toBe(404);
@@ -883,7 +992,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       body: { targetKind: 'project', targetId: projectId, rating: 5, authorName: 'Khach A' },
     });
     expect(disabledResp.status).toBe(403);
-    expect(((await disabledResp.json()) as { error: { code: string } }).error.code).toBe('PORTAL_CSAT_DISABLED');
+    expect(((await disabledResp.json()) as { code: string }).code).toBe('PORTAL_CSAT_DISABLED');
 
     // 3) Cross-org project, unshared milestone, and handover pack published to a DIFFERENT portal -> opaque 404.
     for (const badTarget of [
@@ -938,7 +1047,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       },
     });
     expect(dupResp.status).toBe(409);
-    expect(((await dupResp.json()) as { error: { code: string } }).error.code).toBe('CSAT_ALREADY_SUBMITTED');
+    expect(((await dupResp.json()) as { code: string }).code).toBe('CSAT_ALREADY_SUBMITTED');
 
     // 5) High rating (>= 4) on visible milestone & handover pack preserves allowTestimonialUse = true & recoveryStatus = 'none'.
     const msCsatResp = await postCsat(app, {
@@ -953,9 +1062,10 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       },
     });
     expect(msCsatResp.status).toBe(201);
-    const msCsatJson = (await msCsatResp.json()) as { rating: { allowTestimonialUse: boolean; rating: number } };
+    const msCsatJson = (await msCsatResp.json()) as { rating: { id: string; allowTestimonialUse: boolean; rating: number } };
     expect(msCsatJson.rating.rating).toBe(5);
     expect(msCsatJson.rating.allowTestimonialUse).toBe(true);
+    const highRatingId = msCsatJson.rating.id;
 
     const packCsatResp = await postCsat(app, {
       token: tokenOpen,
@@ -969,16 +1079,17 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     });
     expect(packCsatResp.status).toBe(201);
 
-    // Public portal view exposes handoverPacks (only packA, NOT packB) and submitted CSAT without internal fields.
+    // Public portal view exposes publishedHandoverPacks (only packA, NOT packB) and submitted CSAT ratings without internal fields.
     const viewAfter = await postPortalView(app, tokenOpen);
     expect(viewAfter.status).toBe(200);
     const viewJson = (await viewAfter.json()) as ProjectPortalPublicView;
-    expect(viewJson.status).toBe('open');
-    if (viewJson.status === 'open') {
+    expect(viewJson.requiresEmailOtp).toBe(false);
+    if (!viewJson.requiresEmailOtp) {
       expect(viewJson.csat).not.toBeNull();
-      expect(viewJson.csat!.enabled).toBe(true);
-      expect(viewJson.csat!.handoverPacks.map((h) => h.id)).toEqual([packA.id]);
-      expect(viewJson.csat!.submitted).toHaveLength(3);
+      expect(viewJson.csat!.projectId).toBe(projectId);
+      expect(viewJson.csat!.maxRatings).toBe(50);
+      expect(viewJson.csat!.publishedHandoverPacks.map((h) => h.id)).toEqual([packA.id]);
+      expect(viewJson.csat!.ratings).toHaveLength(3);
       const rawCsat = JSON.stringify(viewJson.csat);
       expect(rawCsat).not.toContain('submitterEmailHash');
       expect(rawCsat).not.toContain('recoveryNote');
@@ -997,18 +1108,17 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       body: { targetKind: 'project', targetId: projectId, rating: 5, authorName: 'Khach OTP' },
     });
     expect(unauthOtp.status).toBe(401);
-    expect(((await unauthOtp.json()) as { error: { code: string } }).error.code).toBe('PORTAL_OTP_REQUIRED');
+    expect(((await unauthOtp.json()) as { code: string }).code).toBe('PORTAL_OTP_REQUIRED');
 
     const sentMails: OutboundMail[] = [];
     const mailProvider: MailProvider = {
       name: 'memory-w35a',
       enabled: true,
-      sendRetrySafety: 'safe',
-      async send(msg) {
+      sendRetrySafety: 'idempotent',
+      send: async (msg) => {
         sentMails.push(msg);
-        return { messageId: `<${randomUUID()}@w35a.test>`, provider: 'memory-w35a' };
+        return { status: 'accepted', providerMessageId: `<${randomUUID()}@w35a.test>` };
       },
-      parseWebhook: () => [],
     };
     const otpReqResp = await app.request('/api/projects/portal/otp/request', {
       method: 'POST',
@@ -1016,25 +1126,24 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
       body: JSON.stringify({ token: otpToken, email: otpClientEmail }),
     });
     expect(otpReqResp.status).toBe(200);
-    const queuedJob = (
-      await admin((c) =>
-        c.query<{ id: string; payload: unknown }>(
-          `SELECT id, payload FROM ludy_kernel.ludy_jobs
-            WHERE org_id = $1 AND kind = 'mail.send'
-            ORDER BY created_at DESC LIMIT 1`,
-          [orgId],
-        ),
-      )
-    ).rows[0]!;
+    const otpJob = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.mail_message WHERE org_id = $1 AND status = 'queued' ORDER BY created_at DESC LIMIT 1`,
+        [orgId],
+      );
+      return r.rows[0]!;
+    });
     await runMailJob(
       {
+        workerDb,
         runtime: workerRt,
         mailer: mailProvider,
         templates: MAIL_TEMPLATES,
+        store,
         publicUrl: 'http://localhost:8080/',
-        fromAddress: 'no-reply@w35a.test',
+        bounceDomain: null,
       },
-      { orgId, jobId: queuedJob.id, payload: queuedJob.payload },
+      { orgId, messageId: otpJob.id },
     );
     const otpCode = sentMails.at(-1)?.text?.match(/\b(\d{6})\b/)?.[1];
     expect(otpCode).toMatch(/^\d{6}$/);
@@ -1118,16 +1227,27 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     await expectErrorCode(
       rt.execute(
         'projects.portal.csat.resolve',
-        { ratingId: lowRatingId, recoveryStatus: 'acknowledged', recoveryNote: 'Khong co quyen' },
+        { projectId, ratingId: lowRatingId, status: 'acknowledged', recoveryNote: 'Khong co quyen' },
         { actor: asUser(plainMember), orgId, idempotencyKey: randomUUID() },
       ),
       'FORBIDDEN',
       403,
     );
 
+    // High (4-5 star) ratings cannot enter the low-rating recovery workflow -> 422 VALIDATION.
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.csat.resolve',
+        { projectId, ratingId: highRatingId, status: 'acknowledged', recoveryNote: 'Khong ap dung' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'VALIDATION',
+      422,
+    );
+
     const acked = await rt.execute<ProjectPortalCsatResolveResult>(
       'projects.portal.csat.resolve',
-      { ratingId: lowRatingId, recoveryStatus: 'acknowledged', recoveryNote: 'Da goi dien xin loi khach hang' },
+      { projectId, ratingId: lowRatingId, status: 'acknowledged', recoveryNote: 'Da goi dien xin loi khach hang' },
       { actor: asUser(projectOwnerMember), orgId, idempotencyKey: randomUUID() },
     );
     expect(acked.rating.recoveryStatus).toBe('acknowledged');
@@ -1135,12 +1255,23 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
 
     const resolved = await rt.execute<ProjectPortalCsatResolveResult>(
       'projects.portal.csat.resolve',
-      { ratingId: lowRatingId, recoveryStatus: 'resolved', recoveryNote: 'Da khac phuc va khach hang hai long' },
+      { projectId, ratingId: lowRatingId, status: 'resolved', recoveryNote: 'Da khac phuc va khach hang hai long' },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     expect(resolved.rating.recoveryStatus).toBe('resolved');
     expect(resolved.rating.resolvedBy).toBe(owner.id);
     expect(resolved.rating.resolvedAt).not.toBeNull();
+
+    // Already resolved rating cannot move backwards to acknowledged -> 409 CONFLICT.
+    await expectErrorCode(
+      rt.execute(
+        'projects.portal.csat.resolve',
+        { projectId, ratingId: lowRatingId, status: 'acknowledged' },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+      'CONFLICT',
+      409,
+    );
 
     // SQL tainted=true CHECK rejects tainted = false; template guard rejects template project insert.
     await expect(
@@ -1253,7 +1384,7 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
 
     await rt.execute(
       'projects.portal.csat.resolve',
-      { ratingId: pdplRatingId, recoveryStatus: 'resolved', recoveryNote: `Da trao doi voi ${pdplEmail}` },
+      { projectId: privateProjectId, ratingId: pdplRatingId, status: 'resolved', recoveryNote: `Da trao doi voi ${pdplEmail}` },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
 
@@ -1291,17 +1422,63 @@ suite('Wave 35A Slice 1: Client Portal VietQR Cash Strip, Retainer Statement & H
     expect(erased.note ?? '').not.toContain(pdplEmail);
     expect(erased.recovery_note ?? '').not.toContain(pdplEmail);
 
-    // Org purge deletes portal_csat_rating cleanly ahead of portal_link.
-    await admin((c) =>
-      c.query(`UPDATE ludy_kernel.tenant SET status = 'closing', closing_since = now() - interval '31 days' WHERE org_id = $1`, [
-        orgId,
-      ]),
-    );
-    await purgeOrg(workerRt, orgId, store);
+    // Org purge deletes portal_csat_rating cleanly ahead of portal_link on a dedicated offboarding org.
+    const purgeOwner = await createPerson('purge-owner');
+    const purgeOrgRes = await createOrg(rt, asUser(purgeOwner), 'Cong ty Purge 35A');
+    const purgeProj = (
+      await rt.execute<{ projectId: string }>(
+        'projects.project.create',
+        { name: 'Du an Purge 35A', visibility: 'org' },
+        { actor: asUser(purgeOwner), orgId: purgeOrgRes.orgId, idempotencyKey: randomUUID() },
+      )
+    ).projectId;
+    const { token: purgeToken } = await createPortalLink({
+      targetOrgId: purgeOrgRes.orgId,
+      actor: purgeOwner,
+      projectId: purgeProj,
+      label: 'Cong Purge 35A',
+      allowHandoverCsat: true,
+    });
+    const purgeCsatResp = await postCsat(app, {
+      token: purgeToken,
+      body: { targetKind: 'project', targetId: purgeProj, rating: 5, authorName: 'Khach Purge 35A' },
+    });
+    expect(purgeCsatResp.status).toBe(201);
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [purgeOrgRes.orgId]);
+      await c.query('COMMIT');
+      for (const [command, actorType, actorId, daysAgo, detail] of [
+        ['kernel.org.offboard', 'user', purgeOwner.id, 40, {}],
+        ['kernel.org.export.record', 'system', null, 35, { format: 'crove.org-export.v2' }],
+      ] as const) {
+        await c.query(
+          `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+           VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+          [
+            purgeOrgRes.orgId,
+            new Date(Date.now() - daysAgo * dayMs),
+            actorType,
+            actorId,
+            command,
+            randomUUID(),
+            '0'.repeat(64),
+            JSON.stringify(detail),
+          ],
+        );
+      }
+    });
+
+    const purgeOutcome = await purgeOrg(workerRt, 30, { ref: purgeOrgRes.orgId, reason: 'Wave 35A purge test' });
+    expect(purgeOutcome.kind).toBe('purged');
+
     const remaining = (
       await admin((c) =>
         c.query<{ cnt: string }>('SELECT count(*)::text AS cnt FROM ludy_projects.portal_csat_rating WHERE org_id = $1', [
-          orgId,
+          purgeOrgRes.orgId,
         ]),
       )
     ).rows[0]!;

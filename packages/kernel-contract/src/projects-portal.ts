@@ -123,7 +123,7 @@ export const PROJECT_PORTAL_MILESTONE_BILLING_STATUSES = [
 ] as const;
 export type ProjectPortalMilestoneBillingStatus = (typeof PROJECT_PORTAL_MILESTONE_BILLING_STATUSES)[number];
 
-export const PROJECT_PORTAL_PAYMENT_INTENT_STATUSES = ['pending', 'partial'] as const;
+export const PROJECT_PORTAL_PAYMENT_INTENT_STATUSES = ['pending', 'partial', 'paid'] as const;
 export type ProjectPortalPaymentIntentStatus = (typeof PROJECT_PORTAL_PAYMENT_INTENT_STATUSES)[number];
 
 export const PROJECT_PORTAL_RETAINER_CADENCES = ['monthly', 'quarterly'] as const;
@@ -727,7 +727,7 @@ export const zProjectPortalPublicPaymentIntent: z.ZodType<
   paidAmount: z.string().max(40),
   currency: z.string().max(16),
   paymentUrl: z.string().max(2048).nullable(),
-  qrData: z.string().max(1024).nullable(),
+  qrData: z.string().max(2000).nullable(),
   virtualAccountNumber: z.string().max(64).nullable(),
   bankCode: z.string().max(32).nullable(),
   expiresAt: z.string().nullable(),
