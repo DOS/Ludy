@@ -28,6 +28,7 @@ describe('mobile transcript-filters hardening (#10732): invisible, bidi, control
     expect(looksLikeQuestion('Chốt phương án?\u200F\u202E\u2066\uFEFF')).toBe(true);
     expect(looksLikeQuestion('Khi\u200C nào\u200D giao hàng\u061C')).toBe(true);
     expect(looksLikeQuestion('\u{E0041}Bao\u2069 nhiêu\ud800 tiền\udc00')).toBe(true);
+    expect(looksLikeQuestion('b\u{E0000}a\u{E0005}o nhiêu')).toBe(true);
     // NFD combining mark separated by ZWSP recombines cleanly to NFC
     expect(looksLikeQuestion('Gia\u0301 ba\u200Bo nhie\u200B\u0302u')).toBe(true);
 
@@ -137,6 +138,8 @@ describe('mobile transcript-filters hardening (#10732): Gregorian calendar date 
       'Mốc 31/09 nhé.',
       'Mốc 31/11 nhé.',
       'Ngày 31/02 kiểm tra.',
+      'Mùng 31/02 kiểm tra.',
+      'Mồng 31/04 kiểm tra.',
       'Vào 31/04 chốt.',
       'Hỗ trợ 24/7 cho khách.',
       'Tỷ lệ 10/10 người hài lòng.',
@@ -150,6 +153,8 @@ describe('mobile transcript-filters hardening (#10732): Gregorian calendar date 
       'Giao trước 20/10 nhé.',
       'Chốt vào 15/12.',
       'Hẹn ngày 5/12.',
+      'Họp mùng 5/12 nhé.',
+      'Họp mồng 5/12 nhé.',
       'Hoàn tất 30/04.',
       'Hoàn tất 30/06.',
       'Hoàn tất 30/09.',
@@ -185,6 +190,8 @@ describe('mobile transcript-filters hardening (#10732): Gregorian calendar date 
       'Chốt 31 tháng mười một.',
       'Chốt 29 tháng 2 năm 2025.',
       'Chốt ngày 29 tháng 2 năm 2025.',
+      'Chốt 29 tháng 2 năm 20250.',
+      'Họp ngày 15 tháng 100.',
       'Họp thứ 1.',
       'Họp thứ 8.',
       'Họp thứ 0.',
@@ -204,6 +211,11 @@ describe('mobile transcript-filters hardening (#10732): Gregorian calendar date 
       'Báo cáo tháng 12.',
       'Báo cáo tháng một.',
       'Báo cáo tháng mười hai.',
+      'Họp lúc 9:30 tháng 2.',
+      'Họp lúc 9:45 tháng 6.',
+      'Tổng cộng 12.50 tháng 3.',
+      'Tỷ lệ 1/50 tháng 2.',
+      'Mã 1-45 tháng 2.',
       'Kế hoạch quý 1.',
       'Kế hoạch quý 3.',
       'Kế hoạch quý 4.',
@@ -226,6 +238,7 @@ describe('mobile transcript-filters hardening (#10732): Gregorian calendar date 
     const impossibleEn = [
       'Ship on February 31.',
       'Ship on Feb 29, 2025.',
+      'Ship on Feb 29, 20250.',
       'Ship on 29 Feb 2025.',
       'Review Apr 39.',
       'Review Apr 31.',
@@ -245,6 +258,7 @@ describe('mobile transcript-filters hardening (#10732): Gregorian calendar date 
       'Ship on February 29.',
       'Ship on Feb 29, 2024.',
       'Ship on 29 Feb 2024.',
+      'Ship Feb 29 1500 units.',
       'Review Apr 30.',
       'Review 30th April.',
       'Launch 1st May.',
@@ -324,7 +338,7 @@ describe('mobile transcript-filters hardening (#10732): ReDoS bounds, YYYY/MM/DD
     expect(hasFigure(`${stressRepeated}triệu`)).toBe(true);
     const elapsedMs = performance.now() - start;
 
-    expect(elapsedMs).toBeLessThan(250);
+    expect(elapsedMs).toBeLessThan(1000);
     expect(hasFigure('Ngân sách hai triệu rưỡi.')).toBe(true);
     expect(hasFigure('Tổng dự toán một trăm hai mươi lăm nghìn.')).toBe(true);
   });

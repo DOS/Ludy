@@ -9,8 +9,9 @@ export type LineFilter = (typeof LINE_FILTERS)[number];
 const FORMAT_CHARS_RE = /\p{Cf}/gu;
 
 /**
- * Strips lone UTF-16 surrogates and C0/C1 control characters, converting whitespace controls
- * (tab, newline, CR, VT, FF, NEL, LS, PS) to spaces so adjacent words stay separated.
+ * Strips lone UTF-16 surrogates, the full Unicode Tags block (U+E0000..U+E007F), and C0/C1
+ * control characters, converting whitespace controls (tab, newline, CR, VT, FF, NEL, LS, PS)
+ * to spaces so adjacent words stay separated.
  */
 function stripLoneSurrogatesAndControls(text: string): string {
   let out = '';
@@ -20,6 +21,10 @@ function stripLoneSurrogatesAndControls(text: string): string {
     if (code >= 0xd800 && code <= 0xdbff) {
       const next = i + 1 < text.length ? text.charCodeAt(i + 1) : -1;
       if (next >= 0xdc00 && next <= 0xdfff) {
+        if (code === 0xdb40 && next <= 0xdc7f) {
+          out += text.slice(chunkStart, i);
+          chunkStart = i + 2;
+        }
         i += 1;
         continue;
       }
@@ -60,10 +65,10 @@ function safeText(text: unknown): string {
   return stripLoneSurrogatesAndControls(text).replace(FORMAT_CHARS_RE, '').normalize('NFC');
 }
 
-// A line's words, lower case, Unicode form C (the marks stay: "ai" is who, "ải" is not),
+// A line's words, lower case (already NFC from safeText, so "ai" is who, "ải" is not),
 // punctuation read as a space, a space at each end so a whole word is found with its spaces.
 function wordsOf(text: string): string {
-  return ` ${text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  return ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 }
 
 const has = (words: string, phrase: string): boolean => words.includes(` ${phrase} `);
@@ -76,7 +81,6 @@ const hasAny = (words: string, phrases: readonly string[]): boolean =>
 // A sentence ends at . ! ? … followed by a space (so "3.5" and "9:30" stay whole).
 function sentences(text: string): string[] {
   return text
-    .normalize('NFC')
     .split(/(?<=[.!?…])\s+/u)
     .map((s) => s.trim())
     .filter((s) => s !== '');
@@ -473,25 +477,28 @@ const YMD_DATE_RE =
   /(?<![\p{L}\p{N}/.:-])(\d{4})([/.-])(\d{2})\2(\d{2})(?![\p{L}\p{N}/:-]|\.\d)/gu;
 
 const VI_MONTH_TOKEN = String.raw`(?:\d{1,2}|mười\s+(?:một|hai)|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười)`;
+const VI_MONTH_LOOKAHEAD_TOKEN = String.raw`(?:\d+|mười\s+(?:một|hai)|một|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười)`;
 
 // 15 tháng 12, ngày 15 tháng 12, 29 tháng 2 năm 2024, 15 tháng hai
+// Left boundary excludes /.:- so clock times ("9:30 tháng 2"), decimals ("12.50 tháng 3"),
+// and ratios ("1/50 tháng 2") are not misread as day-of-month prefixes.
 const VI_DAY_MONTH_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(\d{1,2})\s+tháng\s+(${VI_MONTH_TOKEN})(?:\s+năm\s+(\d{4}))?(?![\p{L}\p{N}])`,
+  String.raw`(?<![\p{L}\p{N}/.:-])(\d{1,2})\s+tháng\s+(${VI_MONTH_TOKEN})(?:\s+năm\s+(\d{4,}))?(?![\p{L}\p{N}])`,
   'giu',
 );
 
 // ngày 15, mùng 5, mồng 5 (excluding ngày DD/MM, ngày DD-MM-YYYY, and ngày DD tháng MM which are validated with their month)
 const VI_DAY_ONLY_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:ngày|mùng|mồng)\s+(\d{1,2})(?![\p{L}\p{N}]|\/\d|[-.]\d{1,2}[-.]\d{2,4}|\s+tháng\s+${VI_MONTH_TOKEN}(?![\p{L}\p{N}]))`,
+  String.raw`(?<![\p{L}\p{N}])(?:ngày|mùng|mồng)\s+(\d{1,2})(?![\p{L}\p{N}]|\/\d|[-.]\d{1,2}[-.]\d{2,4}|\s+tháng\s+${VI_MONTH_LOOKAHEAD_TOKEN}(?![\p{L}\p{N}]))`,
   'giu',
 );
 
-// tháng 1..12, tháng một..mười hai (skipping tokens preceded by a 1-2 digit day handled by VI_DAY_MONTH_RE)
+// tháng 1..12, tháng một..mười hai (skipping tokens preceded by a standalone 1-2 digit day handled by VI_DAY_MONTH_RE)
 const VI_MONTH_ONLY_RE = new RegExp(
   String.raw`(?<![\p{L}\p{N}])tháng\s+(${VI_MONTH_TOKEN})(?![\p{L}\p{N}])`,
   'giu',
 );
-const PRECEDED_BY_DAY_RE = /(?:^|[^\p{L}\p{N}])\d{1,2}\s+$/u;
+const PRECEDED_BY_DAY_RE = /(?:^|[^\p{L}\p{N}/.:-])\d{1,2}\s+$/u;
 
 // quý 1..4, quý một..tư
 const VI_QUARTER_RE =
@@ -500,9 +507,12 @@ const VI_QUARTER_RE =
 // thứ 2 .. thứ 7
 const VI_WEEKDAY_NUM_RE = /(?<![\p{L}\p{N}])thứ\s+[2-7](?![\p{L}\p{N}])/iu;
 
-// 15 December, December 15, Dec 15th, Feb 29, 2024
+// 15 December, December 15, Dec 15th, Feb 29, 2024, 29 Feb 2025
+// Comma-separated years accept any 4+ digit year token (rejecting 5+ digit malformed years);
+// space-separated years match plausible 19xx-21xx years so unrelated counts like "Feb 29 1500 units" stay valid.
+const EN_YEAR_OPT = String.raw`(?:\s*,\s*(\d{4,})|\s+((?:19|20|21)\d{2}))?`;
 const EN_MONTH_DAY_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}])(?:(\d{1,2})(?:st|nd|rd|th)?\s+(${MONTHS_EN})(?:(?:\s*,\s*|\s+)(\d{4}))?|(${MONTHS_EN})\s+(\d{1,2})(?:st|nd|rd|th)?(?:(?:\s*,\s*|\s+)(\d{4}))?)(?![\p{L}\p{N}])`,
+  String.raw`(?<![\p{L}\p{N}])(?:(\d{1,2})(?:st|nd|rd|th)?\s+(${MONTHS_EN})${EN_YEAR_OPT}|(${MONTHS_EN})\s+(\d{1,2})(?:st|nd|rd|th)?${EN_YEAR_OPT})(?![\p{L}\p{N}])`,
   'giu',
 );
 
@@ -567,11 +577,13 @@ function hasEnglishMonthDay(text: string): boolean {
     if (match[1] !== undefined && match[2] !== undefined) {
       day = parseCalendarDigits(match[1]);
       month = EN_MONTH_MAP[match[2].toLowerCase()] ?? -1;
-      year = match[3] !== undefined ? parseCalendarYear(match[3]) : undefined;
-    } else if (match[4] !== undefined && match[5] !== undefined) {
-      month = EN_MONTH_MAP[match[4].toLowerCase()] ?? -1;
-      day = parseCalendarDigits(match[5]);
-      year = match[6] !== undefined ? parseCalendarYear(match[6]) : undefined;
+      const yearToken = match[3] ?? match[4];
+      year = yearToken !== undefined ? parseCalendarYear(yearToken) : undefined;
+    } else if (match[5] !== undefined && match[6] !== undefined) {
+      month = EN_MONTH_MAP[match[5].toLowerCase()] ?? -1;
+      day = parseCalendarDigits(match[6]);
+      const yearToken = match[7] ?? match[8];
+      year = yearToken !== undefined ? parseCalendarYear(yearToken) : undefined;
     }
     if (year !== -1 && isValidDayMonth(day, month, year)) return true;
   }
@@ -581,6 +593,8 @@ function hasEnglishMonthDay(text: string): boolean {
 // The words before a bare "15/12" that say it is a date; a day above 12 ("20/10") needs none.
 const DATE_LEAD: readonly string[] = [
   'ngày',
+  'mùng',
+  'mồng',
   'vào',
   'trước',
   'đến',
