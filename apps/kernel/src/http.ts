@@ -398,10 +398,13 @@ import {
   EMAIL_API_V1_MAX_BODY_BYTES,
   runEmailApiV1AudienceMembersMutate,
   runEmailApiV1ContactUpsert,
+  runEmailApiV1DomainsList,
   runEmailApiV1MessageGet,
   runEmailApiV1Send,
   runEmailApiV1SequenceEnroll,
   runEmailApiV1SubscriptionRecord,
+  runEmailApiV1TemplateGet,
+  runEmailApiV1TemplatesList,
   type EmailApiV1Outcome,
 } from './email-api-v1.ts';
 import {
@@ -4657,6 +4660,66 @@ export function createHttpApp(deps: HttpDeps) {
           emailApiV1Billing,
           c.req.header('authorization'),
           c.req.param('id'),
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/templates', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1TemplatesList(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          {
+            slug: c.req.query('slug'),
+            locale: c.req.query('locale'),
+            limit: c.req.query('limit'),
+            offset: c.req.query('offset'),
+          },
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/templates/:id', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1TemplateGet(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          (hash) => emailApiV1KeyLimit.take(hash),
+          (hash) => emailApiV1KeyLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replyEmailApiV1NonOk(c, res);
+        return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/email/domains', emailApiV1Guard, async (c) => {
+      try {
+        const res = await runEmailApiV1DomainsList(
+          runtime,
+          emailApiV1Billing,
+          c.req.header('authorization'),
+          {
+            publicUrl: config.PUBLIC_URL,
+            mailProvider: config.MAIL_PROVIDER,
+            smtpFrom: config.SMTP_FROM,
+          },
           (hash) => emailApiV1KeyLimit.take(hash),
           (hash) => emailApiV1KeyLimit.peek(hash),
         );

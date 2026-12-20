@@ -56,42 +56,8 @@ interface PendingEntry {
 // #10401 (Projects Wave 33B Slice 1, graduated from Step 0 #10407): ludy_projects.portal_change_order_decide graduated to CHECKED below.
 // #10369 (External Email API v1 Slice 2, graduated from Step 0 #10459): ludy_email.api_v1_{contact_upsert,subscription_record,audience_members_mutate,sequence_enroll} graduated to CHECKED and ludy_email.mcp_api_v1_messages graduated to EXEMPT below.
 // #10619 (Wave 34D Slice 1, graduated from Step 0 #10622): ludy_notes.notebook_share_{link_view,link_open,otp_request,otp_verify} graduated to CHECKED and ludy_notes.personal_erase_notebook_share_machinery graduated to EXEMPT below.
-const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
-  // #10764 (External Email API v1.2, Step 0): orgless ludy_app discovery definers enforcing ludy_kernel.org_app_on(..., 'email') + entitledTo(..., 'email') in email-api-v1.ts.
-  {
-    fn: 'ludy_email.api_v1_templates_list(text,text,text,integer,integer)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10764 (External Email API v1.2 Step 0: published transactional template discovery list gated by api_key scope email:read, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_template_get(text,uuid)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10764 (External Email API v1.2 Step 0: published transactional template detail lookup gated by api_key scope email:read, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_email.api_v1_domains_list(text)',
-    app: 'email',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'email-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#10764 (External Email API v1.2 Step 0: sender domain readiness discovery list gated by api_key scope email:read, org_app_on(org_id, email), and edge entitledTo)',
-    expires: '2027-07-31',
-  },
-];
+// #10764 (External Email API v1.2, graduated from Step 0 #10766): ludy_email.api_v1_{templates_list,template_get,domains_list} graduated to CHECKED below.
+const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
 // enforced where the grant is redeemed (exchangeBotGrant calls entitledTo before a session token is issued). Ring and launch claim check org_app_on, an active tenant and an active recorder in SQL; the end does
@@ -298,6 +264,9 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_email.api_v1_subscription_record(text,text,text,uuid,text,uuid,text,text,jsonb,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_audience_members_mutate(text,uuid,text,uuid[])', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_email.api_v1_sequence_enroll(text,text,text,uuid,uuid,text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_templates_list(text,text,text,integer,integer)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_template_get(text,uuid)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_email.api_v1_domains_list(text)', app: 'email', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'email-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.public_page_org(text,text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.todo_feed_events(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-todo-feed.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_notes.note_share_link_view(text)', app: 'notes', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'notes-share-link.ts', secdef: true, appExecutable: true },

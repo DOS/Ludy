@@ -17,6 +17,15 @@ const client = vi.hoisted(() => ({
   onMutation: null as ((path: string[], input: unknown) => Promise<unknown>) | null,
 }));
 
+vi.mock('../src/lib/auth.ts', () => ({
+  auth: () => ({ mfa: { listFactors: () => Promise.reject(new Error('not fetched')) } }),
+  authErrorText: (e: unknown) => String(e),
+  authFailure: (e: unknown) => e,
+  oauthSignInConfig: () => null,
+  redirectOauthMfa: () => Promise.reject(new Error('not called')),
+  verifySecondFactor: () => Promise.reject(new Error('not called')),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   client.current = new QC({ defaultOptions: { queries: { retry: false } } });
@@ -43,6 +52,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: client.current,
     errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: (e: unknown) =>
+      Boolean(e && typeof e === 'object' && (e as { code?: string }).code === 'STEP_UP_REQUIRED'),
   };
 });
 
@@ -234,8 +245,21 @@ describe('EmailApiUsagePanel (#10559)', () => {
     try {
       client.onQuery = async (path, input) => {
         recordedQueries.push({ path, input });
-        if (path.join('.') === 'ai.meter') {
+        const key = path.join('.');
+        if (key === 'ai.meter') {
           return { aiOn: false, state: 'ok', percent: null, resetAt: null };
+        }
+        if (key === 'email.templates') {
+          return { templates: [], builtins: [] };
+        }
+        if (key === 'email.domains') {
+          return { domains: [] };
+        }
+        if (key === 'email.webhooks.list') {
+          return { items: [], brokerAvailable: true };
+        }
+        if (key === 'email.webhooks.deliveries') {
+          return { items: [] };
         }
         return makeOverview({ filteredTotal: 45 });
       };

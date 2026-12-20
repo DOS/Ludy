@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { apiPlaygroundCommands, apiPlaygroundQueries } from './api-playground.ts';
 import { apiUsageQueries } from './api-usage.ts';
 import { audienceCommands, audienceQueries } from './audiences.ts';
 import { campaignReplyCommands, campaignReplyQueries } from './campaign-replies.ts';
@@ -14,6 +15,7 @@ import { sequenceCommands, sequenceQueries } from './sequences.ts';
 import { templateCommands, templateQueries } from './templates.ts';
 import { emailWebhookCommands, emailWebhookQueries } from './webhooks.ts';
 
+export * from './api-playground.ts';
 export * from './api-usage.ts';
 export * from './audiences.ts';
 export * from './campaign-replies.ts';
@@ -35,6 +37,6 @@ export * from './settings.ts';
 export * from './templates.ts';
 export * from './webhooks.ts';
 
-export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands];
-export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...emailMcpQueries, ...emailWebhookQueries];
+export const emailCommands = [...senderCommands, ...templateCommands, ...consentCommands, ...audienceCommands, ...campaignCommands, ...campaignReplyCommands, ...sequenceCommands, ...mcpEmailDraftCommands, ...emailEngageProposalCommands, ...emailWebhookCommands, ...apiPlaygroundCommands];
+export const emailQueries = [...senderQueries, ...templateQueries, ...messageQueries, ...apiUsageQueries, ...apiPlaygroundQueries, ...consentQueries, ...audienceQueries, ...campaignQueries, ...campaignReplyQueries, ...sendTimeQueries, ...sequenceQueries, ...emailMcpQueries, ...emailWebhookQueries];
 export { emailManifest } from './manifest.ts';

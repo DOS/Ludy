@@ -8,6 +8,7 @@ let deploymentFrom: string | null = null;
 let webhookComplaintsSupported = false;
 let currentBrandName = 'Ludy';
 let currentDefaultMonthlySendCap = 10_000;
+let currentRequireVerifiedApiDomain = false;
 
 export function configureEmail(settings: {
   spfInclude?: string | null | undefined;
@@ -15,6 +16,7 @@ export function configureEmail(settings: {
   complaintsSupported?: boolean | undefined;
   brandName?: string | undefined;
   defaultMonthlySendCap?: number | undefined;
+  requireVerifiedApiDomain?: boolean | undefined;
 }): void {
   setSpfInclude(settings.spfInclude ?? null);
   deploymentFrom = settings.deploymentFrom ?? null;
@@ -31,9 +33,13 @@ export function configureEmail(settings: {
   ) {
     currentDefaultMonthlySendCap = settings.defaultMonthlySendCap;
   }
+  if (settings.requireVerifiedApiDomain !== undefined) {
+    currentRequireVerifiedApiDomain = settings.requireVerifiedApiDomain;
+  }
 }
 
 export const deploymentSender = (): string | null => deploymentFrom;
 export const complaintsSupported = (): boolean => webhookComplaintsSupported;
 export const deploymentBrandName = (): string => currentBrandName;
 export const defaultMonthlySendCap = (): number => currentDefaultMonthlySendCap;
+export const apiRequiresVerifiedDomain = (): boolean => currentRequireVerifiedApiDomain;

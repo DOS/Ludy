@@ -1669,6 +1669,306 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(enrollCrossOrg.status).toBe(404);
   });
 
+  it('supports External Email API v1.2 discovery endpoints (/templates, /templates/:id, /domains) with tenant isolation, scope checks, and secret omission (#10764)', async () => {
+    // 1. Scope separation, query-token rejection, bad token, and unentitled/app-off opaque 404 across all 3 endpoints.
+    for (const path of ['/api/v1/email/templates', `/api/v1/email/templates/${randomUUID()}`, '/api/v1/email/domains']) {
+      const qRes = await apiGet(`${path}?api_key=leak`, `Bearer ${readOnlySecret}`);
+      expect(qRes.status).toBe(400);
+      assertNoStoreHeaders(qRes);
+      expect(await qRes.json()).toMatchObject({ code: 'EMAIL_QUERY_TOKEN_FORBIDDEN' });
+
+      const unauthRes = await apiGet(path, undefined);
+      expect(unauthRes.status).toBe(401);
+      expect(unauthRes.headers.get('www-authenticate')).toBe('Bearer');
+      assertNoStoreHeaders(unauthRes);
+
+      const wrongScopeRes = await apiGet(path, `Bearer ${sendOnlySecret}`);
+      expect(wrongScopeRes.status).toBe(403);
+      assertNoStoreHeaders(wrongScopeRes);
+
+      const unentitledRes = await apiGet(path, `Bearer ${readOnlySecret}`, appUnentitled);
+      expect(unentitledRes.status).toBe(404);
+      assertNoStoreHeaders(unentitledRes);
+    }
+
+    // 2. Seed published vi template (with post-publish draft edit), draft-only template, campaign, built-in slot, archived published template, and Org B template.
+    const viPubTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        apiSlug: 'vi-invoice-notice',
+        locale: 'vi',
+        name: 'Thong bao hoa don API',
+        subject: 'Hoa don {{invoice_no}} tu {{company_name}}',
+        preheader: 'So tien {{amount}}',
+        blocks: [
+          { type: 'heading', text: 'Xin chao {{customer_name}}', level: 1 },
+          { type: 'text', text: 'Hoa don {{invoice_no}} tri gia {{amount}}.', tone: 'normal' },
+          { type: 'button', label: 'Xem {{invoice_no}}', url: '{{invoice_url}}' },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.template.publish',
+      { id: viPubTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    // Edit draft after publishing: discovery endpoints must still return the published snapshot, never draft edits.
+    await runtime.execute(
+      'email.template.update',
+      {
+        id: viPubTpl.id,
+        subject: 'Draft edit {{unreleased_var}}',
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const draftOnlyTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        apiSlug: 'draft-only-v12',
+        locale: 'en',
+        name: 'Draft only v12',
+        subject: 'Unpublished {{x}}',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Draft body', tone: 'normal' }],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const campaignTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'campaign',
+        locale: 'vi',
+        name: 'Campaign v12',
+        subject: 'Campaign promo',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Campaign body', tone: 'normal' }],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.template.publish',
+      { id: campaignTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const slotTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        slot: 'crm.quote',
+        locale: 'vi',
+        name: 'Slot override v12',
+        subject: 'Quote {{quote_no}}',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Quote body', tone: 'normal' }],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.template.publish',
+      { id: slotTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const archivedTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        apiSlug: 'archived-v12',
+        locale: 'en',
+        name: 'Archived v12',
+        subject: 'Archived',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Archived body', tone: 'normal' }],
+      },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.template.publish',
+      { id: archivedTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+    await runtime.execute(
+      'email.template.archive',
+      { id: archivedTpl.id },
+      { actor: asUser(owner), orgId: orgA.orgId },
+    );
+
+    const orgBTpl = await runtime.execute<{ id: string }>(
+      'email.template.create',
+      {
+        kind: 'transactional',
+        apiSlug: 'org-b-receipt',
+        locale: 'en',
+        name: 'Org B receipt',
+        subject: 'Org B {{ref}}',
+        preheader: '',
+        blocks: [{ type: 'text', text: 'Org B body', tone: 'normal' }],
+      },
+      { actor: asUser(foreignOwner), orgId: orgB.orgId },
+    );
+    await runtime.execute(
+      'email.template.publish',
+      { id: orgBTpl.id },
+      { actor: asUser(foreignOwner), orgId: orgB.orgId },
+    );
+
+    // 3. GET /api/v1/email/templates returns only Org A's active published custom api_slug templates with extracted variables.
+    const listAll = await apiGet('/api/v1/email/templates', `Bearer ${readOnlySecret}`);
+    expect(listAll.status).toBe(200);
+    assertNoStoreHeaders(listAll);
+    const listBody = (await listAll.json()) as {
+      templates: Array<{
+        id: string;
+        apiSlug: string;
+        locale: string;
+        subject: string;
+        publishedVersion: number;
+        variables: string[];
+      }>;
+      total: number;
+      limit: number;
+      offset: number;
+    };
+    expect(listBody.limit).toBe(25);
+    expect(listBody.offset).toBe(0);
+    const slugs = listBody.templates.map((t) => t.apiSlug);
+    expect(slugs).toContain('order-receipt');
+    expect(slugs).toContain('var-only-notice');
+    expect(slugs).toContain('vi-invoice-notice');
+    expect(slugs).not.toContain('draft-only-v12');
+    expect(slugs).not.toContain('archived-v12');
+    expect(slugs).not.toContain('org-b-receipt');
+    expect(listBody.templates.some((t) => t.id === campaignTpl.id || t.id === slotTpl.id)).toBe(false);
+
+    const viSummary = listBody.templates.find((t) => t.id === viPubTpl.id)!;
+    expect(viSummary.subject).toBe('Hoa don {{invoice_no}} tu {{company_name}}');
+    expect(viSummary.variables).toEqual(['invoice_no', 'company_name', 'amount', 'customer_name', 'invoice_url']);
+    expect(viSummary.variables).not.toContain('unreleased_var');
+
+    // Query filters & bounds validation
+    const filteredSlug = await apiGet('/api/v1/email/templates?slug=vi-invoice-notice&locale=vi&limit=10&offset=0', `Bearer ${readOnlySecret}`);
+    expect(filteredSlug.status).toBe(200);
+    const filteredBody = (await filteredSlug.json()) as { templates: Array<{ id: string }>; total: number; limit: number; offset: number };
+    expect(filteredBody.total).toBe(1);
+    expect(filteredBody.templates).toHaveLength(1);
+    expect(filteredBody.templates[0]!.id).toBe(viPubTpl.id);
+
+    const badLimit = await apiGet('/api/v1/email/templates?limit=51', `Bearer ${readOnlySecret}`);
+    expect(badLimit.status).toBe(422);
+    const badLocale = await apiGet('/api/v1/email/templates?locale=fr', `Bearer ${readOnlySecret}`);
+    expect(badLocale.status).toBe(422);
+
+    // 4. GET /api/v1/email/templates/:id returns published detail (blocks, textBody, variables, contentSha256, publishedAt) and 404 for excluded targets.
+    const detailRes = await apiGet(`/api/v1/email/templates/${viPubTpl.id}`, `Bearer ${readOnlySecret}`);
+    expect(detailRes.status).toBe(200);
+    assertNoStoreHeaders(detailRes);
+    const detailBody = (await detailRes.json()) as {
+      template: {
+        id: string;
+        apiSlug: string;
+        publishedVersion: number;
+        subject: string;
+        blocks: unknown[];
+        textBody: string;
+        variables: string[];
+        contentSha256: string;
+        publishedAt: string;
+      };
+    };
+    expect(detailBody.template.id).toBe(viPubTpl.id);
+    expect(detailBody.template.apiSlug).toBe('vi-invoice-notice');
+    expect(detailBody.template.publishedVersion).toBe(1);
+    expect(detailBody.template.subject).toBe('Hoa don {{invoice_no}} tu {{company_name}}');
+    expect(detailBody.template.blocks).toHaveLength(3);
+    expect(detailBody.template.textBody).toContain('{{invoice_no}}');
+    expect(detailBody.template.variables).toEqual(['invoice_no', 'company_name', 'amount', 'customer_name', 'invoice_url']);
+    expect(detailBody.template.contentSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(detailBody.template.publishedAt).toBeTruthy();
+
+    for (const badId of ['not-a-uuid', randomUUID(), draftOnlyTpl.id, campaignTpl.id, slotTpl.id, archivedTpl.id, orgBTpl.id]) {
+      const notFoundRes = await apiGet(`/api/v1/email/templates/${badId}`, `Bearer ${readOnlySecret}`);
+      expect(notFoundRes.status, `expected 404 for template ${badId}`).toBe(404);
+      assertNoStoreHeaders(notFoundRes);
+    }
+
+    // Cross-org key cannot read Org A's published template.
+    const crossOrgDetail = await apiGet(`/api/v1/email/templates/${viPubTpl.id}`, `Bearer ${orgBFullSecret}`);
+    expect(crossOrgDetail.status).toBe(404);
+
+    // 5. GET /api/v1/email/domains returns org sender domains ordered with default verified first, requireVerifiedDomain flag, and zero secrets.
+    const pendingToken = 'd'.repeat(32);
+    const pendingDkimPub = 'D'.repeat(128);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_email.sender_domain (
+           org_id, domain, status, verify_token, dkim_selector, dkim_public_key, created_by
+         )
+         VALUES ($1, 'pending.acme-test.example', 'pending', $2, 'ludy9', $3, $4)`,
+        [orgA.orgId, pendingToken, pendingDkimPub, owner.userId],
+      );
+    });
+
+    const domainsLocalRes = await apiGet('/api/v1/email/domains', `Bearer ${readOnlySecret}`);
+    expect(domainsLocalRes.status).toBe(200);
+    assertNoStoreHeaders(domainsLocalRes);
+    const domainsLocalText = await domainsLocalRes.text();
+    expect(domainsLocalText).not.toContain(pendingToken);
+    expect(domainsLocalText).not.toContain(pendingDkimPub);
+    expect(domainsLocalText).not.toContain('verifyToken');
+    expect(domainsLocalText).not.toContain('verify_token');
+    expect(domainsLocalText).not.toContain('dkimPublicKey');
+    expect(domainsLocalText).not.toContain('dkim_public_key');
+
+    const domainsLocal = JSON.parse(domainsLocalText) as {
+      domains: Array<{
+        id: string;
+        domain: string;
+        status: string;
+        isDefault: boolean;
+        dkimSelector: string;
+        spfOk: boolean | null;
+        dkimOk: boolean | null;
+        dmarcPresent: boolean | null;
+        marketingReady: boolean;
+      }>;
+      verifiedCount: number;
+      requireVerifiedDomain: boolean;
+    };
+    expect(domainsLocal.requireVerifiedDomain).toBe(false);
+    expect(domainsLocal.verifiedCount).toBeGreaterThanOrEqual(1);
+    expect(domainsLocal.domains[0]).toMatchObject({
+      domain: 'mail.acme-test.example',
+      status: 'verified',
+      isDefault: true,
+      dkimSelector: 'ludy1',
+      spfOk: true,
+      dkimOk: true,
+      dmarcPresent: true,
+      marketingReady: true,
+    });
+    expect(domainsLocal.domains.find((d) => d.domain === 'pending.acme-test.example')).toMatchObject({
+      status: 'pending',
+      isDefault: false,
+      marketingReady: false,
+    });
+
+    // Production app reports requireVerifiedDomain: true.
+    const domainsProdRes = await apiGet('/api/v1/email/domains', `Bearer ${readOnlySecret}`, appProd);
+    expect(domainsProdRes.status).toBe(200);
+    expect(await domainsProdRes.json()).toMatchObject({ requireVerifiedDomain: true });
+
+    // Org B sees zero of Org A's domains.
+    const orgBDomainsRes = await apiGet('/api/v1/email/domains', `Bearer ${orgBFullSecret}`);
+    expect(orgBDomainsRes.status).toBe(200);
+    expect(await orgBDomainsRes.json()).toMatchObject({ domains: [], verifiedCount: 0 });
+  });
+
   it('enforces per-key and per-IP rate limits and cleans up api_key + api_daily_usage on org_purge', async () => {
     const k1 = await apiGet(`/api/v1/email/messages/${randomUUID()}`, `Bearer ${readOnlySecret}`, appTightRate, '198.51.100.71');
     expect(k1.status).toBe(404);
