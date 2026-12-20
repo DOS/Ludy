@@ -43235,6 +43235,7 @@ export const vi = {
           record: 'Ghi sổ giấy báo Nợ của khoản chi nhà cung cấp và đánh dấu đã chi',
         },
         vietqr: {
+          confirm_handover: 'Xác nhận đã chuyển khoản nhà cung cấp qua mã VietQR (cần xác thực hai lớp)',
           get: 'Lấy mã VietQR thanh toán khoản chi nhà cung cấp (cần xác thực hai lớp)',
         },
       },

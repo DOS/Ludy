@@ -9161,15 +9161,7 @@ export function createRpcHandler(
         return inFinance(context, (orgId, actor) => runtime.query('finance.supplier_payment.vietqr.get', input, { actor, orgId }));
       }),
       confirmVietqrHandover: os.supplierPayment.confirmVietqrHandover.handler(({ context, input }) =>
-        inFinance(context, async (orgId, actor) => {
-          const paymentId = input.paymentId.toLowerCase();
-          await runtime.execute(
-            'finance.supplier_payment.bank_file.export',
-            { paymentIds: [paymentId], rows: 1, currency: 'VND', ...(input.reexport === true ? { reexport: true } : {}) },
-            { actor, orgId },
-          );
-          return { paymentId, marked: true as const };
-        }),
+        inFinance(context, (orgId, actor) => runtime.execute('finance.supplier_payment.vietqr.confirm_handover', input, { actor, orgId })),
       ),
     },
     paymentCollection: {

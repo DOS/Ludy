@@ -511,7 +511,8 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
     await unguarded((c) => c.query("UPDATE ludy_finance.supplier_payment SET currency = 'USD' WHERE org_id = $1 AND id = $2", [fxOrg.orgId, fxPay.id]));
     expect(await refusalOf(vietqrOf(fxOrg, fxPay.id))).toEqual({ code: 'SUPPLIER_PAYMENT_CURRENCY', status: 422, paymentId: fxPay.id });
 
-    // Unsupported bank without verified NAPAS BIN -> SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK (before unsealing).
+    // Unsupported bank without verified NAPAS BIN -> SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK (before unsealing)
+    // on BOTH vietqr.get AND vietqr.confirm_handover, leaving export_count untouched at 0.
     const bankOrg = await org(false);
     await addAccount(bankOrg, 'Cake by VPBank', NUMBER);
     const bankPay = await approvePayment(bankOrg, await invoice(bankOrg));
@@ -521,6 +522,14 @@ suite('supplier payment VietQR scan-to-pay read (#10711)', () => {
       status: 422,
       paymentId: bankPay.id,
     });
+    expect(
+      await refusalOf(execute(bankOrg, 'finance.supplier_payment.vietqr.confirm_handover', { paymentId: bankPay.id })),
+    ).toEqual({
+      code: 'SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK',
+      status: 422,
+      paymentId: bankPay.id,
+    });
+    expect((await rows<{ export_count: number }>('SELECT export_count FROM ludy_finance.supplier_payment WHERE org_id = $1 AND id = $2', [bankOrg.orgId, bankPay.id]))[0]?.export_count).toBe(0);
 
     // Shredded supplier subject key -> SUPPLIER_PAYMENT_ACCOUNT_ERASED.
     const eraseOrg = await org(false);

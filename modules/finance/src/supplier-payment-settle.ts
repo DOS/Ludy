@@ -268,14 +268,18 @@ export const bankSupplierMatch = defineQuery({
              AND pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g') <> ''
              AND pg_catalog.strpos(
                ${normalizedDesc},
-               'TTHD' || pg_catalog.right(
-                 pg_catalog.regexp_replace(
-                   pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g'),
-                   '^0+(?=[0-9])',
-                   ''
-                 ),
-                 21
-               )
+               'TTHD' || CASE
+                 WHEN pg_catalog.length(pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g')) <= 21
+                 THEN pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g')
+                 ELSE pg_catalog.right(
+                   pg_catalog.regexp_replace(
+                     pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g'),
+                     '^0+(?=[0-9])',
+                     ''
+                   ),
+                   21
+                 )
+               END
              ) > 0)
        ) DESC, p.exported_at DESC, p.id
        LIMIT ${SUPPLIER_MATCH_BATCH_ROWS}`.execute(ctx.trx);

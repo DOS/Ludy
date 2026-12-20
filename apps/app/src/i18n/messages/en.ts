@@ -43211,6 +43211,7 @@ export const en = {
           record: 'Record the bank debit advice of a supplier payment and mark it paid',
         },
         vietqr: {
+          confirm_handover: 'Confirm that a supplier payment was transferred via VietQR (needs a second factor)',
           get: 'Get the VietQR scan-to-pay code for an approved supplier payment (needs a second factor)',
         },
       },
