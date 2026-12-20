@@ -33,6 +33,7 @@ import {
   loadProject,
   userOf,
 } from './shared.ts';
+import { checkProjectsVyAccess } from './tasks-from-note.ts';
 
 const DELIVERABLES_LIMIT = 20;
 const TITLE_MAX = 180;
@@ -78,6 +79,7 @@ export interface ProjectPortalCashCsatVySource {
   locale: ProjectPortalCashCsatLocale;
   payment: ProjectPortalCashCsatPaymentSource | null;
   csat: ProjectPortalCashCsatTargetSource | null;
+  aiAllowed: boolean;
   aiStopped: boolean;
   aiBudgetSpent: boolean;
 }
@@ -233,7 +235,14 @@ export const projectPortalCashCsatVySource = defineQuery({
       }
     }
 
-    const aiMeta = await loadProjectsAiMeta(ctx.trx, ctx.orgId);
+    const [vyAccess, aiMeta] = await Promise.all([
+      checkProjectsVyAccess(ctx, { requireNotes: false }),
+      loadProjectsAiMeta(ctx.trx, ctx.orgId),
+    ]);
+
+    const aiAllowed = vyAccess.reason !== 'forbidden';
+    const aiStopped = vyAccess.reason === 'paused' || aiMeta.aiStopped;
+    const aiBudgetSpent = vyAccess.reason === 'budget' || aiMeta.aiBudgetSpent;
 
     const base: ProjectPortalCashCsatVySource = {
       projectId: project.id,
@@ -244,9 +253,16 @@ export const projectPortalCashCsatVySource = defineQuery({
       locale,
       payment: null,
       csat: null,
-      aiStopped: aiMeta.aiStopped,
-      aiBudgetSpent: aiMeta.aiBudgetSpent,
+      aiAllowed,
+      aiStopped,
+      aiBudgetSpent,
     };
+
+    // Short-circuit BEFORE loading any milestone, bank, or CSAT prompt facts when
+    // the caller is denied vy.use or their member Vy agent is inactive.
+    if (!aiAllowed) {
+      return base;
+    }
 
     if (input.mode === 'payment_nudge') {
       const ms = await ctx.trx

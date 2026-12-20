@@ -322,35 +322,62 @@ function decimalNumberForms(raw: string | null | undefined): string[] {
   return [...forms];
 }
 
-function parseFormattedMoneyToDecimal(rawNumber: string, currency: ProjectPortalCashCsatCurrencyInput): DecimalValue | null {
+function parseFormattedMoneyCandidates(
+  rawNumber: string,
+  currency: ProjectPortalCashCsatCurrencyInput,
+  locale: ProjectPortalCashCsatLocaleInput,
+): DecimalValue[] {
   const s = rawNumber.trim();
-  if (!s) return null;
-  if (/^\d+$/.test(s)) return safeDecimal(s);
-  // 1.250.000,50 or 1,250,000.50 (preserving up to 4 fractional digits)
-  if (/^\d{1,3}(?:\.\d{3})+(?:,\d{1,4})?$/.test(s)) {
-    return safeDecimal(s.replace(/\./g, '').replace(',', '.'));
+  if (!s) return [];
+  if (/^\d+$/.test(s)) {
+    const d = safeDecimal(s);
+    return d ? [d] : [];
   }
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/.test(s)) {
-    return safeDecimal(s.replace(/,/g, ''));
+  // Unambiguous grouped forms: either 2+ thousands groups (1.250.000 / 1,250,000)
+  // or a thousands group paired with the opposite decimal separator (1.250,125 / 1,250.125).
+  if (/^\d{1,3}(?:\.\d{3}){2,}(?:,\d{1,4})?$/.test(s) || /^\d{1,3}(?:\.\d{3})+,\d{1,4}$/.test(s)) {
+    const d = safeDecimal(s.replace(/\./g, '').replace(',', '.'));
+    return d ? [d] : [];
   }
-  // Single separator: decide thousands vs decimal.
+  if (/^\d{1,3}(?:,\d{3}){2,}(?:\.\d{1,4})?$/.test(s) || /^\d{1,3}(?:,\d{3})+\.\d{1,4}$/.test(s)) {
+    const d = safeDecimal(s.replace(/,/g, ''));
+    return d ? [d] : [];
+  }
+  // Single separator: disambiguate 3-digit fractional decimals (e.g. 100.125 USD / 100,125 USD)
+  // from single-group thousands (e.g. 100.000 VND / 100,000 USD) using currency and locale.
   const dotParts = s.split('.');
   if (dotParts.length === 2 && !s.includes(',')) {
     const [left = '', right = ''] = dotParts;
-    if (currency === 'VND' && right.length === 3 && left.length <= 3) {
-      return safeDecimal(`${left}${right}`);
+    if (right.length === 3 && left.length <= 3) {
+      if (currency === 'VND') {
+        const grouped = safeDecimal(`${left}${right}`);
+        const frac = locale === 'en' ? safeDecimal(`${left}.${right}`) : null;
+        return [grouped, frac].filter((v): v is DecimalValue => v !== null);
+      }
+      const frac = safeDecimal(`${left}.${right}`);
+      const grouped = locale === 'vi' ? safeDecimal(`${left}${right}`) : null;
+      return [frac, grouped].filter((v): v is DecimalValue => v !== null);
     }
-    return safeDecimal(`${left}.${right}`);
+    const d = safeDecimal(`${left}.${right}`);
+    return d ? [d] : [];
   }
   const commaParts = s.split(',');
   if (commaParts.length === 2 && !s.includes('.')) {
     const [left = '', right = ''] = commaParts;
-    if (currency === 'VND' && right.length === 3 && left.length <= 3) {
-      return safeDecimal(`${left}${right}`);
+    if (right.length === 3 && left.length <= 3) {
+      if (currency === 'VND') {
+        const grouped = safeDecimal(`${left}${right}`);
+        const frac = locale === 'vi' ? safeDecimal(`${left}.${right}`) : null;
+        return [grouped, frac].filter((v): v is DecimalValue => v !== null);
+      }
+      const frac = safeDecimal(`${left}.${right}`);
+      const grouped = locale === 'en' ? safeDecimal(`${left}${right}`) : null;
+      return [frac, grouped].filter((v): v is DecimalValue => v !== null);
     }
-    return safeDecimal(`${left}.${right}`);
+    const d = safeDecimal(`${left}.${right}`);
+    return d ? [d] : [];
   }
-  return null;
+  return [];
 }
 
 function formatMoneyAmount(
@@ -526,6 +553,7 @@ export function hasPortalCashCsatTargetPayload(
 function verifyPaymentNudgeGrounding(
   fields: { subject: string | null; messageBody: string; internalChecklist: readonly string[] },
   payment: ProjectPortalPaymentNudgeDraftInput,
+  locale: ProjectPortalCashCsatLocaleInput,
 ): boolean {
   const remainingDec = safeDecimal(payment.remainingAmount);
   const billedDec = safeDecimal(payment.billedAmount);
@@ -554,9 +582,10 @@ function verifyPaymentNudgeGrounding(
       if (explicitSign === '-') return false;
       if (!currencyRe.test(match) || otherCurrencyRe.test(match)) return false;
       if (!allowedMoneyForms.has(rawNumber)) return false;
-      const parsed = parseFormattedMoneyToDecimal(rawNumber, payment.currency);
-      if (!parsed || !allowedDecimals.some((d) => d.eq(parsed))) return false;
-      if (parsed.eq(remainingDec) && remainingForms.has(rawNumber)) {
+      const parsedCandidates = parseFormattedMoneyCandidates(rawNumber, payment.currency, locale);
+      const matched = parsedCandidates.find((p) => allowedDecimals.some((d) => d.eq(p)));
+      if (!matched) return false;
+      if (matched.eq(remainingDec) && remainingForms.has(rawNumber)) {
         hasRemainingMoney = true;
       }
       return true;
@@ -789,6 +818,7 @@ export function verifyProjectPortalCashCsatDraftOutput(
           internalChecklist: raw.internalChecklist,
         },
         input.payment,
+        input.locale,
       )
     ) {
       return false;

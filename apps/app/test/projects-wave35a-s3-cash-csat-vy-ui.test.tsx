@@ -357,7 +357,7 @@ function clickNode(node: FakeDomNode): void {
     },
     stopPropagation() {},
   };
-  node.dispatchEvent(evt as unknown as Event);
+  node.dispatchEvent(evt);
 }
 
 function collectLeafKeys(obj: unknown, prefix = ''): string[] {

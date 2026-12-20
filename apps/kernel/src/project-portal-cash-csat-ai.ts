@@ -191,6 +191,9 @@ export async function prepareProjectPortalCashCsatDraft(
     };
   };
 
+  if (source.aiAllowed === false) {
+    return fallback('off', 'ai_off');
+  }
   if (!hasPortalCashCsatTargetPayload(input)) {
     return fallback('empty', 'empty');
   }

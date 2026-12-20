@@ -459,5 +459,55 @@ describe('projects.portal_cash_csat_draft pure agent module (#10913)', () => {
         input,
       ),
     ).toBe(false);
+
+    // Single-separator 3-digit fractional decimals (< 1000): 100.125 USD (en) and 100,125 USD (vi)
+    const smallEn = makePaymentInput(
+      { locale: 'en', channel: 'email' },
+      {
+        currency: 'USD',
+        billedAmount: '100.1250',
+        collectedAmount: '0',
+        remainingAmount: '100.1250',
+        bankName: null,
+        bankCode: null,
+        bankAccountNumber: null,
+        transferMemo: null,
+      },
+    );
+    expect(
+      verifyProjectPortalCashCsatDraftOutput(
+        {
+          subject: 'Payment reminder for INV-2026-088',
+          messageBody: 'Hello, 100.125 USD remains due for invoice INV-2026-088.',
+          internalChecklist: ['Confirm receipt of 100.125 USD before sending.'],
+        },
+        smallEn,
+      ),
+    ).toBe(true);
+
+    const smallVi = makePaymentInput(
+      { locale: 'vi', channel: 'email' },
+      {
+        currency: 'USD',
+        billedAmount: '100.1250',
+        collectedAmount: '0',
+        remainingAmount: '100.1250',
+        bankName: null,
+        bankCode: null,
+        bankAccountNumber: null,
+        transferMemo: null,
+      },
+    );
+    expect(buildDeterministicProjectPortalCashCsatDraft(smallVi).messageBody).toContain('100,125 USD');
+    expect(
+      verifyProjectPortalCashCsatDraftOutput(
+        {
+          subject: 'Nhắc thanh toán hóa đơn INV-2026-088',
+          messageBody: 'Kính gửi Quý khách, số tiền còn lại là 100,125 USD cho hóa đơn INV-2026-088.',
+          internalChecklist: ['Kiểm tra sao kê 100,125 USD trước khi gửi.'],
+        },
+        smallVi,
+      ),
+    ).toBe(true);
   });
 });
