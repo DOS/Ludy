@@ -12,6 +12,7 @@ import {
   CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -688,6 +689,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         mediumCount: 0,
         lowCount: 0,
         confirmationStatus: 'unconfirmed',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.supplier_risk_summary: refuses every injection payload via SupplierRiskSummaryCoworker', async () => {
+    cover('finance.supplier_risk_summary');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
+        output: { summary: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        month: '2026-07',
+        totalFindings: 2,
+        highCount: 1,
+        mediumCount: 1,
+        lowCount: 0,
+        split5mCount: 1,
+        roundServiceCount: 1,
+        deferredOverdueCount: 0,
+        riskyMstCount: 0,
+        affectedDocumentCount: 3,
+        totalVatExposureVnd: '1800000',
+        totalCitExposureVnd: '3600000',
+        totalExposureVnd: '5400000',
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');

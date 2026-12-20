@@ -60,6 +60,7 @@ export * from './fct-classify.ts';
 export * from './capitalization-guard-classify.ts';
 export * from './tax-risk-explanation-draft.ts';
 export * from './owner-tax-brief.ts';
+export * from './supplier-risk-summary.ts';
 export * from './opening-invoice-draft.ts';
 export * from './advance-settle.ts';
 export * from './intake-classify.ts';

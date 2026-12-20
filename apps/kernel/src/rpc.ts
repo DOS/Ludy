@@ -536,7 +536,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -551,6 +551,7 @@ import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-s
 import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
+import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -1414,6 +1415,12 @@ export function createRpcHandler(
   const financeOwnerTaxBriefAi = ownerTaxBriefAi(
     conversationReader?.ownerTaxBriefNote
       ? { ownerTaxBriefNote: conversationReader.ownerTaxBriefNote.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeSupplierRiskSummaryAi = supplierRiskSummaryAi(
+    conversationReader?.supplierRiskSummary
+      ? { supplierRiskSummary: conversationReader.supplierRiskSummary.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -8746,6 +8753,23 @@ export function createRpcHandler(
             () => runtime.query('finance.explain.access', input.legalEntityId === undefined ? {} : { legalEntityId: input.legalEntityId }, { actor, orgId }),
           ),
         ),
+      ),
+      supplierRisk: os.financeMonthEnd.supplierRisk.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<SupplierRiskScanResult>('finance.supplier_risk.scan', input, { actor, orgId }),
+        ),
+      ),
+      supplierRiskSummary: os.financeMonthEnd.supplierRiskSummary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { month, legalEntityId, lang } = input;
+          const scan = await runtime.query<SupplierRiskScanResult>(
+            'finance.supplier_risk.scan',
+            { month, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierRiskSummaryAi);
+          return explainSupplierRiskSummary(ai, orgId, actor.userId, month, scan, lang ?? 'vi');
+        }),
       ),
       managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>

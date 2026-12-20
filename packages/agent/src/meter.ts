@@ -85,6 +85,8 @@ export const AI_FEATURES = {
   'finance.tax_risk_explanation_draft': 'finance',
   // Ly coworker's in-screen 1-page Owner Tax Confirmation Brief readiness note (#8734, BRIEF-3; Refs #8572): reads PII-free booleans, risk bands, and counts only (zero raw VND amounts, party names, or tax codes), rejects digits/amounts/URLs/HTML/promises, <= 350 chars, falls back deterministically when AI is off, never writes to DB.
   'finance.owner_tax_brief': 'finance',
+  // Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814): reads strictly aggregate finding counts and total VAT/CIT exposure VND only (zero vendor names, zero MSTs, zero raw descriptions), falls back deterministically when AI is off or capped, never writes to DB.
+  'finance.supplier_risk_summary': 'finance',
   // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
   'finance.opening_invoice_draft': 'finance',
   // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.

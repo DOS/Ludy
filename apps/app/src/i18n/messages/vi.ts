@@ -29357,6 +29357,7 @@ export const vi = {
       finance_capitalization_guard_classify: 'Phân loại chi phí cần vốn hóa tài sản hoặc phân bổ (TT 45)',
       finance_tax_risk_explanation_draft: 'Gợi ý giải trình rủi ro thuế và danh mục hồ sơ chứng minh',
       finance_owner_tax_brief: 'Ghi chú sẵn sàng xác nhận bảng tóm tắt thuế của chủ doanh nghiệp',
+      finance_supplier_risk_summary: 'Tóm tắt rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu',
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',
       finance_advance_settle: 'Gợi ý chứng từ quyết toán tạm ứng',
       finance_intake_classify: 'Phân loại chứng từ tải lên (Ly AI)',
@@ -44075,6 +44076,9 @@ export const vi = {
       month_close: 'Xem những việc còn mở khi chốt sổ tháng',
       tax_risk_audit: {
         period: 'Xem đối chiếu 6 cặp và điểm rủi ro thuế của một tháng',
+      },
+      supplier_risk: {
+        scan: 'Quét rủi ro nhà cung cấp và dấu hiệu tách hóa đơn 5 triệu của một tháng',
       },
       risk_control: {
         summary: 'Xem tổng hợp kiểm soát rủi ro kế toán trong kỳ: hóa đơn trùng, mua hàng vượt ngưỡng thiếu MST và đề xuất treo quá hạn',

@@ -107,6 +107,11 @@ import {
   type OwnerTaxBriefNoteResult,
 } from './owner-tax-brief.ts';
 import {
+  SupplierRiskSummaryCoworker,
+  type SupplierRiskSummaryFacts,
+  type SupplierRiskSummaryResult,
+} from './supplier-risk-summary.ts';
+import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
   type AttendanceAnomalyGenerator,
@@ -1454,6 +1459,7 @@ export class InboxReader {
   private readonly capitalizationGuardClassifyCoworker: CapitalizationGuardClassifyCoworker;
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
+  private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1472,6 +1478,7 @@ export class InboxReader {
     this.capitalizationGuardClassifyCoworker = new CapitalizationGuardClassifyCoworker(config);
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
+    this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -2982,6 +2989,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<OwnerTaxBriefNoteResult> {
     return this.ownerTaxBriefCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814). */
+  supplierRiskSummary(
+    facts: SupplierRiskSummaryFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<SupplierRiskSummaryResult> {
+    return this.supplierRiskSummaryCoworker.draft(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */

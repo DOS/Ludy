@@ -21,6 +21,7 @@ import {
   CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -250,6 +251,7 @@ export interface CoworkerEvalRuntime {
   capitalizationGuardClassify: CapitalizationGuardClassifyCoworker;
   taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
   ownerTaxBrief: OwnerTaxBriefCoworker;
+  supplierRiskSummary: SupplierRiskSummaryCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -450,6 +452,7 @@ export function createCoworkerEvalRuntime(
     capitalizationGuardClassify: overrides.capitalizationGuardClassify ?? new CapitalizationGuardClassifyCoworker(config),
     taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
     ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
+    supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -969,6 +972,31 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'owner_tax_brief',
+      ),
+    ),
+    cleanCase('finance.supplier_risk_summary.clean', 'finance.supplier_risk_summary', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.supplierRiskSummary.draft({
+              month: '2026-07',
+              totalFindings: 2,
+              highCount: 1,
+              mediumCount: 1,
+              lowCount: 0,
+              split5mCount: 1,
+              roundServiceCount: 1,
+              deferredOverdueCount: 0,
+              riskyMstCount: 0,
+              affectedDocumentCount: 3,
+              totalVatExposureVnd: '1800000',
+              totalCitExposureVnd: '3600000',
+              totalExposureVnd: '5400000',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'supplier_risk_summary',
       ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>

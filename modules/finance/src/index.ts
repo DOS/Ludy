@@ -84,7 +84,11 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
-import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
+import {
+  financeManagerialPnlQuery,
+  financeSupplierRiskScanQuery,
+  financeTaxRiskAuditQuery,
+} from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
@@ -604,12 +608,16 @@ export {
 } from './carry-forward.ts';
 export {
   financeManagerialPnlPeriod,
+  financeSupplierRiskScan,
   financeTaxRiskAuditPeriod,
   zManagerialPnlPeriodInput,
+  zSupplierRiskScanInput,
   zTaxRiskAuditPeriodInput,
   type ManagerialPnlPeriodInput,
+  type SupplierRiskScanInput,
   type TaxRiskAuditPeriodInput,
 } from './tax-risk-audit.ts';
+export * from './domain/supplier-risk.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -709,6 +717,7 @@ export const financeQueries: FinanceQueryList = [
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
   financeTaxRiskAuditQuery,
+  financeSupplierRiskScanQuery,
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,
