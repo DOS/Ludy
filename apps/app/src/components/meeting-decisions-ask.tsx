@@ -33,8 +33,9 @@ const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const DECISION_ASK_STARTERS = getAskStarters('decisions');
 
 /**
- * Strips control, bidi, zero-width/format, invisible filler, variation selector, Unicode tag, and lone
- * UTF-16 surrogate characters, normalizes Vietnamese NFD to NFC, collapses whitespace, and trims.
+ * Strips control, bidi, zero-width/format (including ZWJ and variation selectors to block invisible-only
+ * prompt smuggling), invisible filler, Unicode tag, and lone UTF-16 surrogate characters, normalizes
+ * Vietnamese NFD to NFC, collapses whitespace, and trims.
  */
 export function cleanAskQuestion(raw: string): string {
   if (typeof raw !== 'string' || raw === '') return '';

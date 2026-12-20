@@ -42,16 +42,14 @@ const rpcState = vi.hoisted(() => ({
   scopedClient: null as unknown as QueryClient,
   askStatus: null as AskStatus | null,
   aiMeter: null as MockMeter | null,
-  statusFetches: 0,
-  meterFetches: 0,
   askCalls: [] as DecisionAskInput[],
   askHandler: null as null | ((input: DecisionAskInput) => Promise<DecisionAskAnswer>),
-  toasts: [] as Array<{ message: string; tone?: string }>,
+  toasts: [] as Array<{ message: string; tone?: string | undefined }>,
 }));
 
 vi.mock('../src/lib/toast.ts', () => ({
   toast: (message: string, tone?: string) => {
-    rpcState.toasts.push({ message, tone });
+    rpcState.toasts.push(tone === undefined ? { message } : { message, tone });
   },
 }));
 
@@ -71,11 +69,9 @@ vi.mock('../src/lib/api.ts', async () => {
               queryKey: key,
               queryFn: async () => {
                 if (route === 'meetings.ask.status') {
-                  rpcState.statusFetches += 1;
                   return rpcState.askStatus;
                 }
                 if (route === 'ai.meter') {
-                  rpcState.meterFetches += 1;
                   return rpcState.aiMeter;
                 }
                 return null;
@@ -258,8 +254,6 @@ describe('MeetingDecisionsAsk & DecisionAskResult StrictMode DOM hardening (#107
     });
     rpcState.askStatus = ON_STATUS;
     rpcState.aiMeter = OK_METER;
-    rpcState.statusFetches = 0;
-    rpcState.meterFetches = 0;
     rpcState.askCalls = [];
     rpcState.askHandler = null;
     rpcState.toasts = [];
@@ -543,7 +537,11 @@ describe('MeetingDecisionsAsk & DecisionAskResult StrictMode DOM hardening (#107
       });
       expect(rpcState.askCalls).toHaveLength(0);
       expect(textarea?.getAttribute('aria-invalid')).toBe('true');
-      expect(container.textContent).toContain(viMessages.meetings.ask.tooShort.replace('{min}', '6'));
+      const describedByIds = (textarea?.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+      expect(describedByIds).toHaveLength(3);
+      expect(container.querySelector(`[id="${describedByIds[2]!}"]`)?.textContent).toContain(
+        viMessages.meetings.ask.tooShort.replace('{min}', '6'),
+      );
     }
 
     // Mixed valid question with invisible/bidi characters is cleaned before sending to Vy.
@@ -767,6 +765,11 @@ describe('MeetingDecisionsAsk & DecisionAskResult StrictMode DOM hardening (#107
     });
     expect(rpcState.askCalls).toHaveLength(1);
     expect(textarea?.getAttribute('aria-invalid')).toBe('true');
+    const dateDescribedBy = (textarea?.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+    expect(dateDescribedBy).toHaveLength(3);
+    expect(container.querySelector(`[id="${dateDescribedBy[2]!}"]`)?.textContent).toContain(
+      viMessages.meetings.decisions.dateOrder,
+    );
     expect(container.querySelector('[data-testid="decision-ask-clear"]')).not.toBeNull();
   });
 
