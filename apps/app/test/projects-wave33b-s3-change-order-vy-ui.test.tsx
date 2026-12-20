@@ -260,8 +260,17 @@ function collectStrings(obj: unknown): string[] {
   return Object.values(obj as Record<string, unknown>).flatMap((v) => collectStrings(v));
 }
 
+const fakeValueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function setInputValue(input: FakeDomNode, nextValue: string): void {
+  if (input.tagName === 'INPUT' && input.type === '') input.type = 'text';
+  fakeValueSetter?.call(input, nextValue);
+  input.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+  input.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
 }
 
 describe('Wave 33B Slice 3: @Vy Scope Creep Detector & Change-Order Drafter UI (#10549)', () => {
@@ -463,6 +472,37 @@ describe('Wave 33B Slice 3: @Vy Scope Creep Detector & Change-Order Drafter UI (
       expect(typeof createPayload.idempotencyKey).toBe('string');
       expect(onDraftSaved).toHaveBeenCalledTimes(1);
       expect(container.querySelector('[data-testid="project-change-order-vy-saved-banner"]')).not.toBeNull();
+
+      // #10590: Save button stays disabled while savedCode is set and draft is unmodified,
+      // preventing accidental duplicate saves of the identical draft.
+      const saveBtnAfter = container.querySelector('[data-testid="project-change-order-vy-save-btn"]');
+      expect(saveBtnAfter?.getAttribute('disabled')).not.toBeNull();
+      await act(async () => {
+        clickNode(saveBtnAfter!);
+        await Promise.resolve();
+      });
+      expect(state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create')).toHaveLength(1);
+
+      // Editing a draft field clears savedCode, re-enables save, and sends a fresh idempotencyKey.
+      const titleInput = container.querySelector('[data-testid="project-change-order-vy-input-title"]');
+      expect(titleInput).not.toBeNull();
+      await act(async () => {
+        setInputValue(titleInput!, 'Phụ lục bổ sung đợt 2 đã chỉnh sửa');
+      });
+      expect(container.querySelector('[data-testid="project-change-order-vy-saved-banner"]')).toBeNull();
+      const saveBtnReenabled = container.querySelector('[data-testid="project-change-order-vy-save-btn"]');
+      expect(saveBtnReenabled?.getAttribute('disabled')).toBeNull();
+
+      await act(async () => {
+        clickNode(saveBtnReenabled!);
+        await Promise.resolve();
+      });
+      const createCalls = state.mutationCalls.filter((c) => c.route === 'projects.changeOrders.create');
+      expect(createCalls).toHaveLength(2);
+      const secondPayload = createCalls[1]?.input as Record<string, unknown>;
+      expect(secondPayload.title).toBe('Phụ lục bổ sung đợt 2 đã chỉnh sửa');
+      expect(typeof secondPayload.idempotencyKey).toBe('string');
+      expect(secondPayload.idempotencyKey).not.toBe(createPayload.idempotencyKey);
     } finally {
       await dom.teardownScopedDom();
     }

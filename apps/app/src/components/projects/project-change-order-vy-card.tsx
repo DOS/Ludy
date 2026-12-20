@@ -303,7 +303,6 @@ export function ProjectChangeOrderVyCard({
         ) {
           return;
         }
-        saveKeyRef.current = null;
         setSaveError(null);
         setSavedCode(created.changeOrder.code);
       },
@@ -350,7 +349,7 @@ export function ProjectChangeOrderVyCard({
   };
 
   const handleSaveDraft = () => {
-    if (limitReached || saveDraft.isPending) return;
+    if (limitReached || saveDraft.isPending || savedCode !== null) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle || trimmedTitle.length > PROJECT_CHANGE_ORDER_TITLE_MAX) {
       setSaveError(t('validationTitle'));
@@ -615,7 +614,7 @@ export function ProjectChangeOrderVyCard({
                   type="button"
                   size="sm"
                   className="min-h-11 shrink-0 gap-1.5 px-3"
-                  disabled={limitReached || saveDraft.isPending}
+                  disabled={limitReached || saveDraft.isPending || savedCode !== null}
                   onClick={handleSaveDraft}
                   data-testid="project-change-order-vy-save-btn"
                 >

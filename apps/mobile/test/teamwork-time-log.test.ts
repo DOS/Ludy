@@ -804,6 +804,196 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
     });
   });
 
+  it('recomputes adjusted duration from server startedAt on lost-response startTime recovery, adjusts sub-60s minute rollovers, and guards removeOp on syncing ops (#10695)', async () => {
+    const store = memoryStore();
+    const queue = createTeamworkTimeQueue(store);
+    const crypto = counterCrypto();
+
+    // 1. Lost-response startTime recovery: server started at 02:00:00Z, local drifted to 02:03:00Z.
+    // User stopped offline at 02:15:00Z (local estimatedMinutes=12, server elapsed=15).
+    const enqDrift = await queue.enqueueStopTimer(
+      SCOPE_A,
+      {
+        entryId: null,
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T02:03:00.000Z',
+        stoppedAt: '2026-12-20T02:15:00.000Z',
+        estimatedMinutes: 12,
+        billable: true,
+        note: 'Lost-response recovery',
+        clearActiveTimer: true,
+        fallbackLogOnNotRunning: true,
+      },
+      { crypto },
+    );
+    expect(enqDrift.ok).toBe(true);
+    if (!enqDrift.ok) return;
+
+    const driftUpdateSpy = vi.fn(async () => ({
+      entry: makeEntry({
+        id: ENTRY_1_ID,
+        startedAt: '2026-12-20T02:00:00.000Z',
+        endedAt: '2026-12-20T02:15:00.000Z',
+        durationMinutes: 15,
+      }),
+    }));
+    const driftClient = makeClient({
+      stopTime: vi.fn(async () => ({
+        entry: makeEntry({
+          id: ENTRY_1_ID,
+          startedAt: '2026-12-20T02:00:00.000Z',
+          endedAt: '2026-12-20T02:25:00.000Z',
+          durationMinutes: 25,
+        }),
+        clampedToMax: false,
+      })),
+      updateTimeEntry: driftUpdateSpy,
+    });
+    const flushedDrift = await flushTeamworkTimeQueue({
+      queue,
+      scope: SCOPE_A,
+      client: driftClient,
+    });
+    expect(flushedDrift.stoppedReason).toBe('done');
+    expect(flushedDrift.syncedStopCount).toBe(1);
+    expect(driftUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(driftUpdateSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_1_ID,
+      entryId: ENTRY_1_ID,
+      endedAt: '2026-12-20T02:15:00.000Z',
+      durationMinutes: 15,
+      idempotencyKey: enqDrift.item.adjustIdempotencyKey,
+    });
+
+    // 2. Sub-60s deferred offline stop crossing rounding boundary (10m20s -> 10m50s) still adjusts.
+    const enqBoundary = await queue.enqueueStopTimer(
+      SCOPE_A,
+      {
+        entryId: ENTRY_1_ID,
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T03:00:00.000Z',
+        stoppedAt: '2026-12-20T03:10:20.000Z',
+        estimatedMinutes: 10,
+        billable: true,
+        note: 'Boundary rollover',
+        clearActiveTimer: true,
+      },
+      { crypto },
+    );
+    expect(enqBoundary.ok).toBe(true);
+    if (!enqBoundary.ok) return;
+
+    const boundaryUpdateSpy = vi.fn(async () => ({
+      entry: makeEntry({
+        id: ENTRY_1_ID,
+        startedAt: '2026-12-20T03:00:00.000Z',
+        endedAt: '2026-12-20T03:10:20.000Z',
+        durationMinutes: 10,
+      }),
+    }));
+    const boundaryClient = makeClient({
+      stopTime: vi.fn(async () => ({
+        entry: makeEntry({
+          id: ENTRY_1_ID,
+          startedAt: '2026-12-20T03:00:00.000Z',
+          endedAt: '2026-12-20T03:10:50.000Z',
+          durationMinutes: 11,
+        }),
+        clampedToMax: false,
+      })),
+      updateTimeEntry: boundaryUpdateSpy,
+    });
+    const flushedBoundary = await flushTeamworkTimeQueue({
+      queue,
+      scope: SCOPE_A,
+      client: boundaryClient,
+    });
+    expect(flushedBoundary.stoppedReason).toBe('done');
+    expect(boundaryUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(boundaryUpdateSpy).toHaveBeenCalledWith({
+      projectId: PROJECT_1_ID,
+      entryId: ENTRY_1_ID,
+      endedAt: '2026-12-20T03:10:20.000Z',
+      durationMinutes: 10,
+      idempotencyKey: enqBoundary.item.adjustIdempotencyKey,
+    });
+
+    // Sub-60s deferred offline stop within the same rounded minute (10m05s -> 10m20s) skips extra updateTimeEntry.
+    const enqSameMin = await queue.enqueueStopTimer(
+      SCOPE_A,
+      {
+        entryId: ENTRY_1_ID,
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T04:00:00.000Z',
+        stoppedAt: '2026-12-20T04:10:05.000Z',
+        estimatedMinutes: 10,
+        billable: true,
+        note: 'Same rounded minute',
+        clearActiveTimer: true,
+      },
+      { crypto },
+    );
+    expect(enqSameMin.ok).toBe(true);
+    const sameMinUpdateSpy = vi.fn(async () => ({ entry: makeEntry() }));
+    const sameMinClient = makeClient({
+      stopTime: vi.fn(async () => ({
+        entry: makeEntry({
+          id: ENTRY_1_ID,
+          startedAt: '2026-12-20T04:00:00.000Z',
+          endedAt: '2026-12-20T04:10:20.000Z',
+          durationMinutes: 10,
+        }),
+        clampedToMax: false,
+      })),
+      updateTimeEntry: sameMinUpdateSpy,
+    });
+    const flushedSameMin = await flushTeamworkTimeQueue({
+      queue,
+      scope: SCOPE_A,
+      client: sameMinClient,
+    });
+    expect(flushedSameMin.stoppedReason).toBe('done');
+    expect(sameMinUpdateSpy).not.toHaveBeenCalled();
+
+    // 3. removeOp guards against discarding an op currently marked syncing.
+    const enqLog = await queue.enqueueLogTime(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T05:00:00.000Z',
+        durationMinutes: 30,
+        billable: true,
+        note: 'In-flight op',
+      },
+      { crypto },
+    );
+    expect(enqLog.ok).toBe(true);
+    if (!enqLog.ok) return;
+
+    await queue.updateItems(SCOPE_A, (items) => ({
+      write: true,
+      items: items.map((op) =>
+        op.id === enqLog.item.id ? { ...op, status: 'syncing' as const } : op,
+      ),
+    }));
+    const afterBlockedRemove = await queue.removeOp(SCOPE_A, enqLog.item.id);
+    expect(afterBlockedRemove.items.map((op) => op.id)).toEqual([enqLog.item.id]);
+
+    // Once no longer syncing, removeOp discards it normally.
+    await queue.updateItems(SCOPE_A, (items) => ({
+      write: true,
+      items: items.map((op) =>
+        op.id === enqLog.item.id ? { ...op, status: 'pending' as const } : op,
+      ),
+    }));
+    const afterAllowedRemove = await queue.removeOp(SCOPE_A, enqLog.item.id);
+    expect(afterAllowedRemove.items).toEqual([]);
+  });
+
   it('handles ambiguous lost-response startTime stop via stopTime first and idempotent logTime fallback only on TIME_ENTRY_NOT_RUNNING, plus drains ops enqueued mid-flush', async () => {
     const store = memoryStore();
     const queue = createTeamworkTimeQueue(store);
@@ -1260,6 +1450,10 @@ describe('Wipe wiring, hygiene invariants, and VI/EN i18n parity (#10649)', () =
     expect(pulseViewSource).toContain('onOpenTimeLog');
     expect(myWorkViewSource).toContain('onOpenTimeLog');
     expect(sheetSource).toContain('minHeight: 48');
+    expect(sheetSource).toContain('disabled={syncingQueue || op.status === \'syncing\'}');
+    expect(workspaceSource).toContain('localTimer.billable === serverTimer.billable');
+    expect(workspaceSource).toContain('localTimer.note === serverTimer.note');
+    expect(workspaceSource).toContain('if (!queueScope || syncingTimeQueue) return;');
 
     for (const src of [sheetSource, timeModelSource, timeQueueSource]) {
       expect(src).not.toMatch(/\bconsole\.(log|info|debug|warn|error|trace)\b/);

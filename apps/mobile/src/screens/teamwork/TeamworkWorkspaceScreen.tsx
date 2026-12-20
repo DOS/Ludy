@@ -1092,7 +1092,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         localTimer.serverEntryId === serverTimer.serverEntryId &&
         localTimer.projectId === serverTimer.projectId &&
         localTimer.taskId === serverTimer.taskId &&
-        localTimer.startedAt === serverTimer.startedAt;
+        localTimer.startedAt === serverTimer.startedAt &&
+        localTimer.billable === serverTimer.billable &&
+        localTimer.note === serverTimer.note;
       if (alreadyMatches) return;
       const nextTimer: PersistedActiveTimer = {
         origin: 'server',
@@ -2593,8 +2595,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }
 
   async function handleDiscardQueuedTimeOp(opId: string) {
-    if (!queueScope) return;
+    if (!queueScope || syncingTimeQueue) return;
     const discardedOp = queuedTimeOpsRef.current.find((op) => op.id === opId);
+    if (!discardedOp || discardedOp.status === 'syncing') return;
     const startEpoch = teamworkTimeQueue.epoch();
     const nextState = await teamworkTimeQueue.removeOp(queueScope, opId, {
       expectedEpoch: startEpoch,
@@ -2603,7 +2606,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (!isScopeStillActive()) return;
     setActiveTimer(nextState.activeTimer);
     setQueuedTimeOps(nextState.items);
-    if (discardedOp?.kind === 'stop-timer' && !isReadOnly) {
+    const wasRemoved = !nextState.items.some((op) => op.id === opId);
+    if (wasRemoved && discardedOp.kind === 'stop-timer' && !isReadOnly) {
       void weeklyTimesheetQuery.refetch();
       void activeTimerProbeQuery.refetch();
     }

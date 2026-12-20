@@ -1029,7 +1029,7 @@ export function QuickTimeLogSheet(props: QuickTimeLogSheetProps) {
                   accessibilityLabel={t('teamwork.time.queue.discardA11y', {
                     project: op.projectName,
                   })}
-                  disabled={syncingQueue && op.status === 'syncing'}
+                  disabled={syncingQueue || op.status === 'syncing'}
                   onPress={() => onDiscardQueuedOp(op.id)}
                 />
               </View>

@@ -491,4 +491,300 @@ describe('project-esign-handoff-draft (Wave 34A S3 #10710)', () => {
     expect(det.clauses.join(' ')).toContain('30/31');
     expect(det.clauses.join(' ')).not.toContain('30/30');
   });
+
+  it('hardens signed currency vs phone detection, followup signer counts, and post-number/time/schedule directions (#10747)', async () => {
+    const posAddendum = addendumInput('vi');
+    const negAddendum: ProjectEsignHandoffDraftAgentInput = {
+      ...posAddendum,
+      addendum: {
+        ...posAddendum.addendum!,
+        amountDelta: '-15000000',
+        hoursDeltaMinutes: -1200,
+        scheduleDeltaDays: -5,
+      },
+    };
+    const zeroAddendum: ProjectEsignHandoffDraftAgentInput = {
+      ...posAddendum,
+      addendum: {
+        ...posAddendum.addendum!,
+        amountDelta: '0',
+        hoursDeltaMinutes: 0,
+        scheduleDeltaDays: 0,
+      },
+    };
+
+    // 1. Verified signed currency (+15.000.000 VND and +15000000 VND) stays source:'ai' instead of false-positive phone leak_refused.
+    for (const formatted of ['+15.000.000 VND', '+15000000 VND']) {
+      const { meter } = makeMeter();
+      const res = await withAiScope(meter, () =>
+        draftProjectEsignHandoff(posAddendum, {
+          generate: async () => ({
+            output: {
+              clauses: [
+                `Điều 1. Phụ lục CO-004 bổ sung phạm vi cổng thanh toán với giá trị điều chỉnh ${formatted}.`,
+                'Điều 2. Khối lượng thực hiện tăng +20 giờ và gia hạn thời hạn bàn giao +5 ngày sau khi ký điện tử.',
+              ],
+              summary: `Phụ lục CO-004 ghi nhận điều chỉnh ${formatted} và chờ ký xác nhận.`,
+              subject: null,
+              body: null,
+            },
+          }),
+        }),
+      );
+      expect(res.source).toBe('ai');
+      expect(res.fallbackReason).toBeUndefined();
+      expect(res.clauses[0]).toContain(formatted);
+    }
+
+    // Signed currency starting with +84 matching exact amountDelta also passes, while real phone numbers are still refused.
+    const vnd84Addendum: ProjectEsignHandoffDraftAgentInput = {
+      ...posAddendum,
+      addendum: { ...posAddendum.addendum!, amountDelta: '84000000' },
+    };
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Giá trị điều chỉnh của phụ lục CO-004 là +84.000.000 VND.'],
+          summary: 'Phụ lục CO-004 điều chỉnh +84.000.000 VND.',
+          subject: null,
+          body: null,
+        },
+        vnd84Addendum,
+      ),
+    ).toBe(true);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Giá trị điều chỉnh là +15.000.000 VND, liên hệ +84912345678 khi cần.'],
+          summary: 'Phụ lục CO-004 điều chỉnh +15.000.000 VND.',
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Giá trị điều chỉnh là +15.000.000 VND, gọi 0912345678 để xác nhận.'],
+          summary: 'Phụ lục CO-004 điều chỉnh +15.000.000 VND.',
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+
+    // 2. Per-metric signer-count grounding in unsigned_followup rejects swapped signedCount vs pendingSignerCount.
+    const fuVi = followupInput('vi');
+    const fuEn = followupInput('en');
+    // Deterministic templates must pass strict verifier.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(buildDeterministicProjectEsignHandoffDraft(fuVi), fuVi),
+    ).toBe(true);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(buildDeterministicProjectEsignHandoffDraft(fuEn), fuEn),
+    ).toBe(true);
+
+    // Swapped EN standalone counts ("1 signed, 0 pending") must fail when signedCount=0, pendingSignerCount=1.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Reminder to sign CO-004',
+          body: 'This document has been awaiting signature for 4 days. Currently 1 signed, 0 pending.',
+        },
+        fuEn,
+      ),
+    ).toBe(false);
+    // Swapped EN ratio ("1/1 signed") and pending ratio ("0/1 pending") must fail.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Reminder to sign CO-004',
+          body: 'Currently 1/1 signers have completed signing and 0 signature(s) remain pending.',
+        },
+        fuEn,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Reminder to sign CO-004',
+          body: 'Currently 0/1 signatures are still pending after 4 days.',
+        },
+        fuEn,
+      ),
+    ).toBe(false);
+    // Swapped VI counts must fail.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Nhắc ký phụ lục CO-004',
+          body: 'Hồ sơ đã chờ ký 4 ngày. Hiện tại 1 bên đã ký và còn 0 chữ ký đang chờ hoàn tất.',
+        },
+        fuVi,
+      ),
+    ).toBe(false);
+    // Swapped waiting days ("awaiting signature for 1 day" when daysWaiting=4) must fail.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Reminder to sign CO-004',
+          body: 'This document has been awaiting signature for 1 day. Currently 0 signed, 1 pending.',
+        },
+        fuEn,
+      ),
+    ).toBe(false);
+    // Accurate EN & VI counts must pass.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: [],
+          summary: null,
+          subject: 'Reminder to sign CO-004',
+          body: 'This document has been awaiting signature for 4 days. Currently 0 signed, 1 pending out of 1 total signers.',
+        },
+        fuEn,
+      ),
+    ).toBe(true);
+
+    // 3. Post-number direction cues on money and direction verification on hoursDeltaMinutes and scheduleDeltaDays.
+    // Post-number decrease cue on positive money delta must be refused.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Khoản 15.000.000 VND sẽ bị khấu trừ khỏi hợp đồng chính.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Clause 1. The amount of 15,000,000 VND will be deducted from the contract total.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        addendumInput('en'),
+      ),
+    ).toBe(false);
+    // Post-number increase cue on negative money delta must be refused.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Khoản 15.000.000 VND sẽ được cộng thêm vào giá trị hợp đồng.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(false);
+    // Flipped sign or contradictory pre/post direction cues on hoursDeltaMinutes must be refused.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 điều chỉnh -20 giờ thực hiện theo hợp đồng chính.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Khối lượng 20 giờ sẽ bị cắt giảm khỏi phạm vi dự án.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Clause 1. Effort of 20 hours will be added to the project scope.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(false);
+    // Flipped sign or contradictory pre/post direction cues on scheduleDeltaDays must be refused.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 rút ngắn 5 ngày bàn giao dự án.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Thời hạn 5 ngày được rút ngắn so với mốc ban đầu.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        posAddendum,
+      ),
+    ).toBe(false);
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Clause 1. Delivery schedule is extended by 5 days under addendum CO-004.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(false);
+    // Zero delta with explicit sign or directional cue on hours/days must be refused.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 tăng +0 giờ và gia hạn +0 ngày thực hiện.'],
+          summary: null,
+          subject: null,
+          body: null,
+        },
+        zeroAddendum,
+      ),
+    ).toBe(false);
+    // Valid negative hours and shortened schedule pass.
+    expect(
+      verifyProjectEsignHandoffDraftOutput(
+        {
+          clauses: ['Điều 1. Phụ lục CO-004 giảm 15.000.000 VND, cắt giảm 20 giờ và rút ngắn 5 ngày bàn giao.'],
+          summary: 'Phụ lục CO-004 giảm -15.000.000 VND, -20 giờ và -5 ngày.',
+          subject: null,
+          body: null,
+        },
+        negAddendum,
+      ),
+    ).toBe(true);
+  });
 });
