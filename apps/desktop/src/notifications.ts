@@ -4,19 +4,23 @@
 //   - Uses content-free web-push-parity text only (zero customer names, message text, proposal titles, or amounts).
 //   - Validates target browser URLs strictly against the configured ludyUrl origin before calling openExternal.
 //   - Records initial baseline on first poll so existing unread backlog never floods OS notifications on startup.
+import { createHash } from 'node:crypto';
 import { parseLudyUrl } from './config.ts';
 import type { FetchLike } from './exchange.ts';
 import { DesktopApiError, fetchDesktopNotifications, type DesktopNotificationItem } from './server-api.ts';
 
 export const DESKTOP_NOTIFICATION_POLL_MS = 45_000;
+export const MAX_POLL_INTERVAL_MS = 2_147_483_647;
 export const MAX_NOTIFICATIONS_PER_POLL = 5;
 export const MAX_SEEN_IDS = 500;
+export const MAX_ITEM_ID_LEN = 256;
 // Hard memory ceiling for seenSet when an unread backlog exceeds MAX_SEEN_IDS.
 const MAX_SEEN_IDS_HARD_CAP = 5_000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
 const ORG_SLUG_SEGMENT_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const UNSAFE_UNICODE_RE = /[\p{Cc}\p{Cf}\u2028\u2029\u{E0000}-\u{E007F}]/u;
 const WEEKLY_LINK_QUERY = '?tool=digest';
 
 export interface NotificationPresentation {
@@ -42,6 +46,7 @@ function validSlug(value: string | null | undefined): string | null {
  * Never embeds titles, filenames, customer names, message text, or monetary amounts.
  */
 export function describeDesktopNotification(item: DesktopNotificationItem, rawOrgSlug: string): NotificationPresentation | null {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
   const orgSlug = validSlug(rawOrgSlug);
   if (!orgSlug) return null;
   const subjectId = validUuid(item.subjectId);
@@ -90,23 +95,34 @@ export function describeDesktopNotification(item: DesktopNotificationItem, rawOr
 
 function validItemId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
+  if (hasControlChar(value)) return null;
   const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (trimmed.length === 0 || trimmed.length > MAX_ITEM_ID_LEN) return null;
+  return trimmed;
 }
 
-function hasControlChar(value: string): boolean {
+function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (
-      code < 0x20 ||
-      (code >= 0x7f && code <= 0x9f) ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
-    ) {
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
       return true;
     }
   }
   return false;
+}
+
+function hasControlChar(value: string): boolean {
+  return UNSAFE_UNICODE_RE.test(value) || hasLoneSurrogate(value);
+}
+
+function buildSessionKey(ludyUrl: string, apiUrl: string, orgSlug: string, token: string): string {
+  return createHash('sha256')
+    .update(JSON.stringify([ludyUrl, apiUrl, orgSlug, token]))
+    .digest('hex');
 }
 
 function extractRawPathname(path: string): string {
@@ -165,6 +181,7 @@ function matchOrgPrefix(pathname: string): string | null {
 
 /** Resolves a safe relative path against the configured ludyUrl origin, rejecting foreign or malformed URLs. */
 export function resolveNotificationUrl(ludyUrl: string, path: string): string | null {
+  if (typeof ludyUrl !== 'string' || hasControlChar(ludyUrl)) return null;
   const checkedBase = parseLudyUrl(ludyUrl);
   if (!checkedBase.ok) return null;
   if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\') || hasControlChar(path)) return null;
@@ -228,12 +245,22 @@ export interface NotificationPoller {
 export function createNotificationPoller(deps: NotificationPollerDeps): NotificationPoller {
   const rawIntervalMs = deps.pollIntervalMs;
   const intervalMs =
-    typeof rawIntervalMs === 'number' && Number.isFinite(rawIntervalMs) && rawIntervalMs > 0
+    typeof rawIntervalMs === 'number' &&
+    Number.isFinite(rawIntervalMs) &&
+    rawIntervalMs >= 1 &&
+    rawIntervalMs <= MAX_POLL_INTERVAL_MS
       ? rawIntervalMs
       : DESKTOP_NOTIFICATION_POLL_MS;
   const setTimer = deps.setInterval ?? ((cb: () => void, ms: number) => setInterval(cb, ms));
   const clearTimer = deps.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
-  const log = deps.log ?? (() => undefined);
+  const safeLog = (message: string): void => {
+    if (!deps.log) return;
+    try {
+      deps.log(message);
+    } catch {
+      // Never allow a failing logger to break poller error handling or lifecycle.
+    }
+  };
 
   let timer: unknown;
   let suspended = false;
@@ -268,8 +295,26 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   };
 
   const stopTimer = () => {
-    if (timer !== undefined) clearTimer(timer);
+    if (timer === undefined) return;
+    const currentTimer = timer;
     timer = undefined;
+    try {
+      clearTimer(currentTimer);
+    } catch (error: unknown) {
+      safeLog(`notification clearInterval failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const startTimer = () => {
+    if (timer !== undefined) return;
+    try {
+      timer = setTimer(() => {
+        void pollNow().catch(() => undefined);
+      }, intervalMs);
+    } catch (error: unknown) {
+      timer = undefined;
+      safeLog(`notification setInterval failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const clearSessionState = () => {
@@ -288,23 +333,41 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     orgSlug: string;
     token: string;
   } | null => {
-    if (!deps.isOptedIn()) return null;
-    const sess = deps.getSession();
-    if (!sess || !sess.notificationsEnabled) return null;
+    let optedIn = false;
+    try {
+      optedIn = Boolean(deps.isOptedIn());
+    } catch (error: unknown) {
+      safeLog(`notification isOptedIn failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+    if (!optedIn) return null;
+
+    let sess: NotificationTargetSession | null;
+    try {
+      sess = deps.getSession();
+    } catch (error: unknown) {
+      safeLog(`notification getSession failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+    if (!sess || typeof sess !== 'object' || !sess.notificationsEnabled) return null;
     if (typeof sess.token !== 'string') return null;
+    if (hasControlChar(sess.token)) {
+      safeLog('notification session token rejected: invalid characters');
+      return null;
+    }
     const token = sess.token.trim();
     if (token === '') return null;
     const orgSlug = validSlug(sess.orgSlug);
     if (!orgSlug) return null;
-    if (typeof sess.ludyUrl !== 'string') return null;
+    if (typeof sess.ludyUrl !== 'string' || hasControlChar(sess.ludyUrl)) return null;
     const checkedLudyUrl = parseLudyUrl(sess.ludyUrl);
     if (!checkedLudyUrl.ok) return null;
     const rawApiUrl = sess.apiUrl ?? sess.ludyUrl;
-    if (typeof rawApiUrl !== 'string') return null;
+    if (typeof rawApiUrl !== 'string' || hasControlChar(rawApiUrl)) return null;
     const checkedApiUrl = parseLudyUrl(rawApiUrl);
     if (!checkedApiUrl.ok) return null;
     return {
-      key: `${checkedLudyUrl.url}|${checkedApiUrl.url}|${orgSlug}|${token}`,
+      key: buildSessionKey(checkedLudyUrl.url, checkedApiUrl.url, orgSlug, token),
       apiUrl: checkedApiUrl.url,
       ludyUrl: checkedLudyUrl.url,
       orgSlug,
@@ -317,6 +380,16 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
   const activeSessionKey = (): string | null => {
     if (suspended) return null;
     return configuredSessionKey();
+  };
+
+  // Built outside pollNow so the OS notification click closure never retains pollNow's token/target context.
+  const createNotificationClickHandler = (sessionKey: string, targetUrl: string): (() => void) => () => {
+    if (activeKey !== sessionKey || configuredSessionKey() !== sessionKey) return;
+    void Promise.resolve()
+      .then(() => deps.openExternal(targetUrl))
+      .catch((error: unknown) => {
+        safeLog(`notification openExternal failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
   };
 
   const pollNow = async (): Promise<void> => {
@@ -337,15 +410,18 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
     const run = (async () => {
       try {
         const items = await fetchDesktopNotifications(deps.fetch, apiUrl, token);
-        if (seq !== pollSeq || activeSessionKey() !== key) {
-          if (seq === pollSeq && !suspended && configuredSessionKey() === null) {
+        const currentKey = activeSessionKey();
+        if (seq !== pollSeq || currentKey !== key) {
+          if (seq === pollSeq && !suspended && currentKey === null) {
             clearSessionState();
           }
           return;
         }
+        if (!Array.isArray(items)) return;
         const validItems: Array<{ item: DesktopNotificationItem; id: string }> = [];
         const unreadIds = new Set<string>();
         for (const item of items) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
           const id = validItemId(item.id);
           if (id === null) continue;
           validItems.push({ item, id });
@@ -395,36 +471,32 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
             deps.showNotification({
               title: presentation.title,
               body: presentation.body,
-              onClick: () => {
-                if (activeKey !== key || configuredSessionKey() !== key) return;
-                void Promise.resolve()
-                  .then(() => deps.openExternal(targetUrl))
-                  .catch((error: unknown) => {
-                    log(`notification openExternal failed: ${error instanceof Error ? error.message : String(error)}`);
-                  });
-              },
+              onClick: createNotificationClickHandler(key, targetUrl),
             });
             touchSeen(id, seenLimit);
             shown += 1;
           } catch (error: unknown) {
-            log(`notification showNotification failed: ${error instanceof Error ? error.message : String(error)}`);
+            safeLog(`notification showNotification failed: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
       } catch (error: unknown) {
         if (error instanceof DesktopApiError && error.status === 401) {
-          if (seq !== pollSeq || activeSessionKey() !== key) {
-            if (seq === pollSeq && !suspended && configuredSessionKey() === null) {
+          const currentKey = activeSessionKey();
+          if (seq !== pollSeq || currentKey !== key) {
+            if (seq === pollSeq && !suspended && currentKey === null) {
               clearSessionState();
             }
             return;
           }
-          log('notification poll returned 401; triggering session recheck');
+          safeLog('notification poll returned 401; triggering session recheck');
           await Promise.resolve()
             .then(() => deps.onUnauthorized())
-            .catch(() => undefined);
+            .catch((unauthError: unknown) => {
+              safeLog(`notification onUnauthorized failed: ${unauthError instanceof Error ? unauthError.message : String(unauthError)}`);
+            });
           return;
         }
-        log(`notification poll failed: ${error instanceof Error ? error.message : String(error)}`);
+        safeLog(`notification poll failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     })();
 
@@ -459,10 +531,10 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
       return;
     }
     if (changed) {
-      timer = setTimer(() => void pollNow(), intervalMs);
-      void pollNow();
+      startTimer();
+      void pollNow().catch(() => undefined);
     } else if (timer === undefined) {
-      timer = setTimer(() => void pollNow(), intervalMs);
+      startTimer();
     }
   };
 
@@ -491,8 +563,8 @@ export function createNotificationPoller(deps: NotificationPollerDeps): Notifica
         resetBaseline();
         stopTimer();
       }
-      if (timer === undefined) timer = setTimer(() => void pollNow(), intervalMs);
-      void pollNow();
+      startTimer();
+      void pollNow().catch(() => undefined);
     },
     stop() {
       suspended = false;
