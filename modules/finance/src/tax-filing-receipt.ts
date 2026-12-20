@@ -579,14 +579,14 @@ export async function parseUploadedTaxFilingReceipt(
   let parsed: GntReceiptParseResult;
   if (target.contentType === 'application/pdf') {
     if (!deps.extract) {
-      throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF chưa sẵn sàng');
+      throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF chưa sẵn sàng');
     }
     let pdfRead;
     try {
       pdfRead = await deps.extract.extract('pdf_text', bytes);
     } catch (error) {
       if (error instanceof ExtractServiceError) {
-        throw new DomainError('EXTRACT_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF tạm thời không sẵn sàng');
+        throw new DomainError('SERVICE_UNAVAILABLE', 503, 'Dịch vụ trích xuất PDF tạm thời không sẵn sàng');
       }
       throw error;
     }

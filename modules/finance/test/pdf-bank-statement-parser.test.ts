@@ -5,8 +5,8 @@ import { sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import {
   PDF_BANK_STATEMENT_MAX_TEXT_CHARS,
   detectPdfBankCode,
-  parsePdfBankAmount,
-  parsePdfBankStatement,
+  parseBankStatementText,
+  parseBankStatementTextAmount,
   pdfStatementFileRows,
   readStatementFile,
   type StatementStageOutcome,
@@ -60,7 +60,7 @@ const MB_STATEMENT_TEXT = [
 
 describe('pdf-bank-statement-parser', () => {
   it('parses VCB PDF statement with Vietnamese separators and verifies running balance', () => {
-    const res = parsePdfBankStatement(VCB_STATEMENT_TEXT);
+    const res = parseBankStatementText(VCB_STATEMENT_TEXT);
     expect(res.recognized).toBe(true);
     expect(res.tooMany).toBe(false);
     expect(res.bankCode).toBe('VCB');
@@ -94,7 +94,7 @@ describe('pdf-bank-statement-parser', () => {
   });
 
   it('parses TCB PDF statement with international separators and FT references', () => {
-    const res = parsePdfBankStatement(TCB_STATEMENT_TEXT);
+    const res = parseBankStatementText(TCB_STATEMENT_TEXT);
     expect(res.recognized).toBe(true);
     expect(res.bankCode).toBe('TCB');
     expect(res.accountNumber).toBe('19011122233300');
@@ -120,7 +120,7 @@ describe('pdf-bank-statement-parser', () => {
   });
 
   it('parses ACB PDF statement with dual effective/transaction dates', () => {
-    const res = parsePdfBankStatement(ACB_STATEMENT_TEXT);
+    const res = parseBankStatementText(ACB_STATEMENT_TEXT);
     expect(res.recognized).toBe(true);
     expect(res.bankCode).toBe('ACB');
     expect(res.accountNumber).toBe('111222333');
@@ -144,7 +144,7 @@ describe('pdf-bank-statement-parser', () => {
   });
 
   it('parses MB Bank PDF statement with leading STT, timestamps, dash placeholders, and wrapped descriptions', () => {
-    const res = parsePdfBankStatement(MB_STATEMENT_TEXT);
+    const res = parseBankStatementText(MB_STATEMENT_TEXT);
     expect(res.recognized).toBe(true);
     expect(res.bankCode).toBe('MB');
     expect(res.accountNumber).toBe('00001112223334');
@@ -181,7 +181,7 @@ describe('pdf-bank-statement-parser', () => {
       'So du cuoi ky: 1.300.000',
     ].join('\n');
 
-    const res = parsePdfBankStatement(genericText);
+    const res = parseBankStatementText(genericText);
     expect(res.recognized).toBe(true);
     expect(res.bankCode).toBe('GENERIC');
     expect(res.accountNumber).toBe('7778889990');
@@ -197,7 +197,7 @@ describe('pdf-bank-statement-parser', () => {
       '2026-10-03 | Payment B | 100,000 | 0 | 1,400,000',
       '2026-10-02 | Deposit A | 0 | 500,000 | 1,500,000',
     ].join('\n');
-    const rev = parsePdfBankStatement(newestFirstText);
+    const rev = parseBankStatementText(newestFirstText);
     expect(rev.recognized).toBe(true);
     expect(rev.balanceVerified).toBe(true);
     expect(rev.balanceMismatchCount).toBe(0);
@@ -213,7 +213,7 @@ describe('pdf-bank-statement-parser', () => {
       '02/10/2026 GIAO DICH SO 2 500.000 1.500.000',
       'So du cuoi ky: 1.200.000',
     ].join('\n');
-    const revTwo = parsePdfBankStatement(newestFirstTwoAmounts);
+    const revTwo = parseBankStatementText(newestFirstTwoAmounts);
     expect(revTwo.recognized).toBe(true);
     expect(revTwo.balanceVerified).toBe(true);
     expect(revTwo.balanceMismatchCount).toBe(0);
@@ -235,7 +235,7 @@ describe('pdf-bank-statement-parser', () => {
       'So du cuoi ky: 12.500.000',
     ].join('\n');
 
-    const res = parsePdfBankStatement(corrupted);
+    const res = parseBankStatementText(corrupted);
     expect(res.recognized).toBe(true);
     expect(res.balanceVerified).toBe(false);
     expect(res.balanceMismatchCount).toBe(2);
@@ -253,15 +253,15 @@ describe('pdf-bank-statement-parser', () => {
   });
 
   it('uses strict decimal.js arithmetic with zero float precision drift and rejects malformed amounts', () => {
-    expect(parsePdfBankAmount('1.234.567')?.toFixed()).toBe('1234567');
-    expect(parsePdfBankAmount('1.234.567,50')?.toFixed()).toBe('1234567.5');
-    expect(parsePdfBankAmount('1,234,567.50')?.toFixed()).toBe('1234567.5');
-    expect(parsePdfBankAmount('1,234,567.00 VND')?.toFixed()).toBe('1234567');
-    expect(parsePdfBankAmount('1e5')).toBeNull();
-    expect(parsePdfBankAmount('+-100')).toBeNull();
-    expect(parsePdfBankAmount('5201.12345')).toBeNull();
-    expect(parsePdfBankAmount('99999999999999999')).toBeNull();
-    expect(parsePdfBankAmount('-')).toBeNull();
+    expect(parseBankStatementTextAmount('1.234.567')?.toFixed()).toBe('1234567');
+    expect(parseBankStatementTextAmount('1.234.567,50')?.toFixed()).toBe('1234567.5');
+    expect(parseBankStatementTextAmount('1,234,567.50')?.toFixed()).toBe('1234567.5');
+    expect(parseBankStatementTextAmount('1,234,567.00 VND')?.toFixed()).toBe('1234567');
+    expect(parseBankStatementTextAmount('1e5')).toBeNull();
+    expect(parseBankStatementTextAmount('+-100')).toBeNull();
+    expect(parseBankStatementTextAmount('5201.12345')).toBeNull();
+    expect(parseBankStatementTextAmount('99999999999999999')).toBeNull();
+    expect(parseBankStatementTextAmount('-')).toBeNull();
 
     // Classic IEEE-754 float drift case (0.1 + 0.2 !== 0.3 in JS Number) must pass cleanly via decimal.js.
     const precisionStmt = [
@@ -272,7 +272,7 @@ describe('pdf-bank-statement-parser', () => {
       '01/09/2026 | Precision check | 0 | 0.20 | 999,999,999,999.30',
       'Closing Balance: 999,999,999,999.30',
     ].join('\n');
-    const res = parsePdfBankStatement(precisionStmt);
+    const res = parseBankStatementText(precisionStmt);
     expect(res.recognized).toBe(true);
     expect(res.balanceVerified).toBe(true);
     expect(res.rows[0]?.balance).toBe('999999999999.3');
@@ -287,7 +287,7 @@ describe('pdf-bank-statement-parser', () => {
       'So tai khoan: 0011000002 tai Vietcombank',
       'Tong tien thanh toan: 11.000.000 VND',
     ].join('\n');
-    expect(parsePdfBankStatement(vatInvoice).recognized).toBe(false);
+    expect(parseBankStatementText(vatInvoice).recognized).toBe(false);
 
     const gntReceipt = [
       'GIAY NOP TIEN VAO NGAN SACH NHA NUOC',
@@ -296,7 +296,7 @@ describe('pdf-bank-statement-parser', () => {
       'Ngay nop: 20/09/2026',
       'Tieu muc 1701  15.000.000',
     ].join('\n');
-    expect(parsePdfBankStatement(gntReceipt).recognized).toBe(false);
+    expect(parseBankStatementText(gntReceipt).recognized).toBe(false);
     expect(detectPdfBankCode(VCB_STATEMENT_TEXT)).toBe('VCB');
     expect(detectPdfBankCode(TCB_STATEMENT_TEXT)).toBe('TCB');
     expect(detectPdfBankCode(ACB_STATEMENT_TEXT)).toBe('ACB');
@@ -318,14 +318,14 @@ describe('pdf-bank-statement-parser', () => {
       ...rows,
     ].join('\n');
 
-    const capped = parsePdfBankStatement(overLimit, { maxRows: 5 });
+    const capped = parseBankStatementText(overLimit, { maxRows: 5 });
     expect(capped.recognized).toBe(true);
     expect(capped.tooMany).toBe(true);
     expect(capped.rows).toEqual([]);
 
     const oversized = `${' '.repeat(PDF_BANK_STATEMENT_MAX_TEXT_CHARS + 5000)}SAO KE`;
     const start = Date.now();
-    const res = parsePdfBankStatement(oversized);
+    const res = parseBankStatementText(oversized);
     expect(Date.now() - start).toBeLessThan(1000);
     expect(res.recognized).toBe(false);
   });
@@ -341,7 +341,7 @@ describe('pdf-bank-statement-parser', () => {
       '02/09/2026 | 5201.00002 | 500.000 | 500.000 | 12.000.000 | Dong loi ca no va co',
     ].join('\n');
 
-    const res = parsePdfBankStatement(tricky);
+    const res = parseBankStatementText(tricky);
     expect(res.recognized).toBe(true);
     expect(res.accountNumber).toBe('0011000002');
     expect(res.openingBalance).toBe('10000000');
@@ -358,11 +358,37 @@ describe('pdf-bank-statement-parser', () => {
       'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
       '01/09/2026 | 5201.00001 | 0 | 2.000.000 | 12.000.000 | Chuyen tien den STK: 9998887776',
     ].join('\n');
-    expect(parsePdfBankStatement(noOwnerAccount).accountNumber).toBeNull();
+    expect(parseBankStatementText(noOwnerAccount).accountNumber).toBeNull();
+
+    // A dated transaction whose description mentions "so du cuoi ky" must NOT be dropped as a summary line.
+    const descMentionsBalance = [
+      'VIETCOMBANK',
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 0011000002',
+      'So du dau ky: 10.000.000',
+      'Ngay GD | So CT | Ghi no | Ghi co | So du | Noi dung',
+      '01/09/2026 | 5201.00001 | 1.000.000 | 0 | 9.000.000 | Chuyen so du cuoi ky sang tai khoan tiet kiem',
+      'So du cuoi ky: 9.000.000',
+    ].join('\n');
+    const balDescRes = parseBankStatementText(descMentionsBalance);
+    expect(balDescRes.rows).toHaveLength(1);
+    expect(balDescRes.balanceVerified).toBe(true);
+
+    // Space-separated 2-amount statement without opening balance, explicit +/- sign, or hints must NOT guess debit.
+    const ambiguousDir = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'Ngay giao dich  Dien giai  So tien  So du',
+      '01/09/2026 Transfer 100,000 1,500,000',
+      '02/09/2026 Transfer -200,000 1,300,000',
+    ].join('\n');
+    const ambRes = parseBankStatementText(ambiguousDir);
+    expect(ambRes.skippedRowCount).toBe(1);
+    expect(ambRes.warnings.some((w) => w.includes('Could not determine debit/credit direction'))).toBe(true);
   });
 
   it('converts parsed PDF rows to BankStatementRow format cleanly', () => {
-    const parsed = parsePdfBankStatement(VCB_STATEMENT_TEXT);
+    const parsed = parseBankStatementText(VCB_STATEMENT_TEXT);
     const converted = pdfStatementFileRows(parsed.rows);
     expect(Array.isArray(converted)).toBe(true);
     if (Array.isArray(converted)) {

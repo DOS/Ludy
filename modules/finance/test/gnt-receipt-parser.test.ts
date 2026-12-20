@@ -306,6 +306,24 @@ describe('gnt-receipt-parser PDF text', () => {
     expect(freeTextGuard.items).toHaveLength(1);
     expect(freeTextGuard.items[0]?.subcode).toBe('1701');
     expect(freeTextGuard.amount).toBe('10000000');
+
+    // Small unformatted amounts (< 10,000) in delimited table cells and 13-digit unhyphenated branch MST must be preserved.
+    const smallAndBranch = parseGntReceiptPdfText([
+      'GIAY NOP TIEN VAO NGAN SACH NHA NUOC',
+      'Mau so: C1-02/NS',
+      'So chung tu: GNT-SMALL-01',
+      'Ngay nop: 20/10/2026',
+      'Ma so thue: 0100000001123',
+      '1701 | 09/2026 | 5000',
+      '1001 | 09/2026 | 6000',
+      'Tong cong: 11000',
+    ].join('\n'));
+    expect(smallAndBranch.recognized).toBe(true);
+    expect(smallAndBranch.taxpayerTaxCode).toBe('0100000001-123');
+    expect(smallAndBranch.items).toHaveLength(2);
+    expect(smallAndBranch.items[0]).toMatchObject({ subcode: '1701', amount: '5000' });
+    expect(smallAndBranch.items[1]).toMatchObject({ subcode: '1001', amount: '6000' });
+    expect(smallAndBranch.amount).toBe('11000');
   });
 });
 

@@ -44502,6 +44502,7 @@ export const vi = {
         record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',
         list: 'Xem danh sách biên nhận nộp thuế và trạng thái nộp tờ khai theo kỳ',
         meta: 'Đọc thông tin tệp biên nhận nộp thuế để tải về và xác thực SHA-256',
+        parse: 'Đọc và gợi ý thông tin từ tệp giấy nộp tiền thuế (XML/PDF) trước khi lưu',
       },
       tax_risk_explanation: {
         record: 'Ghi nhận giải trình theo phiên bản cho cảnh báo rủi ro thuế đang mở',

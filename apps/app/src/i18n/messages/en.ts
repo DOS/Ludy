@@ -44477,6 +44477,7 @@ export const en = {
         record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',
         list: 'List archived tax filing receipts and period filing status',
         meta: 'Read archived tax filing receipt metadata for verified download',
+        parse: 'Read and prefill fields from an uploaded GNT tax receipt (XML/PDF) before recording',
       },
       tax_risk_explanation: {
         record: 'Record an append-only explanation for an open tax risk audit finding',

@@ -419,7 +419,7 @@ describe('readStatementFile', () => {
     bigPdf.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
     expect(await harness(bigPdf, PDF, staged, { extract: neverExtract }).run()).toEqual({ handled: false });
     const serviceErr = harness(pdfBytes, PDF, staged, {
-      extract: { extract: async () => Promise.reject(new ExtractServiceError('busy', 'sandbox busy')) },
+      extract: { extract: async () => Promise.reject(new ExtractServiceError('unavailable', 'sandbox busy')) },
     });
     expect(await serviceErr.run()).toEqual({ handled: false });
     const limitErr = harness(pdfBytes, PDF, staged, {

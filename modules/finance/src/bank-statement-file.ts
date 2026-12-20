@@ -39,7 +39,7 @@ import { DomainError, defineCommand, defineQuery, readVerified, type BlobStore, 
 import { Decimal } from '@ludy/l10n-vn';
 import { mappedAccounts, maskAccountNumber } from './account-number.ts';
 import { importStatement, previewStatement } from './bank.ts';
-import { parsePdfBankStatement, type PdfBankStatementRow } from './domain/pdf-bank-statement-parser.ts';
+import { parseBankStatementText, type PdfBankStatementRow } from './domain/pdf-bank-statement-parser.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 export const BANK_STATEMENT_ACTOR = { type: 'system' as const, component: 'finance.bank_statement' };
@@ -422,7 +422,7 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
       // Return handled: false immediately so heavy/unreadable invoice PDFs go straight to extractAndPropose's own handling.
       return { handled: false };
     }
-    const parsed = parsePdfBankStatement(pdfRead.text, { maxRows: EXTRACT_LIMITS.maxStatementRows });
+    const parsed = parseBankStatementText(pdfRead.text, { maxRows: EXTRACT_LIMITS.maxStatementRows });
     if (!parsed.recognized) return { handled: false };
     // Refuse truncated PDF statements rather than silently staging an incomplete subset of rows.
     if (pdfRead.text.length >= EXTRACT_LIMITS.maxTextChars || parsed.truncated) {

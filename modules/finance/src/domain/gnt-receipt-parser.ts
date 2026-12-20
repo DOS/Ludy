@@ -920,9 +920,9 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     }
   }
 
-  // Taxpayer MST.
+  // Taxpayer MST (supports 10-digit MST and 13-digit branch MST with or without hyphen).
   const mstRaw = extractAfterLabel(lines, [
-    /(?:Mã\s*số\s*thuế|Ma\s*so\s*thue|\bMST\b)\s*[:#-]?\s*(\d{10}(?:-\d{3})?)/i,
+    /(?:Mã\s*số\s*thuế|Ma\s*so\s*thue|\bMST\b)\s*[:#-]?\s*(\d{10}(?:-?\d{3})?)(?!\d)/i,
   ]);
   const taxpayerTaxCode = normalizeTaxCode(mstRaw);
 
@@ -970,21 +970,35 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     const subcode = labeledMatch?.[1] ?? cellSubcode ?? null;
     if (!subcode) continue;
 
-    // Extract rightmost valid amount on this line.
+    // Extract rightmost valid amount on this line. On pipe/tab-delimited table rows, inspect the rightmost
+    // numeric cell directly so valid small payments (< 10,000 without thousands separators) are preserved.
     const tokens = line.split(/[|\t\s]+/).filter(Boolean);
     let itemAmount: DecimalValue | null = null;
-    for (let i = tokens.length - 1; i >= 0; i -= 1) {
-      const tok = tokens[i] ?? '';
-      if (tok === subcode) continue;
-      if (/^(?:VND|VNĐ|đ|₫)$/i.test(tok)) continue;
-      const parsedAmt = parseGntAmount(tok);
-      // Avoid mistaking a 4-digit year or 3-digit chapter code for an amount when there are larger amounts,
-      // unless it's clearly formatted or >= 10000 or has separators.
-      if (parsedAmt && !parsedAmt.isZero()) {
-        const hasSep = tok.includes('.') || tok.includes(',');
-        if (hasSep || parsedAmt.greaterThanOrEqualTo(10_000) || tok.length >= 5) {
-          itemAmount = parsedAmt;
+    if (line.includes('|') || line.includes('\t')) {
+      const cells = line.split(/[|\t]/).map((c) => c.trim()).filter(Boolean);
+      for (let i = cells.length - 1; i >= 0; i -= 1) {
+        const cell = cells[i] ?? '';
+        if (cell === subcode) continue;
+        if (/^(?:20\d{2}|2100)$/.test(cell)) continue;
+        const parsedCell = parseGntAmount(cell);
+        if (parsedCell && !parsedCell.isZero()) {
+          itemAmount = parsedCell;
           break;
+        }
+      }
+    }
+    if (!itemAmount) {
+      for (let i = tokens.length - 1; i >= 0; i -= 1) {
+        const tok = tokens[i] ?? '';
+        if (tok === subcode) continue;
+        if (/^(?:VND|VNĐ|đ|₫)$/i.test(tok)) continue;
+        const parsedAmt = parseGntAmount(tok);
+        if (parsedAmt && !parsedAmt.isZero()) {
+          const hasSep = tok.includes('.') || tok.includes(',');
+          if (hasSep || parsedAmt.greaterThanOrEqualTo(10_000) || tok.length >= 5) {
+            itemAmount = parsedAmt;
+            break;
+          }
         }
       }
     }

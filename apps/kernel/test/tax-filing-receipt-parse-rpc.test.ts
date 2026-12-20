@@ -308,7 +308,7 @@ describe('financeMonthEnd.taxFilingReceipts.parse RPC (#10904)', () => {
       throw new Error(`unexpected query ${name}`);
     };
 
-    const noStore = makeHarness({ store: undefined, query: baseQuery });
+    const noStore = makeHarness({ query: baseQuery });
     expect((await noStore.callParse({ fileId: FILE_ID })).status).toBe(503);
 
     const store = new MemoryStore();
