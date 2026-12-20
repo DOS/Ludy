@@ -445,13 +445,14 @@ describe('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness & FAQ/SOP Advisor U
       });
 
       const faqCreateCall = state.calls.filter((c) => c.route === 'notes.create')[1];
-      expect(faqCreateCall?.input).toMatchObject({
+      expect(faqCreateCall).toBeDefined();
+      expect(faqCreateCall!.input).toMatchObject({
         visibility: 'org',
         notebookId: NOTEBOOK_ID,
         docKind: 'note',
         tainted: true,
       });
-      expect((faqCreateCall?.input as Record<string, unknown>).sopStatus).toBeUndefined();
+      expect((faqCreateCall!.input as Record<string, unknown>).sopStatus).toBeUndefined();
 
       const openDraftBtn = findByTestId(container, 'wiki-sop-advisor-open-draft-0');
       expect(openDraftBtn).not.toBeNull();

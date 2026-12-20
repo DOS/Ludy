@@ -227,10 +227,12 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
       { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
     );
 
-    // Backdate activeSop updated_at by 120 days to trigger stale_page finding.
+    // Backdate activeSop updated_at by 120 days and clear verification to trigger stale_page + unverified_sop findings.
     await adminPool.query(
       `UPDATE ludy_notes.note
-          SET updated_at = now() - interval '120 days'
+          SET updated_at = now() - interval '120 days',
+              verified_at = NULL,
+              verified_by = NULL
         WHERE org_id = $1 AND id = $2`,
       [orgA.orgId, activeSop.noteId],
     );
@@ -328,8 +330,8 @@ suite('Notes Wave 34D Slice 3: Metered @Vy Wiki Freshness Auditor & Client FAQ /
               summary: `Điểm độ mới ${offRes.freshnessScore}/100 trên 2 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày và 1 lượt xác nhận hội nhập còn thiếu.`,
               drafts: [
                 {
-                  kind: 'sop_refresh',
-                  targetDocKind: 'sop',
+                  kind: 'sop_refresh' as const,
+                  targetDocKind: 'sop' as const,
                   sourceNoteId: activeSop.noteId,
                   title: 'Bản nháp cập nhật SOP tiếp nhận khách hàng mới',
                   markdown:

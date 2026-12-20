@@ -351,7 +351,7 @@ function NoteWikiSopAdvisorDialogContent({
       >
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center gap-2">
-            <ProjectIcon name="sparkles" size={18} className="shrink-0 text-primary" />
+            <ProjectIcon name="sparkles" className="size-4 shrink-0 text-primary" />
             <span>{t('dialogTitle')}</span>
           </DialogTitle>
           <DialogDescription>
@@ -469,7 +469,7 @@ function NoteWikiSopAdvisorDialogContent({
 
               <section className="space-y-2" data-testid="wiki-sop-advisor-findings">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="text-xs font-semibold text-muted-foreground">
                     {t('findingsHeading', { count: audit.findings.length })}
                   </h3>
                 </div>
@@ -519,7 +519,7 @@ function NoteWikiSopAdvisorDialogContent({
               </section>
 
               <section className="space-y-2" data-testid="wiki-sop-advisor-drafts">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   {t('draftsHeading', { count: audit.drafts.length })}
                 </h3>
 
@@ -563,6 +563,7 @@ function NoteWikiSopAdvisorDialogContent({
 
                           <pre
                             tabIndex={0}
+                            role="region"
                             aria-label={draft.title}
                             className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background/80 p-2.5 font-sans text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
@@ -698,7 +699,7 @@ export function NoteWikiSopAdvisorTrigger({
         data-testid="wiki-sop-advisor-trigger"
         data-ai-status={ai.status}
       >
-        <ProjectIcon name="sparkles" size={14} className="shrink-0 text-primary" />
+        <ProjectIcon name="sparkles" className="size-3.5 shrink-0 text-primary" />
         <span>{compact ? t('triggerCompact') : t('triggerButton')}</span>
       </Button>
       <NoteWikiSopAdvisorDialog

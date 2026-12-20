@@ -1790,7 +1790,6 @@ export const notesVyWikiSopAuditInputs = defineQuery({
         'review_due_on',
         'verified_at',
         'parent_note_id',
-        'linked_note_ids',
         'tags',
         'updated_at',
       ])
@@ -1848,22 +1847,46 @@ export const notesVyWikiSopAuditInputs = defineQuery({
     const packsTruncated = packRowsRaw.length > NOTE_WIKI_SOP_AUDIT_PACKS_MAX;
     const packRows = packsTruncated ? packRowsRaw.slice(0, NOTE_WIKI_SOP_AUDIT_PACKS_MAX) : packRowsRaw;
     let assignmentsTruncated = false;
+    let acksTruncated = false;
 
     const childCountById = new Map<string, number>();
     const inboundLinkCountById = new Map<string, number>();
-    const scannedIds = new Set(noteRows.map((r) => r.id));
+    const scannedIds = noteRows.map((r) => r.id);
 
-    for (const row of noteRows) {
-      if (row.parent_note_id && scannedIds.has(row.parent_note_id)) {
-        childCountById.set(row.parent_note_id, (childCountById.get(row.parent_note_id) ?? 0) + 1);
-      }
-      if (Array.isArray(row.linked_note_ids)) {
-        const seenTargets = new Set<string>();
-        for (const targetId of row.linked_note_ids) {
-          if (targetId === row.id || seenTargets.has(targetId) || !scannedIds.has(targetId)) continue;
-          seenTargets.add(targetId);
-          inboundLinkCountById.set(targetId, (inboundLinkCountById.get(targetId) ?? 0) + 1);
+    if (scannedIds.length > 0) {
+      const [childRows, inboundRes] = await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_notes.note')
+          .select(['parent_note_id', sql<number>`count(*)::int`.as('cnt')])
+          .where('org_id', '=', ctx.orgId)
+          .where('visibility', '=', 'org')
+          .where('deleted_at', 'is', null)
+          .where('archived_at', 'is', null)
+          .where('parent_note_id', 'in', scannedIds)
+          .groupBy('parent_note_id')
+          .execute(),
+        sql<{ target_id: string; cnt: number }>`
+          SELECT t.target_id::text AS target_id, count(DISTINCT n.id)::int AS cnt
+            FROM ludy_notes.note n
+            CROSS JOIN LATERAL pg_catalog.unnest(n.linked_note_ids) AS t(target_id)
+           WHERE n.org_id = ${ctx.orgId}::uuid
+             AND n.visibility = 'org'
+             AND n.deleted_at IS NULL
+             AND n.archived_at IS NULL
+             AND n.linked_note_ids && ${scannedIds}::uuid[]
+             AND t.target_id = ANY(${scannedIds}::uuid[])
+             AND t.target_id <> n.id
+           GROUP BY t.target_id
+        `.execute(ctx.trx),
+      ]);
+
+      for (const row of childRows) {
+        if (row.parent_note_id) {
+          childCountById.set(row.parent_note_id, Number(row.cnt) || 0);
         }
+      }
+      for (const row of inboundRes.rows) {
+        inboundLinkCountById.set(row.target_id, Number(row.cnt) || 0);
       }
     }
 
@@ -1967,17 +1990,34 @@ export const notesVyWikiSopAuditInputs = defineQuery({
         allAssigneeIds.add(assignment.assignee_user_id);
       }
 
-      const ackRows =
+      const ackLimit = NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX;
+      const ackRowsRaw =
         allPackNoteIds.size > 0 && allAssigneeIds.size > 0
           ? await ctx.trx
-              .selectFrom('ludy_notes.note_read_ack')
-              .select(['user_id', 'note_id', 'acknowledged_revision'])
-              .where('org_id', '=', ctx.orgId)
-              .where('note_id', 'in', [...allPackNoteIds])
-              .where('user_id', 'in', [...allAssigneeIds])
-              .limit(NOTE_WIKI_SOP_AUDIT_ASSIGNMENTS_MAX * SOP_ONBOARDING_PACK_ITEMS_MAX)
+              .selectFrom('ludy_notes.note_read_ack as a')
+              .innerJoin('ludy_notes.sop_onboarding_assignment as s', (join) =>
+                join
+                  .onRef('s.org_id', '=', 'a.org_id')
+                  .onRef('s.assignee_user_id', '=', 'a.user_id'),
+              )
+              .innerJoin('ludy_notes.sop_onboarding_pack_item as i', (join) =>
+                join
+                  .onRef('i.org_id', '=', 's.org_id')
+                  .onRef('i.pack_id', '=', 's.pack_id')
+                  .onRef('i.note_id', '=', 'a.note_id'),
+              )
+              .select(['a.user_id', 'a.note_id', 'a.acknowledged_revision'])
+              .distinct()
+              .where('a.org_id', '=', ctx.orgId)
+              .where('s.pack_id', 'in', packIds)
+              .where('a.user_id', 'in', [...allAssigneeIds])
+              .where('a.note_id', 'in', [...allPackNoteIds])
+              .limit(ackLimit + 1)
               .execute()
           : [];
+
+      acksTruncated = ackRowsRaw.length > ackLimit;
+      const ackRows = acksTruncated ? ackRowsRaw.slice(0, ackLimit) : ackRowsRaw;
 
       const ackByUserNote = new Map<string, number>();
       for (const ack of ackRows) {
@@ -1998,21 +2038,18 @@ export const notesVyWikiSopAuditInputs = defineQuery({
 
         for (const assignment of packAssignments) {
           let allRequiredDone = true;
-          let allItemsDone = true;
           for (const item of packItems) {
             const ackRev = ackByUserNote.get(`${assignment.assigneeUserId}:${item.noteId}`);
             if (ackRev === undefined) {
               pendingAckCount += 1;
-              allItemsDone = false;
               if (item.required) allRequiredDone = false;
             } else if (ackRev < item.revision) {
               outdatedAckCount += 1;
-              allItemsDone = false;
               if (item.required) allRequiredDone = false;
             }
           }
-          const completed =
-            requiredItems.length > 0 ? allRequiredDone : packItems.length > 0 && allItemsDone;
+          // Match computeItemsProgress() in onboarding-packs.ts (completed when all required items are acknowledged).
+          const completed = allRequiredDone;
           if (completed) {
             completedAssignees += 1;
           } else if (assignment.dueOn !== null && assignment.dueOn < asOfDate) {
@@ -2045,7 +2082,7 @@ export const notesVyWikiSopAuditInputs = defineQuery({
       aiBudgetSpent,
       pages,
       packs,
-      truncated: pagesTruncated || packsTruncated || assignmentsTruncated,
+      truncated: pagesTruncated || packsTruncated || assignmentsTruncated || acksTruncated,
     };
   },
 });

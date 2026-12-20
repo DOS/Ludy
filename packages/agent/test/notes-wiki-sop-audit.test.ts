@@ -81,7 +81,7 @@ function sampleInput(overrides: Partial<NotesWikiSopAuditInput> = {}): NotesWiki
 function validAiOutput(overrides: Partial<NotesWikiSopAuditAiOutput> = {}): NotesWikiSopAuditAiOutput {
   return {
     summary:
-      'Điểm độ mới 43/100 trên 2 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày, 1 SOP chưa xác nhận và 2 lượt xác nhận hội nhập còn thiếu.',
+      'Điểm độ mới 56/100 trên 2 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày, 1 SOP chưa xác nhận và 2 lượt xác nhận hội nhập còn thiếu.',
     drafts: [
       {
         kind: 'sop_refresh',
@@ -123,7 +123,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(viOut.source).toBe('deterministic');
     expect(viOut.tainted).toBe(true);
     expect(viOut.humanApprovalRequired).toBe(true);
-    expect(viOut.freshnessScore).toBe(43);
+    expect(viOut.freshnessScore).toBe(56);
     expect(viOut.counts).toEqual({
       scannedPages: 2,
       sopCount: 1,
@@ -155,8 +155,8 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     }
 
     const enOut = buildDeterministicNotesWikiSopAudit(sampleInput({ language: 'en' }));
-    expect(enOut.freshnessScore).toBe(43);
-    expect(enOut.summary).toContain('Freshness score 43/100');
+    expect(enOut.freshnessScore).toBe(56);
+    expect(enOut.summary).toContain('Freshness score 56/100');
     expect(enOut.drafts.every((d) => d.tainted && d.humanApprovalRequired)).toBe(true);
   });
 
@@ -221,7 +221,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(
       verifyNotesWikiSopAuditOutput(
         validAiOutput({
-          summary: 'Điểm độ mới 43/100\u200B trên 2 trang.',
+          summary: 'Điểm độ mới 56/100\u200B trên 2 trang.',
         }),
         input,
       ),
@@ -231,7 +231,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(
       verifyNotesWikiSopAuditOutput(
         validAiOutput({
-          summary: 'Trợ lý ghi nhận điểm độ mới 43/100 trên 2 trang.',
+          summary: 'Trợ lý ghi nhận điểm độ mới 56/100 trên 2 trang.',
         }),
         input,
       ),
@@ -241,7 +241,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(
       verifyNotesWikiSopAuditOutput(
         validAiOutput({
-          summary: 'Đã xuất bản lại SOP và cập nhật 2 trang với điểm độ mới 43/100.',
+          summary: 'Đã xuất bản lại SOP và cập nhật 2 trang với điểm độ mới 56/100.',
         }),
         input,
       ),
@@ -251,7 +251,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(
       verifyNotesWikiSopAuditOutput(
         validAiOutput({
-          summary: 'Điểm độ mới 43/100 \u2014 cần rà soát 2 trang.',
+          summary: 'Điểm độ mới 56/100 \u2014 cần rà soát 2 trang.',
         }),
         input,
       ),
@@ -276,7 +276,7 @@ describe('notes-wiki-sop-audit (Wave 34D Slice 3, #10721)', () => {
     expect(
       verifyNotesWikiSopAuditOutput(
         validAiOutput({
-          summary: 'Điểm độ mới 43/100 trên 999 trang dùng chung cần rà soát.',
+          summary: 'Điểm độ mới 56/100 trên 999 trang dùng chung cần rà soát.',
         }),
         input,
       ),
