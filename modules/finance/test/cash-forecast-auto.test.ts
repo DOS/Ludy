@@ -241,14 +241,19 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
       },
     ];
     const est = projectPayrollEstimate(rows, TODAY, [manualNovPayroll], decRecurringPayroll);
-    // Pay day from 2026-10-08 is day 8: Oct 8 is < TODAY (skipped), Nov 8 has manual payroll (so only insurance projected), Dec 8 covered by payroll_bhxh template (skipped), Jan 8 is within 90 days (2027-01-08) -> full payroll!
+    // Baseline stays on completed prior month 2026-09 (day 25, 45M + 11.5M):
+    // Oct wages already settled on Oct 8 -> only 11.5M insurance projected on Oct 25;
+    // Nov has manual payroll -> only 11.5M insurance projected on Nov 25;
+    // Dec is covered by payroll_bhxh recurring template -> skipped.
+    expect(est.baselinePeriod).toBe('2026-09');
+    expect(est.payDayOfMonth).toBe(25);
     expect(est.occurrences).toEqual([
-      { period: '2026-11', dueDate: '2026-11-08', netPayAmount: '0', statutoryInsuranceAmount: '11500000', totalAmount: '11500000', source: 'payroll_estimate' },
-      { period: '2027-01', dueDate: '2027-01-08', netPayAmount: '45000000', statutoryInsuranceAmount: '11500000', totalAmount: '56500000', source: 'payroll_estimate' },
+      { period: '2026-10', dueDate: '2026-10-25', netPayAmount: '0', statutoryInsuranceAmount: '11500000', totalAmount: '11500000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-25', netPayAmount: '0', statutoryInsuranceAmount: '11500000', totalAmount: '11500000', source: 'payroll_estimate' },
     ]);
   });
 
-  it('subtracts partial current-month wage/insurance settlements rather than wiping out the whole month', () => {
+  it('keeps prior completed month baseline and subtracts a mid-month partial wage advance rather than shrinking future months', () => {
     const rows: PayrollLedgerRow[] = [
       {
         entryDate: '2026-09-25',
@@ -258,31 +263,27 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
         insuranceDebit: '11500000',
         insuranceNetCredit: '-11500000',
       },
-      // Partial advance in 2026-10 (note: baseline stays 2026-10 if 2026-10 has settledWages; test accrual baseline with partial settlement).
-    ];
-    // Accrual in 2026-09 (45M net + 11.5M insurance), partial insurance settled in 2026-10 (4M of 11.5M).
-    const accrualWithPartial: PayrollLedgerRow[] = [
-      {
-        entryDate: '2026-09-30',
-        isCashSettlement: false,
-        wagesDebit: '0',
-        wagesNetCredit: '45000000',
-        insuranceDebit: '0',
-        insuranceNetCredit: '11500000',
-      },
+      // Mid-month partial wage advance (5M on Oct 5) and partial insurance (4M on Oct 5).
       {
         entryDate: '2026-10-05',
         isCashSettlement: true,
-        wagesDebit: '0',
-        wagesNetCredit: '0',
+        wagesDebit: '5000000',
+        wagesNetCredit: '-5000000',
         insuranceDebit: '4000000',
         insuranceNetCredit: '-4000000',
       },
     ];
-    const est = projectPayrollEstimate(accrualWithPartial, TODAY, [], [], 30);
+    const est = projectPayrollEstimate(rows, TODAY, [], [], 60);
+    // Baseline stays 2026-09 (45M + 11.5M on day 25); Oct projects remaining 40M + 7.5M; Nov projects full 45M + 11.5M.
+    expect(est.baselinePeriod).toBe('2026-09');
+    expect(est.payDayOfMonth).toBe(25);
+    expect(est.monthlyNetPay).toBe('45000000');
+    expect(est.monthlyStatutoryInsurance).toBe('11500000');
     expect(est.occurrences).toEqual([
-      { period: '2026-10', dueDate: '2026-10-31', netPayAmount: '45000000', statutoryInsuranceAmount: '7500000', totalAmount: '52500000', source: 'payroll_estimate' },
+      { period: '2026-10', dueDate: '2026-10-25', netPayAmount: '40000000', statutoryInsuranceAmount: '7500000', totalAmount: '47500000', source: 'payroll_estimate' },
+      { period: '2026-11', dueDate: '2026-11-25', netPayAmount: '45000000', statutoryInsuranceAmount: '11500000', totalAmount: '56500000', source: 'payroll_estimate' },
     ]);
+
     // Verify active payroll_bhxh template deduped by a manual item still suppresses payroll_estimate for that period.
     const manualPayroll: EnteredForecastItem = {
       category: 'payroll',

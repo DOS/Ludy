@@ -209,6 +209,7 @@ function recurringCategoryMatchesEntered(templateCat: ExpenseBudgetCategory, ent
 /**
  * Projects active recurring_expense_template schedules within [today, today + days], deduplicating against
  * executed recurring voucher generations, already-posted purchase documents / payment vouchers, and manual cash_forecast_item outflows.
+ * Past occurrences (dueDate < today) are intentionally omitted without day-0 catch-up, matching occurrencesOf for manual items.
  */
 export function projectRecurringExpenses(
   templates: readonly RecurringExpenseSchedule[],
@@ -303,9 +304,10 @@ export interface PayrollBaseline {
 
 /**
  * Derives the latest approved/posted monthly payroll cash outflow from ludy_finance ledger rows (TK 334 and regime-specific statutory insurance TK 3382/3383/3384 + 3385 for TT133 or 3386 for TT99).
+ * Prefers the latest completed month strictly before `today`'s month so a mid-month advance or partial settlement never shrinks the baseline or shifts the normal pay day; falls back to the current month only when no earlier period exists.
  * Prefers cash-settled payroll entries (giving exact outflow and pay day); falls back to latest net accrual (Cr 334 - Dr 334, default end-of-month).
  */
-export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): PayrollBaseline {
+export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?: string): PayrollBaseline {
   const settledWagesByPeriod = new Map<string, string>();
   const settledInsuranceByPeriod = new Map<string, string>();
 
@@ -352,24 +354,32 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): Payrol
     if (b.settledInsurance.greaterThan(0)) settledInsuranceByPeriod.set(period, canonical(b.settledInsurance));
   }
 
-  const periodsDesc = [...byMonth.keys()].sort((a, b) => b.localeCompare(a));
+  const currentPeriod = today ? today.slice(0, 7) : null;
+  const allPeriodsDesc = [...byMonth.keys()].sort((a, b) => b.localeCompare(a));
+  // Prefer completed months strictly before currentPeriod; fall back to currentPeriod only when no completed month exists.
+  const completedPeriodsDesc = currentPeriod ? allPeriodsDesc.filter((p) => p < currentPeriod) : allPeriodsDesc;
+  const candidateOrder = currentPeriod
+    ? [...completedPeriodsDesc, ...allPeriodsDesc.filter((p) => p >= currentPeriod)]
+    : allPeriodsDesc;
 
-  const latestSettledInsurance = (): DecimalValue => {
-    for (const p of periodsDesc) {
+  const latestSettledInsurance = (periods: readonly string[]): DecimalValue => {
+    for (const p of periods) {
       const b = byMonth.get(p);
       if (b && b.settledInsurance.greaterThan(0)) return b.settledInsurance;
     }
     return ZERO;
   };
 
-  // Path A: latest month with cash-settled TK 334 wages.
-  for (const p of periodsDesc) {
+  // Path A: latest month (completed first) with cash-settled TK 334 wages.
+  for (const p of candidateOrder) {
     const b = byMonth.get(p);
     if (b && b.settledWages.greaterThan(0)) {
+      const insPool = currentPeriod && p < currentPeriod ? completedPeriodsDesc : candidateOrder;
+      const fallbackIns = latestSettledInsurance(insPool);
       const insurance = b.settledInsurance.greaterThan(0)
         ? b.settledInsurance
-        : latestSettledInsurance().greaterThan(0)
-          ? latestSettledInsurance()
+        : fallbackIns.greaterThan(0)
+          ? fallbackIns
           : Decimal.max(b.accruedInsurance, ZERO);
       const total = b.settledWages.plus(insurance);
       return {
@@ -384,11 +394,12 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): Payrol
     }
   }
 
-  // Path B: fallback to latest month with positive net accrual on TK 334 (Cr 334 - Dr 334 = net pay).
-  for (const p of periodsDesc) {
+  // Path B: fallback to latest month (completed first) with positive net accrual on TK 334 (Cr 334 - Dr 334 = net pay).
+  for (const p of candidateOrder) {
     const b = byMonth.get(p);
     if (b && b.accruedWages.greaterThan(0)) {
-      const insurance = b.accruedInsurance.greaterThan(0) ? b.accruedInsurance : latestSettledInsurance();
+      const insPool = currentPeriod && p < currentPeriod ? completedPeriodsDesc : candidateOrder;
+      const insurance = b.accruedInsurance.greaterThan(0) ? b.accruedInsurance : latestSettledInsurance(insPool);
       const total = b.accruedWages.plus(insurance);
       return {
         baselinePeriod: p,
@@ -426,7 +437,7 @@ export function projectPayrollEstimate(
   days: number = CASH_FORECAST_DAYS,
   activeRecurringPayrollTemplates: readonly RecurringExpenseSchedule[] = [],
 ): CashForecastPayrollEstimate {
-  const baseline = derivePayrollBaseline(rows);
+  const baseline = derivePayrollBaseline(rows, today);
   if (baseline.baselinePeriod === null || new Decimal(baseline.monthlyTotal).lessThanOrEqualTo(0)) {
     return {
       baselinePeriod: null,
