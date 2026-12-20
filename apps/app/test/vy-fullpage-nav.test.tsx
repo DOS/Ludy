@@ -199,7 +199,7 @@ await bootstrapHarness.teardownScopedDom();
 
 function dispatchOpenVyEvent(prompt?: string): void {
   const event = { type: OPEN_VY_DRAWER_EVENT, detail: prompt ? { prompt } : {} };
-  for (const fn of [...(testState.windowListeners.get(OPEN_VY_DRAWER_EVENT) ?? [])]) {
+  for (const fn of testState.windowListeners.get(OPEN_VY_DRAWER_EVENT) ?? []) {
     fn(event);
   }
 }

@@ -143,7 +143,6 @@ export function AppRail({
                     params={{ slug }}
                     aria-current={isSelected ? 'page' : undefined}
                     aria-label={label}
-                    onClick={onNavigate}
                     className={cn(
                       'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,
@@ -196,7 +195,6 @@ export function AppRail({
                     params={{ slug }}
                     aria-current={selected ? 'page' : undefined}
                     aria-label={fullAriaLabel}
-                    onClick={onNavigate}
                     className={cn(
                       'group relative flex items-center rounded-xl transition-colors hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                       itemSizeClass,

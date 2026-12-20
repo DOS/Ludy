@@ -635,7 +635,12 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           {threadListLoading ? (
             <Skeleton className="h-9 w-full shrink-0" data-testid="coworker-chat-threads-loading" />
           ) : threads.length > 0 ? (
-            <div className="flex shrink-0 flex-wrap gap-1.5" role="group" aria-label={t('threadsLabel')} data-testid="coworker-chat-threads">
+            <div
+              className={cn('flex shrink-0 flex-wrap gap-1.5', isWorkspace && 'max-h-24 overflow-y-auto')}
+              role="group"
+              aria-label={t('threadsLabel')}
+              data-testid="coworker-chat-threads"
+            >
               {threads.map((thread, index) => {
                 const selected = !draftNewThread && activeThreadId === thread.id;
                 const label = thread.title?.trim() || t('untitledThread', { index: String(index + 1) });
