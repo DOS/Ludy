@@ -29,7 +29,7 @@ const testState = vi.hoisted(() => ({
     action: string;
     onVerified: () => Promise<void> | void;
     onCancel: () => void;
-    returnFocus?: () => HTMLElement | null;
+    returnFocus?: (() => HTMLElement | null) | undefined;
   },
 }));
 
@@ -124,7 +124,7 @@ vi.mock('../src/components/two-factor.tsx', async () => {
       action: string;
       onVerified: () => Promise<void> | void;
       onCancel: () => void;
-      returnFocus?: () => HTMLElement | null;
+      returnFocus?: (() => HTMLElement | null) | undefined;
     }) => {
       testState.stepUpProps = props;
       if (!props.open) return null;
@@ -220,7 +220,11 @@ async function flushAsync(): Promise<void> {
   });
 }
 
-function renderPanelHtml(options: { role?: 'owner' | 'admin' | 'member' | 'viewer'; payments?: SupplierPayment[]; locale?: 'vi' | 'en' }): string {
+function renderPanelHtml(options: {
+  role?: 'owner' | 'admin' | 'member' | 'viewer' | undefined;
+  payments?: SupplierPayment[] | undefined;
+  locale?: 'vi' | 'en' | undefined;
+}): string {
   setActiveLocale(options.locale ?? 'vi');
   testState.queryClient.clear();
   if (options.role) {
@@ -558,59 +562,61 @@ describe('SupplierVietQrSheet DOM flows (#10712)', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={testState.queryClient}>
-          <I18nProvider>
-            <SupplierVietQrSheet open payment={heldPayment} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
-    });
-    await flushAsync();
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <SupplierVietQrSheet open payment={heldPayment} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushAsync();
 
-    const rootNode = container as unknown as FakeDomNode;
-    expect(rootNode.querySelector('[data-testid="supplier-vietqr-blocked-hold"]')?.textContent).toContain('24 giờ');
-    expect(rootNode.querySelector('[data-testid="supplier-vietqr-hold-until"]')).not.toBeNull();
-    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'auto', block: 'nearest' });
+      const rootNode = container as unknown as FakeDomNode;
+      expect(rootNode.querySelector('[data-testid="supplier-vietqr-blocked-hold"]')?.textContent).toContain('24 giờ');
+      expect(rootNode.querySelector('[data-testid="supplier-vietqr-hold-until"]')).not.toBeNull();
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: 'auto', block: 'nearest' });
 
-    // Unsupported bank BIN banner.
-    testState.vietqrHandler = async () => {
-      throw Object.assign(new Error('Chưa hỗ trợ BIN'), { code: 'SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK', status: 422 });
-    };
-    const otherPayment: SupplierPayment = { ...BASE_PAYMENT, id: '00000000-0000-4000-8000-0000000000f2', bankName: 'Cake by VPBank' };
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={testState.queryClient}>
-          <I18nProvider>
-            <SupplierVietQrSheet open payment={otherPayment} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
-    });
-    await flushAsync();
-    expect(rootNode.querySelector('[data-testid="supplier-vietqr-blocked-bank"]')?.textContent).toContain('Cake by VPBank');
+      // Unsupported bank BIN banner.
+      testState.vietqrHandler = async () => {
+        throw Object.assign(new Error('Chưa hỗ trợ BIN'), { code: 'SUPPLIER_PAYMENT_VIETQR_UNSUPPORTED_BANK', status: 422 });
+      };
+      const otherPayment: SupplierPayment = { ...BASE_PAYMENT, id: '00000000-0000-4000-8000-0000000000f2', bankName: 'Cake by VPBank' };
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <SupplierVietQrSheet open payment={otherPayment} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushAsync();
+      expect(rootNode.querySelector('[data-testid="supplier-vietqr-blocked-bank"]')?.textContent).toContain('Cake by VPBank');
 
-    // Non-VND currency fails closed client-side without calling server.
-    const callsBeforeUsd = testState.vietqrCalls.length;
-    const usdPayment: SupplierPayment = { ...BASE_PAYMENT, id: '00000000-0000-4000-8000-0000000000f3', currency: 'USD' };
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={testState.queryClient}>
-          <I18nProvider>
-            <SupplierVietQrSheet open payment={usdPayment} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
-    });
-    await flushAsync();
-    expect(testState.vietqrCalls.length).toBe(callsBeforeUsd);
-    expect(rootNode.querySelector('[data-testid="supplier-vietqr-blocked-currency"]')?.textContent).toContain('USD');
-
-    delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
-    await act(async () => {
-      root.unmount();
-    });
+      // Non-VND currency fails closed client-side without calling server.
+      const callsBeforeUsd = testState.vietqrCalls.length;
+      const usdPayment: SupplierPayment = { ...BASE_PAYMENT, id: '00000000-0000-4000-8000-0000000000f3', currency: 'USD' };
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={testState.queryClient}>
+            <I18nProvider>
+              <SupplierVietQrSheet open payment={usdPayment} supplierName="Công ty TNHH Ánh Dương" onClose={() => undefined} />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
+      await flushAsync();
+      expect(testState.vietqrCalls.length).toBe(callsBeforeUsd);
+      expect(rootNode.querySelector('[data-testid="supplier-vietqr-blocked-currency"]')?.textContent).toContain('USD');
+    } finally {
+      delete (FakeDomNode.prototype as unknown as Record<string, unknown>).scrollIntoView;
+      await act(async () => {
+        root.unmount();
+      });
+    }
   });
 
   it('clears sensitive bank/QR state on close and entity switch, ignores stale in-flight replies, and preserves finalFocus', async () => {

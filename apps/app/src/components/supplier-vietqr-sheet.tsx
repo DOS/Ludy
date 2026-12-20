@@ -233,6 +233,7 @@ export function SupplierVietQrSheet({
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   const stepUpActiveRef = useRef(false);
+  const lastLoadReexportRef = useRef(false);
   const errorBannerRef = useRef<HTMLDivElement>(null);
   const prevEntityRef = useRef(legalEntityId);
 
@@ -241,6 +242,7 @@ export function SupplierVietQrSheet({
   const clearSensitiveState = useCallback(() => {
     requestSeqRef.current += 1;
     stepUpActiveRef.current = false;
+    lastLoadReexportRef.current = false;
     setVietQrData(null);
     setLoading(false);
     setLoadError(null);
@@ -273,6 +275,7 @@ export function SupplierVietQrSheet({
 
   const loadVietQr = useCallback(async (paymentId: string, reexport: boolean) => {
     const seq = ++requestSeqRef.current;
+    lastLoadReexportRef.current = reexport;
     setLoading(true);
     setLoadError(null);
     setBlockedKind(null);
@@ -320,13 +323,14 @@ export function SupplierVietQrSheet({
         paymentId,
         ...(reexport ? { reexport: true } : {}),
       });
-      if (!mountedRef.current || requestSeqRef.current !== seq) return;
-      setHandoverConfirmed(true);
+      // Always refresh the payments list once the server commits, even if the user closed the sheet in flight.
       try {
         await queryClient.invalidateQueries({ queryKey: orpc.supplierPayment.key() });
       } catch {
         // The handover was already committed; ignore query refresh errors.
       }
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
+      setHandoverConfirmed(true);
     } catch (error) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
       if (isStepUpRequired(error)) {
@@ -340,6 +344,7 @@ export function SupplierVietQrSheet({
       }
       const blocked = classifyVietQrBlockedError(error);
       if (blocked !== null) {
+        setVietQrData(null);
         setBlockedKind(blocked);
         return;
       }
@@ -533,7 +538,7 @@ export function SupplierVietQrSheet({
                     variant="outline"
                     className="min-h-11"
                     onClick={() => {
-                      void loadVietQr(payment.id, reexportConfirmed);
+                      void loadVietQr(payment.id, lastLoadReexportRef.current || reexportConfirmed);
                     }}
                     data-testid="supplier-vietqr-retry"
                   >
@@ -671,7 +676,7 @@ export function SupplierVietQrSheet({
       <StepUpDialog
         open={stepUpPending !== null}
         action={stepUpPending?.kind === 'handover' ? t('stepUpHandover') : t('stepUpLoad')}
-        returnFocus={returnFocus}
+        {...(returnFocus === undefined ? {} : { returnFocus })}
         onVerified={async () => {
           const pending = stepUpPending;
           stepUpActiveRef.current = false;
