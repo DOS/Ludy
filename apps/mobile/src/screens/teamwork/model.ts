@@ -18,6 +18,8 @@ import {
   type CachedMyWorkSnapshot,
   type CachedMyWorkTask,
   type CachedMyWorkTodo,
+  type CachedOnboardingSopAlert,
+  type CachedOnboardingSopPack,
   type CachedProjectAlertUrgency,
   type CachedProjectAlertsSnapshot,
   type CachedProjectDeliverableAlert,
@@ -38,6 +40,10 @@ import {
 export type MyWorkApiResult = Awaited<ReturnType<LudyClient['notes']['todos']['myWork']>>;
 export type MyWorkTodoCompleteResult = Awaited<ReturnType<LudyClient['notes']['todos']['complete']>>;
 export type MyWorkTodoRescheduleResult = Awaited<ReturnType<LudyClient['notes']['todos']['reschedule']>>;
+export type MyOnboardingPacksApiResult = Awaited<
+  ReturnType<LudyClient['notes']['onboardingPacks']['myPending']>
+>;
+export type SopAcknowledgeApiResult = Awaited<ReturnType<LudyClient['notes']['sop']['acknowledge']>>;
 export type TodayListApiResult = Awaited<ReturnType<LudyClient['today']['list']>>;
 export type PortfolioOverviewApiResult = Awaited<ReturnType<LudyClient['projects']['portfolioOverview']>>;
 export type PortalLinkListApiResult = Awaited<ReturnType<LudyClient['projects']['portal']['linkList']>>;
@@ -121,7 +127,10 @@ export function countProjectAlerts(
         CachedProjectAlertsSnapshot,
         'todayAlerts' | 'deliverableAlerts' | 'retainerAlerts' | 'overloadAlerts'
       >
-      & { isManagerScoped?: boolean }
+      & {
+        isManagerScoped?: boolean;
+        onboardingSopAlerts?: readonly CachedOnboardingSopAlert[] | undefined;
+      }
     | null
     | undefined,
   options?: { isManagerScoped?: boolean },
@@ -140,7 +149,8 @@ export function countProjectAlerts(
       snapshot.retainerAlerts.length +
       snapshot.overloadAlerts.length
     : 0;
-  return visibleTodayCount + managerOnlyCount;
+  const onboardingCount = snapshot.onboardingSopAlerts?.length ?? 0;
+  return visibleTodayCount + managerOnlyCount + onboardingCount;
 }
 
 const PROJECT_TODAY_ALERT_KEY_MAP: Record<string, MessageKey> = {
@@ -264,6 +274,133 @@ export function computeDueGroup(dueOn: string | null, todayIso: string): MyWorkS
   return normalized <= addLocalDays(todayIso, 7) ? 'next7' : 'later';
 }
 
+export function toCachedOnboardingSopPacks(
+  packs: readonly MyOnboardingPacksApiResult['packs'][number][],
+): CachedOnboardingSopPack[] {
+  return packs.map((pack) => ({
+    assignmentId: pack.assignmentId,
+    packId: pack.packId,
+    title: pack.title,
+    roleLabel: pack.roleLabel,
+    dueOn: pack.dueOn,
+    totalItems: pack.totalItems,
+    requiredItems: pack.requiredItems,
+    acknowledgedCount: pack.acknowledgedCount,
+    requiredAcknowledgedCount: pack.requiredAcknowledgedCount,
+    outdatedCount: pack.outdatedCount,
+    pendingCount: pack.pendingCount,
+    completed: pack.completed,
+    items: pack.items.map((item) => ({
+      noteId: item.noteId,
+      title: item.title,
+      position: item.position,
+      required: item.required,
+      currentRevision: item.currentRevision,
+      acknowledgedRevision: item.acknowledgedRevision,
+      status: item.status,
+    })),
+  }));
+}
+
+export function buildOnboardingSopAlertsFromPacks(
+  packs: readonly CachedOnboardingSopPack[],
+): CachedOnboardingSopAlert[] {
+  const alerts: CachedOnboardingSopAlert[] = [];
+  const seenNoteIds = new Set<string>();
+  for (const pack of packs) {
+    for (const item of pack.items) {
+      if (item.status === 'acknowledged' || seenNoteIds.has(item.noteId)) continue;
+      seenNoteIds.add(item.noteId);
+      alerts.push({
+        id: `sop:${pack.packId}:${item.noteId}`,
+        packId: pack.packId,
+        packTitle: pack.title,
+        roleLabel: pack.roleLabel,
+        noteId: item.noteId,
+        noteTitle: item.title,
+        currentRevision: item.currentRevision,
+        required: item.required,
+        status: item.status,
+        dueOn: pack.dueOn,
+      });
+    }
+  }
+  return alerts;
+}
+
+export function countPendingOnboardingSopItems(
+  packs: readonly CachedOnboardingSopPack[] | undefined,
+): number {
+  if (!packs || packs.length === 0) return 0;
+  return buildOnboardingSopAlertsFromPacks(packs).length;
+}
+
+export function applyOnboardingSopAcknowledgedToPacks(
+  packs: readonly CachedOnboardingSopPack[],
+  noteId: string,
+  revision: number,
+): CachedOnboardingSopPack[] {
+  return packs.map((pack) => {
+    const items = pack.items.map((item) => {
+      if (item.noteId !== noteId) return item;
+      const nextAckRev = Math.max(item.acknowledgedRevision ?? 0, revision);
+      const nextStatus =
+        nextAckRev >= item.currentRevision ? ('acknowledged' as const) : ('outdated' as const);
+      return {
+        ...item,
+        acknowledgedRevision: nextAckRev,
+        status: nextStatus,
+      };
+    });
+    const acknowledgedCount = items.filter((i) => i.status === 'acknowledged').length;
+    const requiredAcknowledgedCount = items.filter(
+      (i) => i.required && i.status === 'acknowledged',
+    ).length;
+    const outdatedCount = items.filter((i) => i.status === 'outdated').length;
+    const pendingCount = items.filter((i) => i.status === 'pending').length;
+    const completed = items.every((i) => !i.required || i.status === 'acknowledged');
+    return {
+      ...pack,
+      items,
+      acknowledgedCount,
+      requiredAcknowledgedCount,
+      outdatedCount,
+      pendingCount,
+      completed,
+    };
+  });
+}
+
+export function applyOnboardingSopAcknowledgedToMyWorkSnapshot(
+  snapshot: CachedMyWorkSnapshot,
+  noteId: string,
+  revision: number,
+): CachedMyWorkSnapshot {
+  if (!snapshot.onboardingPacks) return snapshot;
+  return {
+    ...snapshot,
+    onboardingPacks: applyOnboardingSopAcknowledgedToPacks(
+      snapshot.onboardingPacks,
+      noteId,
+      revision,
+    ),
+  };
+}
+
+export function applyOnboardingSopAcknowledgedToAlertsSnapshot(
+  snapshot: CachedProjectAlertsSnapshot,
+  noteId: string,
+  revision: number,
+): CachedProjectAlertsSnapshot {
+  if (!snapshot.onboardingSopAlerts) return snapshot;
+  return {
+    ...snapshot,
+    onboardingSopAlerts: snapshot.onboardingSopAlerts.filter(
+      (alert) => !(alert.noteId === noteId && revision >= alert.currentRevision),
+    ),
+  };
+}
+
 export function toCachedMyWorkSnapshot(params: {
   serverUrl: string;
   orgId: string;
@@ -272,6 +409,7 @@ export function toCachedMyWorkSnapshot(params: {
   timeZone: string;
   savedAt: number;
   data: MyWorkApiResult;
+  onboardingPacks?: CachedOnboardingSopPack[] | undefined;
 }): Omit<CachedMyWorkSnapshot, 'v'> {
   return {
     serverUrl: params.serverUrl,
@@ -312,6 +450,7 @@ export function toCachedMyWorkSnapshot(params: {
     tasksTruncated: params.data.tasksTruncated,
     projectsAvailable: params.data.projectsAvailable,
     noSeatHint: params.data.noSeatHint,
+    ...(params.onboardingPacks !== undefined ? { onboardingPacks: params.onboardingPacks } : {}),
   };
 }
 
@@ -630,11 +769,65 @@ function projectAlertPriorityScore(project: PortfolioProjectRow): number {
   return score;
 }
 
+export async function loadMyOnboardingPacksFromServer(params: {
+  client: {
+    notes?: {
+      onboardingPacks?: Pick<LudyClient['notes']['onboardingPacks'], 'myPending'>;
+    };
+  };
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<CachedOnboardingSopPack[]>> {
+  const endpoint = params.client.notes?.onboardingPacks?.myPending;
+  if (!endpoint) {
+    return { ok: true, value: [] };
+  }
+  try {
+    const res = await endpoint({});
+    return { ok: true, value: toCachedOnboardingSopPacks(res.packs) };
+  } catch (error) {
+    const kind = classifyTeamworkError(error);
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
+    const { code, message } = readErrorCodeAndStatus(error);
+    return { ok: false, kind, code, message: message || null };
+  }
+}
+
+export async function acknowledgeOnboardingSopOnServer(params: {
+  client: {
+    notes: {
+      sop: Pick<LudyClient['notes']['sop'], 'acknowledge'>;
+    };
+  };
+  noteId: string;
+  revision?: number;
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<SopAcknowledgeApiResult>> {
+  try {
+    const result = await params.client.notes.sop.acknowledge({
+      noteId: params.noteId,
+      ...(params.revision !== undefined ? { revision: params.revision } : {}),
+    });
+    return { ok: true, value: result };
+  } catch (error) {
+    const kind = classifyTeamworkError(error);
+    if (kind === 'auth' || kind === 'mfa') {
+      params.onKernelError?.(error);
+    }
+    const { code, message } = readErrorCodeAndStatus(error);
+    return { ok: false, kind, code, message: message || null };
+  }
+}
+
 export interface ProjectAlertsClient {
   today: Pick<LudyClient['today'], 'list'>;
   projects: {
     portfolioOverview: LudyClient['projects']['portfolioOverview'];
     portal: Pick<LudyClient['projects']['portal'], 'linkList'>;
+  };
+  notes?: {
+    onboardingPacks?: Pick<LudyClient['notes']['onboardingPacks'], 'myPending'>;
   };
 }
 
@@ -657,14 +850,17 @@ export async function loadProjectAlertsFromServer(params: {
     return { ok: false, kind: 'forbidden', code: 'FORBIDDEN', message: null };
   }
 
-  const [todayRes, portfolioRes] = await Promise.allSettled([
+  const onboardingEndpoint = client.notes?.onboardingPacks?.myPending;
+  const [todayRes, portfolioRes, onboardingRes] = await Promise.allSettled([
     client.today.list(),
     client.projects.portfolioOverview({}),
+    onboardingEndpoint ? onboardingEndpoint({}) : Promise.resolve({ packs: [] }),
   ]);
 
   const errors: unknown[] = [];
   if (todayRes.status === 'rejected') errors.push(todayRes.reason);
   if (portfolioRes.status === 'rejected') errors.push(portfolioRes.reason);
+  if (onboardingRes.status === 'rejected') errors.push(onboardingRes.reason);
 
   for (const err of errors) {
     const kind = classifyTeamworkError(err);
@@ -820,6 +1016,24 @@ export async function loadProjectAlertsFromServer(params: {
     }
   }
 
+  let onboardingPartial = false;
+  if (onboardingEndpoint && onboardingRes.status === 'rejected') {
+    const onboardingErrKind = classifyTeamworkError(onboardingRes.reason);
+    if (
+      onboardingErrKind !== 'forbidden' &&
+      onboardingErrKind !== 'module-disabled' &&
+      onboardingErrKind !== 'auth' &&
+      onboardingErrKind !== 'mfa'
+    ) {
+      onboardingPartial = true;
+    }
+  }
+
+  const onboardingSopAlerts =
+    onboardingEndpoint && onboardingRes.status === 'fulfilled'
+      ? buildOnboardingSopAlertsFromPacks(toCachedOnboardingSopPacks(onboardingRes.value.packs))
+      : undefined;
+
   const snapshot = sanitizeProjectAlertsSnapshot({
     serverUrl,
     orgId,
@@ -836,7 +1050,8 @@ export async function loadProjectAlertsFromServer(params: {
     deliverableAlerts,
     retainerAlerts,
     overloadAlerts,
+    ...(onboardingSopAlerts !== undefined ? { onboardingSopAlerts } : {}),
   });
 
-  return { ok: true, value: snapshot, partial: portalPartial };
+  return { ok: true, value: snapshot, partial: portalPartial || onboardingPartial };
 }
