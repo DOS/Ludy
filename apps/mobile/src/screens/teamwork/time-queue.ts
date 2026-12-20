@@ -18,6 +18,7 @@ import {
   PROJECT_TIME_DURATION_MAX,
   PROJECT_TIME_DURATION_MIN,
   PROJECT_TIME_NOTE_MAX,
+  computeElapsedDurationMinutes,
   isTimerNotRunningOrNotFoundError,
   readTimeDomainErrorCode,
   type TimeTrackingClient,
@@ -839,6 +840,10 @@ export function createTeamworkTimeQueue(store: KeyValue): TeamworkTimeQueue {
       return serialize(async () => {
         if (isGuardStale(guard)) return emptyState();
         const current = await loadUnlocked(scope);
+        const target = current.items.find((item) => item.id === opId);
+        if (!target || target.status === 'syncing') {
+          return current;
+        }
         const filtered = current.items.filter((item) => item.id !== opId);
         const persisted = await saveUnlocked(
           scope,
@@ -902,6 +907,14 @@ function isDueForTimeSync(
   if (item.status !== 'pending') return false;
   if (item.nextRetryAt !== null && item.nextRetryAt > nowMs) return false;
   return true;
+}
+
+/**
+ * Truncates >3 fractional second digits in ISO-8601 timestamps (for example Postgres
+ * microseconds) to millisecond precision so Hermes `Date.parse` never returns `NaN`.
+ */
+export function normalizeIsoMillis(iso: string): string {
+  return iso.replace(/(\.\d{3})\d+/, '$1');
 }
 
 /**
@@ -1105,25 +1118,34 @@ export async function flushTeamworkTimeQueue(
           }
 
           if (stopped) {
-            // If the stop was deferred offline (> 60s before server stop time), trim the stopped draft
-            // back to the user's actual offline stop timestamp & duration so offline time never inflates billable hours.
-            const serverEndedMs = stopped.entry.endedAt ? Date.parse(stopped.entry.endedAt) : NaN;
-            const offlineStoppedMs = Date.parse(candidate.stoppedAt);
-            const entryStartedMs = Date.parse(stopped.entry.startedAt);
+            // Recompute the target duration from the authoritative server startedAt to the user's
+            // offline stoppedAt so lost-response startTime recovery (where local startedAt drifted
+            // from server startedAt) and sub-minute boundary crossings never trigger TIME_ENTRY_INVALID_RANGE
+            // or leave an inflated rounded minute on the server entry.
+            const normalizedStartedAt = normalizeIsoMillis(stopped.entry.startedAt);
+            const serverEndedMs = stopped.entry.endedAt
+              ? Date.parse(normalizeIsoMillis(stopped.entry.endedAt))
+              : NaN;
+            const offlineStoppedMs = Date.parse(normalizeIsoMillis(candidate.stoppedAt));
+            const entryStartedMs = Date.parse(normalizedStartedAt);
             const wasDeferredOfflineStop =
               Number.isFinite(serverEndedMs) &&
               Number.isFinite(offlineStoppedMs) &&
-              serverEndedMs - offlineStoppedMs > 60_000;
+              offlineStoppedMs < serverEndedMs;
             const validAdjustRange =
               Number.isFinite(entryStartedMs) &&
               Number.isFinite(offlineStoppedMs) &&
               offlineStoppedMs >= entryStartedMs;
+            const adjustedDuration = validAdjustRange
+              ? computeElapsedDurationMinutes(normalizedStartedAt, offlineStoppedMs)
+              : null;
 
             let finalClamped = stopped.clampedToMax;
             if (
               wasDeferredOfflineStop &&
-              validAdjustRange &&
-              stopped.entry.durationMinutes !== candidate.estimatedMinutes &&
+              adjustedDuration &&
+              !adjustedDuration.clampedToMax &&
+              stopped.entry.durationMinutes !== adjustedDuration.durationMinutes &&
               client.projects.updateTimeEntry
             ) {
               try {
@@ -1131,10 +1153,10 @@ export async function flushTeamworkTimeQueue(
                   projectId: candidate.projectId,
                   entryId: stopped.entry.id,
                   endedAt: candidate.stoppedAt,
-                  durationMinutes: candidate.estimatedMinutes,
+                  durationMinutes: adjustedDuration.durationMinutes,
                   idempotencyKey: candidate.adjustIdempotencyKey,
                 });
-                finalClamped = candidate.estimatedMinutes >= PROJECT_TIME_DURATION_MAX;
+                finalClamped = false;
               } catch (adjustError) {
                 // Server timer is already stopped; retry transient/auth/MFA adjust errors, but do not fail the whole stop on permanent 4xx.
                 const { status: adjustStatus } = readErrorCodeAndStatus(adjustError);

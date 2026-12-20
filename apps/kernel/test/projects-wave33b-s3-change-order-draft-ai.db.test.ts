@@ -660,4 +660,186 @@ suite('Projects Wave 33B Slice 3: Metered @Vy Scope Creep Detector & Change-Orde
     });
     expect(afterCounts).toEqual(beforeCounts);
   }, 60_000);
+
+  it('nets applied Change Order hours and prices groundedSuggestedAmountDelta strictly from billable overrun/unestimated minutes (#10590)', async () => {
+    const owner = await person('owner-10590');
+    const { orgId } = await createOrg(rt, asUser(owner.userId), 'Công ty Dự án 10590');
+
+    const proj = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.project.create', {
+      name: 'Dự án kiểm thử non-billable và phụ lục đã áp dụng',
+      visibility: 'org',
+      billingMode: 'time_and_materials',
+      budgetAmount: '80000000.00',
+      budgetCurrency: 'VND',
+      budgetHours: '20.00',
+    });
+
+    const logDay = vnDateOffsetDays(-1);
+    const estTask = await exec<{ taskId: string }>(orgId, owner.userId, 'projects.task.create', {
+      projectId: proj.projectId,
+      title: 'Tích hợp cổng thanh toán',
+      assigneePositionId: null,
+      estimatedMinutes: 120,
+    });
+    const unestTask = await exec<{ taskId: string }>(orgId, owner.userId, 'projects.task.create', {
+      projectId: proj.projectId,
+      title: 'Khắc phục lỗi nội bộ ngoài dự toán',
+      assigneePositionId: null,
+    });
+
+    // Establish grounded hourly rate (600,000 VND/h) within estimate, plus non-billable rework overrun & unestimated effort.
+    await exec(orgId, owner.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      taskId: estTask.taskId,
+      startedAt: `${logDay}T08:00:00+07:00`,
+      durationMinutes: 120,
+      billable: true,
+      hourlyRate: '600000.00',
+      note: 'Giờ billable trong phạm vi dự toán',
+    });
+    await exec(orgId, owner.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      taskId: estTask.taskId,
+      startedAt: `${logDay}T10:00:00+07:00`,
+      durationMinutes: 180,
+      billable: false,
+      note: 'Làm lại nội bộ không tính phí',
+    });
+    await exec(orgId, owner.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      taskId: unestTask.taskId,
+      startedAt: `${logDay}T13:00:00+07:00`,
+      durationMinutes: 60,
+      billable: false,
+      note: 'Xử lý kỹ thuật nội bộ không tính phí',
+    });
+
+    const nonBillableOnly = await query<ProjectChangeOrderDraftSource>(
+      orgId,
+      owner.userId,
+      'projects.change_order.draft_source',
+      { projectId: proj.projectId, locale: 'vi' },
+    );
+    expect(nonBillableOnly.metrics.groundedHourlyRate).toBe('600000.00');
+    expect(nonBillableOnly.metrics.taskOverrunMinutes).toBe(180);
+    expect(nonBillableOnly.metrics.unestimatedLoggedMinutes).toBe(60);
+    expect(nonBillableOnly.metrics.groundedSuggestedHoursDeltaMinutes).toBe(240);
+    expect(nonBillableOnly.signals.map((s) => s.code)).toEqual([
+      'HOURS_OVERRUN',
+      'UNESTIMATED_SCOPE_TASKS',
+    ]);
+    // Non-billable rework stays visible as scope-effort signals, but MUST NOT generate a billed amount delta.
+    expect(nonBillableOnly.metrics.groundedSuggestedAmountDelta).toBeNull();
+    expect(nonBillableOnly.metrics.groundedMaxAmountDelta).toBeNull();
+
+    // Add 60 min billable overrun on estTask + 60 min billable on unestTask -> 120 billable overrun/unestimated min (2h -> 1,200,000 VND).
+    await exec(orgId, owner.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      taskId: estTask.taskId,
+      startedAt: `${logDay}T14:00:00+07:00`,
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '600000.00',
+      note: 'Phát sinh billable theo yêu cầu khách',
+    });
+    await exec(orgId, owner.userId, 'projects.time.log', {
+      projectId: proj.projectId,
+      taskId: unestTask.taskId,
+      startedAt: `${logDay}T15:00:00+07:00`,
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '600000.00',
+      note: 'Hạng mục bổ sung billable ngoài dự toán',
+    });
+
+    const mixedSource = await query<ProjectChangeOrderDraftSource>(
+      orgId,
+      owner.userId,
+      'projects.change_order.draft_source',
+      { projectId: proj.projectId, locale: 'vi' },
+    );
+    expect(mixedSource.metrics.taskOverrunMinutes).toBe(240);
+    expect(mixedSource.metrics.unestimatedLoggedMinutes).toBe(120);
+    expect(mixedSource.metrics.groundedSuggestedHoursDeltaMinutes).toBe(360);
+    expect(mixedSource.metrics.groundedSuggestedAmountDelta).toBe('1200000.00');
+    expect(mixedSource.metrics.groundedMaxAmountDelta).toBe('1200000.00');
+
+    // Create + approve CO-001 (+60 min): unapplied approved CO does NOT net out yet.
+    const co1 = await exec<ProjectChangeOrderMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.change_order.create',
+      {
+        projectId: proj.projectId,
+        title: 'Phụ lục đợt 1',
+        amountDelta: '600000.00',
+        hoursDeltaMinutes: 60,
+        scheduleDeltaDays: 0,
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.change_order.record_internal_decision', {
+      projectId: proj.projectId,
+      changeOrderId: co1.changeOrder.id,
+      decision: 'approved',
+      approvedVia: 'internal',
+      decidedByName: 'Giám đốc dự án',
+    });
+    const beforeApply = await query<ProjectChangeOrderDraftSource>(
+      orgId,
+      owner.userId,
+      'projects.change_order.draft_source',
+      { projectId: proj.projectId, locale: 'vi' },
+    );
+    expect(beforeApply.metrics.groundedSuggestedHoursDeltaMinutes).toBe(360);
+    expect(beforeApply.metrics.groundedSuggestedAmountDelta).toBe('1200000.00');
+
+    // Apply CO-001 (+60 min): nets 60 min from both suggested hours (360 -> 300) and billable amount basis (120 -> 60 min = 600,000 VND).
+    await exec(orgId, owner.userId, 'projects.change_order.apply', {
+      projectId: proj.projectId,
+      changeOrderId: co1.changeOrder.id,
+    });
+    const afterApply1 = await query<ProjectChangeOrderDraftSource>(
+      orgId,
+      owner.userId,
+      'projects.change_order.draft_source',
+      { projectId: proj.projectId, locale: 'vi' },
+    );
+    expect(afterApply1.metrics.groundedSuggestedHoursDeltaMinutes).toBe(300);
+    expect(afterApply1.metrics.groundedSuggestedAmountDelta).toBe('600000.00');
+    expect(afterApply1.metrics.groundedMaxAmountDelta).toBe('600000.00');
+
+    // Apply CO-002 (+300 min): total applied (360 min) fully covers remaining hours -> 0 suggested hours and null amount delta.
+    const co2 = await exec<ProjectChangeOrderMutateResult>(
+      orgId,
+      owner.userId,
+      'projects.change_order.create',
+      {
+        projectId: proj.projectId,
+        title: 'Phụ lục đợt 2',
+        amountDelta: '600000.00',
+        hoursDeltaMinutes: 300,
+        scheduleDeltaDays: 0,
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.change_order.record_internal_decision', {
+      projectId: proj.projectId,
+      changeOrderId: co2.changeOrder.id,
+      decision: 'approved',
+      approvedVia: 'internal',
+      decidedByName: 'Giám đốc dự án',
+    });
+    await exec(orgId, owner.userId, 'projects.change_order.apply', {
+      projectId: proj.projectId,
+      changeOrderId: co2.changeOrder.id,
+    });
+    const afterApply2 = await query<ProjectChangeOrderDraftSource>(
+      orgId,
+      owner.userId,
+      'projects.change_order.draft_source',
+      { projectId: proj.projectId, locale: 'vi' },
+    );
+    expect(afterApply2.metrics.groundedSuggestedHoursDeltaMinutes).toBe(0);
+    expect(afterApply2.metrics.groundedSuggestedAmountDelta).toBeNull();
+    expect(afterApply2.metrics.groundedMaxAmountDelta).toBeNull();
+  }, 60_000);
 });

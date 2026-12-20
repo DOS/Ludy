@@ -411,6 +411,12 @@ export function buildDeterministicProjectChangeOrderDraft(
         ? `Ước tính điều chỉnh ngân sách theo đơn giá giờ tính phí hiện hữu (${rateStr}/giờ): ${amountDeltaStr}.`
         : `Estimated budget adjustment using existing billable rate (${rateStr}/hour): ${amountDeltaStr}.`,
     );
+  } else if (metrics.groundedHourlyRate !== null) {
+    descParts.push(
+      locale === 'vi'
+        ? 'Chưa ghi nhận giờ tính phí vượt mức mới sau khi khấu trừ các phụ lục đã áp dụng, nên để trống phần điều chỉnh ngân sách để quản lý tự cân nhắc.'
+        : 'No additional billable overrun hours remain after applied change orders, so the amount delta is left blank for manager review.',
+    );
   } else {
     descParts.push(
       locale === 'vi'
