@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { LocalAudioFileEntry, LocalAudioFilePort } from '../src/platform/audio-recorder.ts';
 import { CONSENT_NOTICE_VERSION } from '../src/screens/meetings/recording-model.ts';
 import {
@@ -384,9 +384,14 @@ describe('iOS APFS NFD/NFC normalization and encoded path traversal hardening (#
     expect(deleted).toEqual([]);
 
     // Same cross-normalization protection in createDroppedFileCleaner.
+    let droppedSnapshotDone = false;
     const droppedDeleted: string[] = [];
     const clean = createDroppedFileCleaner({
-      snapshot: () => store.snapshot(),
+      snapshot: async () => {
+        const snap = await store.snapshot();
+        droppedSnapshotDone = true;
+        return snap;
+      },
       deleteFile: async (uri) => void droppedDeleted.push(uri),
       heldUris: () => [uriOf('Họp-khác.m4a'.normalize('NFC'))],
     });
@@ -394,7 +399,10 @@ describe('iOS APFS NFD/NFC normalization and encoded path traversal hardening (#
       entry(3, { status: 'uploaded', uri: uriOf(nfdName) }),
       entry(4, { status: 'uploaded', uri: uriOf('Họp-khác.m4a'.normalize('NFD')) }),
     ]);
-    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    await vi.waitFor(() => {
+      expect(droppedSnapshotDone).toBe(true);
+    });
+    await Promise.resolve();
     expect(droppedDeleted).toEqual([]);
   });
 
@@ -520,10 +528,47 @@ describe('error isolation for onChanged, deleteMemoryBytes, and log (#10717)', (
     shouldFail = false;
     await expect(sweeper.run()).resolves.toEqual({ skipped: false, expired: 0, orphansDeleted: 0 });
   });
+
+  it('fails closed when isBusy() throws and still announces already-expired entries', async () => {
+    const other: MeetingRecordingScope = {
+      ...SCOPE,
+      orgId: '22222222-2222-4222-8222-222222222222',
+      orgSlug: 'other-org',
+    };
+    const store = createMeetingRecordingQueueStore(memoryStore(), { now: () => NOW });
+    await store.sweepState(NOW - 60 * DAY);
+    await store.save(SCOPE, [entry(1, { status: 'failed', updatedAt: NOW - 10 * DAY })]);
+    await store.save(other, [entry(2, { status: 'failed', updatedAt: NOW - 10 * DAY })]);
+    const { port, deleted } = fakePort([]);
+    let busyCalls = 0;
+    let changedCalls = 0;
+    const sweeper = createRecordingSweeper({
+      store,
+      port,
+      isBusy: () => {
+        busyCalls += 1;
+        if (busyCalls >= 3) throw new Error('busy check threw');
+        return false;
+      },
+      heldUris: () => [],
+      onChanged: () => {
+        changedCalls += 1;
+      },
+      now: () => NOW,
+    });
+
+    const res = await sweeper.run();
+    expect(res).toEqual({ skipped: true, expired: 1, orphansDeleted: 0 });
+    expect(changedCalls).toBe(1);
+    expect(deleted).toEqual([]);
+    expect((await store.load(other)).map((item) => item.id)).toEqual(['rec-2']);
+  });
 });
 
 describe('createDroppedFileCleaner, deleteExpiredFiles, and malformed listFiles hardening (#10717)', () => {
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 30));
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
 
   it('short-circuits createDroppedFileCleaner before snapshot() on empty or malformed input', async () => {
     let snapshotCalls = 0;
@@ -540,7 +585,7 @@ describe('createDroppedFileCleaner, deleteExpiredFiles, and malformed listFiles 
     clean(null as unknown as readonly QueuedMeetingRecording[]);
     clean(undefined as unknown as readonly QueuedMeetingRecording[]);
     clean([null as unknown as QueuedMeetingRecording, { uri: 42 } as unknown as QueuedMeetingRecording]);
-    await settle();
+    await flushMicrotasks();
 
     expect(snapshotCalls).toBe(0);
     expect(deleted).toEqual([]);
@@ -564,8 +609,9 @@ describe('createDroppedFileCleaner, deleteExpiredFiles, and malformed listFiles 
       entry(4, { status: 'uploaded', uri: uriOf('unique.m4a') }),
       entry(5, { status: 'uploaded', uri: uriOf('unique.m4a') }),
     ]);
-    await settle();
-    expect(deleted).toEqual([uriOf(nfcName), uriOf('unique.m4a')]);
+    await vi.waitFor(() => {
+      expect(deleted).toEqual([uriOf(nfcName), uriOf('unique.m4a')]);
+    });
 
     // Also tolerates heldUris() returning null.
     const deleted2: string[] = [];
@@ -575,8 +621,9 @@ describe('createDroppedFileCleaner, deleteExpiredFiles, and malformed listFiles 
       heldUris: () => null as unknown as readonly string[],
     });
     clean2([entry(6, { status: 'uploaded', uri: uriOf('single.m4a') })]);
-    await settle();
-    expect(deleted2).toEqual([uriOf('single.m4a')]);
+    await vi.waitFor(() => {
+      expect(deleted2).toEqual([uriOf('single.m4a')]);
+    });
   });
 
   it('deduplicates expired URIs by normalized key in deleteExpiredFiles', async () => {

@@ -138,9 +138,10 @@ export function createDroppedFileCleaner(deps: {
     if (candidates.length === 0) return;
     void (async () => {
       if (deps.isBusy?.()) return;
+      const heldBeforeSnapshot = collectHeldKeys(deps.heldUris);
       const snapshot = await deps.snapshot();
       if (!snapshot?.readable) return;
-      const named = new Set<string>();
+      const named = new Set<string>(heldBeforeSnapshot);
       if (Array.isArray(snapshot.names)) {
         for (const name of snapshot.names) {
           const key = normalizedFileKey(name);
@@ -228,8 +229,17 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
       const result: RecordingSweepResult = { skipped: false, expired: 0, orphansDeleted: 0 };
       if (running) return { ...result, skipped: true };
       running = true;
+      let busyCheckFailed = false;
+      const safeIsBusy = (): boolean => {
+        try {
+          return Boolean(deps.isBusy());
+        } catch {
+          busyCheckFailed = true;
+          return true;
+        }
+      };
       try {
-        if (deps.isBusy()) return { ...result, skipped: true };
+        if (safeIsBusy()) return { ...result, skipped: true };
         const rawNow = now();
         if (!isPlausibleClockMs(rawNow)) {
           safeLog('recording sweep skipped: clock time is not plausible');
@@ -267,7 +277,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         };
         const deleteExpiredFiles = async (options: { stopIfBusy: boolean }): Promise<void> => {
           if (expiredEntries.length === 0) return;
-          if (options.stopIfBusy && deps.isBusy()) return;
+          if (options.stopIfBusy && safeIsBusy()) return;
           const heldBeforeSnapshot = collectHeldKeys(deps.heldUris);
           // One look at the whole queue for all of them: a file any entry of any account still names stays, and so does every file when the queue cannot be read to tell.
           const after = await deps.store.snapshot();
@@ -297,16 +307,16 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
             const key = normalizedFileKey(item.uri);
             if (!key || seenKeys.has(key) || stillNamed.has(key)) continue;
             seenKeys.add(key);
-            if (options.stopIfBusy && deps.isBusy()) break;
+            if (options.stopIfBusy && safeIsBusy()) break;
             if (collectHeldKeys(deps.heldUris).has(key)) continue;
             await removeFile(item.uri);
           }
         };
         if (!longGap) {
           for (const scope of scopes) {
-            if (deps.isBusy()) {
+            if (safeIsBusy()) {
               announceExpired();
-              await deleteExpiredFiles({ stopIfBusy: false });
+              if (!busyCheckFailed) await deleteExpiredFiles({ stopIfBusy: false });
               return { ...result, skipped: true };
             }
             expiredEntries.push(...(await expireScope(scope, epoch, runNow)));
@@ -325,13 +335,14 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         }
         announceExpired();
         await deps.store.recordSweep(runNow);
+        // Stop deleting expired files if a recording or upload started in the meantime: any leftover file waits safely for the orphan sweep.
         await deleteExpiredFiles({ stopIfBusy: true });
 
         const port = deps.port;
         if (!port?.listFiles || !port.deleteFile) return result;
         // The same gap makes every file look old: no file is judged on that run either.
         if (longGap) return result;
-        if (deps.isBusy()) return result;
+        if (safeIsBusy()) return result;
         // The files are listed FIRST, then the queue and the held recording are read: an entry saved while the sweep runs (a held recording saved again, a recording just made)
         // is then always seen as named, never as an orphan.
         const rawFiles = await port.listFiles();
@@ -347,7 +358,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         const named = collectHeldKeys(deps.heldUris);
         const snapshot = await deps.store.snapshot();
         // An entry that cannot be read (or was found unreadable not long ago) may still name a file: judge no file this time, the next start asks again.
-        if (!snapshot?.readable) return result;
+        if (!snapshot?.readable || !Array.isArray(snapshot.scopes)) return result;
         // No account has any entry, and recording files are there: a lost queue looks like this, and so does a queue that was never written. Nothing is judged.
         if (snapshot.scopes.length === 0 && files.length > 0) {
           safeLog('recording file sweep skipped: files are there and the queue names none');
@@ -360,16 +371,14 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
             if (key) named.add(key);
           }
         }
-        if (Array.isArray(snapshot.scopes)) {
-          for (const scopeEntry of snapshot.scopes) {
-            if (!scopeEntry || !Array.isArray(scopeEntry.items)) continue;
-            for (const item of scopeEntry.items) {
-              if (!item || typeof item.uri !== 'string' || !item.uri) continue;
-              const key = normalizedFileKey(item.uri);
-              if (!key) continue;
-              named.add(key);
-              if (item.status !== 'uploaded') waiting.add(key);
-            }
+        for (const scopeEntry of snapshot.scopes) {
+          if (!scopeEntry || !Array.isArray(scopeEntry.items)) continue;
+          for (const item of scopeEntry.items) {
+            if (!item || typeof item.uri !== 'string' || !item.uri) continue;
+            const key = normalizedFileKey(item.uri);
+            if (!key) continue;
+            named.add(key);
+            if (item.status !== 'uploaded') waiting.add(key);
           }
         }
         // A listing that shows none of the files the queue is waiting to upload is a listing in another form than the one the recorder stored, or a folder that is not the recorder's:
@@ -381,7 +390,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
         }
         const deletedOrphans = new Set<string>();
         for (const file of files) {
-          if (deps.isBusy()) break;
+          if (safeIsBusy()) break;
           const at = file.modifiedMs;
           // Unknown (null, not a number, or a value too small to be milliseconds: seconds or garbage), or ahead of the clock (the clock is wrong now): never judged. Inside the grace period: kept.
           if (at === null || !isPlausibleClockMs(at) || at - runNow > FUTURE_SLACK_MS) continue;
@@ -392,7 +401,7 @@ export function createRecordingSweeper(deps: RecordingSweepDeps): RecordingSweep
           if (!key || named.has(key) || deletedOrphans.has(dedupeKey)) continue;
           // Re-check held URIs and busy state immediately before deletion to close TOCTOU races across snapshot() or prior deleteFile() awaits.
           if (collectHeldKeys(deps.heldUris).has(key)) continue;
-          if (deps.isBusy()) break;
+          if (safeIsBusy()) break;
           if (await removeFile(file.uri)) {
             deletedOrphans.add(dedupeKey);
             result.orphansDeleted += 1;
