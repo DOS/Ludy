@@ -60,7 +60,7 @@ function setOwnProp(target: Record<string, unknown>, key: string, value: unknown
 
 function sanitizeFailureMap(failures: ImportClaimFailureMap | null | undefined): Record<string, unknown> {
   const next: Record<string, unknown> = {};
-  if (!failures || typeof failures !== 'object') return next;
+  if (!failures || typeof failures !== 'object' || Array.isArray(failures)) return next;
   for (const key of Object.keys(failures)) {
     const cleanKey = canonicalizeId(key);
     if (!isSafeMapKey(cleanKey)) continue;

@@ -431,8 +431,11 @@ describe('meeting-integrations-workbench hardening (#10823)', () => {
     describe('copyIntegrationText DOM fallback resilience', () => {
       let savedNavigator: PropertyDescriptor | undefined;
       let savedDocument: PropertyDescriptor | undefined;
+      let patchedGlobals = false;
 
       afterEach(() => {
+        if (!patchedGlobals) return;
+        patchedGlobals = false;
         if (savedNavigator) {
           Object.defineProperty(globalThis, 'navigator', savedNavigator);
         } else {
@@ -472,6 +475,7 @@ describe('meeting-integrations-workbench hardening (#10823)', () => {
       it('calls setSelectionRange, cleans up textarea via parentNode, tolerates detached textarea, and wraps prevActive.focus({ preventScroll: true }) in try/catch', async () => {
         savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
         savedDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+        patchedGlobals = true;
 
         Object.defineProperty(globalThis, 'navigator', {
           configurable: true,
