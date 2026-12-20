@@ -171,7 +171,7 @@ function makeTaskDetailClient(overrides?: Partial<{
             revision: 4,
             tainted: false,
             checkedOut: false,
-          } as Awaited<ReturnType<TaskDetailClient['tasks']['get']>>['task'],
+          } as unknown as Awaited<ReturnType<TaskDetailClient['tasks']['get']>>['task'],
           comments: [],
           proposal: null,
         })),
@@ -769,7 +769,7 @@ describe('task-photo-uploader HTTP headers, SHA-256 reconciliation, single-fligh
     const queue = createTeamworkPhotoQueue(store);
     let nowMs = 1_700_000_000_000;
     let postCount = 0;
-    let releaseFirstPost: (() => void) | null = null;
+    let releaseFirstPost: () => void = () => undefined;
     let mode: 'hold' | 'fail503' | 'succeed' = 'hold';
     const sha = await computeBytesSha256Hex(nodeCrypto, JPEG_BYTES);
 
@@ -831,7 +831,7 @@ describe('task-photo-uploader HTTP headers, SHA-256 reconciliation, single-fligh
     await new Promise((r) => setTimeout(r, 10));
     expect(postCount).toBe(1);
     mode = 'fail503';
-    releaseFirstPost?.();
+    releaseFirstPost();
     const [r1, r2] = await Promise.all([d1, d2]);
     expect(postCount).toBe(1);
     expect(r1.items[0]?.attempts).toBe(1);

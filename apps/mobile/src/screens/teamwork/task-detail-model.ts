@@ -22,7 +22,6 @@ export const TASK_DETAIL_CHECKLIST_MAX_STEPS = 50;
 export const TASK_DETAIL_CHECKLIST_STEP_MAX_LEN = 300;
 export const MAX_TASK_DETAIL_ATTACHMENTS = 50;
 
-export type TaskDetailApiResult = Awaited<ReturnType<LudyClient['tasks']['get']>>;
 export type TaskUpdateApiResult = Awaited<ReturnType<LudyClient['tasks']['update']>>;
 export type TaskAttachmentsListApiResult = Awaited<
   ReturnType<LudyClient['projects']['task']['attachmentsList']>
@@ -419,35 +418,6 @@ export async function loadTaskDetailFromServer(params: {
       fromOfflineCache: false,
     },
   };
-}
-
-export async function loadTaskAttachmentsFromServer(params: {
-  client: Pick<TaskDetailClient, 'projects'>;
-  role: string | null | undefined;
-  projectId: string;
-  taskId: string;
-  onKernelError?: (error: unknown) => void;
-}): Promise<
-  TeamworkActionOutcome<{ projectTaskId: string; attachments: TaskAttachmentItem[] }>
-> {
-  if (!canUseTeamwork(params.role)) {
-    return { ok: false, kind: 'forbidden', code: 'FORBIDDEN', message: null };
-  }
-  try {
-    const res = await params.client.projects.task.attachmentsList({
-      projectId: params.projectId,
-      taskId: params.taskId,
-    });
-    return {
-      ok: true,
-      value: {
-        projectTaskId: res.projectTaskId,
-        attachments: mapAttachmentList(res),
-      },
-    };
-  } catch (error) {
-    return normalizeTaskDetailRpcError(error, params.onKernelError ? { onKernelError: params.onKernelError } : undefined);
-  }
 }
 
 export async function updateTaskChecklistOnServer(params: {
