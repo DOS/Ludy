@@ -198,12 +198,14 @@ export function filterMinutesTemplates<T extends Pick<MinutesTemplateView, 'name
     if (status === 'active' && isArchived) return false;
     if (status === 'archived' && !isArchived) return false;
     if (words.length === 0) return true;
-    const sections = Array.isArray(tpl.sections) ? tpl.sections : [];
-    const sectionText = sections
-      .map((s) => (s && typeof s === 'object' && typeof s.title === 'string' ? sanitizeForSearch(s.title) : ''))
-      .filter((s) => s !== '')
-      .join(' ');
-    const hay = `${sanitizeForSearch(tpl.name)} ${sectionText}`;
+    const sections: readonly MinutesTemplateView['sections'][number][] = Array.isArray(tpl.sections) ? tpl.sections : [];
+    const sectionParts: string[] = [];
+    for (const section of sections) {
+      if (!section || typeof section !== 'object' || typeof section.title !== 'string') continue;
+      const cleaned = sanitizeForSearch(section.title);
+      if (cleaned !== '') sectionParts.push(cleaned);
+    }
+    const hay = `${sanitizeForSearch(tpl.name)} ${sectionParts.join(' ')}`;
     return words.every((w) => hay.includes(w));
   });
 }
