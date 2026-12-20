@@ -253,6 +253,10 @@ const TODAY_KEY_TEMPLATES: Record<string, { vi: string; en: string }> = {
     vi: '{count} đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
     en: '{count} change order(s) have been awaiting client approval for over 3 days',
   },
+  'projects.esignUnsignedOverdue': {
+    vi: '{count} hồ sơ eSign dự án đã gửi quá 3 ngày chưa hoàn tất ký',
+    en: '{count} project eSign envelope(s) have been awaiting signature for over 3 days',
+  },
   'projects.more': {
     vi: '{count} việc dự án khác cần bạn xem',
     en: '{count} more project task(s) need your attention',

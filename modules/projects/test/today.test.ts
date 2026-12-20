@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { TODAY_ITEMS_MAX, todayCoworkerKey, zTodayItems } from '@ludy/kernel-contract';
 import {
   CHANGE_ORDER_PENDING_CLIENT_STALE_DAYS,
+  ESIGN_UNSIGNED_OVERDUE_DAYS,
   EXPENSE_MISSING_VOUCHER_STALE_DAYS,
   MANAGER_ONLY_PROJECT_TODAY_KEYS,
   projectsTodayItemsOf,
@@ -13,6 +14,7 @@ import {
   TIMESHEET_PENDING_APPROVAL_STALE_DAYS,
   type ProjectTodayBudgetRow,
   type ProjectTodayChangeOrderRow,
+  type ProjectTodayEsignRow,
   type ProjectTodayExpenseRow,
   type ProjectTodayPortalDocRequestRow,
   type ProjectTodayProfitabilityRow,
@@ -996,5 +998,90 @@ describe('projects.today pure projection (#2596)', () => {
       profitabilityRows: [profRow({ projectId: PROJECT_ID, ownerUserId: ME, marginHealth: 'thin' })],
     });
     expect(viewerThinItems).toEqual([]);
+  });
+
+  it('emits manager-only projects.esignUnsignedOverdue alert for sent/in_progress envelopes older than 3 days (Wave 34A Slice 2, #10676)', () => {
+    expect(MANAGER_ONLY_PROJECT_TODAY_KEYS.has('projects.esignUnsignedOverdue')).toBe(true);
+    const DAY_MS = 86_400_000;
+    expect(ESIGN_UNSIGNED_OVERDUE_DAYS).toBe(3);
+    const staleDate = new Date(NOW.getTime() - (ESIGN_UNSIGNED_OVERDUE_DAYS * DAY_MS + 60_000)).toISOString();
+    const exactBoundaryDate = new Date(NOW.getTime() - ESIGN_UNSIGNED_OVERDUE_DAYS * DAY_MS).toISOString();
+    const recentDate = new Date(NOW.getTime() - 2 * DAY_MS).toISOString();
+
+    const esRow = (over: Partial<ProjectTodayEsignRow> = {}): ProjectTodayEsignRow => ({
+      envelopeId: taskId(901),
+      projectId: PROJECT_ID,
+      ownerUserId: ME,
+      status: 'sent',
+      sentAt: staleDate,
+      updatedAt: recentDate,
+      ...over,
+    });
+
+    // Single project -> links to /projects/:id, uses sentAt (falls back to updatedAt), ignores <= 3d boundary, deduplicates envelopeId
+    const singleItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      esignUnsignedRows: [
+        esRow({ envelopeId: taskId(901), status: 'sent', sentAt: staleDate }),
+        esRow({ envelopeId: taskId(901), status: 'sent', sentAt: staleDate }),
+        esRow({ envelopeId: taskId(902), status: 'in_progress', sentAt: null, updatedAt: staleDate }),
+        esRow({ envelopeId: taskId(903), status: 'sent', sentAt: exactBoundaryDate }),
+        esRow({ envelopeId: taskId(904), status: 'in_progress', sentAt: recentDate }),
+      ],
+    });
+    expect(zTodayItems.safeParse(singleItems).success).toBe(true);
+    expect(singleItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'esign-unsigned-overdue',
+        title: { key: 'projects.esignUnsignedOverdue', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: `/projects/${PROJECT_ID}`,
+      },
+    ]);
+
+    // Multi-project visible to admin -> links to /projects?view=portfolio with strictly numeric params
+    const adminMultiItems = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      esignUnsignedRows: [
+        esRow({ envelopeId: taskId(905), projectId: PROJECT_ID, ownerUserId: ME }),
+        esRow({ envelopeId: taskId(906), projectId: PROJECT_2, ownerUserId: OTHER, status: 'in_progress' }),
+      ],
+    });
+    expect(zTodayItems.safeParse(adminMultiItems).success).toBe(true);
+    expect(adminMultiItems).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'esign-unsigned-overdue',
+        title: { key: 'projects.esignUnsignedOverdue', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?view=portfolio',
+      },
+    ]);
+
+    // Non-owning member and viewer receive ZERO alerts
+    const ordinaryMemberItems = projectsTodayItemsOf([], {
+      userId: OTHER,
+      role: 'member',
+      now: NOW,
+      esignUnsignedRows: [esRow({ envelopeId: taskId(907), ownerUserId: ME })],
+    });
+    expect(ordinaryMemberItems).toEqual([]);
+
+    const viewerItems = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'viewer',
+      now: NOW,
+      esignUnsignedRows: [esRow({ envelopeId: taskId(908), ownerUserId: ME })],
+    });
+    expect(viewerItems).toEqual([]);
   });
 });
