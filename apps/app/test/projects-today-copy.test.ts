@@ -22,6 +22,7 @@ const TITLES: Array<{ key: string; params: Record<string, string | number> }> = 
   { key: 'projects.costBudgetWarning', params: { pct: 85 } },
   { key: 'projects.costBudgetExceeded', params: { pct: 100 } },
   { key: 'projects.marginNegative', params: { pct: 120 } },
+  { key: 'projects.marginThin', params: { count: 2 } },
   { key: 'projects.okrSlippingProjects', params: { count: 2 } },
   { key: 'projects.milestonePendingAcceptance', params: { count: 2 } },
   { key: 'projects.milestoneBillingOverdue', params: { count: 3 } },
@@ -185,6 +186,15 @@ describe('the Projects items of Home, in words (#2596)', () => {
     );
     expect(viSay('today.items.projects.changeOrdersPendingClient', { count: 2 })).toBe(
       '2 đề nghị phát sinh đã gửi khách hàng quá 3 ngày chưa phản hồi',
+    );
+    expect(enSay('today.items.projects.marginThin', { count: 1 })).toBe(
+      '1 active project has a thin profit margin under 20%',
+    );
+    expect(enSay('today.items.projects.marginThin', { count: 3 })).toBe(
+      '3 active projects have a thin profit margin under 20%',
+    );
+    expect(viSay('today.items.projects.marginThin', { count: 2 })).toBe(
+      '2 dự án đang triển khai có biên lợi nhuận mỏng dưới 20% cần rà soát',
     );
   });
 });
