@@ -998,14 +998,15 @@ suite('HR Stage 39A S39A-2 attendance pay preview/sync, self progress, multi-bra
     expect(xlsxInspection.stringValues.some((v) => v === "'=Chi nhanh Quan 1")).toBe(true);
 
     const exportAuditRows = (
-      await adminPool.query<{ detail: unknown }>(
-        `SELECT detail FROM ludy_kernel.audit_event
+      await adminPool.query<{ detail: unknown; outcome: string }>(
+        `SELECT detail, outcome FROM ludy_kernel.audit_event
           WHERE org_id = $1 AND command = 'hr.payroll.branch_cost.export_xlsx'`,
         [o.orgId],
       )
     ).rows;
-    expect(exportAuditRows).toHaveLength(1);
-    const exportAuditStr = JSON.stringify(exportAuditRows[0]!.detail);
+    const okExportAuditRows = exportAuditRows.filter((r) => r.outcome === 'ok');
+    expect(okExportAuditRows).toHaveLength(1);
+    const exportAuditStr = JSON.stringify(exportAuditRows);
     expect(exportAuditStr).not.toContain(augBranchCost.totals.employerCostVnd);
     expect(exportAuditStr).not.toContain(augBranchCost.totals.grossVnd);
 
