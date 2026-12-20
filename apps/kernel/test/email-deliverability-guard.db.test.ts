@@ -8,7 +8,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type QueuedMailBegin } from '@ludy/kernel';
 import type {
   EmailApiGuardEvaluateResult,
   EmailApiGuardResumeResult,
@@ -19,6 +19,7 @@ import type {
 } from '@ludy/kernel-contract';
 import { CredentialVault, parseVaultKey, Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { EMAIL_DKIM_PROVIDER, configureEmail, emailCommands, emailQueries, newDomainMaterial } from '@ludy/mod-email';
+import { processMailEvent } from '../src/mail-events.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -73,13 +74,27 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
     );
   }
 
+  async function seedQueuedMail(opts: { stream: 'marketing' | 'transactional'; source: string }): Promise<string> {
+    const rows = await admin<{ id: string }>(
+      `INSERT INTO ludy_kernel.mail_message (
+         org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at
+       )
+       VALUES ($1, $2, $3, $4, $5, ludy_kernel.mail_address_hash($5), 'Test', '{}'::jsonb, $6, 'queued', now() - interval '1 minute')
+       RETURNING id`,
+      [orgId, opts.stream, opts.source, opts.source, `user-${randomUUID().slice(0, 8)}@example.test`, `<${randomUUID()}@acme.test>`],
+    );
+    return rows[0]!.id;
+  }
+
   async function seedMail(opts: {
     stream: 'marketing' | 'transactional';
     source: string;
     status: 'sent' | 'delivered' | 'bounced' | 'complained';
     sentAt?: Date;
+    providerMessageId?: string;
   }): Promise<string> {
     const sentAt = opts.sentAt ?? new Date(Date.now() - 60_000);
+    const providerMessageId = opts.providerMessageId ?? `prov-${randomUUID()}`;
     const rows = await admin<{ id: string }>(
       `INSERT INTO ludy_kernel.mail_message (
          org_id, stream, source, template_key, to_address, to_hash, subject, payload, message_id_header, status, created_at
@@ -91,8 +106,8 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
     const id = rows[0]!.id;
     await admin(`UPDATE ludy_kernel.mail_message SET status = 'sending' WHERE org_id = $1 AND id = $2`, [orgId, id]);
     await admin(
-      `UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = $3, provider_message_id = $4 WHERE org_id = $1 AND id = $2`,
-      [orgId, id, sentAt, `prov-${randomUUID()}`],
+      `UPDATE ludy_kernel.mail_message SET status = 'sent', sent_at = $3, provider = 'ses', provider_message_id = $4 WHERE org_id = $1 AND id = $2`,
+      [orgId, id, sentAt, providerMessageId],
     );
     if (opts.status !== 'sent') {
       await admin(`UPDATE ludy_kernel.mail_message SET status = $3 WHERE org_id = $1 AND id = $2`, [orgId, id, opts.status]);
@@ -279,11 +294,6 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
       reason: null,
     });
 
-    // Adding the 100th External API send crosses the minimum volume floor (6/100 = 6% > 5%) -> triggers auto-pause.
-    const hundredthId = await seedMail({ stream: 'transactional', source: 'email.api_v1', status: 'delivered' });
-    apiIds.push(hundredthId);
-    await seedMailEvent(hundredthId, 'delivered');
-
     // Seed 2 Marketing sends (1 delivered, 1 soft bounce) to verify split stream health.
     const mkt1 = await seedMail({ stream: 'marketing', source: 'email.campaign', status: 'delivered' });
     const mkt2 = await seedMail({ stream: 'marketing', source: 'email.campaign', status: 'sent' });
@@ -295,6 +305,55 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
       api.execute('email.api_guard.resume', {}, { actor: asUser(ownerId), orgId }),
     ).rejects.toMatchObject({ code: 'API_GUARD_NOT_PAUSED', status: 409 });
 
+    // Seed an already-queued External API message and a non-API transactional message BEFORE the guard trips.
+    const queuedApiId = await seedQueuedMail({ stream: 'transactional', source: 'email.api_v1' });
+    const queuedInternalId = await seedQueuedMail({ stream: 'transactional', source: 'sign.otp' });
+
+    // Adding the 100th External API send and processing its delivered webhook crosses the 100-message volume floor
+    // (6/100 = 6% >= 5%) and automatically triggers email.api_guard.evaluate via processMailEvent.
+    const hundredthProvId = `prov-100-${randomUUID()}`;
+    const hundredthId = await seedMail({
+      stream: 'transactional',
+      source: 'email.api_v1',
+      status: 'sent',
+      providerMessageId: hundredthProvId,
+    });
+    apiIds.push(hundredthId);
+    const evResult = await processMailEvent(
+      { runtime: worker, workerDb },
+      {
+        provider: 'ses',
+        providerEventId: `evt-100-${randomUUID()}`,
+        providerMessageId: hundredthProvId,
+        kind: 'delivered',
+        occurredAt: new Date(Date.now() - 10_000).toISOString(),
+        detail: {},
+      },
+    );
+    expect(evResult).toMatchObject({ recorded: true, status: 'delivered' });
+
+    // Already-queued External API mail is held by BOTH mail_queued_due and kernel.mail.queue.begin while paused,
+    // while non-API transactional mail stays eligible for dequeue.
+    const dueWhilePaused = await workerPool.query<{ message_id: string }>(
+      'SELECT message_id FROM ludy_kernel.mail_queued_due(100, 600, true)',
+    );
+    const dueIdsPaused = dueWhilePaused.rows.map((r) => r.message_id);
+    expect(dueIdsPaused).not.toContain(queuedApiId);
+    expect(dueIdsPaused).toContain(queuedInternalId);
+
+    const beginWhilePaused = await worker.execute<QueuedMailBegin>(
+      'kernel.mail.queue.begin',
+      { messageId: queuedApiId, provider: 'ses', safety: 'idempotent' },
+      { actor: { type: 'system', component: 'kernel.mail' }, orgId },
+    );
+    expect(beginWhilePaused).toEqual({ action: 'none', reason: 'API_GUARD_PAUSED' });
+    const heldRows = await admin<{ status: string }>(
+      `SELECT status FROM ludy_kernel.mail_message WHERE org_id = $1 AND id = $2`,
+      [orgId, queuedApiId],
+    );
+    expect(heldRows).toEqual([{ status: 'queued' }]);
+
+    // Subsequent evaluate call is idempotent while already paused.
     const pauseEval = await worker.execute<EmailApiGuardEvaluateResult>(
       'email.api_guard.evaluate',
       { messageId: apiIds[0]!, kind: 'bounce_hard' },
@@ -303,7 +362,7 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
     expect(pauseEval).toEqual({
       evaluated: true,
       paused: true,
-      newlyPaused: true,
+      newlyPaused: false,
       reason: 'hard_bounce_rate',
     });
 
@@ -382,5 +441,17 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
       hardBounced: 0,
     });
     expect(healthResumed.apiV1.resumedAt).toBeTruthy();
+
+    // Once resumed by an authorized human owner, the held External API message becomes eligible again.
+    const dueAfterResume = await workerPool.query<{ message_id: string }>(
+      'SELECT message_id FROM ludy_kernel.mail_queued_due(100, 600, true)',
+    );
+    expect(dueAfterResume.rows.map((r) => r.message_id)).toContain(queuedApiId);
+    const beginAfterResume = await worker.execute<QueuedMailBegin>(
+      'kernel.mail.queue.begin',
+      { messageId: queuedApiId, provider: 'ses', safety: 'idempotent' },
+      { actor: { type: 'system', component: 'kernel.mail' }, orgId },
+    );
+    expect(beginAfterResume).toMatchObject({ action: 'send', source: 'email.api_v1', attempt: 1 });
   });
 });

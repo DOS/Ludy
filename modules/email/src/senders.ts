@@ -443,7 +443,6 @@ export const emailApiGuardEvaluate = defineCommand({
       .selectFrom('ludy_email.marketing_setting')
       .select(['api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at'])
       .where('org_id', '=', ctx.orgId)
-      .forUpdate()
       .executeTakeFirst();
     if (setting?.api_guard_paused_at) {
       return {
@@ -458,14 +457,6 @@ export const emailApiGuardEvaluate = defineCommand({
     const resumedAt = setting?.api_guard_resumed_at ?? null;
     const windowStart = resumedAt && resumedAt.getTime() > sevenDaysAgo.getTime() ? resumedAt : sevenDaysAgo;
 
-    const { rows: sentRows } = await sql<{ sent_cnt: string }>`
-      SELECT pg_catalog.count(*)::text AS sent_cnt
-        FROM ludy_kernel.mail_message m
-       WHERE m.org_id = ${ctx.orgId}::uuid
-         AND m.source = 'email.api_v1'
-         AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
-         AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
-
     const { rows: evRows } = await sql<{ complaints: string; hard_bounces: string }>`
       SELECT
         pg_catalog.count(DISTINCT CASE WHEN e.kind = 'complaint' THEN e.message_id END)::text AS complaints,
@@ -478,11 +469,42 @@ export const emailApiGuardEvaluate = defineCommand({
          AND e.occurred_at >= ${windowStart}
          AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
 
-    const sent = Number(sentRows[0]?.sent_cnt ?? '0');
     const complained = Number(evRows[0]?.complaints ?? '0');
     const hardBounced = Number(evRows[0]?.hard_bounces ?? '0');
+    if (complained === 0 && hardBounced === 0) {
+      return { evaluated: true, paused: false, newlyPaused: false, reason: null };
+    }
+
+    const { rows: sentRows } = await sql<{ sent_cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS sent_cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.source = 'email.api_v1'
+         AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
+         AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
+
+    const sent = Number(sentRows[0]?.sent_cnt ?? '0');
     const evaluation = evaluateApiGuardRates({ sent, hardBounced, complained });
     if (!evaluation.breached || !evaluation.pauseReason) {
+      return { evaluated: true, paused: false, newlyPaused: false, reason: null };
+    }
+
+    // Re-check under row lock so a concurrent pause or human resume cannot race with this breach decision.
+    const lockedSetting = await ctx.trx
+      .selectFrom('ludy_email.marketing_setting')
+      .select(['api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at'])
+      .where('org_id', '=', ctx.orgId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (lockedSetting?.api_guard_paused_at) {
+      return {
+        evaluated: true,
+        paused: true,
+        newlyPaused: false,
+        reason: (lockedSetting.api_guard_pause_reason ?? null) as EmailGuardPauseReason | null,
+      };
+    }
+    if ((lockedSetting?.api_guard_resumed_at?.getTime() ?? null) !== (resumedAt?.getTime() ?? null)) {
       return { evaluated: true, paused: false, newlyPaused: false, reason: null };
     }
 

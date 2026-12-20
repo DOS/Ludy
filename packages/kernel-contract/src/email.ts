@@ -2709,7 +2709,7 @@ export type EmailSequenceFunnelAiSummaryResult = z.infer<typeof zEmailSequenceFu
 // Email Huong 2 Slice 2 (#10875): External API 7-day deliverability guard & unified deliverability health dashboard.
 export const zEmailApiGuardEvaluateInput = z.strictObject({
   messageId: zId,
-  kind: z.enum(['bounce_hard', 'complaint']),
+  kind: z.enum(['delivered', 'bounce_hard', 'complaint']),
 });
 export type EmailApiGuardEvaluateInput = z.infer<typeof zEmailApiGuardEvaluateInput>;
 

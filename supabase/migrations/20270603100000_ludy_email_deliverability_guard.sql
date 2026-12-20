@@ -1227,3 +1227,70 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_email.api_v1_send(text, text, text, text, text, text, jsonb, text) TO ludy_app;
+
+-- ---------------------------------------------------------------------------
+-- 9) Hold already-queued / ambiguous External API mail while api_guard_paused_at
+--    is set (#10875). Stale in-flight sends still settle as ambiguous, and all
+--    non-API mail (system, internal transactional, marketing) stays unaffected.
+-- ---------------------------------------------------------------------------
+-- migration-lint: cross-module #10875 restate ludy_kernel.mail_queued_due to hold email.api_v1 rows while ludy_email.marketing_setting.api_guard_paused_at IS NOT NULL
+CREATE OR REPLACE FUNCTION ludy_kernel.mail_queued_due(p_limit int, p_stale_seconds int, p_retry_ambiguous boolean)
+RETURNS TABLE (org_id uuid, message_id uuid, stream text, state text, attempts int)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+  SELECT d.org_id, d.id, d.stream, d.state, d.attempts FROM (
+    SELECT m.org_id, m.id, m.stream, 'queued'::text AS state, m.attempts, m.created_at
+    FROM ludy_kernel.mail_message m
+    WHERE m.status = 'queued'
+      AND (
+        m.source IS DISTINCT FROM 'email.api_v1'
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_email.marketing_setting ms
+          WHERE ms.org_id = m.org_id
+            AND ms.api_guard_paused_at IS NOT NULL
+        )
+      )
+    UNION ALL
+    SELECT m.org_id, m.id, m.stream, 'stale', m.attempts, m.created_at
+    FROM ludy_kernel.mail_message m
+    JOIN ludy_kernel.external_call e ON e.org_id = m.org_id AND e.key = 'mail:' || m.id::text || ':' || m.attempts::text
+    WHERE m.status = 'sending' AND e.state = 'started'
+      AND e.started_at < pg_catalog.now() - pg_catalog.make_interval(secs => GREATEST(COALESCE(p_stale_seconds, 600), 60))
+    UNION ALL
+    SELECT m.org_id, m.id, m.stream, 'ambiguous', m.attempts, m.created_at
+    FROM ludy_kernel.mail_message m
+    WHERE COALESCE(p_retry_ambiguous, false) AND m.status = 'ambiguous' AND m.stream <> 'marketing' AND m.attempts < 3
+      AND m.updated_at < pg_catalog.now() - interval '5 minutes'
+      AND EXISTS (SELECT 1 FROM ludy_kernel.external_call e WHERE e.org_id = m.org_id AND e.key = 'mail:' || m.id::text || ':' || m.attempts::text)
+      AND (
+        m.source IS DISTINCT FROM 'email.api_v1'
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_email.marketing_setting ms
+          WHERE ms.org_id = m.org_id
+            AND ms.api_guard_paused_at IS NOT NULL
+        )
+      )
+  ) d
+  JOIN ludy_kernel.tenant t ON t.org_id = d.org_id AND t.status = 'active'
+  ORDER BY (d.state = 'queued' AND d.stream = 'marketing'), d.created_at
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 1000)
+$$;
+
+-- migration-lint: cross-module #10875 restated mail_queued_due EXECUTE matrix: revoke from PUBLIC
+REVOKE ALL ON FUNCTION ludy_kernel.mail_queued_due(int, int, boolean) FROM PUBLIC;
+-- migration-lint: cross-module #10875 restated mail_queued_due EXECUTE matrix: revoke from non-owner roles
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    -- migration-lint: cross-module #10875 restated mail_queued_due EXECUTE matrix: revoke from non-owner roles
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.mail_queued_due(int, int, boolean) FROM %I', v_role);
+  END LOOP;
+END $$;
+-- migration-lint: cross-module #10875 restated mail_queued_due EXECUTE matrix: grant to ludy_worker only
+GRANT EXECUTE ON FUNCTION ludy_kernel.mail_queued_due(int, int, boolean) TO ludy_worker;
