@@ -60,6 +60,7 @@ import {
   apiRequiresVerifiedDomain,
   complaintsSupported,
   configuredMailProvider,
+  defaultMonthlySendCap,
   deploymentSender,
 } from './settings.ts';
 
@@ -745,7 +746,7 @@ export const emailDeliverabilityHealth = defineQuery({
         maxDailyCap: setting?.max_daily_cap ?? 1000,
         marketingSentToday: Number(mktTodayRows[0]?.today_cnt ?? '0'),
         marketingSentMonth: Number(mktMonthRows[0]?.month_cnt ?? '0'),
-        monthlySendCap: setting?.monthly_send_cap ?? null,
+        monthlySendCap: setting?.monthly_send_cap ?? defaultMonthlySendCap(),
         apiDailyCap: setting?.api_daily_send_cap ?? 1000,
         apiSentToday: Number(apiTodayRows[0]?.cnt ?? 0),
       },

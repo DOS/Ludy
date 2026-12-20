@@ -348,6 +348,7 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
       requireVerifiedDomain: true,
       spfInclude: 'amazonses.com',
     });
+    expect(healthPaused.quotas.monthlySendCap).toBeGreaterThan(0);
     expect(healthPaused.domains.find((d) => d.domain === 'alpha-guard.vn')?.dmarcPolicy).toBe('none');
     expect(healthPaused.domains.find((d) => d.domain === 'zeta-guard.vn')?.dmarcPolicy).toBe('reject');
 
