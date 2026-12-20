@@ -140,6 +140,13 @@ export function SendToTriageDialog({
   const idempotencyKeyRef = useRef<string>(crypto.randomUUID());
   const slaDueAtByKeyRef = useRef<{ key: string; value: string | null } | null>(null);
   const extractSessionSeqRef = useRef(0);
+  const editedDuringExtractRef = useRef({
+    title: false,
+    description: false,
+    priority: false,
+    projectId: false,
+    sla: false,
+  });
 
   const wasOpenRef = useRef(false);
   const resolvedChannel = useMemo(() => {
@@ -187,6 +194,13 @@ export function SendToTriageDialog({
 
   const handleVyExtract = () => {
     const seq = ++extractSessionSeqRef.current;
+    editedDuringExtractRef.current = {
+      title: false,
+      description: false,
+      priority: false,
+      projectId: false,
+      sla: false,
+    };
     setVyExtractFailed(false);
     extractMutation.mutate(
       {
@@ -196,24 +210,31 @@ export function SendToTriageDialog({
       {
         onSuccess: (res) => {
           if (extractSessionSeqRef.current !== seq) return;
+          const edited = editedDuringExtractRef.current;
           setVyExtractResult(res);
-          setTitle(res.title);
-          setDescription(res.description);
-          setPriority(res.priority);
-          if (res.suggestedProjectId && writableProjectsRef.current.some((p) => p.id === res.suggestedProjectId)) {
+          if (!edited.title) setTitle(res.title);
+          if (!edited.description) setDescription(res.description);
+          if (!edited.priority) setPriority(res.priority);
+          if (
+            !edited.projectId &&
+            res.suggestedProjectId &&
+            writableProjectsRef.current.some((p) => p.id === res.suggestedProjectId)
+          ) {
             setProjectId(res.suggestedProjectId);
           }
-          if (res.suggestedSlaHours === 4) {
-            setSlaPreset('4h');
-          } else if (res.suggestedSlaHours === 24) {
-            setSlaPreset('24h');
-          } else if (res.suggestedSlaHours === 48) {
-            setSlaPreset('48h');
-          } else if (res.suggestedSlaHours !== null && res.suggestedSlaHours > 0) {
-            setSlaPreset('custom');
-            setCustomSlaLocal(
-              toDatetimeLocalValue(new Date(Date.now() + res.suggestedSlaHours * 3_600_000).toISOString()),
-            );
+          if (!edited.sla) {
+            if (res.suggestedSlaHours === 4) {
+              setSlaPreset('4h');
+            } else if (res.suggestedSlaHours === 24) {
+              setSlaPreset('24h');
+            } else if (res.suggestedSlaHours === 48) {
+              setSlaPreset('48h');
+            } else if (res.suggestedSlaHours !== null && res.suggestedSlaHours > 0) {
+              setSlaPreset('custom');
+              setCustomSlaLocal(
+                toDatetimeLocalValue(new Date(Date.now() + res.suggestedSlaHours * 3_600_000).toISOString()),
+              );
+            }
           }
           idempotencyKeyRef.current = crypto.randomUUID();
           slaDueAtByKeyRef.current = null;
@@ -490,6 +511,7 @@ export function SendToTriageDialog({
                     id={`send-triage-project-${sourceId}`}
                     value={projectId}
                     onChange={(e) => {
+                      editedDuringExtractRef.current.projectId = true;
                       setProjectId(e.target.value);
                       idempotencyKeyRef.current = crypto.randomUUID();
                     }}
@@ -553,6 +575,7 @@ export function SendToTriageDialog({
                   maxLength={PROJECT_TRIAGE_TITLE_MAX}
                   value={title}
                   onChange={(e) => {
+                    editedDuringExtractRef.current.title = true;
                     setTitle(e.target.value);
                     idempotencyKeyRef.current = crypto.randomUUID();
                   }}
@@ -568,6 +591,7 @@ export function SendToTriageDialog({
                     id={`send-triage-priority-${sourceId}`}
                     value={priority}
                     onChange={(e) => {
+                      editedDuringExtractRef.current.priority = true;
                       setPriority(e.target.value as ProjectTriagePriority);
                       idempotencyKeyRef.current = crypto.randomUUID();
                     }}
@@ -616,6 +640,7 @@ export function SendToTriageDialog({
                       aria-pressed={slaPreset === preset}
                       className="min-h-11"
                       onClick={() => {
+                        editedDuringExtractRef.current.sla = true;
                         setSlaPreset(preset);
                         idempotencyKeyRef.current = crypto.randomUUID();
                       }}
@@ -631,6 +656,7 @@ export function SendToTriageDialog({
                     aria-label={t('ticketLoop.sendDialog.slaCustomInputLabel')}
                     value={customSlaLocal}
                     onChange={(e) => {
+                      editedDuringExtractRef.current.sla = true;
                       setCustomSlaLocal(e.target.value);
                       idempotencyKeyRef.current = crypto.randomUUID();
                     }}
@@ -648,6 +674,7 @@ export function SendToTriageDialog({
                   maxLength={PROJECT_TRIAGE_DESCRIPTION_MAX}
                   value={description}
                   onChange={(e) => {
+                    editedDuringExtractRef.current.description = true;
                     setDescription(e.target.value);
                     idempotencyKeyRef.current = crypto.randomUUID();
                   }}
