@@ -55511,6 +55511,131 @@ export const en = {
       inspectPair: 'Inspect now',
     },
   },
+  legalCitation: {
+    badgePrefix: 'Legal basis',
+    closeDrawer: 'Close legal citation drawer',
+    evaluatedAsOf: 'As of {date}',
+    summaryHeading: 'Plain summary',
+    effectiveRangeHeading: 'Effective date range',
+    effectiveFromLabel: 'Effective from',
+    effectiveToLabel: 'Effective until',
+    effectiveOngoing: 'In force',
+    vatTransitionHeading: '2025-07-01 non-cash payment threshold transition',
+    vatTransitionPost20250701:
+      'From 2025-07-01, the non-cash payment threshold dropped from 20,000,000 VND to 5,000,000 VND (VAT included) under Law on VAT 48/2024/QH15 Art. 14 and Decree 181/2025/ND-CP Art. 26.',
+    vatTransitionPre20250701:
+      'Before 2025-07-01, the 20,000,000 VND threshold (VAT included) applied under Circular 219/2013/TT-BTC Art. 15. Starting 2025-07-01, the 5,000,000 VND threshold applies.',
+    amendmentHeading: 'Amendment & supersession note',
+    activeReplacementHeading: 'Active replacement or amending provision',
+    activePredecessorHeading: 'Provision in force on this date',
+    viewActiveCitation: 'View {code}',
+    officialSourceHeading: 'Official source',
+    referenceCodeLabel: 'Reference ID',
+    offlineNote: 'Resolved directly from the built-in offline Vietnamese tax-law registry (works without network access).',
+    status: {
+      effective: 'Effective',
+      amended: 'Amended',
+      superseded: 'Superseded',
+      not_yet_effective: 'Not yet effective',
+    },
+  },
+  supplierRisk: {
+    title: 'Supplier risk & 5M split-invoice scanner',
+    subtitle:
+      'Deterministic checks across 4 high-frequency VN tax-audit triggers: 4M-5M split-invoice clusters within 7 days, round-million service invoices missing proof, overdue or undocumented deferred purchases, and risky seller tax codes.',
+    cleanBadge: 'No findings',
+    truncatedBadge: 'Partial scan',
+    groupCleanBadge: 'Clean',
+    groupEmptyTruncated: 'No findings in the scanned slice; review remaining period documents because the scan hit its row cap.',
+    findingCountBadge: '{count} alerts',
+    emptyTitle: 'No supplier risk scan data yet',
+    emptyBody: 'Select an accounting period with purchase invoices to scan the 4 supplier risk groups.',
+    sellerTaxCodeLabel: 'Tax ID: {mst}',
+    sellerFallbackLabel: 'Supplier: {key}',
+    affectedDocsChip: '{count} docs',
+    asOfDateChip: 'Evaluated: {date}',
+    severity: {
+      high: 'High',
+      medium: 'Medium',
+      low: 'Low',
+    },
+    mstStatus: {
+      inactive: 'Inactive tax ID',
+      abandoned: 'Absconded business address',
+      suspended: 'Suspended operations',
+      not_found: 'Tax ID not found',
+      unknown: 'Tax ID needs verification',
+    },
+    kpi: {
+      totalVatExposure: 'Estimated VAT exposure',
+      totalCitExposure: 'Estimated CIT exposure',
+      totalExposure: 'Total tax exposure',
+      affectedDocuments: 'Affected purchase docs',
+      affectedOutOfScanned: '{affected}/{scanned} docs',
+    },
+    exposure: {
+      vatBadge: 'VAT exposure',
+      citBadge: 'CIT exposure',
+      totalBadge: 'Total exposure',
+    },
+    truncation: {
+      title: 'Supplier risk scan hit its item limit',
+      description:
+        'Scanned {scanned} purchase documents and displaying {shown} of {total} findings. This period cannot be marked clean while truncated.',
+    },
+    lySummary: {
+      title: 'Supplier risk summary & remediation priority',
+      aiBadge: 'AI summary',
+      fallbackBadge: 'Rule-based summary',
+      aiSource: 'Uses aggregate finding counts and exposure totals only; no supplier names or tax IDs leave Ludy.',
+      fallbackSource: 'Deterministic rule summary (works 100% with AI turned off).',
+      fallbackClean:
+        'Scanned {scanned} purchase documents for {month} with zero alerts across 5M split-invoice clusters, undocumented round-million services, deferred overdue invoices, or risky seller tax codes.',
+      fallbackCleanTruncated:
+        'Scanned {scanned} purchase documents for {month} (scan truncated at limit) with zero alerts in the scanned slice; review remaining documents before locking the period.',
+      fallbackFindings:
+        'Found {total} supplier risk alerts ({high} high severity) affecting {docs} documents for {month}, with estimated VAT exposure of {vat} and CIT exposure of {cit}. Prioritize high-severity items and attach bank transfers or contracts before locking the period.',
+    },
+    groups: {
+      split_5m_cluster: {
+        title: '1. 4M-5M VND split-invoice clusters (7-day window)',
+        description:
+          '2+ purchase invoices from the same seller within 7 days, each between 4M and 4.99M VND and totaling >= 5M VND without verified bank transfer proof (applicable from 2025-07-01).',
+        empty: 'No suspected 5M VND split-invoice clusters detected in this period.',
+      },
+      round_service_undocumented: {
+        title: '2. Round-million service invoices missing proof',
+        description:
+          'Service or expense invoices with exact round-million totals (>= 10M single or >= 50M monthly per seller) lacking attached contracts, acceptance minutes, or supporting evidence.',
+        empty: 'No undocumented round-million service invoices detected in this period.',
+      },
+      deferred_5m_overdue_or_no_contract: {
+        title: '3. Deferred purchases >= threshold overdue or missing contract',
+        description:
+          'Deferred purchase invoices at or above the statutory non-cash threshold (5M VND from 2025-07-01; 20M VND prior) that are past due without bank settlement or missing a contract/PO reference.',
+        empty: 'All deferred high-value purchase invoices are current and backed by contract references.',
+      },
+      risky_seller_mst: {
+        title: '4. Risky seller tax codes (MST)',
+        description:
+          'Purchase invoices whose seller carries an inactive, suspended, absconded, or not-found tax code status in tax lookup metadata.',
+        empty: 'No invoices from sellers with risky tax code statuses detected in this period.',
+      },
+    },
+    metrics: {
+      splitWindow: '7-day window: {from} - {to}',
+      clusterTotal: 'Cluster total: {amount}',
+      monthlyTotal: 'Seller monthly service total: {amount}',
+      overdueSummary: '{count} overdue (max {days} days)',
+      missingContract: '{count} missing contract or PO',
+    },
+    actions: {
+      openDocumentRequests: 'Document requests',
+      inspectDocuments: 'Inspect purchase docs',
+      openVendor: 'Open vendor',
+      requestDocuments: 'Request missing docs',
+    },
+  },
   analyticsPage: {
     title: 'Analytics',
     subtitle: 'Executive Finance, Marketing, and CRM KPIs, data sources, and daily CSV metric import.',
