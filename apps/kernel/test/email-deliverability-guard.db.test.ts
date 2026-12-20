@@ -38,13 +38,14 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
   let ownerId = '';
   let memberId = '';
   let orgId = '';
+  let mcpGrantId = '';
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const asMcpGrant = (userId: string): UserActor => ({
     type: 'user',
     userId,
     aal: 'aal1',
-    mcp: { grantId: randomUUID(), clientId: 'test-mcp', clientName: 'Test MCP', scopes: ['ludy.read', 'ludy.write'], kind: 'company' },
+    mcp: { grantId: mcpGrantId, clientId: `client-${mcpGrantId}`, clientName: 'Test MCP', scopes: ['ludy.read', 'ludy.engage.write'], kind: 'company' },
   });
 
   const admin = async <T extends pg.QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> => {
@@ -165,6 +166,12 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
     const org = await createOrg(api, asUser(ownerId), 'Cong ty Deliverability', randomUUID());
     orgId = org.orgId;
     await admin(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [orgId, memberId]);
+    mcpGrantId = randomUUID();
+    await admin(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Test MCP', 'mcp.example.org', ARRAY['ludy.read', 'ludy.engage.write']::text[], $5, now(), now() + interval '30 days', $3, 'company', NULL)`,
+      [orgId, mcpGrantId, ownerId, `client-${mcpGrantId}`, `oauth-${mcpGrantId}`],
+    );
   }, 120_000);
 
   afterAll(async () => {

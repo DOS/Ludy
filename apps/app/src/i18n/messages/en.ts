@@ -43427,6 +43427,13 @@ export const en = {
         resume: 'Resume marketing sending after a deliverability guard pause',
       },
       lint: 'Run deterministic email content lint',
+      api_guard: {
+        evaluate: 'Evaluate 7-day bounce and complaint rates for External API email sending',
+        resume: 'Resume External API email sending after reviewing a deliverability pause',
+      },
+      deliverability: {
+        health: 'Read 7-day email deliverability health, quotas, and sender domain diagnostics',
+      },
       marketing: {
         status: 'Read marketing settings and deliverability guard metrics',
       },
@@ -43485,6 +43492,7 @@ export const en = {
         list: 'List the sender domains and what their last check found',
         record_check: 'Record what the DNS check of a sender domain found',
         remove: 'Remove a sender domain',
+        set_default: 'Set a verified domain as the default sender domain',
       },
       sequence: {
         create: 'Create a draft email automation sequence',

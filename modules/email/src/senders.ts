@@ -507,15 +507,15 @@ export const emailApiGuardEvaluate = defineCommand({
           required: true,
           detail: {
             reason: evaluation.reason,
-            complaintRate: complaintRateFixed,
-            hardBounceRate: bounceRateFixed,
-            sent,
+            complaintRate: String(complaintRateFixed),
+            hardBounceRate: String(bounceRateFixed),
+            sent: String(sent),
           },
         });
       }
       ctx.audit({
         event: 'api_guard_paused',
-        reason: evaluation.reason,
+        pauseReason: evaluation.reason,
         complaintRate: complaintRateFixed,
         hardBounceRate: bounceRateFixed,
         sent,
@@ -569,7 +569,7 @@ export const emailDeliverabilityHealth = defineQuery({
   input: z.strictObject({}),
   access: MANAGERS,
   handler: async (ctx): Promise<EmailDeliverabilityHealth> => {
-    const now = ctx.now;
+    const now = new Date();
     const sevenDaysAgo = new Date(now.getTime() - EMAIL_API_GUARD_WINDOW_DAYS * 86_400_000);
     const setting = await ctx.trx
       .selectFrom('ludy_email.marketing_setting')

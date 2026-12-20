@@ -43452,6 +43452,13 @@ export const vi = {
         resume: 'Mở lại luồng gửi tiếp thị sau khi bộ bảo vệ tạm dừng',
       },
       lint: 'Chạy kiểm tra nội dung email tự động',
+      api_guard: {
+        evaluate: 'Đánh giá tỷ lệ trả lại và khiếu nại 7 ngày của luồng gửi thư qua External API',
+        resume: 'Mở lại luồng gửi thư qua External API sau khi xử lý sự cố',
+      },
+      deliverability: {
+        health: 'Xem sức khỏe gửi thư 7 ngày, hạn mức và chẩn đoán tên miền gửi thư',
+      },
       marketing: {
         status: 'Xem cài đặt tiếp thị và chỉ số bộ bảo vệ gửi thư',
       },
@@ -43510,6 +43517,7 @@ export const vi = {
         list: 'Xem các tên miền gửi thư và kết quả kiểm tra gần nhất',
         record_check: 'Ghi kết quả kiểm tra DNS của một tên miền gửi thư',
         remove: 'Gỡ một tên miền gửi thư',
+        set_default: 'Đặt một tên miền đã xác minh làm tên miền gửi thư mặc định',
       },
       sequence: {
         create: 'Tạo bản nháp chuỗi email tự động',

@@ -220,7 +220,7 @@ export function EmailDeliverabilityHealthView({
             danger={data.quotas.marketingSentToday >= effectiveMarketingDailyCap && effectiveMarketingDailyCap > 0}
           />
           <p className="text-subtle-foreground">
-            {t('quotas.warmupMax', { max: data.quotas.maxDailyCap })}
+            {t('quotas.warmupMax', { max: String(data.quotas.maxDailyCap) })}
           </p>
         </div>
 
