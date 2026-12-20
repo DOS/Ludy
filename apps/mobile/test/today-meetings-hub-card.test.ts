@@ -473,6 +473,17 @@ function findSecondaryButtons(node: ReactNode): Array<ReactElement<Record<string
   return findElementsByType(node, stubComponents.SecondaryButton);
 }
 
+function findBriefToggleButton(
+  node: ReactNode,
+  title: string,
+): ReactElement<Record<string, unknown>> | undefined {
+  return findSecondaryButtons(node).find(
+    (btn) =>
+      typeof btn.props['expanded'] === 'boolean' &&
+      String(btn.props['accessibilityLabel'] ?? '').includes(title),
+  );
+}
+
 function findPrimaryButtons(node: ReactNode): Array<ReactElement<Record<string, unknown>>> {
   return findElementsByType(node, stubComponents.PrimaryButton);
 }
@@ -734,9 +745,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     const props = makeProps();
     let tree = driver.render(props);
 
-    const briefToggle = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp chốt báo giá quý 4'),
-    );
+    const briefToggle = findBriefToggleButton(tree, 'Họp chốt báo giá quý 4');
     pressElement(briefToggle);
     tree = driver.flushDirty();
     expect(findBodyTexts(tree)).toContain('- Chốt chiết khấu 8% cho đơn hàng đầu tiên');
@@ -858,12 +867,8 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     let tree = driver.render(baseProps);
 
     // Expand both items and trigger joinFeedback
-    const toggleA = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp chốt báo giá quý 4'),
-    );
-    const toggleB = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp bàn giao kỹ thuật'),
-    );
+    const toggleA = findBriefToggleButton(tree, 'Họp chốt báo giá quý 4');
+    const toggleB = findBriefToggleButton(tree, 'Họp bàn giao kỹ thuật');
     pressElement(toggleA);
     pressElement(toggleB);
     tree = driver.flushDirty();
@@ -899,9 +904,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     expect(findDangerBannerTexts(tree)).toEqual([]);
 
     // Expand again, then change role -> wipes state
-    const toggleAfterScope = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp chốt báo giá quý 4'),
-    );
+    const toggleAfterScope = findBriefToggleButton(tree, 'Họp chốt báo giá quý 4');
     pressElement(toggleAfterScope);
     tree = driver.flushDirty();
     expect(findBodyTexts(tree)).toContain('- Chốt chiết khấu 8% cho đơn hàng đầu tiên');
@@ -915,9 +918,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     expect(findBodyTexts(tree)).not.toContain('- Chốt chiết khấu 8% cho đơn hàng đầu tiên');
 
     // Expand again, then flip today.enabled false -> true -> wipes state
-    const toggleAfterRole = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp chốt báo giá quý 4'),
-    );
+    const toggleAfterRole = findBriefToggleButton(tree, 'Họp chốt báo giá quý 4');
     pressElement(toggleAfterRole);
     tree = driver.flushDirty();
     expect(findBodyTexts(tree)).toContain('- Chốt chiết khấu 8% cho đơn hàng đầu tiên');
@@ -939,9 +940,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
     expect(findBodyTexts(tree)).not.toContain('- Chốt chiết khấu 8% cho đơn hàng đầu tiên');
 
     // Expand again and set joinFeedback, then toggle isOffline true -> false -> wipes state
-    const toggleBeforeOffline = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp chốt báo giá quý 4'),
-    );
+    const toggleBeforeOffline = findBriefToggleButton(tree, 'Họp chốt báo giá quý 4');
     pressElement(toggleBeforeOffline);
     tree = driver.flushDirty();
     expect(findBodyTexts(tree)).toContain('- Chốt chiết khấu 8% cho đơn hàng đầu tiên');
@@ -1215,9 +1214,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
 
     // Expand brief panel and verify buildMeetingBriefLines is still called only ONCE per expanded item
     briefLinesSpy.calls = 0;
-    const briefToggle = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes(t('meetings.upcoming.untitled')),
-    );
+    const briefToggle = findBriefToggleButton(tree, t('meetings.upcoming.untitled'));
     pressElement(briefToggle);
     tree = driver.flushDirty();
     expect(briefLinesSpy.calls).toBe(1);
@@ -1312,9 +1309,7 @@ describe('TodayMeetingsHubCard behavior & hardening (#10515)', () => {
       onRetry: vi.fn(),
     };
     let tree = driver.render(propsWithoutScope);
-    const firstBriefToggle = findSecondaryButtons(tree).find((btn) =>
-      String(btn.props['accessibilityLabel'] ?? '').includes('Họp chốt báo giá quý 4'),
-    );
+    const firstBriefToggle = findBriefToggleButton(tree, 'Họp chốt báo giá quý 4');
     pressElement(firstBriefToggle);
     tree = driver.flushDirty();
     expect(findTextContents(tree)).toContain(t('meetings.today.briefDeterministicNote'));
