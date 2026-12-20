@@ -305,9 +305,12 @@ describe('Track 2 Slice 2 (#10566): Companies modernization, CompanyDetailPage, 
     expect(isFullBleedWorkspacePath('/acme/companies/')).toBe(true);
     expect(isFullBleedWorkspacePath(`/acme/companies/${ORG_ID}`)).toBe(true);
     expect(isFullBleedWorkspacePath(`/o/acme/companies/${ORG_ID}`)).toBe(true);
+    expect(isFullBleedWorkspacePath('/acme/companies/import')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/companies/import/')).toBe(false);
     expect(isFullBleedWorkspacePath('/acme/companies-archive')).toBe(false);
 
     expect(detailSectionKeyForPath(`/companies/${ORG_ID}`)).toBe('companies');
+    expect(detailSectionKeyForPath('/companies/import')).toBeNull();
     expect(detailSectionKeyForPath('/companies')).toBeNull();
 
     expect(Object.keys(viMessages.contacts.companyDetail).sort()).toEqual(
@@ -347,10 +350,30 @@ describe('Track 2 Slice 2 (#10566): Companies modernization, CompanyDetailPage, 
     expect(companiesHtml).not.toContain('data-testid="contact-sheet"');
     expect(companiesHtml).toContain('data-testid="company-row-open"');
     expect(companiesHtml).toContain(`href="/acme/companies/${ORG_ID}"`);
+    expect(companiesHtml).toContain('data-testid="companies-import-btn"');
+    expect(companiesHtml).toContain('href="/acme/companies/import"');
 
     const contactsHtml = wrap(<ContactsPage />);
     expect(contactsHtml).toContain('data-testid="contact-row-company-link"');
     expect(contactsHtml).toContain(`href="/acme/companies/${ORG_ID}"`);
+    expect(contactsHtml).toContain('data-testid="contacts-import-btn"');
+    expect(contactsHtml).toContain('href="/acme/contacts/import"');
+
+    // Empty Companies state exposes both Add and Import CTAs for editors and hides them for viewers (#10659).
+    state.qc.setQueryData(
+      ['crm', 'contacts', 'list', 'infinite', { filters: { v: 1, all: [{ field: 'kind', op: 'is', value: 'organization' }] } }, 'acme'],
+      { pages: [{ items: [], next: null }], pageParams: [undefined] },
+    );
+    const emptyCompaniesHtml = wrap(<CompaniesPage />);
+    expect(emptyCompaniesHtml).toContain('data-testid="companies-empty-add"');
+    expect(emptyCompaniesHtml).toContain('data-testid="companies-empty-import"');
+    expect(emptyCompaniesHtml).toContain('href="/acme/companies/import"');
+
+    state.qc.setQueryData(['org', 'get', {}], { role: 'viewer', members: [] });
+    const viewerEmptyCompaniesHtml = wrap(<CompaniesPage />);
+    expect(viewerEmptyCompaniesHtml).not.toContain('data-testid="companies-import-btn"');
+    expect(viewerEmptyCompaniesHtml).not.toContain('data-testid="companies-empty-add"');
+    expect(viewerEmptyCompaniesHtml).not.toContain('data-testid="companies-empty-import"');
   });
 
   it('redirects legacy /companies?company=<uuid> and /companies?c=<uuid> to /$slug/companies/$companyId', async () => {
