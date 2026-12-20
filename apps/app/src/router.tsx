@@ -2,7 +2,7 @@ import './zod-jitless.ts';
 // Register route-focus's popstate listener before createRouter() attaches its own: AT_TARGET listeners on window run in
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
-import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
+import { CAREERS_PAGE_PREFIX, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
 import { Suspense } from 'react';
 import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useSearch, type ErrorComponentProps } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
@@ -211,6 +211,8 @@ const PublicIntakeHashPage = lazyRouteComponent(() => import('./routes/public-in
 const PublicIntakePage = lazyRouteComponent(() => import('./routes/public-intake.tsx'), 'PublicIntakePage');
 const PublicNoteHashPage = lazyRouteComponent(() => import('./routes/public-note.tsx'), 'PublicNoteHashPage');
 const PublicNotePage = lazyRouteComponent(() => import('./routes/public-note.tsx'), 'PublicNotePage');
+const PublicWikiHashPage = lazyRouteComponent(() => import('./routes/public-wiki.tsx'), 'PublicWikiHashPage');
+const PublicWikiPage = lazyRouteComponent(() => import('./routes/public-wiki.tsx'), 'PublicWikiPage');
 const PublicCareersPage = lazyRouteComponent(() => import('./routes/careers-public.tsx'), 'PublicCareersPage');
 const InterviewBookingPublicPage = lazyRouteComponent(() => import('./routes/interview-booking-public.tsx'), 'InterviewBookingPublicPage');
 const PreboardingPublicPage = lazyRouteComponent(() => import('./routes/preboarding-public.tsx'), 'PreboardingPublicPage');
@@ -523,6 +525,24 @@ const publicNoteRoute = createRoute({
   component: function PublicNoteRouteView() {
     const { token } = publicNoteRoute.useParams();
     return <PublicNotePage token={token} />;
+  },
+});
+
+// Public read-only multi-page Wiki viewer (#10692, Wave 34D Slice 2): /-/wiki#<token> and /-/wiki/$token, no account.
+const publicWikiHashRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: NOTEBOOK_SHARE_PAGE_PREFIX,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: PublicWikiHashPage,
+});
+
+const publicWikiRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: `${NOTEBOOK_SHARE_PAGE_PREFIX}/$token`,
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicWikiRouteView() {
+    const { token } = publicWikiRoute.useParams();
+    return <PublicWikiPage token={token} />;
   },
 });
 
@@ -1719,6 +1739,8 @@ const routeTree = rootRoute.addChildren([
   publicIntakeRoute,
   publicNoteHashRoute,
   publicNoteRoute,
+  publicWikiHashRoute,
+  publicWikiRoute,
   publicCareersRoute,
   publicInterviewBookingRoute,
   publicPreboardingRoute,

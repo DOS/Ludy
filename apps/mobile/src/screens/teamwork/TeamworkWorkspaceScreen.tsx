@@ -35,6 +35,9 @@ import type {
   CachedProjectAlertsSnapshot,
 } from './cache.ts';
 import {
+  acknowledgeOnboardingSopOnServer,
+  applyOnboardingSopAcknowledgedToAlertsSnapshot,
+  applyOnboardingSopAcknowledgedToMyWorkSnapshot,
   applyTodoCompletedToSnapshot,
   applyTodoRescheduledToSnapshot,
   canUseTeamwork,
@@ -42,6 +45,7 @@ import {
   countProjectAlerts,
   groupMyWorkItems,
   isOrgManagerRole,
+  loadMyOnboardingPacksFromServer,
   loadMyWorkFromServer,
   loadProjectAlertsFromServer,
   rescheduleMyWorkTodo,
@@ -217,9 +221,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [completingTodoId, setCompletingTodoId] = useState<string | null>(null);
   const [reschedulingTodoId, setReschedulingTodoId] = useState<string | null>(null);
+  const [acknowledgingSopKey, setAcknowledgingSopKey] = useState<string | null>(null);
   const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [mfaFeedback, setMfaFeedback] = useState<string | null>(null);
   const [myWorkFeedback, setMyWorkFeedback] = useState<TeamworkFeedbackBanner | null>(null);
+  const [alertsFeedback, setAlertsFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
@@ -533,11 +539,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     retry: false,
     queryFn: async () => {
       const startEpoch = teamworkCache.epoch();
-      const outcome = await loadMyWorkFromServer({
-        client,
-        timeZone,
-        onKernelError: (err) => void session.reportKernelError(err),
-      });
+      const [outcome, onboardingOutcome] = await Promise.all([
+        loadMyWorkFromServer({
+          client,
+          timeZone,
+          onKernelError: (err) => void session.reportKernelError(err),
+        }),
+        loadMyOnboardingPacksFromServer({
+          client,
+          onKernelError: (err) => void session.reportKernelError(err),
+        }),
+      ]);
       if (!outcome.ok) {
         if (
           orgId &&
@@ -560,6 +572,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           timeZone,
           savedAt: Date.now(),
           data: outcome.value,
+          ...(onboardingOutcome.ok ? { onboardingPacks: onboardingOutcome.value } : {}),
         });
         setCachedSnapshot({ v: 1, ...snapshotData });
         setTodayIso(todayIsoInTimeZone(timeZone));
@@ -1453,6 +1466,84 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       void myWorkQuery.refetch();
     } finally {
       setCompletingTodoId(null);
+    }
+  }
+
+  async function handleAcknowledgeOnboardingSop(item: {
+    noteId: string;
+    title: string;
+    currentRevision: number;
+  }) {
+    if (isReadOnly || !orgId || !userId) {
+      const msg: TeamworkFeedbackBanner = {
+        tone: 'warn',
+        text: t('teamwork.onboarding.feedbackOffline'),
+      };
+      setMyWorkFeedback(msg);
+      setAlertsFeedback(msg);
+      return;
+    }
+    if (acknowledgingSopKey !== null) return;
+    const key = `${item.noteId}:${item.currentRevision}`;
+    setAcknowledgingSopKey(key);
+    setMyWorkFeedback(null);
+    setAlertsFeedback(null);
+    const startEpoch = teamworkCache.epoch();
+    const startAlertsEpoch = teamworkCache.alertsEpoch();
+    try {
+      const outcome = await acknowledgeOnboardingSopOnServer({
+        client,
+        noteId: item.noteId,
+        revision: item.currentRevision,
+        onKernelError: (err) => void session.reportKernelError(err),
+      });
+      if (!isScopeStillActive()) return;
+      if (!outcome.ok) {
+        const msg: TeamworkFeedbackBanner =
+          outcome.kind === 'offline'
+            ? { tone: 'warn', text: t('teamwork.onboarding.feedbackOffline') }
+            : outcome.kind === 'mfa'
+              ? { tone: 'danger', text: t('teamwork.error.mfa') }
+              : { tone: 'danger', text: t('teamwork.onboarding.feedbackFailed') };
+        setMyWorkFeedback(msg);
+        setAlertsFeedback(msg);
+        return;
+      }
+
+      const ackedRev = outcome.value.acknowledgedRevision;
+      if (cachedSnapshot) {
+        const nextSnap = applyOnboardingSopAcknowledgedToMyWorkSnapshot(
+          cachedSnapshot,
+          item.noteId,
+          ackedRev,
+        );
+        setCachedSnapshot(nextSnap);
+        const { v: _version, ...withoutVersion } = nextSnap;
+        void teamworkCache.save(withoutVersion, { expectedEpoch: startEpoch }).catch(() => undefined);
+      }
+      if (cachedAlerts) {
+        const nextAlerts = applyOnboardingSopAcknowledgedToAlertsSnapshot(
+          cachedAlerts,
+          item.noteId,
+          ackedRev,
+        );
+        setCachedAlerts(nextAlerts);
+        const { v: _version, ...withoutVersion } = nextAlerts;
+        void teamworkCache
+          .saveAlerts(withoutVersion, { expectedEpoch: startAlertsEpoch })
+          .catch(() => undefined);
+      }
+
+      const okMsg: TeamworkFeedbackBanner = {
+        tone: 'info',
+        text: t('teamwork.onboarding.feedbackAcked', { title: item.title }),
+      };
+      setMyWorkFeedback(okMsg);
+      setAlertsFeedback(okMsg);
+      void myWorkQuery.refetch();
+      void alertsQuery.refetch();
+    } finally {
+      setAcknowledgingSopKey(null);
     }
   }
 
@@ -3543,6 +3634,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             isManagerScoped={isManagerScoped}
             refreshing={alertsQuery.isRefetching}
             isOfflineOrReadOnly={alertsOfflineOrReadOnly}
+            acknowledgingSopKey={acknowledgingSopKey}
+            feedback={alertsFeedback}
             errorBannerText={
               !isReadOnly &&
               alertsOutcome &&
@@ -3559,6 +3652,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             }}
             onOpenApprovals={onOpenApprovals}
             onOpenMyWork={() => setSubTab('my-work')}
+            onAcknowledgeSop={(item) => void handleAcknowledgeOnboardingSop(item)}
           />
         )
       ) : subTab === 'quick-capture' ? (
@@ -3615,6 +3709,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           activeProjectFilterId={activeProjectFilterId}
           completingTodoId={completingTodoId}
           reschedulingTodoId={reschedulingTodoId}
+          acknowledgingSopKey={acknowledgingSopKey}
           feedback={myWorkFeedback}
           dailyBriefSlot={resolvedDailyBriefSlot}
           onRefresh={() => {
@@ -3640,6 +3735,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onClearProjectFilter={() => setActiveProjectFilterId(null)}
           onCompleteTodo={(todo) => void handleCompleteTodo(todo)}
           onRescheduleTodo={(todo, dueOn) => void handleRescheduleTodo(todo, dueOn)}
+          onAcknowledgeSop={(item) => void handleAcknowledgeOnboardingSop(item)}
         />
       )}
     </View>
