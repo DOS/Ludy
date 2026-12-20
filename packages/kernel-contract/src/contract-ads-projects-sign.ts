@@ -850,6 +850,19 @@ import {
   zEmailTopicUpdateCall,
   zEmailUnsubscribeTokenRevokeCall,
   zEmailUnsubscribeTokenRevokeResult,
+  zEmailWebhookCreateInput,
+  zEmailWebhookDeleteInput,
+  zEmailWebhookDeleteResult,
+  zEmailWebhookDeliveriesInput,
+  zEmailWebhookDeliveriesResult,
+  zEmailWebhookListInput,
+  zEmailWebhookListResult,
+  zEmailWebhookPingInput,
+  zEmailWebhookPingResult,
+  zEmailWebhookRecord,
+  zEmailWebhookRotateSecretInput,
+  zEmailWebhookUpdateInput,
+  zEmailWebhookWithSecretResult,
 } from './email.ts';
 
   // Email (#540, email plan section 3.4): the sender domains an org sends from. Owners and admins read, add, recheck and remove them; every member
@@ -926,6 +939,15 @@ export const emailContract = {
   resumeSequence: oc.input(zEmailSequenceRefCall).output(zEmailSequenceDetail),
   stopSequenceEnrollment: oc.input(zEmailSequenceStopEnrollmentCall).output(zEmailSequenceEnrollmentView),
   draftSequenceWithAi: oc.input(zEmailSequenceAiDraftCall).output(zEmailSequenceAiDraftResult),
+  webhooks: {
+    list: oc.input(zEmailWebhookListInput).output(zEmailWebhookListResult),
+    deliveries: oc.input(zEmailWebhookDeliveriesInput).output(zEmailWebhookDeliveriesResult),
+    create: oc.input(zEmailWebhookCreateInput).output(zEmailWebhookWithSecretResult),
+    update: oc.input(zEmailWebhookUpdateInput).output(zEmailWebhookRecord),
+    rotateSecret: oc.input(zEmailWebhookRotateSecretInput).output(zEmailWebhookWithSecretResult),
+    delete: oc.input(zEmailWebhookDeleteInput).output(zEmailWebhookDeleteResult),
+    ping: oc.input(zEmailWebhookPingInput).output(zEmailWebhookPingResult),
+  },
 };
 
   // Ads (ADR-0040, #2217): the org's ad accounts and the daily spend and results their platforms report, read only. Every

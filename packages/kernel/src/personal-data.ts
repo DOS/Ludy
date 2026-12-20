@@ -1959,6 +1959,18 @@ export const PERSONAL_DATA_COLUMNS = {
     machinery: true,
     reason: 'The previous sealed HMAC signing secret kept during a 24-hour rotation grace window (sealed with CredentialBroker, bound to org, provider, and webhook id); never readable by the tenant and deleted with the webhook or org',
   },
+  'ludy_email.webhook_endpoint.secret_envelope': {
+    kind: 'other',
+    handling: 'keep_org',
+    machinery: true,
+    reason: 'The sealed HMAC signing secret of an org External Email API webhook endpoint (sealed with CredentialBroker, bound to org, provider, and endpoint id); never readable by the tenant and deleted with the endpoint or org',
+  },
+  'ludy_email.webhook_endpoint.previous_secret_envelope': {
+    kind: 'other',
+    handling: 'keep_org',
+    machinery: true,
+    reason: 'The previous sealed HMAC signing secret kept during a 24-hour rotation grace window (sealed with CredentialBroker, bound to org, provider, and endpoint id); never readable by the tenant and deleted with the endpoint or org',
+  },
   'ludy_sign.envelope_obligation.counterparty_name': {
     kind: 'name',
     handling: 'keep_record',

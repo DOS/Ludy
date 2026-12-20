@@ -44,6 +44,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { emailManifest } from './manifest.ts';
+import { EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE, enqueueEmailWebhookEvent } from './webhooks.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -235,6 +236,17 @@ export async function appendConsentAndSyncSubscription(
 
   const occurredAt = params.occurredAt ?? ctx.now;
   const status = derivedSubscriptionStatus(params.action, params.basis);
+  const priorSub =
+    params.action === 'opt_out'
+      ? await ctx.trx
+          .selectFrom('ludy_email.subscription')
+          .select('status')
+          .where('org_id', '=', ctx.orgId)
+          .where('contact_point_id', '=', params.contactPointId)
+          .where('topic_id', '=', params.topicId)
+          .forUpdate()
+          .executeTakeFirst()
+      : undefined;
   const ev = await ctx.trx
     .insertInto('ludy_email.consent_event')
     .values({
@@ -272,6 +284,19 @@ export async function appendConsentAndSyncSubscription(
     )
     .returning(['id', 'operator_note'])
     .executeTakeFirstOrThrow();
+
+  if (
+    params.action === 'opt_out' &&
+    priorSub?.status !== 'unsubscribed' &&
+    ((ctx.actor.type === 'user' && !ctx.actor.mcp) || ctx.actor.type === 'system')
+  ) {
+    await enqueueEmailWebhookEvent(ctx, {
+      eventType: 'email.unsubscribed',
+      occurredAt,
+      contactPointId: params.contactPointId,
+      topicId: params.topicId,
+    });
+  }
   return { eventId: ev.id, subscriptionId: sub.id, status, operatorNote: sub.operator_note };
 }
 
@@ -836,6 +861,7 @@ export const emailSubscriptionChange = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'operator_note', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
+    EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   ],
   handler: async (ctx, input): Promise<EmailSubscriptionSummary> => {
     const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
@@ -2214,6 +2240,7 @@ export const emailSubscriptionOptOut = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
     tableWrite(kernelManifest.tables, 'ludy_kernel', 'mail_suppression', ['org_id', 'to_hash', 'scope', 'reason', 'source_message_id']),
+    EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   ],
   handler: async (ctx, input): Promise<{ topicId: string; status: EmailSubscriptionStatus; changed: boolean }> => {
     const cp = await ctx.trx
@@ -2565,6 +2592,7 @@ export const emailContactOptOut = defineCommand({
     tableWrite(emailManifest.tables, 'ludy_email', 'consent_event', ['org_id', 'contact_point_id', 'topic_id', 'action', 'basis', 'source', 'evidence', 'occurred_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'subscription', ['org_id', 'contact_point_id', 'topic_id', 'status', 'latest_event_id', 'created_at', 'updated_at']),
     tableWrite(emailManifest.tables, 'ludy_email', 'opt_in_token', ['consumed_at']),
+    EMAIL_WEBHOOK_DELIVERY_ENQUEUE_WRITE,
   ],
   target: (input) => ({ type: 'kernel.party', id: input.partyId }),
   handler: (ctx, input): Promise<EmailContactOptOutResult> =>

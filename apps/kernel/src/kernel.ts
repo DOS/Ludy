@@ -132,7 +132,7 @@ import { createBitbucketTransport, createGitlabTransport, githubTransport } from
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
 import { messengerCommands, messengerManifest, messengerQueries } from '@ludy/mod-messenger';
-import { configureEmail, emailCommands, emailManifest, emailQueries } from '@ludy/mod-email';
+import { configureEmail, emailCommands, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
   setSignCaBrokerAvailable,
@@ -435,6 +435,7 @@ export function moduleDefinitions(
   const hasCredentialKey = Boolean(config.CREDENTIAL_KEY ?? config.CREDENTIAL_KEY_FILE);
   setSignCaBrokerAvailable(hasCredentialKey);
   setSignWebhookBrokerAvailable(hasCredentialKey);
+  setEmailWebhookBrokerAvailable(hasCredentialKey);
   setProjectsGithubBrokerAvailable(hasCredentialKey);
   setProjectsGithubAppInfo({
     configured: Boolean(
