@@ -315,9 +315,11 @@ export function stepMatchIndex(current: number, delta: number, total: number): n
   const count = typeof total === 'number' && Number.isFinite(total) ? Math.trunc(total) : 0;
   if (count <= 0) return 0;
   const base = typeof current === 'number' && Number.isFinite(current) ? Math.trunc(current) : 0;
-  const normalized = ((base % count) + count) % count;
+  const baseRem = base % count;
+  const normalized = baseRem < 0 ? baseRem + count : baseRem;
   const rawStep = typeof delta === 'number' && Number.isFinite(delta) ? Math.trunc(delta) : 0;
-  const step = ((rawStep % count) + count) % count;
+  const stepRem = rawStep % count;
+  const step = stepRem < 0 ? stepRem + count : stepRem;
   const next = step >= count - normalized ? normalized - (count - step) : normalized + step;
   return next === 0 ? 0 : next;
 }

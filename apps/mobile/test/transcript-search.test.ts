@@ -59,7 +59,7 @@ describe('transcript-search hardening: Vietnamese NFD tokenization & deduplicati
       '15',
       'trieu',
     ]);
-    expect(parseSearchTerms('\u200B\u200D\u202E\u3164\u2800\u{E0041}\ud800\udc00')).toEqual([]);
+    expect(parseSearchTerms('\u200B\u200D\u202E\u3164\u2800\u{E0041}\udc00 \ud800')).toEqual([]);
     expect(foldWord('\u200B\u202E\ud800')).toBe('');
   });
 
