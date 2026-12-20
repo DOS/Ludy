@@ -953,27 +953,21 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
   // Extract budget subcode items from tabular or labeled rows.
   const items: GntSubcodeItem[] = [];
 
-  const SUBCODE_RE = /\b(1701|1001|1052|2862|2863|2864|4911|4917|4918|4931)\b/;
+  const KNOWN_SUBCODE_SET = new Set(Object.keys(GNT_SUBCODE_TABLE));
   const LABELED_SUBCODE_RE = /(?:Tiểu\s*mục|Tieu\s*muc|Mã\s*NDKT|Ma\s*NDKT|\bNDKT\b)\s*[:#-]?\s*(\d{4})\b/i;
-  const HEADER_META_KEYWORDS = [
-    'so tai khoan',
-    'tai khoan',
-    'ma so thue',
-    'mst:',
-    'so chung tu',
-    'ma tham chieu',
-    'dia chi',
-    'nguoi nop thue',
-  ];
 
   for (const line of lines) {
     if (items.length >= GNT_MAX_ITEMS) break;
 
     const labeledMatch = LABELED_SUBCODE_RE.exec(line);
-    const foldedLine = foldAscii(line);
-    const isHeaderMetaLine = HEADER_META_KEYWORDS.some((kw) => foldedLine.includes(kw));
-    const knownMatch = !isHeaderMetaLine ? SUBCODE_RE.exec(line) : null;
-    const subcode = labeledMatch?.[1] ?? knownMatch?.[1] ?? null;
+    // Only accept an unlabeled subcode when it occupies a standalone table cell (pipe/tab delimited)
+    // so incidental 4-digit numbers in free-text descriptions never create phantom items.
+    let cellSubcode: string | null = null;
+    if (!labeledMatch && (line.includes('|') || line.includes('\t'))) {
+      const cells = line.split(/[|\t]/).map((c) => c.trim());
+      cellSubcode = cells.find((c) => KNOWN_SUBCODE_SET.has(c)) ?? null;
+    }
+    const subcode = labeledMatch?.[1] ?? cellSubcode ?? null;
     if (!subcode) continue;
 
     // Extract rightmost valid amount on this line.
@@ -1062,11 +1056,20 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     }
   }
 
-  // If subcode appeared on one line and amount only on a total line, create a single item.
+  // If subcode appeared on one line (labeled or standalone table cell) and amount only on a total line, create a single item.
   if (items.length === 0 && headerTotalVal) {
     const fallbackSubcode =
       extractAfterLabel(lines, [LABELED_SUBCODE_RE]) ??
-      lines.map((l) => SUBCODE_RE.exec(l)?.[1] ?? null).find(Boolean) ??
+      lines
+        .map((l) =>
+          l.includes('|') || l.includes('\t')
+            ? (l
+                .split(/[|\t]/)
+                .map((c) => c.trim())
+                .find((c) => KNOWN_SUBCODE_SET.has(c)) ?? null)
+            : null,
+        )
+        .find(Boolean) ??
       null;
     if (fallbackSubcode) {
       const info = lookupGntSubcode(fallbackSubcode);

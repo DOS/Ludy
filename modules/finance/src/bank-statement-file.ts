@@ -413,8 +413,7 @@ export async function readStatementFile(deps: StatementFileDeps, orgId: string, 
     // Non-statement PDFs (invoices, contracts, scanned PDFs) return handled: false so extractAndPropose handles them as before.
     const pdfRead = await deps.extract.extract('pdf_text', bytes);
     if (!pdfRead.ok) {
-      const limitHit = pdfRead.code === 'timeout' || pdfRead.code === 'memory';
-      if (limitHit && attempt < EXTRACT_LIMIT_RETRIES) throw new Error(`crove-extract stopped at a limit: ${pdfRead.code}`);
+      // Return handled: false immediately so heavy/unreadable invoice PDFs go straight to extractAndPropose's own handling.
       return { handled: false };
     }
     const parsed = parsePdfBankStatement(pdfRead.text, { maxRows: EXTRACT_LIMITS.maxStatementRows });

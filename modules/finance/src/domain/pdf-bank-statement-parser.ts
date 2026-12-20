@@ -613,6 +613,12 @@ interface ParsedLineCandidate {
   credit: DecimalValue | null;
   balance: DecimalValue | null;
   counterpartyAccount?: string;
+  // Set when a 2-amount row had no explicit +/- sign so direction can be resolved in chronological order.
+  unresolvedTwoAmount?: {
+    amountRaw: string;
+    amountVal: DecimalValue;
+    signedColumn: boolean;
+  };
 }
 
 function resolveTwoAmountSides(
@@ -674,6 +680,7 @@ function parseDelimitedRow(
 
   let debit: DecimalValue | null = null;
   let credit: DecimalValue | null = null;
+  let unresolvedTwoAmount: ParsedLineCandidate['unresolvedTwoAmount'];
 
   if (cols.debitCol !== null || cols.creditCol !== null) {
     const rawDebit = cols.debitCol !== null ? parsePdfBankAmount(cells[cols.debitCol] ?? '') : null;
@@ -685,6 +692,11 @@ function parseDelimitedRow(
     const amountVal = parsePdfBankAmount(amountRaw);
     if (!amountVal || amountVal.isZero()) return null;
     if (balance !== null) {
+      const trimmedAmt = amountRaw.trim();
+      const hasExplicitSign = trimmedAmt.startsWith('-') || trimmedAmt.startsWith('+');
+      if (!hasExplicitSign) {
+        unresolvedTwoAmount = { amountRaw, amountVal, signedColumn: true };
+      }
       const resolved = resolveTwoAmountSides(amountRaw, amountVal, balance, prevBalance, description, true);
       debit = resolved.debit;
       credit = resolved.credit;
@@ -712,6 +724,7 @@ function parseDelimitedRow(
     credit,
     balance,
     ...(counterpartyAccount ? { counterpartyAccount } : {}),
+    ...(unresolvedTwoAmount ? { unresolvedTwoAmount } : {}),
   };
 }
 
@@ -816,12 +829,14 @@ function parseSpaceSeparatedRow(
       }
     }
     if (work.length >= 2) {
-      const a0 = isLikelyAmountToken(work[0] ?? '') ? parsePdfBankAmount(work[0] ?? '') : null;
+      const raw0 = work[0] ?? '';
+      const a0 = isLikelyAmountToken(raw0) ? parsePdfBankAmount(raw0) : null;
       const a1 = isLikelyAmountToken(work[1] ?? '') ? parsePdfBankAmount(work[1] ?? '') : null;
       if (a0 !== null && !a0.isZero() && a1 !== null) {
         const descTokens = work.slice(2);
         const { refFound, desc } = extractRefFromDesc(descTokens, reference);
-        const sides = resolveTwoAmountSides(work[0] ?? '', a0, a1, prevBalance, desc);
+        const hasExplicitSign = raw0.trim().startsWith('-') || raw0.trim().startsWith('+');
+        const sides = resolveTwoAmountSides(raw0, a0, a1, prevBalance, desc);
         return {
           date,
           description: desc,
@@ -829,6 +844,7 @@ function parseSpaceSeparatedRow(
           debit: sides.debit,
           credit: sides.credit,
           balance: a1,
+          ...(!hasExplicitSign ? { unresolvedTwoAmount: { amountRaw: raw0, amountVal: a0, signedColumn: false } } : {}),
         };
       }
     }
@@ -874,6 +890,7 @@ function parseSpaceSeparatedRow(
       if (a0 !== null && !a0.isZero() && a1 !== null) {
         const descTokens = trimmedWork.slice(0, n - 2);
         const { refFound, desc } = extractRefFromDesc(descTokens, reference);
+        const hasExplicitSign = t0.trim().startsWith('-') || t0.trim().startsWith('+');
         const sides = resolveTwoAmountSides(t0, a0, a1, prevBalance, desc);
         return {
           date,
@@ -882,6 +899,7 @@ function parseSpaceSeparatedRow(
           debit: sides.debit,
           credit: sides.credit,
           balance: a1,
+          ...(!hasExplicitSign ? { unresolvedTwoAmount: { amountRaw: t0, amountVal: a0, signedColumn: false } } : {}),
         };
       }
     }
@@ -1128,6 +1146,7 @@ export function parsePdfBankStatement(
   };
 
   const rows: PdfBankStatementRow[] = [];
+  const unresolvedByRowNo = new Map<number, NonNullable<ParsedLineCandidate['unresolvedTwoAmount']>>();
   let prevBalance: DecimalValue | null = openingBalance !== null ? new Decimal(openingBalance) : null;
   let tooMany = false;
   let skippedRowCount = 0;
@@ -1170,6 +1189,9 @@ export function parsePdfBankStatement(
         ...(candidate.counterpartyAccount ? { counterpartyAccount: candidate.counterpartyAccount } : {}),
       };
       rows.push(row);
+      if (candidate.unresolvedTwoAmount) {
+        unresolvedByRowNo.set(row.rowNo, candidate.unresolvedTwoAmount);
+      }
       if (candidate.balance !== null) {
         prevBalance = candidate.balance;
       }
@@ -1215,8 +1237,32 @@ export function parsePdfBankStatement(
     return emptyResult(bankCode, [...warnings, 'No valid bank statement transaction rows parsed'], false, truncated);
   }
 
-  const verification = verifyPdfBankRunningBalance(rows, openingBalance, closingBalanceExtracted);
+  // Resolve direction for 2-amount rows (no explicit +/- sign) in true chronological order so newest-first
+  // PDFs compare each row against its older neighbor's balance rather than the newer row above it.
   const reverse = isReverseChronological(rows);
+  if (unresolvedByRowNo.size > 0) {
+    const chrono = reverse ? [...rows].reverse() : rows;
+    let runningPrev: DecimalValue | null = openingBalance !== null ? new Decimal(openingBalance) : null;
+    for (const row of chrono) {
+      const unresolved = unresolvedByRowNo.get(row.rowNo);
+      if (unresolved && row.balance !== null) {
+        const bal = new Decimal(row.balance);
+        const sides = resolveTwoAmountSides(
+          unresolved.amountRaw,
+          unresolved.amountVal,
+          bal,
+          runningPrev,
+          row.description,
+          unresolved.signedColumn,
+        );
+        row.debit = sides.debit ? canonicalDecimal(sides.debit) : '';
+        row.credit = sides.credit ? canonicalDecimal(sides.credit) : '';
+      }
+      runningPrev = row.balance !== null ? new Decimal(row.balance) : null;
+    }
+  }
+
+  const verification = verifyPdfBankRunningBalance(rows, openingBalance, closingBalanceExtracted);
   const lastChronoRow = reverse ? rows[0] : rows[rows.length - 1];
   const closingBalance = closingBalanceExtracted ?? lastChronoRow?.balance ?? null;
 

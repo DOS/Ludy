@@ -201,6 +201,25 @@ describe('pdf-bank-statement-parser', () => {
     expect(rev.recognized).toBe(true);
     expect(rev.balanceVerified).toBe(true);
     expect(rev.balanceMismatchCount).toBe(0);
+
+    // Newest-first 2-amount (Amount + Balance) statement with neutral descriptions (zero keyword hints):
+    // must resolve debit/credit against the older neighbor's balance in chronological order.
+    const newestFirstTwoAmounts = [
+      'SAO KE TAI KHOAN',
+      'So tai khoan: 7778889990',
+      'So du dau ky: 1.000.000',
+      'Ngay giao dich  Dien giai  So tien  So du',
+      '03/10/2026 GIAO DICH SO 3 300.000 1.200.000',
+      '02/10/2026 GIAO DICH SO 2 500.000 1.500.000',
+      'So du cuoi ky: 1.200.000',
+    ].join('\n');
+    const revTwo = parsePdfBankStatement(newestFirstTwoAmounts);
+    expect(revTwo.recognized).toBe(true);
+    expect(revTwo.balanceVerified).toBe(true);
+    expect(revTwo.balanceMismatchCount).toBe(0);
+    // Row 0 (03/10, 1.5M -> 1.2M) is debit 300k; Row 1 (02/10, 1.0M -> 1.5M) is credit 500k.
+    expect(revTwo.rows[0]).toMatchObject({ date: '2026-10-03', debit: '300000', credit: '', balance: '1200000' });
+    expect(revTwo.rows[1]).toMatchObject({ date: '2026-10-02', debit: '', credit: '500000', balance: '1500000' });
   });
 
   it('flags corrupted running balance and closing balance mismatches with exact decimal.js expected values', () => {

@@ -291,6 +291,21 @@ describe('gnt-receipt-parser PDF text', () => {
 
     const nonGnt = parseGntReceiptPdfText('HOP DONG CUNG CAP DICH VU PHAN MEM\nBen A va Ben B ky ngay 10/10/2026');
     expect(nonGnt.recognized).toBe(false);
+
+    // Free-text line containing "1001" as an address/reference without a label or standalone table cell must not create a phantom item.
+    const freeTextGuard = parseGntReceiptPdfText([
+      'GIAY NOP TIEN VAO NGAN SACH NHA NUOC',
+      'Mau so: C1-02/NS',
+      'So chung tu: GNT-GUARD-01',
+      'Ngay nop: 20/10/2026',
+      'Ghi chu: Phong 1001 tang 10 phi dich vu 50.000 VND',
+      'Tieu muc: 1701 | 09/2026 | 10.000.000 VND',
+      'Tong cong: 10.000.000 VND',
+    ].join('\n'));
+    expect(freeTextGuard.recognized).toBe(true);
+    expect(freeTextGuard.items).toHaveLength(1);
+    expect(freeTextGuard.items[0]?.subcode).toBe('1701');
+    expect(freeTextGuard.amount).toBe('10000000');
   });
 });
 
