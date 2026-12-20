@@ -9,6 +9,7 @@ import { sql } from 'kysely';
 import {
   REDACTION_MARK_BY_KIND,
   TRANSCRIPT_REPLACE_MAX,
+  TRANSCRIPT_SEGMENTS_MAX,
   TRANSCRIPT_TEXT_MAX,
   WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX,
   hasDisallowedTranscriptWordChars,
@@ -26,15 +27,49 @@ import {
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { vyReason } from './ask.ts';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
+import { dayText, vnDay } from './retention.ts';
 import { isSummaryEnabled } from './summary-run.ts';
-import { ROLES, lockMeeting, openMeeting, refuseForgedRedactionMark, userOf } from './transcript.ts';
+import { ROLES, refuseForgedRedactionMark, userOf } from './transcript.ts';
 
 export const WORD_LOOKALIKES_FEATURE = 'meetings.word_lookalikes';
+export const WORD_LOOKALIKES_START_LOCK_PREFIX = 'meetings.word_lookalikes.start';
+export const DRAFT_LINES_READ_MAX = TRANSCRIPT_SEGMENTS_MAX;
 
 const WORD_CHAR = /[\p{L}\p{N}\p{M}]/u;
 const REDACTION_MARKS = Object.values(REDACTION_MARK_BY_KIND);
 
 const nfc = (text: string): string => text.normalize('NFC');
+const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+const lookalikesRecorderOnly = () =>
+  new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for look-alike suggestions');
+
+// CommandContext carries a deterministic ctx.now; QueryContext has no ctx.now on the runtime,
+// so honor a valid ctx.now whenever present and fall back to new Date() otherwise.
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date }): Date {
+  return ctx.now instanceof Date && !Number.isNaN(ctx.now.getTime()) ? ctx.now : new Date();
+}
+
+/** Maps a non-null `vyReason(ctx)` refusal to the look-alikes DomainError code and HTTP status (fail closed). */
+export function assertWordLookalikesVyReason(vy: Awaited<ReturnType<typeof vyReason>>): void {
+  if (vy === null) return;
+  switch (vy) {
+    case 'forbidden':
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'You do not have permission to use Vy');
+    case 'paused':
+    case 'budget':
+      throw new DomainError('AI_BUDGET_EXHAUSTED', 422, 'Vy is paused or out of monthly AI budget');
+    case 'off':
+    default:
+      throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
+  }
+}
+
+function isInsideSurrogatePair(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return false;
+  const prev = text.charCodeAt(index - 1);
+  const curr = text.charCodeAt(index);
+  return prev >= 0xd800 && prev <= 0xdbff && curr >= 0xdc00 && curr <= 0xdfff;
+}
 
 function redactionSpans(haystack: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = [];
@@ -79,14 +114,17 @@ export function wordOccurrences(text: string, word: string): number[] {
   for (;;) {
     const at = haystack.indexOf(needle, from);
     if (at < 0) break;
+    const end = at + needle.length;
+    const splitsPair = isInsideSurrogatePair(haystack, at) || isInsideSurrogatePair(haystack, end);
     const before = pointBefore(haystack, at);
-    const after = pointAt(haystack, at + needle.length);
-    const overlapsRedaction = blocked.some((span) => at < span.end && at + needle.length > span.start);
-    if (!overlapsRedaction && !WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
+    const after = pointAt(haystack, end);
+    const overlapsRedaction = blocked.some((span) => at < span.end && end > span.start);
+    if (!splitsPair && !overlapsRedaction && !WORD_CHAR.test(before) && !WORD_CHAR.test(after)) {
       found.push(at);
-      from = at + needle.length;
+      from = end;
     } else {
-      from = at + 1;
+      const cp = haystack.codePointAt(at);
+      from = at + (cp !== undefined && cp > 0xffff ? 2 : 1);
     }
   }
   return found;
@@ -111,7 +149,7 @@ export function replaceWordOccurrences(text: string, from: string, to: string): 
 
 type Trx = QueryContext['trx'];
 
-interface DraftLine {
+export interface DraftLine {
   id: string;
   text: string;
   stage: 'draft' | 'published';
@@ -120,13 +158,35 @@ interface DraftLine {
 
 const VERSION = sql`pg_catalog.to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
-async function recorderOf(trx: Trx, orgId: string, meetingId: string, userId: string): Promise<void> {
-  const meeting = await openMeeting(trx, orgId, meetingId);
-  // The same answer for a member who is not the recorder as for a meeting that is not there.
-  if (meeting.recorder_user_id !== userId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+async function readMeetingForReplace(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date },
+  meetingId: string,
+  now: Date = clockNow(ctx),
+): Promise<{ id: string; recorder_user_id: string }> {
+  const meeting = await ctx.trx
+    .selectFrom('ludy_meetings.meeting')
+    .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', meetingId)
+    .executeTakeFirst();
+  if (!meeting || (meeting.text_day !== null && dayText(meeting.text_day) <= vnDay(now))) {
+    throw notFound();
+  }
+  return { id: meeting.id, recorder_user_id: meeting.recorder_user_id };
 }
 
-function matchDraftRows(rows: readonly DraftLine[], word: string): TranscriptWordMatches {
+async function recorderOf(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date },
+  meetingId: string,
+  userId: string,
+  now: Date = clockNow(ctx),
+): Promise<void> {
+  const meeting = await readMeetingForReplace(ctx, meetingId, now);
+  // The same answer for a member who is not the recorder as for a meeting that is not there.
+  if (meeting.recorder_user_id !== userId) throw notFound();
+}
+
+function matchDraftRows(rows: readonly DraftLine[], word: string, truncated = false): TranscriptWordMatches {
   const matches: TranscriptWordMatches['matches'] = [];
   let capped = false;
   for (const row of rows) {
@@ -138,16 +198,38 @@ function matchDraftRows(rows: readonly DraftLine[], word: string): TranscriptWor
     }
     matches.push({ segmentId: row.id, version: row.version, occurrences });
   }
-  return { matches, capped };
+  return { matches, capped: capped || truncated };
 }
 
-async function readDraftLines(trx: Trx, orgId: string, meetingId: string): Promise<DraftLine[]> {
+/** Matches a batch of candidate tokens against draft lines, caching per NFC-normalized token to avoid redundant rescans. */
+export function matchDraftRowsBatch(
+  rows: readonly DraftLine[],
+  tokens: readonly string[],
+  truncated = false,
+): TranscriptWordMatchesBatch['results'] {
+  const cache = new Map<string, TranscriptWordMatches>();
+  return tokens.map((token) => {
+    const key = nfc(token);
+    let result = cache.get(key);
+    if (!result) {
+      result = matchDraftRows(rows, key, truncated);
+      cache.set(key, result);
+    }
+    return { token, matches: result.matches, capped: result.capped };
+  });
+}
+
+async function readDraftLines(trx: Trx, orgId: string, meetingId: string): Promise<{ rows: DraftLine[]; truncated: boolean }> {
   const { rows } = await sql<DraftLine>`
     SELECT id, text, stage, ${VERSION} AS version
     FROM ludy_meetings.transcript_segment
     WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND stage = 'draft'
-    ORDER BY start_seconds, id`.execute(trx);
-  return rows;
+    ORDER BY start_seconds ASC, id ASC
+    LIMIT ${DRAFT_LINES_READ_MAX + 1}`.execute(trx);
+  if (rows.length > DRAFT_LINES_READ_MAX) {
+    return { rows: rows.slice(0, DRAFT_LINES_READ_MAX), truncated: true };
+  }
+  return { rows, truncated: false };
 }
 
 // The draft lines of the meeting that hold the word. Row security shows a draft to its recorder only.
@@ -159,9 +241,9 @@ export const transcriptWordMatches = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<TranscriptWordMatches> => {
-    await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userOf(ctx.actor));
-    const rows = await readDraftLines(ctx.trx, ctx.orgId, input.meetingId);
-    return matchDraftRows(rows, input.from);
+    await recorderOf(ctx, input.meetingId, userOf(ctx.actor));
+    const { rows, truncated } = await readDraftLines(ctx.trx, ctx.orgId, input.meetingId);
+    return matchDraftRows(rows, input.from, truncated);
   },
 });
 
@@ -173,10 +255,10 @@ export const transcriptWordMatchesBatch = defineQuery({
   sensitive: true,
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input): Promise<TranscriptWordMatchesBatch> => {
-    await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userOf(ctx.actor));
-    const rows = await readDraftLines(ctx.trx, ctx.orgId, input.meetingId);
+    await recorderOf(ctx, input.meetingId, userOf(ctx.actor));
+    const { rows, truncated } = await readDraftLines(ctx.trx, ctx.orgId, input.meetingId);
     return zTranscriptWordMatchesBatch.parse({
-      results: input.tokens.map((token) => ({ token, ...matchDraftRows(rows, token) })),
+      results: matchDraftRowsBatch(rows, input.tokens, truncated),
     });
   },
 });
@@ -190,14 +272,29 @@ export const transcriptReplaceWord = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    await recorderOf(ctx.trx, ctx.orgId, input.meetingId, userId);
+    const now = clockNow(ctx);
+    await recorderOf(ctx, input.meetingId, userId, now);
     if (hasDisallowedTranscriptWordChars(input.to)) throw new DomainError('TRANSCRIPT_WORD_INVALID', 422, 'The new word holds a character a transcript line may not');
     if (nfc(input.from) === nfc(input.to)) throw new DomainError('TRANSCRIPT_WORD_UNCHANGED', 422, 'The new word is the old word');
     const ids = input.segments.map((s) => s.segmentId);
     if (new Set(ids).size !== ids.length) throw new DomainError('INVALID', 422, 'A line is named twice');
 
     // The meeting row first (the order a publish, a re-transcription and an erasure take), then the chosen lines, in id order.
-    await lockMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    // Re-verify recorder ownership and text retention directly on the locked row so a concurrent transfer or expiry cannot race past.
+    const lockedMeeting = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.meetingId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    if (
+      !lockedMeeting ||
+      lockedMeeting.recorder_user_id !== userId ||
+      (lockedMeeting.text_day !== null && dayText(lockedMeeting.text_day) <= vnDay(now))
+    ) {
+      throw notFound();
+    }
     const { rows } = await sql<DraftLine>`
       SELECT id, text, stage, ${VERSION} AS version
       FROM ludy_meetings.transcript_segment
@@ -268,19 +365,83 @@ export const transcriptReplaceWord = defineCommand({
 const WORD_LOOKALIKES_PROMPT_BYTES = 2_000;
 // The fewest bytes one draft line takes in the agent's format, the newline between two lines included, and the most raw stored bytes the status reads before it says too long (eight times the run's cap).
 const WORD_LOOKALIKES_LINE_BYTES_MIN = 10;
+export const WORD_LOOKALIKES_MAX_LINES = Math.floor(WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX / WORD_LOOKALIKES_LINE_BYTES_MIN);
 const WORD_LOOKALIKES_READ_BYTES_MAX = WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX * 8;
+
+function oneLine(value: string, max: number): string {
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (max <= 0) return '';
+  if (clean.length <= max) return clean;
+  // Never split a UTF-16 surrogate pair across the truncation boundary.
+  const last = clean.charCodeAt(max - 1);
+  const next = clean.charCodeAt(max);
+  const end = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? max - 1 : max;
+  return clean.slice(0, end);
+}
+
+function formatLookalikesClock(seconds: number): string {
+  const whole = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const h = Math.floor(whole / 3600);
+  return h > 0 ? `${h}:${two(Math.floor((whole % 3600) / 60))}:${two(whole % 60)}` : `${Math.floor(whole / 60)}:${two(whole % 60)}`;
+}
 
 // The draft lines as the agent writes them for the model (`transcriptLines`: "[m:ss] speaker: text", one line each, whitespace folded, the speaker cut at 80 and the text at 4000 UTF-16 units), in UTF-8 bytes.
 export function lookalikesBodyBytes(rows: ReadonlyArray<{ start_seconds: number; speaker_label: string; text: string }>): number {
-  const oneLine = (value: string, max: number): string => value.replace(/\s+/g, ' ').trim().slice(0, max);
-  const clock = (seconds: number): string => {
-    const whole = Math.max(0, Math.floor(seconds));
-    const two = (n: number): string => String(n).padStart(2, '0');
-    const h = Math.floor(whole / 3600);
-    return h > 0 ? `${h}:${two(Math.floor((whole % 3600) / 60))}:${two(whole % 60)}` : `${Math.floor(whole / 60)}:${two(whole % 60)}`;
-  };
-  const lines = rows.map((r) => `[${clock(r.start_seconds)}] ${oneLine(r.speaker_label, 80)}: ${oneLine(r.text, 4000)}`);
+  const lines = rows.map((r) => `[${formatLookalikesClock(r.start_seconds)}] ${oneLine(r.speaker_label, 80)}: ${oneLine(r.text, 4000)}`);
   return Buffer.byteLength(lines.join('\n'), 'utf8');
+}
+
+interface DraftSize {
+  lineCount: number;
+  oversized: boolean;
+}
+
+async function readDraftSize(trx: Trx, orgId: string, meetingId: string): Promise<DraftSize> {
+  // The size first, from the database, so a huge draft is never loaded into memory (#7630). A line takes at least 10 bytes in the agent's format ("[0:00] : " and the newline), so a draft of more than the cap divided by 10 lines is
+  // too long whatever the lines hold. A draft of more than eight times the cap in stored bytes is called too long without being read: the run folds each line's whitespace, which would have to cut it to an eighth, so the
+  // answer errs only on the side of refusing before the click.
+  const { rows: sized } = await sql<{ n: number; raw: string }>`
+    SELECT pg_catalog.count(*)::int AS n,
+           COALESCE(pg_catalog.sum(pg_catalog.octet_length(speaker_label) + pg_catalog.octet_length(text)), 0)::text AS raw
+    FROM ludy_meetings.transcript_segment
+    WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND stage = 'draft'`.execute(trx);
+  const lineCount = sized[0]?.n ?? 0;
+  const rawBytes = Number(sized[0]?.raw ?? '0');
+  const oversized =
+    lineCount > WORD_LOOKALIKES_MAX_LINES ||
+    !Number.isFinite(rawBytes) ||
+    rawBytes > WORD_LOOKALIKES_READ_BYTES_MAX;
+  return { lineCount, oversized };
+}
+
+type LookalikesDraftMeasure = { kind: 'empty' } | { kind: 'too_long' } | { kind: 'ok'; bodyBytes: number };
+
+async function measureLookalikesDraft(
+  trx: Trx,
+  orgId: string,
+  meetingId: string,
+  preSized?: DraftSize,
+): Promise<LookalikesDraftMeasure> {
+  const sized = preSized ?? (await readDraftSize(trx, orgId, meetingId));
+  if (sized.lineCount === 0) return { kind: 'empty' };
+  if (sized.oversized) return { kind: 'too_long' };
+  const { rows: draftRows } = await sql<{ start_seconds: number; speaker_label: string; text: string }>`
+    SELECT start_seconds::float8 AS start_seconds, speaker_label, text
+    FROM ludy_meetings.transcript_segment
+    WHERE org_id = ${orgId}::uuid AND meeting_id = ${meetingId}::uuid AND stage = 'draft'
+    ORDER BY start_seconds ASC, id ASC
+    LIMIT ${WORD_LOOKALIKES_MAX_LINES + 1}`.execute(trx);
+  if (draftRows.length === 0) return { kind: 'empty' };
+  if (draftRows.length > WORD_LOOKALIKES_MAX_LINES) return { kind: 'too_long' };
+  const bodyBytes = lookalikesBodyBytes(draftRows);
+  if (bodyBytes > WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX) return { kind: 'too_long' };
+  return { kind: 'ok', bodyBytes };
+}
+
+async function lockWordLookalikesStart(trx: Trx, orgId: string, meetingId: string): Promise<void> {
+  const key = `${WORD_LOOKALIKES_START_LOCK_PREFIX}:${orgId.toLowerCase()}:${meetingId.toLowerCase()}`;
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`.execute(trx);
 }
 
 // Status of the on-click Vy look-alike mishearing suggestion (#6190, slice 2): recorder only, draft transcript, not transcribing, Vy enabled/unblocked, plus size-based token estimate.
@@ -290,29 +451,13 @@ export const transcriptWordLookalikesStatus = defineQuery({
   access: ROLES,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
+    const meeting = await readMeetingForReplace(ctx, input.meetingId);
     if (meeting.recorder_user_id !== userId) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_recorder', estimate: null });
     }
-    // The size first, from the database, so a huge draft is never loaded into memory (#7630). A line takes at least 10 bytes in the agent's format ("[0:00] : " and the newline), so a draft of more than the cap divided by 10 lines is
-    // too long whatever the lines hold. A draft of more than eight times the cap in stored bytes is called too long without being read: the run folds each line's whitespace, which would have to cut it to an eighth, so the
-    // answer errs only on the side of refusing before the click.
-    const { rows: sized } = await sql<{ n: number; raw: string }>`
-      SELECT pg_catalog.count(*)::int AS n,
-             COALESCE(pg_catalog.sum(pg_catalog.octet_length(speaker_label) + pg_catalog.octet_length(text)), 0)::text AS raw
-      FROM ludy_meetings.transcript_segment
-      WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'`.execute(ctx.trx);
-    const lineCount = sized[0]?.n ?? 0;
-    const rawBytes = Number(sized[0]?.raw ?? '0');
-    const oversized = lineCount > Math.floor(WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX / WORD_LOOKALIKES_LINE_BYTES_MIN) || rawBytes > WORD_LOOKALIKES_READ_BYTES_MAX;
-    const { rows: draftRows } = oversized
-      ? { rows: [] as Array<{ start_seconds: number; speaker_label: string; text: string }> }
-      : await sql<{ start_seconds: number; speaker_label: string; text: string }>`
-          SELECT start_seconds::float8 AS start_seconds, speaker_label, text
-          FROM ludy_meetings.transcript_segment
-          WHERE org_id = ${ctx.orgId}::uuid AND meeting_id = ${input.meetingId}::uuid AND stage = 'draft'
-          ORDER BY start_seconds, id`.execute(ctx.trx);
-    if (lineCount === 0) {
+    // Check cheap gates (zero draft lines, live transcription, Vy gates) before loading segment text.
+    const sized = await readDraftSize(ctx.trx, ctx.orgId, input.meetingId);
+    if (sized.lineCount === 0) {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_draft', estimate: null });
     }
     const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
@@ -324,8 +469,11 @@ export const transcriptWordLookalikesStatus = defineQuery({
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: blocked, estimate: null });
     }
     // The text the run would read, counted as the agent builds it, so a draft the run would refuse after the click (#7567) is said to be too long before it.
-    const bodyBytes = oversized ? Number.POSITIVE_INFINITY : lookalikesBodyBytes(draftRows);
-    if (bodyBytes > WORD_LOOKALIKES_TRANSCRIPT_BYTES_MAX) {
+    const measured = await measureLookalikesDraft(ctx.trx, ctx.orgId, input.meetingId, sized);
+    if (measured.kind === 'empty') {
+      return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'not_draft', estimate: null });
+    }
+    if (measured.kind === 'too_long') {
       return zTranscriptWordLookalikesStatus.parse({ meetingId: input.meetingId, available: false, reason: 'too_long', estimate: null });
     }
     return zTranscriptWordLookalikesStatus.parse({
@@ -333,7 +481,7 @@ export const transcriptWordLookalikesStatus = defineQuery({
       available: true,
       reason: null,
       estimate: {
-        inputTokens: Math.max(400, Math.ceil((bodyBytes + WORD_LOOKALIKES_PROMPT_BYTES) / 2) + 400),
+        inputTokens: Math.max(400, Math.ceil((measured.bodyBytes + WORD_LOOKALIKES_PROMPT_BYTES) / 2) + 400),
         outputTokens: 200,
         cost: null,
       },
@@ -341,7 +489,7 @@ export const transcriptWordLookalikesStatus = defineQuery({
   },
 });
 
-// Starts the recorder's own Vy run to spot look-alike mishearing tokens in the draft transcript (#6190, slice 2): recorder only, draft transcript, not transcribing.
+// Starts the recorder's own Vy run to spot look-alike mishearing tokens in the draft transcript (#6190, slice 2): recorder only, draft transcript, not transcribing, within size limit, serialized per meeting.
 export const transcriptWordLookalikesStart = defineCommand({
   name: 'meetings.transcript.word_lookalikes_start',
   input: zSummaryStart,
@@ -351,22 +499,61 @@ export const transcriptWordLookalikesStart = defineCommand({
   target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     if (!isSummaryEnabled()) throw new DomainError('SUMMARY_OFF', 422, 'Vy is not turned on here');
-    const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId);
-    if (meeting.recorder_user_id !== userId) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can ask Vy for look-alike suggestions');
+    const preMeeting = await readMeetingForReplace(ctx, input.meetingId, now);
+    if (preMeeting.recorder_user_id !== userId) throw lookalikesRecorderOnly();
+    // Lock order: media advisory lock -> word-lookalikes start advisory lock -> meeting FOR SHARE.
+    // Revalidate existence, retention against ctx.now, recorder ownership, Vy gates, live runs, and draft size under lock.
     await lockMeetingMedia(ctx, input.meetingId);
-    await ctx.trx.selectFrom('ludy_meetings.meeting').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).forShare().execute();
-    const live = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
-    if (live.status !== 'ok' || live.value.live) throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
-    const anyDraft = await ctx.trx
-      .selectFrom('ludy_meetings.transcript_segment')
-      .select('id')
+    await lockWordLookalikesStart(ctx.trx, ctx.orgId, input.meetingId);
+    const locked = await ctx.trx
+      .selectFrom('ludy_meetings.meeting')
+      .select(['id', 'recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
-      .where('meeting_id', '=', input.meetingId)
-      .where('stage', '=', 'draft')
-      .limit(1)
+      .where('id', '=', input.meetingId)
+      .forShare()
       .executeTakeFirst();
-    if (!anyDraft) throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+    if (!locked) {
+      // FOR SHARE evaluates both meeting_read and meeting_update RLS (which requires recorder_user_id = ctx_user_id()).
+      // Distinguish a concurrent recorder transfer on a still-readable, unexpired meeting (403) from delete/expiry/unreadable (404).
+      const readable = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .executeTakeFirst();
+      if (
+        readable &&
+        (readable.text_day === null || dayText(readable.text_day) > vnDay(now)) &&
+        readable.recorder_user_id !== userId
+      ) {
+        throw lookalikesRecorderOnly();
+      }
+      throw notFound();
+    }
+    if (locked.text_day !== null && dayText(locked.text_day) <= vnDay(now)) {
+      throw notFound();
+    }
+    if (locked.recorder_user_id !== userId) {
+      throw lookalikesRecorderOnly();
+    }
+    assertWordLookalikesVyReason(await vyReason(ctx));
+    const liveTranscribe = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: 'meetings.transcribe', subjectId: input.meetingId });
+    if (liveTranscribe.status !== 'ok' || liveTranscribe.value.live) {
+      throw new DomainError('TRANSCRIBE_RUNNING', 409, 'This meeting is still being transcribed; wait for it to finish');
+    }
+    const liveLookalikes = await ctx.query<{ live: boolean }>('kernel.member_vy.run.live', { feature: WORD_LOOKALIKES_FEATURE });
+    if (liveLookalikes.status !== 'ok' || liveLookalikes.value.live) {
+      throw new DomainError('VY_RUN_BUSY', 409, 'Vy is already looking for look-alike words for you; wait for it to finish');
+    }
+    const measured = await measureLookalikesDraft(ctx.trx, ctx.orgId, input.meetingId);
+    if (measured.kind === 'empty') {
+      throw new DomainError('TRANSCRIPT_NOT_DRAFT', 409, 'Only a draft transcript can ask Vy for look-alike suggestions');
+    }
+    if (measured.kind === 'too_long') {
+      throw new DomainError('WORD_LOOKALIKES_TOO_LONG', 422, 'The draft transcript is too long for Vy to read at once');
+    }
     const started = await ctx.run<{ runId: string }>('kernel.member_vy.run.start', { feature: WORD_LOOKALIKES_FEATURE, subjectType: 'meeting', subjectId: input.meetingId });
     await markAudioUsed(ctx, input.meetingId);
     ctx.audit({ meetingId: input.meetingId, runId: started.runId });

@@ -55,6 +55,19 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
     }
   }
   const sqlAdmin = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => admin((c) => c.query<R>(text, params));
+  const waitForBlockedLock = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const waiting = await sqlAdmin<{ waiting: number }>(
+        `SELECT count(*)::int AS waiting
+         FROM pg_catalog.pg_locks l
+         JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+         WHERE a.datname = current_database() AND NOT l.granted`,
+      );
+      if ((waiting.rows[0]?.waiting ?? 0) > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('Timed out waiting for concurrent command to block on lock');
+  };
 
   let modelCalls = 0;
   let modelReply = '';
@@ -358,5 +371,184 @@ suite('Vy look-alike mishearing suggestions on PostgreSQL (#6190 slice 2)', () =
       'Ngoài ra có Cơ rốp ở cuối.',
     ]);
     expect(after.rows.map((r) => r.start_seconds)).toEqual(before.rows.map((r) => r.start_seconds));
+  });
+
+  it('evaluates cheap status gates (off, transcribing, forbidden) before oversized transcript reads (#10552)', async () => {
+    const hugeId = await seedMeeting({ texts: [] });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       SELECT $1, gen_random_uuid(), $2, 'Lan', 'a', g, g, 'draft', false FROM generate_series(1, 6001) AS g`,
+      [orgId, hugeId],
+    );
+
+    // AI off short-circuits before oversized/body byte checks.
+    setSummaryEnabled(false);
+    expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), hugeId)).toEqual({
+      meetingId: hugeId,
+      available: false,
+      reason: 'off',
+      estimate: null,
+    });
+    setSummaryEnabled(true);
+
+    // Live transcription short-circuits before oversized/body byte checks.
+    const liveTranscribe = await runtime.execute<{ runId: string }>(
+      'kernel.member_vy.run.start',
+      { feature: 'meetings.transcribe', subjectType: 'meeting', subjectId: hugeId },
+      { actor: asUser('recorder'), orgId },
+    );
+    try {
+      expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), hugeId)).toEqual({
+        meetingId: hugeId,
+        available: false,
+        reason: 'transcribing',
+        estimate: null,
+      });
+    } finally {
+      await runtime.execute('kernel.member_vy.run.cancel', { runId: liveTranscribe.runId }, { actor: asUser('recorder'), orgId });
+    }
+
+    // vy.use denial short-circuits before oversized/body byte checks.
+    await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), hugeId)).toEqual({
+        meetingId: hugeId,
+        available: false,
+        reason: 'forbidden',
+        estimate: null,
+      });
+    } finally {
+      await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+    }
+
+    // Once cheap gates pass, the oversized draft reports too_long.
+    expect(await wordLookalikesStatusOf(statusDeps(), orgId, asUser('recorder'), hugeId)).toEqual({
+      meetingId: hugeId,
+      available: false,
+      reason: 'too_long',
+      estimate: null,
+    });
+  });
+
+  it('refuses direct word_lookalikes_start on oversized drafts and Vy denials without creating any Vy run (#10552)', async () => {
+    const line = 'ộ'.repeat(1_500);
+    const tooLongBytes = await seedMeeting({ texts: Array.from({ length: 14 }, () => line) });
+    const tooManyLines = await seedMeeting({ texts: [] });
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       SELECT $1, gen_random_uuid(), $2, 'Lan', 'a', g, g, 'draft', false FROM generate_series(1, 6001) AS g`,
+      [orgId, tooManyLines],
+    );
+    const normalDraft = await seedMeeting({ stage: 'draft' });
+
+    const runCountBefore = Number(
+      (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
+    );
+
+    expect(
+      await refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: tooLongBytes }, { actor: asUser('recorder'), orgId })),
+    ).toMatchObject({ code: 'WORD_LOOKALIKES_TOO_LONG', status: 422 });
+    expect(
+      await refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: tooManyLines }, { actor: asUser('recorder'), orgId })),
+    ).toMatchObject({ code: 'WORD_LOOKALIKES_TOO_LONG', status: 422 });
+
+    await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: false }, { actor: asMfa('owner'), orgId });
+    try {
+      expect(
+        await refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: normalDraft }, { actor: asUser('recorder'), orgId })),
+      ).toMatchObject({ code: 'VY_NOT_ALLOWED', status: 403 });
+    } finally {
+      await runtime.execute('kernel.member.permission.set', { userId: users.recorder, permission: 'vy.use', allowed: null }, { actor: asMfa('owner'), orgId });
+    }
+
+    const runCountAfter = Number(
+      (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
+    );
+    expect(runCountAfter).toBe(runCountBefore);
+  });
+
+  it('serializes concurrent word_lookalikes_start per meeting with VY_RUN_BUSY and zero RUN_SUPERSEDED (#10552)', async () => {
+    const meetingId = await seedMeeting({ stage: 'draft' });
+    const countBefore = Number(
+      (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
+    );
+
+    const startCall = () =>
+      runtime.execute<{ meetingId: string; runId: string }>('meetings.transcript.word_lookalikes_start', { meetingId }, { actor: asUser('recorder'), orgId });
+    const settled = await Promise.allSettled([startCall(), startCall()]);
+    const fulfilled = settled.filter((r): r is PromiseFulfilledResult<{ meetingId: string; runId: string }> => r.status === 'fulfilled');
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toMatchObject({ code: 'VY_RUN_BUSY', status: 409 });
+
+    const liveRunId = fulfilled[0]!.value.runId;
+    try {
+      const runs = await sqlAdmin<{ id: string; status: string; error: string | null }>(
+        "SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes' ORDER BY started_at DESC",
+        [orgId],
+      );
+      expect(runs.rows.length - countBefore).toBe(1);
+      expect(runs.rows.some((r) => r.error === 'RUN_SUPERSEDED')).toBe(false);
+      expect(runs.rows[0]).toMatchObject({ id: liveRunId, status: 'running' });
+
+      // Route wrapper surfaces VY_RUN_BUSY as WORD_LOOKALIKES_BUSY with 0 model calls.
+      const busyAnswer = await runMeetingWordLookalikes(runDeps(), orgId, asUser('recorder'), { meetingId, from: 'Crôp', to: 'Crove' });
+      expect(busyAnswer).toEqual({ state: 'failed', errorCode: 'WORD_LOOKALIKES_BUSY', suggestions: [], dropped: 0 });
+      expect(modelCalls).toBe(0);
+    } finally {
+      await runtime.execute('kernel.member_vy.run.cancel', { runId: liveRunId }, { actor: asUser('recorder'), orgId });
+    }
+  });
+
+  it('re-verifies recorder ownership and text retention under lock in word_lookalikes_start (#10552)', async () => {
+    const runCountBefore = Number(
+      (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
+    );
+
+    // Case 1: recorder transfers while word_lookalikes_start waits on the start advisory lock -> 403 FORBIDDEN on still-readable org meeting.
+    const transferredId = await seedMeeting({ stage: 'draft' });
+    const lockKey1 = `meetings.word_lookalikes.start:${orgId.toLowerCase()}:${transferredId.toLowerCase()}`;
+    const blocker1 = new pg.Client({ connectionString: adminUrl });
+    await blocker1.connect();
+    try {
+      await blocker1.query('BEGIN');
+      await blocker1.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey1]);
+      await blocker1.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferredId, users.otherRecorder]);
+      const pending = refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: transferredId }, { actor: asUser('recorder'), orgId }));
+      await waitForBlockedLock();
+      await blocker1.query('COMMIT');
+      expect(await pending).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    } finally {
+      await blocker1.query('ROLLBACK').catch(() => undefined);
+      await blocker1.end();
+    }
+
+    // Case 2: text retention expires while word_lookalikes_start waits on the start advisory lock -> 404 MEETING_NOT_FOUND.
+    const expiredId = await seedMeeting({ stage: 'draft' });
+    const lockKey2 = `meetings.word_lookalikes.start:${orgId.toLowerCase()}:${expiredId.toLowerCase()}`;
+    const blocker2 = new pg.Client({ connectionString: adminUrl });
+    await blocker2.connect();
+    try {
+      await blocker2.query('BEGIN');
+      await blocker2.query('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [lockKey2]);
+      await blocker2.query(
+        "UPDATE ludy_meetings.meeting SET text_retention_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2",
+        [orgId, expiredId],
+      );
+      const pending = refuses(runtime.execute('meetings.transcript.word_lookalikes_start', { meetingId: expiredId }, { actor: asUser('recorder'), orgId }));
+      await waitForBlockedLock();
+      await blocker2.query('COMMIT');
+      expect(await pending).toMatchObject({ code: 'MEETING_NOT_FOUND', status: 404 });
+    } finally {
+      await blocker2.query('ROLLBACK').catch(() => undefined);
+      await blocker2.end();
+    }
+
+    const runCountAfter = Number(
+      (await sqlAdmin<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.ai_run WHERE org_id = $1 AND feature = 'meetings.word_lookalikes'", [orgId])).rows[0]?.n ?? '0',
+    );
+    expect(runCountAfter).toBe(runCountBefore);
   });
 });

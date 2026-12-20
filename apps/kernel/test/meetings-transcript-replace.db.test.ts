@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { TranscriptWordMatches } from '@ludy/kernel-contract';
+import { TRANSCRIPT_SEGMENTS_MAX, type TranscriptWordMatches, type TranscriptWordMatchesBatch } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -69,6 +69,21 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
   }
   const matches = (who: string, meetingId: string, from: string) =>
     runtime.query<TranscriptWordMatches>('meetings.transcript.word_matches', { meetingId, from }, { actor: asUser(who), orgId });
+  const matchesBatch = (who: string, meetingId: string, tokens: string[]) =>
+    runtime.query<TranscriptWordMatchesBatch>('meetings.transcript.word_matches_batch', { meetingId, tokens }, { actor: asUser(who), orgId });
+  const waitForBlockedLock = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const waiting = await sql<{ waiting: number }>(
+        `SELECT count(*)::int AS waiting
+         FROM pg_catalog.pg_locks l
+         JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+         WHERE a.datname = current_database() AND NOT l.granted`,
+      );
+      if ((waiting[0]?.waiting ?? 0) > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('Timed out waiting for concurrent command to block on lock');
+  };
   const replace = (who: string, meetingId: string, from: string, to: string, chosen: Array<{ segmentId: string; version: string }>, idempotencyKey?: string) =>
     runtime.execute<{ meetingId: string; segments: number; occurrences: number }>(
       'meetings.transcript.replace_word',
@@ -464,5 +479,85 @@ suite('fix a misheard word on every chosen draft line on PostgreSQL (#6190)', ()
     expect((await lines(made.meetingId))[0]).toEqual(stamp);
     const afterRows = (await sql<{ n: string }>("SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'meetings.transcript.replace_word' AND target_id = $2", [orgId, made.meetingId]))[0]?.n;
     expect(Number(afterRows) - Number(before)).toBe(1);
+  });
+
+  it('re-verifies text retention and recorder ownership under FOR NO KEY UPDATE in replace_word (#10552)', async () => {
+    // Case 1: retention expires while replace_word waits for the meeting row lock.
+    const expiring = await meetingWith(['Crôp sắp hết hạn']);
+    const expiringOffer = (await matches('recorder', expiring.meetingId, 'Crôp')).matches;
+    const expiringChosen = expiringOffer.map((m) => ({ segmentId: m.segmentId, version: m.version }));
+    const blocker1 = new pg.Client({ connectionString: adminUrl });
+    await blocker1.connect();
+    try {
+      await blocker1.query('BEGIN');
+      await blocker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, expiring.meetingId]);
+      await blocker1.query(
+        "UPDATE ludy_meetings.meeting SET text_retention_date = (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date WHERE org_id = $1 AND id = $2",
+        [orgId, expiring.meetingId],
+      );
+      const pending = refuses(replace('recorder', expiring.meetingId, 'Crôp', 'Crove', expiringChosen));
+      await waitForBlockedLock();
+      await blocker1.query('COMMIT');
+      expect(await pending).toBe('MEETING_NOT_FOUND');
+    } finally {
+      await blocker1.query('ROLLBACK').catch(() => undefined);
+      await blocker1.end();
+    }
+    expect((await lines(expiring.meetingId))[0]?.text).toBe('Crôp sắp hết hạn');
+
+    // Case 2: recorder ownership transfers while replace_word waits for the meeting row lock.
+    const transferred = await meetingWith(['Crôp chuyển quyền']);
+    const transferOffer = (await matches('recorder', transferred.meetingId, 'Crôp')).matches;
+    const transferChosen = transferOffer.map((m) => ({ segmentId: m.segmentId, version: m.version }));
+    const blocker2 = new pg.Client({ connectionString: adminUrl });
+    await blocker2.connect();
+    try {
+      await blocker2.query('BEGIN');
+      await blocker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR NO KEY UPDATE', [orgId, transferred.meetingId]);
+      await blocker2.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferred.meetingId, users.other]);
+      const pending = refuses(replace('recorder', transferred.meetingId, 'Crôp', 'Crove', transferChosen));
+      await waitForBlockedLock();
+      await blocker2.query('COMMIT');
+      expect(await pending).toBe('MEETING_NOT_FOUND');
+    } finally {
+      await blocker2.query('ROLLBACK').catch(() => undefined);
+      await blocker2.end();
+    }
+    expect((await lines(transferred.meetingId))[0]?.text).toBe('Crôp chuyển quyền');
+  });
+
+  it('bounds readDraftLines with LIMIT + 1 sentinel and caches NFC-equivalent tokens in word_matches_batch (#10552)', async () => {
+    // NFC/NFD equivalence and duplicates in word_matches_batch.
+    const nfcMeeting = await meetingWith(['Crôp bản một', 'Cro\u0302p bản hai', 'Crove bản ba']);
+    const batch = await matchesBatch('recorder', nfcMeeting.meetingId, ['Crôp', 'Cro\u0302p', 'Crôp', 'Crove']);
+    expect(batch.results.map((r) => r.token)).toEqual(['Crôp', 'Cro\u0302p', 'Crôp', 'Crove']);
+    expect(batch.results[0]?.matches).toEqual(batch.results[1]?.matches);
+    expect(batch.results[0]?.matches).toEqual(batch.results[2]?.matches);
+    expect(batch.results[0]?.matches).toHaveLength(2);
+    expect(batch.results[3]?.matches).toHaveLength(1);
+    expect(batch.results.every((r) => r.capped === false)).toBe(true);
+
+    // Oversized draft (TRANSCRIPT_SEGMENTS_MAX + 1 rows): row 1 matches, row 5001 is past the read bound, and capped is true.
+    const { meetingId: giantId } = await runtime.execute<{ meetingId: string }>(
+      'meetings.meeting.create',
+      { title: `Họp lớn ${randomUUID().slice(0, 8)}`, language: 'vi', visibility: 'org', keepVideo: false, liveNotes: false, summaryTemplate: 'general', consentMethod: 'told_at_start' },
+      { actor: asUser('recorder'), orgId },
+    );
+    const totalRows = TRANSCRIPT_SEGMENTS_MAX + 1;
+    await sql(
+      `INSERT INTO ludy_meetings.transcript_segment (org_id, id, meeting_id, speaker_label, text, start_seconds, end_seconds, stage, tainted)
+       SELECT $1, gen_random_uuid(), $2, 'Lan',
+              CASE WHEN g IN (1, $3) THEN 'Crôp biên' ELSE 'Dòng thường' END,
+              g, g, 'draft', false
+       FROM generate_series(1, $3) AS g`,
+      [orgId, giantId, totalRows],
+    );
+    const boundedSingle = await matches('recorder', giantId, 'Crôp');
+    expect(boundedSingle.capped).toBe(true);
+    expect(boundedSingle.matches).toHaveLength(1);
+
+    const boundedBatch = await matchesBatch('recorder', giantId, ['Crôp', 'Cro\u0302p']);
+    expect(boundedBatch.results).toHaveLength(2);
+    expect(boundedBatch.results.every((r) => r.capped === true && r.matches.length === 1)).toBe(true);
   });
 });
