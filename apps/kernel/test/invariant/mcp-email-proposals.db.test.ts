@@ -280,8 +280,6 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
 
   it('registers all 3 Email proposal twins in the DB catalog and approval policy functions at policy version 38', async () => {
     expect(APPROVAL_POLICY_VERSION).toBe(38);
-    const tenantRow = (await sqlAdmin<{ approval_policy_version: number }>('SELECT approval_policy_version FROM ludy_kernel.tenant WHERE org_id = $1', [orgA])).rows[0];
-    expect(tenantRow?.approval_policy_version).toBe(38);
 
     const catalog = (
       await sqlAdmin<{ command: string; scope: string; kind: string }>(
@@ -297,22 +295,22 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
 
     for (const command of NEW_TWINS) {
       const policy = (
-        await sqlAdmin<{ approver_roles: string[]; step_up: boolean; kind: string }>(
-          'SELECT approver_roles, step_up, kind FROM ludy_kernel.approval_command_policy($1)',
+        await sqlAdmin<{ roles: string[]; permission: string | null; four_eyes: boolean; ledger: boolean }>(
+          'SELECT roles, permission, four_eyes, ledger FROM ludy_kernel.approval_command_policy($1)',
           [command],
         )
       ).rows[0];
-      expect(policy, `policy for ${command}`).toBeDefined();
-      expect(policy?.approver_roles).toEqual(['owner', 'admin']);
-      expect(policy?.step_up).toBe(true);
+      expect(policy, `policy for ${command}`).toEqual({
+        roles: ['owner', 'admin'],
+        permission: null,
+        four_eyes: true,
+        ledger: false,
+      });
 
       const live = (
-        await sqlAdmin<{ approver_roles: string[]; step_up: boolean }>(
-          'SELECT approver_roles, step_up FROM ludy_kernel.approval_command_live($1)',
-          [command],
-        )
+        await sqlAdmin<{ live: boolean }>('SELECT ludy_kernel.approval_command_live($1) AS live', [command])
       ).rows[0];
-      expect(live, `live policy for ${command}`).toEqual({ approver_roles: ['owner', 'admin'], step_up: true });
+      expect(live, `live policy for ${command}`).toEqual({ live: true });
     }
   });
 
@@ -405,7 +403,7 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
       topicId: topicA,
       steps: [
         validStep,
-        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Nhắc nhẹ', blocks: [{ type: 'text', text: 'Bước 2 cho {{first_name}}' }] },
+        { stepOrder: 2, delayHours: 24, locale: 'vi', subject: 'Nhắc nhẹ', blocks: [{ type: 'text', text: 'Bước 2 cho {{recipient_name}}' }] },
       ],
     })) as { proposalId: string };
     await approve(draftAsk.proposalId, 'admin');
@@ -439,6 +437,16 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
     expect(twinAudit[0]?.detail).toMatchObject({ approved_command: 'email.sequence.create', topic_id: topicA, step_count: 2 });
     expect(twinAudit[0]?.detail.mcpCall).toBeUndefined();
     expect(twinAudit[0]?.detail.mcpGrant).toBeUndefined();
+
+    // Approval audit records APPROVAL_POLICY_VERSION = 38.
+    const approveAudit = (
+      await sqlAdmin<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.proposal.approve' AND outcome = 'ok' AND target_id::text = $2`,
+        [orgA, draftAsk.proposalId],
+      )
+    ).rows;
+    expect(approveAudit).toHaveLength(1);
+    expect(approveAudit[0]?.detail.policy_version).toBe(38);
 
     // Second approval is refused and never runs again.
     await refusal(approve(draftAsk.proposalId, 'owner'));
@@ -614,7 +622,18 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
         {
           name: 'Bad button',
           topicId: topicA,
-          steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'S1', blocks: [{ type: 'button', label: 'Click', url: 'javascript:alert(1)' }] }],
+          steps: [
+            {
+              stepOrder: 1,
+              delayHours: 0,
+              locale: 'vi',
+              subject: 'S1',
+              blocks: [
+                { type: 'text', text: 'Xin chào' },
+                { type: 'button', label: 'Click', url: 'javascript:alert(1)' },
+              ],
+            },
+          ],
         },
       ],
       [
@@ -622,7 +641,18 @@ suite('Email MCP draft-proposal and safety-pause invariants (#10763)', () => {
         {
           name: 'Bad image',
           topicId: topicA,
-          steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'S1', blocks: [{ type: 'image', url: 'data:image/svg+xml,<svg/>', alt: 'x' }] }],
+          steps: [
+            {
+              stepOrder: 1,
+              delayHours: 0,
+              locale: 'vi',
+              subject: 'S1',
+              blocks: [
+                { type: 'text', text: 'Xin chào' },
+                { type: 'image', url: 'data:image/svg+xml,<svg/>', alt: 'x' },
+              ],
+            },
+          ],
         },
       ],
       [

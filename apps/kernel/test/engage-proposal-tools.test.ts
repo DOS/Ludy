@@ -264,7 +264,7 @@ describe('the Email sequence draft-proposal and safety-pause tools (#10763)', ()
         delayHours: 0,
         locale: 'vi' as const,
         subject: 'Chào mừng bạn',
-        blocks: [{ type: 'text' as const, text: 'Xin chào {{first_name}}' }],
+        blocks: [{ type: 'text' as const, text: 'Xin chào {{recipient_name}}' }],
       },
     ],
   };

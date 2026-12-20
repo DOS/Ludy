@@ -14,6 +14,9 @@ import { emailSequenceCreate, emailSequencePause } from './sequences.ts';
 export const EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS = 7500;
 
 export function findEmailSequenceProposalStepIssue(steps: readonly EmailSequenceStepInput[]): { code: string; message: string } | null {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Chuỗi email phải có ít nhất 1 bước được đánh số liên tiếp từ 1' };
+  }
   const serialized = JSON.stringify(steps);
   if (serialized.length > EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS || markHiddenText(serialized).length > EMAIL_SEQUENCE_PROPOSAL_STEPS_MAX_CHARS) {
     return {
@@ -21,19 +24,18 @@ export function findEmailSequenceProposalStepIssue(steps: readonly EmailSequence
       message: 'Nội dung các bước trong đề xuất chuỗi email quá dài; hãy rút gọn xuống tối đa 7.500 ký tự để người duyệt xem đầy đủ',
     };
   }
-  const sorted = [...steps].sort((a, b) => a.stepOrder - b.stepOrder);
   const seen = new Set<number>();
-  for (let i = 0; i < sorted.length; i += 1) {
-    const step = sorted[i]!;
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i]!;
     if (seen.has(step.stepOrder)) {
       return { code: 'SEQUENCE_DUPLICATE_STEP', message: 'Thứ tự bước trong chuỗi email không được trùng nhau' };
     }
     if (step.stepOrder !== i + 1) {
-      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Các bước trong chuỗi email phải đánh số liên tiếp từ 1' };
+      return { code: 'SEQUENCE_STEP_ORDER_INVALID', message: 'Các bước trong chuỗi email phải đánh số liên tiếp từ 1 theo đúng thứ tự' };
     }
     seen.add(step.stepOrder);
   }
-  for (const step of sorted) {
+  for (const step of steps) {
     const issues = lintEmailCampaignContent({
       subject: step.subject.trim(),
       preheader: step.preheader ?? '',

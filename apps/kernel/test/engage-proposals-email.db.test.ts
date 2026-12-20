@@ -191,7 +191,7 @@ suite('the Email campaign proposal twin (#6441)', () => {
           delayHours: 0,
           locale: 'vi',
           subject: '[QC] Chào mừng bạn mới',
-          blocks: [{ type: 'text', text: 'Xin chào {{first_name}}' }],
+          blocks: [{ type: 'text', text: 'Xin chào {{recipient_name}}' }],
         },
       ],
     };
