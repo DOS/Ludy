@@ -26,7 +26,49 @@ import { copyPlainText, filterHrAttachTargets } from '../lib/meeting-governance-
 import { installedModules } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
-import { ErrorText } from './ui.tsx';
+import { ErrorText, LoadError } from './ui.tsx';
+
+const PDPL_SUBJECT_NAME_MAX_LENGTH = 200;
+
+/**
+ * Normalizes a PDPL data-subject name for validation and submission:
+ * strips invisible format/bidi/tag chars (`\p{Cf}`), lone UTF-16 surrogates (`\p{Cs}`),
+ * and non-whitespace control chars (`\p{Cc}`), composes Vietnamese diacritics to NFC,
+ * and collapses whitespace runs to single ASCII spaces.
+ */
+export function sanitizePdplSubjectName(raw: string): string {
+  return raw
+    .replace(/[\p{Cf}\p{Cs}]+/gu, '')
+    .replace(/\p{White_Space}+/gu, ' ')
+    .replace(/\p{Cc}+/gu, '')
+    .normalize('NFC')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+interface AttachMutationVars {
+  kind: HrMinutesCopyKind;
+  targetId: string;
+  consentMethod: HrMinutesCopyConsentMethod;
+  consentSubjectName: string;
+  repeat: boolean;
+  reqMeetingId: string;
+  reqOrgId: string;
+  reqOrgEpoch: number;
+  reqContextKey: string;
+  reqEpoch: number;
+  reqAttempt: number;
+}
+
+interface DetachMutationVars {
+  copyId: string;
+  reqMeetingId: string;
+  reqOrgId: string;
+  reqOrgEpoch: number;
+  reqContextKey: string;
+  reqEpoch: number;
+  reqAttempt: number;
+}
 
 function hasHrModule(): boolean {
   try {
@@ -60,8 +102,10 @@ export function MeetingHrAttachPanel({
   const t = useTranslations('meetings.hrAttach');
   const f = useFormat();
   const baseId = useId();
+  const headingId = `${baseId}-heading`;
   const orgQuery = useQuery(orpc.org.get.queryOptions());
-  const role = orgQuery.data?.role;
+  const orgId = orgQuery.data?.orgId ?? '';
+  const role = orgQuery.data?.role ?? '';
   const isManager = role === 'owner' || role === 'admin';
   const hrInstalled = hasHrModule();
 
@@ -71,6 +115,18 @@ export function MeetingHrAttachPanel({
     enabled: canSeePanel,
     refetchOnWindowFocus: false,
   });
+
+  const linksData = linksQuery.data;
+  const isAttendeesOnly = visibility === 'attendees';
+  const canAttach =
+    Boolean(linksData) &&
+    isRecorder &&
+    isManager &&
+    hasPublished &&
+    isAttendeesOnly &&
+    hrInstalled &&
+    Boolean(linksData?.enabled) &&
+    Boolean(linksData?.legalSignOffReady);
 
   const [formOpen, setFormOpen] = useState(false);
   const [kind, setKind] = useState<HrMinutesCopyKind>('interview');
@@ -83,20 +139,57 @@ export function MeetingHrAttachPanel({
   const [confirmRepeat, setConfirmRepeat] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
-  const contextKey = `${meetingId}:${language}`;
+  const contextKey = `${orgId}:${role}:${isRecorder ? '1' : '0'}:${canAttach ? '1' : '0'}:${meetingId}:${language}`;
   const mountedRef = useRef(true);
+  const activeOrgIdRef = useRef(orgId);
+  activeOrgIdRef.current = orgId;
+  const orgEpochRef = useRef(0);
+  const lastOrgIdRef = useRef(orgId);
   const activeContextKeyRef = useRef(contextKey);
   activeContextKeyRef.current = contextKey;
   const contextEpochRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyEpochRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const attachInFlightRef = useRef(false);
+  const attachAttemptRef = useRef(0);
+  const detachInFlightRef = useRef<Map<string, number>>(new Map());
+  const detachAttemptRef = useRef(0);
+  const lastContextKeyRef = useRef(contextKey);
+  const effectiveFormOpen = formOpen && canAttach && lastContextKeyRef.current === contextKey;
+
+  const isSameOrgSession = (vars: { reqOrgId: string; reqOrgEpoch: number }): boolean =>
+    mountedRef.current &&
+    activeOrgIdRef.current === vars.reqOrgId &&
+    orgEpochRef.current === vars.reqOrgEpoch;
+
+  const isCurrentRequest = (vars: { reqOrgId: string; reqOrgEpoch: number; reqContextKey: string; reqEpoch: number }): boolean =>
+    isSameOrgSession(vars) &&
+    activeContextKeyRef.current === vars.reqContextKey &&
+    contextEpochRef.current === vars.reqEpoch;
+
+  const resetCopyState = () => {
+    copyEpochRef.current += 1;
+    copyInFlightRef.current = false;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopyState('idle');
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      orgEpochRef.current += 1;
       contextEpochRef.current += 1;
       copyEpochRef.current += 1;
+      copyInFlightRef.current = false;
+      attachAttemptRef.current += 1;
+      attachInFlightRef.current = false;
+      detachAttemptRef.current += 1;
+      detachInFlightRef.current.clear();
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -104,7 +197,7 @@ export function MeetingHrAttachPanel({
     };
   }, []);
 
-  const canFetchTargets = formOpen && isRecorder && isManager && hrInstalled;
+  const canFetchTargets = effectiveFormOpen;
   const candidatesQuery = useQuery({
     ...orpc.hr.recruiting.candidates.list.queryOptions({ input: {} }),
     enabled: canFetchTargets && kind === 'interview',
@@ -137,36 +230,29 @@ export function MeetingHrAttachPanel({
       : filteredTargetOptions;
 
   const attach = useMutation({
-    mutationFn: ({
-      repeat,
-      reqMeetingId,
-    }: {
-      repeat: boolean;
-      reqMeetingId: string;
-      reqContextKey: string;
-      reqEpoch: number;
-    }) =>
+    mutationFn: (vars: AttachMutationVars) =>
       orpc.meetings.minutesHr.attach.call({
-        meetingId: reqMeetingId,
-        kind,
-        targetId,
-        consentMethod,
+        meetingId: vars.reqMeetingId,
+        kind: vars.kind,
+        targetId: vars.targetId,
+        consentMethod: vars.consentMethod,
         consentNoticeVersion: HR_MINUTES_COPY_NOTICE.version,
-        consentSubjectName: subjectName.trim(),
+        consentSubjectName: vars.consentSubjectName,
         confirmed: true,
-        ...(repeat ? { confirmRepeat: true } : {}),
+        ...(vars.repeat ? { confirmRepeat: true } : {}),
       }),
     onSuccess: async (res, vars) => {
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesHr.key() });
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.minutesCopy.key() });
-      if (
-        !mountedRef.current ||
-        activeContextKeyRef.current !== vars.reqContextKey ||
-        contextEpochRef.current !== vars.reqEpoch
-      ) {
-        return;
+      if (isSameOrgSession(vars)) {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: orpc.meetings.minutesHr.list.queryKey({ input: { meetingId: vars.reqMeetingId } }),
+          }),
+          queryClient.invalidateQueries({ queryKey: orpc.hr.minutesCopy.key() }),
+        ]);
       }
+      if (!isCurrentRequest(vars)) return;
       toast(res.replaced ? t('replacedToast') : t('attachedToast'), 'success');
+      resetCopyState();
       setFormOpen(false);
       setTargetId('');
       setSubjectName('');
@@ -175,40 +261,39 @@ export function MeetingHrAttachPanel({
       setConfirmRepeat(false);
     },
     onError: (err, vars) => {
-      if (
-        !mountedRef.current ||
-        activeContextKeyRef.current !== vars.reqContextKey ||
-        contextEpochRef.current !== vars.reqEpoch
-      ) {
-        return;
-      }
+      if (!isCurrentRequest(vars)) return;
       if (errorCode(err) === 'HR_MINUTES_ALREADY_ATTACHED') {
         setConfirmRepeat(true);
+      } else {
+        setConfirmRepeat(false);
+      }
+    },
+    onSettled: (_data, _error, vars) => {
+      if (attachAttemptRef.current === vars.reqAttempt) {
+        attachInFlightRef.current = false;
       }
     },
   });
 
   const detach = useMutation({
-    mutationFn: ({
-      copyId,
-      reqMeetingId,
-    }: {
-      copyId: string;
-      reqMeetingId: string;
-      reqContextKey: string;
-      reqEpoch: number;
-    }) => orpc.meetings.minutesHr.detach.call({ meetingId: reqMeetingId, copyId }),
+    mutationFn: (vars: DetachMutationVars) =>
+      orpc.meetings.minutesHr.detach.call({ meetingId: vars.reqMeetingId, copyId: vars.copyId }),
     onSuccess: async (_res, vars) => {
-      await queryClient.invalidateQueries({ queryKey: orpc.meetings.minutesHr.key() });
-      await queryClient.invalidateQueries({ queryKey: orpc.hr.minutesCopy.key() });
-      if (
-        !mountedRef.current ||
-        activeContextKeyRef.current !== vars.reqContextKey ||
-        contextEpochRef.current !== vars.reqEpoch
-      ) {
-        return;
+      if (isSameOrgSession(vars)) {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: orpc.meetings.minutesHr.list.queryKey({ input: { meetingId: vars.reqMeetingId } }),
+          }),
+          queryClient.invalidateQueries({ queryKey: orpc.hr.minutesCopy.key() }),
+        ]);
       }
+      if (!isCurrentRequest(vars)) return;
       toast(t('detachedToast'), 'success');
+    },
+    onSettled: (_data, _error, vars) => {
+      if (detachInFlightRef.current.get(vars.copyId) === vars.reqAttempt) {
+        detachInFlightRef.current.delete(vars.copyId);
+      }
     },
   });
 
@@ -217,12 +302,20 @@ export function MeetingHrAttachPanel({
   const detachResetRef = useRef(detach.reset);
   detachResetRef.current = detach.reset;
 
-  const lastContextKeyRef = useRef(contextKey);
   useEffect(() => {
     if (lastContextKeyRef.current === contextKey) return;
+    if (lastOrgIdRef.current !== orgId) {
+      lastOrgIdRef.current = orgId;
+      orgEpochRef.current += 1;
+    }
     lastContextKeyRef.current = contextKey;
     contextEpochRef.current += 1;
     copyEpochRef.current += 1;
+    copyInFlightRef.current = false;
+    attachAttemptRef.current += 1;
+    attachInFlightRef.current = false;
+    detachAttemptRef.current += 1;
+    detachInFlightRef.current.clear();
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -239,75 +332,202 @@ export function MeetingHrAttachPanel({
     setCopyState('idle');
     attachResetRef.current();
     detachResetRef.current();
-  }, [contextKey, language]);
+  }, [contextKey, language, orgId]);
 
   const handleCopyNotice = async () => {
+    if (copyInFlightRef.current) return;
     const epoch = copyEpochRef.current + 1;
     copyEpochRef.current = epoch;
+    copyInFlightRef.current = true;
     const reqContextKey = activeContextKeyRef.current;
     const reqEpoch = contextEpochRef.current;
+    const textToCopy = HR_MINUTES_COPY_NOTICE.text[noticeLang];
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-    const copied = await copyPlainText(HR_MINUTES_COPY_NOTICE.text[noticeLang]);
-    if (
-      !mountedRef.current ||
-      copyEpochRef.current !== epoch ||
-      activeContextKeyRef.current !== reqContextKey ||
-      contextEpochRef.current !== reqEpoch
-    ) {
-      return;
+    try {
+      const copied = await copyPlainText(textToCopy);
+      if (
+        !mountedRef.current ||
+        copyEpochRef.current !== epoch ||
+        activeContextKeyRef.current !== reqContextKey ||
+        contextEpochRef.current !== reqEpoch
+      ) {
+        return;
+      }
+      setCopyState(copied ? 'copied' : 'failed');
+      copyTimerRef.current = setTimeout(() => {
+        if (
+          !mountedRef.current ||
+          copyEpochRef.current !== epoch ||
+          activeContextKeyRef.current !== reqContextKey ||
+          contextEpochRef.current !== reqEpoch
+        ) {
+          return;
+        }
+        setCopyState('idle');
+        copyTimerRef.current = null;
+      }, copied ? 2500 : 4000);
+    } finally {
+      if (copyEpochRef.current === epoch) {
+        copyInFlightRef.current = false;
+      }
     }
-    setCopyState(copied ? 'copied' : 'failed');
-    copyTimerRef.current = setTimeout(() => {
-      if (!mountedRef.current || copyEpochRef.current !== epoch) return;
-      setCopyState('idle');
-      copyTimerRef.current = null;
-    }, copied ? 2500 : 4000);
   };
 
-  if (!canSeePanel || linksQuery.isPending || !linksQuery.data) return null;
+  const handleToggleNoticeLang = () => {
+    resetCopyState();
+    setNoticeLang((cur) => otherNoticeLanguage(cur));
+  };
 
-  const { enabled, legalSignOffReady, items } = linksQuery.data;
-  const isAttendeesOnly = visibility === 'attendees';
-  const canAttach = isRecorder && isManager && hasPublished && isAttendeesOnly && hrInstalled && enabled && legalSignOffReady;
+  if (!canSeePanel) return null;
+
+  if (linksQuery.error && !linksData) {
+    return (
+      <section
+        className="space-y-3 border-t pt-4"
+        aria-labelledby={headingId}
+        data-testid="meeting-hr-attach-panel"
+      >
+        <div>
+          <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
+            {t('title')}
+          </h3>
+          <p className="text-xs text-muted-foreground">{isRecorder ? t('hint') : t('managerHint')}</p>
+        </div>
+        <LoadError
+          error={linksQuery.error}
+          refetch={() => linksQuery.refetch()}
+          isFetching={linksQuery.isFetching}
+        />
+      </section>
+    );
+  }
+
+  if (linksQuery.isPending || !linksData) return null;
+
+  const { enabled, legalSignOffReady, items } = linksData;
 
   if (!isRecorder && items.length === 0) return null;
   if (isRecorder && (!isManager || !hrInstalled) && items.length === 0) return null;
   if (!hasPublished && items.length === 0) return null;
+
+  const clearStaleAttachFeedback = () => {
+    setConfirmRepeat(false);
+    if (!attach.isPending && attach.error) {
+      attach.reset();
+    }
+  };
 
   const handleKindChange = (next: HrMinutesCopyKind) => {
     setKind(next);
     setTargetId('');
     setSubjectName('');
     setTargetSearch('');
-    setConfirmRepeat(false);
-    attach.reset();
+    clearStaleAttachFeedback();
   };
 
   const handleTargetChange = (nextId: string) => {
     setTargetId(nextId);
-    setConfirmRepeat(false);
-    attach.reset();
+    clearStaleAttachFeedback();
     const match = nextId ? targetOptions.find((opt) => opt.id === nextId) : undefined;
     setSubjectName(match ? match.name : '');
   };
 
+  const handleSubjectNameChange = (nextName: string) => {
+    setSubjectName(nextName);
+    clearStaleAttachFeedback();
+  };
+
+  const handleConsentMethodChange = (nextMethod: HrMinutesCopyConsentMethod) => {
+    setConsentMethod(nextMethod);
+    clearStaleAttachFeedback();
+  };
+
+  const handleConfirmedChange = (nextConfirmed: boolean) => {
+    setConfirmed(nextConfirmed);
+    clearStaleAttachFeedback();
+  };
+
   const targetLoadError = kind === 'interview' ? candidatesQuery.error : employeesQuery.error;
   const targetsLoading = kind === 'interview' ? candidatesQuery.isPending : employeesQuery.isPending;
-  const activeAttachError = attach.error && attach.variables?.reqContextKey === contextKey ? attach.error : null;
-  const activeDetachError = detach.error && detach.variables?.reqContextKey === contextKey ? detach.error : null;
+  const activeAttachError =
+    attach.error &&
+    attach.variables?.reqContextKey === contextKey &&
+    attach.variables?.reqEpoch === contextEpochRef.current
+      ? attach.error
+      : null;
+  const activeDetachError =
+    detach.error &&
+    detach.variables?.reqContextKey === contextKey &&
+    detach.variables?.reqEpoch === contextEpochRef.current
+      ? detach.error
+      : null;
   const hasVisibleSelectedTarget = targetId !== '' && visibleTargetOptions.some((opt) => opt.id === targetId);
+  const sanitizedSubjectName = sanitizePdplSubjectName(subjectName);
+  const hasValidSubjectName =
+    sanitizedSubjectName.length > 0 && sanitizedSubjectName.length <= PDPL_SUBJECT_NAME_MAX_LENGTH;
   const formId = `${baseId}-form`;
 
-  const canSubmit = hasVisibleSelectedTarget && subjectName.trim() !== '' && confirmed && !attach.isPending;
+  const canSubmit = canAttach && hasVisibleSelectedTarget && hasValidSubjectName && confirmed && !attach.isPending;
+
+  const triggerAttach = (repeat: boolean) => {
+    if (
+      !canAttach ||
+      !hasVisibleSelectedTarget ||
+      !hasValidSubjectName ||
+      !confirmed ||
+      attach.isPending ||
+      attachInFlightRef.current
+    ) {
+      return;
+    }
+    const reqAttempt = attachAttemptRef.current + 1;
+    attachAttemptRef.current = reqAttempt;
+    attachInFlightRef.current = true;
+    attach.mutate({
+      kind,
+      targetId,
+      consentMethod,
+      consentSubjectName: sanitizedSubjectName,
+      repeat,
+      reqMeetingId: meetingId,
+      reqOrgId: activeOrgIdRef.current,
+      reqOrgEpoch: orgEpochRef.current,
+      reqContextKey: activeContextKeyRef.current,
+      reqEpoch: contextEpochRef.current,
+      reqAttempt,
+    });
+  };
+
+  const triggerDetach = (copyId: string) => {
+    if (detach.isPending || detachInFlightRef.current.size > 0) return;
+    const reqAttempt = detachAttemptRef.current + 1;
+    detachAttemptRef.current = reqAttempt;
+    detachInFlightRef.current.set(copyId, reqAttempt);
+    detach.mutate({
+      copyId,
+      reqMeetingId: meetingId,
+      reqOrgId: activeOrgIdRef.current,
+      reqOrgEpoch: orgEpochRef.current,
+      reqContextKey: activeContextKeyRef.current,
+      reqEpoch: contextEpochRef.current,
+      reqAttempt,
+    });
+  };
 
   return (
-    <section className="space-y-3 border-t pt-4" data-testid="meeting-hr-attach-panel">
+    <section
+      className="space-y-3 border-t pt-4"
+      aria-labelledby={headingId}
+      data-testid="meeting-hr-attach-panel"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-xs font-medium text-muted-foreground">{t('title')}</h3>
+          <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
+            {t('title')}
+          </h3>
           <p className="text-xs text-muted-foreground">{isRecorder ? t('hint') : t('managerHint')}</p>
         </div>
         {canAttach && (
@@ -316,19 +536,27 @@ export function MeetingHrAttachPanel({
             size="sm"
             variant="outline"
             className="max-md:min-h-11"
-            aria-expanded={formOpen}
+            aria-expanded={effectiveFormOpen}
             aria-controls={formId}
             onClick={() => {
+              resetCopyState();
               setFormOpen((v) => !v);
-              setConfirmRepeat(false);
-              attach.reset();
+              clearStaleAttachFeedback();
             }}
             data-testid="meeting-hr-attach-open"
           >
-            {formOpen ? t('closeForm') : t('openButton')}
+            {effectiveFormOpen ? t('closeForm') : t('openButton')}
           </Button>
         )}
       </div>
+
+      {linksQuery.error && (
+        <LoadError
+          error={linksQuery.error}
+          refetch={() => linksQuery.refetch()}
+          isFetching={linksQuery.isFetching}
+        />
+      )}
 
       {isRecorder && isManager && !isAttendeesOnly && (
         <p className="text-xs text-muted-foreground" data-testid="meeting-hr-attach-visibility-note">
@@ -346,7 +574,7 @@ export function MeetingHrAttachPanel({
         </p>
       )}
 
-      {formOpen && canAttach && (
+      {effectiveFormOpen && (
         <div id={formId} className="space-y-3 rounded-md border p-3" data-testid="meeting-hr-attach-form">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
@@ -354,6 +582,7 @@ export function MeetingHrAttachPanel({
               <NativeSelect
                 id={`${baseId}-kind`}
                 value={kind}
+                disabled={attach.isPending}
                 className="max-md:min-h-11"
                 onChange={(ev) => handleKindChange(ev.target.value as HrMinutesCopyKind)}
                 data-testid="meeting-hr-attach-kind"
@@ -374,6 +603,7 @@ export function MeetingHrAttachPanel({
                 id={`${baseId}-target-search`}
                 type="search"
                 value={targetSearch}
+                disabled={attach.isPending}
                 onChange={(ev) => setTargetSearch(ev.target.value)}
                 placeholder={t('workbench.searchPlaceholder')}
                 className="max-md:min-h-11"
@@ -382,6 +612,7 @@ export function MeetingHrAttachPanel({
               <NativeSelect
                 id={`${baseId}-target`}
                 value={targetId}
+                disabled={attach.isPending}
                 className="max-md:min-h-11"
                 onChange={(ev) => handleTargetChange(ev.target.value)}
                 data-testid="meeting-hr-attach-target"
@@ -398,11 +629,21 @@ export function MeetingHrAttachPanel({
               ) : targetOptions.length === 0 && !targetsLoading ? (
                 <p className="text-xs text-muted-foreground">{t('noTargets')}</p>
               ) : targetSearch.trim() !== '' && filteredTargetOptions.length === 0 ? (
-                <p role="status" className="text-xs text-muted-foreground" data-testid="meeting-hr-attach-no-match">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="text-xs text-muted-foreground"
+                  data-testid="meeting-hr-attach-no-match"
+                >
                   {t('workbench.noSearchMatch')}
                 </p>
               ) : targetSearch.trim() !== '' ? (
-                <p role="status" className="text-xs text-muted-foreground" data-testid="meeting-hr-attach-match-count">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="text-xs text-muted-foreground"
+                  data-testid="meeting-hr-attach-match-count"
+                >
                   {t('workbench.matchCount', {
                     matched: String(filteredTargetOptions.length),
                     total: String(targetOptions.length),
@@ -418,8 +659,9 @@ export function MeetingHrAttachPanel({
               <Input
                 id={`${baseId}-subject`}
                 value={subjectName}
-                onChange={(ev) => setSubjectName(ev.target.value)}
-                maxLength={200}
+                disabled={attach.isPending}
+                onChange={(ev) => handleSubjectNameChange(ev.target.value)}
+                maxLength={PDPL_SUBJECT_NAME_MAX_LENGTH}
                 className="max-md:min-h-11"
                 data-testid="meeting-hr-attach-subject"
               />
@@ -429,8 +671,9 @@ export function MeetingHrAttachPanel({
               <NativeSelect
                 id={`${baseId}-method`}
                 value={consentMethod}
+                disabled={attach.isPending}
                 className="max-md:min-h-11"
-                onChange={(ev) => setConsentMethod(ev.target.value as HrMinutesCopyConsentMethod)}
+                onChange={(ev) => handleConsentMethodChange(ev.target.value as HrMinutesCopyConsentMethod)}
                 data-testid="meeting-hr-attach-method"
               >
                 {HR_MINUTES_COPY_CONSENT_METHODS.map((m) => (
@@ -463,7 +706,7 @@ export function MeetingHrAttachPanel({
                   size="sm"
                   variant="ghost"
                   className="max-md:min-h-11"
-                  onClick={() => setNoticeLang((cur) => otherNoticeLanguage(cur))}
+                  onClick={handleToggleNoticeLang}
                   data-testid="meeting-hr-attach-notice-lang"
                 >
                   {t('noticeLanguageToggle')} ({otherNoticeLanguage(noticeLang).toUpperCase()})
@@ -473,19 +716,30 @@ export function MeetingHrAttachPanel({
             <p className="whitespace-pre-wrap text-muted-foreground" data-testid="meeting-hr-attach-notice-text">
               {HR_MINUTES_COPY_NOTICE.text[noticeLang]}
             </p>
-            {copyState !== 'idle' && (
-              <p role="status" aria-live="polite" className="text-xs text-foreground" data-testid="meeting-hr-attach-copy-status">
-                {copyState === 'copied' ? t('workbench.copiedNotice') : t('workbench.copyFailed')}
-              </p>
-            )}
+            <p
+              role="status"
+              aria-live="polite"
+              className={copyState === 'idle' ? 'sr-only' : 'text-xs text-foreground'}
+              data-testid="meeting-hr-attach-copy-status"
+            >
+              {copyState === 'copied'
+                ? t('workbench.copiedNotice')
+                : copyState === 'failed'
+                  ? t('workbench.copyFailed')
+                  : ''}
+            </p>
           </div>
 
-          <label className="flex max-md:min-h-11 items-start gap-2 text-xs text-foreground">
+          <label
+            className="flex min-h-11 cursor-pointer items-center gap-2 py-2 text-xs text-foreground"
+            data-testid="meeting-hr-attach-confirm-label"
+          >
             <input
               type="checkbox"
               checked={confirmed}
-              onChange={(ev) => setConfirmed(ev.target.checked)}
-              className="mt-0.5 size-4"
+              disabled={attach.isPending}
+              onChange={(ev) => handleConfirmedChange(ev.target.checked)}
+              className="size-4 shrink-0"
               data-testid="meeting-hr-attach-confirm-checkbox"
             />
             <span>{t('confirmLabel')}</span>
@@ -502,14 +756,7 @@ export function MeetingHrAttachPanel({
                   className="max-md:min-h-11"
                   disabled={!canSubmit}
                   loading={attach.isPending}
-                  onClick={() =>
-                    attach.mutate({
-                      repeat: true,
-                      reqMeetingId: meetingId,
-                      reqContextKey: contextKey,
-                      reqEpoch: contextEpochRef.current,
-                    })
-                  }
+                  onClick={() => triggerAttach(true)}
                   data-testid="meeting-hr-attach-repeat-confirm"
                 >
                   {t('repeatConfirmButton')}
@@ -529,14 +776,7 @@ export function MeetingHrAttachPanel({
               className="max-md:min-h-11"
               disabled={!canSubmit}
               loading={attach.isPending}
-              onClick={() =>
-                attach.mutate({
-                  repeat: false,
-                  reqMeetingId: meetingId,
-                  reqContextKey: contextKey,
-                  reqEpoch: contextEpochRef.current,
-                })
-              }
+              onClick={() => triggerAttach(false)}
               data-testid="meeting-hr-attach-submit"
             >
               {t('submitButton')}
@@ -575,15 +815,7 @@ export function MeetingHrAttachPanel({
                   confirm={t('detachConfirmButton')}
                   cancel={t('cancel')}
                   destructive
-                  onConfirm={() => {
-                    if (detach.isPending) return;
-                    detach.mutate({
-                      copyId: item.copyId,
-                      reqMeetingId: meetingId,
-                      reqContextKey: contextKey,
-                      reqEpoch: contextEpochRef.current,
-                    });
-                  }}
+                  onConfirm={() => triggerDetach(item.copyId)}
                 >
                   {t('detachAction')}
                 </ConfirmDialog>
