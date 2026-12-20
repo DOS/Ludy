@@ -79,6 +79,9 @@ export function hrWatchHref(item: Pick<HrActionFeedItem, 'href' | 'tabHint'>): s
   if (base === '/hr/payroll' && item.tabHint === 'branch_cost') {
     return safeHrHref('/hr/payroll?tab=branch_cost');
   }
+  if (base === '/hr/employees' && item.tabHint === 'staff_expenses') {
+    return safeHrHref('/hr/employees?tab=staff_expenses');
+  }
   if (base === '/hr/my' && item.tabHint === 'staff_expenses') {
     return safeHrHref('/hr/my?tab=staff_expenses');
   }

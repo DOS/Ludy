@@ -44466,6 +44466,12 @@ export const vi = {
       },
       staff_expense: {
         approve: 'Duyệt khoản hoàn ứng chi phí vận hành theo phạm vi quản lý chi nhánh hoặc chủ doanh nghiệp/quản trị viên',
+        brief: {
+          ai_status: 'Kiểm tra trạng thái bật/tắt AI trước khi tóm tắt kiểm tra chi phí vận hành',
+          audit: 'Ghi nhận lượt tạo bản tóm tắt kiểm tra chi phí vận hành (chỉ mã ẩn danh, không lưu PII)',
+          read: 'Đọc dữ liệu tổng hợp ẩn danh theo tháng để kiểm tra trùng hóa đơn, hạn mức và VAT chi phí vận hành',
+        },
+        export_xlsx: 'Xuất sổ chi phí vận hành nhân sự định dạng Excel an toàn công thức',
         list: 'Xem hàng đợi duyệt khoản hoàn ứng chi phí vận hành',
         policy: {
           archive: 'Lưu trữ cấu hình chính sách hạn mức chi phí vận hành',
@@ -44473,6 +44479,8 @@ export const vi = {
           upsert: 'Tạo hoặc cập nhật cấu hình chính sách hạn mức chi phí vận hành',
         },
         reject: 'Từ chối khoản hoàn ứng chi phí vận hành đang chờ duyệt',
+        settle_payroll: 'Quyết toán khoản hoàn ứng chi phí đã duyệt vào bảng lương nháp (không chịu thuế TNCN/BHXH)',
+        settle_voucher: 'Quyết toán khoản hoàn ứng chi phí đã duyệt bằng đề xuất phiếu chi Kế toán chờ người duyệt',
       },
       chat: {
         channel_remove: 'Xóa kênh thông báo nhân sự qua Telegram hoặc Slack',

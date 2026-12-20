@@ -13,7 +13,7 @@ import {
   type HrStaffExpenseStatusValue,
 } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
-import { defineCommand, sha256Hex } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, sha256Hex } from '@ludy/kernel-runtime';
 import { amountCell } from './declaration-xlsx.ts';
 import { MANAGERS, assertLegalEntityAllowed, resolveEntity } from './employees.ts';
 import { neutralizeFormulaText } from './executive-dashboard.ts';
@@ -512,7 +512,7 @@ export const staffExpenseExportXlsx = defineCommand({
       .where('c.legal_entity_id', '=', legalEntityId)
       .orderBy('c.expense_on', 'desc')
       .orderBy('c.created_at', 'desc')
-      .limit(2000);
+      .limit(2001);
 
     if (input.workLocationId !== undefined) {
       query = query.where('c.work_location_id', '=', input.workLocationId);
@@ -531,6 +531,13 @@ export const staffExpenseExportXlsx = defineCommand({
     }
 
     const rawClaims = (await query.execute()) as unknown as RawClaimRow[];
+    if (rawClaims.length > 2000) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        422,
+        'Số lượng khoản chi vượt giới hạn xuất 2.000 dòng; vui lòng thu hẹp bộ lọc theo tháng, chi nhánh hoặc trạng thái',
+      );
+    }
     const [policyRows, deptNames, locationLabels, dupMap] = await Promise.all([
       loadActivePolicyRows(ctx.trx, ctx.orgId, [legalEntityId]),
       loadDepartmentNameMap(
@@ -558,13 +565,18 @@ export const staffExpenseExportXlsx = defineCommand({
       ),
     ]);
 
-    const softCapBuckets = computeMonthlySoftCapBuckets({
-      claims: rawClaims,
-      policies: policyRows,
-      scope: 'org',
-      managedLocationIds: new Set<string>(),
-      filterWorkLocationId: input.workLocationId,
-    });
+    // Monthly soft-cap alerts only apply when scoped to a single calendar month so multi-month exports
+    // do not compare multi-month sums against a single-month cap.
+    const softCapBuckets =
+      input.month !== undefined
+        ? computeMonthlySoftCapBuckets({
+            claims: rawClaims,
+            policies: policyRows,
+            scope: 'org',
+            managedLocationIds: new Set<string>(),
+            filterWorkLocationId: input.workLocationId,
+          })
+        : [];
     const capByKey = new Map(
       softCapBuckets.map((b) => [`${b.workLocationId ?? '__entity__'}|${b.category}`, b]),
     );
@@ -615,8 +627,12 @@ export const staffExpenseExportXlsx = defineCommand({
         row.category,
         row.work_location_id,
       );
+      const isActiveForVat = row.status === 'submitted' || row.status === 'approved';
+      const hasInvoiceNumber = (row.invoice_number ?? '').trim().length > 0;
       const missingVatInvoiceWarning =
-        !row.has_vat_invoice && amt.gte(money(effPolicy.vatInvoiceThresholdVnd));
+        isActiveForVat &&
+        (!row.has_vat_invoice || !hasInvoiceNumber) &&
+        amt.gte(money(effPolicy.vatInvoiceThresholdVnd));
       if (missingVatInvoiceWarning) missingVatCount += 1;
 
       if (row.status === 'submitted') {

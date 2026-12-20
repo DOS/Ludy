@@ -18,6 +18,7 @@ import {
   zHrSelfStaffExpenseSubmit,
   zHrSelfStaffExpenseUpdateDraft,
   zHrStaffExpenseApprove,
+  zHrStaffExpenseBriefAiStatusAsk,
   zHrStaffExpenseBriefAsk,
   zHrStaffExpenseBriefAuditInput,
   zHrStaffExpenseList,
@@ -1585,18 +1586,6 @@ export const selfStaffExpenseUpdateDraft = defineCommand({
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
 
-    const branchManagerUserId = await loadActiveBranchManagerUserId(
-      ctx.trx,
-      ctx.orgId,
-      existing.work_location_id,
-    );
-    await ctx.emit('hr.approval.waiting', {
-      requestKind: 'staff_expense',
-      requestId: existing.id,
-      legalEntityId: existing.legal_entity_id,
-      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
-    });
-
     ctx.audit({
       claimId: existing.id,
       employeeId: emp.id,
@@ -1708,18 +1697,6 @@ export const selfStaffExpenseSubmitDraft = defineCommand({
       isOwnerOrAdmin ? {} : { employeeId: emp.id },
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
-
-    const branchManagerUserId = await loadActiveBranchManagerUserId(
-      ctx.trx,
-      ctx.orgId,
-      existing.work_location_id,
-    );
-    await ctx.emit('hr.approval.waiting', {
-      requestKind: 'staff_expense',
-      requestId: existing.id,
-      legalEntityId: existing.legal_entity_id,
-      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
-    });
 
     ctx.audit({
       claimId: existing.id,
@@ -2324,7 +2301,10 @@ export const staffExpenseSettlePayroll = defineCommand({
       'settled_at',
       'updated_at',
     ]),
-    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', [
+      'payroll_run_id',
+      'updated_at',
+    ]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', [
       'payroll_run_id',
       'updated_at',
@@ -2350,7 +2330,15 @@ export const staffExpenseSettlePayroll = defineCommand({
     if (!preRead) throw claimNotFound();
     await assertLegalEntityAllowed(ctx, preRead.legal_entity_id);
 
-    const targetMonth = input.settlementMonth ?? iso(preRead.expense_on).slice(0, 7);
+    const expenseMonth = iso(preRead.expense_on).slice(0, 7);
+    const targetMonth = input.settlementMonth ?? expenseMonth;
+    if (targetMonth < expenseMonth) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        422,
+        'Tháng thanh toán qua lương không được trước tháng phát sinh chi phí',
+      );
+    }
 
     // Canonical lock order: payroll run -> employee erasure -> staff expense claim.
     await lockOvertimeRun(ctx.trx, ctx.orgId, preRead.legal_entity_id, targetMonth);
@@ -3226,7 +3214,11 @@ export const staffExpenseBriefRead = defineQuery({
         row.category,
         row.work_location_id,
       );
-      if (!row.has_vat_invoice && amt.gte(money(effectivePolicy.vatInvoiceThresholdVnd))) {
+      const hasInvoiceNumber = (row.invoice_number ?? '').trim().length > 0;
+      if (
+        (!row.has_vat_invoice || !hasInvoiceNumber) &&
+        amt.gte(money(effectivePolicy.vatInvoiceThresholdVnd))
+      ) {
         missingVatClaims.push({
           employeeAlias: empAlias,
           branchAlias,
@@ -3312,6 +3304,25 @@ export const staffExpenseBriefAudit = defineCommand({
   },
 });
 
+export const staffExpenseBriefAiStatus = defineQuery({
+  name: 'hr.staff_expense.brief.ai_status',
+  input: zHrStaffExpenseBriefAiStatusAsk,
+  access: STAFF_ROLES,
+  handler: async (ctx): Promise<{ aiStopped: boolean }> => {
+    const callerUserId = userOf(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
+    const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+    if (!isOwnerOrAdmin) {
+      const managedLocations = await loadManagedLocationSet(ctx.trx, ctx.orgId, callerUserId);
+      if (managedLocations.length === 0) {
+        throw reviewQueueForbidden();
+      }
+    }
+    const gates = await readHrReceiptAiGates(ctx);
+    return { aiStopped: gates.aiStopped };
+  },
+});
+
 export const hrStaffExpenseCommands = [
   staffExpensePolicyUpsert,
   staffExpensePolicyArchive,
@@ -3334,4 +3345,5 @@ export const hrStaffExpenseQueries = [
   selfStaffExpenseOcrAuthorize,
   staffExpenseList,
   staffExpenseBriefRead,
+  staffExpenseBriefAiStatus,
 ];

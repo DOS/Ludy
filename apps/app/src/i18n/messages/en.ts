@@ -44441,6 +44441,12 @@ export const en = {
       },
       staff_expense: {
         approve: 'Approve a staff operating expense claim within branch manager or owner/admin authority',
+        brief: {
+          ai_status: 'Check AI kill-switch status before generating a staff expense review brief',
+          audit: 'Record a staff expense review brief run (pseudonymized metadata only, zero PII)',
+          read: 'Read pseudonymized monthly staff expense data for duplicate, soft-cap, and VAT checks',
+        },
+        export_xlsx: 'Export the formula-safe staff operating expense register workbook in XLSX format',
         list: 'List staff operating expense claims in the review queue',
         policy: {
           archive: 'Archive a staff expense category policy override',
@@ -44448,6 +44454,8 @@ export const en = {
           upsert: 'Create or update a staff expense category policy override',
         },
         reject: 'Reject a submitted staff operating expense claim',
+        settle_payroll: 'Settle an approved staff expense claim into a draft payroll run as non-taxable reimbursement',
+        settle_voucher: 'Settle an approved staff expense claim by creating a human-approved Finance payment voucher proposal',
       },
       chat: {
         channel_remove: 'Remove an HR chat notification channel',

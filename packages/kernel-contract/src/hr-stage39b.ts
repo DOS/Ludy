@@ -466,6 +466,9 @@ export const zHrStaffExpenseBriefResult = z.object({
 });
 export type HrStaffExpenseBriefResult = z.infer<typeof zHrStaffExpenseBriefResult>;
 
+export const zHrStaffExpenseBriefAiStatusAsk = z.strictObject({});
+export type HrStaffExpenseBriefAiStatusAsk = z.input<typeof zHrStaffExpenseBriefAiStatusAsk>;
+
 export const zHrStaffExpenseBriefAuditInput = z.strictObject({
   legalEntityId: zId,
   month: zHrMonth,

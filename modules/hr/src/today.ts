@@ -2775,7 +2775,7 @@ async function appendStaffExpenseWatches(
   },
 ): Promise<void> {
   const watches = await loadStaffExpenseWatchesForScope(ctx, todayVn, opts);
-  const href = opts.isAdmin ? '/hr/expenses' : '/hr/my';
+  const href = opts.isAdmin ? '/hr/employees' : '/hr/my';
 
   if (watches.pendingCount > 0) {
     items.push({

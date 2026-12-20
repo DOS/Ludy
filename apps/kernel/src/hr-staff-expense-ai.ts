@@ -34,7 +34,7 @@ export interface HrStaffExpenseAi {
 
 export interface HrStaffExpenseBriefPorts {
   read: (input: HrStaffExpenseBriefAsk) => Promise<HrStaffExpenseBriefSourceData>;
-  isAiStopped: (input: HrStaffExpenseBriefAsk) => Promise<boolean>;
+  isAiStopped: () => Promise<boolean>;
   record: (input: {
     legalEntityId: string;
     month: string;
@@ -159,7 +159,7 @@ export async function generateHrStaffExpenseBrief(
         const baseMeter =
           meter === 'runtime' ? memberMeter(runtime as Runtime, actor, meterOptions ?? {}) : meter;
         const guardedMeter = guardAiMeter(baseMeter, {
-          isStopped: () => ports.isAiStopped(input),
+          isStopped: () => ports.isAiStopped(),
           stoppedError: () => new HrStaffExpenseAiStoppedError(),
           checkStoppedAfterAdmit: true,
           onAdmitRejected: () => ticket.refund?.(),
@@ -169,7 +169,7 @@ export async function generateHrStaffExpenseBrief(
           outcome = await withAiScope({ orgId, meter: guardedMeter }, () =>
             ask(briefInput, { forbidden }),
           );
-          if (await ports.isAiStopped(input)) {
+          if (await ports.isAiStopped()) {
             throw new HrStaffExpenseAiStoppedError();
           }
         } catch (error: unknown) {

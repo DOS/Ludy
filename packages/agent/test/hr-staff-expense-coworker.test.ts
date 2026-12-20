@@ -92,6 +92,9 @@ describe('HR Stage 39B Slice 2 Ly staff expense coworker (#10651)', () => {
     expect(isMissingVatInvoice({ amountVnd: '200000', hasVatInvoice: false })).toBe(true);
     expect(isMissingVatInvoice({ amountVnd: '500000', hasVatInvoice: true })).toBe(false);
     expect(
+      isMissingVatInvoice({ amountVnd: '500000', hasVatInvoice: true, hasInvoiceNumber: false }),
+    ).toBe(true);
+    expect(
       isMissingVatInvoice({ amountVnd: '300000', hasVatInvoice: false, vatInvoiceThresholdVnd: '500000' }),
     ).toBe(false);
 
@@ -273,6 +276,18 @@ describe('HR Stage 39B Slice 2 Ly staff expense coworker (#10651)', () => {
     });
     expect(unknownAlias.ai.reason).toBe('refused');
     expect(unknownAlias.usedAi).toBe(false);
+
+    const lowercaseUnknownAlias = await askStaffExpenseBrief(SAMPLE_INPUT, {
+      generate: async () => ({
+        output: {
+          summary: 'e99 tại b99 có khoản chi 350.000 đồng cần rà soát trong tháng 2026-10.',
+          highlights: [],
+          nextActions: [],
+        },
+      }),
+    });
+    expect(lowercaseUnknownAlias.ai.reason).toBe('refused');
+    expect(lowercaseUnknownAlias.usedAi).toBe(false);
 
     const hallucinatedVnd = await askStaffExpenseBrief(SAMPLE_INPUT, {
       generate: async () => ({

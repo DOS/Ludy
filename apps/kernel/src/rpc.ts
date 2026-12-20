@@ -2575,8 +2575,8 @@ export function createRpcHandler(
   const hrStaffExpensePorts = (orgId: string, actor: UserActor): HrStaffExpenseBriefPorts => ({
     read: (input) =>
       runtime.query<HrStaffExpenseBriefSourceData>('hr.staff_expense.brief.read', input, { actor, orgId }),
-    isAiStopped: async (input) =>
-      (await runtime.query<HrStaffExpenseBriefSourceData>('hr.staff_expense.brief.read', input, { actor, orgId }))
+    isAiStopped: async () =>
+      (await runtime.query<{ aiStopped: boolean }>('hr.staff_expense.brief.ai_status', {}, { actor, orgId }))
         .aiStopped,
     record: (input) => runtime.execute('hr.staff_expense.brief.audit', input, { actor, orgId }),
   });

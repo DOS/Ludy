@@ -224,9 +224,9 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
           actor,
           orgId,
         }),
-      isAiStopped: async (input) =>
+      isAiStopped: async () =>
         (
-          await rt.query<HrStaffExpenseBriefSourceData>('hr.staff_expense.brief.read', input, {
+          await rt.query<{ aiStopped: boolean }>('hr.staff_expense.brief.ai_status', {}, {
             actor,
             orgId,
           })
@@ -295,18 +295,24 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     const o = await setupOrg();
 
     // Open and approve 2026-09 payroll run so it is frozen.
-    for (const row of PAYROLL_RULES) (row as { status: string }).status = 'confirmed';
-    const sepRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-09' });
-    const sepSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
-      runId: sepRun.runId,
-    });
-    await o.exec(
-      o.owner,
-      'hr.payroll.run.approve',
-      { runId: sepRun.runId, fingerprint: sepSheet.fingerprint, acceptFlags: true },
-      asMfa(o.owner),
-    );
-    for (const row of PAYROLL_RULES) (row as { status: string }).status = 'commentary';
+    const savedRuleStatuses = PAYROLL_RULES.map((row) => row.status);
+    try {
+      for (const row of PAYROLL_RULES) (row as { status: string }).status = 'confirmed';
+      const sepRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-09' });
+      const sepSheet = await o.query<HrRunSheet>(o.owner, 'hr.payroll.run.sheet', {
+        runId: sepRun.runId,
+      });
+      await o.exec(
+        o.owner,
+        'hr.payroll.run.approve',
+        { runId: sepRun.runId, fingerprint: sepSheet.fingerprint, acceptFlags: true },
+        asMfa(o.owner),
+      );
+    } finally {
+      PAYROLL_RULES.forEach((row, idx) => {
+        (row as { status: string }).status = savedRuleStatuses[idx]!;
+      });
+    }
 
     // Open 2026-10 draft run and capture baseline figures for empA.
     const octRun = await o.exec<HrRunWritten>(o.owner, 'hr.payroll.run.open', { month: '2026-10' });
@@ -329,8 +335,12 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       amount: '350000',
       vendorName: 'Grab Express',
       description: 'Giao hang cho khach Q1',
-      receiptFilename: 'grab-1.pdf',
-      receiptSha256: 'a'.repeat(64),
+      receipt: {
+        filename: 'grab-1.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: 'a'.repeat(64),
+      },
     });
     const claim2 = await o.exec<HrStaffExpenseActionResult>(o.staffA, 'hr.self.staff_expense.submit', {
       category: 'stationery_supplies',
@@ -338,8 +348,26 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       amount: '450000',
       vendorName: 'Thien Long',
       description: 'Giay in va but viet',
-      receiptFilename: 'tl-1.pdf',
-      receiptSha256: 'b'.repeat(64),
+      receipt: {
+        filename: 'tl-1.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: 'b'.repeat(64),
+      },
+    });
+    // Also create a September claim to verify frozen-run 409 rejection (distinct from earlier-month 422 rejection).
+    const sepClaim = await o.exec<HrStaffExpenseActionResult>(o.staffA, 'hr.self.staff_expense.submit', {
+      category: 'delivery_courier',
+      expenseOn: '2026-09-20',
+      amount: '150000',
+      vendorName: 'Giao hang T9',
+      description: 'Giao hang thang 9',
+      receipt: {
+        filename: 'sep-1.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: '9'.repeat(64),
+      },
     });
 
     await o.exec<HrStaffExpenseActionResult>(o.branchMgrA, 'hr.staff_expense.approve', {
@@ -348,11 +376,22 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     await o.exec<HrStaffExpenseActionResult>(o.branchMgrA, 'hr.staff_expense.approve', {
       claimId: claim2.claimId,
     });
+    await o.exec<HrStaffExpenseActionResult>(o.branchMgrA, 'hr.staff_expense.approve', {
+      claimId: sepClaim.claimId,
+    });
 
-    // Frozen 2026-09 run MUST reject settlement and leave claim1 unsettled.
+    // Settling an October claim into an earlier month (2026-09) MUST reject with 422.
     await expect(
       o.exec(o.owner, 'hr.staff_expense.settle_payroll', {
         claimId: claim1.claimId,
+        settlementMonth: '2026-09',
+      }),
+    ).rejects.toMatchObject({ status: 422 });
+
+    // Frozen 2026-09 run MUST reject settlement of sepClaim with 409 and leave it unsettled.
+    await expect(
+      o.exec(o.owner, 'hr.staff_expense.settle_payroll', {
+        claimId: sepClaim.claimId,
         settlementMonth: '2026-09',
       }),
     ).rejects.toMatchObject({ status: 409 });
@@ -437,7 +476,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
         includeDraftRuns: true,
       },
     );
-    expect(money(deptCost.totals.expenseReimbursementTotal).equals('800000')).toBe(true);
+    expect(money(deptCost.totals.approvedTripExpenses).equals('800000')).toBe(true);
   });
 
   it('settles approved claims via Finance VOUCHER_COMMAND proposal, supports human approval, enforces mutual exclusion, and handles Finance apps_off cleanly', async () => {
@@ -451,8 +490,12 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       invoiceNumber: 'HD-2026-0099',
       hasVatInvoice: true,
       description: 'Mua nuoc uong va vat dung quay',
-      receiptFilename: 'water.pdf',
-      receiptSha256: 'c'.repeat(64),
+      receipt: {
+        filename: 'water.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: 'c'.repeat(64),
+      },
     });
     await o.exec<HrStaffExpenseActionResult>(o.branchMgrA, 'hr.staff_expense.approve', {
       claimId: claim.claimId,
@@ -554,8 +597,12 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       invoiceNumber: formulaInvoice,
       hasVatInvoice: true,
       description: formulaDesc,
-      receiptFilename: 'formula-test.pdf',
-      receiptSha256: 'd'.repeat(64),
+      receipt: {
+        filename: 'formula-test.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: 'd'.repeat(64),
+      },
     });
     await o.exec(o.branchMgrA, 'hr.staff_expense.approve', { claimId: claim.claimId });
 
@@ -613,9 +660,9 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       category: 'branch_petty_cash',
       workLocationId: o.locA.id,
       monthlySoftCapVnd: '1000000',
-      branchManagerApproveCapVnd: '2000000',
+      branchManagerMaxApproveVnd: '2000000',
       vatInvoiceThresholdVnd: '200000',
-      receiptRequired: false,
+      requireReceipt: false,
     });
 
     // Branch A claims: duplicate receipt hash + exceeds 1,000,000 soft cap + missing VAT above 200,000.
@@ -628,16 +675,26 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       invoiceNumber: 'INV-SECRET-A1',
       hasVatInvoice: false,
       description: 'Mua vat tu quay Q1',
-      receiptSha256: dupHash,
+      receipt: {
+        filename: 'dup-a1.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: dupHash,
+      },
     });
     await o.exec<HrStaffExpenseActionResult>(o.staffA, 'hr.self.staff_expense.submit', {
       category: 'branch_petty_cash',
       expenseOn: '2026-10-04',
       amount: '550000',
       vendorName: 'Nha cung cap Bi Mat A2',
-      hasVatInvoice: false,
+      hasVatInvoice: true,
       description: 'Mua them vat tu quay Q1',
-      receiptSha256: dupHash,
+      receipt: {
+        filename: 'dup-a2.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        sha256: dupHash,
+      },
     });
 
     // Branch B claim (must NEVER appear in branchMgrA's brief).
@@ -803,10 +860,11 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     expect(JSON.stringify(branchMgrRes)).not.toContain('18000000');
     expect(JSON.stringify(branchMgrRes)).not.toContain('Tran Thi Bi Mat Q7');
 
-    // 5. Kill switch (`ai_stopped = true`) forces AI off without invoking generator.
+    // 5. Kill switch (`ludy_kernel.kill_switch`) forces AI off without invoking generator.
     await adminPool.query(
-      `UPDATE ludy_kernel.tenant SET ai_stopped = true WHERE org_id = $1`,
-      [o.orgId],
+      `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, engaged_by)
+       VALUES ($1, 'module', 'hr', $2)`,
+      [o.orgId, o.owner],
     );
     let calledUnderKillSwitch = false;
     const killRes = await generateHrStaffExpenseBrief(
@@ -841,7 +899,7 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
       category: 'branch_petty_cash',
       workLocationId: o.locA.id,
       monthlySoftCapVnd: '500000',
-      receiptRequired: false,
+      requireReceipt: false,
     });
 
     // Submit 1 pending claim in Branch A (450,000 >= 80% of 500,000) and 1 pending claim in Branch B.
@@ -870,12 +928,14 @@ suite('HR Stage 39B S39B-2 payroll/voucher settlement, XLSX export, Ly brief & V
     expect(ownerPending).toMatchObject({
       category: 'staff_expense_pending',
       count: 2,
-      href: '/hr/expenses',
+      href: '/hr/employees',
+      tabHint: 'staff_expenses',
     });
     expect(ownerCap).toMatchObject({
       category: 'petty_cash_cap_warning',
       count: 1,
-      href: '/hr/expenses',
+      href: '/hr/employees',
+      tabHint: 'staff_expenses',
     });
     expect(ownerFeed.items.some((i) => i.id === 'draft-payroll-runs')).toBe(true);
     // Content-free: zero raw VND, employee names, vendor names, or branch names.

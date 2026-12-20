@@ -91,6 +91,7 @@ export interface HrStaffExpenseVatCheckRow {
   alias?: string;
   amountVnd: string;
   hasVatInvoice: boolean;
+  hasInvoiceNumber?: boolean;
   vatInvoiceThresholdVnd?: string;
 }
 
@@ -125,7 +126,8 @@ export function evaluateMonthlySoftCap(
 }
 
 export function isMissingVatInvoice(row: HrStaffExpenseVatCheckRow): boolean {
-  if (row.hasVatInvoice) return false;
+  const hasValidInvoice = row.hasVatInvoice && row.hasInvoiceNumber !== false;
+  if (hasValidInvoice) return false;
   const threshold = new Decimal(row.vatInvoiceThresholdVnd ?? STAFF_EXPENSE_DEFAULT_VAT_THRESHOLD_VND);
   const amount = new Decimal(row.amountVnd || '0');
   return amount.gte(threshold);
@@ -181,7 +183,7 @@ export function evaluateStaffExpenseDeterministicChecks(
   if (missingVatCount > 0) {
     checks.push({
       code: 'missing_vat_invoice',
-      severity: 'info',
+      severity: 'warn',
       count: missingVatCount,
       llmCost: 0,
       summaryVi: `Có ${missingVatCount} khoản chi đạt hoặc vượt ngưỡng hóa đơn VAT nhưng chưa gắn hóa đơn VAT hợp lệ; cần bổ sung nếu muốn khấu trừ chi phí thuế.`,
@@ -322,8 +324,8 @@ const FENCE_RE = /\[\/?\s{0,4}UNTRUSTED_STAFF_EXPENSE_DATA\s{0,4}\]/iu;
 const FENCE_GLOBAL_RE = /\[\/?\s{0,4}UNTRUSTED_STAFF_EXPENSE_DATA\s{0,4}\]/giu;
 const STRICT_E_ALIAS_RE = /^E\d{1,4}$/u;
 const STRICT_B_ALIAS_RE = /^B\d{1,4}$/u;
-const VALID_E_ALIAS_RE = /(?<![\p{L}\p{N}])E\d{1,4}(?![\p{L}\p{N}])/gu;
-const VALID_B_ALIAS_RE = /(?<![\p{L}\p{N}])B\d{1,4}(?![\p{L}\p{N}])/gu;
+const VALID_E_ALIAS_RE = /(?<![\p{L}\p{N}])E\d{1,4}(?![\p{L}\p{N}])/giu;
+const VALID_B_ALIAS_RE = /(?<![\p{L}\p{N}])B\d{1,4}(?![\p{L}\p{N}])/giu;
 const VALID_EB_ALIAS_RE = /(?<![\p{L}\p{N}])[EB]\d{1,4}(?![\p{L}\p{N}])/giu;
 const OTHER_ALIAS_RE = /(?<![\p{L}\p{N}])(?:C\d{1,6}|D\d{1,6}|M\d{1,6}|P\d{1,6})(?![\p{L}\p{N}])/giu;
 const MONTH_RE = /^\d{4}-\d{2}$/u;
