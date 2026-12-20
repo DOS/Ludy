@@ -678,17 +678,25 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     return firstTaskProject ?? null;
   }, [activeTimer?.projectId, projectsSnapshot, cachedSnapshot]);
 
-  const activeTimerProbeQueryKey = useMemo(
-    () => [
-      'teamwork-active-timer-probe',
-      serverUrl,
-      orgSlug,
-      userId,
-      activeTimerProbeProjectId,
-      timeZone,
-    ] as const,
-    [serverUrl, orgSlug, userId, activeTimerProbeProjectId, timeZone],
+  const activeTimerProbePrefix = useMemo(
+    () => ['teamwork-active-timer-probe', serverUrl, orgSlug, userId] as const,
+    [serverUrl, orgSlug, userId],
   );
+
+  const activeTimerProbeQueryKey = useMemo(
+    () =>
+      [
+        ...activeTimerProbePrefix,
+        activeTimerProbeProjectId,
+        timeZone,
+      ] as const,
+    [activeTimerProbePrefix, activeTimerProbeProjectId, timeZone],
+  );
+
+  const clearActiveTimerProbeCache = useCallback(() => {
+    void qc.cancelQueries({ queryKey: activeTimerProbePrefix });
+    qc.removeQueries({ queryKey: activeTimerProbePrefix });
+  }, [qc, activeTimerProbePrefix]);
 
   const shouldProbePriorWeekTimer = Boolean(
     allowed &&
@@ -716,8 +724,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const activePendingStopSignature = useMemo(
     () =>
       queuedTimeOps
-        .filter((op) => op.kind === 'stop-timer' && op.status !== 'failed')
-        .map((op) => `${op.id}:${op.entryId ?? op.projectId}`)
+        .flatMap((op) =>
+          op.kind === 'stop-timer' && op.status !== 'failed'
+            ? [`${op.id}:${op.entryId ?? op.projectId}`]
+            : [],
+        )
         .join('|'),
     [queuedTimeOps],
   );
@@ -820,10 +831,13 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onKernelError: (err) => void session.reportKernelError(err),
         });
         if (!isScopeStillActive() || result.stoppedReason === 'stale') return;
+        if (result.syncedStopCount > 0 || result.resolvedAlreadyStoppedCount > 0) {
+          clearActiveTimerProbeCache();
+        }
         setActiveTimer(result.state.activeTimer);
         setQueuedTimeOps(result.state.items);
 
-        if (result.syncedCount > 0) {
+        if (result.syncedCount > 0 || result.resolvedAlreadyStoppedCount > 0) {
           void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
           void qc.invalidateQueries({ queryKey: projectsListQueryKey });
         }
@@ -877,6 +891,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       qc,
       weeklyTimesheetQueryKey,
       projectsListQueryKey,
+      clearActiveTimerProbeCache,
     ],
   );
 
@@ -994,6 +1009,37 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     runTimeQueueFlush,
   ]);
 
+  // Schedule automatic retry when transient failures (e.g., HTTP 429/503) back off while online.
+  useEffect(() => {
+    if (!allowed || isReadOnly || !effectiveOrgId || !userId || hydratingLocal || syncingTimeQueue) {
+      return;
+    }
+    let earliestRetryAt: number | null = null;
+    for (const op of queuedTimeOps) {
+      if (op.status !== 'pending' || !op.retryable || op.nextRetryAt === null) continue;
+      if (earliestRetryAt === null || op.nextRetryAt < earliestRetryAt) {
+        earliestRetryAt = op.nextRetryAt;
+      }
+    }
+    if (earliestRetryAt === null) return;
+    const delayMs = Math.max(1_000, earliestRetryAt - Date.now() + 50);
+    const timer = setTimeout(() => {
+      if (!isScopeStillActive()) return;
+      void runTimeQueueFlush({ forceRetry: false, showFeedback: false });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [
+    allowed,
+    isReadOnly,
+    effectiveOrgId,
+    userId,
+    hydratingLocal,
+    syncingTimeQueue,
+    queuedTimeOps,
+    isScopeStillActive,
+    runTimeQueueFlush,
+  ]);
+
   // Flush pending captures and time operations, refresh local day rollover, and clear stale offline state on foreground resume.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -1003,6 +1049,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       void qc.invalidateQueries({ queryKey: myWorkQueryKey });
       void qc.invalidateQueries({ queryKey: alertsQueryKey });
       void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+      void qc.invalidateQueries({ queryKey: activeTimerProbePrefix });
       if (subTab === 'projects' || timeLogOpen) {
         void qc.invalidateQueries({ queryKey: projectsListQueryKey });
         if (selectedProjectId) {
@@ -1029,6 +1076,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     myWorkQueryKey,
     alertsQueryKey,
     weeklyTimesheetQueryKey,
+    activeTimerProbePrefix,
     projectsListQueryKey,
     projectBoardQueryKey,
     subTab,
@@ -1655,7 +1703,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             : t('teamwork.time.feedback.started', { project: draft.projectName }),
         });
         void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
-        void qc.cancelQueries({ queryKey: activeTimerProbeQueryKey });
+        clearActiveTimerProbeCache();
         void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
         return true;
       }
@@ -1761,9 +1809,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               onKernelError: (err) => void session.reportKernelError(err),
             });
             if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
+            if (flushed.syncedStopCount > 0 || flushed.resolvedAlreadyStoppedCount > 0) {
+              clearActiveTimerProbeCache();
+            }
             setActiveTimer(flushed.state.activeTimer);
             setQueuedTimeOps(flushed.state.items);
-            if (flushed.syncedCount > 0) {
+            if (flushed.syncedCount > 0 || flushed.resolvedAlreadyStoppedCount > 0) {
               void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
               void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
               void qc.invalidateQueries({ queryKey: projectsListQueryKey });
@@ -1866,6 +1917,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               isScopeStillActive,
             });
             if (!isScopeStillActive()) return false;
+            clearActiveTimerProbeCache();
             setActiveTimer(cleared.state.activeTimer);
             setQueuedTimeOps(cleared.state.items);
             void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
@@ -1921,9 +1973,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError: (err) => void session.reportKernelError(err),
           });
           if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
+          if (flushed.syncedStopCount > 0 || flushed.resolvedAlreadyStoppedCount > 0) {
+            clearActiveTimerProbeCache();
+          }
           setActiveTimer(flushed.state.activeTimer);
           setQueuedTimeOps(flushed.state.items);
-          if (flushed.syncedCount > 0) {
+          if (flushed.syncedCount > 0 || flushed.resolvedAlreadyStoppedCount > 0) {
             void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
             void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
             void qc.invalidateQueries({ queryKey: projectsListQueryKey });
@@ -2062,9 +2117,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             onKernelError: (err) => void session.reportKernelError(err),
           });
           if (!isScopeStillActive() || flushed.stoppedReason === 'stale') return true;
+          if (flushed.syncedStopCount > 0 || flushed.resolvedAlreadyStoppedCount > 0) {
+            clearActiveTimerProbeCache();
+          }
           setActiveTimer(flushed.state.activeTimer);
           setQueuedTimeOps(flushed.state.items);
-          if (flushed.syncedCount > 0) {
+          if (flushed.syncedCount > 0 || flushed.resolvedAlreadyStoppedCount > 0) {
             void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
             void qc.invalidateQueries({ queryKey: projectsListQueryKey });
           }
