@@ -91,6 +91,7 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
 
   async function seedPayrollPayment(o: Org, entity: string, date: string, wages: string, insurance: string): Promise<void> {
     const entryId = randomUUID();
+    const hasInsurance = BigInt(insurance) > 0n;
     const total = String(BigInt(wages) + BigInt(insurance));
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -99,11 +100,19 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
          VALUES ($1, $2, $3, 'Chi lương và BHXH', 'finance.cash_voucher', $2, $4)`,
         [o.orgId, entryId, date, entity],
       );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '334', $3, 0, $6), ($1, $2, 2, '3383', $4, 0, $6), ($1, $2, 3, '112', 0, $5, $6)`,
-        [o.orgId, entryId, wages, insurance, total, entity],
-      );
+      if (hasInsurance) {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES ($1, $2, 1, '334', $3, 0, $6), ($1, $2, 2, '3383', $4, 0, $6), ($1, $2, 3, '112', 0, $5, $6)`,
+          [o.orgId, entryId, wages, insurance, total, entity],
+        );
+      } else {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES ($1, $2, 1, '334', $3, 0, $4), ($1, $2, 2, '112', 0, $3, $4)`,
+          [o.orgId, entryId, wages, entity],
+        );
+      }
       await syncPeriodBalanceDelta(c, o.orgId, entryId);
       await c.query('COMMIT');
     });

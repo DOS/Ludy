@@ -371,27 +371,41 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
   };
 
   // Path A: latest month (completed first) with cash-settled TK 334 wages.
-  for (const p of candidateOrder) {
+  // Outlier guard: if the latest completed month's wages exceed 1.5x the prior completed month's wages
+  // (e.g., 13th-month Tet bonus, severance, or a 2-month catch-up), use the prior normal month as baseline.
+  const settledCandidates = candidateOrder.filter((p) => {
     const b = byMonth.get(p);
-    if (b && b.settledWages.greaterThan(0)) {
-      const insPool = currentPeriod && p < currentPeriod ? completedPeriodsDesc : candidateOrder;
-      const fallbackIns = latestSettledInsurance(insPool);
-      const insurance = b.settledInsurance.greaterThan(0)
-        ? b.settledInsurance
-        : fallbackIns.greaterThan(0)
-          ? fallbackIns
-          : Decimal.max(b.accruedInsurance, ZERO);
-      const total = b.settledWages.plus(insurance);
-      return {
-        baselinePeriod: p,
-        payDayOfMonth: b.latestWagesPayDay >= 1 && b.latestWagesPayDay <= 31 ? b.latestWagesPayDay : 31,
-        monthlyNetPay: canonical(b.settledWages),
-        monthlyStatutoryInsurance: canonical(insurance),
-        monthlyTotal: canonical(total),
-        settledWagesByPeriod,
-        settledInsuranceByPeriod,
-      };
+    return b !== undefined && b.settledWages.greaterThan(0);
+  });
+  if (settledCandidates.length > 0) {
+    let chosen = settledCandidates[0] as string;
+    if (settledCandidates.length >= 2) {
+      const latestBucket = byMonth.get(chosen);
+      const priorPeriod = settledCandidates[1] as string;
+      const priorBucket = byMonth.get(priorPeriod);
+      const bothCompleted = !currentPeriod || (chosen < currentPeriod && priorPeriod < currentPeriod);
+      if (bothCompleted && latestBucket && priorBucket && latestBucket.settledWages.greaterThan(priorBucket.settledWages.times(new Decimal('1.5')))) {
+        chosen = priorPeriod;
+      }
     }
+    const b = byMonth.get(chosen) as MonthBucket;
+    const insPool = currentPeriod && chosen < currentPeriod ? completedPeriodsDesc : candidateOrder;
+    const fallbackIns = latestSettledInsurance(insPool);
+    const insurance = b.settledInsurance.greaterThan(0)
+      ? b.settledInsurance
+      : fallbackIns.greaterThan(0)
+        ? fallbackIns
+        : Decimal.max(b.accruedInsurance, ZERO);
+    const total = b.settledWages.plus(insurance);
+    return {
+      baselinePeriod: chosen,
+      payDayOfMonth: b.latestWagesPayDay >= 1 && b.latestWagesPayDay <= 31 ? b.latestWagesPayDay : 31,
+      monthlyNetPay: canonical(b.settledWages),
+      monthlyStatutoryInsurance: canonical(insurance),
+      monthlyTotal: canonical(total),
+      settledWagesByPeriod,
+      settledInsuranceByPeriod,
+    };
   }
 
   // Path B: fallback to latest month (completed first) with positive net accrual on TK 334 (Cr 334 - Dr 334 = net pay).

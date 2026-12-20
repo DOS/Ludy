@@ -110,7 +110,10 @@ async function enteredItems(ctx: QueryContext, entity: string): Promise<EnteredF
 }
 
 // Active recurring fixed-expense templates of this entity (#10610), without their label (PII-free, #5333).
-async function loadActiveRecurringTemplates(ctx: QueryContext, entity: string): Promise<RecurringExpenseSchedule[]> {
+async function loadActiveRecurringTemplates(
+  ctx: QueryContext,
+  entity: string,
+): Promise<{ templates: RecurringExpenseSchedule[]; truncated: boolean }> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.recurring_expense_template')
     .select(['id', 'category', 'amount', 'party_id', 'expense_account', 'day_of_month'])
@@ -119,16 +122,20 @@ async function loadActiveRecurringTemplates(ctx: QueryContext, entity: string): 
     .where('active', '=', true)
     .orderBy('day_of_month', 'asc')
     .orderBy('id', 'asc')
-    .limit(RECURRING_EXPENSE_TEMPLATES_MAX)
+    .limit(RECURRING_EXPENSE_TEMPLATES_MAX + 1)
     .execute();
-  return rows.map((r) => ({
-    id: r.id,
-    category: r.category as ExpenseBudgetCategory,
-    amount: new Decimal(r.amount).toFixed(),
-    partyId: r.party_id,
-    expenseAccount: r.expense_account,
-    dayOfMonth: Number(r.day_of_month),
-  }));
+  const isTruncated = rows.length > RECURRING_EXPENSE_TEMPLATES_MAX;
+  return {
+    truncated: isTruncated,
+    templates: rows.slice(0, RECURRING_EXPENSE_TEMPLATES_MAX).map((r) => ({
+      id: r.id,
+      category: r.category as ExpenseBudgetCategory,
+      amount: new Decimal(r.amount).toFixed(),
+      partyId: r.party_id,
+      expenseAccount: r.expense_account,
+      dayOfMonth: Number(r.day_of_month),
+    })),
+  };
 }
 
 // Deduplication signals for recurring fixed expenses (#10610): executed non-reversed generated vouchers dated <= today,
@@ -482,12 +489,14 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
   if (derivedTax.truncated) truncated = true;
 
   const months = horizonMonths(today, CASH_FORECAST_DAYS);
-  const [entered, recurringTemplates, payrollRows, markers] = await Promise.all([
+  const [entered, recurringResult, payrollRows, markers] = await Promise.all([
     enteredItems(ctx, entity),
     loadActiveRecurringTemplates(ctx, entity),
     loadPayrollLedgerRows(ctx, entity, today),
     taxMarkers(ctx, entity, today, vatKind, fctDerived.markers),
   ]);
+  if (recurringResult.truncated) truncated = true;
+  const recurringTemplates = recurringResult.templates;
   const recurringDedup = await loadRecurringDedupSignals(ctx, entity, today, currency, recurringTemplates, months);
 
   return buildCashForecast({

@@ -304,6 +304,32 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
     const estWithDedupedTpl = projectPayrollEstimate(rows, TODAY, [manualPayroll], [], 30, [activePayrollTpl]);
     expect(estWithDedupedTpl.occurrences).toEqual([]);
   });
+
+  it('guards against one-off outlier payroll months (e.g. 13th-month bonus) by falling back to prior normal month', () => {
+    const rows: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-08-25',
+        isCashSettlement: true,
+        wagesDebit: '40000000',
+        wagesNetCredit: '-40000000',
+        insuranceDebit: '10000000',
+        insuranceNetCredit: '-10000000',
+      },
+      // 2026-09 includes a 2x bonus / catch-up (> 1.5x prior month).
+      {
+        entryDate: '2026-09-25',
+        isCashSettlement: true,
+        wagesDebit: '85000000',
+        wagesNetCredit: '-85000000',
+        insuranceDebit: '10000000',
+        insuranceNetCredit: '-10000000',
+      },
+    ];
+    const baseline = derivePayrollBaseline(rows, TODAY);
+    expect(baseline.baselinePeriod).toBe('2026-08');
+    expect(baseline.monthlyNetPay).toBe('40000000');
+    expect(baseline.monthlyStatutoryInsurance).toBe('10000000');
+  });
 });
 
 describe('buildCashForecast auto-population & 30-day cashDipAlert (#10610)', () => {
