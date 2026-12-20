@@ -127,14 +127,21 @@ describe('sales commission calculator (Stage 39C, #10855)', () => {
     expect(at125.effectiveRatePct).toBe('6.000');
     expect(at125.commissionAmountVnd).toBe('7500000');
 
-    // Missing or zero target -> 0 commission, null attainment
-    const noTarget = calculateSalesCommission({
-      plan: rule,
-      grossRevenueVnd: '100000000',
-      quotaTargetVnd: null,
-    });
-    expect(noTarget.quotaAttainmentPct).toBeNull();
-    expect(noTarget.commissionAmountVnd).toBe('0');
+    // Missing or zero target -> throws explicit error so callers never silently emit 0 VND
+    expect(() =>
+      calculateSalesCommission({
+        plan: rule,
+        grossRevenueVnd: '100000000',
+        quotaTargetVnd: null,
+      }),
+    ).toThrow(/quotaTargetVnd greater than zero/);
+    expect(() =>
+      calculateSalesCommission({
+        plan: rule,
+        grossRevenueVnd: '100000000',
+        quotaTargetVnd: '0',
+      }),
+    ).toThrow(/quotaTargetVnd greater than zero/);
   });
 
   it('applies multi-rep revenue splitPct cleanly without floating point drift', () => {
@@ -197,6 +204,19 @@ describe('sales commission calculator (Stage 39C, #10855)', () => {
       carryoverClawbackVnd: '1500000',
       art102FloorApplied: true,
     });
+
+    const negZero = calculateNetPayrollCommission([
+      { commissionAmountVnd: '-0.00' },
+      { commissionAmountVnd: '0' },
+    ]);
+    expect(negZero).toEqual({
+      grossCommissionVnd: '0',
+      totalClawbackVnd: '0',
+      rawNetVnd: '0',
+      payableCommissionVnd: '0',
+      carryoverClawbackVnd: '0',
+      art102FloorApplied: false,
+    });
   });
 
   it('rejects malformed or non-contiguous tier configurations', () => {
@@ -227,5 +247,19 @@ describe('sales commission calculator (Stage 39C, #10855)', () => {
         ],
       }),
     ).toThrow(/overlaps/);
+
+    expect(() =>
+      validateCommissionPlanRule({
+        presetKind: 'progressive_tiers',
+        tiers: [{ minVnd: '0', maxVnd: '0.001', ratePct: '2' }],
+      }),
+    ).toThrow(/greater than minVnd/);
+
+    expect(() =>
+      validateCommissionPlanRule({
+        presetKind: 'quota_attainment',
+        tiers: [{ minAttainmentPct: '80.001', maxAttainmentPct: '80.004', ratePct: '2' }],
+      }),
+    ).toThrow(/greater than minAttainmentPct/);
   });
 });

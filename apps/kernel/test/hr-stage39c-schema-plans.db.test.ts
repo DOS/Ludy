@@ -378,6 +378,17 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       }),
     ).rejects.toMatchObject({ code: 'HR_COMMISSION_PLAN_DATES_INVALID', status: 422 });
 
+    // Setting both departmentId and employeeId on the same plan is rejected cleanly
+    await expect(
+      o.exec(o.owner, 'hr.commission.plan.upsert', {
+        name: 'Invalid combined scope',
+        presetKind: 'flat_rate',
+        flatRatePct: '4',
+        departmentId: o.deptAId,
+        employeeId: o.empBId,
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_PLAN_INVALID_RULE', status: 422 });
+
     // Upsert entity default flat plan, dept progressive plan, and employee quota plan
     const entityPlan = await o.exec<HrCommissionPlanActionResult>(
       o.owner,
@@ -473,6 +484,48 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       { includeInactive: true },
     );
     expect(withInactive.items.some((p) => p.id === empPlan.planId && !p.active)).toBe(true);
+
+    // Explicit planId pointing to archived plan or another department's plan is rejected
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.create_manual', {
+        periodMonth: '2026-11',
+        employeeId: o.empBId,
+        planId: empPlan.planId,
+        grossRevenueVnd: '50000000',
+        quotaTargetVnd: '100000000',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_PLAN_NOT_FOUND', status: 404 });
+
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.create_manual', {
+        periodMonth: '2026-11',
+        employeeId: o.empBId,
+        planId: deptPlan.planId,
+        grossRevenueVnd: '50000000',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_PLAN_NOT_FOUND', status: 404 });
+
+    // Expired active plan is skipped on effective date; falls back to zero-setup 3% flat preset
+    await o.exec<HrCommissionPlanActionResult>(o.owner, 'hr.commission.plan.upsert', {
+      name: 'Expired 10% plan for Dept B',
+      presetKind: 'flat_rate',
+      flatRatePct: '10.000',
+      departmentId: o.deptBId,
+      effectiveFrom: '2025-01-01',
+      effectiveTo: '2025-12-31',
+    });
+    const expiredFallback = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empBId,
+        orderDate: '2026-11-10',
+        grossRevenueVnd: '10000000',
+      },
+    );
+    expect(expiredFallback.effectiveRatePct).toBe('3.000');
+    expect(expiredFallback.commissionAmountVnd).toBe('300000.00');
   });
 
   it('computes cumulative progressive, quota, split, clawback, and Art. 102 floor; enforces L1 dept scope, self-service isolation, and anti-self-approval', async () => {
@@ -536,6 +589,18 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     );
     expect(lineB.commissionAmountVnd).toBe('1500000.00');
     expect(lineB.effectiveRatePct).toBe('3.000');
+
+    // Reverse-ordering guard: cannot reject or cancel earlier draft line1 while later draft line2 exists
+    await expect(
+      o.exec(o.deptMgrA, 'hr.commission.statement.reject', {
+        lineId: line1.lineId,
+        decisionNote: 'Thu tu sai',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_INVALID_STATE', status: 409 });
+
+    await expect(
+      o.exec(o.owner, 'hr.commission.statement.cancel', { lineId: line1.lineId }),
+    ).rejects.toMatchObject({ code: 'HR_COMMISSION_INVALID_STATE', status: 409 });
 
     // Anti-self-approval: owner created line1 in a multi-approver org (owner + admin) -> cannot approve own created line
     await expect(
@@ -639,18 +704,64 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     expect(JSON.stringify(selfA)).not.toContain('Tran Thi Sales B');
     expect(JSON.stringify(selfA)).not.toContain('15000000');
 
-    // Unlinked member gets 403 HR_SELF_NOT_LINKED
+    // Beneficiary self-rejection guard: deptMgrA cannot reject a draft clawback created against themselves
+    const mgrClawback = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empMgrAId,
+        lineKind: 'clawback',
+        commissionAmountVnd: '-500000',
+        note: 'Hoan tru truong phong A',
+      },
+    );
     await expect(
-      o.query(o.plainMember, 'hr.self.commission.statement.list', {}),
-    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED', status: 403 });
+      o.exec(o.deptMgrA, 'hr.commission.statement.reject', {
+        lineId: mgrClawback.lineId,
+        decisionNote: 'Tu choi khau tru cua chinh minh',
+      }),
+    ).rejects.toMatchObject({ code: 'HR_SELF_APPROVAL_BLOCKED', status: 403 });
+    await o.exec(o.owner, 'hr.commission.statement.cancel', { lineId: mgrClawback.lineId });
 
-    // Draft line for Rep B can be cancelled by owner; audit_event carries zero raw VND amounts
+    // Draft line for Rep B can be cancelled by owner cleanly before any later line exists
     const cancelledB = await o.exec<HrCommissionStatementActionResult>(
       o.owner,
       'hr.commission.statement.cancel',
       { lineId: lineB.lineId },
     );
     expect(cancelledB.status).toBe('cancelled');
+
+    // Multi-employee Art. 102 summary isolation: approve a Rep B line (+1,500,000 VND) and confirm
+    // Rep A's -1,200,000 excess clawback does NOT reduce Rep B's payable commission in org-wide summary
+    const lineBApproved = await o.exec<HrCommissionStatementActionResult>(
+      o.owner,
+      'hr.commission.statement.create_manual',
+      {
+        periodMonth: '2026-11',
+        employeeId: o.empBId,
+        sourceOrderNumber: 'SO-2026-B2',
+        grossRevenueVnd: '50000000',
+      },
+    );
+    await o.exec(o.admin, 'hr.commission.statement.approve', { lineId: lineBApproved.lineId });
+    const orgList = await o.query<HrCommissionStatementListResult>(
+      o.owner,
+      'hr.commission.statement.list',
+      { periodMonth: '2026-11' },
+    );
+    expect(orgList.summary.grossCommissionVnd).toBe('3100000');
+    expect(orgList.summary.totalClawbackVnd).toBe('-2800000');
+    expect(orgList.summary.payableCommissionVnd).toBe('1500000');
+    expect(orgList.summary.carryoverClawbackVnd).toBe('1200000');
+    expect(orgList.summary.art102FloorApplied).toBe(true);
+
+    // Unlinked member gets 403 HR_SELF_NOT_LINKED
+    await expect(
+      o.query(o.plainMember, 'hr.self.commission.statement.list', {}),
+    ).rejects.toMatchObject({ code: 'HR_SELF_NOT_LINKED', status: 403 });
+
+    // audit_event carries zero raw VND amounts or free-text PII notes
 
     const auditRows = await adminPool.query<{ detail: string }>(
       `SELECT detail::text AS detail
@@ -764,14 +875,16 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     );
     await o1.exec(o1.admin, 'hr.commission.statement.approve', { lineId: crmClawback.lineId });
 
-    // Create a draft payroll run and an approved (frozen) payroll run to test sync immutability
+    // Create a draft payroll run (matching month), a wrong-month draft run, and an approved (frozen) payroll run
     const draftRunId = randomUUID();
+    const wrongMonthDraftRunId = randomUUID();
     const frozenRunId = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at)
        VALUES ($1, $2, $3, '2026-10', 'draft', 22, NULL, NULL),
-              ($1, $4, $3, '2026-09', 'approved', 22, $5, now())`,
-      [o1.orgId, draftRunId, o1.legalEntityId, frozenRunId, o1.owner],
+              ($1, $4, $3, '2026-11', 'draft', 22, NULL, NULL),
+              ($1, $5, $3, '2026-09', 'approved', 22, $6, now())`,
+      [o1.orgId, draftRunId, o1.legalEntityId, wrongMonthDraftRunId, frozenRunId, o1.owner],
     );
 
     // 1. DB invariants under tenant user context
@@ -791,13 +904,21 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
         { code: '23505' },
       );
 
-      // Cannot sync an approved line onto a frozen (non-draft) payroll run
+      // Cannot sync an approved line onto a frozen (non-draft) payroll run or a draft run of another month
       await expectSqlError(
         client,
         `UPDATE ludy_hr.commission_statement_line
             SET payroll_run_id = $1, synced_at = now()
           WHERE org_id = $2 AND id = $3`,
         [frozenRunId, o1.orgId, crmLineId],
+        /HR_RUN_NOT_DRAFT/,
+      );
+      await expectSqlError(
+        client,
+        `UPDATE ludy_hr.commission_statement_line
+            SET payroll_run_id = $1, synced_at = now()
+          WHERE org_id = $2 AND id = $3`,
+        [wrongMonthDraftRunId, o1.orgId, crmLineId],
         /HR_RUN_NOT_DRAFT/,
       );
 

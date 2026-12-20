@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS ludy_hr.commission_plan (
       AND pg_catalog.jsonb_typeof(tiers_json) = 'array'
       AND pg_catalog.jsonb_array_length(tiers_json) BETWEEN 1 AND 10
     )
+  ),
+  CONSTRAINT commission_plan_scope_ck CHECK (
+    NOT (department_id IS NOT NULL AND employee_id IS NOT NULL)
+  ),
+  CONSTRAINT commission_plan_default_scope_ck CHECK (
+    NOT (is_default AND (department_id IS NOT NULL OR employee_id IS NOT NULL))
   )
 );
 
@@ -310,7 +316,7 @@ BEGIN
     'CREATE POLICY commission_plan_select ON ludy_hr.commission_plan AS RESTRICTIVE FOR SELECT TO ludy_tenant '
     'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
     '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = commission_plan.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
-    '  OR (commission_plan.active = true AND commission_plan.department_id IS NOT NULL AND ludy_hr.is_active_dept_manager(commission_plan.org_id, commission_plan.department_id))'
+    '  OR (commission_plan.active = true AND commission_plan.department_id IS NOT NULL AND commission_plan.employee_id IS NULL AND ludy_hr.is_active_dept_manager(commission_plan.org_id, commission_plan.department_id))'
     '  OR (commission_plan.active = true AND commission_plan.department_id IS NULL AND commission_plan.employee_id IS NULL'
     '      AND EXISTS (SELECT 1 FROM ludy_hr.department d'
     '                  WHERE d.org_id = commission_plan.org_id'
@@ -500,6 +506,7 @@ DECLARE
   v_user uuid := ludy_kernel.ctx_user_id();
   v_role text;
   v_emp_user_id uuid;
+  v_emp_dept_id uuid;
   v_emp_status text;
   v_emp_erased_at timestamptz;
   v_plan_entity uuid;
@@ -610,8 +617,8 @@ BEGIN
     FROM ludy_kernel.tenant_member m
    WHERE m.org_id = v_org AND m.user_id = v_user;
 
-  SELECT e.user_id, e.status, e.erased_at
-    INTO v_emp_user_id, v_emp_status, v_emp_erased_at
+  SELECT e.user_id, e.department_id, e.status, e.erased_at
+    INTO v_emp_user_id, v_emp_dept_id, v_emp_status, v_emp_erased_at
     FROM ludy_hr.payroll_employee e
    WHERE e.org_id = v_org AND e.id = OLD.employee_id;
 
@@ -685,6 +692,7 @@ BEGIN
          WHERE r.org_id = OLD.org_id
            AND r.legal_entity_id = OLD.legal_entity_id
            AND r.id = NEW.payroll_run_id
+           AND r.month = OLD.period_month
            AND r.status = 'draft'
       ) THEN
         RAISE EXCEPTION 'HR_RUN_NOT_DRAFT' USING ERRCODE = '42501';
@@ -748,7 +756,8 @@ BEGIN
 
   v_sole_owner := ludy_hr.is_sole_owner_org(v_org);
   v_is_dept_mgr := OLD.department_id IS NOT NULL
-    AND ludy_hr.is_active_dept_manager(v_org, OLD.department_id);
+    AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
+    AND ludy_hr.is_active_dept_manager(v_org, v_emp_dept_id);
 
   -- Draft -> approved: owner/admin OR active L1 department manager; anti-self-approval except sole-owner OPC.
   IF OLD.status = 'draft' AND NEW.status = 'approved' THEN
@@ -783,10 +792,13 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Draft -> rejected: owner/admin OR active L1 department manager.
+  -- Draft -> rejected: owner/admin OR active L1 department manager; beneficiary cannot self-reject except sole-owner OPC.
   IF OLD.status = 'draft' AND NEW.status = 'rejected' THEN
     IF v_role NOT IN ('owner', 'admin') AND NOT v_is_dept_mgr THEN
       RAISE EXCEPTION 'HR_COMMISSION_REJECT_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    IF v_user = v_emp_user_id AND NOT v_sole_owner THEN
+      RAISE EXCEPTION 'HR_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF NEW.plan_id IS DISTINCT FROM OLD.plan_id
        OR NEW.source_order_number IS DISTINCT FROM OLD.source_order_number
@@ -981,7 +993,7 @@ END $$;
 -- ============================================================================
 -- 3. Restate ludy_kernel.org_purge(integer) to purge Stage 39C tables in FK-safe order
 -- ============================================================================
--- migration-lint: cross-module #10855 org_purge restates the full cross-module table list from 20270603050000_ludy_hr_stage39b_staff_expenses_petty_cash.sql to delete ludy_hr.commission_statement_line and ludy_hr.commission_plan inside the ludy.org_purge GUC window ahead of ludy_hr.payroll_run, ludy_hr.payroll_employee, and ludy_hr.department
+-- migration-lint: cross-module #10855 org_purge restates the full cross-module table list from 20270603090000_ludy_projects_portal_cash_retainer_csat.sql to delete ludy_hr.commission_statement_line and ludy_hr.commission_plan inside the ludy.org_purge GUC window ahead of ludy_hr.payroll_run, ludy_hr.payroll_employee, and ludy_hr.department
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -1046,7 +1058,7 @@ DECLARE
     'ludy_kernel.member_coworker_thread', 'ludy_kernel.org_coworker_entitlement', 'ludy_kernel.member_home_layout', 'ludy_kernel.today_mail', 'ludy_kernel.saved_view', 'ludy_notes.todo_filter', 'ludy_notes.todo_feed', 'ludy_notes.link', 'ludy_notes.todo', 'ludy_notes.todo_list', 'ludy_notes.attachment', 'ludy_notes.note_version', 'ludy_notes.note_meta', 'ludy_notes.note_share_otp', 'ludy_notes.note_share_link', 'ludy_notes.notebook_share_otp', 'ludy_notes.notebook_share_link', 'ludy_notes.sop_onboarding_assignment', 'ludy_notes.sop_onboarding_pack_item', 'ludy_notes.sop_onboarding_pack', 'ludy_notes.note_comment', 'ludy_notes.note_read_ack', 'ludy_notes.note', 'ludy_notes.notebook', 'ludy_notes.note_template',
     'ludy_projects.roadmap_signal', 'ludy_projects.roadmap_announcement', 'ludy_projects.roadmap_vote', 'ludy_projects.roadmap_subscriber', 'ludy_projects.roadmap_otp', 'ludy_projects.roadmap_item', 'ludy_projects.roadmap_board',
     'ludy_projects.project_intake_form',
-    'ludy_projects.portal_otp', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
+    'ludy_projects.portal_otp', 'ludy_projects.portal_csat_rating', 'ludy_projects.portal_feedback', 'ludy_projects.portal_update', 'ludy_projects.portal_document_request', 'ludy_projects.portal_task', 'ludy_projects.project_change_order', 'ludy_projects.portal_link',
     'ludy_projects.github_webhook_notice', 'ludy_projects.github_webhook_hook', 'ludy_projects.github_sync_delivery', 'ludy_projects.github_task_link', 'ludy_projects.github_project_repo', 'ludy_projects.github_project_binding',
     'ludy_projects.project_cycle_snapshot', 'ludy_projects.project_cycle_task_history',
     'ludy_projects.project_comms_read', 'ludy_projects.project_comms_attachment', 'ludy_projects.project_comms_bookmark', 'ludy_projects.project_comms_message', 'ludy_projects.project_comms_thread', 'ludy_projects.project_comms_channel',

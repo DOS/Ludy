@@ -67,6 +67,9 @@ import {
 
 type Trx = QueryContext['trx'];
 
+const ZERO = money('0');
+const MAX_QUOTA_ATTAINMENT_PCT = money('99999.99');
+
 const planNotFound = () =>
   new DomainError('HR_COMMISSION_PLAN_NOT_FOUND', 404, 'Không tìm thấy chính sách hoa hồng này');
 
@@ -319,7 +322,7 @@ function toLineView(
 function computeStatementSummary(
   rows: readonly Pick<
     RawCommissionLineRow,
-    'status' | 'payroll_run_id' | 'commission_amount_vnd'
+    'employee_id' | 'period_month' | 'status' | 'payroll_run_id' | 'commission_amount_vnd'
   >[],
 ): HrCommissionStatementSummary {
   let draftCount = 0;
@@ -328,20 +331,43 @@ function computeStatementSummary(
   let cancelledCount = 0;
   let syncedCount = 0;
   let unsyncedApprovedCount = 0;
-  const approvedLines: Array<{ commissionAmountVnd: string }> = [];
+  // Vietnam Labor Code Art. 102 zero-VND floor applies strictly per (employee_id, period_month)
+  // so one rep's excess clawback never offsets another rep's or another period's commission.
+  const buckets = new Map<string, Array<{ commissionAmountVnd: string }>>();
 
   for (const row of rows) {
     if (row.status === 'draft') draftCount += 1;
     else if (row.status === 'approved') {
       approvedCount += 1;
-      approvedLines.push({ commissionAmountVnd: row.commission_amount_vnd });
+      const key = `${row.employee_id}:${row.period_month}`;
+      const list = buckets.get(key);
+      if (list) list.push({ commissionAmountVnd: row.commission_amount_vnd });
+      else buckets.set(key, [{ commissionAmountVnd: row.commission_amount_vnd }]);
       if (row.payroll_run_id !== null) syncedCount += 1;
       else unsyncedApprovedCount += 1;
     } else if (row.status === 'rejected') rejectedCount += 1;
     else if (row.status === 'cancelled') cancelledCount += 1;
   }
 
-  const net = calculateNetPayrollCommission(approvedLines);
+  let grossCommission = ZERO;
+  let totalClawback = ZERO;
+  let rawNet = ZERO;
+  let payableCommission = ZERO;
+  let carryoverClawback = ZERO;
+  let art102FloorApplied = false;
+
+  for (const bucketLines of buckets.values()) {
+    const net = calculateNetPayrollCommission(bucketLines);
+    grossCommission = grossCommission.plus(money(net.grossCommissionVnd));
+    totalClawback = totalClawback.plus(money(net.totalClawbackVnd));
+    rawNet = rawNet.plus(money(net.rawNetVnd));
+    payableCommission = payableCommission.plus(money(net.payableCommissionVnd));
+    carryoverClawback = carryoverClawback.plus(money(net.carryoverClawbackVnd));
+    if (net.art102FloorApplied) art102FloorApplied = true;
+  }
+
+  const fmtInt = (d: ReturnType<typeof money>): string => (d.isZero() ? '0' : d.toFixed(0));
+
   return {
     draftCount,
     approvedCount,
@@ -349,12 +375,12 @@ function computeStatementSummary(
     cancelledCount,
     syncedCount,
     unsyncedApprovedCount,
-    grossCommissionVnd: net.grossCommissionVnd,
-    totalClawbackVnd: net.totalClawbackVnd,
-    rawNetVnd: net.rawNetVnd,
-    payableCommissionVnd: net.payableCommissionVnd,
-    carryoverClawbackVnd: net.carryoverClawbackVnd,
-    art102FloorApplied: net.art102FloorApplied,
+    grossCommissionVnd: fmtInt(grossCommission),
+    totalClawbackVnd: fmtInt(totalClawback),
+    rawNetVnd: fmtInt(rawNet),
+    payableCommissionVnd: fmtInt(payableCommission),
+    carryoverClawbackVnd: fmtInt(carryoverClawback),
+    art102FloorApplied,
   };
 }
 
@@ -419,6 +445,7 @@ async function lockAndVerifyActiveEmployeeForReviewer(
   trx: Trx,
   orgId: string,
   employeeId: string,
+  expectedDepartmentId: string | null,
   isOwnerOrAdmin: boolean,
 ): Promise<void> {
   await lockEmployeeErasure(trx, orgId, employeeId);
@@ -429,13 +456,122 @@ async function lockAndVerifyActiveEmployeeForReviewer(
     }
     return;
   }
-  const res = await sql<{ status: string; is_erased: boolean }>`
-    SELECT status, is_erased
+  const res = await sql<{ status: string; is_erased: boolean; department_id: string | null }>`
+    SELECT status, is_erased, department_id
       FROM ludy_hr.lock_shift_employee_active(${orgId}::uuid, ${employeeId}::uuid)
   `.execute(trx);
   const row = res.rows[0];
-  if (!row || row.is_erased || row.status !== 'active') {
+  if (!row) {
+    throw departmentForbidden();
+  }
+  if (row.department_id !== expectedDepartmentId) {
+    throw departmentForbidden();
+  }
+  if (row.is_erased || row.status !== 'active') {
     throw employeeInactive();
+  }
+}
+
+async function verifyL1CurrentDepartmentForReject(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  expectedDepartmentId: string | null,
+): Promise<void> {
+  const res = await sql<{ department_id: string | null }>`
+    SELECT department_id
+      FROM ludy_hr.lock_shift_employee_active(${orgId}::uuid, ${employeeId}::uuid)
+  `.execute(trx);
+  const row = res.rows[0];
+  if (!row || row.department_id !== expectedDepartmentId) {
+    throw departmentForbidden();
+  }
+}
+
+function isPlanEffectiveOn(
+  plan: Pick<RawCommissionPlanRow, 'effective_from' | 'effective_to'>,
+  refDate: string,
+): boolean {
+  const from = plan.effective_from === null ? null : iso(plan.effective_from);
+  const to = plan.effective_to === null ? null : iso(plan.effective_to);
+  if (from !== null && from > refDate) return false;
+  if (to !== null && to < refDate) return false;
+  return true;
+}
+
+function planAppliesToEmployee(
+  plan: Pick<RawCommissionPlanRow, 'employee_id' | 'department_id'>,
+  employeeId: string,
+  departmentId: string | null,
+): boolean {
+  if (plan.employee_id !== null) {
+    return plan.employee_id === employeeId;
+  }
+  if (plan.department_id !== null) {
+    return departmentId !== null && plan.department_id === departmentId;
+  }
+  return true;
+}
+
+function clampQuotaAttainmentPct(pct: string | null): string | null {
+  if (pct === null) return null;
+  const dec = money(pct);
+  if (dec.greaterThan(MAX_QUOTA_ATTAINMENT_PCT)) {
+    return '99999.99';
+  }
+  return pct;
+}
+
+async function lockCommissionEmployeePeriod(
+  trx: Trx,
+  orgId: string,
+  employeeId: string,
+  periodMonth: string,
+): Promise<void> {
+  const key = `${orgId}:${employeeId}:${periodMonth}`;
+  await sql`
+    SELECT pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext('hr_commission_period'),
+      pg_catalog.hashtext(${key})
+    )
+  `.execute(trx);
+}
+
+async function assertNoLaterCommissionLine(
+  trx: Trx,
+  orgId: string,
+  legalEntityId: string,
+  existing: {
+    id: string;
+    employee_id: string;
+    period_month: string;
+    created_at: Date | string;
+  },
+): Promise<void> {
+  const createdAt =
+    existing.created_at instanceof Date ? existing.created_at : new Date(existing.created_at);
+  const later = await trx
+    .selectFrom('ludy_hr.commission_statement_line')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('employee_id', '=', existing.employee_id)
+    .where('period_month', '=', existing.period_month)
+    .where('line_kind', '=', 'commission')
+    .where('status', 'in', ['draft', 'approved'])
+    .where('id', '!=', existing.id)
+    .where((eb) =>
+      eb.or([
+        eb('created_at', '>', createdAt),
+        eb.and([eb('created_at', '=', createdAt), eb('id', '>', existing.id)]),
+      ]),
+    )
+    .limit(1)
+    .executeTakeFirst();
+  if (later) {
+    throw invalidLineState(
+      'Không thể từ chối hoặc hủy dòng hoa hồng cũ hơn khi đã có dòng hoa hồng tạo sau trong cùng kỳ; hãy xử lý dòng mới hơn trước để bảo toàn bậc thang lũy tiến',
+    );
   }
 }
 
@@ -445,8 +581,9 @@ async function resolveApplicableActivePlan(
   legalEntityId: string,
   employeeId: string,
   departmentId: string | null,
+  refDate: string,
 ): Promise<RawCommissionPlanRow | null> {
-  const candidates = await trx
+  const rawCandidates = await trx
     .selectFrom('ludy_hr.commission_plan')
     .selectAll()
     .where('org_id', '=', orgId)
@@ -466,6 +603,7 @@ async function resolveApplicableActivePlan(
     })
     .execute();
 
+  const candidates = rawCandidates.filter((p) => isPlanEffectiveOn(p, refDate));
   if (candidates.length === 0) return null;
   const empPlan = candidates.find((p) => p.employee_id === employeeId);
   if (empPlan) return empPlan;
@@ -508,11 +646,16 @@ export const commissionPlanList = defineQuery({
       } else if (selfEmp) {
         legalEntityId = selfEmp.legal_entity_id;
       } else if (managedDepts.length > 0) {
+        const managedIds = new Set(managedDepts.map((d) => d.id));
+        const targetDeptId =
+          input.departmentId && managedIds.has(input.departmentId)
+            ? input.departmentId
+            : managedDepts[0]!.id;
         const deptRow = await ctx.trx
           .selectFrom('ludy_hr.department')
           .select('legal_entity_id')
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', managedDepts[0]!.id)
+          .where('id', '=', targetDeptId)
           .executeTakeFirst();
         if (!deptRow) throw statementQueueForbidden();
         legalEntityId = deptRow.legal_entity_id;
@@ -542,6 +685,7 @@ export const commissionPlanList = defineQuery({
       .orderBy('is_default', 'desc')
       .orderBy('name', 'asc')
       .orderBy('id', 'asc')
+      .limit(500)
       .execute();
 
     const deptIds = [
@@ -631,6 +775,9 @@ export const commissionPlanUpsert = defineCommand({
         .forUpdate()
         .executeTakeFirst();
       if (!existingById) throw planNotFound();
+      if (input.legalEntityId && input.legalEntityId !== existingById.legal_entity_id) {
+        throw planNotFound();
+      }
       assertLegalEntityAllowed(existingById.legal_entity_id, ctx.leScope);
     }
 
@@ -639,6 +786,13 @@ export const commissionPlanUpsert = defineCommand({
       : await resolveEntity(ctx.trx, ctx.orgId, input.legalEntityId, ctx.leScope);
     const departmentId = input.departmentId ?? null;
     const employeeId = input.employeeId ?? null;
+
+    if (departmentId !== null && employeeId !== null) {
+      throw planInvalidRule('cannot set both departmentId and employeeId on the same plan');
+    }
+    if (input.isDefault && (departmentId !== null || employeeId !== null)) {
+      throw planInvalidRule('default plan must apply at org legal-entity scope');
+    }
 
     if (departmentId !== null) {
       const dept = await ctx.trx
@@ -671,27 +825,7 @@ export const commissionPlanUpsert = defineCommand({
     const effectiveTo = input.effectiveTo ?? null;
 
     try {
-      let targetId = existingById?.id;
-      if (!targetId) {
-        let scopeQuery = ctx.trx
-          .selectFrom('ludy_hr.commission_plan')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', legalEntityId)
-          .where('active', '=', true);
-        scopeQuery =
-          departmentId === null
-            ? scopeQuery.where('department_id', 'is', null)
-            : scopeQuery.where('department_id', '=', departmentId);
-        scopeQuery =
-          employeeId === null
-            ? scopeQuery.where('employee_id', 'is', null)
-            : scopeQuery.where('employee_id', '=', employeeId);
-        const existingScope = await scopeQuery.forUpdate().executeTakeFirst();
-        targetId = existingScope?.id;
-      }
-
-      if (targetId) {
+      if (existingById) {
         const updated = await ctx.trx
           .updateTable('ludy_hr.commission_plan')
           .set({
@@ -712,7 +846,7 @@ export const commissionPlanUpsert = defineCommand({
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
-          .where('id', '=', targetId)
+          .where('id', '=', existingById.id)
           .returning(['id', 'legal_entity_id', 'preset_kind', 'department_id', 'employee_id', 'is_default', 'active'])
           .executeTakeFirstOrThrow();
 
@@ -735,6 +869,32 @@ export const commissionPlanUpsert = defineCommand({
           isDefault: updated.is_default,
           active: updated.active,
         };
+      }
+
+      // Archive any active plan on the same scope before inserting a new row so historical
+      // statement lines keep referencing the exact plan rule that computed them.
+      let scopeQuery = ctx.trx
+        .selectFrom('ludy_hr.commission_plan')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('active', '=', true);
+      scopeQuery =
+        departmentId === null
+          ? scopeQuery.where('department_id', 'is', null)
+          : scopeQuery.where('department_id', '=', departmentId);
+      scopeQuery =
+        employeeId === null
+          ? scopeQuery.where('employee_id', 'is', null)
+          : scopeQuery.where('employee_id', '=', employeeId);
+      const existingScope = await scopeQuery.forUpdate().executeTakeFirst();
+      if (existingScope) {
+        await ctx.trx
+          .updateTable('ludy_hr.commission_plan')
+          .set({ active: false, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existingScope.id)
+          .execute();
       }
 
       const inserted = await ctx.trx
@@ -884,11 +1044,12 @@ export const commissionStatementList = defineQuery({
       assertLegalEntityAllowed(input.legalEntityId, ctx.leScope);
       legalEntityId = input.legalEntityId;
     } else {
+      const targetDeptId = input.departmentId ?? managedDepts[0]!.id;
       const deptRow = await ctx.trx
         .selectFrom('ludy_hr.department')
         .select('legal_entity_id')
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', managedDepts[0]!.id)
+        .where('id', '=', targetDeptId)
         .executeTakeFirst();
       if (!deptRow) throw statementQueueForbidden();
       legalEntityId = deptRow.legal_entity_id;
@@ -1002,8 +1163,31 @@ export const commissionStatementCreateManual = defineCommand({
       throw employeeInactive();
     }
     const legalEntityId = emp.legal_entity_id;
+    const effectiveDate = input.orderDate ?? `${input.periodMonth}-01`;
 
-    let planId: string | null = input.planId ?? null;
+    await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, emp.id, input.periodMonth);
+
+    let explicitPlanRow: RawCommissionPlanRow | null = null;
+    if (input.planId !== undefined) {
+      const fetched = await ctx.trx
+        .selectFrom('ludy_hr.commission_plan')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.planId)
+        .executeTakeFirst();
+      if (
+        !fetched ||
+        fetched.legal_entity_id !== legalEntityId ||
+        !fetched.active ||
+        !isPlanEffectiveOn(fetched, effectiveDate) ||
+        !planAppliesToEmployee(fetched, emp.id, emp.department_id)
+      ) {
+        throw planNotFound();
+      }
+      explicitPlanRow = fetched;
+    }
+
+    let planId: string | null = explicitPlanRow?.id ?? null;
     let eligibleRevenueVnd = '0';
     let quotaTargetVnd: string | null = input.quotaTargetVnd ?? null;
     let quotaAttainmentPct: string | null = null;
@@ -1020,25 +1204,15 @@ export const commissionStatementCreateManual = defineCommand({
         throw amountInvalid('Cần nhập doanh thu đủ điều kiện để tính hoa hồng');
       }
 
-      let planRow: RawCommissionPlanRow | null = null;
-      if (planId !== null) {
-        const fetched = await ctx.trx
-          .selectFrom('ludy_hr.commission_plan')
-          .selectAll()
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', planId)
-          .executeTakeFirst();
-        if (!fetched || fetched.legal_entity_id !== legalEntityId) {
-          throw planNotFound();
-        }
-        planRow = fetched;
-      } else {
+      let planRow: RawCommissionPlanRow | null = explicitPlanRow;
+      if (planRow === null) {
         planRow = await resolveApplicableActivePlan(
           ctx.trx,
           ctx.orgId,
           legalEntityId,
           emp.id,
           emp.department_id,
+          effectiveDate,
         );
         planId = planRow?.id ?? null;
       }
@@ -1068,25 +1242,30 @@ export const commissionStatementCreateManual = defineCommand({
           .where('line_kind', '=', 'commission')
           .where('status', 'in', ['draft', 'approved'])
           .execute();
-        let sumPrior = money('0');
+        let sumPrior = ZERO;
         for (const r of priorRows) {
           sumPrior = sumPrior.plus(money(r.eligible_revenue_vnd));
         }
         priorCumulativeRevenueVnd = sumPrior.toDecimalPlaces(2).toFixed();
       }
 
-      const calc = calculateSalesCommission({
-        plan: rule,
-        grossRevenueVnd: input.grossRevenueVnd,
-        splitPct: input.splitPct,
-        priorCumulativeRevenueVnd,
-        quotaTargetVnd: input.quotaTargetVnd ?? null,
-      });
+      let calc: ReturnType<typeof calculateSalesCommission>;
+      try {
+        calc = calculateSalesCommission({
+          plan: rule,
+          grossRevenueVnd: input.grossRevenueVnd,
+          splitPct: input.splitPct,
+          priorCumulativeRevenueVnd,
+          quotaTargetVnd: input.quotaTargetVnd ?? null,
+        });
+      } catch (err) {
+        throw amountInvalid(err instanceof Error ? err.message : 'Tham số tính hoa hồng không hợp lệ');
+      }
 
       splitPct = calc.splitPct;
       eligibleRevenueVnd = calc.eligibleRevenueVnd;
       quotaTargetVnd = calc.quotaTargetVnd;
-      quotaAttainmentPct = calc.quotaAttainmentPct;
+      quotaAttainmentPct = clampQuotaAttainmentPct(calc.quotaAttainmentPct);
       effectiveRatePct = calc.effectiveRatePct;
       commissionAmountVnd = calc.commissionAmountVnd;
     } else if (input.lineKind === 'clawback') {
@@ -1112,18 +1291,24 @@ export const commissionStatementCreateManual = defineCommand({
           orig.legal_entity_id !== legalEntityId ||
           orig.employee_id !== emp.id ||
           orig.line_kind !== 'commission' ||
-          orig.status !== 'approved'
+          orig.status !== 'approved' ||
+          !money(orig.commission_amount_vnd).greaterThan(ZERO)
         ) {
           throw clawbackSourceInvalid();
         }
         clawbackOfLineId = orig.id;
         planId = orig.plan_id;
         effectiveRatePct = orig.effective_rate_pct;
-        const cb = calculateCommissionClawback({
-          originalCommissionVnd: orig.commission_amount_vnd,
-          refundRatioPct: input.refundRatioPct,
-        });
-        if (!money(cb.clawbackAmountVnd).isNegative()) {
+        let cb: ReturnType<typeof calculateCommissionClawback>;
+        try {
+          cb = calculateCommissionClawback({
+            originalCommissionVnd: orig.commission_amount_vnd,
+            refundRatioPct: input.refundRatioPct,
+          });
+        } catch (err) {
+          throw amountInvalid(err instanceof Error ? err.message : 'Tham số hoàn trừ hoa hồng không hợp lệ');
+        }
+        if (!money(cb.clawbackAmountVnd).lessThan(ZERO)) {
           throw amountInvalid('Số tiền hoàn trừ hoa hồng phải nhỏ hơn 0');
         }
         commissionAmountVnd = cb.clawbackAmountVnd;
@@ -1131,7 +1316,7 @@ export const commissionStatementCreateManual = defineCommand({
           ? normalizeStage6bMoney(input.grossRevenueVnd)
           : '0';
       } else {
-        if (input.commissionAmountVnd === undefined || !money(input.commissionAmountVnd).isNegative()) {
+        if (input.commissionAmountVnd === undefined || !money(input.commissionAmountVnd).lessThan(ZERO)) {
           throw amountInvalid('Dòng hoàn trừ hoa hồng phải có số tiền âm (< 0 VND)');
         }
         commissionAmountVnd = normalizeStage6bMoney(input.commissionAmountVnd);
@@ -1145,7 +1330,7 @@ export const commissionStatementCreateManual = defineCommand({
       if (input.clawbackOfLineId) {
         throw clawbackSourceInvalid();
       }
-      if (input.commissionAmountVnd === undefined || money(input.commissionAmountVnd).isNegative()) {
+      if (input.commissionAmountVnd === undefined || money(input.commissionAmountVnd).lessThan(ZERO)) {
         throw amountInvalid('Dòng điều chỉnh hoa hồng phải có số tiền không âm (>= 0 VND)');
       }
       commissionAmountVnd = normalizeStage6bMoney(input.commissionAmountVnd);
@@ -1282,6 +1467,7 @@ export const commissionStatementApprove = defineCommand({
       ctx.trx,
       ctx.orgId,
       existing.employee_id,
+      existing.department_id,
       isOwnerOrAdmin,
     );
 
@@ -1374,6 +1560,7 @@ export const commissionStatementReject = defineCommand({
         'department_id',
         'line_kind',
         'status',
+        'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.lineId)
@@ -1389,10 +1576,33 @@ export const commissionStatementReject = defineCommand({
       if (!existing.department_id || !managedSet.has(existing.department_id)) {
         throw departmentForbidden();
       }
+      await verifyL1CurrentDepartmentForReject(
+        ctx.trx,
+        ctx.orgId,
+        existing.employee_id,
+        existing.department_id,
+      );
     }
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ từ chối được dòng sao kê hoa hồng đang ở trạng thái nháp');
+    }
+
+    // Beneficiary cannot self-reject their own draft line (e.g. an L1 manager rejecting a
+    // negative clawback created against themselves) unless sole-owner OPC.
+    await assertStage6bNotSelfApprover(
+      ctx.trx,
+      ctx.orgId,
+      callerUserId,
+      role,
+      existing.employee_id,
+      null,
+      true,
+    );
+
+    if (existing.line_kind === 'commission') {
+      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, existing.employee_id, existing.period_month);
+      await assertNoLaterCommissionLine(ctx.trx, ctx.orgId, existing.legal_entity_id, existing);
     }
 
     const updated = await ctx.trx
@@ -1453,7 +1663,15 @@ export const commissionStatementCancel = defineCommand({
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
-      .select(['id', 'legal_entity_id', 'period_month', 'employee_id', 'line_kind', 'status'])
+      .select([
+        'id',
+        'legal_entity_id',
+        'period_month',
+        'employee_id',
+        'line_kind',
+        'status',
+        'created_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.lineId)
       .forUpdate()
@@ -1463,6 +1681,11 @@ export const commissionStatementCancel = defineCommand({
 
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');
+    }
+
+    if (existing.line_kind === 'commission') {
+      await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, existing.employee_id, existing.period_month);
+      await assertNoLaterCommissionLine(ctx.trx, ctx.orgId, existing.legal_entity_id, existing);
     }
 
     const updated = await ctx.trx
@@ -1535,12 +1758,14 @@ export const selfCommissionStatementList = defineQuery({
       .limit(input.limit)
       .execute();
 
+    const refDate = input.periodMonth ? `${input.periodMonth}-01` : iso(new Date());
     const activePlanRow = await resolveApplicableActivePlan(
       ctx.trx,
       ctx.orgId,
       emp.legal_entity_id,
       emp.id,
       emp.department_id,
+      refDate,
     );
 
     const deptIds = [

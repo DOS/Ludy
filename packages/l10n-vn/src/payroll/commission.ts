@@ -173,7 +173,7 @@ export function roundCommissionVnd(amount: Money | DecimalInstance): Money {
 
 function parseNonNegative(label: string, raw: Money): DecimalInstance {
   const dec = money(raw);
-  if (dec.isNegative()) {
+  if (dec.lessThan(ZERO)) {
     throw new Error(`${label} must be non-negative`);
   }
   return dec;
@@ -181,7 +181,7 @@ function parseNonNegative(label: string, raw: Money): DecimalInstance {
 
 function parseRatePct(label: string, raw: Money): DecimalInstance {
   const dec = money(raw);
-  if (dec.isNegative() || dec.greaterThan(HUNDRED)) {
+  if (dec.lessThan(ZERO) || dec.greaterThan(HUNDRED)) {
     throw new Error(`${label} must be between 0 and 100`);
   }
   return dec;
@@ -241,7 +241,10 @@ export function validateCommissionPlanRule(rule: CommissionPlanRule): {
       if (!isProgressiveTier(tier)) {
         throw new Error(`progressive_tiers[${i}] must specify minVnd and maxVnd`);
       }
-      const minDec = parseNonNegative(`progressive_tiers[${i}].minVnd`, tier.minVnd);
+      const minDec = parseNonNegative(`progressive_tiers[${i}].minVnd`, tier.minVnd).toDecimalPlaces(
+        2,
+        Decimal.ROUND_HALF_UP,
+      );
       if (!minDec.equals(expectedMin)) {
         throw new Error(
           `progressive_tiers[${i}].minVnd must equal ${expectedMin.toFixed()} for contiguous brackets`,
@@ -250,17 +253,20 @@ export function validateCommissionPlanRule(rule: CommissionPlanRule): {
       const rateDec = parseRatePct(`progressive_tiers[${i}].ratePct`, tier.ratePct);
       let maxNorm: Money | null = null;
       if (tier.maxVnd !== null) {
-        const maxDec = parseNonNegative(`progressive_tiers[${i}].maxVnd`, tier.maxVnd);
+        const maxDec = parseNonNegative(`progressive_tiers[${i}].maxVnd`, tier.maxVnd).toDecimalPlaces(
+          2,
+          Decimal.ROUND_HALF_UP,
+        );
         if (maxDec.lessThanOrEqualTo(minDec)) {
           throw new Error(`progressive_tiers[${i}].maxVnd must be greater than minVnd`);
         }
         expectedMin = maxDec;
-        maxNorm = formatSignedZeroSafe(maxDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP));
+        maxNorm = formatSignedZeroSafe(maxDec);
       } else if (i !== rawTiers.length - 1) {
         throw new Error('Only the final progressive tier may have maxVnd = null');
       }
       normalized.push({
-        minVnd: formatSignedZeroSafe(minDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP)),
+        minVnd: formatSignedZeroSafe(minDec),
         maxVnd: maxNorm,
         ratePct: formatSignedZeroSafe(rateDec, 3),
       });
@@ -285,7 +291,7 @@ export function validateCommissionPlanRule(rule: CommissionPlanRule): {
     const minDec = parseNonNegative(
       `quota_attainment[${i}].minAttainmentPct`,
       tier.minAttainmentPct,
-    );
+    ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
     if (prevMax !== null && minDec.lessThan(prevMax)) {
       throw new Error(`quota_attainment[${i}].minAttainmentPct overlaps previous tier`);
     }
@@ -295,7 +301,7 @@ export function validateCommissionPlanRule(rule: CommissionPlanRule): {
       const maxDec = parseNonNegative(
         `quota_attainment[${i}].maxAttainmentPct`,
         tier.maxAttainmentPct,
-      );
+      ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       if (maxDec.lessThanOrEqualTo(minDec)) {
         throw new Error(
           `quota_attainment[${i}].maxAttainmentPct must be greater than minAttainmentPct`,
@@ -424,17 +430,7 @@ export function calculateSalesCommission(
 
   // quota_attainment
   if (quotaTargetDec === null || quotaTargetDec.lessThanOrEqualTo(ZERO)) {
-    return {
-      splitPct: formatSignedZeroSafe(splitDec, 3),
-      eligibleRevenueVnd: eligibleStr,
-      priorCumulativeRevenueVnd: formatSignedZeroSafe(priorDec),
-      newCumulativeRevenueVnd: formatSignedZeroSafe(newCumDec),
-      quotaTargetVnd: quotaTargetNorm,
-      quotaAttainmentPct: null,
-      effectiveRatePct: '0.000',
-      commissionAmountVnd: '0',
-      bracketBreakdown: [],
-    };
+    throw new Error('quota_attainment plan requires quotaTargetVnd greater than zero');
   }
 
   const attainment = newCumDec.mul(HUNDRED).div(quotaTargetDec);
@@ -494,7 +490,7 @@ export function calculateNetPayrollCommission(
 
   for (const line of lines) {
     const amount = money(line.commissionAmountVnd);
-    if (amount.isNegative()) {
+    if (amount.lessThan(ZERO)) {
       totalClawback = totalClawback.plus(amount);
     } else {
       grossCommission = grossCommission.plus(amount);
@@ -502,7 +498,7 @@ export function calculateNetPayrollCommission(
   }
 
   const rawNet = grossCommission.plus(totalClawback);
-  const art102FloorApplied = rawNet.isNegative();
+  const art102FloorApplied = rawNet.lessThan(ZERO);
   const payable = art102FloorApplied ? ZERO : rawNet;
   const carryover = art102FloorApplied ? rawNet.abs() : ZERO;
 
