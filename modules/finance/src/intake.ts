@@ -15,10 +15,12 @@ import {
   MAX_UPLOAD_BYTES,
   zDocumentDirection,
   zId,
+  zIntakeApproveBatchInput,
   zIntakeExtractedPreview,
   zIntakeRuleMatchKind,
   zIntakeRuleTargetKind,
 } from '@ludy/kernel-contract';
+import { validateBatchSpotCheck, type BatchSpotCheckAuditRecord } from '@ludy/l10n-vn';
 import {
   DomainError,
   defineCommand,
@@ -644,15 +646,34 @@ export const reclassifyIntakeItem = defineCommand({
   },
 });
 
+export function buildIntakeApproveBatchAuditDetail(params: {
+  batchId: string;
+  approvedCount: number;
+  batchCompleted: boolean;
+  spotCheck: BatchSpotCheckAuditRecord | null;
+}): Record<string, unknown> {
+  return {
+    entity_type: 'finance.intake_batch',
+    batch_id: params.batchId,
+    approved_count: params.approvedCount,
+    batch_completed: params.batchCompleted,
+    ...(params.spotCheck
+      ? {
+          spotCheckedIds: params.spotCheck.spotCheckedIds,
+          spotCheckSampleSize: params.spotCheck.spotCheckSampleSize,
+          spotCheckTotalCount: params.spotCheck.spotCheckTotalCount,
+          spotCheckSampleRate: params.spotCheck.spotCheckSampleRate,
+        }
+      : {}),
+  };
+}
+
 export const approveIntakeBatch = defineCommand({
   name: 'finance.intake.approve_batch',
   risk: 'R1',
   sideEffect: 'internal',
   access: EDITORS,
-  input: z.object({
-    batchId: zId,
-    itemIds: z.array(zId).min(1).max(INTAKE_APPROVE_BATCH_MAX).optional(),
-  }),
+  input: zIntakeApproveBatchInput,
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
     const batch = await ctx.trx
@@ -723,6 +744,20 @@ export const approveIntakeBatch = defineCommand({
       );
     }
 
+    let validatedSpotCheck: BatchSpotCheckAuditRecord | null = null;
+    if (input.spotCheck) {
+      const check = validateBatchSpotCheck(
+        input.spotCheck,
+        cleanItems.map((row) => row.id),
+      );
+      if (!check.ok) {
+        throw new DomainError('INTAKE_SPOT_CHECK_INVALID', 400, check.messageVi, {
+          reason: check.code,
+        });
+      }
+      validatedSpotCheck = check.audit;
+    }
+
     const now = new Date();
     const approvedIds: string[] = [];
     const routedCommands: Record<string, string> = {};
@@ -781,12 +816,14 @@ export const approveIntakeBatch = defineCommand({
     }
 
     const batchCompleted = !remaining && approvedIds.length > 0;
-    ctx.audit({
-      entity_type: 'finance.intake_batch',
-      batch_id: batch.id,
-      approved_count: approvedIds.length,
-      batch_completed: batchCompleted,
-    });
+    ctx.audit(
+      buildIntakeApproveBatchAuditDetail({
+        batchId: batch.id,
+        approvedCount: approvedIds.length,
+        batchCompleted,
+        spotCheck: validatedSpotCheck,
+      }),
+    );
 
     return {
       batchId: batch.id,
