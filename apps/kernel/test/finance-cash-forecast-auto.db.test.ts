@@ -485,7 +485,7 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
     expect(fDedupedPayroll.payrollEstimate?.occurrences).toEqual([]);
   });
 
-  it('excludes Dr 331 AP-settlement vouchers (P1-2), unrelated-party account vouchers, and unposted/voided docs while keeping FX book-currency docs (P2-D)', async () => {
+  it('excludes Dr 331 AP-settlement vouchers (P1-2), unrelated-party account vouchers, and future-posted/voided docs while keeping FX book-currency docs (P2-D)', async () => {
     const o = await setupOrg();
     const landlord = randomUUID();
     const otherVendor = randomUUID();
@@ -557,12 +557,63 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
       );
       await syncPeriodBalanceDelta(c, o.orgId, otherEntryId);
 
-      // 3. P2-D: Unposted purchase_document for `landlord` (15M, no journal_entry) -> must NOT suppress Oct rent.
+      // 3a. P2-D: Future-posted purchase_document for `landlord` (invoice_date Oct 5, entry_date Oct 12 > AS_OF Oct 10) -> must NOT suppress Oct rent.
+      const futureDocId = randomUUID();
+      const futureEntryId = randomUUID();
       await c.query(
         `INSERT INTO ludy_finance.purchase_document
           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1, $2, $3, 'C26TAA', 'UNPOSTED-1', '2026-10-05', 'VND', '15000000', '0', '15000000', 'purchase', $4)`,
-        [o.orgId, randomUUID(), landlord, o.entity],
+         VALUES ($1, $2, $3, 'C26TAA', 'FUTURE-1', '2026-10-05', 'VND', '15000000', '0', '15000000', 'purchase', $4)`,
+        [o.orgId, futureDocId, landlord, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-12', 'Hóa đơn ghi sổ sau ngày dự báo', 'finance.purchase_document', $3, $4)`,
+        [o.orgId, futureEntryId, futureDocId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', '15000000', 0, NULL, $4), ($1, $2, 2, '331', 0, '15000000', $3, $4)`,
+        [o.orgId, futureEntryId, landlord, o.entity],
+      );
+      await syncPeriodBalanceDelta(c, o.orgId, futureEntryId);
+
+      // 3b. P2-D: Voided/reversed purchase_document for `landlord` (15M on Oct 5) -> must NOT suppress Oct rent.
+      const voidDocId = randomUUID();
+      const voidOrigEntryId = randomUUID();
+      const voidRevEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document
+          (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TAA', 'VOID-1', '2026-10-05', 'VND', '15000000', '0', '15000000', 'purchase', $4)`,
+        [o.orgId, voidDocId, landlord, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-05', 'Hóa đơn sẽ hủy', 'finance.purchase_document', $3, $4)`,
+        [o.orgId, voidOrigEntryId, voidDocId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', '15000000', 0, NULL, $4), ($1, $2, 2, '331', 0, '15000000', $3, $4)`,
+        [o.orgId, voidOrigEntryId, landlord, o.entity],
+      );
+      await syncPeriodBalanceDelta(c, o.orgId, voidOrigEntryId);
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-06', 'Đảo hóa đơn hủy', 'finance.reversal', $3, $4, $5)`,
+        [o.orgId, voidRevEntryId, voidRevEntryId, voidOrigEntryId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '331', '15000000', 0, $3, $4), ($1, $2, 2, '6422', 0, '15000000', NULL, $4)`,
+        [o.orgId, voidRevEntryId, landlord, o.entity],
+      );
+      await syncPeriodBalanceDelta(c, o.orgId, voidRevEntryId);
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document_void (org_id, document_id, reversal_entry_id, reason)
+         VALUES ($1, $2, $3, 'Hủy hóa đơn sai')`,
+        [o.orgId, voidDocId, voidRevEntryId],
       );
 
       // 4. P2-D: Posted FX (USD) purchase_document for `fxVendor` whose book-currency `total` is 12,500,000 VND -> MUST deduplicate Oct Cloud USD template!
@@ -591,7 +642,7 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
     const f = await forecast(o, { includeTaxEstimates: false });
     const rentPeriods = f.recurringExpenses?.filter((r) => r.templateId === rentId).map((r) => r.period);
     const fxPeriods = f.recurringExpenses?.filter((r) => r.templateId === fxTplId).map((r) => r.period);
-    // Landlord Oct rent is NOT suppressed by Dr 331 AP settlement, unrelated-party 6422 voucher, or unposted doc.
+    // Landlord Oct rent is NOT suppressed by Dr 331 AP settlement, unrelated-party 6422 voucher, or future-posted/voided docs.
     expect(rentPeriods).toEqual(['2026-10', '2026-11', '2026-12']);
     // FX USD posted purchase_document with VND book total DOES deduplicate Oct Cloud USD template.
     expect(fxPeriods).toEqual(['2026-11', '2026-12']);
