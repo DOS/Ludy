@@ -399,15 +399,15 @@ function ProjectInflowsSection({
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3" data-testid="cash-forecast-project-inflows-horizons">
                 <div className="rounded-md bg-muted/50 px-3 py-2">
                   <p className="text-xs text-muted-foreground">{t('projectInflows.horizon30')}</p>
-                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total30)}</MoneyText>
+                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total30, summary.currency)}</MoneyText>
                 </div>
                 <div className="rounded-md bg-muted/50 px-3 py-2">
                   <p className="text-xs text-muted-foreground">{t('projectInflows.horizon60')}</p>
-                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total60)}</MoneyText>
+                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total60, summary.currency)}</MoneyText>
                 </div>
                 <div className="rounded-md bg-muted/50 px-3 py-2">
                   <p className="text-xs text-muted-foreground">{t('projectInflows.horizon90')}</p>
-                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total90)}</MoneyText>
+                  <MoneyText className="mt-0.5 block text-sm font-semibold text-foreground">{f.money(summary.total90, summary.currency)}</MoneyText>
                 </div>
               </div>
               <details className="mt-3 rounded-md border border-border/70 bg-muted/20" data-testid="cash-forecast-project-inflows-breakdown">
@@ -418,15 +418,15 @@ function ProjectInflowsSection({
                 <ul className="divide-y border-t px-3 text-xs">
                   <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-high">
                     <span className="text-muted-foreground">{t('projectInflows.confidence.high')}</span>
-                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.high)}</MoneyText>
+                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.high, summary.currency)}</MoneyText>
                   </li>
                   <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-medium">
                     <span className="text-muted-foreground">{t('projectInflows.confidence.medium')}</span>
-                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.medium)}</MoneyText>
+                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.medium, summary.currency)}</MoneyText>
                   </li>
                   <li className="flex items-center justify-between gap-2 py-2" data-testid="cash-forecast-project-inflows-projected">
                     <span className="text-muted-foreground">{t('projectInflows.confidence.projected')}</span>
-                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.projected)}</MoneyText>
+                    <MoneyText className="font-medium text-foreground">{f.money(summary.byConfidence.projected, summary.currency)}</MoneyText>
                   </li>
                 </ul>
               </details>

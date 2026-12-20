@@ -247,6 +247,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.monthEndConsole.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.projects.retainer.getStatus.key() }),
+      queryClient.invalidateQueries({ queryKey: orpc.projects.cashForecast.upcomingInflows.key() }),
       queryClient.invalidateQueries({ queryKey: orpc.projects.list.key() }),
     ]);
   };

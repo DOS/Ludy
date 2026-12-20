@@ -102,7 +102,24 @@ suite('Wave 35D Slice 2: Finance Cash Forecast opt-in project inflows bridge (#1
 
   it('bridges unbilled VND project inflows opt-in with zero PII, excludes already-invoiced milestones, and degrades gracefully when Projects is off or uninstalled', async () => {
     const owner = await identity('owner');
+    const viewerEmail = `viewer-${randomUUID().slice(0, 8)}@w35d-s2-fin.test`;
+    const viewer = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: viewerEmail,
+      name: null,
+    });
     const { orgId } = await createOrg(rt, asUser(owner), 'Finance Projects Bridge Co');
+    const inv = await rt.execute<{ token: string }>(
+      'kernel.invite.create',
+      { email: viewerEmail, role: 'viewer' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.invite.accept',
+      { token: inv.token },
+      { actor: asUser(viewer), orgId, idempotencyKey: randomUUID() },
+    );
     const entity = (
       await admin((c) => c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgId]))
     ).rows[0]?.id as string;
@@ -131,7 +148,7 @@ suite('Wave 35D Slice 2: Finance Cash Forecast opt-in project inflows bridge (#1
       c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'Top Secret Client')`, [orgId, clientId]),
     );
 
-    const proj = await rt.execute<{ id: string }>(
+    const proj = await rt.execute<{ projectId: string }>(
       'projects.project.create',
       { name: 'Confidential Agency Project', billingMode: 'fixed_fee', budgetCurrency: 'VND', clientPartyId: clientId },
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
@@ -150,7 +167,7 @@ suite('Wave 35D Slice 2: Finance Cash Forecast opt-in project inflows bridge (#1
           ($1, $2, $3, 'Confidential Milestone Phase 1', 'open', $4, 12000000, 'VND', 'accepted', 'a0'),
           ($1, $5, $3, 'Already Invoiced Milestone', 'open', $6, 9000000, 'VND', 'invoiced', 'a1'),
           ($1, $7, $3, 'Foreign Currency Milestone', 'open', $8, 1500, 'USD', 'accepted', 'a2')`,
-        [orgId, unbilledMsId, proj.id, unbilledDue, randomUUID(), invoicedDue, randomUUID(), usdDue],
+        [orgId, unbilledMsId, proj.projectId, unbilledDue, randomUUID(), invoicedDue, randomUUID(), usdDue],
       ),
     );
 
@@ -172,6 +189,7 @@ suite('Wave 35D Slice 2: Finance Cash Forecast opt-in project inflows bridge (#1
     expect(optedIn.includeProjectInflows).toBe(true);
     expect(optedIn.projectInflows).toEqual({
       available: true,
+      currency: 'VND',
       total30: '12000000',
       total60: '12000000',
       total90: '12000000',
@@ -198,8 +216,26 @@ suite('Wave 35D Slice 2: Finance Cash Forecast opt-in project inflows bridge (#1
     expect(wire).not.toContain('Top Secret Client');
     expect(wire).not.toContain('Confidential Agency Project');
     expect(wire).not.toContain('Confidential Milestone Phase 1');
-    expect(wire).not.toContain(proj.id);
+    expect(wire).not.toContain(proj.projectId);
     expect(wire).not.toContain(unbilledMsId);
+
+    // 2b. Viewer role (no project financial access) gets projectInflows.available === false instead of empty
+    const viewerOptedIn = await rt.query<CashForecast>(
+      'finance.cash_forecast',
+      { asOf: TODAY, includeProjectInflows: true },
+      { actor: asUser(viewer), orgId },
+    );
+    expect(viewerOptedIn.includeProjectInflows).toBe(true);
+    expect(viewerOptedIn.projectInflows).toMatchObject({
+      available: false,
+      currency: 'VND',
+      total30: '0',
+      total60: '0',
+      total90: '0',
+      itemCount: 0,
+      orgScopedNote: true,
+    });
+    expect(viewerOptedIn.checkpoints[0]?.balance).toBe('5000000');
 
     // 3. Projects uninstalled (absentModules: ['projects']): graceful fallback with available: false
     const uninstalled = await rtWithoutProjects.query<CashForecast>(

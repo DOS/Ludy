@@ -632,6 +632,33 @@ describe('CashForecastView', () => {
     expect(htmlVi).toContain('data-testid="cash-forecast-project-inflows-org-scope"');
     expect(htmlVi).toMatch(/47[.,]000[.,]000/);
 
+    // USD book currency formats project inflows in USD (not default VND).
+    const usdHtml = card(
+      {
+        ...FORECAST,
+        includeProjectInflows: true,
+        projectInflows: {
+          available: true,
+          currency: 'USD',
+          total30: '1500.5',
+          total60: '1500.5',
+          total90: '1500.5',
+          byConfidence: { high: '1500.5', medium: '0', projected: '0' },
+          itemCount: 1,
+          excludedAlreadyInvoicedCount: 0,
+          otherCurrenciesCount: 0,
+          orgScopedNote: true,
+          truncated: false,
+          items: [
+            { expectedDate: '2026-12-15', amount: '1500.5', confidence: 'high', sourceKind: 'accepted_unbilled', periodKey: null },
+          ],
+        },
+      },
+      null,
+      'en',
+    );
+    expect(usdHtml).toContain('$1,500.50');
+
     const unavailableHtml = card(
       {
         ...FORECAST,
@@ -714,5 +741,65 @@ describe('CashForecastView', () => {
     expect(panelHtml).toContain('Website Redesign');
     expect(panelHtml).toContain('Phase 1 Signoff');
     expect(panelHtml).toContain('min-h-11');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-bucket-VND-d30"');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-bucket-VND-d60"');
+    expect(panelHtml).toContain('data-testid="project-cash-inflows-bucket-VND-d90"');
+
+    // Selecting horizonDays: 30 hides 60-day and 90-day bucket cards so truncated sums are never mislabeled.
+    const panel30Html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={{ ...panelData, horizonDays: 30 }}
+            horizonDays={30}
+            currency=""
+            financeAppEnabled={false}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(panel30Html).toContain('data-testid="project-cash-inflows-bucket-VND-d30"');
+    expect(panel30Html).not.toContain('data-testid="project-cash-inflows-bucket-VND-d60"');
+    expect(panel30Html).not.toContain('data-testid="project-cash-inflows-bucket-VND-d90"');
+    expect(panel30Html).not.toContain('data-testid="project-cash-inflows-finance-link"');
+
+    // Redacted notice for non-managers vs empty state for managers with 0 items.
+    const redactedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={{ ...panelData, canManageAny: false, buckets: [], items: [], excludedAlreadyInvoicedCount: 0 }}
+            horizonDays={90}
+            currency=""
+            financeAppEnabled={true}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(redactedHtml).toContain('data-testid="project-cash-inflows-redacted"');
+
+    const managerEmptyHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+          <ProjectCashInflowsPanelView
+            slug="acme"
+            data={{ ...panelData, canManageAny: true, buckets: [], items: [], excludedAlreadyInvoicedCount: 0 }}
+            horizonDays={90}
+            currency=""
+            financeAppEnabled={true}
+            onSelectHorizon={() => undefined}
+            onSelectCurrency={() => undefined}
+          />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(managerEmptyHtml).not.toContain('data-testid="project-cash-inflows-redacted"');
+    expect(managerEmptyHtml).toContain(en.projectCashInflows.emptyTitle);
   });
 });

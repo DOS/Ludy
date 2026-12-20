@@ -207,19 +207,29 @@ export function ProjectCashInflowsPanelView({
 
           {data.buckets.length > 0 && (
             <div className="space-y-3" data-testid="project-cash-inflows-buckets">
-              {data.buckets.map((bucket) => (
+              {data.buckets.map((bucket) => {
+                const visibleSlots = (
+                  [
+                    { key: 'd30', days: 30, data: bucket.d30 },
+                    { key: 'd60', days: 60, data: bucket.d60 },
+                    { key: 'd90', days: 90, data: bucket.d90 },
+                  ] as const
+                ).filter((slot) => slot.days <= horizonDays);
+                const gridClass =
+                  visibleSlots.length === 1
+                    ? 'grid grid-cols-1 gap-3'
+                    : visibleSlots.length === 2
+                      ? 'grid grid-cols-1 gap-3 sm:grid-cols-2'
+                      : 'grid grid-cols-1 gap-3 sm:grid-cols-3';
+                return (
                 <div key={bucket.currency} className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <Badge variant="outline">{bucket.currency}</Badge>
                     <span className="text-xs text-muted-foreground">{t('currencySeparatedNote')}</span>
                   </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    {([
-                      { key: 'd30', days: 30, data: bucket.d30 },
-                      { key: 'd60', days: 60, data: bucket.d60 },
-                      { key: 'd90', days: 90, data: bucket.d90 },
-                    ] as const).map((slot) => (
-                      <Card key={slot.key} className="p-4">
+                  <div className={gridClass}>
+                    {visibleSlots.map((slot) => (
+                      <Card key={slot.key} className="p-4" data-testid={`project-cash-inflows-bucket-${bucket.currency}-${slot.key}`}>
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-xs font-medium text-muted-foreground">
                             {t('bucketTitle', { days: String(slot.days) })}
@@ -249,7 +259,8 @@ export function ProjectCashInflowsPanelView({
                     ))}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -281,7 +292,11 @@ export function ProjectCashInflowsPanelView({
                             <Link
                               to="/$slug/projects/$id"
                               params={{ slug, id: item.projectId }}
-                              onClick={() => setPendingProjectView(slug, item.projectId!, 'milestones')}
+                              onClick={
+                                item.sourceKind === 'invoice_proposed'
+                                  ? () => setPendingProjectView(item.projectId!, 'automations')
+                                  : undefined
+                              }
                               className="block truncate font-medium text-foreground hover:text-primary hover:underline"
                             >
                               {item.projectName}
@@ -328,7 +343,11 @@ export function ProjectCashInflowsPanelView({
                           <Link
                             to="/$slug/projects/$id"
                             params={{ slug, id: item.projectId }}
-                            onClick={() => setPendingProjectView(slug, item.projectId!, 'milestones')}
+                            onClick={
+                              item.sourceKind === 'invoice_proposed'
+                                ? () => setPendingProjectView(item.projectId!, 'automations')
+                                : undefined
+                            }
                             className="block min-h-11 py-2 text-sm font-semibold text-foreground hover:text-primary hover:underline"
                           >
                             {item.projectName}

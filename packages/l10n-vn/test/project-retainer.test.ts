@@ -549,6 +549,17 @@ describe('Wave 29D Slice 1: pure decimal.js retainer engine (#9791)', () => {
       });
       expect(capped.map((c) => c.periodKey)).toEqual(['2026-12', '2027-01']);
 
+      // Mid-cycle expired renewalOn (< asOf) projects zero cycles
+      expect(
+        projectUpcomingRetainerCycles({
+          asOf: '2026-12-15',
+          horizonDays: 90,
+          cadence: 'monthly',
+          feeAmount: '10000000',
+          renewalOn: '2026-12-05',
+        }),
+      ).toEqual([]);
+
       // Quarterly cadence
       const quarterly = projectUpcomingRetainerCycles({
         asOf: '2027-01-01',

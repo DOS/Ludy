@@ -34,8 +34,16 @@ import { READERS, canManageProject, userOf } from './shared.ts';
 
 const PROJECTS_CAP = 500;
 const MILESTONES_CAP = 2000;
+const RETAINER_DEDUP_CAP = 5000;
 const ZERO = new Decimal(0);
 const CURRENCY_ORDER: Record<string, number> = { VND: 0, USD: 1, EUR: 2 };
+
+interface RetainerDedupRow {
+  project_id: string;
+  retainer_period_key: string | null;
+  retainer_period_start_on: string | null;
+  retainer_period_end_on: string | null;
+}
 
 interface InflowProjectRow {
   id: string;
@@ -89,8 +97,9 @@ function asProjectCurrency(raw: string | null | undefined): ProjectBudgetCurrenc
   return 'VND';
 }
 
-function asRetainerCadence(raw: string | null | undefined): ProjectRetainerCadence {
-  return raw === 'quarterly' ? 'quarterly' : 'monthly';
+function asRetainerCadence(raw: string | null | undefined): ProjectRetainerCadence | null {
+  if (raw === 'monthly' || raw === 'quarterly') return raw;
+  return null;
 }
 
 // Not sensitive: true so modules/finance can invoke this read-only contract via ctx.query(...).
@@ -106,9 +115,30 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
     const summaryOnly = input.summaryOnly === true;
     const limit = input.limit ?? PROJECT_CASH_INFLOW_ITEMS_MAX;
     const callerUserId = userOf(ctx.actor);
+    const isOrgManager = ctx.role === 'owner' || ctx.role === 'admin';
+    const canManageOwnProjects = ctx.role !== null && ctx.role !== 'viewer' && callerUserId !== null;
 
-    // 1. Bounded caller-RLS load of active and on-hold non-template projects.
+    // Short-circuit viewers and unauthenticated/non-managing actors before scanning projects.
+    if (!isOrgManager && !canManageOwnProjects) {
+      return {
+        asOf,
+        horizonDays,
+        currency: currencyFilter,
+        canManageAny: false,
+        buckets: [],
+        items: [],
+        excludedAlreadyInvoicedCount: 0,
+        excludedAlreadyInvoicedAmount: '0',
+        excludedAlreadyInvoicedByCurrency: [],
+        otherCurrenciesCount: 0,
+        truncated: false,
+      };
+    }
+
+    // 1. Bounded caller-RLS load of active and on-hold non-template manageable projects.
+    // Manager scope is filtered in SQL BEFORE LIMIT so a member managing project #501 is never dropped.
     // When summaryOnly is true, omit party join so zero client PII is even queried.
+    const managerFilterSql = isOrgManager ? sql`TRUE` : sql`p.owner_user_id = ${callerUserId}::uuid`;
     const { rows: rawProjects } = summaryOnly
       ? await sql<InflowProjectRow>`
           SELECT
@@ -126,6 +156,7 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
           WHERE p.org_id = ${ctx.orgId}::uuid
             AND NOT p.is_template
             AND p.status IN ('active', 'on_hold')
+            AND ${managerFilterSql}
           ORDER BY p.name ASC, p.id ASC
           LIMIT ${PROJECTS_CAP + 1}`.execute(ctx.trx)
       : await sql<InflowProjectRow>`
@@ -148,13 +179,14 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
           WHERE p.org_id = ${ctx.orgId}::uuid
             AND NOT p.is_template
             AND p.status IN ('active', 'on_hold')
+            AND ${managerFilterSql}
           ORDER BY p.name ASC, p.id ASC
           LIMIT ${PROJECTS_CAP + 1}`.execute(ctx.trx);
 
     let truncated = rawProjects.length > PROJECTS_CAP;
     const visibleProjects = rawProjects.slice(0, PROJECTS_CAP);
 
-    // Strict manager-only financial visibility: non-manager projects are excluded completely.
+    // Defense-in-depth manager-only financial visibility check.
     const manageableProjects = visibleProjects.filter((p) =>
       canManageProject(ctx.role, callerUserId, p.owner_user_id),
     );
@@ -164,7 +196,8 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
         asOf,
         horizonDays,
         currency: currencyFilter,
-        canManageAny: false,
+        // Org owners/admins with 0 active projects still have financial visibility (empty state, not redacted).
+        canManageAny: isOrgManager,
         buckets: [],
         items: [],
         excludedAlreadyInvoicedCount: 0,
@@ -177,13 +210,22 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
 
     const projectById = new Map<string, InflowProjectRow>();
     const manageableProjectIds: string[] = [];
+    const activeRetainerProjectIds: string[] = [];
     for (const p of manageableProjects) {
       projectById.set(p.id, p);
       manageableProjectIds.push(p.id);
+      if (
+        p.status === 'active' &&
+        p.billing_mode === 'retainer' &&
+        asRetainerCadence(p.retainer_cadence) !== null &&
+        p.retainer_fee_amount !== null &&
+        p.retainer_fee_amount.trim() !== ''
+      ) {
+        activeRetainerProjectIds.push(p.id);
+      }
     }
 
-    // 2. Bounded single query for milestones in the forecast horizon plus retainer cycles for dedup.
-    const dedupMinEnd = addProjectCalendarDaysIso(asOf, -95);
+    // 2A. Bounded query for non-archived milestones in [asOf, horizonEnd] (never crowded by historical dedup rows).
     const { rows: rawMilestones } = await sql<InflowMilestoneRow>`
       SELECT
         m.id,
@@ -213,19 +255,11 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
       FROM ludy_projects.project_milestone m
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.project_id = ANY(${manageableProjectIds}::uuid[])
-        AND (
-          (
-            m.status <> 'archived'
-            AND m.billable_amount IS NOT NULL
-            AND m.billable_amount > 0
-            AND COALESCE(m.billing_due_on, m.target_on, m.retainer_period_end_on) >= ${asOf}::date
-            AND COALESCE(m.billing_due_on, m.target_on, m.retainer_period_end_on) <= ${horizonEnd}::date
-          )
-          OR (
-            (m.retainer_period_key IS NOT NULL OR (m.retainer_period_start_on IS NOT NULL AND m.retainer_period_end_on IS NOT NULL))
-            AND (m.retainer_period_end_on IS NULL OR m.retainer_period_end_on >= ${dedupMinEnd}::date)
-          )
-        )
+        AND m.status <> 'archived'
+        AND m.billable_amount IS NOT NULL
+        AND m.billable_amount > 0
+        AND COALESCE(m.billing_due_on, m.target_on, m.retainer_period_end_on) >= ${asOf}::date
+        AND COALESCE(m.billing_due_on, m.target_on, m.retainer_period_end_on) <= ${horizonEnd}::date
       ORDER BY COALESCE(m.billing_due_on, m.target_on, m.retainer_period_end_on) ASC NULLS LAST, m.id ASC
       LIMIT ${MILESTONES_CAP + 1}`.execute(ctx.trx);
 
@@ -234,7 +268,45 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
     }
     const milestones = rawMilestones.slice(0, MILESTONES_CAP);
 
+    // 2B. Separate bounded query for materialized retainer cycles (ALL statuses, including archived and invoiced)
+    // so dedup is never truncated by horizon milestones and archived cycles are never re-projected.
     const existingRetainerCyclesByProject = new Map<string, ExistingRetainerCycleRef[]>();
+    let retainerDedupTruncated = false;
+    if (activeRetainerProjectIds.length > 0) {
+      const dedupMinEnd = addProjectCalendarDaysIso(asOf, -95);
+      const { rows: rawDedupRows } = await sql<RetainerDedupRow>`
+        SELECT
+          m.project_id,
+          m.retainer_period_key,
+          m.retainer_period_start_on::text AS retainer_period_start_on,
+          m.retainer_period_end_on::text AS retainer_period_end_on
+        FROM ludy_projects.project_milestone m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.project_id = ANY(${activeRetainerProjectIds}::uuid[])
+          AND (m.retainer_period_key IS NOT NULL OR (m.retainer_period_start_on IS NOT NULL AND m.retainer_period_end_on IS NOT NULL))
+          AND (m.retainer_period_end_on IS NULL OR m.retainer_period_end_on >= ${dedupMinEnd}::date)
+          AND (m.retainer_period_start_on IS NULL OR m.retainer_period_start_on <= ${horizonEnd}::date)
+        LIMIT ${RETAINER_DEDUP_CAP + 1}`.execute(ctx.trx);
+
+      if (rawDedupRows.length > RETAINER_DEDUP_CAP) {
+        retainerDedupTruncated = true;
+        truncated = true;
+      } else {
+        for (const row of rawDedupRows) {
+          let refs = existingRetainerCyclesByProject.get(row.project_id);
+          if (!refs) {
+            refs = [];
+            existingRetainerCyclesByProject.set(row.project_id, refs);
+          }
+          refs.push({
+            periodKey: row.retainer_period_key,
+            startOn: row.retainer_period_start_on,
+            endOn: row.retainer_period_end_on,
+          });
+        }
+      }
+    }
+
     const excludedByCurrency = new Map<ProjectBudgetCurrency, { count: number; amount: InstanceType<typeof Decimal> }>();
     let excludedAlreadyInvoicedCount = 0;
     let otherCurrenciesCount = 0;
@@ -249,23 +321,6 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
         financeDraftId: m.finance_draft_id,
         billedAmount: m.billed_amount,
       });
-
-      // Collect existing materialized retainer cycles (active OR already invoiced) for strict dedup.
-      if (
-        (m.status !== 'archived' || alreadyInvoiced) &&
-        (m.retainer_period_key !== null || (m.retainer_period_start_on !== null && m.retainer_period_end_on !== null))
-      ) {
-        let refs = existingRetainerCyclesByProject.get(m.project_id);
-        if (!refs) {
-          refs = [];
-          existingRetainerCyclesByProject.set(m.project_id, refs);
-        }
-        refs.push({
-          periodKey: m.retainer_period_key,
-          startOn: m.retainer_period_start_on,
-          endOn: m.retainer_period_end_on,
-        });
-      }
 
       if (m.status === 'archived') continue;
       if (m.billable_amount === null || m.billable_amount.trim() === '') continue;
@@ -321,41 +376,46 @@ export const projectsCashForecastUpcomingInflows = defineQuery({
       });
     }
 
-    // 3. Project future unmaterialized retainer cycles for ACTIVE retainer projects only.
-    for (const p of manageableProjects) {
-      if (p.status !== 'active' || p.billing_mode !== 'retainer') continue;
-      if (p.retainer_fee_amount === null || p.retainer_fee_amount.trim() === '') continue;
+    // 3. Project future unmaterialized retainer cycles for ACTIVE retainer projects with an explicit cadence.
+    // Fail closed against double-counting if the dedup query was truncated.
+    if (!retainerDedupTruncated) {
+      for (const p of manageableProjects) {
+        if (p.status !== 'active' || p.billing_mode !== 'retainer') continue;
+        if (p.retainer_fee_amount === null || p.retainer_fee_amount.trim() === '') continue;
+        const cadence = asRetainerCadence(p.retainer_cadence);
+        if (cadence === null) continue;
 
-      const feeCurrency = asProjectCurrency(p.retainer_fee_currency);
-      const projectedCycles = projectUpcomingRetainerCycles({
-        asOf,
-        horizonDays,
-        cadence: asRetainerCadence(p.retainer_cadence),
-        feeAmount: p.retainer_fee_amount,
-        renewalOn: p.retainer_renewal_on,
-        existingCycles: existingRetainerCyclesByProject.get(p.id),
-      });
-
-      for (const cycle of projectedCycles) {
-        if (currencyFilter !== null && feeCurrency !== currencyFilter) {
-          otherCurrenciesCount += 1;
-          continue;
-        }
-        candidates.push({
-          kind: 'projected',
-          sortId: `projected:${p.id}:${cycle.periodKey}`,
-          expectedDate: cycle.expectedDate,
-          amount: cycle.amount,
-          currency: feeCurrency,
-          confidence: 'projected',
-          sourceKind: 'projected_retainer',
-          periodKey: cycle.periodKey,
-          projectId: p.id,
-          milestoneId: null,
-          projectName: p.name,
-          milestoneName: null,
-          clientName: p.client_name,
+        const feeCurrency = asProjectCurrency(p.retainer_fee_currency);
+        const projectedCycles = projectUpcomingRetainerCycles({
+          asOf,
+          horizonDays,
+          cadence,
+          feeAmount: p.retainer_fee_amount,
+          renewalOn: p.retainer_renewal_on,
+          existingCycles: existingRetainerCyclesByProject.get(p.id),
         });
+
+        for (const cycle of projectedCycles) {
+          if (currencyFilter !== null && feeCurrency !== currencyFilter) {
+            otherCurrenciesCount += 1;
+            continue;
+          }
+          candidates.push({
+            kind: 'projected',
+            sortId: `projected:${p.id}:${cycle.periodKey}`,
+            expectedDate: cycle.expectedDate,
+            amount: cycle.amount,
+            currency: feeCurrency,
+            confidence: 'projected',
+            sourceKind: 'projected_retainer',
+            periodKey: cycle.periodKey,
+            projectId: p.id,
+            milestoneId: null,
+            projectName: p.name,
+            milestoneName: null,
+            clientName: p.client_name,
+          });
+        }
       }
     }
 

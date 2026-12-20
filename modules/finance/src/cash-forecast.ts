@@ -545,10 +545,11 @@ async function loadProjectCashInflows(
   today: string,
   bookCurrencyCode: string,
 ): Promise<ProjectInflowsForecastInput> {
-  if (!ctx.installed('projects')) return UNAVAILABLE_PROJECT_INFLOWS;
-  if (ctx.appEnabled && !(await ctx.appEnabled('projects'))) return UNAVAILABLE_PROJECT_INFLOWS;
+  const unavailable: ProjectInflowsForecastInput = { ...UNAVAILABLE_PROJECT_INFLOWS, currency: bookCurrencyCode };
+  if (!ctx.installed('projects')) return unavailable;
+  if (ctx.appEnabled && !(await ctx.appEnabled('projects'))) return unavailable;
   const projectCurrency = asSupportedProjectCurrency(bookCurrencyCode);
-  if (projectCurrency === null) return UNAVAILABLE_PROJECT_INFLOWS;
+  if (projectCurrency === null) return unavailable;
 
   try {
     const res = await ctx.query<ProjectCashForecastUpcomingInflowsResult>(
@@ -560,8 +561,10 @@ async function loadProjectCashInflows(
         summaryOnly: true,
       },
     );
-    if (res.status !== 'ok') return UNAVAILABLE_PROJECT_INFLOWS;
+    if (res.status !== 'ok') return unavailable;
     const payload = res.value;
+    // Distinguish lack of project financial access (viewer or non-managing member) from zero upcoming inflows.
+    if (!payload.canManageAny) return { ...UNAVAILABLE_PROJECT_INFLOWS, currency: projectCurrency };
     // Explicitly project only PII-free scalar fields (zero project/milestone/client names or UUIDs).
     const items: CashForecastProjectInflowItem[] = payload.items.map((item) => ({
       expectedDate: item.expectedDate,
@@ -572,6 +575,7 @@ async function loadProjectCashInflows(
     }));
     return {
       available: true,
+      currency: projectCurrency,
       items,
       excludedAlreadyInvoicedCount: payload.excludedAlreadyInvoicedCount,
       otherCurrenciesCount: payload.otherCurrenciesCount,
@@ -579,7 +583,7 @@ async function loadProjectCashInflows(
     };
   } catch (err) {
     if (err instanceof DomainError && (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN')) {
-      return UNAVAILABLE_PROJECT_INFLOWS;
+      return unavailable;
     }
     throw err;
   }

@@ -166,6 +166,7 @@ export type CashForecastProjectInflowItem = z.infer<typeof zCashForecastProjectI
 
 export const zCashForecastProjectInflowsSummary = z.object({
   available: z.boolean(),
+  currency: z.string().min(3).max(8).optional(),
   total30: zMoney,
   total60: zMoney,
   total90: zMoney,

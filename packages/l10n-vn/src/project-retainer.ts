@@ -637,6 +637,8 @@ export function projectUpcomingRetainerCycles(
 
   const horizonEnd = addProjectCalendarDaysIso(asOfNorm, input.horizonDays);
   const renewalOnNorm = normalizeOptionalIsoDate(input.renewalOn);
+  // Contract already expired before asOf: never project future cycles even mid-period.
+  if (renewalOnNorm !== null && renewalOnNorm < asOfNorm) return [];
   const formattedAmount = canonicalProjectCashAmount(feeDec);
 
   const existingKeys = new Set<string>();

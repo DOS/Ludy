@@ -174,31 +174,44 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
     );
 
     // 1. Active fixed-fee VND project (owned by owner) with unbilled + excluded already-invoiced milestones
-    const fixedProj = await exec<{ id: string }>(orgId, owner.userId, 'projects.project.create', {
+    const fixedProj = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.project.create', {
       name: 'Secret Fixed Website',
       billingMode: 'fixed_fee',
       budgetCurrency: 'VND',
       clientPartyId: clientId,
     });
 
-    // 2. Active monthly VND retainer project (owned by owner) with materialized 2026-12 + renewal cap at 2027-01-31
-    const retainerVnd = await exec<{ id: string }>(orgId, owner.userId, 'projects.project.create', {
+    // 2. Active monthly VND retainer project (owned by owner) with materialized 2026-12 + archived 2027-01 + projected 2027-02
+    const retainerVnd = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.project.create', {
       name: 'Secret VND Retainer',
       billingMode: 'retainer',
       budgetCurrency: 'VND',
       clientPartyId: clientId,
     });
     await exec(orgId, owner.userId, 'projects.retainer.update_config', {
-      projectId: retainerVnd.id,
+      projectId: retainerVnd.projectId,
       cadence: 'monthly',
       hoursCap: '40.00',
       feeAmount: '20000000',
       feeCurrency: 'VND',
-      renewalOn: '2027-01-31',
+      renewalOn: '2027-02-28',
     });
 
+    // 2b. Active retainer with feeAmount set but cadence still NULL: must NOT default to monthly
+    const retainerNoCadence = await exec<{ projectId: string }>(orgId, owner.userId, 'projects.project.create', {
+      name: 'Unconfigured Retainer',
+      billingMode: 'retainer',
+      budgetCurrency: 'VND',
+    });
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_projects.project SET retainer_fee_amount = 9999999, retainer_cadence = NULL WHERE org_id = $1 AND id = $2`,
+        [orgId, retainerNoCadence.projectId],
+      ),
+    );
+
     // 3. Active USD project owned by member (tests currency isolation + member-owner visibility)
-    const usdProj = await exec<{ id: string }>(orgId, member.userId, 'projects.project.create', {
+    const usdProj = await exec<{ projectId: string }>(orgId, member.userId, 'projects.project.create', {
       name: 'Member USD Sprint',
       billingMode: 'fixed_fee',
       budgetCurrency: 'USD',
@@ -213,6 +226,7 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
     const msDraftLinkedId = randomUUID();
     const msBilledAmountId = randomUUID();
     const msRetainerDecId = randomUUID();
+    const msRetainerJanArchivedId = randomUUID();
     const msUsdId = randomUUID();
     const draftId = randomUUID();
 
@@ -227,7 +241,7 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
           ($1, $5, $3, 'Already Invoiced AR 131', 'open', '2026-12-18', '2026-12-18', 30000000, 'VND', 'invoiced', 'a2'),
           ($1, $6, $3, 'Draft Linked In Finance', 'open', '2026-12-22', '2026-12-22', 12000000, 'VND', 'accepted', 'a3'),
           ($1, $7, $3, 'Partially Billed Amount', 'open', '2026-12-25', '2026-12-25', 8000000, 'VND', 'accepted', 'a4')`,
-        [orgId, msAcceptedId, fixedProj.id, msScheduledId, msInvoicedId, msDraftLinkedId, msBilledAmountId],
+        [orgId, msAcceptedId, fixedProj.projectId, msScheduledId, msInvoicedId, msDraftLinkedId, msBilledAmountId],
       );
       await c.query(
         `UPDATE ludy_projects.project_milestone SET finance_draft_id = $2 WHERE org_id = $1 AND id = $3`,
@@ -238,15 +252,18 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
         [orgId, msBilledAmountId],
       );
 
-      // Materialized 2026-12 retainer milestone (already invoiced -> excluded AND deduplicates 2026-12 projected cycle!)
+      // Materialized 2026-12 retainer milestone (already collected -> excluded AND dedupes 2026-12)
+      // plus archived unbilled 2027-01 retainer milestone (excluded from inflows AND dedupes 2027-01 so it is never re-projected!)
       await c.query(
         `INSERT INTO ludy_projects.project_milestone
           (org_id, id, project_id, name, status, billing_due_on, billable_amount, billing_currency, billing_status,
            retainer_period_key, retainer_period_start_on, retainer_period_end_on, sort_key)
          VALUES
           ($1, $2, $3, 'Gói định kỳ 2026-12', 'open', '2026-12-31', 20000000, 'VND', 'collected',
-           '2026-12', '2026-12-01', '2026-12-31', 'a0')`,
-        [orgId, msRetainerDecId, retainerVnd.id],
+           '2026-12', '2026-12-01', '2026-12-31', 'a0'),
+          ($1, $4, $3, 'Gói định kỳ 2027-01 (đã lưu trữ)', 'archived', '2027-01-31', 20000000, 'VND', 'none',
+           '2027-01', '2027-01-01', '2027-01-31', 'a1')`,
+        [orgId, msRetainerDecId, retainerVnd.projectId, msRetainerJanArchivedId],
       );
 
       // USD milestone on member's project in d30 (2026-12-28)
@@ -255,7 +272,7 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
           (org_id, id, project_id, name, status, billing_due_on, billable_amount, billing_currency, billing_status, sort_key)
          VALUES
           ($1, $2, $3, 'USD Delivery', 'open', '2026-12-28', 2500.50, 'USD', 'invoice_proposed', 'a0')`,
-        [orgId, msUsdId, usdProj.id],
+        [orgId, msUsdId, usdProj.projectId],
       );
     });
 
@@ -276,19 +293,19 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
     // - 2026-12-20 VND 10M (high / accepted_unbilled) [d30]
     // - 2026-12-28 USD 2500.5 (high / invoice_proposed) [d30]
     // - 2027-01-15 VND 15M (medium / scheduled_milestone, via target_on fallback) [d60]
-    // - 2027-01-31 VND 20M (projected / projected_retainer for 2027-01; 2026-12 deduped; 2027-02 stopped by renewalOn 2027-01-31!) [d60]
+    // - 2027-02-28 VND 20M (projected / projected_retainer for 2027-02; 2026-12 collected deduped; 2027-01 archived deduped; null-cadence skipped) [d90]
     expect(full.items).toHaveLength(4);
     expect(full.items.map((i) => [i.expectedDate, i.currency, i.amount, i.confidence, i.sourceKind])).toEqual([
       ['2026-12-20', 'VND', '10000000', 'high', 'accepted_unbilled'],
       ['2026-12-28', 'USD', '2500.5', 'high', 'invoice_proposed'],
       ['2027-01-15', 'VND', '15000000', 'medium', 'scheduled_milestone'],
-      ['2027-01-31', 'VND', '20000000', 'projected', 'projected_retainer'],
+      ['2027-02-28', 'VND', '20000000', 'projected', 'projected_retainer'],
     ]);
     expect(full.buckets).toEqual([
       {
         currency: 'VND',
         d30: { total: '10000000', high: '10000000', medium: '0', projected: '0', itemCount: 1 },
-        d60: { total: '45000000', high: '10000000', medium: '15000000', projected: '20000000', itemCount: 3 },
+        d60: { total: '25000000', high: '10000000', medium: '15000000', projected: '0', itemCount: 2 },
         d90: { total: '45000000', high: '10000000', medium: '15000000', projected: '20000000', itemCount: 3 },
       },
       {
@@ -314,7 +331,7 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
     expect(wireSummary).not.toContain('Secret Fixed Website');
     expect(wireSummary).not.toContain('Secret Milestone Accepted');
     expect(wireSummary).not.toContain('Secret VND Retainer');
-    expect(wireSummary).not.toContain(fixedProj.id);
+    expect(wireSummary).not.toContain(fixedProj.projectId);
     expect(wireSummary).not.toContain(msAcceptedId);
     for (const item of summaryVnd.items) {
       expect('projectName' in item).toBe(false);
@@ -348,13 +365,14 @@ suite('Wave 35D Slice 2: projects.cash_forecast.upcoming_inflows (#10863)', () =
     expect(viewerView.buckets).toEqual([]);
     expect(viewerView.excludedAlreadyInvoicedCount).toBe(0);
 
-    // E. Cross-org RLS isolation: outsider in otherOrg sees zero data from orgId
+    // E. Cross-org RLS isolation + owner with 0 active projects still gets canManageAny: true (empty state, not redacted)
     const outsiderView = await query<ProjectCashForecastUpcomingInflowsResult>(
       otherOrgId,
       outsider.userId,
       'projects.cash_forecast.upcoming_inflows',
       { asOf: AS_OF, horizonDays: 90 },
     );
+    expect(outsiderView.canManageAny).toBe(true);
     expect(outsiderView.items).toEqual([]);
     expect(outsiderView.buckets).toEqual([]);
   });

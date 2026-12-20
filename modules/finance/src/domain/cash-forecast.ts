@@ -720,6 +720,7 @@ export function citProvisionalDueDate(quarterKey: string): string | null {
 
 export interface ProjectInflowsForecastInput {
   available: boolean;
+  currency?: string | undefined;
   items: readonly CashForecastProjectInflowItem[];
   excludedAlreadyInvoicedCount: number;
   otherCurrenciesCount: number;
@@ -889,6 +890,7 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
       if (input.projectInflows.truncated) truncated = true;
       projectInflowsSummary = {
         available: true,
+        ...(input.projectInflows.currency ? { currency: input.projectInflows.currency } : {}),
         total30: canonical(total30),
         total60: canonical(total60),
         total90: canonical(total90),
@@ -907,6 +909,7 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     } else {
       projectInflowsSummary = {
         available: false,
+        ...(input.projectInflows?.currency ? { currency: input.projectInflows.currency } : {}),
         total30: '0',
         total60: '0',
         total90: '0',
