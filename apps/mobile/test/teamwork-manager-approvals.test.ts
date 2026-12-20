@@ -26,7 +26,9 @@ import {
   approveAutomationProposalOnServer,
   approveExpenseFinanceVoucherOnServer,
   automationProposalRequiresConfirmation,
+  automationProposalRequiresFullReview,
   canAccessManagerApprovals,
+  canApproveSubmittedTimeEntry,
   createManagerApprovalActionLock,
   decideTimesheetsOnServer,
   extractAutomationFullText,
@@ -580,6 +582,7 @@ function makeCachedSnapshot(
         currency: 'VND',
         note: 'Hoàn thiện bản thiết kế',
         submittedAt: '2026-12-19T09:00:00.000Z',
+        canApprove: true,
       },
     ],
     expenses: [
@@ -1056,7 +1059,81 @@ describe('Bounded multi-project aggregation, partial failures, and auth/MFA esca
     expect(item.payloadSummary.length).toBeLessThan(longReply.length);
     expect(item.payloadFullText).toBe(longReply);
     expect(item.payloadTruncated).toBe(false);
-    expect(extractAutomationFullText({ replyBody: longReply })).toBe(longReply);
+    expect(extractAutomationFullText('send_portal_reply', { replyBody: longReply })).toBe(longReply);
+    expect(automationProposalRequiresFullReview('send_portal_reply')).toBe(true);
+    expect(automationProposalRequiresFullReview('draft_portal_reply')).toBe(true);
+    expect(automationProposalRequiresFullReview('bulk_edit')).toBe(true);
+    expect(automationProposalRequiresFullReview('triage_suggest')).toBe(false);
+    expect(automationProposalRequiresConfirmation('draft_portal_reply')).toBe(true);
+
+    const draftReplyFull = extractAutomationFullText('draft_portal_reply', {
+      feedbackId: TASK_1_ID,
+      replyBody: longReply,
+    });
+    expect(draftReplyFull).toBe(longReply);
+
+    const bulkEditPayload = {
+      taskIds: [TASK_1_ID, ENTRY_1_ID],
+      columnId: PROJECT_1_ID,
+      priority: 'urgent',
+      assigneePositionId: null,
+      addLabelIds: [EXPENSE_1_ID],
+    };
+    const bulkEditFull = extractAutomationFullText('bulk_edit', bulkEditPayload);
+    expect(bulkEditFull).toContain(TASK_1_ID);
+    expect(bulkEditFull).toContain(ENTRY_1_ID);
+    expect(bulkEditFull).toContain(`columnId: ${PROJECT_1_ID}`);
+    expect(bulkEditFull).toContain('priority: urgent');
+    expect(bulkEditFull).toContain('assigneePositionId: (clear)');
+    expect(bulkEditFull).toContain(`addLabelIds (1) ${EXPENSE_1_ID}`);
+  });
+
+  it('marks self-submitted time entries as non-approvable for non-admin project owners while allowing owner/admin approval', async () => {
+    expect(canApproveSubmittedTimeEntry('member', USER_1_ID, USER_1_ID)).toBe(false);
+    expect(canApproveSubmittedTimeEntry('member', USER_1_ID, USER_2_ID)).toBe(true);
+    expect(canApproveSubmittedTimeEntry('owner', USER_1_ID, USER_1_ID)).toBe(true);
+    expect(canApproveSubmittedTimeEntry('admin', USER_1_ID, USER_1_ID)).toBe(true);
+
+    const baseTime = makeTimeSummaryResult(PROJECT_1_ID);
+    const ownEntry = {
+      ...baseTime.entries[0]!,
+      id: ENTRY_1_ID,
+      userId: USER_1_ID,
+      userDisplayName: 'Minh Tran',
+      canManage: true,
+    };
+    const otherEntry = {
+      ...baseTime.entries[1]!,
+      id: ENTRY_2_ID,
+      userId: USER_2_ID,
+      userDisplayName: 'Lan Pham',
+      canManage: true,
+    };
+    const client = makeFakeClient({
+      timeSummary: vi.fn(async () => ({
+        ...baseTime,
+        entries: [ownEntry, otherEntry],
+      })) as unknown as ManagerApprovalsClient['projects']['timeSummary'],
+    });
+
+    const memberOutcome = await loadManagerApprovalsFromServer({
+      client,
+      role: 'member',
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+    });
+    expect(memberOutcome.ok).toBe(true);
+    if (!memberOutcome.ok) return;
+    const ownLoaded = memberOutcome.value.timesheets.find((e) => e.id === ENTRY_1_ID);
+    const otherLoaded = memberOutcome.value.timesheets.find((e) => e.id === ENTRY_2_ID);
+    expect(ownLoaded?.canApprove).toBe(false);
+    expect(otherLoaded?.canApprove).toBe(true);
+    const groups = groupSubmittedTimesheets(memberOutcome.value.timesheets);
+    const ownGroup = groups.find((g) => g.userId === USER_1_ID);
+    expect(ownGroup?.entryIds).toEqual([ENTRY_1_ID]);
+    expect(ownGroup?.approvableEntryIds).toEqual([]);
   });
 });
 
@@ -1081,6 +1158,7 @@ describe('Timesheets, Project Expenses, Automation actions & single-flight locks
           currency: 'USD',
           note: null,
           submittedAt: '2026-12-19T09:00:00.000Z',
+          canApprove: true,
         },
         {
           id: ENTRY_2_ID,
@@ -1099,6 +1177,7 @@ describe('Timesheets, Project Expenses, Automation actions & single-flight locks
           currency: 'USD',
           note: null,
           submittedAt: '2026-12-20T09:00:00.000Z',
+          canApprove: true,
         },
       ],
     });
@@ -1395,13 +1474,13 @@ describe('Encrypted offline cache (scoping, UTF-8 chunking <= 1600 B, epoch guar
     const inner = memoryStore();
     let failOnChunk1 = true;
     const flakyStore = {
-      getItem: (key: string) => inner.getItem(key),
-      deleteItem: (key: string) => inner.deleteItem(key),
-      setItem: async (key: string, value: string) => {
+      get: (key: string) => inner.get(key),
+      remove: (key: string) => inner.remove(key),
+      set: async (key: string, value: string) => {
         if (failOnChunk1 && key.endsWith('.1')) {
           throw new Error('simulated SecureStore write failure on chunk 1');
         }
-        await inner.setItem(key, value);
+        await inner.set(key, value);
       },
     };
     const cache = createTeamworkManagerApprovalsCache(flakyStore);

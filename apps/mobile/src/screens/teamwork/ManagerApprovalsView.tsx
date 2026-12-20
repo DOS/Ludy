@@ -41,11 +41,13 @@ import {
   MAX_TIMESHEET_REJECTION_NOTE_LEN,
   automationActionLabelKey,
   automationProposalRequiresConfirmation,
+  automationProposalRequiresFullReview,
   countManagerApprovalItems,
   expenseCategoryLabelKey,
   expenseLiveStatusLabelKey,
   formatMinutesAsHoursText,
   groupSubmittedTimesheets,
+  sumDecimalMoneyStrings,
   sumMoneyByCurrency,
   validateAutomationDecisionNote,
   validateExchangeRateInput,
@@ -168,23 +170,30 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
   }
 
   function confirmApproveTimesheetGroup(group: TimesheetApprovalGroup, groupActionKey: string) {
-    if (props.isOfflineOrReadOnly) return;
+    if (props.isOfflineOrReadOnly || group.approvableEntryIds.length === 0) return;
+    const approvableEntries = group.entries.filter((entry) => entry.canApprove);
+    const approvableMinutes = approvableEntries.reduce((sum, entry) => sum + entry.durationMinutes, 0);
+    const approvableBillableTotal = sumDecimalMoneyStrings(
+      approvableEntries
+        .filter((e) => e.billable && e.billableAmount !== null)
+        .map((e) => e.billableAmount as string),
+    );
     const memberName =
       group.userDisplayName ?? t('teamwork.managerApprovals.timesheet.unknownMember');
-    const hoursLabel = formatMinutesAsHoursText(group.totalMinutes);
+    const hoursLabel = formatMinutesAsHoursText(approvableMinutes);
     const billableSummary =
-      group.billableTotal !== '0'
-        ? formatMoney(group.billableTotal, group.currency, props.locale)
+      approvableBillableTotal !== '0'
+        ? formatMoney(approvableBillableTotal, group.currency, props.locale)
         : null;
     const body = billableSummary
       ? t('teamwork.managerApprovals.timesheet.approveGroupConfirmBodyBillable', {
-          count: String(group.entries.length),
+          count: String(group.approvableEntryIds.length),
           hours: hoursLabel,
           amount: billableSummary,
           member: memberName,
         })
       : t('teamwork.managerApprovals.timesheet.approveGroupConfirmBody', {
-          count: String(group.entries.length),
+          count: String(group.approvableEntryIds.length),
           hours: hoursLabel,
           member: memberName,
         });
@@ -192,7 +201,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
       { text: t('teamwork.managerApprovals.cancel'), style: 'cancel' },
       {
         text: t('teamwork.managerApprovals.timesheet.approveGroupConfirmAction'),
-        onPress: () => props.onApproveTimesheets(group.entryIds, groupActionKey),
+        onPress: () => props.onApproveTimesheets(group.approvableEntryIds, groupActionKey),
       },
     ]);
   }
@@ -386,6 +395,9 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
         {entry.note ? (
           <Text style={[styles.meta, { color: palette.text }]}>{entry.note}</Text>
         ) : null}
+        {!entry.canApprove ? (
+          <Body tone="warning">{t('teamwork.managerApprovals.timesheet.selfApprovalBlockedHint')}</Body>
+        ) : null}
         <View style={styles.actionsRow}>
           <PrimaryButton
             label={
@@ -397,7 +409,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
               task: entry.taskTitle ?? entry.projectName,
             })}
             busy={busy}
-            disabled={props.isOfflineOrReadOnly || busy}
+            disabled={props.isOfflineOrReadOnly || busy || !entry.canApprove}
             onPress={() => props.onApproveTimesheets([entry.id], entryActionKey)}
           />
           <SecondaryButton
@@ -508,15 +520,17 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                 groupBusy
                   ? t('teamwork.managerApprovals.working')
                   : t('teamwork.managerApprovals.timesheet.approveGroup', {
-                      count: String(group.entries.length),
+                      count: String(group.approvableEntryIds.length),
                     })
               }
               accessibilityLabel={t('teamwork.managerApprovals.timesheet.approveGroupA11y', {
                 member: memberName,
-                count: String(group.entries.length),
+                count: String(group.approvableEntryIds.length),
               })}
               busy={groupBusy}
-              disabled={props.isOfflineOrReadOnly || anyEntryBusy}
+              disabled={
+                props.isOfflineOrReadOnly || anyEntryBusy || group.approvableEntryIds.length === 0
+              }
               onPress={() => confirmApproveTimesheetGroup(group, groupActionKey)}
             />
             <SecondaryButton
@@ -589,6 +603,13 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
     const fxError = fxErrorByExpenseId[expense.id] ?? null;
     const voucherRejectOpen = voucherRejectOpenId === expense.id;
     const voucherRejectError = voucherRejectErrorById[expense.id] ?? null;
+    const pendingVoucher = expense.pendingInboxProposal;
+    const voucherVndFormatted =
+      pendingVoucher && pendingVoucher.total
+        ? formatMoney(pendingVoucher.total, 'VND', props.locale)
+        : null;
+    const fxVoucherMissingVndTotal =
+      Boolean(pendingVoucher) && expense.currency !== 'VND' && !voucherVndFormatted;
 
     return (
       <View
@@ -690,6 +711,23 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
           )
         ) : (
           <View style={{ gap: 8 }}>
+            {pendingVoucher ? (
+              voucherVndFormatted ? (
+                <Body tone="normal">
+                  {t('teamwork.managerApprovals.expense.voucherSummaryVnd', {
+                    revision: String(pendingVoucher.revision),
+                    vndAmount: voucherVndFormatted,
+                  })}
+                </Body>
+              ) : fxVoucherMissingVndTotal ? (
+                <Body tone="warning">
+                  {t('teamwork.managerApprovals.expense.voucherSummaryMissingTotal', {
+                    revision: String(pendingVoucher.revision),
+                  })}
+                </Body>
+              ) : null
+            ) : null}
+
             <View style={styles.actionsRow}>
               {expense.canResetProposal ? (
                 <SecondaryButton
@@ -707,7 +745,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                 />
               ) : null}
 
-              {expense.pendingInboxProposal ? (
+              {pendingVoucher ? (
                 <>
                   <PrimaryButton
                     label={
@@ -719,7 +757,7 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
                       title: expense.title,
                     })}
                     busy={busy}
-                    disabled={props.isOfflineOrReadOnly || busy}
+                    disabled={props.isOfflineOrReadOnly || busy || fxVoucherMissingVndTotal}
                     onPress={() => props.onApproveExpenseVoucher(expense)}
                   />
                   <SecondaryButton
@@ -805,8 +843,9 @@ export function ManagerApprovalsView(props: ManagerApprovalsViewProps) {
       proposal.payloadFullText && proposal.payloadFullText !== proposal.payloadSummary,
     );
     const isPayloadExpanded = expandedPayloadIds.has(proposal.id);
-    const requiresFullContentInspection = proposal.actionType === 'send_portal_reply';
-    const blockedByTruncatedPayload = requiresFullContentInspection && proposal.payloadTruncated;
+    const requiresFullContentInspection = automationProposalRequiresFullReview(proposal.actionType);
+    const blockedByTruncatedPayload =
+      requiresFullContentInspection && (proposal.payloadTruncated || !proposal.payloadFullText);
     const blockedByUnexpandedReply =
       requiresFullContentInspection && hasExpandableFullText && !isPayloadExpanded;
     const displayedPayloadText =

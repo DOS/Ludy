@@ -3636,6 +3636,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
       const pending = expense.pendingInboxProposal;
       if (!pending) return;
+      if (expense.currency !== 'VND' && !pending.total) {
+        setManagerApprovalsFeedback({
+          tone: 'warn',
+          text: t('teamwork.managerApprovals.expense.voucherSummaryMissingTotal', {
+            revision: String(pending.revision),
+          }),
+        });
+        return;
+      }
       const actionKey = `exp:${expense.id}`;
       const lock = managerApprovalLockRef.current;
       if (!lock.tryAcquire(actionKey)) return;
@@ -3643,10 +3652,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setManagerApprovalsFeedback(null);
       const startEpoch = teamworkManagerApprovalsCache.epoch();
       try {
-        const prompt = t('teamwork.managerApprovals.expense.approveVoucherPrompt', {
-          title: expense.title,
-          amount: formatMoney(expense.amount, expense.currency, locale),
-        });
+        const originalAmountFormatted = formatMoney(expense.amount, expense.currency, locale);
+        const vndAmountFormatted = pending.total ? formatMoney(pending.total, 'VND', locale) : null;
+        const prompt =
+          expense.currency !== 'VND' && vndAmountFormatted
+            ? t('teamwork.managerApprovals.expense.approveVoucherPromptFx', {
+                revision: String(pending.revision),
+                title: expense.title,
+                vndAmount: vndAmountFormatted,
+                originalAmount: originalAmountFormatted,
+              })
+            : t('teamwork.managerApprovals.expense.approveVoucherPrompt', {
+                revision: String(pending.revision),
+                title: expense.title,
+                amount: vndAmountFormatted ?? originalAmountFormatted,
+              });
         const outcome = await approveExpenseFinanceVoucherOnServer({
           client,
           stepUp,

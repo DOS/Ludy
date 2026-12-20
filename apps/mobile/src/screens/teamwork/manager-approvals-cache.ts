@@ -59,6 +59,7 @@ export interface CachedSubmittedTimeEntry {
   currency: string;
   note: string | null;
   submittedAt: string | null;
+  canApprove: boolean;
 }
 
 export interface CachedExpensePendingInboxProposal {
@@ -295,6 +296,7 @@ function sanitizeTimesheet(raw: unknown): CachedSubmittedTimeEntry | null {
     currency: isNonEmptyString(item.currency) ? item.currency.trim().toUpperCase() : 'VND',
     note: sanitizeNullableText(item.note, MAX_NOTE_LEN),
     submittedAt: isNonEmptyString(item.submittedAt) ? item.submittedAt.trim() : null,
+    canApprove: item.canApprove !== false,
   };
 }
 

@@ -149,6 +149,7 @@ export interface TimesheetApprovalGroup {
   billableMinutes: number;
   billableTotal: string;
   entryIds: string[];
+  approvableEntryIds: string[];
   entries: CachedSubmittedTimeEntry[];
 }
 
@@ -284,6 +285,18 @@ export function canAccessManagerApprovals(input: {
   return input.projects.some(isActiveManageableProject);
 }
 
+// Mirrors projectTimeBatchApprove separation-of-duties rule:
+// org owner/admin may approve any entry; non-admin project owners cannot self-approve their own entries.
+export function canApproveSubmittedTimeEntry(
+  role: string | null | undefined,
+  currentUserId: string | null | undefined,
+  entryUserId: string | null | undefined,
+): boolean {
+  if (isOrgManagerRole(role)) return true;
+  if (!currentUserId || !entryUserId) return false;
+  return currentUserId.trim().toLowerCase() !== entryUserId.trim().toLowerCase();
+}
+
 export function selectManageableApprovalProjects<T extends ManageableProjectCandidate>(
   projects: readonly T[],
   maxProjects = MAX_APPROVAL_PROJECTS,
@@ -387,8 +400,18 @@ const HIGH_IMPACT_AUTOMATION_ACTION_TYPES: ReadonlySet<string> = new Set([
   'change_committed_due_date',
 ]);
 
+const FULL_REVIEW_AUTOMATION_ACTION_TYPES: ReadonlySet<string> = new Set([
+  'send_portal_reply',
+  'draft_portal_reply',
+  'bulk_edit',
+]);
+
 export function automationProposalRequiresConfirmation(actionType: string): boolean {
   return HIGH_IMPACT_AUTOMATION_ACTION_TYPES.has(actionType);
+}
+
+export function automationProposalRequiresFullReview(actionType: string): boolean {
+  return FULL_REVIEW_AUTOMATION_ACTION_TYPES.has(actionType);
 }
 
 export function automationActionLabelKey(actionType: string): MessageKey {
@@ -462,11 +485,114 @@ function cleanPlainText(value: unknown, maxLen = 240): string | null {
   return `${normalized.slice(0, maxLen - 3)}...`;
 }
 
+function formatStringList(raw: unknown): string | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const items = raw
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => stripControlChars(v).trim());
+  if (items.length === 0) return null;
+  return `(${items.length}) ${items.join(', ')}`;
+}
+
+function formatScalarField(value: unknown): string | null {
+  if (value === null) return '(clear)';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'string') {
+    const cleaned = stripControlChars(value).trim();
+    return cleaned.length > 0 ? cleaned : null;
+  }
+  return null;
+}
+
 export function extractAutomationFullText(
+  actionType: string,
   payload: Record<string, unknown> | null | undefined,
 ): string | null {
   if (!payload || typeof payload !== 'object') return null;
-  const fullTextFields = ['replyBody', 'body', 'message', 'releaseNotes', 'description'];
+
+  if (actionType === 'bulk_edit') {
+    const lines: string[] = [];
+    const taskIds = formatStringList(payload.taskIds);
+    if (taskIds) lines.push(`taskIds ${taskIds}`);
+    const scalarFields = [
+      'columnId',
+      'priority',
+      'issueType',
+      'milestoneId',
+      'cycleId',
+      'assigneePositionId',
+    ] as const;
+    for (const key of scalarFields) {
+      if (!(key in payload) || payload[key] === undefined) continue;
+      const val = formatScalarField(payload[key]);
+      if (val !== null) lines.push(`${key}: ${val}`);
+    }
+    const addLabels = formatStringList(payload.addLabelIds);
+    if (addLabels) lines.push(`addLabelIds ${addLabels}`);
+    const removeLabels = formatStringList(payload.removeLabelIds);
+    if (removeLabels) lines.push(`removeLabelIds ${removeLabels}`);
+    return lines.length > 0 ? lines.join('\n') : null;
+  }
+
+  if (actionType === 'draft_subtasks') {
+    const list = formatStringList(payload.subtaskTitles ?? payload.subtasks);
+    if (list) return `subtaskTitles ${list}`;
+  }
+
+  if (actionType === 'triage_suggest') {
+    const lines: string[] = [];
+    for (const key of ['triageItemId', 'taskId', 'priority', 'issueType'] as const) {
+      if (!(key in payload) || payload[key] === undefined) continue;
+      const val = formatScalarField(payload[key]);
+      if (val !== null) lines.push(`${key}: ${val}`);
+    }
+    const labels = formatStringList(payload.labelIds);
+    if (labels) lines.push(`labelIds ${labels}`);
+    if (lines.length > 0) return lines.join('\n');
+  }
+
+  if (actionType === 'create_milestone_invoice_draft') {
+    const lines: string[] = [];
+    for (const key of [
+      'milestoneId',
+      'vatRate',
+      'createPaymentIntent',
+      'clientPartyId',
+      'acceptanceCertificateCode',
+      'invoiceRef',
+    ] as const) {
+      if (!(key in payload) || payload[key] === undefined) continue;
+      const val = formatScalarField(payload[key]);
+      if (val !== null) lines.push(`${key}: ${val}`);
+    }
+    if (lines.length > 0) return lines.join('\n');
+  }
+
+  if (actionType === 'change_committed_due_date') {
+    const lines: string[] = [];
+    for (const key of ['taskId', 'startOn', 'due'] as const) {
+      if (!(key in payload) || payload[key] === undefined) continue;
+      const val = formatScalarField(payload[key]);
+      if (val !== null) lines.push(`${key}: ${val}`);
+    }
+    if (lines.length > 0) return lines.join('\n');
+  }
+
+  const rawTitle = typeof payload.title === 'string' ? stripControlChars(payload.title).trim() : '';
+  const rawBodyMd = typeof payload.bodyMd === 'string' ? stripControlChars(payload.bodyMd).trim() : '';
+  if (rawTitle.length > 0 && rawBodyMd.length > 0) {
+    return `${rawTitle}\n\n${rawBodyMd}`;
+  }
+
+  const fullTextFields = [
+    'replyBody',
+    'bodyMd',
+    'summaryText',
+    'body',
+    'message',
+    'releaseNotes',
+    'description',
+  ];
   for (const key of fullTextFields) {
     const raw = payload[key];
     if (typeof raw !== 'string') continue;
@@ -487,6 +613,8 @@ export function summarizeAutomationPayload(
 
   const textFields = [
     'replyBody',
+    'bodyMd',
+    'summaryText',
     'body',
     'message',
     'summary',
@@ -505,9 +633,29 @@ export function summarizeAutomationPayload(
 
   if (Array.isArray(payload.taskIds) && payload.taskIds.length > 0) {
     parts.push(`${payload.taskIds.length} tasks`);
+    if (actionType === 'bulk_edit') {
+      const changedFields = [
+        'columnId',
+        'priority',
+        'issueType',
+        'milestoneId',
+        'cycleId',
+        'assigneePositionId',
+        'addLabelIds',
+        'removeLabelIds',
+      ].filter((key) => key in payload && payload[key] !== undefined);
+      if (changedFields.length > 0) {
+        parts.push(changedFields.join(', '));
+      }
+    }
   }
-  if (Array.isArray(payload.subtasks) && payload.subtasks.length > 0) {
-    parts.push(`${payload.subtasks.length} subtasks`);
+  const subtaskList = Array.isArray(payload.subtaskTitles)
+    ? payload.subtaskTitles
+    : Array.isArray(payload.subtasks)
+      ? payload.subtasks
+      : null;
+  if (subtaskList && subtaskList.length > 0) {
+    parts.push(`${subtaskList.length} subtasks`);
   }
   const newDue = cleanPlainText(payload.newDueDate ?? payload.dueDate ?? payload.due, 40);
   if (newDue) {
@@ -538,6 +686,9 @@ export function groupSubmittedTimesheets(
     if (existing) {
       existing.entries.push(entry);
       existing.entryIds.push(entry.id);
+      if (entry.canApprove) {
+        existing.approvableEntryIds.push(entry.id);
+      }
       existing.totalMinutes += entry.durationMinutes;
       if (entry.billable) {
         existing.billableMinutes += entry.durationMinutes;
@@ -554,6 +705,7 @@ export function groupSubmittedTimesheets(
         billableMinutes: entry.billable ? entry.durationMinutes : 0,
         billableTotal: '0',
         entryIds: [entry.id],
+        approvableEntryIds: entry.canApprove ? [entry.id] : [],
         entries: [entry],
       });
     }
@@ -1035,6 +1187,7 @@ export async function loadManagerApprovalsFromServer(input: {
           currency: (summary.projectCurrency ?? projectCurrency).toUpperCase(),
           note: entry.note,
           submittedAt: entry.submittedAt ?? null,
+          canApprove: canApproveSubmittedTimeEntry(input.role, input.userId, entry.userId),
         });
       }
     }
@@ -1087,7 +1240,7 @@ export async function loadManagerApprovalsFromServer(input: {
     if (row.autoRes.status === 'fulfilled') {
       for (const proposal of row.autoRes.value.proposals) {
         if (proposal.status !== 'pending') continue;
-        const payloadFullText = extractAutomationFullText(proposal.payload);
+        const payloadFullText = extractAutomationFullText(proposal.actionType, proposal.payload);
         automations.push({
           id: proposal.id,
           projectId: row.project.id,
