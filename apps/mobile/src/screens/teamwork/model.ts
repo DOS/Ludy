@@ -42,7 +42,7 @@ export type TodayListApiResult = Awaited<ReturnType<LudyClient['today']['list']>
 export type PortfolioOverviewApiResult = Awaited<ReturnType<LudyClient['projects']['portfolioOverview']>>;
 export type PortalLinkListApiResult = Awaited<ReturnType<LudyClient['projects']['portal']['linkList']>>;
 
-export type TeamworkSubTab = 'my-work' | 'projects' | 'alerts' | 'quick-capture';
+export type TeamworkSubTab = 'my-work' | 'projects' | 'sop' | 'alerts' | 'quick-capture';
 export type MyWorkSectionKey = CachedTodoDueGroup;
 
 export const MAX_PORTAL_ALERT_PROJECTS = 6;
@@ -486,9 +486,18 @@ export function classifyTeamworkError(error: unknown): TeamworkErrorKind {
   if (isUnauthenticated(error) || isOrgAccessRevoked(error)) return 'auth';
   const { code, status } = readErrorCodeAndStatus(error);
   if (code === 'MODULE_OFF') return 'module-disabled';
-  if (code === 'TODO_REVISION_CONFLICT' || status === 409) return 'conflict';
-  if (code === 'TODO_NOT_FOUND' || code === 'NOT_FOUND') return 'not-found';
-  if (code === 'FORBIDDEN' || status === 403) return 'forbidden';
+  if (code === 'TODO_REVISION_CONFLICT' || code === 'NOTE_REVISION_CONFLICT' || status === 409) {
+    return 'conflict';
+  }
+  if (
+    code === 'TODO_NOT_FOUND' ||
+    code === 'NOTE_NOT_FOUND' ||
+    code === 'PROJECT_NOT_FOUND' ||
+    code === 'NOT_FOUND'
+  ) {
+    return 'not-found';
+  }
+  if (code === 'FORBIDDEN' || code === 'VY_NOT_ALLOWED' || status === 403) return 'forbidden';
   if (status === 404) return 'module-disabled';
   if (isLikelyNetworkError(error)) return 'offline';
   return 'generic';
@@ -504,10 +513,10 @@ export function resolveTeamworkDeepLink(
   }
   if (route.section === 'notes') {
     return {
-      subTab: 'quick-capture',
+      subTab: 'sop',
       projectId: null,
       noteId: route.noteId ?? null,
-      showNotesBanner: true,
+      showNotesBanner: false,
     };
   }
   if (route.section === 'projects') {
