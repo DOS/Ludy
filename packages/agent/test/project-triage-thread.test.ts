@@ -364,7 +364,8 @@ describe('Wave 35B Slice 3: @Vy Client Resolution Reply Drafter (#10908)', () =>
 
     expect(negated.aiState).toBe('refused');
     expect(negated.usedAi).toBe(false);
-    expect(negated.body).not.toContain('hoàn tiền');
+    expect(negated.body).not.toContain('tiến hành hoàn tiền');
+    expect(negated.body).toContain('không hoàn tiền');
 
     const grounded = await draftClientResolutionReply(
       makeResolutionInput({
