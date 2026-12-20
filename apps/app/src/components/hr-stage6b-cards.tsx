@@ -29,6 +29,8 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { HrApprovalPeekSheet } from './hr-approval-peek.tsx';
+import { HrSelfStaffExpensesCard } from './hr-self-staff-expenses-card.tsx';
+import { HrStaffExpensesQueue } from './hr-staff-expenses-queue.tsx';
 import { HrManagerTripExpensesCard, HrSelfTripExpensesCard } from './hr-stage8a-trip-expenses.tsx';
 import { HrTeammateOverlapAlert } from './hr-team-directory-panel.tsx';
 import { ErrorText } from './ui.tsx';
@@ -202,6 +204,8 @@ export interface HrSelfAdvanceTripCardsProps {
   prefill?: HrSelfAdvancePrefill | null;
   initialPreview?: HrSelfAdvancePreviewResult | null;
   initialLySummary?: HrSelfAdvanceSummaryResult | null;
+  /** When true (non-admin user on /hr/my), mounts branch-scoped staff expense review queue (fails closed on 403). */
+  showBranchStaffExpenseQueue?: boolean | undefined;
 }
 
 const INSTALLMENT_MONTH_OPTIONS = [1, 2, 3, 4, 5, 6, 9, 12] as const;
@@ -211,6 +215,7 @@ export function HrSelfAdvanceTripCards({
   prefill = null,
   initialPreview = null,
   initialLySummary = null,
+  showBranchStaffExpenseQueue = false,
 }: HrSelfAdvanceTripCardsProps) {
   const t = useTranslations('hrMy.stage6b');
   const tAi = useTranslations('hrMy.stage6b.aiStates');
@@ -1098,6 +1103,8 @@ export function HrSelfAdvanceTripCards({
         )}
       </Card>
       <HrSelfTripExpensesCard />
+      <HrSelfStaffExpensesCard />
+      {showBranchStaffExpenseQueue && <HrStaffExpensesQueue mode="branch_self" />}
     </div>
   );
 }
@@ -1656,6 +1663,10 @@ export function HrStage6bApprovalQueues(
       </Card>
       </div>
       <HrManagerTripExpensesCard legalEntityId={legalEntityId || undefined} />
+      <HrStaffExpensesQueue
+        legalEntityId={legalEntityId || undefined}
+        lockedRunMonths={lockedRunMonths}
+      />
     </div>
   );
 }

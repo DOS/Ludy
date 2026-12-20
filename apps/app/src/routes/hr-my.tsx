@@ -35,6 +35,7 @@ import { scrollAndHighlightTarget } from '../components/hr/hr-scroll-arrival.ts'
 import { normalizeLeaveDaysInput } from '../components/hr-leave-panel.tsx';
 import { HrSelfOnboardingCard, HrSelfOvertimeCard, type HrOvertimeCardPrefill } from '../components/hr-onboarding-ot-card.tsx';
 import { HrSelfAdvanceTripCards, type HrSelfAdvancePrefill } from '../components/hr-stage6b-cards.tsx';
+import { HrStaffExpensesQueue } from '../components/hr-staff-expenses-queue.tsx';
 import {
   HrSelfProfileLettersCard,
   type HrSelfEmploymentLetterPrefill,
@@ -364,6 +365,19 @@ function scheduleScrollArrival(
 
 export type HrMyTab = 'overview' | 'attendance' | 'pay' | 'profile';
 
+export function resolveHrMyTabParam(search: string, fallback: HrMyTab = 'overview'): HrMyTab {
+  const qs = new URLSearchParams(search);
+  const tabParam = qs.get('tab');
+  if (tabParam === 'overview' || tabParam === 'attendance' || tabParam === 'pay' || tabParam === 'profile') {
+    return tabParam;
+  }
+  if (tabParam === 'checkin' || tabParam === 'timesheet' || tabParam === 'shifts') return 'attendance';
+  if (tabParam === 'payslips' || tabParam === 'staff_expenses') return 'pay';
+  if (qs.get('timesheetPeriodId')) return 'attendance';
+  if (qs.get('runId')) return 'pay';
+  return fallback;
+}
+
 export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {}) {
   const t = useTranslations('hrMy');
   const th = useTranslations('hrEmployees');
@@ -373,15 +387,7 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
   const [activeTab, setActiveTab] = useState<HrMyTab>(() => {
     if (initialTab) return initialTab;
     if (typeof window !== 'undefined' && window.location) {
-      const qs = new URLSearchParams(window.location.search);
-      const tabParam = qs.get('tab');
-      if (tabParam === 'overview' || tabParam === 'attendance' || tabParam === 'pay' || tabParam === 'profile') {
-        return tabParam;
-      }
-      if (tabParam === 'checkin' || tabParam === 'timesheet' || tabParam === 'shifts') return 'attendance';
-      if (tabParam === 'payslips') return 'pay';
-      if (qs.get('timesheetPeriodId')) return 'attendance';
-      if (qs.get('runId')) return 'pay';
+      return resolveHrMyTabParam(window.location.search, 'overview');
     }
     return 'overview';
   });
@@ -689,6 +695,19 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
     return scheduleScrollArrival('hr-my-timesheet-card', {});
   }, [activeTab, deepLinkedTimesheetPeriodId, linked]);
 
+  const deepLinkedStaffExpenses =
+    typeof window !== 'undefined' && window.location
+      ? new URLSearchParams(window.location.search).get('tab') === 'staff_expenses'
+      : false;
+  useEffect(() => {
+    if (!deepLinkedStaffExpenses || activeTab !== 'pay') return;
+    const targetId =
+      typeof document !== 'undefined' && document.getElementById('hr-branch-staff-expenses-queue')
+        ? 'hr-branch-staff-expenses-queue'
+        : 'hr-self-staff-expenses-card';
+    return scheduleScrollArrival(targetId, { focus: true });
+  }, [activeTab, deepLinkedStaffExpenses]);
+
   const openPayslip = openLineId ? payslips.find((p) => p.lineId === openLineId) : undefined;
   const openReceipt = openPayslip ? (receiptsByRunId.get(openPayslip.runId) ?? null) : null;
 
@@ -720,6 +739,10 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
           <h2 className="text-base font-medium text-foreground">{t('unlinkedTitle')}</h2>
           <p className="mt-1 text-sm text-subtle-foreground">{t('unlinkedHint')}</p>
         </Card>
+      )}
+
+      {profile && !linked && !effectiveManagesTeam && !isOrgManagerRole && (
+        <HrStaffExpensesQueue mode="branch_self" />
       )}
 
       {profile && (linked || effectiveManagesTeam || isOrgManagerRole) && (
@@ -1438,7 +1461,13 @@ export function HrSelfServicePage({ initialTab }: { initialTab?: HrMyTab } = {})
               </div>
             )}
             {linked && <HrSelfDependentsCard linked={linked} />}
-            {(linked || managesTeam) && <HrSelfAdvanceTripCards linked={linked} prefill={advancePrefill} />}
+            {(linked || managesTeam || !isOrgManagerRole) && (
+              <HrSelfAdvanceTripCards
+                linked={linked}
+                prefill={advancePrefill}
+                showBranchStaffExpenseQueue={!isOrgManagerRole}
+              />
+            )}
           </TabsContent>
 
           <TabsContent value="profile" className="space-y-6">
