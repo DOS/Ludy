@@ -462,7 +462,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
     await exec<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Phạm Sẵn Có',
-      phone: '0907333444',
+      phone: '0900000001',
     });
 
     const result = await exec<DealImportCsvResult>(o, 'crm.deal.import_csv', {
@@ -477,14 +477,14 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           contactName: 'Nguyễn Trung A',
           contactEmail: 'alpha@conflict.example',
         },
-        // 2. Creates planned contact B (email beta, phone 0908111222, same name Nguyễn Trung A).
+        // 2. Creates planned contact B (email beta, phone 0900000002, same name Nguyễn Trung A).
         {
           rowNo: 2,
           title: 'Deal 2 Planned Beta',
           amount: '2000000',
           contactName: 'Nguyễn Trung A',
           contactEmail: 'beta@conflict.example',
-          contactPhone: '0908111222',
+          contactPhone: '0900000002',
         },
         // 3. Email matches planned A while phone matches planned B -> AMBIGUOUS_PARTY.
         {
@@ -493,7 +493,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           amount: '3000000',
           contactName: 'Xung Đột',
           contactEmail: 'alpha@conflict.example',
-          contactPhone: '+84 908 111 222',
+          contactPhone: '+84 900 000 002',
         },
         // 4. Name-only row matching two planned contacts with identical folded name -> AMBIGUOUS_PARTY.
         {
@@ -509,7 +509,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
           amount: '5000000',
           contactName: 'Xung Đột Chéo',
           contactEmail: 'alpha@conflict.example',
-          contactPhone: '0907333444',
+          contactPhone: '0900000001',
         },
       ],
     });
@@ -563,7 +563,7 @@ suite('crm.deal.import_csv on PostgreSQL (#10560)', () => {
     const personAlias = await exec<{ partyId: string }>(o, 'kernel.party.create', {
       kind: 'person',
       name: 'Châu Hồ Sơ Cũ',
-      phone: '0911222333',
+      phone: '0900000003',
     });
     await exec<Deal>(o, 'crm.deal.create', {
       partyId: personAlias.partyId,
