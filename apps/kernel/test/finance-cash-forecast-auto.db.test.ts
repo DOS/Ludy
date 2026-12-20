@@ -298,12 +298,12 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
       await c.query(
         `INSERT INTO ludy_finance.purchase_document
           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, due_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1, $2, $3, 'C26TAA', 'S-OD1', '2026-09-01', '2026-10-01', 'VND', '10000000', '0', '10000000', 'sale', $4)`,
+         VALUES ($1, $2, $3, 'C26TAA', 'S-OD1', '2026-09-02', '2026-10-01', 'VND', '10000000', '0', '10000000', 'sale', $4)`,
         [orgA.orgId, saleDocId, custId, orgA.entity],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2026-09-01', 'Bán chịu quá hạn', 'finance.purchase_document', $3, $4)`,
+         VALUES ($1, $2, '2026-09-02', 'Bán chịu quá hạn', 'finance.purchase_document', $3, $4)`,
         [orgA.orgId, saleEntryId, saleDocId, orgA.entity],
       );
       await c.query(

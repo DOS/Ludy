@@ -302,6 +302,7 @@ export interface PayrollLedgerRow {
 export interface PayrollBaseline {
   baselinePeriod: string | null;
   payDayOfMonth: number;
+  insurancePayDayOfMonth: number;
   monthlyNetPay: string;
   monthlyStatutoryInsurance: string;
   monthlyTotal: string;
@@ -324,13 +325,14 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
     accruedWages: DecimalValue;
     accruedInsurance: DecimalValue;
     latestWagesPayDay: number;
+    latestInsurancePayDay: number;
   }
 
   const byMonth = new Map<string, MonthBucket>();
   const bucketOf = (period: string): MonthBucket => {
     let b = byMonth.get(period);
     if (!b) {
-      b = { settledWages: ZERO, settledInsurance: ZERO, accruedWages: ZERO, accruedInsurance: ZERO, latestWagesPayDay: 0 };
+      b = { settledWages: ZERO, settledInsurance: ZERO, accruedWages: ZERO, accruedInsurance: ZERO, latestWagesPayDay: 0, latestInsurancePayDay: 0 };
       byMonth.set(period, b);
     }
     return b;
@@ -349,6 +351,7 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
       const id = new Decimal(row.insuranceDebit);
       if (id.greaterThan(0)) {
         b.settledInsurance = b.settledInsurance.plus(id);
+        if (day > b.latestInsurancePayDay) b.latestInsurancePayDay = day;
       }
     } else {
       b.accruedWages = b.accruedWages.plus(new Decimal(row.wagesNetCredit));
@@ -396,18 +399,30 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
         chosen = priorPeriod;
       }
     }
+    const latestSettledInsuranceBucket = (periods: readonly string[]): MonthBucket | null => {
+      for (const p of periods) {
+        const mb = byMonth.get(p);
+        if (mb && mb.settledInsurance.greaterThan(0)) return mb;
+      }
+      return null;
+    };
     const b = byMonth.get(chosen) as MonthBucket;
     const insPool = currentPeriod && chosen < currentPeriod ? completedPeriodsDesc : candidateOrder;
-    const fallbackIns = latestSettledInsurance(insPool);
+    const fallbackInsBucket = latestSettledInsuranceBucket(insPool);
+    const fallbackIns = fallbackInsBucket ? fallbackInsBucket.settledInsurance : ZERO;
     const insurance = b.settledInsurance.greaterThan(0)
       ? b.settledInsurance
       : fallbackIns.greaterThan(0)
         ? fallbackIns
         : Decimal.max(b.accruedInsurance, ZERO);
+    const payDay = b.latestWagesPayDay >= 1 && b.latestWagesPayDay <= 31 ? b.latestWagesPayDay : 31;
+    const insDaySource = b.settledInsurance.greaterThan(0) ? b.latestInsurancePayDay : (fallbackInsBucket?.latestInsurancePayDay ?? 0);
+    const insurancePayDay = insDaySource >= 1 && insDaySource <= 31 ? insDaySource : payDay;
     const total = b.settledWages.plus(insurance);
     return {
       baselinePeriod: chosen,
-      payDayOfMonth: b.latestWagesPayDay >= 1 && b.latestWagesPayDay <= 31 ? b.latestWagesPayDay : 31,
+      payDayOfMonth: payDay,
+      insurancePayDayOfMonth: insurancePayDay,
       monthlyNetPay: canonical(b.settledWages),
       monthlyStatutoryInsurance: canonical(insurance),
       monthlyTotal: canonical(total),
@@ -426,6 +441,7 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
       return {
         baselinePeriod: p,
         payDayOfMonth: 31,
+        insurancePayDayOfMonth: 31,
         monthlyNetPay: canonical(b.accruedWages),
         monthlyStatutoryInsurance: canonical(insurance),
         monthlyTotal: canonical(total),
@@ -438,6 +454,7 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[], today?:
   return {
     baselinePeriod: null,
     payDayOfMonth: 31,
+    insurancePayDayOfMonth: 31,
     monthlyNetPay: '0',
     monthlyStatutoryInsurance: '0',
     monthlyTotal: '0',
@@ -500,19 +517,24 @@ export function projectPayrollEstimate(
   const occurrences: CashForecastPayrollOccurrence[] = [];
 
   for (const period of months) {
-    const dueDate = clampDayToMonth(period, baseline.payDayOfMonth);
-    if (dueDate < today || dueDate > last) continue;
     if (recurringPayrollPeriods.has(period)) continue;
+
+    const wagesDueDate = clampDayToMonth(period, baseline.payDayOfMonth);
+    const insuranceDueDate = clampDayToMonth(period, baseline.insurancePayDayOfMonth);
+    const wagesInWindow = wagesDueDate >= today && wagesDueDate <= last;
+    const insuranceInWindow = insuranceDueDate >= today && insuranceDueDate <= last;
+    if (!wagesInWindow && !insuranceInWindow) continue;
 
     const settledWages = new Decimal(baseline.settledWagesByPeriod.get(period) ?? '0');
     const settledInsurance = new Decimal(baseline.settledInsuranceByPeriod.get(period) ?? '0');
     const manualWages = manualPayrollByPeriod.get(period) ?? ZERO;
     const manualInsurance = manualInsuranceByPeriod.get(period) ?? ZERO;
-    const netPay = Decimal.max(ZERO, baseNetPay.minus(settledWages).minus(manualWages));
-    const insurance = Decimal.max(ZERO, baseInsurance.minus(settledInsurance).minus(manualInsurance));
+    const netPay = wagesInWindow ? Decimal.max(ZERO, baseNetPay.minus(settledWages).minus(manualWages)) : ZERO;
+    const insurance = insuranceInWindow ? Decimal.max(ZERO, baseInsurance.minus(settledInsurance).minus(manualInsurance)) : ZERO;
     const total = netPay.plus(insurance);
     if (total.lessThanOrEqualTo(0)) continue;
 
+    const dueDate = wagesInWindow && netPay.greaterThan(0) ? wagesDueDate : insuranceInWindow ? insuranceDueDate : wagesDueDate;
     occurrences.push({
       period,
       dueDate,

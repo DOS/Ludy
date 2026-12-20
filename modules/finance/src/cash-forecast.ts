@@ -28,7 +28,7 @@ import type { VatFilingPeriod } from '@ludy/kernel-contract';
 import { taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { booksOn } from './books.ts';
+import { booksFromRows, entityBooksRows } from './books.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import {
   allocatePayable,
@@ -158,8 +158,8 @@ async function loadRecurringDedupSignals(
   const templateIds = templates.map((t) => t.id);
   const firstMonthStart = `${today.slice(0, 7)}-01`;
 
-  const generated = await sql<{ template_id: string; period_ym: string }>`
-    SELECT g.template_id, g.period_ym
+  const generated = await sql<{ template_id: string; period_ym: string; proposal_id: string }>`
+    SELECT g.template_id, g.period_ym, g.proposal_id
     FROM ludy_finance.recurring_expense_generation g
     INNER JOIN ludy_kernel.proposal pr
       ON pr.org_id = g.org_id AND pr.id = g.proposal_id
@@ -181,8 +181,10 @@ async function loadRecurringDedupSignals(
 
   if (generated.rows.length > DEDUP_ROWS_MAX) hitLimit = true;
   const postedTemplatePeriods = new Set<string>();
+  const generatedProposalIds: string[] = [];
   for (const row of generated.rows.slice(0, DEDUP_ROWS_MAX)) {
     postedTemplatePeriods.add(`${row.template_id}:${row.period_ym}`);
+    generatedProposalIds.push(row.proposal_id);
   }
 
   const partyIds = [...new Set(templates.map((t) => t.partyId).filter((id): id is string => id !== null))];
@@ -196,6 +198,7 @@ async function loadRecurringDedupSignals(
           AND v.legal_entity_id = ${entity}
           AND v.voucher_type IN ('cash_payment', 'bank_debit')
           AND v.party_id = ANY(${partyIds}::uuid[])
+          AND (v.proposal_id IS NULL OR NOT (v.proposal_id = ANY(${generatedProposalIds}::uuid[])))
           AND v.voucher_date >= ${firstMonthStart}::date
           AND v.voucher_date <= ${today}::date
           AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
@@ -220,7 +223,7 @@ async function loadRecurringDedupSignals(
     for (const r of docs.rows.slice(0, DEDUP_ROWS_MAX)) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
   }
 
-  // Account-level voucher dedup excludes vouchers already matched by party_id above so one voucher cannot suppress two distinct templates.
+  // Account-level voucher dedup excludes vouchers already matched by recurring generation or party_id above so one voucher cannot suppress two distinct templates.
   const expenseAccounts = [...new Set(templates.map((t) => t.expenseAccount))];
   const accountVouchers = await sql<{ expense_account: string; period_ym: string; amount: string }>`
     SELECT jl.account_code AS expense_account, pg_catalog.to_char(je.entry_date, 'YYYY-MM') AS period_ym, jl.debit::text AS amount
@@ -236,6 +239,7 @@ async function loadRecurringDedupSignals(
       AND je.entry_date >= ${firstMonthStart}::date
       AND je.entry_date <= ${today}::date
       AND v.voucher_type IN ('cash_payment', 'bank_debit')
+      AND (v.proposal_id IS NULL OR NOT (v.proposal_id = ANY(${generatedProposalIds}::uuid[])))
       AND (v.party_id IS NULL OR NOT (v.party_id = ANY(${partyIds}::uuid[])))
       AND jl.account_code = ANY(${expenseAccounts}::text[])
       AND jl.debit > 0
@@ -259,67 +263,82 @@ async function loadRecurringDedupSignals(
   };
 }
 
-// Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and regime-aware statutory insurance accounts, zero dependency on ludy_hr, #10610).
+// Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and per-entry-date regime-aware statutory insurance accounts, zero dependency on ludy_hr, #10610).
 // Under TT133, 3385 is unemployment insurance (BHTN) and 3386 is deposits received; under TT99/TT200, 3386 is BHTN and 3385 is equitization payables.
 async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: string): Promise<{ rows: PayrollLedgerRow[]; truncated: boolean }> {
   const lookback = addDays(today, -PAYROLL_LOOKBACK_DAYS);
-  const books = await booksOn(ctx, entity, today);
-  const unemploymentPrefix = books.regime === 'tt133' ? '3385%' : '3386%';
-  const { rows } = await sql<{
-    entry_date: string;
-    is_cash_settlement: boolean;
-    wages_debit: string;
-    wages_net_credit: string;
-    insurance_debit: string;
-    insurance_net_credit: string;
-  }>`
-    SELECT
-      pg_catalog.to_char(je.entry_date, 'YYYY-MM-DD') AS entry_date,
-      BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS is_cash_settlement,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS wages_debit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS wages_net_credit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' OR jl.account_code LIKE ${unemploymentPrefix} THEN jl.debit ELSE 0 END), 0)::text AS insurance_debit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' OR jl.account_code LIKE ${unemploymentPrefix} THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS insurance_net_credit
-    FROM ludy_finance.journal_entry je
-    INNER JOIN ludy_finance.journal_line jl
-      ON jl.org_id = je.org_id AND jl.entry_id = je.id AND jl.legal_entity_id = je.legal_entity_id
-    WHERE je.org_id = ${ctx.orgId}
-      AND je.legal_entity_id = ${entity}
-      AND je.reverses_entry_id IS NULL
-      AND je.entry_date >= ${lookback}::date
-      AND je.entry_date <= ${today}::date
-      AND NOT EXISTS (
-        SELECT 1 FROM ludy_finance.journal_entry r
-        WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
-      )
-      AND EXISTS (
-        SELECT 1 FROM ludy_finance.journal_line p
-        WHERE p.org_id = je.org_id
-          AND p.entry_id = je.id
-          AND p.legal_entity_id = je.legal_entity_id
-          AND (
-            p.account_code LIKE '334%'
-            OR p.account_code LIKE '3382%'
-            OR p.account_code LIKE '3383%'
-            OR p.account_code LIKE '3384%'
-            OR p.account_code LIKE ${unemploymentPrefix}
-          )
-      )
-    GROUP BY je.id, je.entry_date
-    ORDER BY je.entry_date DESC, je.id DESC
-    LIMIT ${PAYROLL_ROWS_MAX + 1}`.execute(ctx.trx);
+  const [booksRows, result] = await Promise.all([
+    entityBooksRows(ctx, entity),
+    sql<{
+      entry_date: string;
+      is_cash_settlement: boolean;
+      wages_debit: string;
+      wages_net_credit: string;
+      base_ins_debit: string;
+      base_ins_net_credit: string;
+      ins_3385_debit: string;
+      ins_3385_net_credit: string;
+      ins_3386_debit: string;
+      ins_3386_net_credit: string;
+    }>`
+      SELECT
+        pg_catalog.to_char(je.entry_date, 'YYYY-MM-DD') AS entry_date,
+        BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS is_cash_settlement,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS wages_debit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS wages_net_credit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' THEN jl.debit ELSE 0 END), 0)::text AS base_ins_debit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS base_ins_net_credit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '3385%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3385_debit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '3385%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3385_net_credit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3386_debit,
+        COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3386_net_credit
+      FROM ludy_finance.journal_entry je
+      INNER JOIN ludy_finance.journal_line jl
+        ON jl.org_id = je.org_id AND jl.entry_id = je.id AND jl.legal_entity_id = je.legal_entity_id
+      WHERE je.org_id = ${ctx.orgId}
+        AND je.legal_entity_id = ${entity}
+        AND je.reverses_entry_id IS NULL
+        AND je.entry_date >= ${lookback}::date
+        AND je.entry_date <= ${today}::date
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
+        )
+        AND EXISTS (
+          SELECT 1 FROM ludy_finance.journal_line p
+          WHERE p.org_id = je.org_id
+            AND p.entry_id = je.id
+            AND p.legal_entity_id = je.legal_entity_id
+            AND (
+              p.account_code LIKE '334%'
+              OR p.account_code LIKE '3382%'
+              OR p.account_code LIKE '3383%'
+              OR p.account_code LIKE '3384%'
+              OR p.account_code LIKE '3385%'
+              OR p.account_code LIKE '3386%'
+            )
+        )
+      GROUP BY je.id, je.entry_date
+      ORDER BY je.entry_date DESC, je.id DESC
+      LIMIT ${PAYROLL_ROWS_MAX + 1}`.execute(ctx.trx),
+  ]);
 
-  const isTruncated = rows.length > PAYROLL_ROWS_MAX;
+  const isTruncated = result.rows.length > PAYROLL_ROWS_MAX;
   return {
     truncated: isTruncated,
-    rows: rows.slice(0, PAYROLL_ROWS_MAX).map((r) => ({
-      entryDate: r.entry_date,
-      isCashSettlement: Boolean(r.is_cash_settlement),
-      wagesDebit: r.wages_debit,
-      wagesNetCredit: r.wages_net_credit,
-      insuranceDebit: r.insurance_debit,
-      insuranceNetCredit: r.insurance_net_credit,
-    })),
+    rows: result.rows.slice(0, PAYROLL_ROWS_MAX).map((r) => {
+      const isTt133 = booksFromRows(booksRows, r.entry_date).regime === 'tt133';
+      const insuranceDebit = new Decimal(r.base_ins_debit).plus(isTt133 ? r.ins_3385_debit : r.ins_3386_debit).toFixed();
+      const insuranceNetCredit = new Decimal(r.base_ins_net_credit).plus(isTt133 ? r.ins_3385_net_credit : r.ins_3386_net_credit).toFixed();
+      return {
+        entryDate: r.entry_date,
+        isCashSettlement: Boolean(r.is_cash_settlement),
+        wagesDebit: r.wages_debit,
+        wagesNetCredit: r.wages_net_credit,
+        insuranceDebit,
+        insuranceNetCredit,
+      };
+    }),
   };
 }
 

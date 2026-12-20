@@ -340,6 +340,40 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
     expect(growthBaseline.baselinePeriod).toBe('2026-09');
     expect(growthBaseline.monthlyNetPay).toBe('55000000');
   });
+
+  it('preserves unpaid statutory insurance due later in the month after wage pay day has passed', () => {
+    const rows: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-09-25',
+        isCashSettlement: true,
+        wagesDebit: '40000000',
+        wagesNetCredit: '-40000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '0',
+      },
+      {
+        entryDate: '2026-09-30',
+        isCashSettlement: true,
+        wagesDebit: '0',
+        wagesNetCredit: '0',
+        insuranceDebit: '10000000',
+        insuranceNetCredit: '-10000000',
+      },
+      // Current month (2026-10): wages paid on Oct 25, today is Oct 27, insurance still unpaid and due Oct 30.
+      {
+        entryDate: '2026-10-25',
+        isCashSettlement: true,
+        wagesDebit: '40000000',
+        wagesNetCredit: '-40000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '0',
+      },
+    ];
+    const est = projectPayrollEstimate(rows, '2026-10-27', [], [], 10);
+    expect(est.occurrences).toEqual([
+      { period: '2026-10', dueDate: '2026-10-30', netPayAmount: '0', statutoryInsuranceAmount: '10000000', totalAmount: '10000000', source: 'payroll_estimate' },
+    ]);
+  });
 });
 
 describe('buildCashForecast auto-population & 30-day cashDipAlert (#10610)', () => {
