@@ -157,6 +157,11 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   const [rowBusyKey, setRowBusyKey] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+  const [knownMeta, setKnownMeta] = useState<{
+    homeLocationId: string | null;
+    workLocations: HrSelfStaffExpenseListResult['workLocations'];
+    policies: HrSelfStaffExpenseListResult['policies'];
+  } | null>(null);
 
   const mountedRef = useRef(true);
   const activeBytesRef = useRef<Uint8Array | null>(null);
@@ -292,6 +297,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
       });
       activeBytesRef.current = null;
       setStatusFilter('all');
+      setKnownMeta(null);
       setFormError(null);
       setFormSuccess(null);
       resetFullForm('', true);
@@ -308,6 +314,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
         });
         activeBytesRef.current = null;
         if (mountedRef.current) {
+          setKnownMeta(null);
           resetFullForm('', true);
         }
       }
@@ -349,6 +356,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
           },
         );
         activeBytesRef.current = null;
+        setKnownMeta(null);
         clearTransientUiState();
         onScopeRevoked?.(outcome.reason);
         return;
@@ -359,9 +367,17 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   );
 
   const listQuery = useQuery<HrSelfStaffExpenseListResult, QueryError>({
-    queryKey: hrSelfStaffExpensesQueryKey(serverUrl, orgSlug, userId),
+    queryKey: hrSelfStaffExpensesQueryKey(
+      serverUrl,
+      orgSlug,
+      userId,
+      statusFilter === 'all' ? '' : statusFilter,
+    ),
     queryFn: async ({ signal }) => {
-      const outcome = await loadHrSelfStaffExpenses(actionDeps, { limit: 100 });
+      const outcome = await loadHrSelfStaffExpenses(actionDeps, {
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        limit: 100,
+      });
       if (signal.aborted || !isTenantScopeCurrent()) {
         throw new Error('stale-session');
       }
@@ -397,11 +413,22 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   }, [refreshSignal, isActive, isReadOnly, refetchList]);
 
   const data = listQuery.data ?? null;
-  const workLocations = data?.workLocations ?? [];
+
+  useEffect(() => {
+    if (!data) return;
+    setKnownMeta({
+      homeLocationId: data.homeLocationId,
+      workLocations: data.workLocations,
+      policies: data.policies,
+    });
+  }, [data]);
+
+  const effectiveMeta = data ?? knownMeta;
+  const workLocations = effectiveMeta?.workLocations ?? [];
   const showBranchPicker = shouldShowBranchPicker(workLocations);
   const canPickAnyBranch = canOwnerSettleStaffExpense(role);
   const showBranchSelector = showBranchPicker && canPickAnyBranch;
-  const defaultBranchId = data?.homeLocationId ?? '';
+  const defaultBranchId = effectiveMeta?.homeLocationId ?? '';
 
   // Owners/admins can pick any active branch or org-wide; non-admin members are scoped by the
   // kernel to their active home work location so we resolve policy against defaultBranchId and
@@ -431,11 +458,11 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
   const effectivePolicy = useMemo(
     () =>
       resolveEffectivePolicyForClaim(
-        data?.policies,
+        effectiveMeta?.policies,
         category,
         effectiveWorkLocationId || null,
       ),
-    [data?.policies, category, effectiveWorkLocationId],
+    [effectiveMeta?.policies, category, effectiveWorkLocationId],
   );
 
   const vatThresholdVnd =
@@ -472,11 +499,7 @@ export function HrStaffExpenseSection(props: HrStaffExpenseSectionProps) {
     setDupAcknowledged(false);
   }, [currentDupTupleKey]);
 
-  const visibleItems = useMemo(() => {
-    const items = data?.items ?? [];
-    if (statusFilter === 'all') return items;
-    return items.filter((item) => item.status === statusFilter);
-  }, [data?.items, statusFilter]);
+  const visibleItems = data?.items ?? [];
 
   async function handleScanReceipt(source: 'camera' | 'library') {
     if (ocrScanning || busyMode !== null || isReadOnly || employeeEnded) return;

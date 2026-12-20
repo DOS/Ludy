@@ -692,7 +692,9 @@ export function buildSelfStaffExpenseUpdateDraftInput(
   const description = cleanOptionalText(params.description, HR_STAFF_EXPENSE_DESCRIPTION_MAX);
   if (!description.ok) return { ok: false, reason: 'invalid-description' };
 
-  const workLocationId = params.workLocationId?.trim() || null;
+  const hasWorkLocationUpdate = params.workLocationId !== undefined;
+  const workLocationId =
+    params.workLocationId === null ? null : params.workLocationId?.trim() || null;
   const receipt = params.receipt === null ? null : (sanitizeReceiptMeta(params.receipt) ?? null);
 
   return {
@@ -702,7 +704,7 @@ export function buildSelfStaffExpenseUpdateDraftInput(
       category: params.category,
       expenseOn,
       amount: amount.value,
-      workLocationId,
+      ...(hasWorkLocationUpdate ? { workLocationId } : {}),
       vendorName: vendor.value ?? null,
       invoiceNumber: invoice.value ?? null,
       hasVatInvoice: params.hasVatInvoice,
@@ -820,14 +822,12 @@ export function buildStaffExpenseSettleVoucherInput(
  */
 export function buildDeterministicStaffExpenseChecks(
   claims: readonly HrStaffExpenseView[],
-  softCapAlertCount = 0,
+  softCapAlertCount?: number,
 ): HrStaffExpenseDeterministicCheck[] {
   const activeClaims = claims.filter((c) => c.status !== 'cancelled' && c.status !== 'rejected');
   const duplicateCount = activeClaims.filter((c) => c.duplicateWarning).length;
   const missingVatCount = activeClaims.filter((c) => c.missingVatInvoiceWarning).length;
-  const safeSoftCapCount = Math.max(0, Math.trunc(softCapAlertCount));
-
-  return [
+  const checks: HrStaffExpenseDeterministicCheck[] = [
     {
       code: 'duplicate_receipt',
       severity: duplicateCount > 0 ? 'warn' : 'info',
@@ -842,7 +842,10 @@ export function buildDeterministicStaffExpenseChecks(
           ? `${duplicateCount} claim(s) flagged with duplicate receipt or invoice warnings.`
           : 'No duplicate receipt warnings detected.',
     },
-    {
+  ];
+  if (typeof softCapAlertCount === 'number' && Number.isFinite(softCapAlertCount)) {
+    const safeSoftCapCount = Math.max(0, Math.trunc(softCapAlertCount));
+    checks.push({
       code: 'monthly_soft_cap_alert',
       severity: safeSoftCapCount > 0 ? 'warn' : 'info',
       count: safeSoftCapCount,
@@ -855,22 +858,23 @@ export function buildDeterministicStaffExpenseChecks(
         safeSoftCapCount > 0
           ? `${safeSoftCapCount} category or branch soft-cap alert(s) triggered.`
           : 'No monthly soft-cap alerts triggered.',
-    },
-    {
-      code: 'missing_vat_invoice',
-      severity: missingVatCount > 0 ? 'warn' : 'info',
-      count: missingVatCount,
-      llmCost: 0,
-      summaryVi:
-        missingVatCount > 0
-          ? `Có ${missingVatCount} khoản chi vượt ngưỡng chưa đánh dấu hóa đơn VAT.`
-          : 'Tất cả khoản chi trên ngưỡng đã có hóa đơn VAT.',
-      summaryEn:
-        missingVatCount > 0
-          ? `${missingVatCount} claim(s) above threshold are missing a VAT invoice.`
-          : 'No missing VAT invoice warnings.',
-    },
-  ];
+    });
+  }
+  checks.push({
+    code: 'missing_vat_invoice',
+    severity: missingVatCount > 0 ? 'warn' : 'info',
+    count: missingVatCount,
+    llmCost: 0,
+    summaryVi:
+      missingVatCount > 0
+        ? `Có ${missingVatCount} khoản chi vượt ngưỡng chưa đánh dấu hóa đơn VAT.`
+        : 'Tất cả khoản chi trên ngưỡng đã có hóa đơn VAT.',
+    summaryEn:
+      missingVatCount > 0
+        ? `${missingVatCount} claim(s) above threshold are missing a VAT invoice.`
+        : 'No missing VAT invoice warnings.',
+  });
+  return checks;
 }
 
 /**

@@ -741,6 +741,10 @@ describe('Ly deterministic badges and 100% AI-off fallback', () => {
     expect(checks[1]?.count).toBe(1);
     expect(checks[2]?.count).toBe(1);
 
+    // Without server soft-cap evaluation, omit monthly_soft_cap_alert rather than reporting 0
+    const localChecks = buildDeterministicStaffExpenseChecks(claims);
+    expect(localChecks.map((c) => c.code)).toEqual(['duplicate_receipt', 'missing_vat_invoice']);
+
     const briefVi = buildDeterministicStaffExpenseBrief({
       legalEntityId: LEGAL_ENTITY_ID,
       month: '2026-12',
@@ -827,6 +831,39 @@ describe('Ly deterministic badges and 100% AI-off fallback', () => {
     expect(ctrlReceipt.ok).toBe(true);
     if (ctrlReceipt.ok) {
       expect(ctrlReceipt.payload.receipt?.filename).toBe('bill.jpg');
+    }
+
+    // updateDraft omits workLocationId when undefined so non-admin member drafts keep existing branch
+    const memberDraftUpdate = buildSelfStaffExpenseUpdateDraftInput(
+      {
+        claimId: CLAIM_ID,
+        category: 'transport_grab',
+        expenseOn: '2026-12-20',
+        amount: '100000',
+        hasVatInvoice: false,
+      },
+      'vi',
+    );
+    expect(memberDraftUpdate.ok).toBe(true);
+    if (memberDraftUpdate.ok) {
+      expect('workLocationId' in memberDraftUpdate.payload).toBe(false);
+    }
+
+    // updateDraft preserves explicit null when owner/admin selects org-wide
+    const ownerOrgDraftUpdate = buildSelfStaffExpenseUpdateDraftInput(
+      {
+        claimId: CLAIM_ID,
+        category: 'transport_grab',
+        expenseOn: '2026-12-20',
+        amount: '100000',
+        workLocationId: null,
+        hasVatInvoice: false,
+      },
+      'vi',
+    );
+    expect(ownerOrgDraftUpdate.ok).toBe(true);
+    if (ownerOrgDraftUpdate.ok) {
+      expect(ownerOrgDraftUpdate.payload.workLocationId).toBeNull();
     }
   });
 });
