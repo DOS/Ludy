@@ -2066,7 +2066,16 @@ export const EMAIL_SENDER_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] a
 export type EmailSenderDomainStatus = (typeof EMAIL_SENDER_DOMAIN_STATUSES)[number];
 export const EMAIL_SENDER_DOMAIN_CHECK_ERRORS = ['dns_unavailable'] as const;
 export type EmailSenderDomainCheckError = (typeof EMAIL_SENDER_DOMAIN_CHECK_ERRORS)[number];
-export type EmailSenderDomainTable = Refine<G.EmailSenderDomainTable, { status: Generated<EmailSenderDomainStatus>; check_error: EmailSenderDomainCheckError | null }>;
+export const EMAIL_DMARC_POLICIES = ['none', 'quarantine', 'reject'] as const;
+export type EmailDmarcPolicy = (typeof EMAIL_DMARC_POLICIES)[number];
+export type EmailSenderDomainTable = Refine<
+  G.EmailSenderDomainTable,
+  {
+    status: Generated<EmailSenderDomainStatus>;
+    check_error: EmailSenderDomainCheckError | null;
+    dmarc_policy: EmailDmarcPolicy | null;
+  }
+>;
 // The email module (#542, email plan 3.6 and 3.12): topics, append-only consent events, derived subscriptions, and hosted signup forms.
 export const EMAIL_CONSENT_ACTIONS = ['opt_in', 'confirm', 'opt_out'] as const;
 export type EmailConsentAction = (typeof EMAIL_CONSENT_ACTIONS)[number];
@@ -2197,7 +2206,10 @@ export type EmailCampaignRecipientTable = Refine<
 >;
 export type EmailMarketingSettingTable = Refine<
   G.EmailMarketingSettingTable,
-  { guard_pause_reason: EmailGuardPauseReason | null }
+  {
+    guard_pause_reason: EmailGuardPauseReason | null;
+    api_guard_pause_reason: ColumnType<EmailGuardPauseReason | null, EmailGuardPauseReason | null, G.NotGranted>;
+  }
 >;
 export type AdsAdInvoiceTable = Refine<G.AdsAdInvoiceTable, { invoice_type: Generated<AdInvoiceType> }>;
 export type AdsAdSpendDayTable = Refine<G.AdsAdSpendDayTable, { level: ColumnType<(typeof AD_LEVELS)[number], (typeof AD_LEVELS)[number], never> }>;

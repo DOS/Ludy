@@ -115,6 +115,15 @@ export async function processMailEvent(deps: { runtime: Runtime; workerDb: Db },
         { actor: { type: 'system', component: 'kernel.mail' }, orgId: mail.org_id },
       )
       .catch((error: unknown) => console.error(`[email.webhook] enqueue_mail_event ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
+    if (job.kind === 'bounce_hard' || job.kind === 'complaint') {
+      await deps.runtime
+        .execute(
+          'email.api_guard.evaluate',
+          { messageId: mail.message_id, kind: job.kind },
+          { actor: { type: 'system', component: 'kernel.mail' }, orgId: mail.org_id },
+        )
+        .catch((error: unknown) => console.error(`[email.api_guard] evaluate ${mail.message_id.slice(0, 8)}: ${error instanceof Error ? error.message : String(error)}`));
+    }
   }
   if (
     deps.runtime.installed('hr') &&

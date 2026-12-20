@@ -15,6 +15,14 @@ export const zEmailUtmParam = z
 
 export const EMAIL_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
 export type EmailDomainStatus = (typeof EMAIL_DOMAIN_STATUSES)[number];
+export const EMAIL_DMARC_POLICIES = ['none', 'quarantine', 'reject'] as const;
+export type EmailDmarcPolicy = (typeof EMAIL_DMARC_POLICIES)[number];
+export const EMAIL_DMARC_DISPLAY_POLICIES = ['none', 'quarantine', 'reject', 'missing'] as const;
+export type EmailDmarcDisplayPolicy = (typeof EMAIL_DMARC_DISPLAY_POLICIES)[number];
+export const EMAIL_DELIVERABILITY_STATUSES = ['healthy', 'warning', 'paused'] as const;
+export type EmailDeliverabilityStatus = (typeof EMAIL_DELIVERABILITY_STATUSES)[number];
+export const EMAIL_MAIL_PROVIDERS = ['ses', 'resend', 'smtp', 'log'] as const;
+export type EmailMailProvider = (typeof EMAIL_MAIL_PROVIDERS)[number];
 export const EMAIL_RECORD_PURPOSES = ['verify', 'spf', 'dkim', 'dmarc'] as const;
 export type EmailRecordPurpose = (typeof EMAIL_RECORD_PURPOSES)[number];
 export const EMAIL_STREAMS = ['system', 'transactional', 'marketing'] as const;
@@ -136,6 +144,7 @@ export const zEmailSenderDomainRecordCheck = z.strictObject({
   spfOk: z.boolean(),
   dkimOk: z.boolean(),
   dmarcPresent: z.boolean(),
+  dmarcPolicy: z.enum(EMAIL_DMARC_POLICIES).nullable().optional(),
   unavailable: z.boolean(),
   txtChecked: z.boolean().optional(),
   spfChecked: z.boolean().optional(),
@@ -156,6 +165,8 @@ export const zEmailSenderDomain = z.strictObject({
   id: zId,
   domain: z.string(),
   status: z.enum(EMAIL_DOMAIN_STATUSES),
+  isDefault: z.boolean(),
+  dmarcPolicy: z.enum(EMAIL_DMARC_POLICIES).nullable(),
   records: z.array(zEmailDnsRecord),
   // The records the last check could not read because the resolver did not answer: the status was kept.
   checkError: z.enum(['dns_unavailable']).nullable(),
@@ -2694,5 +2705,86 @@ export const zEmailSequenceFunnelAiSummaryResult = z.strictObject({
   tainted: z.literal(true),
 });
 export type EmailSequenceFunnelAiSummaryResult = z.infer<typeof zEmailSequenceFunnelAiSummaryResult>;
+
+// Email Huong 2 Slice 2 (#10875): External API 7-day deliverability guard & unified deliverability health dashboard.
+export const zEmailApiGuardEvaluateInput = z.strictObject({
+  messageId: zId,
+  kind: z.enum(['bounce_hard', 'complaint']),
+});
+export type EmailApiGuardEvaluateInput = z.infer<typeof zEmailApiGuardEvaluateInput>;
+
+export const zEmailApiGuardEvaluateResult = z.strictObject({
+  evaluated: z.boolean(),
+  paused: z.boolean(),
+  newlyPaused: z.boolean(),
+  reason: z.enum(EMAIL_GUARD_PAUSE_REASONS).nullable(),
+});
+export type EmailApiGuardEvaluateResult = z.infer<typeof zEmailApiGuardEvaluateResult>;
+
+export const zEmailApiGuardResumeCall = z.strictObject({
+  idempotencyKey: zId,
+});
+export type EmailApiGuardResumeCall = z.infer<typeof zEmailApiGuardResumeCall>;
+
+export const zEmailApiGuardResumeInput = z.strictObject({});
+export type EmailApiGuardResumeInput = z.infer<typeof zEmailApiGuardResumeInput>;
+
+export const zEmailApiGuardResumeResult = z.strictObject({
+  resumed: z.boolean(),
+  resumedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EmailApiGuardResumeResult = z.infer<typeof zEmailApiGuardResumeResult>;
+
+export const zEmailDeliverabilityStreamHealth = z.strictObject({
+  status: z.enum(EMAIL_DELIVERABILITY_STATUSES),
+  windowStart: z.iso.datetime({ offset: true }),
+  sent: z.number().int().min(0),
+  delivered: z.number().int().min(0),
+  hardBounced: z.number().int().min(0),
+  softBounced: z.number().int().min(0),
+  complained: z.number().int().min(0),
+  hardBounceRate: z.number().min(0).max(1),
+  complaintRate: z.number().min(0).max(1),
+  pausedAt: z.iso.datetime({ offset: true }).nullable(),
+  pauseReason: z.enum(EMAIL_GUARD_PAUSE_REASONS).nullable(),
+  resumedAt: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EmailDeliverabilityStreamHealth = z.infer<typeof zEmailDeliverabilityStreamHealth>;
+
+export const zEmailDeliverabilityDomainItem = z.strictObject({
+  id: zId,
+  domain: z.string(),
+  status: z.enum(EMAIL_DOMAIN_STATUSES),
+  isDefault: z.boolean(),
+  effectiveDefault: z.boolean(),
+  spfOk: z.boolean().nullable(),
+  dkimOk: z.boolean().nullable(),
+  dmarcPresent: z.boolean().nullable(),
+  dmarcPolicy: z.enum(EMAIL_DMARC_DISPLAY_POLICIES),
+});
+export type EmailDeliverabilityDomainItem = z.infer<typeof zEmailDeliverabilityDomainItem>;
+
+export const zEmailDeliverabilityHealth = z.strictObject({
+  marketing: zEmailDeliverabilityStreamHealth,
+  apiV1: zEmailDeliverabilityStreamHealth,
+  quotas: z.strictObject({
+    warmupDailyCap: z.number().int().min(0),
+    maxDailyCap: z.number().int().min(0),
+    marketingSentToday: z.number().int().min(0),
+    marketingSentMonth: z.number().int().min(0),
+    monthlySendCap: z.number().int().positive().nullable(),
+    apiDailyCap: z.number().int().min(1),
+    apiSentToday: z.number().int().min(0),
+  }),
+  provider: z.strictObject({
+    mailProvider: z.enum(EMAIL_MAIL_PROVIDERS),
+    complaintsSupported: z.boolean(),
+    requireVerifiedDomain: z.boolean(),
+    spfInclude: z.string().nullable(),
+  }),
+  domains: z.array(zEmailDeliverabilityDomainItem),
+});
+export type EmailDeliverabilityHealth = z.infer<typeof zEmailDeliverabilityHealth>;
+
 
 
