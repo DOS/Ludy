@@ -64,30 +64,153 @@ export type OpenActionsListEntry =
 
 export { normalizeOpenActionsSearchQuery };
 
-const CONTACT_VALUE_RE = /(?:\S+@\S+\.\S+|\+?\d[\d\s().-]{6,}\d)/;
+const CONTACT_EMAIL_RE = /[^\s@]+@[^\s@.]+\.[^\s@]+/;
+const CONTACT_URL_RE = /(?:https?:\/\/|\b(?:www\.|mailto:|tel:))/i;
+const FORMAT_CHAR_RE = /\p{Cf}+/gu;
+const SINGLE_LINE_WS_RE = /[\p{Cc}\p{Zl}\p{Zp}\u2028\u2029\s]+/gu;
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2})(?::?(\d{2}))?)?$/;
 
-function safeTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+function isObjectRow(value: unknown): value is OpenActionItemRow {
+  return value !== null && typeof value === 'object';
+}
+
+function hasNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function scrubSurrogates(text: string): string {
+  let out = '';
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      out += text.slice(start, i);
+      start = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += text.slice(start, i);
+      start = i + 1;
+    }
+  }
+  if (start === 0) return text;
+  return out + text.slice(start);
 }
 
 function flattenSingleLine(value: unknown): string {
-  const raw = safeTrimmedString(value);
-  if (raw === '') return '';
-  return raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim();
+  if (typeof value !== 'string') return '';
+  const wellFormed = scrubSurrogates(value);
+  if (wellFormed === '') return '';
+  return wellFormed
+    .replaceAll('\u0000', '')
+    .replace(FORMAT_CHAR_RE, '')
+    .replace(SINGLE_LINE_WS_RE, ' ')
+    .trim();
+}
+
+function normalizeIdentifier(value: unknown): string {
+  return flattenSingleLine(value).toLowerCase();
+}
+
+function hasPhoneNumber(text: string): boolean {
+  let digitCount = 0;
+  let inRun = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] ?? '';
+    if (ch >= '0' && ch <= '9') {
+      inRun = true;
+      digitCount += 1;
+      if (digitCount >= 7) return true;
+    } else if (inRun && (ch === ' ' || ch === '-' || ch === '.' || ch === '(' || ch === ')')) {
+      // Continue phone separator run
+    } else {
+      inRun = false;
+      digitCount = 0;
+    }
+  }
+  return false;
+}
+
+function containsContactOrUrl(text: string): boolean {
+  return CONTACT_EMAIL_RE.test(text) || CONTACT_URL_RE.test(text) || hasPhoneNumber(text);
 }
 
 function cleanChecklistOwner(value: unknown): string | null {
   const text = flattenSingleLine(value);
-  if (text === '' || CONTACT_VALUE_RE.test(text)) return null;
+  if (text === '') return null;
+  const nfkc = flattenSingleLine(text.normalize('NFKC'));
+  if (nfkc === '' || containsContactOrUrl(text) || containsContactOrUrl(nfkc)) return null;
   return text;
+}
+
+function isValidCalendarYmd(value: string): boolean {
+  const match = YMD_RE.exec(value);
+  if (!match?.[1] || !match[2] || !match[3]) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  return (
+    Number.isFinite(probe.getTime()) &&
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+function isValidDateString(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed === '') return false;
+  if (YMD_RE.test(trimmed)) return isValidCalendarYmd(trimmed);
+  const iso = ISO_DATETIME_RE.exec(trimmed);
+  if (!iso?.[1] || !iso[2] || !iso[3]) return false;
+  if (!isValidCalendarYmd(iso[1])) return false;
+  const hour = Number(iso[2]);
+  const minute = Number(iso[3]);
+  const second = iso[4] !== undefined ? Number(iso[4]) : 0;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (iso[7] !== undefined) {
+    const offsetHour = Number(iso[7]);
+    const offsetMinute = iso[8] !== undefined ? Number(iso[8]) : 0;
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return Number.isFinite(new Date(trimmed).getTime());
+}
+
+function safeValidDateString(value: unknown): string {
+  if (!isValidDateString(value)) return '';
+  return value.trim();
+}
+
+function dedupeValidRows(rows: readonly OpenActionItemRow[]): OpenActionItemRow[] {
+  if (!Array.isArray(rows)) return [];
+  const seen = new Set<string>();
+  const out: OpenActionItemRow[] = [];
+  for (const row of rows) {
+    if (!isObjectRow(row)) continue;
+    const id = normalizeIdentifier(row.id);
+    if (id === '' || seen.has(id)) continue;
+    seen.add(id);
+    out.push(row);
+  }
+  return out;
 }
 
 /** Counts unique non-empty whitespace-delimited search tokens in a raw Open Actions query. */
 export function countOpenActionsSearchWords(raw: unknown): number {
-  if (typeof raw !== 'string') return 0;
-  const words = raw
-    .replaceAll('\u0000', '')
-    .trim()
+  const normalized = flattenSingleLine(normalizeOpenActionsSearchQuery(raw));
+  if (normalized === '') return 0;
+  const words = normalized
+    .normalize('NFC')
+    .toLowerCase()
     .split(/\s+/u)
     .filter((w) => w.length > 0);
   return new Set(words).size;
@@ -101,9 +224,9 @@ export function hasActiveOpenActionsQueryFilters(
     state.ownerScope !== 'all' ||
     state.overdueOnly ||
     normalizeOpenActionsSearchQuery(state.q).length > 0 ||
-    state.partyId !== null ||
-    state.dealId !== null ||
-    state.projectId !== null
+    hasNonEmptyString(state.partyId) ||
+    hasNonEmptyString(state.dealId) ||
+    hasNonEmptyString(state.projectId)
   );
 }
 
@@ -116,17 +239,29 @@ export function hasActiveOpenActionsFilters(state: OpenActionsFilterState): bool
 export function groupOpenActionsByMeeting(
   rows: readonly OpenActionItemRow[],
 ): OpenActionMeetingGroup[] {
+  if (!Array.isArray(rows)) return [];
   const groups = new Map<string, OpenActionMeetingGroup>();
   for (const row of rows) {
-    const existing = groups.get(row.meetingId);
+    if (!isObjectRow(row)) continue;
+    const meetingId = normalizeIdentifier(row.meetingId);
+    if (meetingId === '') continue;
+    const existing = groups.get(meetingId);
     if (existing) {
       existing.rows.push(row);
+      if (existing.meetingTitle === '') {
+        const candidateTitle = flattenSingleLine(row.meetingTitle);
+        if (candidateTitle !== '') existing.meetingTitle = candidateTitle;
+      }
+      if (existing.heldAt === '') {
+        const candidateHeldAt = safeValidDateString(row.heldAt);
+        if (candidateHeldAt !== '') existing.heldAt = candidateHeldAt;
+      }
     } else {
-      groups.set(row.meetingId, {
-        key: `meeting:${row.meetingId}`,
-        meetingId: row.meetingId,
-        meetingTitle: safeTrimmedString(row.meetingTitle),
-        heldAt: safeTrimmedString(row.heldAt),
+      groups.set(meetingId, {
+        key: `meeting:${meetingId}`,
+        meetingId,
+        meetingTitle: flattenSingleLine(row.meetingTitle),
+        heldAt: safeValidDateString(row.heldAt),
         rows: [row],
       });
     }
@@ -139,14 +274,22 @@ export function openActionOwnerMeta(
   row: Pick<OpenActionItemRow, 'whoUserId' | 'who' | 'assigneeSeat'>,
   unassignedLabel: string,
 ): { key: string; label: string; unassigned: boolean } {
-  const whoUserId = safeTrimmedString(row.whoUserId);
-  const spoken = safeTrimmedString(row.who);
-  const seat = safeTrimmedString(row.assigneeSeat);
+  const fallbackLabel = flattenSingleLine(unassignedLabel);
+  if (!row || typeof row !== 'object') {
+    return {
+      key: 'unassigned',
+      label: fallbackLabel,
+      unassigned: true,
+    };
+  }
+  const whoUserId = normalizeIdentifier(row.whoUserId);
+  const spoken = flattenSingleLine(row.who);
+  const seat = flattenSingleLine(row.assigneeSeat);
 
   if (whoUserId !== '') {
-    const label = spoken || seat || unassignedLabel;
+    const label = spoken || seat || fallbackLabel;
     return {
-      key: `user:${whoUserId.toLowerCase()}`,
+      key: `user:${whoUserId}`,
       label,
       unassigned: false,
     };
@@ -167,7 +310,7 @@ export function openActionOwnerMeta(
   }
   return {
     key: 'unassigned',
-    label: unassignedLabel,
+    label: fallbackLabel,
     unassigned: true,
   };
 }
@@ -177,12 +320,18 @@ export function groupOpenActionsByOwner(
   rows: readonly OpenActionItemRow[],
   unassignedLabel: string,
 ): OpenActionOwnerGroup[] {
+  if (!Array.isArray(rows)) return [];
+  const fallbackLabel = flattenSingleLine(unassignedLabel);
   const groups = new Map<string, OpenActionOwnerGroup>();
   for (const row of rows) {
-    const meta = openActionOwnerMeta(row, unassignedLabel);
+    if (!isObjectRow(row)) continue;
+    const meta = openActionOwnerMeta(row, fallbackLabel);
     const existing = groups.get(meta.key);
     if (existing) {
       existing.rows.push(row);
+      if (existing.label === fallbackLabel && !meta.unassigned && meta.label !== fallbackLabel) {
+        existing.label = meta.label;
+      }
     } else {
       groups.set(meta.key, {
         key: `owner:${meta.key}`,
@@ -205,13 +354,18 @@ export function buildOpenActionsFlatListItems(
   locale: Locale,
   unassignedLabel: string,
 ): OpenActionsListEntry[] {
+  const uniqueRows = dedupeValidRows(rows);
   if (groupBy === 'flat') {
-    return rows.map((row) => ({ kind: 'row', key: `row:${row.id}`, row }));
+    return uniqueRows.map((row) => ({
+      kind: 'row',
+      key: `row:${normalizeIdentifier(row.id)}`,
+      row,
+    }));
   }
 
   const out: OpenActionsListEntry[] = [];
   if (groupBy === 'meeting') {
-    const groups = groupOpenActionsByMeeting(rows);
+    const groups = groupOpenActionsByMeeting(uniqueRows);
     for (const group of groups) {
       out.push({
         kind: 'header',
@@ -222,13 +376,13 @@ export function buildOpenActionsFlatListItems(
         meetingId: group.meetingId,
       });
       for (const row of group.rows) {
-        out.push({ kind: 'row', key: `row:${row.id}`, row });
+        out.push({ kind: 'row', key: `row:${normalizeIdentifier(row.id)}`, row });
       }
     }
     return out;
   }
 
-  const groups = groupOpenActionsByOwner(rows, unassignedLabel);
+  const groups = groupOpenActionsByOwner(uniqueRows, unassignedLabel);
   for (const group of groups) {
     out.push({
       kind: 'header',
@@ -239,7 +393,7 @@ export function buildOpenActionsFlatListItems(
       meetingId: null,
     });
     for (const row of group.rows) {
-      out.push({ kind: 'row', key: `row:${row.id}`, row });
+      out.push({ kind: 'row', key: `row:${normalizeIdentifier(row.id)}`, row });
     }
   }
   return out;
@@ -248,12 +402,16 @@ export function buildOpenActionsFlatListItems(
 function formatChecklistRowLine(
   row: OpenActionItemRow,
   options: { locale: Locale; includeOwner: boolean; includeMeeting: boolean },
-): string {
+): string | null {
+  if (!isObjectRow(row)) return null;
   const isVi = options.locale === 'vi';
   const title = flattenSingleLine(row.title);
-  const due = row.whenDate
-    ? formatDateShort(row.whenDate, options.locale)
-    : flattenSingleLine(row.when);
+  if (title === '') return null;
+  const validWhenDate = safeValidDateString(row.whenDate);
+  const due =
+    validWhenDate !== ''
+      ? formatDateShort(validWhenDate, options.locale)
+      : flattenSingleLine(row.when);
   const owner =
     cleanChecklistOwner(row.assigneeSeat) ??
     cleanChecklistOwner(row.who) ??
@@ -278,6 +436,23 @@ function formatChecklistRowLine(
   return `- [ ] ${title}${suffix}`;
 }
 
+function filterChecklistCandidateRows(rows: readonly OpenActionItemRow[]): OpenActionItemRow[] {
+  if (!Array.isArray(rows)) return [];
+  const seenIds = new Set<string>();
+  const out: OpenActionItemRow[] = [];
+  for (const row of rows) {
+    if (!isObjectRow(row)) continue;
+    if (flattenSingleLine(row.title) === '') continue;
+    const id = normalizeIdentifier(row.id);
+    if (id !== '') {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
 /**
  * Formats strictly the currently visible RLS-authorized open action rows into a clean plain-text
  * checklist ready to paste into Zalo or team chat, respecting the active grouping mode.
@@ -287,64 +462,79 @@ export function formatOpenActionsChecklistForShare(input: {
   groupBy: OpenActionsGroupMode;
   locale: Locale;
 }): string | null {
-  if (!Array.isArray(input.rows) || input.rows.length === 0) return null;
+  if (!input || !Array.isArray(input.rows) || input.rows.length === 0) return null;
+  const candidates = filterChecklistCandidateRows(input.rows);
+  if (candidates.length === 0) return null;
+
   const isVi = input.locale === 'vi';
   const unassignedLabel = isVi ? 'Chưa giao' : 'Unassigned';
-  const out: string[] = [];
-  out.push(
-    isVi
-      ? `Danh sách việc mở (${input.rows.length})`
-      : `Open action items (${input.rows.length})`,
-  );
+  const bodyLines: string[] = [];
+  let emittedCount = 0;
 
   if (input.groupBy === 'flat') {
-    out.push('');
-    for (const row of input.rows) {
-      out.push(
-        formatChecklistRowLine(row, {
-          locale: input.locale,
-          includeOwner: true,
-          includeMeeting: true,
-        }),
-      );
-    }
-    return out.join('\n').trim();
-  }
-
-  if (input.groupBy === 'meeting') {
-    const groups = groupOpenActionsByMeeting(input.rows);
-    for (const group of groups) {
-      const dateText = group.heldAt ? formatDateShort(group.heldAt, input.locale) : '';
-      const heading = dateText ? `${group.meetingTitle} (${dateText})` : group.meetingTitle;
-      out.push('');
-      out.push(heading);
-      for (const row of group.rows) {
-        out.push(
-          formatChecklistRowLine(row, {
-            locale: input.locale,
-            includeOwner: true,
-            includeMeeting: false,
-          }),
-        );
+    const flatLines: string[] = [];
+    for (const row of candidates) {
+      const line = formatChecklistRowLine(row, {
+        locale: input.locale,
+        includeOwner: true,
+        includeMeeting: true,
+      });
+      if (line !== null) {
+        flatLines.push(line);
       }
     }
-    return out.join('\n').trim();
-  }
-
-  const groups = groupOpenActionsByOwner(input.rows, unassignedLabel);
-  for (const group of groups) {
-    const safeLabel = cleanChecklistOwner(group.label) ?? unassignedLabel;
-    out.push('');
-    out.push(safeLabel);
-    for (const row of group.rows) {
-      out.push(
-        formatChecklistRowLine(row, {
+    if (flatLines.length === 0) return null;
+    emittedCount = flatLines.length;
+    bodyLines.push('', ...flatLines);
+  } else if (input.groupBy === 'meeting') {
+    const groups = groupOpenActionsByMeeting(candidates);
+    for (const group of groups) {
+      const groupLines: string[] = [];
+      for (const row of group.rows) {
+        const line = formatChecklistRowLine(row, {
+          locale: input.locale,
+          includeOwner: true,
+          includeMeeting: false,
+        });
+        if (line !== null) {
+          groupLines.push(line);
+        }
+      }
+      if (groupLines.length === 0) continue;
+      const safeTitle = flattenSingleLine(group.meetingTitle);
+      const validHeldAt = safeValidDateString(group.heldAt);
+      const dateText = validHeldAt !== '' ? formatDateShort(validHeldAt, input.locale) : '';
+      const heading =
+        safeTitle && dateText
+          ? `${safeTitle} (${dateText})`
+          : safeTitle || dateText || (isVi ? 'Cuộc họp' : 'Meeting');
+      bodyLines.push('', heading, ...groupLines);
+      emittedCount += groupLines.length;
+    }
+  } else {
+    const groups = groupOpenActionsByOwner(candidates, unassignedLabel);
+    for (const group of groups) {
+      const groupLines: string[] = [];
+      for (const row of group.rows) {
+        const line = formatChecklistRowLine(row, {
           locale: input.locale,
           includeOwner: false,
           includeMeeting: true,
-        }),
-      );
+        });
+        if (line !== null) {
+          groupLines.push(line);
+        }
+      }
+      if (groupLines.length === 0) continue;
+      const safeLabel = cleanChecklistOwner(group.label) ?? unassignedLabel;
+      bodyLines.push('', safeLabel, ...groupLines);
+      emittedCount += groupLines.length;
     }
   }
-  return out.join('\n').trim();
+
+  if (emittedCount === 0) return null;
+  const header = isVi
+    ? `Danh sách việc mở (${emittedCount})`
+    : `Open action items (${emittedCount})`;
+  return [header, ...bodyLines].join('\n').trim();
 }
