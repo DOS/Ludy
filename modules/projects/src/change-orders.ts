@@ -774,37 +774,43 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
   target: projectTarget,
   handler: async (ctx, input): Promise<ProjectChangeOrderMutateResult> => {
     const userId = userOf(ctx.actor);
-    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    const project = await loadProject(ctx.trx, ctx.orgId, input.projectId, 'share');
     assertCanManage(ctx, project, userId);
     assertNotArchived(project);
 
-    const existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
-    if (existing.status === 'applied') {
-      throw new DomainError(
-        'CHANGE_ORDER_ALREADY_APPLIED',
-        409,
-        'Phụ lục đã được áp dụng vào dự án nên không thể ghi nhận quyết định lại',
-      );
-    }
-    if (existing.status === 'cancelled') {
-      throw new DomainError(
-        'CHANGE_ORDER_ALREADY_CANCELLED',
-        409,
-        'Phụ lục đã bị hủy nên không thể ghi nhận quyết định',
-      );
-    }
-    if (existing.status !== 'draft' && existing.status !== 'sent') {
-      throw new DomainError(
-        'CHANGE_ORDER_ALREADY_DECIDED',
-        409,
-        'Phụ lục này đã có quyết định trước đó',
-      );
-    }
+    const preview = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, false);
+    const assertDecidable = (row: ChangeOrderRow): void => {
+      if (row.status === 'applied') {
+        throw new DomainError(
+          'CHANGE_ORDER_ALREADY_APPLIED',
+          409,
+          'Phụ lục đã được áp dụng vào dự án nên không thể ghi nhận quyết định lại',
+        );
+      }
+      if (row.status === 'cancelled') {
+        throw new DomainError(
+          'CHANGE_ORDER_ALREADY_CANCELLED',
+          409,
+          'Phụ lục đã bị hủy nên không thể ghi nhận quyết định',
+        );
+      }
+      if (row.status !== 'draft' && row.status !== 'sent') {
+        throw new DomainError(
+          'CHANGE_ORDER_ALREADY_DECIDED',
+          409,
+          'Phụ lục này đã có quyết định trước đó',
+        );
+      }
+    };
+    assertDecidable(preview);
 
     const approvedVia = input.approvedVia ?? (input.esignEnvelopeId ? 'esign' : 'internal');
-    let esignEnvelopeId: string | null = null;
+    let esignEnvelopeId: string | null = preview.esign_envelope_id;
+    let existing: ChangeOrderRow;
+
     if (approvedVia === 'esign') {
-      if (!input.esignEnvelopeId) {
+      const targetEnvelopeId = input.esignEnvelopeId ?? preview.esign_envelope_id;
+      if (!targetEnvelopeId) {
         throw new DomainError(
           'VALIDATION',
           422,
@@ -824,27 +830,169 @@ export const projectChangeOrderRecordInternalDecision = defineCommand({
         });
       }
       const lookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
-        envelopeId: input.esignEnvelopeId,
+        envelopeId: targetEnvelopeId,
       });
       if (lookup.status !== 'ok') {
         throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Ludy eSign chưa được bật cho công ty này', {
           module: 'sign',
         });
       }
-      if (input.decision === 'approved' && lookup.value.envelope.status !== 'completed') {
+      const { envelope } = lookup.value;
+      const validSource =
+        envelope.sourceKind === 'standalone' ||
+        (envelope.sourceKind === 'project_acceptance' && envelope.sourceId === project.id);
+      if (!validSource) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_MISMATCH',
+          422,
+          'Hồ sơ eSign không thuộc dự án này hoặc không phải hồ sơ phụ lục hợp lệ',
+        );
+      }
+      if (input.decision === 'approved' && envelope.status !== 'completed') {
         throw new DomainError(
           'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
           422,
           'Chỉ có thể ghi nhận duyệt qua eSign khi hồ sơ eSign đã hoàn tất ký',
         );
       }
-      esignEnvelopeId = lookup.value.envelope.id;
-    } else if (input.esignEnvelopeId) {
-      throw new DomainError(
-        'VALIDATION',
-        422,
-        'Không thể gắn hồ sơ eSign khi phương thức xác nhận là nội bộ',
+      if (
+        input.decision === 'declined' &&
+        TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status) &&
+        envelope.status !== 'declined'
+      ) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_INVALID',
+          422,
+          'Hồ sơ eSign đã bị hủy hoặc hết hạn nên không thể dùng để ghi nhận quyết định từ chối',
+        );
+      }
+
+      // Canonical lock order matching link_esign & milestone.link_acceptance_envelope.
+      const sharedEnvLockKey = `projects.esign.envelope:${ctx.orgId}:${envelope.id}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${sharedEnvLockKey}, 0))`.execute(
+        ctx.trx,
       );
+      const envLockKey = `projects.change_order.envelope:${ctx.orgId}:${envelope.id}`;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${envLockKey}, 0))`.execute(
+        ctx.trx,
+      );
+
+      existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
+      assertDecidable(existing);
+
+      if (existing.esign_envelope_id !== null && existing.esign_envelope_id !== envelope.id) {
+        let priorStillActive = true;
+        try {
+          const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+            envelopeId: existing.esign_envelope_id,
+          });
+          priorStillActive =
+            priorLookup.status !== 'ok' ||
+            !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+        } catch (err) {
+          if (
+            err instanceof DomainError &&
+            (err.code === 'SIGN_ENVELOPE_NOT_FOUND' || err.code === 'FORBIDDEN' || err.code === 'SIGN_FORBIDDEN')
+          ) {
+            priorStillActive = false;
+          } else {
+            throw err;
+          }
+        }
+        if (priorStillActive) {
+          throw new DomainError(
+            'CHANGE_ORDER_ESIGN_ALREADY_LINKED',
+            409,
+            'Phụ lục đã gắn một hồ sơ eSign đang hoạt động; không thể thay bằng hồ sơ khác',
+          );
+        }
+      }
+
+      // Three-way duplicate check across change orders, handover packs, and milestones in this org.
+      const duplicateCo = await ctx.trx
+        .selectFrom('ludy_projects.project_change_order')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('esign_envelope_id', '=', envelope.id)
+        .where('id', '<>', existing.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicateCo) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+          409,
+          'Hồ sơ eSign này đã được gắn với một phụ lục khác',
+        );
+      }
+      const duplicateHandover = await ctx.trx
+        .selectFrom('ludy_projects.project_handover_pack')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where(sql<boolean>`snapshot_json -> 'esign' ->> 'envelopeId' = ${envelope.id}`)
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicateHandover) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+          409,
+          'Hồ sơ eSign này đã được gắn với một hồ sơ bàn giao',
+        );
+      }
+      const duplicateMilestone = await ctx.trx
+        .selectFrom('ludy_projects.project_milestone')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('acceptance_envelope_id', '=', envelope.id)
+        .limit(1)
+        .executeTakeFirst();
+      if (duplicateMilestone) {
+        throw new DomainError(
+          'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+          409,
+          'Hồ sơ eSign này đã được gắn với một cột mốc nghiệm thu',
+        );
+      }
+
+      esignEnvelopeId = envelope.id;
+    } else {
+      if (input.esignEnvelopeId) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'Không thể gắn hồ sơ eSign khi phương thức xác nhận là nội bộ',
+        );
+      }
+      existing = await loadChangeOrder(ctx.trx, ctx.orgId, project.id, input.changeOrderId, true);
+      assertDecidable(existing);
+
+      if (existing.esign_envelope_id !== null) {
+        let linkedStillActive = true;
+        if (await isSignModuleActive(ctx)) {
+          try {
+            const priorLookup = await ctx.query<SignEnvelopeLookupResult>('sign.envelope.get', {
+              envelopeId: existing.esign_envelope_id,
+            });
+            linkedStillActive =
+              priorLookup.status !== 'ok' ||
+              !TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(priorLookup.value.envelope.status);
+          } catch (err) {
+            if (err instanceof DomainError && err.code === 'SIGN_ENVELOPE_NOT_FOUND') {
+              linkedStillActive = false;
+            } else {
+              throw err;
+            }
+          }
+        }
+        if (linkedStillActive) {
+          throw new DomainError(
+            'CHANGE_ORDER_ESIGN_LOCKED',
+            409,
+            'Phụ lục đang gắn hồ sơ eSign hoạt động; hãy đồng bộ kết quả eSign hoặc hủy hồ sơ eSign trước khi ghi nhận quyết định nội bộ',
+          );
+        }
+      }
+      // Preserve any historical linked envelope ID rather than silently wiping it to null.
+      esignEnvelopeId = existing.esign_envelope_id;
     }
 
     const decidedByName =
@@ -1654,6 +1802,9 @@ export const projectChangeOrderEsignStatus = defineQuery({
         envelope !== null &&
         (rowStatus === 'draft' || rowStatus === 'sent') &&
         (envelope.status === 'completed' || envelope.status === 'declined');
+      const needsRelink =
+        (rowStatus === 'draft' || rowStatus === 'sent') &&
+        (envelope === null || TERMINAL_UNSUCCESSFUL_ENVELOPE_STATUSES.has(envelope.status));
       items.push({
         changeOrderId: row.id,
         code: row.code,
@@ -1671,6 +1822,7 @@ export const projectChangeOrderEsignStatus = defineQuery({
         totalSigners: counts.totalSigners,
         canSync: isManager && !isArchived && needsSync,
         needsSync,
+        needsRelink,
       });
     }
 

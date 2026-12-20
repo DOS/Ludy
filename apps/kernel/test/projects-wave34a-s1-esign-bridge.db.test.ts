@@ -580,11 +580,20 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
       409,
     );
 
-    // Void coEnvVoided -> replacement with coEnv1 + markSent: true succeeds and preserves portalLinkId.
+    // Void coEnvVoided -> esign_status surfaces needsRelink=true; replacement with coEnv1 + markSent: true succeeds and preserves portalLinkId.
     await setEnvelopeState(orgId, coEnvVoided, {
       status: 'voided',
       voidedAt: new Date().toISOString(),
     });
+    const voidedStatus = zProjectChangeOrderEsignStatusResult.parse(
+      await rtFull.query<ProjectChangeOrderEsignStatusResult>(
+        'projects.change_order.esign_status',
+        { projectId, changeOrderIds: [co1.id] },
+        { actor: asUser(owner.userId), orgId },
+      ),
+    );
+    expect(voidedStatus.items[0]?.needsSync).toBe(false);
+    expect(voidedStatus.items[0]?.needsRelink).toBe(true);
     const replacedLink = zProjectChangeOrderLinkEsignResult.parse(
       await rtFull.execute<ProjectChangeOrderLinkEsignResult>(
         'projects.change_order.link_esign',
@@ -648,6 +657,7 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
       signedCount: 1,
       totalSigners: 1,
       needsSync: true,
+      needsRelink: false,
       canSync: true,
     });
 
@@ -953,5 +963,71 @@ suite('Wave 34A Slice 1: Projects <-> eSign Bridge Backend (#10620)', () => {
       'MILESTONE_BILLING_LOCKED',
       409,
     );
+
+    // 11. record_internal_decision hardening:
+    // - rejects cross-project project_acceptance envelope (422) and envelope bound to milestone/pack/CO (409);
+    // - rejects internal decision while an active eSign envelope is linked (409), and preserves a voided envelope ID.
+    const co3 = (
+      await rtFull.execute<ProjectChangeOrderMutateResult>(
+        'projects.change_order.create',
+        { projectId, title: 'CO record_internal_decision guard', amountDelta: '2000000.00' },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      )
+    ).changeOrder;
+    await setEnvelopeState(orgId, otherProjEnv, { status: 'completed', completedAt: completedIso });
+    await expectDomainError(
+      rtFull.execute(
+        'projects.change_order.record_internal_decision',
+        {
+          projectId,
+          changeOrderId: co3.id,
+          decision: 'approved',
+          approvedVia: 'esign',
+          esignEnvelopeId: otherProjEnv,
+        },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+      'CHANGE_ORDER_ESIGN_ENVELOPE_MISMATCH',
+      422,
+    );
+    await expectDomainError(
+      rtFull.execute(
+        'projects.change_order.record_internal_decision',
+        {
+          projectId,
+          changeOrderId: co3.id,
+          decision: 'approved',
+          approvedVia: 'esign',
+          esignEnvelopeId: packEnv1,
+        },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+      'CHANGE_ORDER_ESIGN_ENVELOPE_IN_USE',
+      409,
+    );
+    const co3Env = await seedProjectAcceptanceEnvelope(orgId, owner.userId, projectId, 'co3-guard');
+    await rtFull.execute(
+      'projects.change_order.link_esign',
+      { projectId, changeOrderId: co3.id, envelopeId: co3Env },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    await expectDomainError(
+      rtFull.execute(
+        'projects.change_order.record_internal_decision',
+        { projectId, changeOrderId: co3.id, decision: 'approved', approvedVia: 'internal' },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      ),
+      'CHANGE_ORDER_ESIGN_LOCKED',
+      409,
+    );
+    await setEnvelopeState(orgId, co3Env, { status: 'voided', voidedAt: new Date().toISOString() });
+    const co3Internal = await rtFull.execute<ProjectChangeOrderMutateResult>(
+      'projects.change_order.record_internal_decision',
+      { projectId, changeOrderId: co3.id, decision: 'approved', approvedVia: 'internal' },
+      { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(co3Internal.changeOrder.status).toBe('approved');
+    expect(co3Internal.changeOrder.approvedVia).toBe('internal');
+    expect(co3Internal.changeOrder.esignEnvelopeId).toBe(co3Env);
   });
 });

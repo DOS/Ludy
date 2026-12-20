@@ -789,6 +789,7 @@ export interface ProjectChangeOrderEsignStatusItem {
   totalSigners: number;
   canSync: boolean;
   needsSync: boolean;
+  needsRelink: boolean;
 }
 
 export const zProjectChangeOrderEsignStatusItem: z.ZodType<
@@ -811,6 +812,7 @@ export const zProjectChangeOrderEsignStatusItem: z.ZodType<
   totalSigners: z.number().int().min(0),
   canSync: z.boolean(),
   needsSync: z.boolean(),
+  needsRelink: z.boolean(),
 });
 
 export interface ProjectChangeOrderEsignStatusResult {
