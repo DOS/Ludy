@@ -278,6 +278,11 @@ async function finalizeDriveImport(deps: {
     let sourceDocxFileId: string | null = null;
     if (detectedVariables.length > 0 && status.inputDocxStorageKey && status.inputDocxSha256) {
       const docxBytes = await readStagedDocxBytes(store, orgId, status.inputDocxStorageKey, status.inputDocxSha256);
+      await runtime.execute(
+        'kernel.file.upload.admit',
+        { sizeBytes: docxBytes.byteLength, sha256: status.inputDocxSha256 },
+        { actor, orgId },
+      );
       const docxPermanentKey = fileKey(orgId, status.inputDocxSha256);
       const docxGeneration = await putFile(store, docxPermanentKey, docxBytes, DOCX_MIME, status.inputDocxSha256);
       const ingestedDocx = await runtime.execute<{ fileId: string; duplicate: boolean }>(
