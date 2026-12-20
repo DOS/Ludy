@@ -424,8 +424,8 @@ describe('MinutesChannelsCard', () => {
     expect(html).not.toContain('id="chat-label"');
     expect(html).not.toContain('id="chat-url"');
 
-    const selectIds = [...html.matchAll(/<select[^>]*id="([^"]+)"/g)].map((m) => m[1]!);
-    const inputIds = [...html.matchAll(/<input[^>]*id="([^"]+)"/g)].map((m) => m[1]!);
+    const selectIds = [...html.matchAll(/<select[^>]*\sid="([^"]+)"/g)].map((m) => m[1]!);
+    const inputIds = [...html.matchAll(/<input[^>]*\sid="([^"]+)"/g)].map((m) => m[1]!);
     expect(selectIds).toHaveLength(2);
     expect(inputIds).toHaveLength(4);
     expect(new Set([...selectIds, ...inputIds]).size).toBe(6);
