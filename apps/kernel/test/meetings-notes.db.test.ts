@@ -507,11 +507,11 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     try {
       await locker1.query('BEGIN');
       await locker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, deletedId]);
-      const pendingSave = exec('recorder', 'meetings.notes.save', { meetingId: deletedId, body: 'không được lưu' });
+      const pendingSave = refuses(exec('recorder', 'meetings.notes.save', { meetingId: deletedId, body: 'không được lưu' }));
       await waitForLockWaiter();
       await locker1.query('DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, deletedId]);
       await locker1.query('COMMIT');
-      expect(await refuses(pendingSave)).toBe('MEETING_NOT_FOUND');
+      expect(await pendingSave).toBe('MEETING_NOT_FOUND');
       expect(await noteRows(deletedId)).toEqual([]);
     } finally {
       await locker1.query('ROLLBACK').catch(() => undefined);
@@ -529,7 +529,7 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     try {
       await locker2.query('BEGIN');
       await locker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, transferredId]);
-      const pendingSave = exec('recorder', 'meetings.notes.save', { meetingId: transferredId, body: 'sau chuyển quyền' });
+      const pendingSave = refuses(exec('recorder', 'meetings.notes.save', { meetingId: transferredId, body: 'sau chuyển quyền' }));
       await waitForLockWaiter();
       await locker2.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [
         orgId,
@@ -537,7 +537,7 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
         users.attendee,
       ]);
       await locker2.query('COMMIT');
-      expect(await refuses(pendingSave)).toBe('FORBIDDEN');
+      expect(await pendingSave).toBe('FORBIDDEN');
       expect(await noteRows(transferredId)).toEqual([]);
     } finally {
       await locker2.query('ROLLBACK').catch(() => undefined);
@@ -551,14 +551,14 @@ suite('the recorder\'s rough notes and Vy\'s expansion of them (A5, #3163)', () 
     try {
       await locker3.query('BEGIN');
       await locker3.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, expiredId]);
-      const pendingAppend = exec('recorder', 'meetings.notes.append', { meetingId: expiredId, elapsedSeconds: 10, text: 'quá hạn' });
+      const pendingAppend = refuses(exec('recorder', 'meetings.notes.append', { meetingId: expiredId, elapsedSeconds: 10, text: 'quá hạn' }));
       await waitForLockWaiter();
       await locker3.query(`UPDATE ludy_meetings.meeting SET text_retention_date = '2000-01-01'::date WHERE org_id = $1 AND id = $2`, [
         orgId,
         expiredId,
       ]);
       await locker3.query('COMMIT');
-      expect(await refuses(pendingAppend)).toBe('MEETING_NOT_FOUND');
+      expect(await pendingAppend).toBe('MEETING_NOT_FOUND');
       expect(await noteRows(expiredId)).toEqual([]);
     } finally {
       await locker3.query('ROLLBACK').catch(() => undefined);

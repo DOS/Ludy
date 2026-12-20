@@ -247,6 +247,7 @@ describe('notes.ts pure helpers (#10754)', () => {
 
   it('formatNoteAppendLine strips controls/bidi/zero-width/tag/CGJ/lone surrogates, composes Vietnamese NFC, and falls back to star', () => {
     expect(formatNoteAppendLine(12, '\u200B\u202E\uFEFF')).toBe('[00:12] ★');
+    expect(formatNoteAppendLine(12, '\u200C\u200D')).toBe('[00:12] ★');
     expect(formatNoteAppendLine(12, '\u0007\u00AD\u034F\u{E0000}\u{E0041}\uDC00\uD800  \t\r\n\u2028\u2029')).toBe('[00:12] ★');
     expect(formatNoteAppendLine(Number.NaN, undefined)).toBe('[00:00] ★');
     expect(formatNoteAppendLine(Number.POSITIVE_INFINITY, '   ')).toBe('[00:00] ★');

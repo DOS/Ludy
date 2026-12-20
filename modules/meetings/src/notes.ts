@@ -21,8 +21,11 @@ export const NOTE_ELAPSED_SECONDS_MAX = 359_999;
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const NOTE_LINE_BREAK_RE = /\r\n|\r|[\u0085\u2028\u2029]/g;
 const INLINE_BREAK_WS_RE = /[\t\n\v\f\r\u0085\u2028\u2029]+/g;
-const UNSAFE_NOTE_INLINE_RE = /(?:[\p{Cc}\p{Cf}\u00ad\u{e0000}-\u{e007f}]|\u034f)+/gu;
-const UNSAFE_NOTE_BODY_RE = /(?:(?![\t\n])\p{Cc}|\p{Cf}|\u00ad|\u034f|[\u{e0000}-\u{e007f}])+/gu;
+// Deliberately strips all Unicode format chars (\p{Cf}, including U+00AD soft hyphen, U+200B..U+200F zero-width/joiner
+// chars, bidi overrides/isolates, and BOM), unassigned Tags block code points (U+E0000..U+E007F), and U+034F (CGJ,
+// kept outside [...] to avoid misleading-character-class lint) so zero-width-only input cannot persist ghost notes.
+const UNSAFE_NOTE_INLINE_RE = /(?:[\p{Cc}\p{Cf}\u{e0000}-\u{e007f}]|\u034f)+/gu;
+const UNSAFE_NOTE_BODY_RE = /(?:(?![\t\n])\p{Cc}|[\p{Cf}\u{e0000}-\u{e007f}]|\u034f)+/gu;
 const RFC3339_RE = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|([+-])(\d{2}):(\d{2}))$/;
 
 const notFound = () => new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
