@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Check, Link2, Lock, Mic, Pin, Search, Sparkles, Users } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  Clock,
+  FileCheck2,
+  Globe,
+  Link2,
+  Lock,
+  Mic,
+  Search,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Target,
+  TriangleAlert,
+  WifiOff,
+} from 'lucide-react';
 import type { TeamworkCopy } from '../../content/teamwork-vi';
 import type { Dictionary } from '../../content/vi';
 import { NotesList, TodoList } from '../landing/notes-fragments';
 import { Chip } from '../landing/ui';
-import { BurndownChart, WindowChrome } from './product-charts';
+import { BurndownChart, KpiStrip, VerticalBarChart, WindowChrome } from './product-charts';
 
-// The pieces of Ludy Cộng tác the page draws, in HTML with the home page's sample company: each is something the
-// product shows today. Panel titles are not headings, so the page's outline stays the section titles and feature groups.
+// Pure Server Component visuals for the Ludy Teamwork page (/cong-tac and /en/teamwork).
+// Panel titles stay plain elements (no h1..h6) so the document heading outline stays strictly section titles and groups.
 type Props = { dict: Dictionary; copy: TeamworkCopy };
 
 function FauxButton({ children, primary = false }: { children: string; primary?: boolean }) {
@@ -21,82 +37,26 @@ function FauxButton({ children, primary = false }: { children: string; primary?:
   );
 }
 
-// An open note as the Notes screen draws it: the write and preview tabs, the Markdown as it renders, its tags and the
-// record it is attached to.
-function NotePreview({ copy }: { copy: TeamworkCopy }) {
-  const f = copy.fragments.note;
-  return (
-    <figure aria-label={f.label} className="flex min-w-0 flex-col rounded-md border border-line bg-bg">
-      <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2.5">
-        <span className="min-w-0 text-sm font-semibold">{f.title}</span>
-        <Chip tone="ok">
-          <Check className="size-3" strokeWidth={3} aria-hidden="true" />
-          {f.saved}
-        </Chip>
-      </figcaption>
-      <div className="flex gap-4 border-b border-line px-3 pt-2 text-xs" aria-hidden="true">
-        {f.tabs.map((tab, i) => (
-          <span key={tab} className={`border-b-2 pb-1.5 ${i === f.current ? 'border-accent font-semibold text-fg' : 'border-transparent text-subtle'}`}>
-            {tab}
-          </span>
-        ))}
-      </div>
-      <div className="flex flex-1 flex-col gap-3 px-3 py-3 text-[13px]">
-        <p className="font-display text-base font-semibold">{f.heading}</p>
-        <ul className="flex list-disc flex-col gap-1 pl-5 text-muted">
-          {f.bullets.map((bullet) => (
-            <li key={bullet}>{bullet}</li>
-          ))}
-        </ul>
-        <ul className="flex flex-col gap-1.5">
-          {f.checks.map((check) => (
-            <li key={check.text} className="flex items-start gap-2">
-              <span
-                className={`mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border ${check.done ? 'border-ok bg-ok text-bg' : 'border-line-strong/70 bg-surface'}`}
-                aria-hidden="true"
-              >
-                {check.done ? <Check className="size-3" strokeWidth={3} /> : null}
-              </span>
-              <span className={check.done ? 'text-subtle line-through' : ''}>{check.text}</span>
-            </li>
-          ))}
-        </ul>
-        <p className="text-accent-ink underline">{f.linkText}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2.5 text-xs text-subtle">
-        <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
-        <span>
-          {f.attachedLabel}: <span className="text-muted">{f.attached}</span>
-        </span>
-        {f.tags.map((tag) => (
-          <span key={tag} className="rounded-sm border border-line px-1.5 py-0.5 text-[11px] text-muted">
-            {tag}
-          </span>
-        ))}
-      </div>
-    </figure>
-  );
-}
-
-// The hero: polished window with project burndown SVG chart, member workload bars with avatars, and the Notes screen.
+// Hero: workspace window with Wave 15-34 KPI strip, BurndownChart, team workload with avatars, NotesList and project pulse.
 export function TeamworkHero({ dict, copy }: Props) {
   const isVi = dict.lang === 'vi';
+  const h = copy.fragments.hero;
   const workload = isVi
     ? [
-        { name: 'Chị Lan', role: 'Kế toán trưởng', avatar: '/avatars/lan.webp', done: 9, total: 10, pct: 90, tone: 'bg-ok' },
-        { name: 'Anh Minh', role: 'Marketing', avatar: '/avatars/minh.webp', done: 6, total: 8, pct: 75, tone: 'bg-accent' },
-        { name: 'Anh Tuấn', role: 'Giám đốc', avatar: '/avatars/tuan.webp', done: 4, total: 6, pct: 67, tone: 'bg-brand-spark' },
+        { name: 'Chị Lan', avatar: '/avatars/lan.webp', done: 9, total: 10, pct: 90, tone: 'bg-ok' },
+        { name: 'Anh Minh', avatar: '/avatars/minh.webp', done: 6, total: 8, pct: 75, tone: 'bg-accent' },
+        { name: 'Anh Tuấn', avatar: '/avatars/tuan.webp', done: 4, total: 6, pct: 67, tone: 'bg-brand-spark' },
       ]
     : [
-        { name: 'Lan', role: 'Chief Accountant', avatar: '/avatars/lan.webp', done: 9, total: 10, pct: 90, tone: 'bg-ok' },
-        { name: 'Minh', role: 'Marketing', avatar: '/avatars/minh.webp', done: 6, total: 8, pct: 75, tone: 'bg-accent' },
-        { name: 'Tuan', role: 'Director', avatar: '/avatars/tuan.webp', done: 4, total: 6, pct: 67, tone: 'bg-brand-spark' },
+        { name: 'Lan', avatar: '/avatars/lan.webp', done: 9, total: 10, pct: 90, tone: 'bg-ok' },
+        { name: 'Minh', avatar: '/avatars/minh.webp', done: 6, total: 8, pct: 75, tone: 'bg-accent' },
+        { name: 'Tuan', avatar: '/avatars/tuan.webp', done: 4, total: 6, pct: 67, tone: 'bg-brand-spark' },
       ];
 
   return (
     <WindowChrome
       title={`${dict.shell.org} · ${copy.appName}`}
-      subtitle={isVi ? 'Tiến độ tuần 42 · T10/2026' : 'Week 42 progress · Oct 2026'}
+      subtitle={h.subtitle}
       badge={copy.fragments.sample}
       ariaLabel={copy.fragments.screenLabel}
     >
@@ -110,18 +70,23 @@ export function TeamworkHero({ dict, copy }: Props) {
           </li>
         ))}
       </ul>
+
+      <div className="mb-4">
+        <KpiStrip items={h.kpis} />
+      </div>
+
       <div className="mb-4 grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <BurndownChart
-          title={isVi ? 'Tiến độ đầu việc nhóm (việc còn lại)' : 'Team task burndown (remaining tasks)'}
-          ariaLabel={isVi ? 'Biểu đồ đường tiến độ hoàn thành đầu việc của nhóm từ thứ 2 đến thứ 6' : 'Team task burndown chart from Monday to Friday'}
-          idealLabel={isVi ? 'Kế hoạch' : 'Planned'}
-          actualLabel={isVi ? 'Thực tế' : 'Actual'}
-          labels={isVi ? ['T2', 'T3', 'T4', 'T5', 'T6'] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']}
+          title={h.burndownTitle}
+          ariaLabel={h.burndownAria}
+          idealLabel={h.idealLabel}
+          actualLabel={h.actualLabel}
+          labels={h.days}
           ideal={[24, 18, 12, 6, 0]}
           actual={[24, 19, 13, 7, 3]}
         />
         <div className="min-w-0 rounded-lg border border-line bg-bg p-3.5">
-          <div className="text-xs font-semibold text-fg">{isVi ? 'Khối lượng công việc theo thành viên' : 'Workload by team member'}</div>
+          <div className="text-xs font-semibold text-fg">{h.workloadTitle}</div>
           <ul className="mt-3 flex flex-col gap-3">
             {workload.map((m) => (
               <li key={m.name} className="flex items-center gap-2.5 text-xs">
@@ -149,217 +114,428 @@ export function TeamworkHero({ dict, copy }: Props) {
           </ul>
         </div>
       </div>
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
         <NotesList notes={dict.modules.notes} />
-        <NotePreview copy={copy} />
+        <div className="flex min-w-0 flex-col gap-3 rounded-md border border-line bg-bg p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+            <span className="text-sm font-semibold text-fg">{h.pulseTitle}</span>
+            <Chip tone="accent" wrap>
+              <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+              {h.aiNote}
+            </Chip>
+          </div>
+          <ul className="flex flex-col gap-2.5 text-xs">
+            {h.pulseItems.map((item) => (
+              <li key={item.name} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="font-semibold text-fg">{item.name}</div>
+                  <div className="mt-0.5 text-muted">{item.client}</div>
+                </div>
+                <Chip tone={item.tone} wrap>
+                  {item.status}
+                </Chip>
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
     </WindowChrome>
   );
 }
 
-// My work and Team tasks: color-coded Kanban board with avatars, personal to-dos by due day, handing one over to a position, and the data download panel.
-export function MyWorkVisual({ dict, copy }: Props) {
-  const f = copy.fragments.handover;
-  const d = copy.fragments.data;
-  const isVi = dict.lang === 'vi';
-  const kanban = isVi
-    ? [
-        { col: 'Cần làm', tone: 'neutral' as const, card: 'Bổ sung mã CQT phiếu Tân Hồng', due: '21/10', avatar: '/avatars/lan.webp' },
-        { col: 'Đang làm', tone: 'accent' as const, card: 'Đối chiếu công nợ Phú Thịnh', due: '20/10', avatar: '/avatars/minh.webp' },
-        { col: 'Đã xong', tone: 'ok' as const, card: 'Xuất sổ nhật ký tháng 9', due: '15/10', avatar: '/avatars/tuan.webp' },
-      ]
-    : [
-        { col: 'To do', tone: 'neutral' as const, card: 'Add authority code for Tan Hong slip', due: '21/10', avatar: '/avatars/lan.webp' },
-        { col: 'In progress', tone: 'accent' as const, card: 'Reconcile Phu Thinh payable', due: '20/10', avatar: '/avatars/minh.webp' },
-        { col: 'Done', tone: 'ok' as const, card: 'Export September general journal', due: '15/10', avatar: '/avatars/tuan.webp' },
-      ];
+// Group 1: Projects, private My Work (TodoList), zero-login Client Portal, Public Multi-Page Wiki & Org Onboarding SOP packs.
+export function ProjectsPortalWikiVisual({ dict, copy }: Props) {
+  const f = copy.fragments.portalWiki;
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <span className="sr-only">{copy.fragments.sample}</span>
-      <figure aria-label={isVi ? 'Bảng Kanban việc nhóm theo trạng thái' : 'Team tasks Kanban board by status'} className="rounded-md border border-line bg-bg p-3.5">
-        <div className="mb-2.5 text-xs font-semibold text-fg">{isVi ? 'Bảng Kanban việc nhóm' : 'Team Kanban board'}</div>
-        <ul className="grid gap-2.5 sm:grid-cols-3">
-          {kanban.map((item) => (
-            <li key={item.col} className="flex min-w-0 flex-col gap-2 rounded-md border border-line bg-surface p-2.5 text-xs">
-              <div className="flex items-center justify-between gap-1">
-                <Chip tone={item.tone}>{item.col}</Chip>
-                <span className="num text-[11px] text-muted">{item.due}</span>
-              </div>
-              <p className="font-medium text-fg">{item.card}</p>
-              <div className="mt-auto flex items-center justify-end pt-1">
-                <img src={item.avatar} alt="" width={20} height={20} aria-hidden="true" className="size-5 rounded-full border border-line object-cover" />
-              </div>
+      <figure aria-label={f.portalLabel} className="min-w-0 rounded-md border border-line bg-bg">
+        <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <div className="min-w-0">
+            <span className="block text-sm font-semibold text-fg">{f.portalTitle}</span>
+            <span className="block text-xs text-muted">{f.client}</span>
+          </div>
+          <Chip tone="ok" wrap>
+            <Globe className="size-3 shrink-0" aria-hidden="true" />
+            {f.portalBadge}
+          </Chip>
+        </figcaption>
+        <div className="flex flex-col gap-3 px-4 py-3 text-xs">
+          <ul className="flex flex-col gap-2">
+            {f.milestones.map((m) => (
+              <li key={m.title} className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-surface px-3 py-2">
+                <span className="min-w-0 font-medium text-fg">{m.title}</span>
+                <div className="flex items-center gap-2">
+                  <span className="num text-muted">{m.due}</span>
+                  <Chip tone={m.tone}>{m.status}</Chip>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="rounded-sm border border-line bg-surface px-3 py-2.5">
+            <div className="flex items-center gap-1.5 font-semibold text-fg">
+              <BookOpen className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+              <span>{f.wikiTitle}</span>
+            </div>
+            <ul className="mt-2 flex flex-wrap gap-1.5">
+              {f.wikiPages.map((page) => (
+                <li key={page} className="rounded-sm border border-line bg-bg px-2 py-1 text-muted">
+                  {page}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </figure>
+
+      <figure aria-label={f.sopLabel} className="min-w-0 rounded-md border border-line bg-bg px-4 py-3">
+        <figcaption className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-fg">{f.sopTitle}</span>
+          <Chip tone="accent" wrap>
+            <Check className="size-3 shrink-0" strokeWidth={3} aria-hidden="true" />
+            {f.sopBadge}
+          </Chip>
+        </figcaption>
+        <ul className="mt-3 flex flex-col divide-y divide-line text-xs">
+          {f.sopItems.map((item) => (
+            <li key={item.title} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+              <span className="flex min-w-0 items-center gap-2 font-medium text-fg">
+                <span
+                  className={`inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border ${item.done ? 'border-ok bg-ok text-bg' : 'border-line-strong/70 bg-surface'}`}
+                  aria-hidden="true"
+                >
+                  {item.done ? <Check className="size-3" strokeWidth={3} /> : null}
+                </span>
+                <span className="min-w-0">{item.title}</span>
+              </span>
+              <span className="num shrink-0 text-muted">{item.reads}</span>
             </li>
           ))}
         </ul>
       </figure>
+
       <TodoList notes={dict.modules.notes} />
-      <figure className="rounded-md border border-line bg-bg p-4 text-sm">
-        <figcaption className="font-semibold">{f.title}</figcaption>
-        <p className="mt-2 text-xs text-muted">{f.hint}</p>
-        <dl className="mt-3 flex flex-col gap-2.5 text-[13px]">
-          <div>
-            <dt className="text-xs text-subtle">{f.positionLabel}</dt>
-            <dd className="mt-0.5 rounded-sm border border-line bg-surface px-2.5 py-1.5">{f.position}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-subtle">{f.taskLabel}</dt>
-            <dd className="mt-0.5 rounded-sm border border-line bg-surface px-2.5 py-1.5">{f.task}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-subtle">{f.descLabel}</dt>
-            <dd className="mt-0.5 rounded-sm border border-line bg-surface px-2.5 py-1.5">{f.desc}</dd>
-          </div>
-        </dl>
-        <div className="mt-4 flex justify-end">
-          <FauxButton primary>{f.button}</FauxButton>
-        </div>
-      </figure>
-      <figure className="rounded-md border border-line bg-bg px-4 py-3">
-        <figcaption className="text-sm font-semibold">{d.title}</figcaption>
-        <p className="mt-1 text-xs text-subtle">{d.note}</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <FauxButton primary>{d.markdown}</FauxButton>
-          <FauxButton primary>{d.json}</FauxButton>
-        </div>
-      </figure>
     </div>
   );
 }
 
-// Notes: the confirmation before a private note becomes shared with the organization.
-export function ShareVisual({ copy }: Props) {
-  const f = copy.fragments.share;
+// Group 2: Scope Creep Change Orders and 1-Click eSign Contract Addendum & Handover Acceptance PDFs.
+export function ChangeOrderEsignVisual({ copy }: Props) {
+  const f = copy.fragments.changeOrder;
   return (
-    <figure className="rounded-md border border-line bg-bg p-4">
-      <figcaption className="sr-only">{copy.fragments.sample}</figcaption>
-      <div className="flex items-center gap-2 text-xs text-subtle">
-        <Lock className="size-3.5" aria-hidden="true" />
-        <Users className="size-3.5" aria-hidden="true" />
-      </div>
-      <p className="mt-2 text-sm font-semibold">{f.title}</p>
-      <p className="mt-2 text-sm text-muted">{f.body}</p>
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <FauxButton>{f.cancel}</FauxButton>
-        <FauxButton primary>{f.confirm}</FauxButton>
+    <figure aria-label={f.label} className="min-w-0 rounded-md border border-line bg-bg">
+      <figcaption className="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3">
+        <div className="min-w-0">
+          <span className="sr-only">{copy.fragments.sample}: </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Chip tone="accent">{f.code}</Chip>
+            <span className="text-sm font-semibold text-fg">{f.title}</span>
+          </div>
+          <span className="mt-1 block text-xs text-muted">{f.client}</span>
+        </div>
+        <Chip tone="warn" wrap>
+          {f.statusBadge}
+        </Chip>
+      </figcaption>
+
+      <div className="flex flex-col gap-3 px-4 py-3 text-xs">
+        <dl className="grid gap-2 sm:grid-cols-2">
+          <div className="min-w-0 rounded-sm border border-line bg-surface px-3 py-2">
+            <dt className="text-muted">{f.deltaLabel}</dt>
+            <dd className="num mt-0.5 text-sm font-semibold text-fg">{f.deltaValue}</dd>
+          </div>
+          <div className="min-w-0 rounded-sm border border-line bg-surface px-3 py-2">
+            <dt className="text-muted">{f.shiftLabel}</dt>
+            <dd className="num mt-0.5 text-sm font-semibold text-fg">{f.shiftValue}</dd>
+          </div>
+        </dl>
+
+        <ul className="flex flex-col divide-y divide-line rounded-sm border border-line bg-surface px-3 py-2">
+          {f.items.map((item) => (
+            <li key={item.name} className="flex flex-wrap items-baseline justify-between gap-2 py-1.5 first:pt-0 last:pb-0">
+              <span className="min-w-0 text-fg">{item.name}</span>
+              <span className="num shrink-0 font-semibold text-fg">{item.amount}</span>
+            </li>
+          ))}
+        </ul>
+
+        <div>
+          <div className="flex items-center gap-1.5 font-semibold text-fg">
+            <FileCheck2 className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+            <span>{f.esignTitle}</span>
+          </div>
+          <ul className="mt-2 flex flex-col gap-2">
+            {f.docs.map((doc) => (
+              <li key={doc.name} className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-surface px-3 py-2">
+                <div className="min-w-0">
+                  <div className="font-medium text-fg">{doc.name}</div>
+                  <div className="mt-0.5 flex items-center gap-1 text-muted">
+                    <ShieldCheck className="size-3 shrink-0 text-ok" aria-hidden="true" />
+                    <span>{doc.verify}</span>
+                  </div>
+                </div>
+                <Chip tone={doc.tone} wrap>
+                  {doc.status}
+                </Chip>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-warn-soft px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2 text-warn">
+            <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="font-medium">
+              {f.todayBadge}: {f.todayText}
+            </span>
+          </div>
+          <FauxButton primary>{f.sendButton}</FauxButton>
+        </div>
       </div>
     </figure>
   );
 }
 
-// Notes where you work: the Notes panel on a vendor's screen, and the same notes found from the command palette.
-export function WorkplaceVisual({ copy }: Props) {
-  const f = copy.fragments.panel;
+// Group 3: Cross-Project Profitability, Client Margin, Team Utilization Hub, Timesheets/Expenses & Company OKRs.
+export function ProfitabilityUtilizationVisual({ copy }: Props) {
+  const f = copy.fragments.profitability;
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <span className="sr-only">{copy.fragments.sample}</span>
-      <figure className="rounded-md border border-line bg-bg">
-        <figcaption className="border-b border-line px-4 py-3">
-          <span className="block text-sm font-semibold">{f.screen}</span>
-          <span className="block text-xs text-subtle">{f.sub}</span>
+      <figure aria-label={f.label} className="min-w-0 rounded-md border border-line bg-bg">
+        <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <span className="text-sm font-semibold text-fg">{f.title}</span>
+          <FauxButton>{f.exportButton}</FauxButton>
         </figcaption>
-        <div className="px-4 py-3">
-          <div className="text-xs font-semibold text-subtle">{f.title}</div>
-          <ul className="mt-2 flex flex-col divide-y divide-line">
-            {f.notes.map((note) => (
-              <li key={note.title} className="flex min-w-0 flex-col gap-1.5 py-2.5 text-[13px] first:pt-0">
-                <span className="flex items-start gap-1.5">
-                  {note.pinned ? (
-                    <>
-                      <Pin className="mt-0.5 size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
-                      <span className="sr-only">{f.pinned}: </span>
-                    </>
-                  ) : null}
-                  <span className="min-w-0 font-medium">{note.title}</span>
-                </span>
-                <span>
-                  <Chip tone={note.shared ? 'neutral' : 'accent'}>
-                    {note.shared ? <Users className="size-3" aria-hidden="true" /> : <Lock className="size-3" aria-hidden="true" />}
-                    {note.shared ? f.shared : f.private}
-                  </Chip>
-                </span>
+        <div className="flex flex-col gap-3 px-4 py-3 text-xs">
+          <ul className="flex flex-col gap-2">
+            {f.rows.map((row) => (
+              <li key={row.project} className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line bg-surface px-3 py-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-fg">{row.project}</div>
+                  <div className="text-muted">{row.client}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="num font-medium text-fg">{row.revenue}</span>
+                  <Chip tone={row.tone}>{row.margin}</Chip>
+                </div>
               </li>
             ))}
           </ul>
+          <div className="flex items-center gap-2 rounded-sm border border-line bg-warn-soft px-3 py-2 text-warn">
+            <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="font-medium">
+              {f.alertBadge}: {f.alertText}
+            </span>
+          </div>
         </div>
       </figure>
-      <figure className="rounded-md border border-line bg-bg">
-        <figcaption className="sr-only">{f.paletteLabel}</figcaption>
-        <div className="flex items-center gap-2 border-b border-line px-4 py-3 text-sm">
-          <Search className="size-4 shrink-0 text-subtle" aria-hidden="true" />
-          <span>{f.query}</span>
+
+      <VerticalBarChart
+        title={f.utilTitle}
+        ariaLabel={f.utilAria}
+        capValue={85}
+        capLabel={f.utilCap}
+        unit="%"
+        data={f.utilBars}
+      />
+
+      <div className="min-w-0 rounded-md border border-line bg-bg px-4 py-3 text-xs">
+        <div className="font-semibold text-fg">{f.syncTitle}</div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {f.syncTags.map((tag) => (
+            <Chip key={tag} tone="neutral" wrap>
+              {tag}
+            </Chip>
+          ))}
         </div>
-        <div className="px-4 py-3">
-          <div className="text-xs font-semibold text-subtle">{f.group}</div>
-          <ul className="mt-2 flex flex-col gap-1.5 text-[13px]">
-            {f.results.map((result, i) => (
-              <li key={result} className={`rounded-sm px-2 py-1.5 ${i === 0 ? 'bg-accent-soft font-medium' : ''}`}>
-                {result}
-              </li>
-            ))}
-          </ul>
+        <div className="mt-3 rounded-sm border border-line bg-surface px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5 font-medium text-fg">
+              <Target className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+              <span>{f.okrLabel}</span>
+            </span>
+            <span className="num font-semibold text-fg">{f.okrValue}</span>
+          </div>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
+            <div className="h-full rounded-full bg-ok" style={{ width: '78%' }} />
+          </div>
         </div>
-      </figure>
+      </div>
     </div>
   );
 }
 
-// Meetings: consent-confirmed recording, private AI draft summary and action items for the recorder, and minutes view.
-export function MeetingsVisual({ copy }: Props) {
-  const m = copy.fragments.meeting;
+// Group 4: Mobile Teamwork (Active Projects Pulse, Start/Stop Timer & Offline Time Queue, SOP Reader & metered 30s catch-up).
+export function MobileTeamworkVisual({ copy }: Props) {
+  const f = copy.fragments.mobile;
   return (
-    <figure aria-label={m.label} className="rounded-md border border-line bg-bg">
-      <figcaption className="border-b border-line px-4 py-3">
+    <figure aria-label={f.label} className="mx-auto w-full max-w-[380px] min-w-0 rounded-2xl border border-line-strong/70 bg-bg p-4">
+      <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
         <span className="sr-only">{copy.fragments.sample}: </span>
-        <span className="block text-sm font-semibold">{m.title}</span>
-        <span className="num mt-0.5 block text-xs text-subtle">{m.when}</span>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          <Chip tone="ok">
-            <Mic className="size-3" aria-hidden="true" />
-            {m.consentBadge}
-          </Chip>
-          <Chip tone="neutral">{m.retention}</Chip>
-        </div>
+        <span className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+          <Smartphone className="size-4 shrink-0 text-accent-ink" aria-hidden="true" />
+          {f.header}
+        </span>
+        <Chip tone="accent">{f.pulseBadge}</Chip>
       </figcaption>
-      <div className="flex flex-col gap-3 px-4 py-3 text-[13px]">
-        <div className="rounded-md border border-dashed border-accent/60 bg-surface p-3">
+
+      <div className="mt-3 flex flex-col gap-3 text-xs">
+        <ul className="flex flex-col gap-2">
+          {f.pulseItems.map((item) => (
+            <li key={item.title} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2">
+              <span className="min-w-0 font-medium text-fg">{item.title}</span>
+              <Chip tone={item.tone} wrap>
+                {item.meta}
+              </Chip>
+            </li>
+          ))}
+        </ul>
+
+        <div className="rounded-md border border-line bg-surface p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold">{m.summaryTitle}</span>
-            <Chip tone="accent" wrap>
-              <Sparkles className="size-3" aria-hidden="true" />
-              {m.draftBadge}
+            <span className="flex items-center gap-1.5 font-semibold text-fg">
+              <Clock className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+              {f.timerTitle}
+            </span>
+            <Chip tone="warn" wrap>
+              <WifiOff className="size-3 shrink-0" aria-hidden="true" />
+              {f.offlineBadge}
             </Chip>
           </div>
-          <ul className="mt-2 flex list-disc flex-col gap-1 pl-5 text-muted">
-            {m.summaryPoints.map((point) => (
-              <li key={point}>{point}</li>
+          <div className="mt-1.5 text-muted">{f.timerTask}</div>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="num text-lg font-semibold text-fg">{f.timerElapsed}</span>
+            <FauxButton primary>{f.timerButton}</FauxButton>
+          </div>
+          <div className="mt-2 border-t border-line pt-2 text-muted">{f.queueNote}</div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2.5">
+          <span className="flex min-w-0 items-center gap-1.5 font-medium text-fg">
+            <BookOpen className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+            <span className="min-w-0">{f.sopTitle}</span>
+          </span>
+          <Chip tone="ok">
+            <Check className="size-3 shrink-0" strokeWidth={3} aria-hidden="true" />
+            {f.sopConfirm}
+          </Chip>
+        </div>
+
+        <div className="rounded-md border border-dashed border-accent/60 bg-surface p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-fg">
+              <Sparkles className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+              {f.catchupTitle}
+            </span>
+            <Chip tone="accent">{f.catchupBadge}</Chip>
+          </div>
+          <ul className="mt-2 flex list-disc flex-col gap-1 pl-4 text-muted">
+            {f.catchupPoints.map((pt) => (
+              <li key={pt}>{pt}</li>
             ))}
           </ul>
         </div>
-        <div>
-          <div className="text-xs font-semibold text-subtle">{m.actionsTitle}</div>
-          <ul className="mt-2 flex flex-col divide-y divide-line">
-            {m.actions.map((action) => (
-              <li key={action.text} className="flex flex-wrap items-baseline justify-between gap-2 py-2 first:pt-0">
-                <span className="min-w-0 font-medium">{action.text}</span>
-                <span className="num text-xs text-subtle">{action.who}</span>
+      </div>
+    </figure>
+  );
+}
+
+// Group 5: Record-linked Markdown Notes with Ctrl K search and Consent-First Meetings with private AI draft & A4 minutes.
+export function NotesMeetingsVisual({ copy }: Props) {
+  const f = copy.fragments.notesMeetings;
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <span className="sr-only">{copy.fragments.sample}</span>
+      <figure aria-label={f.noteLabel} className="min-w-0 rounded-md border border-line bg-bg">
+        <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+          <span className="min-w-0 text-sm font-semibold text-fg">{f.noteTitle}</span>
+          <div className="flex items-center gap-1.5">
+            <Chip tone="accent">
+              <Lock className="size-3 shrink-0" aria-hidden="true" />
+              {f.notePrivate}
+            </Chip>
+            <Chip tone="ok">
+              <Check className="size-3 shrink-0" strokeWidth={3} aria-hidden="true" />
+              {f.noteSaved}
+            </Chip>
+          </div>
+        </figcaption>
+        <div className="flex flex-col gap-2.5 px-4 py-3 text-xs">
+          <ul className="flex flex-col gap-1.5">
+            {f.noteChecks.map((check) => (
+              <li key={check.text} className="flex items-start gap-2">
+                <span
+                  className={`mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border ${check.done ? 'border-ok bg-ok text-bg' : 'border-line-strong/70 bg-surface'}`}
+                  aria-hidden="true"
+                >
+                  {check.done ? <Check className="size-3" strokeWidth={3} /> : null}
+                </span>
+                <span className={check.done ? 'text-muted line-through' : 'text-fg'}>{check.text}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-muted">
+            <span className="flex items-center gap-1.5">
+              <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{f.noteLinked}</span>
+            </span>
+            <span className="flex items-center gap-1.5 rounded-sm border border-line bg-surface px-2 py-1 text-fg">
+              <Search className="size-3 shrink-0 text-muted" aria-hidden="true" />
+              <span>{f.searchQuery}</span>
+            </span>
+          </div>
+          <div className="rounded-sm bg-accent-soft px-2.5 py-1.5 font-medium text-accent-ink">{f.searchResult}</div>
+        </div>
+      </figure>
+
+      <figure aria-label={f.meetingLabel} className="min-w-0 rounded-md border border-line bg-bg">
+        <figcaption className="border-b border-line px-4 py-3">
+          <span className="block text-sm font-semibold text-fg">{f.meetingTitle}</span>
+          <span className="num mt-0.5 block text-xs text-muted">{f.meetingWhen}</span>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <Chip tone="ok" wrap>
+              <Mic className="size-3 shrink-0" aria-hidden="true" />
+              {f.consentBadge}
+            </Chip>
+            <Chip tone="neutral" wrap>
+              {f.retentionBadge}
+            </Chip>
+          </div>
+        </figcaption>
+        <div className="flex flex-col gap-3 px-4 py-3 text-xs">
+          <div className="rounded-md border border-dashed border-accent/60 bg-surface p-3">
+            <Chip tone="accent" wrap>
+              <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+              {f.draftBadge}
+            </Chip>
+            <ul className="mt-2 flex list-disc flex-col gap-1 pl-4 text-muted">
+              {f.summaryPoints.map((pt) => (
+                <li key={pt}>{pt}</li>
+              ))}
+            </ul>
+          </div>
+          <ul className="flex flex-col divide-y divide-line">
+            {f.actions.map((action) => (
+              <li key={action.text} className="flex flex-wrap items-baseline justify-between gap-2 py-1.5 first:pt-0 last:pb-0">
+                <span className="min-w-0 font-medium text-fg">{action.text}</span>
+                <span className="num text-muted">{action.who}</span>
               </li>
             ))}
           </ul>
         </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-subtle">
-        <span className="flex items-center gap-1.5">
-          <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>
-            {m.linkedLabel}: <span className="text-muted">{m.linked}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-muted">
+          <span className="flex items-center gap-1.5">
+            <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{f.meetingLinked}</span>
           </span>
-        </span>
-        <div className="flex flex-wrap gap-2">
-          <FauxButton>{m.minutesButton}</FauxButton>
-          <FauxButton primary>{m.publishButton}</FauxButton>
+          <div className="flex flex-wrap gap-2">
+            <FauxButton>{f.minutesButton}</FauxButton>
+            <FauxButton primary>{f.publishButton}</FauxButton>
+          </div>
         </div>
-      </div>
-    </figure>
+      </figure>
+    </div>
   );
 }
