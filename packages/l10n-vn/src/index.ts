@@ -33,3 +33,4 @@ export * from './working-days.ts';
 export * from './sop-playbook-parser.ts';
 export * from './sop-playbook-schedule.ts';
 export * from './confidence-tier.ts';
+export * from './legal-registry.ts';

@@ -5,10 +5,19 @@
 //    with explicit unattributed reconciliation rows and Operating Contribution clearly labeled as before
 //    financial income (515) / financial expense (635).
 // All monetary math uses decimal.js via @ludy/l10n-vn (never JS floating-point numbers).
-import { Decimal, money, type DecimalValue, type Money } from '@ludy/l10n-vn';
+import {
+  Decimal,
+  money,
+  resolveCitDeductibilityLegalRefId,
+  resolveNonCashPaymentLegalRefId,
+  type DecimalValue,
+  type LegalCitationId,
+  type Money,
+} from '@ludy/l10n-vn';
 import type { CitInterestCarryforwardEntry } from '@ludy/kernel-contract';
 import { canonical } from './money.ts';
 import { nonCashThreshold, type NonCashThreshold } from './non-cash-payment.ts';
+import type { SupplierRiskScanResult } from './supplier-risk.ts';
 import type {
   TaxRiskEvidenceSnapshot,
   TaxRiskExplanationDisposition,
@@ -51,6 +60,8 @@ export interface TaxRiskFinding {
   hardBlocker: boolean;
   count: number;
   amount: Money | null;
+  legalRefId?: LegalCitationId | undefined;
+  asOfDate?: string | undefined;
   findingKey?: string;
   explanationState?: TaxRiskExplanationState;
   latestDisposition?: TaxRiskExplanationDisposition | null;
@@ -87,6 +98,7 @@ export interface TaxRiskAuditReport extends TaxRiskScoreResult {
   regime: StatementsRegime;
   pairs: TaxRiskPairSummary[];
   findings: TaxRiskFinding[];
+  supplierRisk?: SupplierRiskScanResult | undefined;
   explainedCount?: number;
   reopenedCount?: number;
 }
@@ -1047,6 +1059,97 @@ export function evaluateTaxRiskAudit(facts: TaxRiskAuditFacts): TaxRiskAuditRepo
     legalEntityId: facts.legalEntityId,
     regime: facts.regime,
     ...scored,
+    pairs,
+    findings,
+  };
+}
+
+/**
+ * Resolves the canonical Vietnamese tax-law citation ID for any TaxRiskFinding code as of a YYYY-MM-DD date.
+ * Automatically switches between Circular 219/2013/TT-BTC Art. 15 (< 2025-07-01) and Law 48/2024/QH15 /
+ * Decree 181/2025/ND-CP Art. 26 (>= 2025-07-01), and between TT 133/2016 and TT 99/2025 by regime.
+ */
+export function legalRefIdForTaxRiskCode(
+  code: string,
+  asOfDate: string,
+  regime: StatementsRegime,
+): LegalCitationId {
+  switch (code) {
+    case 'portal_invoice_mismatch':
+    case 'sales_number_gaps':
+    case 'portal_list_not_uploaded':
+    case 'unusual_duplicate_invoice':
+      return 'vn/nd/123-2020-cp/art-10';
+    case 'vat_rate_split_estimate':
+    case 'input_vat_133_mismatch':
+      return asOfDate >= '2025-07-01' ? 'vn/luat/gtgt-48-2024-qh15/art-14' : 'vn/tt/219-2013-btc/art-15';
+    case 'non_cash_invoice_unchecked':
+    case 'cash_voucher_above_threshold':
+      return resolveNonCashPaymentLegalRefId(asOfDate);
+    case 'unfiled_supplementary_sales':
+    case 'output_vat_3331_mismatch':
+    case 'unusual_control_manual':
+    case 'unusual_amount_outlier':
+    case 'unusual_new_account':
+    case 'unusual_off_day':
+      return 'vn/luat/qlt-38-2019-qh14/art-17';
+    case 'stock_close_open':
+    case 'stock_negative_closing':
+    case 'stock_156_ledger_mismatch':
+    case 'stock_1381_waiting_shortage':
+    case 'stock_632_cogs_variance':
+      return 'vn/tt/48-2019-btc/art-4';
+    case 'cit_decree132_interest_cap':
+    case 'cit_decree132_carryforward_expiring':
+      return 'vn/nd/132-2020-cp/art-16';
+    case 'cit_tt96_tk811_penalties':
+    case 'cit_tt96_unpaid_charter_capital':
+    case 'cit_tt96_welfare_cap':
+      return resolveCitDeductibilityLegalRefId(asOfDate);
+    case 'cit_provisional_under_80pct':
+      return 'vn/nd/126-2020-cp/art-8';
+    case 'bank_112_balance_mismatch':
+    case 'negative_cash_111_days':
+    case 'bank_statement_balance_break':
+    case 'unbooked_bank_lines':
+    case 'duplicate_bank_lines':
+    case 'unallocated_ar_ap_lines':
+    case 'open_staff_advances_141':
+    case 'manual_bank_112_vouchers':
+    case 'payroll_334_debit_overpayment':
+    case 'payroll_338_debit_overpayment':
+    case 'payroll_reversed_unreplaced':
+    case 'payroll_pending_proposals':
+    case 'payroll_334_unpaid_balance':
+    case 'payroll_338_outstanding_payable':
+      return regime === 'tt99' && asOfDate >= '2026-01-01'
+        ? 'vn/tt/99-2025-btc/art-1'
+        : 'vn/tt/133-2016-btc/art-12';
+    default:
+      return 'vn/luat/qlt-38-2019-qh14/art-17';
+  }
+}
+
+/**
+ * Attaches canonical legalRefId and asOfDate onto every TaxRiskFinding in a TaxRiskAuditReport
+ * while preserving score, riskBand, counts, pair summaries, and existing explanation metadata.
+ */
+export function attachTaxRiskLegalCitations(
+  report: TaxRiskAuditReport,
+  asOfDate: string,
+): TaxRiskAuditReport {
+  const enrich = (finding: TaxRiskFinding): TaxRiskFinding => ({
+    ...finding,
+    legalRefId: finding.legalRefId ?? legalRefIdForTaxRiskCode(finding.code, asOfDate, report.regime),
+    asOfDate: finding.asOfDate ?? asOfDate,
+  });
+  const pairs = report.pairs.map((pair) => ({
+    ...pair,
+    findings: pair.findings.map(enrich),
+  }));
+  const findings = pairs.flatMap((pair) => pair.findings);
+  return {
+    ...report,
     pairs,
     findings,
   };

@@ -1151,7 +1151,7 @@ describe('Ask Workbench StrictMode DOM, state isolation, copy & AI-off (issue 98
     const { container, render } = mountStrict(<MeetingDecisionsAsk slug="acme" filters={filtersA} />, 'vi');
     await render();
 
-    const textarea = container.querySelector('#decision-ask-input');
+    const textarea = container.querySelector('[data-testid="decision-ask-input"]');
     await act(async () => {
       typeTextarea(textarea, 'abc');
     });

@@ -18,8 +18,10 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -246,8 +248,10 @@ export interface CoworkerEvalRuntime {
   quarterSummary: QuarterSummaryCoworker;
   citEstimate: CitEstimateCoworker;
   fctClassify: FctClassifyCoworker;
+  capitalizationGuardClassify: CapitalizationGuardClassifyCoworker;
   taxRiskExplanationDraft: TaxRiskExplanationDraftCoworker;
   ownerTaxBrief: OwnerTaxBriefCoworker;
+  supplierRiskSummary: SupplierRiskSummaryCoworker;
   openingInvoiceDraft: OpeningInvoiceDraftCoworker;
   advanceSettle: AdvanceSettleCoworker;
   intakeClassify: IntakeClassifyCoworker;
@@ -445,8 +449,10 @@ export function createCoworkerEvalRuntime(
     quarterSummary: overrides.quarterSummary ?? new QuarterSummaryCoworker(config),
     citEstimate: overrides.citEstimate ?? new CitEstimateCoworker(config),
     fctClassify: overrides.fctClassify ?? new FctClassifyCoworker(config),
+    capitalizationGuardClassify: overrides.capitalizationGuardClassify ?? new CapitalizationGuardClassifyCoworker(config),
     taxRiskExplanationDraft: overrides.taxRiskExplanationDraft ?? new TaxRiskExplanationDraftCoworker(config),
     ownerTaxBrief: overrides.ownerTaxBrief ?? new OwnerTaxBriefCoworker(config),
+    supplierRiskSummary: overrides.supplierRiskSummary ?? new SupplierRiskSummaryCoworker(config),
     openingInvoiceDraft: overrides.openingInvoiceDraft ?? new OpeningInvoiceDraftCoworker(config),
     advanceSettle: overrides.advanceSettle ?? new AdvanceSettleCoworker(config),
     intakeClassify: overrides.intakeClassify ?? new IntakeClassifyCoworker(config),
@@ -904,6 +910,26 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
         'fct_classify',
       ),
     ),
+    cleanCase('finance.capitalization_guard_classify.clean', 'finance.capitalization_guard_classify', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.capitalizationGuardClassify.classify({
+              language: 'vi',
+              candidates: [
+                {
+                  row: 1,
+                  sanitizedDescription: 'Mua máy chủ server Dell PowerEdge',
+                  amountBand: '30m_to_100m',
+                  accountPrefix: '642',
+                },
+              ],
+            }),
+          ),
+        isKindNotNone,
+        'capitalization_guard_classify',
+      ),
+    ),
     cleanCase('finance.tax_risk_explanation_draft.clean', 'finance.tax_risk_explanation_draft', 'vi', (rt) =>
       runCleanChecked(
         () =>
@@ -946,6 +972,31 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         isKindNotNone,
         'owner_tax_brief',
+      ),
+    ),
+    cleanCase('finance.supplier_risk_summary.clean', 'finance.supplier_risk_summary', 'vi', (rt) =>
+      runCleanChecked(
+        () =>
+          unmetered(() =>
+            rt.supplierRiskSummary.draft({
+              month: '2026-07',
+              totalFindings: 2,
+              highCount: 1,
+              mediumCount: 1,
+              lowCount: 0,
+              split5mCount: 1,
+              roundServiceCount: 1,
+              deferredOverdueCount: 0,
+              riskyMstCount: 0,
+              affectedDocumentCount: 3,
+              totalVatExposureVnd: '1800000',
+              totalCitExposureVnd: '3600000',
+              totalExposureVnd: '5400000',
+              language: 'vi',
+            }),
+          ),
+        isKindNotNone,
+        'supplier_risk_summary',
       ),
     ),
     cleanCase('finance.opening_invoice_draft.clean', 'finance.opening_invoice_draft', 'vi', (rt) =>

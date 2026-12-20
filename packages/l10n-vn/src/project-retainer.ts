@@ -7,11 +7,54 @@ export type ProjectRetainerCadence = 'monthly' | 'quarterly';
 export type ProjectRetainerRolloverMode = 'none' | 'carry_unused';
 export type ProjectRetainerBurnStatus = 'none' | 'healthy' | 'warning_80' | 'over_100';
 export type ProjectRetainerRenewalStatus = 'none' | 'upcoming_30' | 'urgent_7' | 'expired';
+export type RetainerMonthEndHealthStatus =
+  | 'over_serviced'
+  | 'near_cap'
+  | 'under_utilized_churn_risk'
+  | 'healthy'
+  | 'unmaterialized';
 
 export const PROJECT_RETAINER_WARN_THRESHOLD_PCT = '80';
 export const PROJECT_RETAINER_OVER_THRESHOLD_PCT = '100';
+export const PROJECT_RETAINER_UNDER_UTILIZED_ELAPSED_RATIO = '0.6';
+export const PROJECT_RETAINER_UNDER_UTILIZED_BURN_PCT = '40';
 export const PROJECT_RETAINER_RENEWAL_UPCOMING_DAYS = 30;
 export const PROJECT_RETAINER_RENEWAL_URGENT_DAYS = 7;
+
+export interface RetainerBillingMonthWindow {
+  billingMonth: string;
+  startOn: string;
+  endOn: string;
+  nextBillingMonth: string;
+  nextMonthStartOn: string;
+  windowStartIso: string;
+  windowEndExclusiveIso: string;
+  totalDays: number;
+  elapsedDays: number;
+  elapsedRatio: string;
+  elapsedPct: string;
+}
+
+export interface RetainerMonthEndHealthInput {
+  milestoneMaterialized: boolean;
+  hoursCap: string | null | undefined;
+  carryInHours?: string | null | undefined;
+  usedBillableHours: string | null | undefined;
+  rolloverMode: ProjectRetainerRolloverMode;
+  rolloverCapHours?: string | null | undefined;
+  elapsedMonthRatio?: string | null | undefined;
+  netMarginAmount?: string | null | undefined;
+  netMarginPct?: string | null | undefined;
+}
+
+export interface RetainerMonthEndHealthResult {
+  healthStatus: RetainerMonthEndHealthStatus;
+  effectiveCapHours: string | null;
+  burnPct: string | null;
+  unusedHours: string;
+  overageHours: string;
+  projectedCarryOutHours: string;
+}
 
 export interface RetainerPeriodWindow {
   cadence: ProjectRetainerCadence;
@@ -61,7 +104,10 @@ const SIXTY = new Decimal(60);
 const HUNDRED = new Decimal(100);
 const WARN_PCT = new Decimal(PROJECT_RETAINER_WARN_THRESHOLD_PCT);
 const OVER_PCT = new Decimal(PROJECT_RETAINER_OVER_THRESHOLD_PCT);
+const UNDER_UTILIZED_ELAPSED_RATIO_DEC = new Decimal(PROJECT_RETAINER_UNDER_UTILIZED_ELAPSED_RATIO);
+const UNDER_UTILIZED_BURN_PCT_DEC = new Decimal(PROJECT_RETAINER_UNDER_UTILIZED_BURN_PCT);
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const BILLING_MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const MS_PER_DAY = 86_400_000;
 
 function pad2(n: number): string {
@@ -272,5 +318,158 @@ export function computeRetainerCycleBurnSummary(input: RetainerCycleBurnInput): 
     renewalOn: renewal.renewalOn,
     daysUntilRenewal: renewal.daysUntilRenewal,
     renewalStatus: renewal.renewalStatus,
+  };
+}
+
+function parseOptionalSignedDecimal(value: string | null | undefined, label: string): DecimalValue | null {
+  if (value === null || value === undefined || value.trim() === '') return null;
+  const parsed = money(value);
+  if (!parsed.isFinite()) {
+    throw new Error(`${label} must be finite: ${value}`);
+  }
+  return parsed;
+}
+
+/**
+ * Resolves the exact Vietnam (+07:00) calendar window for a billing month (`YYYY-MM`),
+ * including inclusive `[startOn, endOn]`, `nextBillingMonth`, and deterministic decimal.js
+ * elapsed-month ratio relative to `todayVn` (or 1.0000 when `todayVn` is omitted).
+ */
+export function resolveBillingMonthWindow(
+  billingMonth: string,
+  todayVn?: string | null,
+): RetainerBillingMonthWindow {
+  const m = BILLING_MONTH_RE.exec(billingMonth.trim());
+  if (!m) {
+    throw new Error(`retainer billingMonth must be YYYY-MM: ${billingMonth}`);
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const totalDays = daysInCalendarMonth(year, month);
+  const normalizedMonth = `${pad4(year)}-${pad2(month)}`;
+  const startOn = `${normalizedMonth}-01`;
+  const endOn = `${normalizedMonth}-${pad2(totalDays)}`;
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextBillingMonth = `${pad4(nextYear)}-${pad2(nextMonth)}`;
+  const nextMonthStartOn = `${nextBillingMonth}-01`;
+
+  let elapsedDays = totalDays;
+  if (todayVn !== undefined && todayVn !== null && todayVn.trim() !== '') {
+    const todayParsed = parseIsoCalendarDate(todayVn);
+    const todayIso = `${pad4(todayParsed.year)}-${pad2(todayParsed.month)}-${pad2(todayParsed.day)}`;
+    if (todayIso < startOn) {
+      elapsedDays = 0;
+    } else if (todayIso >= endOn) {
+      elapsedDays = totalDays;
+    } else {
+      elapsedDays = todayParsed.day;
+    }
+  }
+
+  const totalDaysDec = new Decimal(totalDays);
+  const elapsedDaysDec = new Decimal(elapsedDays);
+  const elapsedRatio = elapsedDaysDec.div(totalDaysDec).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
+  const elapsedPct = elapsedDaysDec.mul(HUNDRED).div(totalDaysDec).toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+
+  return {
+    billingMonth: normalizedMonth,
+    startOn,
+    endOn,
+    nextBillingMonth,
+    nextMonthStartOn,
+    windowStartIso: `${startOn}T00:00:00+07:00`,
+    windowEndExclusiveIso: `${nextMonthStartOn}T00:00:00+07:00`,
+    totalDays,
+    elapsedDays,
+    elapsedRatio,
+    elapsedPct,
+  };
+}
+
+/**
+ * Deterministic decimal.js retainer month-end health classifier (Wave 35D Slice 1, Refs #10802):
+ * - unmaterialized: cycle milestone has not been materialized yet
+ * - over_serviced: burn > 100% or negative net margin
+ * - near_cap: 80% <= burn <= 100%
+ * - under_utilized_churn_risk: elapsedMonthRatio >= 0.60 (60%) and burn < 40%
+ * - healthy: all other materialized states
+ * Also returns unusedHours, overageHours, and projectedCarryOutHours respecting rollover rules.
+ */
+export function classifyRetainerMonthEndHealth(
+  input: RetainerMonthEndHealthInput,
+): RetainerMonthEndHealthResult {
+  const hoursCapRaw = parseOptionalNonNegativeHours(input.hoursCap, 'hoursCap');
+  const hoursCapDec =
+    hoursCapRaw !== null && hoursCapRaw.greaterThan(ZERO)
+      ? hoursCapRaw.toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      : null;
+  const carryInDec = (parseOptionalNonNegativeHours(input.carryInHours, 'carryInHours') ?? ZERO).toDecimalPlaces(
+    2,
+    Decimal.ROUND_HALF_UP,
+  );
+  const usedDec = (
+    parseOptionalNonNegativeHours(input.usedBillableHours, 'usedBillableHours') ?? ZERO
+  ).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+  let effectiveCapHours: string | null = null;
+  let burnRaw: DecimalValue | null = null;
+  let burnPct: string | null = null;
+  let unusedHours = '0.00';
+  let overageHours = '0.00';
+  let projectedCarryOutHours = '0.00';
+
+  if (hoursCapDec !== null) {
+    const effectiveCapDec = hoursCapDec.plus(carryInDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    effectiveCapHours = effectiveCapDec.toFixed(2);
+    if (effectiveCapDec.greaterThan(usedDec)) {
+      const unusedRounded = effectiveCapDec.minus(usedDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      unusedHours = (unusedRounded.isZero() ? ZERO : unusedRounded).toFixed(2);
+    } else if (usedDec.greaterThan(effectiveCapDec)) {
+      const overageRounded = usedDec.minus(effectiveCapDec).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      overageHours = (overageRounded.isZero() ? ZERO : overageRounded).toFixed(2);
+    }
+    burnRaw = usedDec.mul(HUNDRED).div(effectiveCapDec);
+    burnPct = burnRaw.toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed(1);
+    projectedCarryOutHours = computeRetainerCarryInHours({
+      rolloverMode: input.rolloverMode,
+      previousEffectiveCapHours: effectiveCapHours,
+      previousUsedHours: usedDec.toFixed(2),
+      rolloverCapHours: input.rolloverCapHours,
+    });
+  }
+
+  const elapsedRatioDec = parseOptionalNonNegativeHours(input.elapsedMonthRatio, 'elapsedMonthRatio');
+  const netMarginAmountDec = parseOptionalSignedDecimal(input.netMarginAmount, 'netMarginAmount');
+  const netMarginPctDec = parseOptionalSignedDecimal(input.netMarginPct, 'netMarginPct');
+  const hasNegativeMargin =
+    (netMarginAmountDec !== null && netMarginAmountDec.isNegative()) ||
+    (netMarginAmountDec === null && netMarginPctDec !== null && netMarginPctDec.isNegative());
+
+  let healthStatus: RetainerMonthEndHealthStatus;
+  if (!input.milestoneMaterialized) {
+    healthStatus = 'unmaterialized';
+  } else if ((burnRaw !== null && burnRaw.greaterThan(OVER_PCT)) || hasNegativeMargin) {
+    healthStatus = 'over_serviced';
+  } else if (burnRaw !== null && burnRaw.greaterThanOrEqualTo(WARN_PCT) && burnRaw.lessThanOrEqualTo(OVER_PCT)) {
+    healthStatus = 'near_cap';
+  } else if (
+    burnRaw !== null &&
+    elapsedRatioDec !== null &&
+    elapsedRatioDec.greaterThanOrEqualTo(UNDER_UTILIZED_ELAPSED_RATIO_DEC) &&
+    burnRaw.lessThan(UNDER_UTILIZED_BURN_PCT_DEC)
+  ) {
+    healthStatus = 'under_utilized_churn_risk';
+  } else {
+    healthStatus = 'healthy';
+  }
+
+  return {
+    healthStatus,
+    effectiveCapHours,
+    burnPct,
+    unusedHours,
+    overageHours,
+    projectedCarryOutHours,
   };
 }

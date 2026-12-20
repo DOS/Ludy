@@ -15,8 +15,10 @@ import {
   PayrollCoworker,
   CitEstimateCoworker,
   FctClassifyCoworker,
+  CapitalizationGuardClassifyCoworker,
   TaxRiskExplanationDraftCoworker,
   OwnerTaxBriefCoworker,
+  SupplierRiskSummaryCoworker,
   AdvanceSettleCoworker,
   IntakeClassifyCoworker,
   LyActionDraftCoworker,
@@ -1725,6 +1727,20 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     })),
+    capitalizationGuardClassify: new CapitalizationGuardClassifyCoworker(STUB_CONFIG, async () => ({
+      output: {
+        items: [
+          {
+            row: 1,
+            verdict: 'tscd_211_213',
+            usefulLifeMonths: 36,
+            confidence: 'medium',
+            reason: 'Gợi ý vốn hóa TSCĐ vào TK 211 theo TT 45/2013 với thời gian khấu hao dự kiến 36 tháng.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    })),
     taxRiskExplanationDraft: new TaxRiskExplanationDraftCoworker(STUB_CONFIG, async () => ({
       output: {
         draft: 'Gợi ý giải trình: Cần rà soát các chứng từ chi phí khác để loại trừ khoản không được trừ khi tính thuế thu nhập doanh nghiệp.',
@@ -1738,6 +1754,13 @@ function createStubRuntime() {
     ownerTaxBrief: new OwnerTaxBriefCoworker(STUB_CONFIG, async () => ({
       output: {
         note: 'Vui lòng rà soát bảng thuế phải nộp và đối chiếu tờ khai trước khi xác nhận kỳ này.',
+      },
+      usage: zeroUsage,
+    })),
+    supplierRiskSummary: new SupplierRiskSummaryCoworker(STUB_CONFIG, async () => ({
+      output: {
+        summary:
+          'Cần rà soát 2 cảnh báo rủi ro nhà cung cấp trên 3 chứng từ kỳ 2026-07 với ước tính 1.800.000 VND GTGT và 3.600.000 VND TNDN (tổng 5.400.000 VND).',
       },
       usage: zeroUsage,
     })),

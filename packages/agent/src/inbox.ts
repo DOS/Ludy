@@ -92,6 +92,11 @@ import {
   type FctClassifyResult,
 } from './fct-classify.ts';
 import {
+  CapitalizationGuardClassifyCoworker,
+  type CapGuardClassifyFacts,
+  type CapGuardClassifyResult,
+} from './capitalization-guard-classify.ts';
+import {
   TaxRiskExplanationDraftCoworker,
   type TaxRiskExplanationDraftFacts,
   type TaxRiskExplanationDraftResult,
@@ -101,6 +106,11 @@ import {
   type OwnerTaxBriefNoteFacts,
   type OwnerTaxBriefNoteResult,
 } from './owner-tax-brief.ts';
+import {
+  SupplierRiskSummaryCoworker,
+  type SupplierRiskSummaryFacts,
+  type SupplierRiskSummaryResult,
+} from './supplier-risk-summary.ts';
 import {
   createAttendanceAnomalyGenerator,
   reviewAttendanceAnomalies,
@@ -1446,8 +1456,10 @@ export class InboxReader {
   private readonly quarterSummary: QuarterSummaryCoworker;
   private readonly citEstimate: CitEstimateCoworker;
   private readonly fctClassifyCoworker: FctClassifyCoworker;
+  private readonly capitalizationGuardClassifyCoworker: CapitalizationGuardClassifyCoworker;
   private readonly taxRiskExplanationDraftCoworker: TaxRiskExplanationDraftCoworker;
   private readonly ownerTaxBriefCoworker: OwnerTaxBriefCoworker;
+  private readonly supplierRiskSummaryCoworker: SupplierRiskSummaryCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
   private readonly advanceSettleCoworker: AdvanceSettleCoworker;
   private readonly intakeClassifyCoworker: IntakeClassifyCoworker;
@@ -1463,8 +1475,10 @@ export class InboxReader {
     this.quarterSummary = new QuarterSummaryCoworker(config);
     this.citEstimate = new CitEstimateCoworker(config);
     this.fctClassifyCoworker = new FctClassifyCoworker(config);
+    this.capitalizationGuardClassifyCoworker = new CapitalizationGuardClassifyCoworker(config);
     this.taxRiskExplanationDraftCoworker = new TaxRiskExplanationDraftCoworker(config);
     this.ownerTaxBriefCoworker = new OwnerTaxBriefCoworker(config);
+    this.supplierRiskSummaryCoworker = new SupplierRiskSummaryCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
     this.advanceSettleCoworker = new AdvanceSettleCoworker(config);
     this.intakeClassifyCoworker = new IntakeClassifyCoworker(config);
@@ -2953,6 +2967,14 @@ export class InboxReader {
     return this.fctClassifyCoworker.classify(facts, onUsage);
   }
 
+  /** Ly coworker's in-screen TT45 Capitalization Guard classification assist (#10815). */
+  classifyCapitalizationGuard(
+    facts: CapGuardClassifyFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<CapGuardClassifyResult> {
+    return this.capitalizationGuardClassifyCoworker.classify(facts, onUsage);
+  }
+
   /** Ly coworker's in-screen tax-risk explanation drafter & supporting-document checklist (#8646, RISK-3). */
   draftTaxRiskExplanation(
     facts: TaxRiskExplanationDraftFacts,
@@ -2967,6 +2989,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<OwnerTaxBriefNoteResult> {
     return this.ownerTaxBriefCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814). */
+  supplierRiskSummary(
+    facts: SupplierRiskSummaryFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<SupplierRiskSummaryResult> {
+    return this.supplierRiskSummaryCoworker.draft(facts, onUsage);
   }
 
   /** The finance coworker's draft of open invoices behind an opening balance from a pasted debt statement (#6907, Refs #6898). */

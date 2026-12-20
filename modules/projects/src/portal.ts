@@ -69,6 +69,10 @@ import {
   projectPortalDocRequestCommands,
   projectPortalDocRequestQueries,
 } from './portal-doc-requests.ts';
+import {
+  projectPortalCsatCommands,
+  projectPortalCsatQueries,
+} from './portal-csat.ts';
 import { projectPortalDocReminderQueries } from './portal-doc-reminder.ts';
 import { loadProjectsAiMeta } from './roadmap.ts';
 import { sealEphemeralOtpCode } from './roadmap-mail.ts';
@@ -170,6 +174,10 @@ interface PortalLinkRow {
   brand_logo: string | null;
   hide_brand_footer: boolean;
   wiki_notebook_id: string | null;
+  show_payment_strip: boolean;
+  payment_bank_account_id: string | null;
+  show_retainer_statement: boolean;
+  allow_handover_csat: boolean;
   allowed_emails: string[] | null;
   allow_client_feedback: boolean;
   show_due_date: boolean;
@@ -189,6 +197,10 @@ const PORTAL_LINK_SELECT = [
   'brand_logo',
   'hide_brand_footer',
   'wiki_notebook_id',
+  'show_payment_strip',
+  'payment_bank_account_id',
+  'show_retainer_statement',
+  'allow_handover_csat',
   'allowed_emails',
   'allow_client_feedback',
   'show_due_date',
@@ -236,6 +248,75 @@ async function assertPortalWikiNotebookValid(
       403,
       'Chỉ tác giả sổ tay hoặc quản trị viên toàn tổ chức mới đính kèm sổ tay Wiki vào cổng khách hàng',
     );
+  }
+}
+
+async function assertPortalPaymentBankValid(
+  ctx: Pick<CommandContext, 'actor' | 'role' | 'orgId' | 'trx' | 'query'>,
+  bankAccountId: string,
+  linkCreatorUserId?: string,
+): Promise<void> {
+  if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới được bật thanh toán và chọn tài khoản ngân hàng trên cổng khách hàng',
+    );
+  }
+  const res = await ctx.query('finance.bank_account_number.list', {});
+  if (res.status === 'not_installed') {
+    throw new DomainError(
+      'PORTAL_PAYMENT_FINANCE_UNAVAILABLE',
+      422,
+      'Ứng dụng Tài chính chưa được bật cho tổ chức này',
+    );
+  }
+  const banks = Array.isArray(res.value)
+    ? (res.value as ReadonlyArray<{ id?: unknown; legalEntityId?: unknown }>)
+    : [];
+  const matched = banks.find((b) => b.id === bankAccountId);
+  if (!matched) {
+    throw new DomainError(
+      'PORTAL_PAYMENT_BANK_INVALID',
+      422,
+      'Tài khoản ngân hàng đã chọn không tồn tại hoặc nằm ngoài phạm vi pháp nhân của bạn',
+    );
+  }
+  if (
+    linkCreatorUserId &&
+    linkCreatorUserId !== ctx.actor.userId &&
+    typeof matched.legalEntityId === 'string'
+  ) {
+    const { rows } = await sql<{ allowed: boolean }>`
+      SELECT (
+        EXISTS (
+          SELECT 1
+          FROM ludy_kernel.tenant_member tm
+          WHERE tm.org_id = ${ctx.orgId}::uuid
+            AND tm.user_id = ${linkCreatorUserId}::uuid
+            AND tm.role IN ('owner', 'admin')
+        )
+        OR NOT EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = ${ctx.orgId}::uuid
+            AND ra.user_id = ${linkCreatorUserId}::uuid
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM ludy_kernel.role_assignment ra
+          WHERE ra.org_id = ${ctx.orgId}::uuid
+            AND ra.user_id = ${linkCreatorUserId}::uuid
+            AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = ${matched.legalEntityId}::uuid)
+        )
+      ) AS allowed`.execute(ctx.trx);
+    if (rows[0]?.allowed !== true) {
+      throw new DomainError(
+        'PORTAL_PAYMENT_BANK_INVALID',
+        422,
+        'Tài khoản ngân hàng nằm ngoài phạm vi pháp nhân của người tạo liên kết cổng khách hàng',
+      );
+    }
   }
 }
 
@@ -642,6 +723,10 @@ function mapPortalLink(
     label: row.label,
     brand: projectPortalBrand(row),
     wikiNotebookId: row.wiki_notebook_id,
+    showPaymentStrip: Boolean(row.show_payment_strip),
+    paymentBankAccountId: row.payment_bank_account_id,
+    showRetainerStatement: Boolean(row.show_retainer_statement),
+    allowHandoverCsat: Boolean(row.allow_handover_csat),
     allowedEmails: row.allowed_emails,
     allowClientFeedback: row.allow_client_feedback,
     showDueDate: row.show_due_date,
@@ -823,6 +908,10 @@ export const projectPortalLinkCreate = defineCommand({
       'brand_logo',
       'hide_brand_footer',
       'wiki_notebook_id',
+      'show_payment_strip',
+      'payment_bank_account_id',
+      'show_retainer_statement',
+      'allow_handover_csat',
     ]),
   ],
   target: (input) => ({ type: 'projects.project', id: input.projectId }),
@@ -857,6 +946,30 @@ export const projectPortalLinkCreate = defineCommand({
     if (wikiNotebookId !== null) {
       await assertPortalWikiNotebookValid(ctx, wikiNotebookId);
     }
+    const showPaymentStrip = Boolean(input.showPaymentStrip);
+    const paymentBankAccountId = input.paymentBankAccountId ?? null;
+    const showRetainerStatement = Boolean(input.showRetainerStatement);
+    const allowHandoverCsat = Boolean(input.allowHandoverCsat);
+
+    if (showPaymentStrip || paymentBankAccountId !== null) {
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới được bật thanh toán và chọn tài khoản ngân hàng trên cổng khách hàng',
+        );
+      }
+      if (paymentBankAccountId !== null) {
+        await assertPortalPaymentBankValid(ctx, paymentBankAccountId);
+      }
+    }
+    if ((showRetainerStatement || allowHandoverCsat) && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ hoặc đánh giá bàn giao',
+      );
+    }
 
     const inserted = await ctx.trx
       .insertInto('ludy_projects.portal_link')
@@ -877,6 +990,10 @@ export const projectPortalLinkCreate = defineCommand({
         brand_logo: brandLogo,
         hide_brand_footer: hideBrandFooter,
         wiki_notebook_id: wikiNotebookId,
+        show_payment_strip: showPaymentStrip,
+        payment_bank_account_id: paymentBankAccountId,
+        show_retainer_statement: showRetainerStatement,
+        allow_handover_csat: allowHandoverCsat,
       })
       .returning(PORTAL_LINK_SELECT)
       .executeTakeFirstOrThrow();
@@ -894,6 +1011,10 @@ export const projectPortalLinkCreate = defineCommand({
       hasBrandLogo: inserted.brand_logo !== null,
       hideBrandFooter: inserted.hide_brand_footer,
       hasWikiGuide: inserted.wiki_notebook_id !== null,
+      showPaymentStrip: inserted.show_payment_strip,
+      hasPaymentBankAccount: inserted.payment_bank_account_id !== null,
+      showRetainerStatement: inserted.show_retainer_statement,
+      allowHandoverCsat: inserted.allow_handover_csat,
       showDueDate: inserted.show_due_date,
       allowClientFeedback: inserted.allow_client_feedback,
       allowedEmailsCount: allowedEmails?.length ?? 0,
@@ -952,6 +1073,10 @@ export const projectPortalLinkUpdate = defineCommand({
       'brand_logo',
       'hide_brand_footer',
       'wiki_notebook_id',
+      'show_payment_strip',
+      'payment_bank_account_id',
+      'show_retainer_statement',
+      'allow_handover_csat',
     ]),
   ],
   target: (input) => ({ type: 'projects.portal_link', id: input.portalLinkId }),
@@ -996,6 +1121,51 @@ export const projectPortalLinkUpdate = defineCommand({
       await assertPortalWikiNotebookValid(ctx, nextWikiNotebookId);
     }
 
+    const nextShowPaymentStrip =
+      input.showPaymentStrip !== undefined ? input.showPaymentStrip : existing.show_payment_strip;
+    const nextPaymentBankAccountId =
+      input.paymentBankAccountId === undefined ? existing.payment_bank_account_id : input.paymentBankAccountId;
+    const nextShowRetainerStatement =
+      input.showRetainerStatement !== undefined
+        ? input.showRetainerStatement
+        : existing.show_retainer_statement;
+    const nextAllowHandoverCsat =
+      input.allowHandoverCsat !== undefined ? input.allowHandoverCsat : existing.allow_handover_csat;
+
+    const changingPaymentConfig =
+      nextShowPaymentStrip !== existing.show_payment_strip ||
+      nextPaymentBankAccountId !== existing.payment_bank_account_id;
+    const changingAccessOnPaymentLink =
+      (existing.show_payment_strip || nextShowPaymentStrip) &&
+      (input.allowedEmails !== undefined || input.expiresInDays !== undefined);
+    if (changingPaymentConfig || changingAccessOnPaymentLink) {
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        throw new DomainError(
+          'FORBIDDEN',
+          403,
+          'Chỉ chủ sở hữu hoặc quản trị viên mới được cấu hình thanh toán hoặc phạm vi truy cập trên liên kết có hiển thị thanh toán',
+        );
+      }
+    }
+    if (
+      nextPaymentBankAccountId !== null &&
+      (nextPaymentBankAccountId !== existing.payment_bank_account_id ||
+        (!existing.show_payment_strip && nextShowPaymentStrip))
+    ) {
+      await assertPortalPaymentBankValid(ctx, nextPaymentBankAccountId, existing.created_by);
+    }
+
+    const changingRetainerOrCsat =
+      nextShowRetainerStatement !== existing.show_retainer_statement ||
+      nextAllowHandoverCsat !== existing.allow_handover_csat;
+    if (changingRetainerOrCsat && !canManageProject(ctx.role, userId, project.owner_user_id)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách dự án, quản trị viên hoặc chủ sở hữu mới được bật bảng giờ gói định kỳ hoặc đánh giá bàn giao',
+      );
+    }
+
     const updated = await ctx.trx
       .updateTable('ludy_projects.portal_link')
       .set({
@@ -1009,6 +1179,10 @@ export const projectPortalLinkUpdate = defineCommand({
         brand_logo: nextBrandLogo,
         hide_brand_footer: nextHideBrandFooter,
         wiki_notebook_id: nextWikiNotebookId,
+        show_payment_strip: nextShowPaymentStrip,
+        payment_bank_account_id: nextPaymentBankAccountId,
+        show_retainer_statement: nextShowRetainerStatement,
+        allow_handover_csat: nextAllowHandoverCsat,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1025,6 +1199,10 @@ export const projectPortalLinkUpdate = defineCommand({
       hasBrandLogo: updated.brand_logo !== null,
       hideBrandFooter: updated.hide_brand_footer,
       hasWikiGuide: updated.wiki_notebook_id !== null,
+      showPaymentStrip: updated.show_payment_strip,
+      hasPaymentBankAccount: updated.payment_bank_account_id !== null,
+      showRetainerStatement: updated.show_retainer_statement,
+      allowHandoverCsat: updated.allow_handover_csat,
       showDueDate: updated.show_due_date,
       allowClientFeedback: updated.allow_client_feedback,
       allowedEmailsCount: updated.allowed_emails?.length ?? 0,
@@ -1053,6 +1231,13 @@ export const projectPortalLinkRotate = defineCommand({
     const project = await loadProject(ctx.trx, ctx.orgId, existing.project_id, 'share');
     assertNotArchived(project);
     await assertCanManageLink(ctx.trx, ctx.orgId, ctx.role, project, userId, existing.created_by, 'xoay vòng mã liên kết');
+    if (existing.show_payment_strip && (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin'))) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ chủ sở hữu hoặc quản trị viên mới được xoay vòng mã của liên kết đang bật thông tin thanh toán',
+      );
+    }
     if (existing.revoked_at !== null) {
       throw new DomainError('PORTAL_LINK_REVOKED', 409, 'Liên kết cổng khách hàng đã bị thu hồi');
     }
@@ -3076,6 +3261,7 @@ export const projectPortalCommands = [
   projectPortalUpdateDelete,
   portalOtpMailData,
   ...projectPortalDocRequestCommands,
+  ...projectPortalCsatCommands,
 ] as const;
 
 export const projectPortalFeedbackDigestSource = defineQuery({
@@ -3461,4 +3647,5 @@ export const projectPortalQueries = [
   projectPortalFeedbackReplyDraftSource,
   ...projectPortalDocRequestQueries,
   ...projectPortalDocReminderQueries,
+  ...projectPortalCsatQueries,
 ] as const;

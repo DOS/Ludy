@@ -81,6 +81,9 @@ import {
   PROJECT_MILESTONE_NAME_MAX,
   PROJECT_NAME_MAX,
   PROJECT_PORTAL_BRAND_NAME_MAX,
+  PROJECT_PORTAL_CSAT_AUTHOR_MAX,
+  PROJECT_PORTAL_CSAT_NOTE_MAX,
+  PROJECT_PORTAL_CSAT_RECOVERY_NOTE_MAX,
   PROJECT_PORTAL_DOC_REQUEST_DESCRIPTION_MAX,
   PROJECT_PORTAL_DOC_REQUEST_REUPLOAD_NOTE_MAX,
   PROJECT_PORTAL_DOC_REQUEST_TITLE_MAX,
@@ -1615,6 +1618,26 @@ export const PERSONAL_DATA_COLUMNS = {
     kind: 'free_text',
     handling: 'erase',
     reason: 'Optional client-facing deliverable summary on a portal task; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_csat_rating.author_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'External client display name on a client portal CSAT rating; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_csat_rating.note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional external client CSAT feedback note on a client portal; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_csat_rating.recovery_note': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional internal recovery triage note on a low CSAT rating; mentions are replaced with a redaction marker',
+  },
+  'ludy_projects.portal_csat_rating.submitter_email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    reason: 'Server-keyed HMAC-SHA256 hash when OTP-verified on client portal CSAT submit without storing an address',
   },
   'ludy_projects.portal_document_request.title': {
     kind: 'free_text',
@@ -5008,6 +5031,9 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_projects.project_intake_form.custom_questions',
   'ludy_projects.portal_task.client_title',
   'ludy_projects.portal_task.client_summary',
+  'ludy_projects.portal_csat_rating.author_name',
+  'ludy_projects.portal_csat_rating.note',
+  'ludy_projects.portal_csat_rating.recovery_note',
   'ludy_projects.portal_document_request.title',
   'ludy_projects.portal_document_request.description',
   'ludy_projects.portal_document_request.reupload_note',
@@ -7246,6 +7272,53 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.roadmap_board.description', roadmapBoards.filter((r) => r.description).length);
 
       // Client portal document requests, feedback, updates, tasks, and links (#5893, #5894, #10250, ADR-0062) BEFORE projects: preserves child-before-parent lock order.
+      // Client portal CSAT ratings (#10803, Wave 35A Slice 1) BEFORE portal_link and project: preserves child-before-parent lock order.
+      const portalCsatAuthorMatch = freeTextMatch(probe, sql.ref('pcr.author_name'));
+      const portalCsatNoteMatch = freeTextMatch(probe, sql.ref('pcr.note'));
+      const portalCsatRecoveryNoteMatch = freeTextMatch(probe, sql.ref('pcr.recovery_note'));
+      const { rows: portalCsatRows } = await sql<{
+        author_name: boolean;
+        note: boolean;
+        recovery_note: boolean;
+      }>`
+        UPDATE ludy_projects.portal_csat_rating pcr
+           SET author_name = CASE
+                               WHEN ${portalCsatAuthorMatch}
+                                 THEN COALESCE(
+                                   NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcr.author_name'), REDACTED_MARK)}, ${PROJECT_PORTAL_CSAT_AUTHOR_MAX}::int)), ''),
+                                   ${REDACTED_MARK}
+                                 )
+                               ELSE pcr.author_name
+                             END,
+               note = CASE
+                        WHEN pcr.note IS NOT NULL AND ${portalCsatNoteMatch}
+                          THEN COALESCE(
+                            NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcr.note'), REDACTED_MARK)}, ${PROJECT_PORTAL_CSAT_NOTE_MAX}::int)), ''),
+                            ${REDACTED_MARK}
+                          )
+                        ELSE pcr.note
+                      END,
+               recovery_note = CASE
+                                 WHEN pcr.recovery_note IS NOT NULL AND ${portalCsatRecoveryNoteMatch}
+                                   THEN COALESCE(
+                                     NULLIF(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('pcr.recovery_note'), REDACTED_MARK)}, ${PROJECT_PORTAL_CSAT_RECOVERY_NOTE_MAX}::int)), ''),
+                                     ${REDACTED_MARK}
+                                   )
+                                 ELSE pcr.recovery_note
+                               END,
+               updated_at = ${ctx.now}
+          FROM ludy_projects.portal_csat_rating o
+         WHERE o.org_id = pcr.org_id AND o.id = pcr.id AND pcr.org_id = ${ctx.orgId}::uuid
+           AND (${portalCsatAuthorMatch}
+             OR (pcr.note IS NOT NULL AND coalesce(${portalCsatNoteMatch}, false))
+             OR (pcr.recovery_note IS NOT NULL AND coalesce(${portalCsatRecoveryNoteMatch}, false)))
+         RETURNING ${freeTextMatch(probe, sql.ref('o.author_name'))} AS author_name,
+                   (o.note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.note'))}, false)) AS note,
+                   (o.recovery_note IS NOT NULL AND coalesce(${freeTextMatch(probe, sql.ref('o.recovery_note'))}, false)) AS recovery_note`.execute(ctx.trx);
+      add('ludy_projects.portal_csat_rating.author_name', portalCsatRows.filter((r) => r.author_name).length);
+      add('ludy_projects.portal_csat_rating.note', portalCsatRows.filter((r) => r.note).length);
+      add('ludy_projects.portal_csat_rating.recovery_note', portalCsatRows.filter((r) => r.recovery_note).length);
+
       const portalDocReqTitleMatch = freeTextMatch(probe, sql.ref('pdr.title'));
       const portalDocReqDescMatch = freeTextMatch(probe, sql.ref('pdr.description'));
       const portalDocReqReuploadNoteMatch = freeTextMatch(probe, sql.ref('pdr.reupload_note'));

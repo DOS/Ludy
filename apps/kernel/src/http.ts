@@ -441,6 +441,8 @@ import {
 import {
   PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE,
   PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE,
+  PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE,
+  PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE,
   PORTAL_PUBLIC_DELIVERABLE_DOWNLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_TOKEN_UPLOADS_PER_MINUTE,
   PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT,
@@ -457,6 +459,7 @@ import {
   formatPortalSessionSetCookie,
   handleProjectPortalDocumentRequestDownload,
   portalChangeOrderDecide,
+  portalCsatSubmit,
   portalDeliverableDownload,
   portalDocumentRequestUpload,
   portalFeedbackSubmit,
@@ -943,6 +946,8 @@ export interface HttpDeps {
     docRequestUploadSlots: ConcurrencyLimiter;
     changeOrderDecides: RateLimiter;
     changeOrderTokenDecides: RateLimiter;
+    csatSubmit: RateLimiter;
+    csatTokenSubmit: RateLimiter;
     intakeViews: RateLimiter;
     intakeSubmits: RateLimiter;
     intakeFormSubmits: RateLimiter;
@@ -5039,6 +5044,12 @@ export function createHttpApp(deps: HttpDeps) {
     const portalChangeOrderTokenDecideLimit =
       deps.portalLimits?.changeOrderTokenDecides ??
       new RateLimiter({ perMinute: PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE });
+    const portalCsatSubmitLimit =
+      deps.portalLimits?.csatSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE });
+    const portalCsatTokenSubmitLimit =
+      deps.portalLimits?.csatTokenSubmit ??
+      new RateLimiter({ perMinute: PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE });
     const intakeViewLimit =
       deps.portalLimits?.intakeViews ?? new RateLimiter({ perMinute: PROJECT_INTAKE_VIEWS_PER_MINUTE });
     const intakeSubmitLimit =
@@ -5449,6 +5460,62 @@ export function createHttpApp(deps: HttpDeps) {
           if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
           if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
           return c.json(res.result, 200);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+
+    // Public Client Portal Handover / Milestone CSAT submission (#10803, Wave 35A Slice 1):
+    // 256-bit capability token strictly in x-portal-token header (never URL query), per-IP +
+    // per-token-hash rate limits BEFORE bodyLimit(4096), optional OTP session, tainted = true only.
+    const portalCsatPreBodyTokenGuard: MiddlewareHandler = async (c, next) => {
+      const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+      if (!PROJECT_PORTAL_TOKEN_PATTERN.test(headerToken)) {
+        return portalOpaqueInvalid(c);
+      }
+      const decision = portalCsatTokenSubmitLimit.take(sha256Hex(headerToken));
+      if (!decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          {
+            code: 'RATE_LIMITED',
+            message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau',
+            retryAfterSeconds: decision.retryAfterSeconds,
+          },
+          429,
+        );
+      }
+      await next();
+    };
+
+    app.post(
+      '/api/projects/portal/csat',
+      portalEdgeGuard(portalCsatSubmitLimit),
+      portalCsatPreBodyTokenGuard,
+      portalBodyLimit(4096),
+      async (c) => {
+        try {
+          const headerToken = c.req.header(PORTAL_TOKEN_HEADER)?.trim() ?? '';
+          const rawBody = await c.req.json().catch(() => null);
+          const res = await portalCsatSubmit(
+            runtime,
+            headerToken,
+            rawBody,
+            c.req.header('cookie'),
+            portalSessionKey,
+            c.req.header(PORTAL_SESSION_HEADER),
+          );
+          if (res.status === 'not_found') return portalOpaqueInvalid(c);
+          if (res.status === 'otp_required') {
+            c.header('set-cookie', formatClearPortalSessionCookie(isPortalHttpsRequest(c)));
+            return c.json({ code: 'PORTAL_OTP_REQUIRED', message: res.message }, 401);
+          }
+          if (res.status === 'forbidden') return c.json({ code: res.code, message: res.message }, 403);
+          if (res.status === 'conflict') return c.json({ code: res.code, message: res.message }, 409);
+          if (res.status === 'limit_reached') return c.json({ code: res.code, message: res.message }, 422);
+          if (res.status === 'validation_error') return c.json({ code: 'VALIDATION', message: res.message }, 422);
+          return c.json(res.result, 201);
         } catch (error) {
           return problem(c, error);
         }

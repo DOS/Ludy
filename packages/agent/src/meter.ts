@@ -79,10 +79,14 @@ export const AI_FEATURES = {
   'finance.cit_estimate_note': 'finance',
   // Ly coworker's in-screen Foreign Contractor Tax (Circular 103/2014 & Form 01/NTNN) classifier (#8574, FCT-2): reads PII-free structured candidate facts only (row alias, currency, tax-code flag, closed vendor hint), strictly validates against the 8 Circular 103 categories + net/gross, falls back deterministically when AI is off, never writes to DB/ledger.
   'finance.fct_classify': 'finance',
+  // Ly coworker's in-screen TT45 Capitalization Guard classifier (#10815): reads PiiShield-sanitized item description, closed amount band, and 3-digit expense prefix only (zero vendor names, MST, bank/contact PII, or exact VND), validates closed verdicts and useful-life month bounds, falls back deterministically when AI is off, never writes to DB/ledger.
+  'finance.capitalization_guard_classify': 'finance',
   // Ly coworker's in-screen tax-risk explanation drafter & supporting-document checklist (#8646, RISK-3): reads PII-free closed finding labels & structural buckets only (zero amounts, party names, MSTs, or memos), rejects digits/URLs/HTML/promises, falls back deterministically when AI is off, never writes to DB.
   'finance.tax_risk_explanation_draft': 'finance',
   // Ly coworker's in-screen 1-page Owner Tax Confirmation Brief readiness note (#8734, BRIEF-3; Refs #8572): reads PII-free booleans, risk bands, and counts only (zero raw VND amounts, party names, or tax codes), rejects digits/amounts/URLs/HTML/promises, <= 350 chars, falls back deterministically when AI is off, never writes to DB.
   'finance.owner_tax_brief': 'finance',
+  // Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814): reads strictly aggregate finding counts and total VAT/CIT exposure VND only (zero vendor names, zero MSTs, zero raw descriptions), falls back deterministically when AI is off or capped, never writes to DB.
+  'finance.supplier_risk_summary': 'finance',
   // The finance coworker's draft of open invoices behind an opening balance from a pasted customer/supplier debt statement (#6907, Refs #6898): tainted candidate rows checked deterministically by code, never written until a person reviews and saves.
   'finance.opening_invoice_draft': 'finance',
   // The finance coworker's proposal of which candidate purchase documents already in Ludy settle an open 141 staff advance (#6927, Refs #6916): closed candidate list, deterministic decimal.js balance cap and injection checks, human approves via journal voucher.

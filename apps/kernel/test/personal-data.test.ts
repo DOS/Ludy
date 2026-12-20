@@ -235,9 +235,12 @@ describe('personal-data registry: projects (#2591)', () => {
   });
 
   it('registers every personal-data column of ludy_projects for erasure', () => {
-    expect(personal.length).toBe(100);
+    expect(personal.length).toBe(103);
     expect(personal).toEqual(
       expect.arrayContaining([
+        'ludy_projects.portal_csat_rating.author_name',
+        'ludy_projects.portal_csat_rating.note',
+        'ludy_projects.portal_csat_rating.recovery_note',
         'ludy_projects.portal_document_request.title',
         'ludy_projects.portal_document_request.description',
         'ludy_projects.portal_document_request.reupload_note',
@@ -359,6 +362,7 @@ describe('personal-data registry: projects (#2591)', () => {
         expect(entries[key]).toMatchObject({ kind: 'free_text', handling: 'erase' });
       }
     }
+    expect(entries['ludy_projects.portal_csat_rating.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.portal_feedback.submitter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });
     expect(entries['ludy_projects.portal_otp.email_hash']).toMatchObject({ kind: 'other', handling: 'hashed', machinery: true });
     expect(entries['ludy_projects.roadmap_vote.voter_email_hash']).toMatchObject({ kind: 'other', handling: 'hashed' });

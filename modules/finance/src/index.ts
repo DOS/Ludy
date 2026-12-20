@@ -11,6 +11,7 @@ export { zMcpMonthCloseInput } from './mcp-month-close.ts';
 export { zMcpOpenBalancesInput } from './mcp-open-balances.ts';
 export { zMcpPaymentReminderInput } from './mcp-payment-reminder.ts';
 import { fixedAssetCommands, fixedAssetQueries } from './fixed-assets.ts';
+import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
 import { intakeCommands, intakeQueries, withIntakeAiApplyAuth, type FinanceCommandList, type FinanceQueryList, type IntakeAiApplyGrant } from './intake.ts';
@@ -83,7 +84,11 @@ import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
-import { financeManagerialPnlQuery, financeTaxRiskAuditQuery } from './tax-risk-audit.ts';
+import {
+  financeManagerialPnlQuery,
+  financeSupplierRiskScanQuery,
+  financeTaxRiskAuditQuery,
+} from './tax-risk-audit.ts';
 import { taxFilingReceiptCommands, taxFilingReceiptQueries } from './tax-filing-receipt.ts';
 import { taxRiskExplanationCommands, taxRiskExplanationQueries } from './tax-risk-explanation.ts';
 import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.ts';
@@ -603,12 +608,16 @@ export {
 } from './carry-forward.ts';
 export {
   financeManagerialPnlPeriod,
+  financeSupplierRiskScan,
   financeTaxRiskAuditPeriod,
   zManagerialPnlPeriodInput,
+  zSupplierRiskScanInput,
   zTaxRiskAuditPeriodInput,
   type ManagerialPnlPeriodInput,
+  type SupplierRiskScanInput,
   type TaxRiskAuditPeriodInput,
 } from './tax-risk-audit.ts';
+export * from './domain/supplier-risk.ts';
 export { type OrgChartAccount } from './accounts.ts';
 export { REVERSAL_COMMAND, REVERSAL_KIND, postReversal, zJournalReversal, type JournalReversal } from './reversal.ts';
 export { JOURNAL_EXPORT_LIMIT, VOIDED_PROPOSALS_QUERY, type JournalEntryView } from './queries.ts';
@@ -708,6 +717,7 @@ export const financeQueries: FinanceQueryList = [
   financeHomeMoneyQuery,
   financeMonthCloseQuery,
   financeTaxRiskAuditQuery,
+  financeSupplierRiskScanQuery,
   financeManagerialPnlQuery,
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,
@@ -836,6 +846,7 @@ export const financeQueries: FinanceQueryList = [
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
   financeTaxCalendarHubQuery,
+  financeFixedAssetCapitalizationGuardQuery,
   printPayload,
 ];
 export {
@@ -887,6 +898,7 @@ export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
 export * from './domain/costing.ts';
 export * from './domain/fixed-assets-summary.ts';
+export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';
 export * from './domain/fct.ts';
 export * from './domain/fct-01ntnn-xml.ts';

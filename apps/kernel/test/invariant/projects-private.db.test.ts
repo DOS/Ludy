@@ -563,6 +563,7 @@ suite('invariant (#2604, ADR-0056): private projects visibility and cross-module
           'github_project_repo',
           'github_sync_delivery',
           'github_task_link',
+          'portal_csat_rating',
           'portal_document_request',
           'portal_feedback',
           'portal_link',

@@ -420,7 +420,7 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
       expect(statusNode?.getAttribute('role')).toBe('status');
       expect(statusNode?.textContent).toBe(viMessages.meetings.ask.blocked[expectedKey]);
 
-      const textarea = container.querySelector('#decision-ask-input');
+      const textarea = container.querySelector('[data-testid="decision-ask-input"]');
       expect(textarea).not.toBeNull();
       await act(async () => {
         if (textarea) typeTextarea(textarea, 'Chiết khấu bao nhiêu?');
@@ -471,7 +471,7 @@ describe('MeetingDecisions DOM behavior (#6257)', () => {
       await flushAsync();
     });
 
-    const textarea = container.querySelector('#decision-ask-input');
+    const textarea = container.querySelector('[data-testid="decision-ask-input"]');
     const askForm = container.querySelector('[data-testid="meeting-decisions-ask"]')?.querySelector('form') ?? null;
     expect(textarea).not.toBeNull();
     expect(askForm).not.toBeNull();
@@ -557,7 +557,7 @@ describe('the answer follows the scope filters, and a long series title wraps (#
       if (seriesSelect) setSelectValue(seriesSelect, SERIES_ID);
       await flushAsync();
     });
-    const textarea = container.querySelector('#decision-ask-input');
+    const textarea = container.querySelector('[data-testid="decision-ask-input"]');
     const askForm = container.querySelector('[data-testid="meeting-decisions-ask"]')?.querySelector('form') ?? null;
     await act(async () => {
       if (textarea) typeTextarea(textarea, 'Chiết khấu hợp đồng năm bao nhiêu?');

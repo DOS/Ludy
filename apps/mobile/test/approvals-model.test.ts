@@ -1124,4 +1124,28 @@ describe('queue filtering, localized Today notices, directional accounts and det
       '2 active project(s) have a thin profit margin under 20%',
     );
   });
+
+  it('formats projects.triageReadyToNotify in both Vietnamese and English (#10805)', () => {
+    const notice = {
+      key: 'proj-triage-ready',
+      kind: 'flag' as const,
+      app: 'projects' as const,
+      id: 'triage-ready-to-notify',
+      titleKey: 'projects.triageReadyToNotify',
+      titleParams: { count: 2 },
+      amount: null,
+      currency: null,
+      count: 2,
+      dueAt: null,
+      severity: 'warn' as const,
+      webPath: '/projects?tab=triage&notify=pending',
+      aiCoworkerLabel: 'Vy',
+    };
+    expect(formatTodayNoticeTitle(notice, 'vi')).toBe(
+      '2 yêu cầu từ hội thoại khách hàng đã hoàn thành công việc, sẵn sàng báo khách',
+    );
+    expect(formatTodayNoticeTitle(notice, 'en')).toBe(
+      '2 client conversation request(s) finished work and are ready to report back to the client',
+    );
+  });
 });

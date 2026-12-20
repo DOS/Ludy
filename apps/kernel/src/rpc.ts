@@ -536,7 +536,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type SuggestSource, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { budgetAlertAi, explainBudgetAlert } from './finance-budget-alert-ai.ts';
@@ -551,6 +551,7 @@ import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-s
 import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
 import { draftOwnerTaxBriefNote, ownerTaxBriefAi } from './finance-owner-tax-brief-ai.ts';
+import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { explainYearEnd, yearEndAi } from './finance-year-end-ai.ts';
 import { explainHouseholdQtt, householdQttAi } from './finance-household-qtt-ai.ts';
 import { explainExpenseVariance, expenseVarianceAi } from './finance-expense-variance-ai.ts';
@@ -558,12 +559,13 @@ import { explainUnusualEntries, unusualEntriesAi } from './finance-unusual-entri
 import { explainQuarterSummary, quarterSummaryAi } from './finance-quarter-summary-ai.ts';
 import { citEstimateAi, explainCitEstimate } from './finance-cit-estimate-ai.ts';
 import { fctClassifyAi, suggestFctClassifications } from './finance-fct-classify-ai.ts';
+import { capitalizationGuardAi, enrichCapitalizationGuardWithLy } from './finance-capitalization-guard-ai.ts';
 import { draftOpeningInvoices, openingInvoiceDraftAi } from './finance-opening-invoice-draft-ai.ts';
 import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-ai.ts';
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, CapitalizationGuardReport, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -1416,6 +1418,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const financeSupplierRiskSummaryAi = supplierRiskSummaryAi(
+    conversationReader?.supplierRiskSummary
+      ? { supplierRiskSummary: conversationReader.supplierRiskSummary.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const monthEndReportCache = new MonthEndReportCache();
   const loadEnrichedTaxCalendarHub = (
     orgId: string,
@@ -1500,6 +1508,12 @@ export function createRpcHandler(
   const financeCitEstimateAi = citEstimateAi(conversationReader?.citEstimateNote ? { citEstimateNote: conversationReader.citEstimateNote.bind(conversationReader) } : null, suggestionBudget());
   const financeFctClassifyAi = fctClassifyAi(
     conversationReader?.classifyFct ? { classifyFct: conversationReader.classifyFct.bind(conversationReader) } : null,
+    suggestionBudget(),
+  );
+  const financeCapitalizationGuardAi = capitalizationGuardAi(
+    conversationReader?.classifyCapitalizationGuard
+      ? { classifyCapitalizationGuard: conversationReader.classifyCapitalizationGuard.bind(conversationReader) }
+      : null,
     suggestionBudget(),
   );
   const financeOpeningInvoiceDraftAi = openingInvoiceDraftAi(
@@ -8740,6 +8754,23 @@ export function createRpcHandler(
           ),
         ),
       ),
+      supplierRisk: os.financeMonthEnd.supplierRisk.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<SupplierRiskScanResult>('finance.supplier_risk.scan', input, { actor, orgId }),
+        ),
+      ),
+      supplierRiskSummary: os.financeMonthEnd.supplierRiskSummary.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { month, legalEntityId, lang } = input;
+          const scan = await runtime.query<SupplierRiskScanResult>(
+            'finance.supplier_risk.scan',
+            { month, ...(legalEntityId ? { legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeSupplierRiskSummaryAi);
+          return explainSupplierRiskSummary(ai, orgId, actor.userId, month, scan, lang ?? 'vi');
+        }),
+      ),
       managerialPnl: os.financeMonthEnd.managerialPnl.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) =>
           monthEndReportCache.getOrCompute(
@@ -10596,6 +10627,26 @@ export function createRpcHandler(
         inFinance(context, (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('finance.fixed_asset.end', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      capitalizationGuard: os.fixedAssets.capitalizationGuard.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const raw = input ?? {};
+          const { includeAi, ...queryInput } = raw;
+          const report = await runtime.query<CapitalizationGuardReport>(
+            'finance.fixed_asset.capitalization_guard',
+            queryInput,
+            { actor, orgId },
+          );
+          if (includeAi !== true) return report;
+          const guardAi = await withKillSwitchOff(runtime, { actor, orgId }, financeCapitalizationGuardAi);
+          return enrichCapitalizationGuardWithLy(
+            guardAi,
+            orgId,
+            actor.userId,
+            report,
+            raw.language ?? 'vi',
+          );
         }),
       ),
     },
@@ -13132,6 +13183,19 @@ export function createRpcHandler(
             );
           }),
         ),
+        // Wave 35D S1: Org-wide retainer month-end ops console & batch actions
+        monthEndConsole: os.projects.retainer.monthEndConsole.handler(
+          projectsQuery('projects.retainer.month_end_console'),
+        ),
+        batchMonthEndRollover: os.projects.retainer.batchMonthEndRollover.handler(
+          projectsCommand('projects.retainer.batch_month_end_rollover'),
+        ),
+        batchSpawnNextMonthTasks: os.projects.retainer.batchSpawnNextMonthTasks.handler(
+          projectsCommand('projects.retainer.batch_spawn_next_month_tasks'),
+        ),
+        batchRequestBillingProposals: os.projects.retainer.batchRequestBillingProposals.handler(
+          projectsCommand('projects.retainer.batch_request_billing_proposals'),
+        ),
       },
       sopPlaybooks: {
         previewFromNote: os.projects.sopPlaybooks.previewFromNote.handler(
@@ -13450,6 +13514,10 @@ export function createRpcHandler(
       triage: {
         create: os.projects.triage.create.handler(projectsCommand('projects.triage.create')),
         list: os.projects.triage.list.handler(projectsQuery('projects.triage.list')),
+        byConversation: os.projects.triage.byConversation.handler(projectsQuery('projects.triage.by_conversation')),
+        markClientNotified: os.projects.triage.markClientNotified.handler(
+          projectsCommand('projects.triage.mark_client_notified'),
+        ),
         accept: os.projects.triage.accept.handler(projectsCommand('projects.triage.accept')),
         merge: os.projects.triage.merge.handler(projectsCommand('projects.triage.merge')),
         snooze: os.projects.triage.snooze.handler(projectsCommand('projects.triage.snooze')),
@@ -14393,6 +14461,13 @@ export function createRpcHandler(
               );
             }),
           ),
+        },
+        paymentBankOptions: os.projects.portal.paymentBankOptions.handler(
+          projectsQuery('projects.portal.payment_bank_options'),
+        ),
+        csat: {
+          list: os.projects.portal.csat.list.handler(projectsQuery('projects.portal.csat.list')),
+          resolve: os.projects.portal.csat.resolve.handler(projectsCommand('projects.portal.csat.resolve')),
         },
       },
       intakeForms: {
