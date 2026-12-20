@@ -442,6 +442,7 @@ export const emailApiGuardEvaluate = defineCommand({
       .selectFrom('ludy_email.marketing_setting')
       .select(['api_guard_paused_at', 'api_guard_pause_reason', 'api_guard_resumed_at'])
       .where('org_id', '=', ctx.orgId)
+      .forUpdate()
       .executeTakeFirst();
     if (setting?.api_guard_paused_at) {
       return {
@@ -648,15 +649,16 @@ export const emailDeliverabilityHealth = defineQuery({
          AND e.occurred_at >= ${apiWindowStart}
          AND e.kind IN ('delivered', 'bounce_hard', 'bounce_soft', 'complaint')`.execute(ctx.trx);
 
-    const todayStr = vietnamToday(now);
+    const { start: todayStart, end: todayEnd } = vietnamDayBounds(vietnamToday(now));
     const { rows: mktTodayRows } = await sql<{ today_cnt: string }>`
       SELECT pg_catalog.count(*)::text AS today_cnt
         FROM ludy_kernel.mail_message m
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome')
+         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
          AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
-         AND (m.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ${todayStr}::date`.execute(ctx.trx);
+         AND m.created_at >= ${todayStart}
+         AND m.created_at < ${todayEnd}`.execute(ctx.trx);
 
     const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
     const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;

@@ -5,14 +5,11 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import type { EmailDeliverabilityHealth, EmailDeliverabilityStreamHealth, EmailGuardPauseReason } from '@ludy/kernel-contract';
-import {
-  Badge,
-  Button,
-  Card,
-  CardSkeleton,
-  ConfirmDialog,
-  ErrorText,
-} from '@ludy/ui';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CardSkeleton, ErrorText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
@@ -176,6 +173,7 @@ export function EmailDeliverabilityHealthView({
               description={t('resumeDialogBody')}
               confirm={t('resumeConfirm')}
               cancel={t('resumeCancel')}
+              destructive
               disabled={resuming}
               onConfirm={onResume}
               render={

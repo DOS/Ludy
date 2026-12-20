@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EMAIL_API_GUARD_COMPLAINT_PAUSE_THRESHOLD,
   EMAIL_API_GUARD_HARD_BOUNCE_PAUSE_THRESHOLD,
+  EMAIL_API_GUARD_MIN_SENT,
   computeStreamDeliverabilityStatus,
   effectiveDefaultDomainId,
   effectiveDmarcPolicy,
@@ -58,7 +59,13 @@ describe('evaluateApiGuardRates and computeStreamDeliverabilityStatus (#10875)',
       complaintRate: 0,
       hardBounceRate: 0,
     });
-    // Exact boundary: 0.3% complaint and 5.0% hard bounce do not trip (strict >).
+    // Below minimum volume floor (99 < 100): rates are still reported for dashboard visibility, but guard does not pause.
+    const belowFloor = evaluateApiGuardRates({ sent: EMAIL_API_GUARD_MIN_SENT - 1, hardBounced: 20, complained: 2 });
+    expect(belowFloor.breached).toBe(false);
+    expect(belowFloor.reason).toBeNull();
+    expect(belowFloor.hardBounceRate).toBeCloseTo(20 / 99, 5);
+    expect(belowFloor.complaintRate).toBeCloseTo(2 / 99, 5);
+    // Exact boundary at or above floor: 0.3% complaint and 5.0% hard bounce do not trip (strict >).
     const boundary = evaluateApiGuardRates({ sent: 1000, hardBounced: 50, complained: 3 });
     expect(boundary.complaintRate).toBe(EMAIL_API_GUARD_COMPLAINT_PAUSE_THRESHOLD);
     expect(boundary.hardBounceRate).toBe(EMAIL_API_GUARD_HARD_BOUNCE_PAUSE_THRESHOLD);

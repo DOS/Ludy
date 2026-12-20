@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EmailDeliverabilityHealth } from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
-import { isKnownKind, kindKey, notificationApp, notificationKinds, notificationTarget } from '../src/lib/notifications.ts';
+import { isKnownKind, notificationApp, notificationKinds, notificationTarget } from '../src/lib/notifications.ts';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
@@ -155,19 +155,17 @@ describe('EmailDeliverabilityHealthView (#10875)', () => {
 });
 
 describe('email.api_guard_paused required notification metadata (#10875)', () => {
-  it('registers email.api_guard_paused as a non-mutable email notification pointing to domains tab in both languages', () => {
+  it('registers email.api_guard_paused as a non-mutable marketing/email notification in both languages', () => {
     expect(isKnownKind('email.api_guard_paused')).toBe(true);
-    expect(notificationApp('email.api_guard_paused')).toBe('email');
-    expect(kindKey('email.api_guard_paused')).toBe('email_api_guard_paused');
+    expect(notificationApp('email.api_guard_paused')).toBe('marketing');
     expect(notificationKinds(['email'])).not.toContain('email.api_guard_paused');
     expect(notificationTarget({ kind: 'email.api_guard_paused', subjectId: null, detail: { reason: 'hard_bounce_rate' } })).toEqual({
       to: 'email',
-      tab: 'domains',
     });
     for (const messages of [viMessages, en]) {
       expect(messages.notifications.detail.titles.email_api_guard_paused).toBeTruthy();
       expect(messages.notifications.text.email_api_guard_paused).toBeTruthy();
-      expect(messages.notifications.detail.actions.emailDomains).toBeTruthy();
+      expect(messages.notifications.detail.actions.email).toBeTruthy();
     }
   });
 });

@@ -9,6 +9,7 @@ import type {
 } from '@ludy/kernel-contract';
 
 export const EMAIL_API_GUARD_WINDOW_DAYS = 7;
+export const EMAIL_API_GUARD_MIN_SENT = 100;
 export const EMAIL_API_GUARD_COMPLAINT_PAUSE_THRESHOLD = 0.003; // 0.3%
 export const EMAIL_API_GUARD_HARD_BOUNCE_PAUSE_THRESHOLD = 0.05; // 5.0%
 export const EMAIL_DELIVERABILITY_COMPLAINT_WARN_THRESHOLD = 0.001; // 0.1%
@@ -31,6 +32,9 @@ export function evaluateApiGuardRates(input: {
   }
   const complaintRate = Math.min(1, Math.max(0, input.complained / input.sent));
   const hardBounceRate = Math.min(1, Math.max(0, input.hardBounced / input.sent));
+  if (input.sent < EMAIL_API_GUARD_MIN_SENT) {
+    return { breached: false, reason: null, complaintRate, hardBounceRate };
+  }
   const complaintBreached = complaintRate > EMAIL_API_GUARD_COMPLAINT_PAUSE_THRESHOLD;
   const bounceBreached = hardBounceRate > EMAIL_API_GUARD_HARD_BOUNCE_PAUSE_THRESHOLD;
   const reason: EmailGuardPauseReason | null =

@@ -251,14 +251,31 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
     );
     expect(ignored).toEqual({ evaluated: false, paused: false, newlyPaused: false, reason: null });
 
-    // Seed 10 External API sends: 1 hard bounce (10% > 5%) -> triggers auto-pause and owner notification.
+    // Seed 99 External API sends with 6 hard bounces (below 100-message minimum volume floor) -> does not pause yet.
     const apiIds: string[] = [];
-    for (let i = 0; i < 10; i += 1) {
-      const id = await seedMail({ stream: 'transactional', source: 'email.api_v1', status: i === 0 ? 'bounced' : 'delivered' });
+    for (let i = 0; i < 99; i += 1) {
+      const isBounce = i < 6;
+      const id = await seedMail({ stream: 'transactional', source: 'email.api_v1', status: isBounce ? 'bounced' : 'delivered' });
       apiIds.push(id);
-      if (i > 0) await seedMailEvent(id, 'delivered');
+      await seedMailEvent(id, isBounce ? 'bounce_hard' : 'delivered');
     }
-    await seedMailEvent(apiIds[0]!, 'bounce_hard');
+
+    const belowFloorEval = await worker.execute<EmailApiGuardEvaluateResult>(
+      'email.api_guard.evaluate',
+      { messageId: apiIds[0]!, kind: 'bounce_hard' },
+      { actor: SYSTEM, orgId },
+    );
+    expect(belowFloorEval).toEqual({
+      evaluated: true,
+      paused: false,
+      newlyPaused: false,
+      reason: null,
+    });
+
+    // Adding the 100th External API send crosses the minimum volume floor (6/100 = 6% > 5%) -> triggers auto-pause.
+    const hundredthId = await seedMail({ stream: 'transactional', source: 'email.api_v1', status: 'delivered' });
+    apiIds.push(hundredthId);
+    await seedMailEvent(hundredthId, 'delivered');
 
     // Seed 2 Marketing sends (1 delivered, 1 soft bounce) to verify split stream health.
     const mkt1 = await seedMail({ stream: 'marketing', source: 'email.campaign', status: 'delivered' });
@@ -311,9 +328,9 @@ suite('email multi-domain default, API deliverability guard & health dashboard o
     });
     expect(healthPaused.apiV1).toMatchObject({
       status: 'paused',
-      sent: 10,
-      delivered: 9,
-      hardBounced: 1,
+      sent: 100,
+      delivered: 94,
+      hardBounced: 6,
       complained: 0,
       pauseReason: 'hard_bounce_rate',
     });

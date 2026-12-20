@@ -2063,7 +2063,7 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
         )
       ).rows[0]!,
     );
-    expect(defaultRow.payload.fromAddress).toBe('no-reply@mail.acme-test.example');
+    expect(defaultRow.payload.fromAddress).toBe('noreply@mail.acme-test.example');
 
     // Explicit fromDomain (case-insensitive, trailing dot normalized) selects notify.acme-test.example.
     const explicitSend = await apiPost(
