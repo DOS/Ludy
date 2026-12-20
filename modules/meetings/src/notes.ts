@@ -119,9 +119,7 @@ export function parseNoteBasedOnMs(raw: string): number | null {
   if (tz !== 'Z' && tz !== 'z' && (offsetHour > 23 || offsetMinute > 59)) return null;
 
   const ms = fraction ? Number(fraction.slice(0, 3).padEnd(3, '0')) : 0;
-  const base = new Date(0);
-  base.setUTCFullYear(year, month - 1, day);
-  base.setUTCHours(hour, minute, second, ms);
+  const base = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms));
   if (base.getUTCFullYear() !== year || base.getUTCMonth() !== month - 1 || base.getUTCDate() !== day) {
     return null;
   }
@@ -198,8 +196,8 @@ export const notesSave = defineCommand({
     await lockRecorderMeeting(ctx.trx, ctx.orgId, input.meetingId, userId, now, 'write its notes');
     const body = sanitizeNoteBody(input.body);
     // The limit is in code points, as the contract's and put_to_notes' (#5785): an astral character is one.
-    const points = countCodePoints(body);
-    if (points > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
+    const codePointCount = countCodePoints(body);
+    if (codePointCount > NOTES_BODY_MAX) throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
     // The note the editor loaded must still be the note: a put_to_notes, a redaction (#6056) or another tab wrote since, and a save from older text (or omitting basedOn, #6060) would silently
     // put removed text back. Omitting basedOn is treated as null ("no note yet"), so initial saves succeed while any overwrite or clear of an existing note must carry its current updatedAt stamp.
     const current = await ctx.trx
@@ -228,7 +226,7 @@ export const notesSave = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'meeting_id']).doUpdateSet({ body, updated_at: now }))
       .returning(sql<string>`updated_at::text`.as('updated_at'))
       .executeTakeFirstOrThrow();
-    ctx.audit({ meetingId: input.meetingId, length: points });
+    ctx.audit({ meetingId: input.meetingId, length: codePointCount });
     return zNotesSaved.parse({ meetingId: input.meetingId, saved: true, updatedAt: new Date(row.updated_at).toISOString() });
   },
 });
@@ -304,8 +302,8 @@ export const notesAppend = defineCommand({
       .executeTakeFirst();
     const existing = existingRow?.body ?? '';
     const nextBody = existing ? `${existing}\n${line}` : line;
-    const points = countCodePoints(nextBody);
-    if (points < 1 || points > NOTES_BODY_MAX) {
+    const codePointCount = countCodePoints(nextBody);
+    if (codePointCount < 1 || codePointCount > NOTES_BODY_MAX) {
       throw new DomainError('NOTES_TOO_LONG', 422, 'The notes are too long');
     }
 
@@ -315,7 +313,7 @@ export const notesAppend = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'meeting_id']).doUpdateSet({ body: nextBody, updated_at: now }))
       .returning(sql<string>`updated_at::text`.as('updated_at'))
       .executeTakeFirstOrThrow();
-    ctx.audit({ meetingId: input.meetingId, length: points, elapsedSeconds: clampedElapsedSeconds });
+    ctx.audit({ meetingId: input.meetingId, length: codePointCount, elapsedSeconds: clampedElapsedSeconds });
     return zNotesAppended.parse({
       meetingId: input.meetingId,
       saved: true,
