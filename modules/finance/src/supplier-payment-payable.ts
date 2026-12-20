@@ -7,7 +7,7 @@
 // Each row also says whether the supplier has exactly one active bank account (`ready`), none or several, and the day of the supplier's latest account change inside the last SUPPLIER_BANK_CHANGE_DAYS
 // days. Facts only: the supplier's name, the invoice's number, day and amount; never a bank, a number or a holder.
 import { sql } from 'kysely';
-import { SUPPLIER_BANK_CHANGE_DAYS, SUPPLIER_PAYABLE_MAX, SUPPLIER_PAYMENT_COMMAND, zSupplierPayableList, type SupplierPayableList } from '@ludy/kernel-contract';
+import { SUPPLIER_BANK_CHANGE_DAYS, SUPPLIER_PAYABLE_MAX, SUPPLIER_PAYMENT_COMMAND, VOUCHER_COMMAND, zSupplierPayableList, type SupplierPayableList } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { z } from 'zod';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
@@ -137,6 +137,14 @@ export async function assertInvoiceOpenOnPayableLedger(
                     ${params.excludeProposalId ? sql`AND q.id <> ${params.excludeProposalId}::uuid` : sql``}
                )
                OR EXISTS (
+                 SELECT 1 FROM ludy_kernel.proposal q
+                  WHERE q.org_id = d.org_id
+                    AND q.command = ${VOUCHER_COMMAND}
+                    AND q.status = 'pending'
+                    AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+                    AND pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') = d.id::text
+               )
+               OR EXISTS (
                  SELECT 1 FROM ludy_finance.expense_claim_line ecl
                  JOIN ludy_finance.expense_claim ec ON ec.org_id = ecl.org_id AND ec.id = ecl.claim_id
                  WHERE ecl.org_id = d.org_id
@@ -263,6 +271,14 @@ export const supplierPaymentPayable = defineQuery({
                (
                  EXISTS (SELECT 1 FROM ludy_finance.supplier_payment sp WHERE sp.org_id = d.org_id AND sp.purchase_document_id = d.id AND sp.status = 'approved')
                  OR EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = d.org_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND} AND q.status = 'pending' AND pg_catalog.lower(q.payload ->> 'purchaseDocumentId') = d.id::text)
+                 OR EXISTS (
+                   SELECT 1 FROM ludy_kernel.proposal q
+                    WHERE q.org_id = d.org_id
+                      AND q.command = ${VOUCHER_COMMAND}
+                      AND q.status = 'pending'
+                      AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+                      AND pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') = d.id::text
+                 )
                  OR EXISTS (
                    SELECT 1 FROM ludy_finance.expense_claim_line ecl
                    JOIN ludy_finance.expense_claim ec ON ec.org_id = ecl.org_id AND ec.id = ecl.claim_id

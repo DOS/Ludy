@@ -28,7 +28,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { assertUsableAccounts, chartAccounts } from './accounts.ts';
 import { BANK_LINE_PENDING_COMMANDS, bankLineStates, findBankLine, lockBankLines } from './bank-match.ts';
@@ -36,6 +36,7 @@ import { openBankLine } from './bank-open-line.ts';
 import {
   DEFAULT_BANK_FEE_ACCOUNT,
   DEFAULT_BANK_FEE_ACCOUNT_TT133,
+  DEFAULT_BANK_FEE_TOLERANCE_MIN_VND,
   LEARNABLE_BANK_FEE_ACCOUNTS,
   buildBankFeeSettlementPlan,
   detectBankFeeGatewayHint,
@@ -163,6 +164,46 @@ async function refusePendingFeeProposalForDocument(
       { proposalId: existing.id },
     );
   }
+}
+
+/**
+ * Returns the voucher id of an active (unreversed as of `asOfDate`) net-of-fee bank settlement
+ * targeting `documentId`, or null when safe to reverse/void the invoice (mirrors activeFxSettlementVoucherId).
+ */
+export async function activeFeeSettlementVoucherId(
+  ctx: QueryContext,
+  documentId: string,
+  asOfDate?: string,
+): Promise<string | null> {
+  const docText = documentId.toLowerCase();
+  const { rows } = await sql<{ id: string }>`
+    SELECT cv.id
+      FROM ludy_finance.cash_voucher cv
+      JOIN ludy_kernel.proposal q
+        ON q.org_id = cv.org_id
+       AND q.id = cv.proposal_id
+       AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
+     WHERE cv.org_id = ${ctx.orgId}::uuid
+       AND cv.proposal_id IS NOT NULL
+       AND pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') = ${docText}
+       AND NOT EXISTS (
+         SELECT 1
+           FROM ludy_finance.journal_entry e
+          WHERE e.org_id = cv.org_id
+            AND e.source_type = ${VOUCHER_SOURCE}
+            AND e.source_id = cv.id
+            AND e.reverses_entry_id IS NULL
+            AND ${latestRevision('e')}
+            AND EXISTS (
+              SELECT 1
+                FROM ludy_finance.journal_entry r
+               WHERE r.org_id = e.org_id
+                 AND r.reverses_entry_id = e.id
+                 ${asOfDate !== undefined ? sql`AND r.entry_date <= ${asOfDate}::date` : sql``}
+            )
+       )
+     LIMIT 1`.execute(ctx.trx);
+  return rows[0]?.id ?? null;
 }
 
 async function refuseSupplierPaymentConflict(ctx: QueryContext, documentId: string): Promise<void> {
@@ -370,7 +411,16 @@ async function computeSingleInvoiceOpenAmount(
     remainingBalance = laid.remainingBalance;
     const hit = laid.invoices.find((inv) => inv.id.toLowerCase() === targetKey);
     if (hit) {
-      return { status: 'found', open: Decimal.min(money(hit.open), currentBal).toFixed() };
+      // Cap by all-time named settlements (without asOfDate) so a backdated feeSettlement cannot
+      // double-settle an invoice already settled by a later-dated voucher (mirror invoice-allocations.ts).
+      const targetRow = rows.find((r) => r.id.toLowerCase() === targetKey);
+      const namedAllTime = isSale
+        ? await namedReceiptsByDocument(ctx, [params.documentId])
+        : await namedPaymentsByDocument(ctx, [params.documentId]);
+      const remainingAllTime = targetRow
+        ? Decimal.max(money(targetRow.total).minus(namedAllTime.get(targetKey) ?? money(0)), 0)
+        : money(hit.open);
+      return { status: 'found', open: Decimal.min(money(hit.open), currentBal, remainingAllTime).toFixed() };
     }
     if (pageRows.some((r) => r.id.toLowerCase() === targetKey)) {
       return { status: 'found', open: '0' };
@@ -944,6 +994,7 @@ export const bankFeeSettlementCandidates = defineQuery({
       number: string;
       date: string;
       openAmount: string;
+      openDec: DecimalValue;
     }
 
     const grouped = new Map<string, typeof docs>();
@@ -992,11 +1043,26 @@ export const bankFeeSettlementCandidates = defineQuery({
           number: meta.invoice_number,
           date: meta.invoice_date,
           openAmount: inv.open,
+          openDec: money(inv.open),
         };
         if (dir === 'sale') openSales.push(item);
         else openPurchases.push(item);
       }
     }
+
+    openSales.sort((a, b) => a.openDec.comparedTo(b.openDec));
+    openPurchases.sort((a, b) => a.openDec.comparedTo(b.openDec));
+
+    const lowerBound = (pool: readonly OpenDoc[], minVal: DecimalValue): number => {
+      let lo = 0;
+      let hi = pool.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pool[mid]!.openDec.lessThan(minVal)) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
 
     const rawMatches: Array<{
       line: (typeof validLines)[number];
@@ -1009,11 +1075,23 @@ export const bankFeeSettlementCandidates = defineQuery({
 
     for (const line of validLines) {
       const signed = new Decimal(line.amount);
+      const lineAbs = signed.abs();
       const isSale = signed.isPositive();
       const pool = isSale ? openSales : openPurchases;
       const lineMatches: Array<{ doc: OpenDoc; plan: BankFeeSettlementPlan }> = [];
 
-      for (const doc of pool) {
+      // Exact Decimal amount-range pre-filter with 1-dong outer rounding margin before calling buildBankFeeSettlementPlan.
+      const minOpen = isSale
+        ? lineAbs
+        : Decimal.min(lineAbs.minus(DEFAULT_BANK_FEE_TOLERANCE_MIN_VND), lineAbs.div('1.02')).floor();
+      const maxOpen = isSale
+        ? Decimal.max(lineAbs.plus(DEFAULT_BANK_FEE_TOLERANCE_MIN_VND), lineAbs.div('0.98')).ceil()
+        : lineAbs;
+
+      for (let i = lowerBound(pool, minOpen); i < pool.length; i++) {
+        const doc = pool[i]!;
+        if (doc.openDec.greaterThan(maxOpen)) break;
+        if (isSale ? doc.openDec.lessThanOrEqualTo(lineAbs) : doc.openDec.greaterThanOrEqualTo(lineAbs)) continue;
         if (doc.date > line.value_date) continue;
         const built = buildBankFeeSettlementPlan({
           direction: doc.direction,

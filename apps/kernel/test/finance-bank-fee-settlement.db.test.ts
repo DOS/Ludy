@@ -640,4 +640,249 @@ suite('net-of-fee bank settlement on PostgreSQL (#10432)', () => {
     await approveVoucherProposal(queuedA.proposalId);
     expect(await partyLedgerBalance(custD, '131')).toBe('0');
   });
+
+  it('guards backdated feeSettlement, pending fee vs invoiceAllocations & supplier_payment, reversal block, auto-close matched_document_id, and reversed voucher unblocking expense_claim (#10569)', async () => {
+    // 1. P1-1 + P2 (reversal guard + invoiceAllocations conflict): backdated feeSettlement cannot double-settle
+    const custE = randomUUID();
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1, $2, 'Khach R10', '0399999991')`, [o.orgId, custE]),
+    );
+    const invOlder = await seedInvoice({
+      orgId: o.orgId,
+      legalEntityId: entity,
+      partyId: custE,
+      direction: 'sale',
+      series: '1C26R10',
+      number: '00000501',
+      date: '2026-10-01',
+      total: '5000000',
+    });
+    const invNewer = await seedInvoice({
+      orgId: o.orgId,
+      legalEntityId: entity,
+      partyId: custE,
+      direction: 'sale',
+      series: '1C26R10',
+      number: '00000502',
+      date: '2026-10-15',
+      total: '5000000',
+    });
+    const laterLine = await importBankLine({
+      date: '20/10/2026',
+      moneyIn: '4.990.000',
+      moneyOut: '',
+      reference: 'R10-LATER',
+      description: 'CK SETTLE OLDER ON OCT 20',
+    });
+    const qOlder = await rt.execute<BankMatchWithFeeResult>(
+      'finance.bank.match_with_fee',
+      { bankLineId: laterLine, documentId: invOlder, feeAccount: '6425', legalEntityId: entity },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await approveVoucherProposal(qOlder.proposalId);
+
+    // Backdated bank line on Oct 10 (before Oct 20 settlement, while party still owes 5M from invNewer)
+    const backdatedLine = await importBankLine({
+      date: '10/10/2026',
+      moneyIn: '4.990.000',
+      moneyOut: '',
+      reference: 'R10-BACKDATE',
+      description: 'CK BACKDATED DOUBLE SETTLE',
+    });
+    await expect(
+      rt.execute(
+        'finance.bank.match_with_fee',
+        { bankLineId: backdatedLine, documentId: invOlder, feeAccount: '6425', legalEntityId: entity },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVOICE_ALREADY_SETTLED', status: 409 });
+
+    // Reversing invOlder while its fee-settlement voucher stands is refused with FEE_SETTLEMENT_EXISTS
+    const invOlderEntryId = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND source_type = 'finance.purchase_document' AND source_id = $2`,
+        [o.orgId, invOlder],
+      );
+      return r.rows[0]!.id;
+    });
+    await expect(
+      rt.execute(
+        'finance.journal.prepare_reversal',
+        { entryId: invOlderEntryId, entryDate: '2026-10-25', reason: 'Thu dao hoa don da tat toan phi' },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FEE_SETTLEMENT_EXISTS', status: 409 });
+
+    // Pending feeSettlement on invNewer blocks an invoiceAllocations voucher targeting invNewer
+    const newerLine = await importBankLine({
+      date: '21/10/2026',
+      moneyIn: '4.990.000',
+      moneyOut: '',
+      reference: 'R10-NEWER',
+      description: 'CK PENDING FEE NEWER',
+    });
+    await rt.execute<BankMatchWithFeeResult>(
+      'finance.bank.match_with_fee',
+      { bankLineId: newerLine, documentId: invNewer, feeAccount: '6425', legalEntityId: entity },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.voucher.record',
+          input: {
+            type: 'bank_credit',
+            date: '2026-10-21',
+            cashAccount: '1121',
+            partyId: custE,
+            description: 'Competing invoice allocation',
+            lines: [{ account: '131', amount: '5000000' }],
+            invoiceAllocations: [{ documentId: invNewer, amount: '5000000' }],
+            legalEntityId: entity,
+          },
+        },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVOICE_FEE_SETTLEMENT_PENDING', status: 409 });
+
+    // 2. P1-2 (pending feeSettlement blocks supplier_payment) + P1-4 (auto-close matched_document_id) + P1-3 (reversed voucher unblocks expense_claim)
+    const suppE = randomUUID();
+    const empE = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code)
+         VALUES ($1, $2, 'NCC R10', '0399999992'), ($1, $3, 'Nhan vien R10', NULL)`,
+        [o.orgId, suppE, empE],
+      );
+    });
+    const bill1 = await seedInvoice({
+      orgId: o.orgId,
+      legalEntityId: entity,
+      partyId: suppE,
+      direction: 'purchase',
+      series: '1K26R10',
+      number: '00000601',
+      date: '2026-10-05',
+      total: '8000000',
+    });
+    const apLine = await importBankLine({
+      date: '12/10/2026',
+      moneyIn: '',
+      moneyOut: '8.015.000',
+      reference: 'R10-AP-601',
+      description: 'CK TRA NCC R10',
+    });
+    const docReq = await rt.execute<{ id: string }>(
+      'finance.document_request.create',
+      {
+        legalEntityId: entity,
+        bankLineIds: [apLine],
+        recipientName: 'NCC R10',
+        channel: 'link',
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const pendingApFee = await rt.execute<BankMatchWithFeeResult>(
+      'finance.bank.match_with_fee',
+      { bankLineId: apLine, documentId: bill1, feeAccount: '6425', legalEntityId: entity },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Payable list hides bill1 while feeSettlement proposal is pending (is_reserved)
+    const payable = await rt.query<{ items: Array<{ purchaseDocumentId: string }> }>(
+      'finance.supplier_payment.payable',
+      {},
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(payable.items.some((item) => item.purchaseDocumentId === bill1)).toBe(false);
+
+    // supplier_payment.prepare refuses bill1 with INVOICE_FEE_SETTLEMENT_PENDING
+    await expect(
+      rt.execute(
+        'finance.supplier_payment.prepare',
+        { purchaseDocumentId: bill1 },
+        { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVOICE_FEE_SETTLEMENT_PENDING', status: 409 });
+
+    // Approve AP feeSettlement -> auto-closes document_request_item with matched_document_id = bill1 (P1-4)
+    const approvedAp = await approveVoucherProposal(pendingApFee.proposalId);
+    const closedReq = await admin(async (c) => {
+      const reqRow = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_finance.document_request WHERE org_id = $1 AND id = $2`,
+        [o.orgId, docReq.id],
+      );
+      const itemRow = await c.query<{ status: string; matched_document_id: string | null }>(
+        `SELECT status, matched_document_id FROM ludy_finance.document_request_item WHERE org_id = $1 AND request_id = $2`,
+        [o.orgId, docReq.id],
+      );
+      return { reqStatus: reqRow.rows[0]!.status, item: itemRow.rows[0]! };
+    });
+    expect(closedReq.reqStatus).toBe('completed');
+    expect(closedReq.item.status).toBe('matched');
+    expect(closedReq.item.matched_document_id).toBe(bill1);
+
+    // Active executed feeSettlement blocks expense_claim linking bill1
+    await expect(
+      rt.execute(
+        'finance.expense_claim.create',
+        {
+          partyId: empE,
+          kind: 'direct_reimbursement',
+          claimDate: '2026-10-15',
+          title: 'Hoan chi R10 khi chua dao',
+          lines: [
+            {
+              expenseDate: '2026-10-05',
+              description: 'Mua hang NCC R10',
+              expenseAccount: '6422',
+              amountNet: '8000000',
+              vatAmount: '0',
+              paymentMethod: 'bank',
+              purchaseDocumentId: bill1,
+            },
+          ],
+          legalEntityId: entity,
+        },
+        { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'EXPENSE_CLAIM_INVALID_DOCUMENT', status: 422 });
+
+    // Reverse the fee-settlement voucher -> expense_claim linking bill1 is now unblocked (P1-3)
+    const revProp = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      {
+        command: 'finance.journal.reverse',
+        input: { entryId: approvedAp.journalEntryId, entryDate: '2026-10-16', reason: 'Dao chung tu tat toan phi R10' },
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    await approveVoucherProposal(revProp.proposalId);
+
+    const claim = await rt.execute<{ id: string }>(
+      'finance.expense_claim.create',
+      {
+        partyId: empE,
+        kind: 'direct_reimbursement',
+        claimDate: '2026-10-17',
+        title: 'Hoan chi R10 sau khi dao',
+        lines: [
+          {
+            expenseDate: '2026-10-05',
+            description: 'Mua hang NCC R10',
+            expenseAccount: '6422',
+            amountNet: '8000000',
+            vatAmount: '0',
+            paymentMethod: 'bank',
+            purchaseDocumentId: bill1,
+          },
+        ],
+        legalEntityId: entity,
+      },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(claim.id).toBeTruthy();
+  });
 });

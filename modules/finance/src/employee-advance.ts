@@ -54,6 +54,8 @@ import { assertUsableAccounts } from './accounts.ts';
 import { lockBooks } from './books.ts';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { recordVoucherPayload } from './cash-voucher.ts';
+import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
+import { reversedSource } from './source-entry.ts';
 import {
   ADVANCE_ACCOUNT_CODE,
   INPUT_VAT_ACCOUNT_CODE,
@@ -839,7 +841,19 @@ async function resolvePurchaseDocsForClaim(
       WHERE q.org_id = d.org_id
         AND q.kind = ${VOUCHER_KIND}
         AND q.command = ${VOUCHER_COMMAND}
-        AND q.status IN ('pending', 'executed')
+        AND (
+          q.status = 'pending'
+          OR (
+            q.status = 'executed'
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_finance.cash_voucher cv
+              WHERE cv.org_id = q.org_id
+                AND cv.proposal_id = q.id
+                AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+            )
+          )
+        )
         AND pg_catalog.jsonb_typeof(q.payload -> 'invoiceAllocations') = 'array'
         AND pg_catalog.lower(elem ->> 'documentId') = d.id::text
     )`)
@@ -849,7 +863,19 @@ async function resolvePurchaseDocsForClaim(
       WHERE q.org_id = d.org_id
         AND q.kind = ${VOUCHER_KIND}
         AND q.command = ${VOUCHER_COMMAND}
-        AND q.status IN ('pending', 'executed')
+        AND (
+          q.status = 'pending'
+          OR (
+            q.status = 'executed'
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_finance.cash_voucher cv
+              WHERE cv.org_id = q.org_id
+                AND cv.proposal_id = q.id
+                AND NOT ${reversedSource('cv', VOUCHER_SOURCE)}
+            )
+          )
+        )
         AND pg_catalog.jsonb_typeof(q.payload -> 'feeSettlement') = 'object'
         AND pg_catalog.lower(q.payload #>> '{feeSettlement,documentId}') = d.id::text
     )`)
