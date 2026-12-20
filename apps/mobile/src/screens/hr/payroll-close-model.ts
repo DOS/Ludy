@@ -58,15 +58,12 @@ export type HrPayrollVietQrStatus = HrPayrollVietQrItem['status'];
 export type HrBranchPayrollCostResult = Awaited<
   ReturnType<LudyClient['hr']['payroll']['branchCost']['get']>
 >;
-export type HrBranchPayrollCostRow = HrBranchPayrollCostResult['branches'][number];
-export type HrBranchFloaterTransferRow = HrBranchPayrollCostResult['floaterTransfers'][number];
 export type HrAttendancePayDeterministicCheck =
   HrBranchPayrollCostResult['deterministicChecks'][number];
 
 export type HrAttendancePayPreviewResult = Awaited<
   ReturnType<LudyClient['hr']['payroll']['attendancePay']['preview']>
 >;
-export type HrAttendancePayPreviewRow = HrAttendancePayPreviewResult['rows'][number];
 
 export type HrSelfAttendancePayResult = Awaited<
   ReturnType<LudyClient['hr']['self']['attendancePay']['get']>
@@ -74,14 +71,11 @@ export type HrSelfAttendancePayResult = Awaited<
 export type HrSelfAttendanceBonusStatus = NonNullable<
   HrSelfAttendancePayResult['attendanceBonus']
 >;
-export type HrSelfPerWorkedDayAllowance =
-  HrSelfAttendancePayResult['perWorkedDayAllowances'][number];
 
 export const HR_PAYROLL_CLOSE_QUERY_PREFIX = ['hr', 'payroll-close'] as const;
 export const HR_PAYROLL_VIETQR_QUERY_PREFIX = ['hr', 'payroll-vietqr'] as const;
 export const HR_BRANCH_PAYROLL_COST_QUERY_PREFIX = ['hr', 'branch-payroll-cost'] as const;
 export const HR_ATTENDANCE_PAY_QUERY_PREFIX = ['hr', 'attendance-pay'] as const;
-export const HR_SELF_ATTENDANCE_PAY_QUERY_PREFIX = ['hr', 'self-attendance-pay'] as const;
 export const HR_PAYROLL_RUNS_DEFAULT_LIMIT = 24;
 export const HR_PAYROLL_RUNS_MAX_LIMIT = 120;
 

@@ -241,5 +241,3 @@ export const HR_MESSAGES_EN: Record<HrMessageKey, string> = {
   'hr.attendance.logs.empty': 'No attendance logs recorded for {month}.',
   'hr.attendance.logs.inOut': 'In {inTime} - Out {outTime}',
 };
-
-export { HR_ATTENDANCE_PAY_MESSAGES } from './i18n-attendance-pay.ts';

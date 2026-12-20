@@ -177,12 +177,11 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
   const unpaidExceeded = bonus
     ? bonus.remainingMargins.unpaidLeaveDaysRemaining.trim().startsWith('-')
     : false;
-  const workedTarget = bonus
-    ? (bonus.thresholds.minWorkedDays ?? data.metrics.standardDays)
-    : data.metrics.standardDays;
-  const hasWorkedShortfall = bonus
-    ? isPositiveDecimalString(bonus.remainingMargins.workedDaysShortfall)
-    : false;
+  const workedTarget = bonus?.thresholds.minWorkedDays ?? null;
+  const hasWorkedShortfall =
+    workedTarget !== null && bonus
+      ? isPositiveDecimalString(bonus.remainingMargins.workedDaysShortfall)
+      : false;
 
   return (
     <View
@@ -325,20 +324,24 @@ export function HrSelfAttendancePayCard(props: HrSelfAttendancePayCardProps) {
               }
             />
             <Badge
-              tone={hasWorkedShortfall ? 'warn' : 'success'}
+              tone={workedTarget === null ? 'info' : hasWorkedShortfall ? 'warn' : 'success'}
               label={
-                hasWorkedShortfall
-                  ? t('hr.selfAttendancePay.chip.workedDaysShortfall', {
+                workedTarget === null
+                  ? t('hr.selfAttendancePay.chip.workedDaysNoTarget', {
                       worked: formatDecimalString(data.metrics.workedDays, locale) || '0',
-                      target: formatDecimalString(workedTarget, locale) || '0',
-                      shortfall:
-                        formatDecimalString(bonus.remainingMargins.workedDaysShortfall, locale) ||
-                        '0',
                     })
-                  : t('hr.selfAttendancePay.chip.workedDays', {
-                      worked: formatDecimalString(data.metrics.workedDays, locale) || '0',
-                      target: formatDecimalString(workedTarget, locale) || '0',
-                    })
+                  : hasWorkedShortfall
+                    ? t('hr.selfAttendancePay.chip.workedDaysShortfall', {
+                        worked: formatDecimalString(data.metrics.workedDays, locale) || '0',
+                        target: formatDecimalString(workedTarget, locale) || '0',
+                        shortfall:
+                          formatDecimalString(bonus.remainingMargins.workedDaysShortfall, locale) ||
+                          '0',
+                      })
+                    : t('hr.selfAttendancePay.chip.workedDays', {
+                        worked: formatDecimalString(data.metrics.workedDays, locale) || '0',
+                        target: formatDecimalString(workedTarget, locale) || '0',
+                      })
               }
             />
             {!bonus.thresholds.allowMissingCheckout ? (
