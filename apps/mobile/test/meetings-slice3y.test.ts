@@ -2198,8 +2198,14 @@ describe('Slice 3y: slice3y-model hardening (#10640)', () => {
         {
           id: TERM_1,
           term: 'Valid Leap Day',
-          createdAt: '2024-02-29T05:00:00.000Z',
+          createdAt: '2024-02-29T05:00:00.123456Z',
           updatedAt: '2026-12-18T12:00:00+07:00',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000407',
+          term: 'Lowercase TZ',
+          createdAt: '2026-12-18t05:00:00z',
+          updatedAt: '2026-12-18T05:00:00.000Z',
         },
         {
           id: TERM_2,
@@ -2237,7 +2243,7 @@ describe('Slice 3y: slice3y-model hardening (#10640)', () => {
       {
         id: TERM_1,
         term: 'Valid Leap Day',
-        createdAt: '2024-02-29T05:00:00.000Z',
+        createdAt: '2024-02-29T05:00:00.123456Z',
         updatedAt: '2026-12-18T12:00:00+07:00',
       },
     ]);

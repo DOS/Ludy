@@ -42,7 +42,7 @@ const CONTROL_CHECK_RE = new RegExp(
 const UUID_PATTERN_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
 const ISO_TIMESTAMP_RE =
-  /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/i;
+  /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 const NAME_PLACEHOLDER_RE = /\{\{\s*name\s*\}\}/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -98,7 +98,6 @@ function sanitizeIsoTimestamp(value: unknown): string | null {
     const offsetMinute = match[8] !== undefined ? Number(match[8]) : 0;
     if (offsetHour > 23 || offsetMinute > 59) return null;
   }
-  if (!Number.isFinite(Date.parse(trimmed))) return null;
   return trimmed;
 }
 
