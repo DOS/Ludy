@@ -44,6 +44,10 @@ import {
   createTeamworkProjectsCache,
   type TeamworkProjectsCache,
 } from './screens/teamwork/projects-cache.ts';
+import {
+  createTeamworkTimeQueue,
+  type TeamworkTimeQueue,
+} from './screens/teamwork/time-queue.ts';
 
 export const locale = deviceLocale();
 export const t = createTranslator(locale);
@@ -55,6 +59,7 @@ export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
 export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
+export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
 export const deviceAudioPlayer: MeetingAudioPlayerPort = createMeetingAudioPlayerPort({
