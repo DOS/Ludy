@@ -432,7 +432,13 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
 
   const runRotatePortalLink = useCallback(
     async (link: PortalLinkItem) => {
-      if (target.mode !== 'portal' || !portalAllowed || isOfflineOrReadOnly || rotatingLinkId !== null) {
+      if (
+        !isScopeStillActive() ||
+        target.mode !== 'portal' ||
+        !portalAllowed ||
+        isOfflineOrReadOnly ||
+        rotatingLinkId !== null
+      ) {
         return;
       }
       setRotatingLinkId(link.id);
@@ -523,7 +529,10 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
 
   const runRevokeLink = useCallback(
     async (kind: 'portal' | 'note' | 'wiki', linkId: string) => {
-      if (isOfflineOrReadOnly || revokingLinkId !== null) return;
+      if (!isScopeStillActive() || isOfflineOrReadOnly || revokingLinkId !== null) return;
+      if (kind === 'portal' && !portalAllowed) return;
+      if (kind === 'note' && !docAllowed) return;
+      if (kind === 'wiki' && (!wikiAllowed || !wikiSupported)) return;
       setRevokingLinkId(linkId);
       setFeedback(null);
       try {
@@ -551,11 +560,15 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
           setFeedback({
             tone: 'danger',
             text:
-              outcome.kind === 'mfa'
-                ? t('teamwork.error.mfa')
-                : outcome.kind === 'auth'
-                  ? t('teamwork.error.auth')
-                  : t('teamwork.share.feedback.actionFailed'),
+              outcome.kind === 'forbidden'
+                ? kind === 'portal'
+                  ? t('teamwork.share.forbiddenPortal')
+                  : t('teamwork.share.forbiddenDoc')
+                : outcome.kind === 'mfa'
+                  ? t('teamwork.error.mfa')
+                  : outcome.kind === 'auth'
+                    ? t('teamwork.error.auth')
+                    : t('teamwork.share.feedback.actionFailed'),
           });
           return;
         }
@@ -568,7 +581,18 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
         if (mountedRef.current) setRevokingLinkId(null);
       }
     },
-    [isOfflineOrReadOnly, revokingLinkId, client, isScopeStillActive, clearEphemeralLink, loadLinks],
+    [
+      isScopeStillActive,
+      isOfflineOrReadOnly,
+      revokingLinkId,
+      portalAllowed,
+      docAllowed,
+      wikiAllowed,
+      wikiSupported,
+      client,
+      clearEphemeralLink,
+      loadLinks,
+    ],
   );
 
   const confirmRevokeLink = useCallback(

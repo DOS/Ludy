@@ -57,7 +57,7 @@ import {
   type PortalShareClient,
 } from '../src/screens/teamwork/share-links-model.ts';
 import type { CachedMyWorkSnapshot } from '../src/screens/teamwork/cache.ts';
-import type { WeeklyTimesheetApiResult } from '../src/screens/teamwork/time-model.ts';
+import type { ProjectTimeWeeklyGridApiResult } from '../src/screens/teamwork/time-model.ts';
 import { SERVER, counterCrypto, memoryStore } from './helpers.ts';
 
 const ORG_A_ID = '01950000-0000-7000-8000-00000000000a';
@@ -92,7 +92,15 @@ function makeDailyReview(overrides: Partial<DailyReviewApiResult> = {}): DailyRe
     },
     summary: 'Hoàn thành 2 việc hôm nay, còn 2 việc cần xử lý hoặc dời sang ngày mai.',
     completedToday: [
-      { id: '01950000-0000-7000-8000-000000000801', kind: 'todo', title: 'Gọi khách hàng A', projectName: null },
+      {
+        id: '01950000-0000-7000-8000-000000000801',
+        kind: 'todo',
+        title: 'Gọi khách hàng A',
+        priority: 2,
+        tags: [],
+        projectName: null,
+        completedAt: '2026-08-20T04:00:00.000Z',
+      },
     ],
     unfinished: [
       {
@@ -102,6 +110,7 @@ function makeDailyReview(overrides: Partial<DailyReviewApiResult> = {}): DailyRe
         priority: 1,
         dueOn: '2026-08-19',
         overdue: true,
+        tags: [],
         revision: 3,
         projectName: null,
         suggestedDueOn: '2026-08-21',
@@ -114,6 +123,7 @@ function makeDailyReview(overrides: Partial<DailyReviewApiResult> = {}): DailyRe
         priority: null,
         dueOn: '2026-08-20',
         overdue: false,
+        tags: [],
         revision: 4,
         projectName: 'Dự án Alpha',
         suggestedDueOn: '2026-08-21',
@@ -153,95 +163,179 @@ function makeCachedEod(
   };
 }
 
-function makeWeeklyGrid(options: { includeRunning?: boolean } = {}): WeeklyTimesheetApiResult {
-  const entries: WeeklyTimesheetApiResult['rows'][number]['days'][number]['entries'] = [
+function makeWeeklyGrid(options: { includeRunning?: boolean } = {}): ProjectTimeWeeklyGridApiResult {
+  const days = [
+    '2026-08-17',
+    '2026-08-18',
+    '2026-08-19',
+    '2026-08-20',
+    '2026-08-21',
+    '2026-08-22',
+    '2026-08-23',
+  ];
+  const entries: ProjectTimeWeeklyGridApiResult['rows'][number]['days'][number]['entries'] = [
     {
       id: ENTRY_DRAFT_1,
+      projectId: PROJECT_1_ID,
+      taskId: TASK_1_ID,
+      taskTitle: 'Chốt nghiệm thu giai đoạn 1',
+      userId: USER_1_ID,
+      userDisplayName: 'An Nguyen',
       startedAt: '2026-08-20T01:00:00.000Z',
       endedAt: '2026-08-20T03:30:00.000Z',
       durationMinutes: 150,
       billable: true,
+      hourlyRate: null,
+      billableAmount: null,
       note: 'Client deliverables',
+      billedAt: null,
+      invoiceRef: null,
+      running: false,
+      canManage: true,
+      createdAt: '2026-08-20T01:00:00.000Z',
+      updatedAt: '2026-08-20T03:30:00.000Z',
       approvalStatus: 'draft',
       submittedAt: null,
+      submittedBy: null,
       approvedAt: null,
-      rejectedAt: null,
+      approvedBy: null,
       rejectionNote: null,
+      financeDraftId: null,
+      financeHandoffAt: null,
+      hrContractorPayoutId: null,
+      hrPayoutHandoffAt: null,
+      financeLiveStatus: null,
+      hrLiveStatus: null,
     },
     {
       id: ENTRY_SUBMITTED_1,
+      projectId: PROJECT_1_ID,
+      taskId: TASK_1_ID,
+      taskTitle: 'Chốt nghiệm thu giai đoạn 1',
+      userId: USER_1_ID,
+      userDisplayName: 'An Nguyen',
       startedAt: '2026-08-20T04:00:00.000Z',
       endedAt: '2026-08-20T05:00:00.000Z',
       durationMinutes: 60,
       billable: true,
+      hourlyRate: null,
+      billableAmount: null,
       note: 'Standup',
+      billedAt: null,
+      invoiceRef: null,
+      running: false,
+      canManage: true,
+      createdAt: '2026-08-20T04:00:00.000Z',
+      updatedAt: '2026-08-20T05:00:00.000Z',
       approvalStatus: 'submitted',
       submittedAt: '2026-08-20T05:05:00.000Z',
+      submittedBy: USER_1_ID,
       approvedAt: null,
-      rejectedAt: null,
+      approvedBy: null,
       rejectionNote: null,
+      financeDraftId: null,
+      financeHandoffAt: null,
+      hrContractorPayoutId: null,
+      hrPayoutHandoffAt: null,
+      financeLiveStatus: null,
+      hrLiveStatus: null,
     },
   ];
   if (options.includeRunning) {
     entries.push({
       id: ENTRY_RUNNING_1,
+      projectId: PROJECT_1_ID,
+      taskId: TASK_1_ID,
+      taskTitle: 'Chốt nghiệm thu giai đoạn 1',
+      userId: USER_1_ID,
+      userDisplayName: 'An Nguyen',
       startedAt: '2026-08-20T08:00:00.000Z',
       endedAt: null,
-      durationMinutes: 0,
+      durationMinutes: null,
       billable: true,
+      hourlyRate: null,
+      billableAmount: null,
       note: 'In progress',
+      billedAt: null,
+      invoiceRef: null,
+      running: true,
+      canManage: true,
+      createdAt: '2026-08-20T08:00:00.000Z',
+      updatedAt: '2026-08-20T08:00:00.000Z',
       approvalStatus: 'draft',
       submittedAt: null,
+      submittedBy: null,
       approvedAt: null,
-      rejectedAt: null,
+      approvedBy: null,
       rejectionNote: null,
+      financeDraftId: null,
+      financeHandoffAt: null,
+      hrContractorPayoutId: null,
+      hrPayoutHandoffAt: null,
+      financeLiveStatus: null,
+      hrLiveStatus: null,
     });
   }
   return {
     weekStartOn: '2026-08-17',
     weekEndOn: '2026-08-23',
+    days,
     timeZone: 'Asia/Ho_Chi_Minh',
     userId: USER_1_ID,
-    canApprove: false,
-    dayTotals: [
-      {
-        date: '2026-08-20',
-        totalMinutes: 210,
-        billableMinutes: 210,
-        entryCount: entries.length,
-      },
-    ],
+    userDisplayName: 'An Nguyen',
+    projectId: null,
+    financeEnabled: false,
+    hrEnabled: false,
+    truncated: false,
+    dayTotals: days.map((date) => ({
+      date,
+      totalMinutes: date === '2026-08-20' ? 210 : 0,
+      billableMinutes: date === '2026-08-20' ? 210 : 0,
+      totalHours: date === '2026-08-20' ? '3.50' : '0.00',
+      billableHours: date === '2026-08-20' ? '3.50' : '0.00',
+      entryCount: date === '2026-08-20' ? entries.length : 0,
+    })),
     rows: [
       {
         projectId: PROJECT_1_ID,
         projectName: 'Dự án Alpha',
+        projectCurrency: 'VND',
         taskId: TASK_1_ID,
-        taskKey: 'ALP-1',
         taskTitle: 'Chốt nghiệm thu giai đoạn 1',
+        canManageProject: true,
         totalMinutes: 210,
         billableMinutes: 210,
-        days: [
-          {
-            date: '2026-08-20',
-            totalMinutes: 210,
-            billableMinutes: 210,
-            entries,
-          },
-        ],
+        totalHours: '3.50',
+        billableHours: '3.50',
+        billableAmount: null,
+        laborCostAmount: null,
+        days: days.map((date) => ({
+          date,
+          totalMinutes: date === '2026-08-20' ? 210 : 0,
+          billableMinutes: date === '2026-08-20' ? 210 : 0,
+          entryCount: date === '2026-08-20' ? entries.length : 0,
+          entries: date === '2026-08-20' ? entries : [],
+        })),
       },
     ],
     totals: {
+      entryCount: entries.length,
+      draftCount: options.includeRunning ? 2 : 1,
+      submittedCount: 1,
+      approvedCount: 0,
+      runningCount: options.includeRunning ? 1 : 0,
+      billedCount: 0,
+      hrHandedOffCount: 0,
       totalMinutes: 210,
       billableMinutes: 210,
       nonBillableMinutes: 0,
-      entryCount: entries.length,
-      runningCount: options.includeRunning ? 1 : 0,
-      byApprovalStatus: {
-        draft: options.includeRunning ? 2 : 1,
-        submitted: 1,
-        approved: 0,
-        rejected: 0,
-      },
+      totalHours: '3.50',
+      billableHours: '3.50',
+      nonBillableHours: '0.00',
+      currency: 'VND',
+      mixedCurrency: false,
+      billableAmount: null,
+      laborCostAmount: null,
     },
   };
 }
@@ -249,7 +343,7 @@ function makeWeeklyGrid(options: { includeRunning?: boolean } = {}): WeeklyTimes
 describe('1-Tap Portal & Wiki Native Share (Wave 35C Slice 3, #10841)', () => {
   it('validates capability URLs and enforces SERVER_POLICY + split-origin Cloud mapping', () => {
     const cloudPolicy = serverPolicy('https://api.ludy.vn', 'false');
-    const customAllowedPolicy = serverPolicy('https://api.ludy.vn', 'true');
+    const customAllowedPolicy = serverPolicy(undefined, '1');
 
     // Split-origin Ludy Cloud: api.ludy.vn -> app.ludy.vn
     expect(
@@ -306,7 +400,7 @@ describe('1-Tap Portal & Wiki Native Share (Wave 35C Slice 3, #10841)', () => {
     ).toBeNull();
     expect(
       buildPortalShareUrl('https://api.ludy.vn/extra?foo=bar', { token: VALID_TOKEN }),
-    ).toBe(`https://app.ludy.vn/-/portal#${VALID_TOKEN}`);
+    ).toBeNull();
   });
 
   it('strictly gates Portal sharing on canManage and refuses Private notes with zero RPC calls', async () => {
@@ -569,7 +663,7 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
     expect(localWrapup.counts.unfinishedToday).toBe(2);
     expect(localWrapup.counts.overdue).toBe(1);
     expect(localWrapup.unfinished.map((item) => item.id)).toEqual([TODO_1_ID, TASK_1_ID]);
-    expect(localWrapup.standupDraft).toContain('3.5');
+    expect(localWrapup.standupDraft).toContain('3,50 giờ');
 
     // loadDailyReviewFromServer handles MODULE_OFF cleanly
     const moduleOffClient: EodWrapupClient = {
@@ -624,8 +718,8 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       entryIds: [ENTRY_DRAFT_1],
       submittedAt: '2026-08-20T10:30:00.000Z',
     });
-    const reschedule = vi.fn().mockResolvedValue({ id: TODO_1_ID });
-    const taskUpdate = vi.fn().mockResolvedValue({ id: TASK_1_ID });
+    const reschedule = vi.fn().mockResolvedValue({ updated: 1, todoIds: [TODO_1_ID] });
+    const taskUpdate = vi.fn().mockResolvedValue({ taskId: TASK_1_ID, revision: 5 });
     const eodClient: EodWrapupClient = {
       projects: { timesheet: { batchSubmit } },
       notes: { todos: { reschedule } },
@@ -647,16 +741,29 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       }),
     );
 
+    // Viewer role is strictly forbidden from rolling over items
+    const viewerBlocked = await rolloverEodItemOnServer({
+      client: eodClient,
+      role: 'viewer',
+      item: { id: TODO_1_ID, kind: 'todo', suggestedDueOn: '2026-08-21', revision: 3 },
+      timeZone: 'Asia/Ho_Chi_Minh',
+      crypto: counterCrypto(),
+    });
+    expect(viewerBlocked.ok).toBe(false);
+    expect(!viewerBlocked.ok && viewerBlocked.kind).toBe('forbidden');
+    expect(reschedule).not.toHaveBeenCalled();
+
     // Rollover todo -> notes.todos.reschedule
     const todoRollover = await rolloverEodItemOnServer({
       client: eodClient,
+      role: 'member',
       item: { id: TODO_1_ID, kind: 'todo', suggestedDueOn: '2026-08-21', revision: 3 },
       timeZone: 'Asia/Ho_Chi_Minh',
       crypto: counterCrypto(),
     });
     expect(todoRollover.ok).toBe(true);
     expect(reschedule).toHaveBeenCalledWith({
-      id: TODO_1_ID,
+      todoIds: [TODO_1_ID],
       dueOn: '2026-08-21',
       expectedRevision: 3,
     });
@@ -664,6 +771,7 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
     // Rollover task -> tasks.update with due ISO, expectedRevision, and idempotencyKey
     const taskRollover = await rolloverEodItemOnServer({
       client: eodClient,
+      role: 'member',
       item: { id: TASK_1_ID, kind: 'task', suggestedDueOn: '2026-08-21', revision: 4 },
       timeZone: 'Asia/Ho_Chi_Minh',
       crypto: counterCrypto(),
@@ -724,7 +832,7 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       todayMinutes: 150,
       locale: 'en',
     });
-    expect(msgEn).toBe('Finished 2 items today.\nLogged today: 2.5h');
+    expect(msgEn).toBe('Finished 2 items today.\nLogged today: 2.50h');
     expect(
       buildStandupShareMessage({
         standupDraft: msgEn,
@@ -745,11 +853,12 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
     const store = memoryStore();
     const cache = createTeamworkEodCache(store);
 
-    const longSummary = 'Tổng kết tiến độ dự án tiếng Việt có dấu đầy đủ. '.repeat(80);
+    const longSummary = 'Tổng kết tiến độ dự án tiếng Việt có dấu đầy đủ. '.repeat(20);
+    const longStandup = 'Báo cáo cuối ngày tiếng Việt có dấu đầy đủ cho nhóm dự án. '.repeat(30);
     const saved = await cache.save(
       makeCachedEod({
         summary: longSummary,
-        standupDraft: longSummary,
+        standupDraft: longStandup,
       }),
     );
     expect(saved).toBe(true);
@@ -757,7 +866,7 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
     // Every stored chunk must stay <= MAX_EOD_CACHE_CHUNK_BYTES UTF-8 bytes
     let chunkCount = 0;
     for (const [key, value] of store.data.entries()) {
-      if (key.includes('.c')) {
+      if (key.startsWith('ludy.teamwork.eod.v1.')) {
         chunkCount += 1;
         expect(Buffer.byteLength(value, 'utf8')).toBeLessThanOrEqual(MAX_EOD_CACHE_CHUNK_BYTES);
       }
@@ -771,7 +880,8 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       userId: USER_1_ID,
       date: '2026-08-20',
     });
-    expect(loaded?.summary).toBe(longSummary);
+    expect(loaded?.summary).toBe(longSummary.trim());
+    expect(loaded?.standupDraft).toBe(longStandup.trim());
 
     // Verified slug lookup works for same org+user+date, rejects mismatched org/user/date
     expect(

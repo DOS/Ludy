@@ -20,6 +20,7 @@ import type {
 import {
   DEFAULT_TEAMWORK_TIME_ZONE,
   addLocalDays,
+  canUseTeamwork,
   classifyTeamworkError,
   computeDueGroup,
   rescheduleMyWorkTodo,
@@ -27,10 +28,10 @@ import {
   type TeamworkActionOutcome,
   type TeamworkErrorKind,
 } from './model.ts';
-import { dueYmdToIsoDatetime, updateTaskDueOnServer } from './task-detail-model.ts';
+import { dueYmdToIsoDatetime } from './task-detail-model.ts';
 import {
   formatHoursLabel,
-  type WeeklyTimesheetApiResult,
+  type ProjectTimeWeeklyGridApiResult,
 } from './time-model.ts';
 
 export const EOD_AUTO_EXPAND_HOUR = 16;
@@ -312,7 +313,7 @@ export function buildLocalDeterministicEodWrapup(params: {
       draftLines.push(`Logged today: ${hoursLabel}`);
     }
     if (pendingTimeCount > 0) {
-      draftLines.push(`Offline time entries pending sync: ${pendingTimeCount}`);
+      draftLines.push(`Pending offline time entries: ${pendingTimeCount}`);
     }
   } else {
     draftLines.push(`Tổng kết cuối ngày (${todayIso})`);
@@ -365,7 +366,7 @@ export function buildLocalDeterministicEodWrapup(params: {
  * from `projects.timesheet.weeklyGrid`. Running timer entries (`endedAt === null`) are excluded.
  */
 export function extractTimesheetEodSummary(
-  weeklyGrid: WeeklyTimesheetApiResult | null | undefined,
+  weeklyGrid: ProjectTimeWeeklyGridApiResult | null | undefined,
   todayIso: string,
 ): EodTimesheetSummary {
   if (!weeklyGrid) {
@@ -385,7 +386,7 @@ export function extractTimesheetEodSummary(
   for (const row of weeklyGrid.rows) {
     for (const day of row.days) {
       for (const entry of day.entries) {
-        if (entry.endedAt === null) {
+        if (entry.running || entry.endedAt === null) {
           foundRunning = true;
           continue;
         }
@@ -527,6 +528,8 @@ function normalizeEodRpcError(
   } else if (
     resolvedCode === 'TODO_REVISION_CONFLICT' ||
     resolvedCode === 'TASK_REVISION_CONFLICT' ||
+    resolvedCode === 'TASK_STALE_REVISION' ||
+    resolvedCode === 'TASK_CHECKED_OUT' ||
     resolvedCode === 'REVISION_CONFLICT' ||
     status === 409
   ) {
@@ -594,11 +597,15 @@ export async function submitDraftTimesheetOnServer(params: {
 
 export async function rolloverEodItemOnServer(params: {
   client: EodWrapupClient;
+  role: string | null | undefined;
   item: Pick<CachedEodUnfinishedItem, 'id' | 'kind' | 'suggestedDueOn' | 'revision'>;
   timeZone: string;
   crypto: RandomBytesPort;
   onKernelError?: (error: unknown) => void;
 }): Promise<TeamworkActionOutcome<{ dueOn: string; dueIso: string | null }>> {
+  if (!canUseTeamwork(params.role)) {
+    return { ok: false, kind: 'forbidden', code: 'FORBIDDEN', message: null };
+  }
   const { item, timeZone } = params;
   if (item.kind === 'todo') {
     const todos = params.client.notes?.todos;
@@ -626,14 +633,17 @@ export async function rolloverEodItemOnServer(params: {
   if (!dueIso) {
     return { ok: false, kind: 'generic', code: 'INVALID_DUE_DATE', message: null };
   }
-  const res = await updateTaskDueOnServer({
-    client: { tasks },
-    taskId: item.id,
-    dueIso,
-    expectedRevision: item.revision,
-    crypto: params.crypto,
-    ...(params.onKernelError ? { onKernelError: params.onKernelError } : {}),
-  });
-  if (!res.ok) return res;
-  return { ok: true, value: { dueOn: item.suggestedDueOn, dueIso } };
+  try {
+    await tasks.update({
+      id: item.id,
+      due: dueIso,
+      ...(typeof item.revision === 'number' && item.revision > 0
+        ? { expectedRevision: item.revision }
+        : {}),
+      idempotencyKey: createIdempotencyKey(params.crypto),
+    });
+    return { ok: true, value: { dueOn: item.suggestedDueOn, dueIso } };
+  } catch (error) {
+    return normalizeEodRpcError(error, params.onKernelError);
+  }
 }

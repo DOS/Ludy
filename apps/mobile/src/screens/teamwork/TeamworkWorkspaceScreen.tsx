@@ -999,8 +999,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               reviewDueOn: fresh.reviewDueOn,
               reviewOverdue: fresh.reviewOverdue,
               pinned: fresh.pinned,
-              notebookId: fresh.notebookId ?? doc.notebookId ?? null,
-              mine: fresh.mine ?? doc.mine,
+              notebookId: fresh.notebookId !== undefined ? fresh.notebookId : (doc.notebookId ?? null),
+              mine: fresh.mine !== undefined ? fresh.mine : doc.mine,
             };
           }),
           projectCatchups: prev?.projectCatchups ?? [],

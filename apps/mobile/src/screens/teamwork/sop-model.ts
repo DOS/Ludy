@@ -473,7 +473,7 @@ export function toCachedSopDocument(params: {
     body,
     bodyTruncated,
     visibility: note.visibility,
-    notebookId: note.notebookId ?? existingItem?.notebookId ?? null,
+    notebookId: note.notebookId !== undefined ? note.notebookId : (existingItem?.notebookId ?? null),
     mine: note.mine,
     docKind,
     sopStatus,

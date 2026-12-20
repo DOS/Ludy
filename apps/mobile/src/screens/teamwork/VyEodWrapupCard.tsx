@@ -97,6 +97,8 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
 
   const [expanded, setExpanded] = useState(() => shouldAutoExpandEodCard(new Date(), timeZone));
   const [cachedEod, setCachedEod] = useState<CachedTeamworkEodSnapshot | null>(null);
+  const cachedEodRef = useRef<CachedTeamworkEodSnapshot | null>(null);
+  cachedEodRef.current = cachedEod;
   const [hydratingCache, setHydratingCache] = useState(true);
   const [dailyReviewModuleOff, setDailyReviewModuleOff] = useState(false);
   const [rollingItemKey, setRollingItemKey] = useState<string | null>(null);
@@ -182,6 +184,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
     ],
     enabled:
       allowed &&
+      Boolean(orgId && userId) &&
       isActiveTab &&
       expanded &&
       !isOfflineOrReadOnly &&
@@ -232,11 +235,18 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
       });
 
       if (orgId && userId) {
-        const saved = await teamworkEodCache.save(snapshotWithoutVersion, {
-          expectedEpoch: startEpoch,
-        });
-        if (saved && isScopeStillActive()) {
-          setCachedEod({ v: 1, ...snapshotWithoutVersion });
+        try {
+          const saved = await teamworkEodCache.save(snapshotWithoutVersion, {
+            expectedEpoch: startEpoch,
+          });
+          if (saved && isScopeStillActive()) {
+            setCachedEod({ v: 1, ...snapshotWithoutVersion });
+          }
+        } catch {
+          // Cache persistence is best-effort and must never mask fresh EOD wrap-up data.
+          if (isScopeStillActive()) {
+            setCachedEod({ v: 1, ...snapshotWithoutVersion });
+          }
         }
       } else {
         setCachedEod({ v: 1, ...snapshotWithoutVersion });
@@ -289,6 +299,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
 
   const handleRolloverItem = useCallback(
     async (item: CachedEodUnfinishedItem) => {
+      if (!isScopeStillActive()) return;
       if (isOfflineOrReadOnly) {
         setFeedback({ tone: 'warn', text: t('teamwork.eod.rolloverOffline') });
         return;
@@ -301,6 +312,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
       try {
         const outcome = await rolloverEodItemOnServer({
           client,
+          role,
           item,
           timeZone,
           crypto: deviceCrypto,
@@ -323,17 +335,17 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
           return;
         }
 
-        setCachedEod((prev) => {
-          if (!prev) return prev;
-          const patched = applyEodItemRolledOverToSnapshot(prev, item.id, item.kind);
+        const currentCached = cachedEodRef.current;
+        if (currentCached) {
+          const patched = applyEodItemRolledOverToSnapshot(currentCached, item.id, item.kind);
+          setCachedEod(patched);
           if (orgId && userId) {
             const { v: _v, ...withoutVersion } = patched;
             void teamworkEodCache
               .save(withoutVersion, { expectedEpoch: startEpoch })
               .catch(() => undefined);
           }
-          return patched;
-        });
+        }
 
         onItemRolledOver?.({
           kind: item.kind,
@@ -357,6 +369,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
       isOfflineOrReadOnly,
       rollingItemKey,
       client,
+      role,
       timeZone,
       isScopeStillActive,
       eodQuery,
@@ -368,6 +381,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
   );
 
   const runSubmitDraftTimesheet = useCallback(async () => {
+    if (!isScopeStillActive()) return;
     const canSubmit = canSubmitDraftTimesheet({
       draftEntryIds: timesheetSummary.draftEntryIds,
       isTimerRunning,
