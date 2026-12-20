@@ -277,7 +277,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
       hoursCap: '40.00',
       feeAmount: '4000.00',
       feeCurrency: 'USD',
-      rolloverMode: 'expire',
+      rolloverMode: 'none',
       autoRollover: false,
     });
 
@@ -296,7 +296,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
       hoursCap: '40.00',
       feeAmount: '10000000',
       feeCurrency: 'VND',
-      rolloverMode: 'expire',
+      rolloverMode: 'none',
       autoRollover: false,
     });
 
@@ -320,7 +320,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
       hoursCap: '30.00',
       feeAmount: '12000000',
       feeCurrency: 'VND',
-      rolloverMode: 'expire',
+      rolloverMode: 'none',
       autoRollover: false,
     });
 
@@ -417,6 +417,7 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
     appPool!.connect = (async () => {
       const client = await origConnect();
       const origQuery = client.query.bind(client);
+      const origRelease = client.release.bind(client);
       client.query = ((...args: unknown[]) => {
         const sqlText =
           typeof args[0] === 'string'
@@ -424,11 +425,16 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
             : typeof (args[0] as { text?: unknown } | undefined)?.text === 'string'
               ? String((args[0] as { text: string }).text)
               : '';
-        if (/\bFROM\s+(ludy_projects|ludy_kernel)\./i.test(sqlText) && !/org_member|app_entitlement|org_app/i.test(sqlText)) {
+        if (/\bFROM\s+(ludy_projects\.|ludy_kernel\.member_profiles\b)/i.test(sqlText)) {
           dataQueries += 1;
         }
         return (origQuery as (...a: unknown[]) => unknown)(...args);
       }) as typeof client.query;
+      client.release = ((err?: Error | boolean) => {
+        client.query = origQuery;
+        client.release = origRelease;
+        return origRelease(err);
+      }) as typeof client.release;
       return client;
     }) as typeof appPool.connect;
 
@@ -791,5 +797,132 @@ suite('Wave 35D Slice 1: Org-Wide Retainer Month-End Ops Engine & Batch Actions 
         milestoneIds: fiftyOneIds,
       }),
     ).rejects.toMatchObject({ status: 422 });
+
+    // 10. Regression checks: quarterly rollover, reverse-order spawn -> rollover linking, expired proposal re-propose, cross-currency safety
+    const { projectId: pQuarterly } = await exec<{ projectId: string }>(
+      orgId,
+      owner.userId,
+      'projects.project.create',
+      {
+        name: 'P7 Quarterly Cross-Currency',
+        billingMode: 'retainer',
+        budgetCurrency: 'VND',
+        budgetAmount: '30000000',
+        budgetHours: '90',
+        defaultHourlyCostRate: '500000',
+      },
+    );
+    const { template: p7Tpl } = await exec<{ template: { id: string } }>(
+      orgId,
+      owner.userId,
+      'projects.issue_template.create',
+      {
+        projectId: pQuarterly,
+        name: 'Quarterly Review',
+        issueType: 'task',
+        defaultPriority: 'medium',
+      },
+    );
+    await exec(orgId, owner.userId, 'projects.retainer.update_config', {
+      projectId: pQuarterly,
+      cadence: 'quarterly',
+      hoursCap: '90.00',
+      feeAmount: '6000.00',
+      feeCurrency: 'USD',
+      rolloverMode: 'none',
+      autoRollover: false,
+      templateIds: [p7Tpl.id],
+    });
+    const rQ2 = await exec<ProjectRetainerRolloverCycleResult>(
+      orgId,
+      owner.userId,
+      'projects.retainer.rollover_cycle',
+      { projectId: pQuarterly, targetDateOn: '2026-05-10', spawnTasks: false },
+    );
+    expect(rQ2.periodKey).toBe('2026-Q2');
+
+    // Log VND-denominated labor cost on USD-billed quarterly project: must NOT subtract VND from USD!
+    await exec(orgId, owner.userId, 'projects.time.log', {
+      projectId: pQuarterly,
+      startedAt: '2026-05-15T02:00:00Z',
+      durationMinutes: 600, // 10h * 500,000 VND = 5,000,000 VND
+      billable: true,
+    });
+    const qConsole = await query<ProjectRetainerMonthEndConsoleResult>(
+      orgId,
+      owner.userId,
+      'projects.retainer.month_end_console',
+      { billingMonth: '2026-05', search: 'P7 Quarterly' },
+    );
+    expect(qConsole.rows).toHaveLength(1);
+    expect(qConsole.rows[0]).toMatchObject({
+      periodKey: '2026-Q2',
+      nextPeriodKey: '2026-Q3',
+      feeCurrency: 'USD',
+      feeAmount: '6000.00',
+      laborCostAmount: '0.00',
+      netMarginAmount: '6000.00',
+    });
+
+    // Reverse order: batch_spawn_next_month_tasks BEFORE batch_month_end_rollover for quarterly project (2026-05 -> 2026-Q3)
+    const qSpawn = await exec<ProjectRetainerBatchSpawnNextMonthTasksResult>(
+      orgId,
+      owner.userId,
+      'projects.retainer.batch_spawn_next_month_tasks',
+      { billingMonth: '2026-05', projectIds: [pQuarterly] },
+    );
+    expect(qSpawn.items[0]).toMatchObject({
+      projectId: pQuarterly,
+      nextPeriodKey: '2026-Q3',
+      templatesSpawned: 1,
+      tasksCreated: 1,
+    });
+
+    // Now roll over quarterly retainer from month 2 (2026-05): MUST materialize 2026-Q3 (NOT 2026-Q2) and link the pre-spawned task with 0 duplicates!
+    const qRollover = await exec<ProjectRetainerBatchMonthEndRolloverResult>(
+      orgId,
+      owner.userId,
+      'projects.retainer.batch_month_end_rollover',
+      { billingMonth: '2026-05', projectIds: [pQuarterly], target: 'next_month', spawnTasks: true },
+    );
+    expect(qRollover.createdCount).toBe(1);
+    expect(qRollover.items[0]).toMatchObject({
+      projectId: pQuarterly,
+      status: 'created',
+      periodKey: '2026-Q3',
+      tasksCreated: 0, // pre-spawned template task was deduped & linked, never duplicated!
+    });
+    const q3MilestoneId = qRollover.items[0]!.milestoneId!;
+    const linkedQ3Tasks = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ milestone_id: string | null }>(
+        `SELECT milestone_id FROM ludy_projects.project_task WHERE org_id = $1 AND project_id = $2`,
+        [orgId, pQuarterly],
+      );
+      return rows;
+    });
+    expect(linkedQ3Tasks).toHaveLength(1);
+    expect(linkedQ3Tasks[0]?.milestone_id).toBe(q3MilestoneId);
+
+    // Expired pending billing proposal must become billingReadyToPropose = true again in month_end_console
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_projects.project_automation_proposal
+         SET expires_at = pg_catalog.now() - interval '1 hour'
+         WHERE org_id = $1 AND milestone_id = $2`,
+        [orgId, rP1.milestoneId!],
+      );
+    });
+    const afterExpireConsole = await query<ProjectRetainerMonthEndConsoleResult>(
+      orgId,
+      owner.userId,
+      'projects.retainer.month_end_console',
+      { billingMonth: '2026-05', search: 'P1 Over Serviced' },
+    );
+    expect(afterExpireConsole.rows[0]).toMatchObject({
+      projectId: p1,
+      billingStatus: 'none',
+      billingProposalId: null,
+      billingReadyToPropose: true,
+    });
   });
 });

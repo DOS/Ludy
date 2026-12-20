@@ -62,6 +62,8 @@ type BatchDialogMode = 'rollover' | 'spawn' | 'billing';
 
 interface BatchDialogState {
   mode: BatchDialogMode;
+  billingMonth: string;
+  nextBillingMonth: string;
   rows: ProjectRetainerMonthEndRow[];
   rolloverTarget: ProjectRetainerBatchRolloverTarget;
   spawnTasksOnRollover: boolean;
@@ -72,7 +74,7 @@ interface BatchDialogState {
 interface BatchFeedbackBanner {
   kind: BatchDialogMode;
   summary: string;
-  showApprovalLink: boolean;
+  proposedProjectIds: string[];
 }
 
 function shiftBillingMonth(billingMonth: string, deltaMonths: number): string {
@@ -195,6 +197,8 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
   });
 
   const data = consoleQuery.data;
+  const isStaleMonthData =
+    consoleQuery.isPlaceholderData || (data !== undefined && data.billingMonth !== billingMonth);
 
   const filteredRows = useMemo(() => {
     if (!data) return [];
@@ -270,7 +274,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
             already: String(result.alreadyMaterializedCount),
             skipped: String(result.skippedCount),
           }),
-          showApprovalLink: false,
+          proposedProjectIds: [],
         });
       },
       onError: (err, _vars, context) => {
@@ -306,7 +310,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
             projects: String(result.spawnedProjectCount),
             already: String(result.alreadySpawnedProjectCount),
           }),
-          showApprovalLink: false,
+          proposedProjectIds: [],
         });
       },
       onError: (err, _vars, context) => {
@@ -335,6 +339,13 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
         setDialogState(null);
         setMutationError(null);
         setSelectedIds(new Set());
+        const proposedProjectIds = Array.from(
+          new Set(
+            result.items
+              .filter((item) => item.status === 'created' || item.status === 'already_proposed')
+              .map((item) => item.projectId),
+          ),
+        );
         setFeedback({
           kind: 'billing',
           summary: t('feedback.billingSummary', {
@@ -343,7 +354,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
             alreadyInvoiced: String(result.alreadyInvoicedCount),
             skipped: String(result.skippedCount),
           }),
-          showApprovalLink: result.createdCount > 0 || result.alreadyProposedCount > 0,
+          proposedProjectIds,
         });
       },
       onError: (err, _vars, context) => {
@@ -363,6 +374,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
     targetRows: ProjectRetainerMonthEndRow[],
     preferredRolloverTarget?: ProjectRetainerBatchRolloverTarget,
   ) => {
+    if (!data || isStaleMonthData) return;
     setMutationError(null);
     const eligible = targetRows.filter((r) => r.canManage).slice(0, PROJECT_RETAINER_OPS_BATCH_MAX);
     if (eligible.length === 0) return;
@@ -371,6 +383,8 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       (eligible.every((r) => !r.milestoneMaterialized) ? 'current_month' : 'next_month');
     setDialogState({
       mode,
+      billingMonth: data.billingMonth,
+      nextBillingMonth: data.nextBillingMonth,
       rows: eligible,
       rolloverTarget: defaultTarget,
       spawnTasksOnRollover: true,
@@ -385,7 +399,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       const projectIds = dialogState.rows.map((r) => r.projectId);
       if (projectIds.length === 0) return;
       rolloverMutation.mutate({
-        billingMonth,
+        billingMonth: dialogState.billingMonth,
         projectIds,
         target: dialogState.rolloverTarget,
         spawnTasks: dialogState.spawnTasksOnRollover,
@@ -397,7 +411,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       const projectIds = dialogState.rows.map((r) => r.projectId);
       if (projectIds.length === 0) return;
       spawnMutation.mutate({
-        billingMonth,
+        billingMonth: dialogState.billingMonth,
         projectIds,
         idempotencyKey: crypto.randomUUID(),
       });
@@ -432,6 +446,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       }).length;
       const missingCadence = dialogState.rows.filter((r) => !r.cadenceConfigured).length;
       return {
+        mode: 'rollover' as const,
         actionableCount: dialogState.rows.length,
         willProcess: willMaterialize,
         alreadyDone,
@@ -448,6 +463,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
         (r) => r.nextMonthSopStatus === 'none',
       ).length;
       return {
+        mode: 'spawn' as const,
         actionableCount: dialogState.rows.length,
         pendingPlaybooks,
         pendingTemplates,
@@ -460,6 +476,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
     );
     const hasVnd = readyMilestones.some((r) => r.feeCurrency === 'VND');
     return {
+      mode: 'billing' as const,
       actionableCount: readyMilestones.length,
       excludedCount: dialogState.rows.length - readyMilestones.length,
       hasVnd,
@@ -523,7 +540,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background p-0.5">
+          <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-background p-0.5 focus-within:ring-2 focus-within:ring-ring">
             <Button
               type="button"
               variant="ghost"
@@ -578,12 +595,18 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       {feedback && (
         <Alert data-testid="retainer-ops-feedback">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span>{feedback.summary}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>{feedback.summary}</span>
+              {feedback.proposedProjectIds.length > 1 && (
+                <span className="text-muted-foreground">{t('reviewProposalsHint')}</span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
-              {feedback.showApprovalLink && (
+              {feedback.proposedProjectIds.length === 1 && (
                 <Link
-                  to="/$slug/inbox"
-                  params={{ slug }}
+                  to="/$slug/projects/$id"
+                  params={{ slug, id: feedback.proposedProjectIds[0]! }}
+                  onClick={() => setPendingProjectView(feedback.proposedProjectIds[0]!, 'automations')}
                   className="inline-flex min-h-11 items-center gap-1 font-medium text-primary underline-offset-4 hover:underline md:min-h-0"
                 >
                   {t('openApprovalQueue')}
@@ -716,7 +739,9 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                       <div>
                         <p className="text-xs text-muted-foreground">{t('kpi.netMargin')}</p>
                         <p className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
-                          {formatProfitabilityMoney(kpi.totalNetMarginAmount, kpi.currency, locale)}
+                          {formatProfitabilityMoney(kpi.totalNetMarginAmount, kpi.currency, locale, {
+                            signed: true,
+                          })}
                         </p>
                         {kpi.netMarginPct !== null && (
                           <p className="text-xs tabular-nums text-muted-foreground">
@@ -795,7 +820,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                   size="sm"
                   variant="outline"
                   className="min-h-11 gap-1.5 text-xs md:min-h-8"
-                  disabled={selectedRows.length === 0 || isAnyBatchPending}
+                  disabled={selectedRows.length === 0 || isAnyBatchPending || isStaleMonthData}
                   onClick={() => openBatchDialog('rollover', selectedRows)}
                   data-testid="retainer-ops-batch-rollover"
                 >
@@ -807,7 +832,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                   size="sm"
                   variant="outline"
                   className="min-h-11 gap-1.5 text-xs md:min-h-8"
-                  disabled={selectedRows.length === 0 || isAnyBatchPending}
+                  disabled={selectedRows.length === 0 || isAnyBatchPending || isStaleMonthData}
                   onClick={() => openBatchDialog('spawn', selectedRows)}
                   data-testid="retainer-ops-batch-spawn"
                 >
@@ -819,7 +844,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                   size="sm"
                   variant="default"
                   className="min-h-11 gap-1.5 text-xs md:min-h-8"
-                  disabled={selectedReadyToProposeCount === 0 || isAnyBatchPending}
+                  disabled={selectedReadyToProposeCount === 0 || isAnyBatchPending || isStaleMonthData}
                   onClick={() => openBatchDialog('billing', selectedRows)}
                   data-testid="retainer-ops-batch-billing"
                 >
@@ -985,6 +1010,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                                             row.netMarginAmount,
                                             row.feeCurrency,
                                             locale,
+                                            { signed: true },
                                           ),
                                           pct:
                                             row.netMarginPct !== null
@@ -1075,7 +1101,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                                         size="sm"
                                         variant="outline"
                                         className="min-h-8 text-xs"
-                                        disabled={isAnyBatchPending}
+                                        disabled={isAnyBatchPending || isStaleMonthData}
                                         onClick={() => openBatchDialog('rollover', [row], 'current_month')}
                                       >
                                         {t('actions.materializeCurrent')}
@@ -1089,7 +1115,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                                           size="sm"
                                           variant="outline"
                                           className="min-h-8 text-xs"
-                                          disabled={isAnyBatchPending}
+                                          disabled={isAnyBatchPending || isStaleMonthData}
                                           onClick={() => openBatchDialog('rollover', [row], 'next_month')}
                                         >
                                           {t('actions.rolloverOne')}
@@ -1101,7 +1127,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                                         size="sm"
                                         variant="outline"
                                         className="min-h-8 text-xs"
-                                        disabled={isAnyBatchPending}
+                                        disabled={isAnyBatchPending || isStaleMonthData}
                                         onClick={() => openBatchDialog('spawn', [row])}
                                       >
                                         {t('actions.spawnOne')}
@@ -1113,7 +1139,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                                         size="sm"
                                         variant="secondary"
                                         className="min-h-8 text-xs"
-                                        disabled={isAnyBatchPending}
+                                        disabled={isAnyBatchPending || isStaleMonthData}
                                         onClick={() => openBatchDialog('billing', [row])}
                                       >
                                         {t('actions.proposeBillingOne')}
@@ -1142,17 +1168,18 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-start gap-2.5">
                           {data.canManageAny && (
-                            <div className="pt-0.5">
+                            <label className="-ml-2 -mt-2 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
                               <Checkbox
                                 checked={checked}
                                 disabled={
                                   !row.canManage ||
+                                  isStaleMonthData ||
                                   (!checked && selectedIds.size >= PROJECT_RETAINER_OPS_BATCH_MAX)
                                 }
                                 onCheckedChange={() => toggleRow(row.projectId)}
                                 aria-label={t('selection.selectRow', { name: row.projectName })}
                               />
-                            </div>
+                            </label>
                           )}
                           <div>
                             <Link
@@ -1228,25 +1255,39 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                               <ProjectIcon name="externalLink" className="size-3.5" />
                             </Link>
                           )}
-                          {row.cadenceConfigured && !row.nextMilestoneMaterialized && (
+                          {!row.milestoneMaterialized && row.cadenceConfigured && (
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
                               className="min-h-11 text-xs"
-                              disabled={isAnyBatchPending}
-                              onClick={() => openBatchDialog('rollover', [row], 'next_month')}
+                              disabled={isAnyBatchPending || isStaleMonthData}
+                              onClick={() => openBatchDialog('rollover', [row], 'current_month')}
                             >
-                              {t('actions.rolloverOne')}
+                              {t('actions.materializeCurrent')}
                             </Button>
                           )}
+                          {row.milestoneMaterialized &&
+                            row.cadenceConfigured &&
+                            !row.nextMilestoneMaterialized && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="min-h-11 text-xs"
+                                disabled={isAnyBatchPending || isStaleMonthData}
+                                onClick={() => openBatchDialog('rollover', [row], 'next_month')}
+                              >
+                                {t('actions.rolloverOne')}
+                              </Button>
+                            )}
                           {row.pendingPlaybookCount + row.pendingTemplateCount > 0 && (
                             <Button
                               type="button"
                               size="sm"
                               variant="outline"
                               className="min-h-11 text-xs"
-                              disabled={isAnyBatchPending}
+                              disabled={isAnyBatchPending || isStaleMonthData}
                               onClick={() => openBatchDialog('spawn', [row])}
                             >
                               {t('actions.spawnOne')}
@@ -1258,7 +1299,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                               size="sm"
                               variant="secondary"
                               className="min-h-11 text-xs"
-                              disabled={isAnyBatchPending}
+                              disabled={isAnyBatchPending || isStaleMonthData}
                               onClick={() => openBatchDialog('billing', [row])}
                             >
                               {t('actions.proposeBillingOne')}
@@ -1293,7 +1334,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
             </DialogHeader>
 
             <div className="space-y-3 text-xs">
-              {dialogState.mode === 'rollover' && (
+              {dialogDryRun.mode === 'rollover' && (
                 <>
                   <div className="space-y-1.5">
                     <Label htmlFor={`${baseId}-rollover-target`}>
@@ -1316,11 +1357,11 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                     >
                       <NativeSelectOption value="next_month">
                         {t('dialog.rollover.targetNextMonth', {
-                          nextMonth: data?.nextBillingMonth ?? shiftBillingMonth(billingMonth, 1),
+                          nextMonth: dialogState.nextBillingMonth,
                         })}
                       </NativeSelectOption>
                       <NativeSelectOption value="current_month">
-                        {t('dialog.rollover.targetCurrentMonth', { month: billingMonth })}
+                        {t('dialog.rollover.targetCurrentMonth', { month: dialogState.billingMonth })}
                       </NativeSelectOption>
                     </NativeSelect>
                   </div>
@@ -1338,40 +1379,40 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                   <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-1">
                     <p>
                       {t('dialog.rollover.dryRun', {
-                        willCreate: String(dialogDryRun.willProcess ?? 0),
-                        already: String(dialogDryRun.alreadyDone ?? 0),
-                        skipped: String(dialogDryRun.skipped ?? 0),
+                        willCreate: String(dialogDryRun.willProcess),
+                        already: String(dialogDryRun.alreadyDone),
+                        skipped: String(dialogDryRun.skipped),
                       })}
                     </p>
                   </div>
                 </>
               )}
 
-              {dialogState.mode === 'spawn' && (
+              {dialogDryRun.mode === 'spawn' && (
                 <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-1">
                   <p>
                     {t('dialog.spawn.dryRun', {
                       projects: String(dialogState.rows.length),
-                      playbooks: String(dialogDryRun.pendingPlaybooks ?? 0),
-                      templates: String(dialogDryRun.pendingTemplates ?? 0),
+                      playbooks: String(dialogDryRun.pendingPlaybooks),
+                      templates: String(dialogDryRun.pendingTemplates),
                     })}
                   </p>
                   <p className="text-muted-foreground">
                     {t('dialog.spawn.idempotentNote', {
-                      ready: String(dialogDryRun.readyProjects ?? 0),
-                      empty: String(dialogDryRun.noSourceProjects ?? 0),
+                      ready: String(dialogDryRun.readyProjects),
+                      empty: String(dialogDryRun.noSourceProjects),
                     })}
                   </p>
                 </div>
               )}
 
-              {dialogState.mode === 'billing' && (
+              {dialogDryRun.mode === 'billing' && (
                 <>
                   <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-1">
                     <p className="font-medium text-foreground">
                       {t('dialog.billing.dryRun', {
                         ready: String(dialogDryRun.actionableCount),
-                        excluded: String(dialogDryRun.excludedCount ?? 0),
+                        excluded: String(dialogDryRun.excludedCount),
                       })}
                     </p>
                     <p className="text-muted-foreground">{t('dialog.billing.approvalReminder')}</p>

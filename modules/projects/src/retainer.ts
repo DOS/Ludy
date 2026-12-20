@@ -947,6 +947,31 @@ export async function executeRetainerRolloverForProject(
       .returning(['id'])
       .executeTakeFirstOrThrow();
 
+    // 7b. Link any pre-spawned retainer template tasks (from batch_spawn_next_month_tasks run prior to rollover)
+    //     for this exact periodKey onto the newly materialized milestone so milestone task counts stay accurate.
+    const { rows: linkedPreSpawnedTasks } = await sql<{ task_id: string }>`
+      UPDATE ludy_projects.project_task pt
+      SET milestone_id = ${createdMilestone.id}::uuid
+      FROM ludy_kernel.task t
+      WHERE pt.org_id = ${ctx.orgId}::uuid
+        AND pt.project_id = ${project.id}::uuid
+        AND pt.milestone_id IS NULL
+        AND t.org_id = pt.org_id
+        AND t.id = pt.task_id
+        AND t.source_ref ->> 'type' = 'projects.retainer_cycle'
+        AND t.source_ref ->> 'periodKey' = ${targetWindow.periodKey}
+      RETURNING pt.task_id`.execute(ctx.trx);
+
+    if (linkedPreSpawnedTasks.length > 0) {
+      const linkedTaskIds = linkedPreSpawnedTasks.map((r) => r.task_id);
+      await sql`
+        UPDATE ludy_kernel.task
+        SET source_ref = pg_catalog.jsonb_set(source_ref, '{id}'::text[], pg_catalog.to_jsonb(${createdMilestone.id}::text), true),
+            updated_at = ${ctx.now}
+        WHERE org_id = ${ctx.orgId}::uuid
+          AND id = ANY(${linkedTaskIds}::uuid[])`.execute(ctx.trx);
+    }
+
     // 8. Optionally clone <= 20 tasks from valid same-project retainer_template_ids.
     const shouldSpawnTasks = input.spawnTasks ?? true;
     const configuredTemplateIds = (project.retainer_template_ids ?? []).slice(0, PROJECT_RETAINER_TEMPLATE_IDS_MAX);

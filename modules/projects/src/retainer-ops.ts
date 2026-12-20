@@ -42,11 +42,14 @@ import {
 import {
   Decimal,
   classifyRetainerMonthEndHealth,
+  computeNextSopPlaybookRunOn,
   computeRetainerCarryInHours,
   computeRetainerCycleBurnSummary,
+  formatSopPlaybookPeriodKey,
   money,
   resolveBillingMonthWindow,
   resolveRetainerPeriodWindow,
+  type DecimalValue,
 } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
@@ -81,17 +84,19 @@ const SIXTY = new Decimal(60);
 const HUNDRED = new Decimal(100);
 const MS_PER_DAY = 86_400_000;
 const CURRENCY_ORDER: readonly ProjectBudgetCurrency[] = ['VND', 'USD', 'EUR'];
+const MAX_BATCH_PLAYBOOKS = 100;
+const MAX_BATCH_STEPS = 500;
 
 function currencyScale(currency: ProjectBudgetCurrency): number {
   return currency === 'VND' ? 0 : 2;
 }
 
-function formatCurrencyAmount(value: Decimal, currency: ProjectBudgetCurrency): string {
+function formatCurrencyAmount(value: DecimalValue, currency: ProjectBudgetCurrency): string {
   const scale = currencyScale(currency);
   return value.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).toFixed(scale);
 }
 
-function formatHours(value: Decimal): string {
+function formatHours(value: DecimalValue): string {
   return value.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
 }
 
@@ -184,7 +189,9 @@ interface ConsoleMilestoneRow {
   collected_amount: string | null;
   billing_due_on: string | null;
   invoice_ref: string | null;
-  active_proposal_id: string | null;
+  latest_proposal_id: string | null;
+  latest_proposal_status: string | null;
+  latest_proposal_expired: boolean | null;
 }
 
 interface ConsoleDailyTimeRow {
@@ -198,6 +205,7 @@ interface ConsoleDailyTimeRow {
 interface ConsoleDailyExpenseRow {
   project_id: string;
   work_date: string;
+  currency: ProjectBudgetCurrency;
   expense_amount: string;
 }
 
@@ -269,8 +277,8 @@ export const projectRetainerMonthEndConsole = defineQuery({
         startOn: monthWindow.startOn,
         endOn: monthWindow.endOn,
         nextBillingMonth: monthWindow.nextBillingMonth,
-        elapsedMonthRatio: monthWindow.elapsedMonthRatio,
-        elapsedMonthPct: monthWindow.elapsedMonthPct,
+        elapsedMonthRatio: monthWindow.elapsedRatio,
+        elapsedMonthPct: monthWindow.elapsedPct,
         canManageAny: false,
         counts: emptyCounts(),
         totalsByCurrency: [],
@@ -303,7 +311,8 @@ export const projectRetainerMonthEndConsole = defineQuery({
     const nextPeriodKeys = Array.from(new Set([monthlyNextWindow.periodKey, quarterlyNextWindow.periodKey]));
     const nextRunKeys = nextPeriodKeys.map((pk) => `retainer-ops:${pk}`);
 
-    // Query 2: Current, next, and prior retainer milestones + active non-expired pending billing proposals.
+    // Query 2: Current, next, and prior retainer milestones (including archived current/next to detect closed cycles)
+    // + latest pending/approved billing proposal metadata (checking expiry).
     const { rows: milestoneRows } = await sql<ConsoleMilestoneRow>`
       SELECT
         m.id,
@@ -324,29 +333,34 @@ export const projectRetainerMonthEndConsole = defineQuery({
         m.collected_amount::text AS collected_amount,
         m.billing_due_on::text AS billing_due_on,
         m.invoice_ref,
-        prop.id AS active_proposal_id
+        prop.id AS latest_proposal_id,
+        prop.status AS latest_proposal_status,
+        prop.is_expired AS latest_proposal_expired
       FROM ludy_projects.project_milestone m
       LEFT JOIN LATERAL (
-        SELECT p.id
+        SELECT
+          p.id,
+          p.status,
+          (p.expires_at IS NOT NULL AND p.expires_at <= pg_catalog.now()) AS is_expired
         FROM ludy_projects.project_automation_proposal p
         WHERE p.org_id = m.org_id
           AND p.project_id = m.project_id
           AND p.milestone_id = m.id
           AND p.action_type = 'create_milestone_invoice_draft'
-          AND p.status = 'pending'
-          AND (p.expires_at IS NULL OR p.expires_at > pg_catalog.now())
-        ORDER BY p.created_at DESC
+          AND p.status IN ('pending', 'approved')
+        ORDER BY
+          CASE WHEN p.status = 'approved' THEN 0 ELSE 1 END,
+          p.created_at DESC
         LIMIT 1
       ) prop ON true
       WHERE m.org_id = ${ctx.orgId}::uuid
         AND m.project_id = ANY(${projectIds}::uuid[])
-        AND m.status <> 'archived'
         AND m.retainer_period_key IS NOT NULL
         AND (
           m.retainer_period_key = ANY(${periodKeysToLoad}::text[])
-          OR m.retainer_period_end_on::text = ANY(${priorEndDates}::text[])
+          OR (m.status <> 'archived' AND m.retainer_period_end_on = ANY(${priorEndDates}::date[]))
         )
-      ORDER BY m.created_at DESC`.execute(ctx.trx);
+      ORDER BY (m.status = 'archived') ASC, m.created_at DESC`.execute(ctx.trx);
 
     const milestoneByProjectPeriod = new Map<string, ConsoleMilestoneRow>();
     const priorMilestoneByProjectEnd = new Map<string, ConsoleMilestoneRow>();
@@ -360,7 +374,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
           milestoneByProjectPeriod.set(key, m);
         }
       }
-      if (m.retainer_period_end_on && priorEndDates.includes(m.retainer_period_end_on)) {
+      if (m.status !== 'archived' && m.retainer_period_end_on && priorEndDates.includes(m.retainer_period_end_on)) {
         const key = `${m.project_id}:${m.retainer_period_end_on}`;
         if (!priorMilestoneByProjectEnd.has(key)) {
           priorMilestoneByProjectEnd.set(key, m);
@@ -423,24 +437,22 @@ export const projectRetainerMonthEndConsole = defineQuery({
             )
           GROUP BY te.project_id, 2`.execute(ctx.trx),
 
-        // Query 4: Batched direct project expenses in canonical retainer currency.
+        // Query 4: Batched direct project expenses grouped by currency (matched strictly to canonicalCurrency in JS).
         sql<ConsoleDailyExpenseRow>`
           SELECT
             pe.project_id,
             pe.incurred_on::text AS work_date,
+            pe.currency,
             COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_amount
           FROM ludy_projects.project_expense pe
-          JOIN ludy_projects.project p
-            ON p.org_id = pe.org_id
-           AND p.id = pe.project_id
-           AND pe.currency = COALESCE(p.retainer_fee_currency, p.budget_currency, 'VND')
           WHERE pe.org_id = ${ctx.orgId}::uuid
             AND pe.project_id = ANY(${projectIds}::uuid[])
             AND pe.incurred_on >= ${minCurrentStartOn}::date
             AND pe.incurred_on <= ${maxCurrentEndOn}::date
-          GROUP BY pe.project_id, 2`.execute(ctx.trx),
+          GROUP BY pe.project_id, 2, pe.currency`.execute(ctx.trx),
 
         // Query 5: Combined next-month SOP playbook & retainer template readiness (single UNION ALL).
+        // Matches both manual retainer-ops runs (`retainer-ops:<periodKey>`) and scheduled worker runs (`sched:<playbookId>:<periodKey>`).
         sql<ConsoleSopReadinessRow>`
           SELECT
             'playbook'::text AS kind,
@@ -452,7 +464,15 @@ export const projectRetainerMonthEndConsole = defineQuery({
           LEFT JOIN ludy_projects.sop_playbook_run r
             ON r.org_id = sp.org_id
            AND r.playbook_id = sp.id
-           AND r.run_key = ANY(${nextRunKeys}::text[])
+           AND (
+             r.run_key = ANY(${nextRunKeys}::text[])
+             OR r.run_key = ANY(
+               ARRAY[
+                 'sched:' || sp.id::text || ':' || ${monthlyNextWindow.periodKey}::text,
+                 'sched:' || sp.id::text || ':' || ${quarterlyNextWindow.periodKey}::text
+               ]
+             )
+           )
           WHERE sp.org_id = ${ctx.orgId}::uuid
             AND sp.project_id = ANY(${projectIds}::uuid[])
             AND sp.active = true
@@ -486,7 +506,9 @@ export const projectRetainerMonthEndConsole = defineQuery({
             AND t.source_ref ->> 'templateId' IS NOT NULL`.execute(ctx.trx),
 
         // Query 6: Project owner display profiles (skipped if no owner IDs).
-        ownerIds.length > 0 ? memberProfilesMap(ctx.trx, ownerIds) : Promise.resolve(new Map()),
+        ownerIds.length > 0
+          ? memberProfilesMap(ctx.trx, ownerIds)
+          : Promise.resolve(new Map<string, { displayName: string | null; email: string }>()),
       ]);
 
     const timeByProject = new Map<string, ConsoleDailyTimeRow[]>();
@@ -545,18 +567,18 @@ export const projectRetainerMonthEndConsole = defineQuery({
     }
 
     const counts = emptyCounts();
-    let totalContractedHoursDec = ZERO;
-    let totalLoggedHoursDec = ZERO;
-    let totalOverageHoursDec = ZERO;
-    let totalProjectedCarryOutDec = ZERO;
+    let totalContractedHoursDec: DecimalValue = ZERO;
+    let orgTotalLoggedMinutes = 0;
+    let totalOverageHoursDec: DecimalValue = ZERO;
+    let totalProjectedCarryOutDec: DecimalValue = ZERO;
     let canManageAny = false;
 
     interface CurrencyAccumulator {
       projectCount: number;
-      totalFee: Decimal;
-      totalCost: Decimal;
-      billedAmount: Decimal;
-      unbilledFeeAmount: Decimal;
+      totalFee: DecimalValue;
+      totalCost: DecimalValue;
+      billedAmount: DecimalValue;
+      unbilledFeeAmount: DecimalValue;
       totalLoggedMinutes: number;
     }
     const currencyBuckets = new Map<ProjectBudgetCurrency, CurrencyAccumulator>();
@@ -576,25 +598,40 @@ export const projectRetainerMonthEndConsole = defineQuery({
       const priorEndOn = cadence === 'quarterly' ? quarterlyPriorEndOn : monthlyPriorEndOn;
 
       const currentMilestone = milestoneByProjectPeriod.get(`${project.id}:${cycleWindow.periodKey}`) ?? null;
+      const isCurrentArchived = currentMilestone?.status === 'archived';
       const nextMilestone = milestoneByProjectPeriod.get(`${project.id}:${nextCycleWindow.periodKey}`) ?? null;
       const priorMilestone = priorMilestoneByProjectEnd.get(`${project.id}:${priorEndOn}`) ?? null;
+
+      // Determine canonical retainer currency first so labor cost and direct expenses never mix currencies.
+      const canonicalCurrency: ProjectBudgetCurrency =
+        (currentMilestone && !isCurrentArchived ? currentMilestone.billing_currency : null) ??
+        project.retainer_fee_currency ??
+        project.budget_currency ??
+        'VND';
 
       const projectTimeRows = timeByProject.get(project.id) ?? [];
       let billableMinutes = 0;
       let nonBillableMinutes = 0;
-      let laborCostDec = ZERO;
+      let rawLaborCostDec: DecimalValue = ZERO;
       for (const t of projectTimeRows) {
         if (t.work_date >= cycleWindow.startOn && t.work_date <= cycleWindow.endOn) {
           billableMinutes += Number(t.billable_minutes ?? 0);
           nonBillableMinutes += Number(t.non_billable_minutes ?? 0);
-          laborCostDec = laborCostDec.plus(money(t.labor_cost_amount));
+          rawLaborCostDec = rawLaborCostDec.plus(money(t.labor_cost_amount));
         }
       }
+      // Labor cost rates are denominated in project.budget_currency; never subtract a different currency from canonicalCurrency.
+      const laborCostDec: DecimalValue =
+        project.budget_currency === canonicalCurrency ? rawLaborCostDec : ZERO;
 
       const projectExpenseRows = expenseByProject.get(project.id) ?? [];
-      let directExpenseDec = ZERO;
+      let directExpenseDec: DecimalValue = ZERO;
       for (const e of projectExpenseRows) {
-        if (e.work_date >= cycleWindow.startOn && e.work_date <= cycleWindow.endOn) {
+        if (
+          e.currency === canonicalCurrency &&
+          e.work_date >= cycleWindow.startOn &&
+          e.work_date <= cycleWindow.endOn
+        ) {
           directExpenseDec = directExpenseDec.plus(money(e.expense_amount));
         }
       }
@@ -642,19 +679,21 @@ export const projectRetainerMonthEndConsole = defineQuery({
         billableMinutes,
         nonBillableMinutes,
         renewalOn: project.retainer_renewal_on,
-        asOfDate,
+        todayVn: asOfDate,
       });
 
       const totalLoggedMinutes = billableMinutes + nonBillableMinutes;
       const totalLoggedHours = minutesToHoursString(totalLoggedMinutes);
 
       // Manager-only financial calculations (strictly redacted to null for non-managers).
-      const canonicalCurrency: ProjectBudgetCurrency =
-        currentMilestone?.billing_currency ??
-        project.retainer_fee_currency ??
-        project.budget_currency ??
-        'VND';
-      const rawFee = currentMilestone?.billable_amount ?? project.retainer_fee_amount;
+      // When a milestone is materialized, respect its explicit billable_amount (even if null) instead of
+      // falling back to project.retainer_fee_amount; archived milestones have no active billable fee.
+      const rawFee =
+        currentMilestone !== null
+          ? isCurrentArchived
+            ? null
+            : currentMilestone.billable_amount
+          : project.retainer_fee_amount;
       const feeDec = rawFee !== null ? money(rawFee) : null;
       const totalCostDec = laborCostDec.plus(directExpenseDec);
       const netMarginDec = feeDec !== null ? feeDec.minus(totalCostDec) : null;
@@ -692,16 +731,31 @@ export const projectRetainerMonthEndConsole = defineQuery({
           effectiveHourlyRate = formatCurrencyAmount(feeDec.mul(SIXTY).div(totalLoggedMinutes), canonicalCurrency);
         }
 
-        if (currentMilestone) {
-          const activePropId = currentMilestone.active_proposal_id;
-          const resolvedStatus: ProjectMilestoneBillingStatus =
-            activePropId !== null && currentMilestone.billing_status === 'none'
-              ? 'invoice_proposed'
-              : currentMilestone.billing_status;
+        if (currentMilestone && !isCurrentArchived) {
+          const hasApprovedProposal = currentMilestone.latest_proposal_status === 'approved';
+          const hasActivePendingProposal =
+            currentMilestone.latest_proposal_status === 'pending' &&
+            currentMilestone.latest_proposal_expired !== true;
+
+          let resolvedStatus: ProjectMilestoneBillingStatus = currentMilestone.billing_status;
+          if (hasActivePendingProposal && resolvedStatus === 'none') {
+            resolvedStatus = 'invoice_proposed';
+          } else if (
+            resolvedStatus === 'invoice_proposed' &&
+            !hasActivePendingProposal &&
+            !hasApprovedProposal &&
+            currentMilestone.finance_draft_id === null
+          ) {
+            // Pending proposal expired or was rejected without clearing milestone.billing_status: allow re-proposing.
+            resolvedStatus = 'none';
+          }
+
           billingStatus = resolvedStatus;
-          billingProposalId =
-            activePropId ??
-            (resolvedStatus === 'invoice_proposed' ? currentMilestone.billing_proposal_id : null);
+          billingProposalId = hasActivePendingProposal
+            ? currentMilestone.latest_proposal_id
+            : hasApprovedProposal
+              ? currentMilestone.latest_proposal_id
+              : null;
           financeDraftId = currentMilestone.finance_draft_id;
           billedAmount = formatMilestoneMoneyOutput(currentMilestone.billed_amount);
           collectedAmount = formatMilestoneMoneyOutput(currentMilestone.collected_amount);
@@ -709,6 +763,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
           invoiceRef = currentMilestone.invoice_ref;
 
           const isBilledOrCollected =
+            hasApprovedProposal ||
             resolvedStatus === 'invoiced' ||
             resolvedStatus === 'partially_collected' ||
             resolvedStatus === 'collected' ||
@@ -750,7 +805,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
               acc.unbilledFeeAmount = acc.unbilledFeeAmount.plus(feeDec);
             }
           }
-        } else if (feeDec !== null || totalCostDec.gt(ZERO)) {
+        } else if (!isCurrentArchived && (feeDec !== null || totalCostDec.gt(ZERO))) {
           let acc = currencyBuckets.get(canonicalCurrency);
           if (!acc) {
             acc = {
@@ -775,29 +830,34 @@ export const projectRetainerMonthEndConsole = defineQuery({
 
       const cycleElapsedRatio =
         cadence === 'monthly'
-          ? monthWindow.elapsedMonthRatio
+          ? monthWindow.elapsedRatio
           : computeCycleElapsedRatio(cycleWindow.startOn, cycleWindow.endOn, asOfDate);
 
       // Defense in depth: pass netMarginAmount: null for non-managers so health badge never leaks negative margin.
       const health = classifyRetainerMonthEndHealth({
         milestoneMaterialized: currentMilestone !== null,
-        effectiveCapHours: burn.effectiveCapHours,
+        hoursCap,
+        carryInHours,
         usedBillableHours: burn.usedBillableHours,
-        burnPct: burn.burnPct,
         elapsedMonthRatio: cycleElapsedRatio,
         rolloverMode: project.retainer_rollover_mode,
         rolloverCapHours: formatRetainerHoursOutput(project.retainer_rollover_cap_hours),
-        netMarginAmount: canManage ? netMarginAmount : null,
+        netMarginAmount: canManage && !isCurrentArchived ? netMarginAmount : null,
       });
 
-      // Next-month SOP & template readiness.
+      // Next-month SOP & template readiness (counts both manual retainer-ops runs and scheduled worker runs).
       const nextRunKey = `retainer-ops:${nextCycleWindow.periodKey}`;
       const projectPlaybooks = playbooksByProject.get(project.id);
       const activePlaybookCount = projectPlaybooks ? projectPlaybooks.size : 0;
       let spawnedPlaybookCount = 0;
       if (projectPlaybooks) {
-        for (const runKeys of projectPlaybooks.values()) {
-          if (runKeys.has(nextRunKey)) spawnedPlaybookCount += 1;
+        for (const [playbookId, runKeys] of projectPlaybooks.entries()) {
+          if (
+            runKeys.has(nextRunKey) ||
+            runKeys.has(`sched:${playbookId}:${nextCycleWindow.periodKey}`)
+          ) {
+            spawnedPlaybookCount += 1;
+          }
         }
       }
       const pendingPlaybookCount = Math.max(0, activePlaybookCount - spawnedPlaybookCount);
@@ -842,7 +902,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
       if (burn.effectiveCapHours !== null) {
         totalContractedHoursDec = totalContractedHoursDec.plus(money(burn.effectiveCapHours));
       }
-      totalLoggedHoursDec = totalLoggedHoursDec.plus(money(totalLoggedHours));
+      orgTotalLoggedMinutes += totalLoggedMinutes;
       totalOverageHoursDec = totalOverageHoursDec.plus(money(health.overageHours));
       totalProjectedCarryOutDec = totalProjectedCarryOutDec.plus(money(health.projectedCarryOutHours));
 
@@ -917,7 +977,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
     }
 
     counts.totalContractedHours = formatHours(totalContractedHoursDec);
-    counts.totalLoggedHours = formatHours(totalLoggedHoursDec);
+    counts.totalLoggedHours = minutesToHoursString(orgTotalLoggedMinutes);
     counts.totalOverageHours = formatHours(totalOverageHoursDec);
     counts.totalProjectedCarryOutHours = formatHours(totalProjectedCarryOutDec);
 
@@ -952,8 +1012,8 @@ export const projectRetainerMonthEndConsole = defineQuery({
       startOn: monthWindow.startOn,
       endOn: monthWindow.endOn,
       nextBillingMonth: monthWindow.nextBillingMonth,
-      elapsedMonthRatio: monthWindow.elapsedMonthRatio,
-      elapsedMonthPct: monthWindow.elapsedMonthPct,
+      elapsedMonthRatio: monthWindow.elapsedRatio,
+      elapsedMonthPct: monthWindow.elapsedPct,
       canManageAny,
       counts,
       totalsByCurrency,
@@ -1027,11 +1087,15 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
         continue;
       }
 
+      const currentWindow = resolveRetainerPeriodWindow(monthWindow.startOn, project.retainer_cadence);
+      const projectTargetDateOn =
+        target === 'current_month' ? currentWindow.startOn : currentWindow.nextCycleOn;
+
       const res = await executeRetainerRolloverForProject(
         ctx,
         {
           projectId,
-          targetDateOn,
+          targetDateOn: projectTargetDateOn,
           spawnTasks: input.spawnTasks ?? true,
         },
         { skipAdvisoryLock: true, skipAudit: true },
@@ -1090,7 +1154,27 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
 interface ActivePlaybookCandidate {
   id: string;
   project_id: string;
+  cadence: string;
+  schedule_config: unknown;
+  next_run_on: string | null;
   steps: unknown;
+}
+
+function parseRawScheduleConfig(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return {};
+    }
+  }
+  return {};
 }
 
 export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
@@ -1105,50 +1189,127 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
     const monthWindow = resolveBillingMonthWindow(input.billingMonth);
     const sortedProjectIds = canonicalUniqueSortedIds(input.projectIds);
 
-    // 1. Acquire advisory locks in canonical ascending projectId order.
+    // 1. Acquire project advisory locks in canonical ascending projectId order using the same lock key
+    //    as projects.retainer.rollover_cycle / batch_month_end_rollover so concurrent rollover & spawn serialize.
     for (const projectId of sortedProjectIds) {
-      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.ops_spawn:${ctx.orgId}:${projectId}`}, 0))`.execute(
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.rollover:${ctx.orgId}:${projectId}`}, 0))`.execute(
         ctx.trx,
       );
     }
 
     // 2. Pre-validate every project atomically (RBAC + non-archived) without locking project rows yet.
     const projectsById = new Map<string, ProjectRow>();
+    const eligibleProjectIds: string[] = [];
+    const nextWindowByProjectId = new Map<string, ReturnType<typeof resolveRetainerPeriodWindow>>();
     for (const projectId of sortedProjectIds) {
       const project = await loadProject(ctx.trx, ctx.orgId, projectId, false);
       assertCanManage(ctx, project, userId);
       assertNotArchived(project);
       projectsById.set(projectId, project);
+      const cadence: ProjectRetainerCadence = project.retainer_cadence ?? 'monthly';
+      const currentWindow = resolveRetainerPeriodWindow(monthWindow.startOn, cadence);
+      const nextWindow = resolveRetainerPeriodWindow(currentWindow.nextCycleOn, cadence);
+      nextWindowByProjectId.set(projectId, nextWindow);
+      const isRenewalExpired =
+        project.retainer_renewal_on !== null && nextWindow.startOn > project.retainer_renewal_on;
+      if (project.billing_mode === 'retainer' && project.retainer_cadence !== null && !isRenewalExpired) {
+        eligibleProjectIds.push(projectId);
+      }
     }
 
-    // 3. Load active project-bound SOP playbooks and pre-lock referenced positions in ascending ID order
-    //    BEFORE any project row lock, preserving global position -> project lock order across the batch.
-    const { rows: activePlaybooks } = await sql<ActivePlaybookCandidate>`
-      SELECT id, project_id, steps
-      FROM ludy_projects.sop_playbook
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND project_id = ANY(${sortedProjectIds}::uuid[])
-        AND active = true
-        AND pg_catalog.jsonb_typeof(steps) = 'array'
-        AND pg_catalog.jsonb_array_length(steps) > 0
-      ORDER BY project_id ASC, id ASC`.execute(ctx.trx);
+    // 3. Load active project-bound SOP playbooks for eligible projects, enforce bounded transaction caps,
+    //    and acquire locks in global order: advisory -> sop_playbook -> position -> project -> milestone.
+    const { rows: activePlaybooks } =
+      eligibleProjectIds.length > 0
+        ? await sql<ActivePlaybookCandidate>`
+            SELECT
+              id,
+              project_id,
+              cadence,
+              schedule_config,
+              next_run_on::text AS next_run_on,
+              steps
+            FROM ludy_projects.sop_playbook
+            WHERE org_id = ${ctx.orgId}::uuid
+              AND project_id = ANY(${eligibleProjectIds}::uuid[])
+              AND active = true
+              AND pg_catalog.jsonb_typeof(steps) = 'array'
+              AND pg_catalog.jsonb_array_length(steps) > 0
+            ORDER BY id ASC`.execute(ctx.trx)
+        : { rows: [] as ActivePlaybookCandidate[] };
+
+    if (activePlaybooks.length > MAX_BATCH_PLAYBOOKS) {
+      throw new DomainError(
+        'BATCH_SPAWN_TOO_LARGE',
+        422,
+        `Mỗi lượt tạo hàng loạt tối đa ${MAX_BATCH_PLAYBOOKS} quy trình SOP đang hoạt động; hãy chia nhỏ nhóm dự án`,
+      );
+    }
 
     const playbooksByProject = new Map<string, ActivePlaybookCandidate[]>();
     const positionIdsToLock = new Set<string>();
+    const playbookLockPairs: Array<{ playbookId: string; runKey: string }> = [];
+    let totalBatchSteps = 0;
+
     for (const pb of activePlaybooks) {
+      const steps = parseStoredSteps(pb.steps);
+      totalBatchSteps += steps.length;
+      if (totalBatchSteps > MAX_BATCH_STEPS) {
+        throw new DomainError(
+          'BATCH_SPAWN_TOO_LARGE',
+          422,
+          `Mỗi lượt tạo hàng loạt tối đa ${MAX_BATCH_STEPS} bước công việc SOP; hãy chia nhỏ nhóm dự án`,
+        );
+      }
+      const nextWindow = nextWindowByProjectId.get(pb.project_id)!;
+      const runKey = `retainer-ops:${nextWindow.periodKey}`;
+      playbookLockPairs.push({ playbookId: pb.id, runKey });
+
       let list = playbooksByProject.get(pb.project_id);
       if (!list) {
         list = [];
         playbooksByProject.set(pb.project_id, list);
       }
       list.push(pb);
-      for (const step of parseStoredSteps(pb.steps)) {
+      for (const step of steps) {
         if (step.defaultAssigneePositionId) {
           positionIdsToLock.add(step.defaultAssigneePositionId);
         }
       }
     }
 
+    // 3a. Acquire playbook advisory locks in canonical ascending (playbookId, runKey) order BEFORE any row lock.
+    playbookLockPairs.sort((a, b) =>
+      a.playbookId !== b.playbookId
+        ? a.playbookId < b.playbookId
+          ? -1
+          : 1
+        : a.runKey < b.runKey
+          ? -1
+          : a.runKey > b.runKey
+            ? 1
+            : 0,
+    );
+    for (const pair of playbookLockPairs) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.sop_playbook.run:${ctx.orgId}:${pair.playbookId}:${pair.runKey}`}, 0))`.execute(
+        ctx.trx,
+      );
+    }
+
+    // 3b. Lock sop_playbook rows in ascending ID order before locking positions (matches sopPlaybookRunNow lock order).
+    if (activePlaybooks.length > 0) {
+      const sortedPlaybookIds = activePlaybooks.map((pb) => pb.id);
+      await ctx.trx
+        .selectFrom('ludy_projects.sop_playbook')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', sortedPlaybookIds)
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+    }
+
+    // 3c. Lock referenced positions in ascending ID order BEFORE any project row lock.
     if (positionIdsToLock.size > 0) {
       const sortedPositionIds = Array.from(positionIdsToLock).sort();
       await ctx.trx
@@ -1162,6 +1323,7 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
     }
 
     // 4. Spawn next-month SOP playbooks + retainer_template_ids idempotently per project.
+    const eligibleSet = new Set(eligibleProjectIds);
     let spawnedProjectCount = 0;
     let alreadySpawnedProjectCount = 0;
     let noSourceProjectCount = 0;
@@ -1172,11 +1334,25 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
 
     for (const projectId of sortedProjectIds) {
       const project = projectsById.get(projectId)!;
-      const cadence: ProjectRetainerCadence = project.retainer_cadence ?? 'monthly';
-      const currentWindow = resolveRetainerPeriodWindow(monthWindow.startOn, cadence);
-      const nextWindow = resolveRetainerPeriodWindow(currentWindow.nextCycleOn, cadence);
+      const nextWindow = nextWindowByProjectId.get(projectId)!;
       const nextPeriodKey = nextWindow.periodKey;
       const runKey = `retainer-ops:${nextPeriodKey}`;
+
+      if (!eligibleSet.has(projectId)) {
+        noSourceProjectCount += 1;
+        items.push({
+          projectId,
+          nextPeriodKey,
+          runKey,
+          status: 'no_sources',
+          playbooksRun: 0,
+          playbooksSkipped: 0,
+          templatesSpawned: 0,
+          templatesSkipped: 0,
+          tasksCreated: 0,
+        });
+        continue;
+      }
 
       let playbooksRun = 0;
       let playbooksSkipped = 0;
@@ -1186,6 +1362,21 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
 
       const projectPlaybooks = playbooksByProject.get(projectId) ?? [];
       for (const pb of projectPlaybooks) {
+        // Check whether the scheduled playbook worker already ran this playbook for nextPeriodKey.
+        const schedRunKey = `sched:${pb.id}:${nextPeriodKey}`;
+        const existingSchedRun = await ctx.trx
+          .selectFrom('ludy_projects.sop_playbook_run')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('playbook_id', '=', pb.id)
+          .where('run_key', '=', schedRunKey)
+          .executeTakeFirst();
+
+        if (existingSchedRun) {
+          playbooksSkipped += 1;
+          continue;
+        }
+
         const res = await executeSopPlaybookRun(
           ctx,
           {
@@ -1194,11 +1385,34 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
             baseDateOn: nextWindow.startOn,
             runKey,
           },
-          { skipAudit: true },
+          { skipAdvisoryLock: true, skipAudit: true },
         );
         if (res.created) {
           playbooksRun += 1;
           projectTasksCreated += res.taskIds.length;
+          // Advance next_run_on past nextWindow.endOn when this batch spawn covers the same monthly/quarterly
+          // scheduled period, preventing the recurring worker from double-spawning under sched:<id>:<periodKey>.
+          if (
+            (pb.cadence === 'monthly' || pb.cadence === 'month_end' || pb.cadence === 'quarterly') &&
+            pb.next_run_on !== null &&
+            formatSopPlaybookPeriodKey(pb.cadence, pb.next_run_on) === nextPeriodKey
+          ) {
+            const advancedRunOn = computeNextSopPlaybookRunOn(
+              pb.cadence,
+              parseRawScheduleConfig(pb.schedule_config),
+              nextWindow.endOn,
+              { strictAfter: true },
+            );
+            await ctx.trx
+              .updateTable('ludy_projects.sop_playbook')
+              .set({
+                next_run_on: advancedRunOn,
+                updated_at: ctx.now,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', pb.id)
+              .execute();
+          }
         } else {
           playbooksSkipped += 1;
         }
@@ -1223,6 +1437,12 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
           .filter((row): row is NonNullable<typeof row> => row !== undefined);
 
         if (liveOrderedTemplates.length > 0) {
+          // Lock project row BEFORE reading existing spawned tasks & next milestone so concurrent
+          // rollover_cycle / batch_spawn calls observe committed state cleanly.
+          const lockedProject = await loadProject(ctx.trx, ctx.orgId, projectId, true);
+          assertCanManage(ctx, lockedProject, userId);
+          assertNotArchived(lockedProject);
+
           const [existingSpawnedRows, nextMilestone] = await Promise.all([
             sql<{ template_id: string }>`
               SELECT DISTINCT (t.source_ref ->> 'templateId') AS template_id
@@ -1251,11 +1471,6 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
           templatesSkipped = liveOrderedTemplates.length - templatesToCreate.length;
 
           if (templatesToCreate.length > 0) {
-            // Lock project row while allocating sequential task numbers and inserting project tasks.
-            const lockedProject = await loadProject(ctx.trx, ctx.orgId, projectId, true);
-            assertCanManage(ctx, lockedProject, userId);
-            assertNotArchived(lockedProject);
-
             const hasAnyLabels = templatesToCreate.some((tpl) => (tpl.default_label_ids?.length ?? 0) > 0);
             const [columns, liveLabels, allocatedNumbers] = await Promise.all([
               loadProjectColumns(ctx.trx, ctx.orgId, projectId, false),
@@ -1434,8 +1649,36 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
     const userId = userOf(ctx.actor);
     const sortedMilestoneIds = canonicalUniqueSortedIds(input.milestoneIds);
 
-    // 1. Resolve all requested milestones in ctx.orgId; reject 404 if any milestone is missing or cross-org.
-    const rawMilestones = (await ctx.trx
+    // 1. Discover parent projects for requested milestones; reject 404 if any milestone is missing or cross-org.
+    const discoveredMilestones = await ctx.trx
+      .selectFrom('ludy_projects.project_milestone')
+      .select(['id', 'project_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', sortedMilestoneIds)
+      .execute();
+
+    if (discoveredMilestones.length !== sortedMilestoneIds.length) {
+      throw new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều cột mốc trong tổ chức');
+    }
+
+    // 2. Acquire advisory locks in canonical ascending projectId order.
+    const sortedProjectIds = canonicalUniqueSortedIds(discoveredMilestones.map((m) => m.project_id));
+    for (const projectId of sortedProjectIds) {
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.billing_proposal:${ctx.orgId}:${projectId}`}, 0))`.execute(
+        ctx.trx,
+      );
+    }
+
+    // 3. Pre-validate every parent project atomically (RBAC + non-archived) with FOR SHARE locks.
+    for (const projectId of sortedProjectIds) {
+      const project = await loadProject(ctx.trx, ctx.orgId, projectId, 'share');
+      assertCanManage(ctx, project, userId);
+      assertNotArchived(project);
+    }
+
+    // 4. Re-query and lock all requested milestones FOR UPDATE in canonical ascending (project_id, id) order
+    //    so status checks observe fresh locked rows and prevent AB-BA lock inversion.
+    const orderedMilestones = (await ctx.trx
       .selectFrom('ludy_projects.project_milestone')
       .select([
         'id',
@@ -1449,32 +1692,14 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', sortedMilestoneIds)
+      .orderBy('project_id', 'asc')
+      .orderBy('id', 'asc')
+      .forUpdate()
       .execute()) as BatchBillingMilestoneMeta[];
 
-    if (rawMilestones.length !== sortedMilestoneIds.length) {
+    if (orderedMilestones.length !== sortedMilestoneIds.length) {
       throw new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều cột mốc trong tổ chức');
     }
-
-    // 2. Acquire advisory locks in canonical ascending projectId order.
-    const sortedProjectIds = canonicalUniqueSortedIds(rawMilestones.map((m) => m.project_id));
-    for (const projectId of sortedProjectIds) {
-      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`projects.retainer.billing_proposal:${ctx.orgId}:${projectId}`}, 0))`.execute(
-        ctx.trx,
-      );
-    }
-
-    // 3. Pre-validate every parent project atomically (RBAC + non-archived) before creating any proposal.
-    for (const projectId of sortedProjectIds) {
-      const project = await loadProject(ctx.trx, ctx.orgId, projectId, 'share');
-      assertCanManage(ctx, project, userId);
-      assertNotArchived(project);
-    }
-
-    // 4. Process milestones in canonical ascending (project_id, id) order to prevent AB-BA lock inversion.
-    const orderedMilestones = [...rawMilestones].sort((a, b) => {
-      if (a.project_id !== b.project_id) return a.project_id < b.project_id ? -1 : 1;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
 
     let createdCount = 0;
     let alreadyProposedCount = 0;
@@ -1541,15 +1766,47 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
           proposalId: res.proposalId,
         });
       } catch (error) {
-        if (error instanceof DomainError && error.code === 'MILESTONE_ALREADY_INVOICED') {
-          alreadyInvoicedCount += 1;
-          items.push({
-            milestoneId: milestone.id,
-            projectId: milestone.project_id,
-            status: 'already_invoiced',
-            proposalId: milestone.billing_proposal_id,
-          });
-          continue;
+        if (error instanceof DomainError) {
+          if (error.code === 'MILESTONE_ALREADY_INVOICED') {
+            alreadyInvoicedCount += 1;
+            items.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'already_invoiced',
+              proposalId: milestone.billing_proposal_id,
+            });
+            continue;
+          }
+          if (error.code === 'MILESTONE_BILLING_LOCKED') {
+            alreadyProposedCount += 1;
+            items.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'already_proposed',
+              proposalId: milestone.billing_proposal_id,
+            });
+            continue;
+          }
+          if (error.code === 'MILESTONE_ARCHIVED') {
+            skippedCount += 1;
+            items.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'skipped_archived',
+              proposalId: null,
+            });
+            continue;
+          }
+          if (error.code === 'MILESTONE_NOT_BILLABLE') {
+            skippedCount += 1;
+            items.push({
+              milestoneId: milestone.id,
+              projectId: milestone.project_id,
+              status: 'skipped_not_billable',
+              proposalId: null,
+            });
+            continue;
+          }
         }
         throw error;
       }
