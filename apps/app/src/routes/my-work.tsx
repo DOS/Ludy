@@ -126,6 +126,7 @@ import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { isModuleOff } from '../lib/errors.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { dismissToast, toast } from '../lib/toast.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isSameOrgContext, readLiveOrgSlug } from '../lib/notes-cache-guard.ts';
 import { findNextFreeTimeboxSlot, vietnamHolidaysForDays } from '../lib/my-work-timebox.ts';
@@ -608,7 +609,10 @@ export function TodoSourceBadge({ sourceNote, slug }: { sourceNote: TodoSourceNo
         search={{ note: sourceNote.id }}
         data-testid="todo-source-note"
         aria-label={t('openSourceNote', { title: sourceNote.title ?? '' })}
-        className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className={cn(
+          'inline-flex min-w-0 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+          PHONE_TARGET,
+        )}
       >
         <span className="truncate">{t('sourceNoteBadge', { title: sourceNote.title ?? '' })}</span>
       </Link>
@@ -629,8 +633,14 @@ export function TodoSourceDetail({ sourceNote, slug }: { sourceNote: TodoSourceN
     <section className="space-y-1 text-sm" data-testid="todo-editor-source-note">
       <h3 className="text-xs font-medium text-muted-foreground">{t('sourceNote')}</h3>
       {sourceNote.available ? (
-        <Link to="/$slug/notes" params={{ slug }} search={{ note: sourceNote.id }} data-testid="todo-detail-source-note" className="inline-block text-link hover:underline">
-          {sourceNote.title ?? ''}
+        <Link
+          to="/$slug/notes"
+          params={{ slug }}
+          search={{ note: sourceNote.id }}
+          data-testid="todo-detail-source-note"
+          className={cn('inline-flex min-w-0 max-w-full items-center min-h-6 text-link hover:underline', PHONE_TARGET)}
+        >
+          <span className="truncate">{sourceNote.title ?? ''}</span>
         </Link>
       ) : (
         <span className="text-subtle-foreground" data-testid="todo-detail-source-note-unavailable">
@@ -647,7 +657,7 @@ function positionTitle(chart: Chart | undefined, id: string | null, root: string
 }
 
 // A team task of a position the member holds (#1674): read here, worked on the task's own page.
-function TaskRow({
+export function TaskRow({
   task,
   slug,
   chart,
@@ -681,15 +691,22 @@ function TaskRow({
       )}
     >
       <Badge variant="secondary">{t('teamTask')}</Badge>
-      <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
-        {taskTitleText(task)}
+      <Link
+        to="/$slug/tasks/$id"
+        params={{ slug, id: task.id }}
+        className={cn('inline-flex min-w-0 max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
+      >
+        <span className="truncate">{taskTitleText(task)}</span>
       </Link>
       {properties.list && projectsActive && task.project && (
         <Link
           to="/$slug/projects/$id"
           params={{ slug, id: task.project.id }}
           data-testid="my-work-task-project"
-          className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className={cn(
+            'inline-flex min-w-0 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+            PHONE_TARGET,
+          )}
         >
           <span className="truncate">{task.project.name}</span>
         </Link>
@@ -733,7 +750,7 @@ function TaskRow({
   );
 }
 
-function TaskTableRow({
+export function TaskTableRow({
   task,
   slug,
   chart,
@@ -781,15 +798,22 @@ function TaskTableRow({
       <div role="cell" className="min-w-0 px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">{t('teamTask')}</Badge>
-          <Link to="/$slug/tasks/$id" params={{ slug, id: task.id }} className="min-w-0 flex-1 truncate text-sm text-link hover:underline">
-            {taskTitleText(task)}
+          <Link
+            to="/$slug/tasks/$id"
+            params={{ slug, id: task.id }}
+            className={cn('inline-flex min-w-0 max-w-full flex-1 items-center min-h-6 text-sm text-link hover:underline', PHONE_TARGET)}
+          >
+            <span className="truncate">{taskTitleText(task)}</span>
           </Link>
           {properties.list && projectsActive && task.project && (
             <Link
               to="/$slug/projects/$id"
               params={{ slug, id: task.project.id }}
               data-testid="my-work-task-project"
-              className="inline-flex max-w-44 items-center truncate rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className={cn(
+                'inline-flex min-w-0 max-w-full sm:max-w-44 items-center min-h-6 rounded px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                PHONE_TARGET,
+              )}
             >
               <span className="truncate">{task.project.name}</span>
             </Link>
@@ -3258,8 +3282,14 @@ export function MyWorkPage() {
         )}
         {/* Handed over (#1674): the work is now the team's task, opened from here. */}
         {todo.status === 'handed_over' && todo.taskId && (
-          <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
-            <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
+          <Link
+            to="/$slug/tasks/$id"
+            params={{ slug, id: todo.taskId }}
+            data-testid="todo-handed-over"
+            className={cn('inline-flex min-w-0 max-w-full items-center gap-1 min-h-6 text-xs text-link hover:underline', PHONE_TARGET)}
+          >
+            <Badge variant="secondary">{t('handedOver')}</Badge>
+            <span className="truncate">{t('openTask')}</span>
           </Link>
         )}
         {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
@@ -3455,8 +3485,14 @@ export function MyWorkPage() {
               <DueChip todo={todo} showDue={false} showTimeblock={true} />
             )}
             {todo.status === 'handed_over' && todo.taskId && (
-              <Link to="/$slug/tasks/$id" params={{ slug, id: todo.taskId }} data-testid="todo-handed-over" className="text-xs text-link hover:underline">
-                <Badge variant="secondary">{t('handedOver')}</Badge> {t('openTask')}
+              <Link
+                to="/$slug/tasks/$id"
+                params={{ slug, id: todo.taskId }}
+                data-testid="todo-handed-over"
+                className={cn('inline-flex min-w-0 max-w-full items-center gap-1 min-h-6 text-xs text-link hover:underline', PHONE_TARGET)}
+              >
+                <Badge variant="secondary">{t('handedOver')}</Badge>
+                <span className="truncate">{t('openTask')}</span>
               </Link>
             )}
             {view === 'done' && todo.doneAt && <span className="text-xs text-subtle-foreground">{t('doneOn', { at: f.dateTime(todo.doneAt) })}</span>}
@@ -4044,9 +4080,12 @@ export function MyWorkPage() {
                 <Link
                   to="/$slug/agents"
                   params={{ slug }}
-                  className="rounded font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  className={cn(
+                    'inline-flex min-w-0 max-w-full items-center min-h-6 rounded font-medium text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                    PHONE_TARGET,
+                  )}
                 >
-                  {t('openOrgChart')}
+                  <span className="truncate">{t('openOrgChart')}</span>
                 </Link>
               </AlertDescription>
             </Alert>
@@ -4770,8 +4809,13 @@ export function MyWorkPage() {
           {needsWork && effectiveListFilter === 'all' && work.data?.tasksTruncated && (
             <p className="text-xs text-subtle-foreground">
               {t('tasksTruncated')}{' '}
-              <Link to="/$slug/tasks" params={{ slug }} search={{ filter: 'mine' }} className="text-link underline">
-                {t('openTasks')}
+              <Link
+                to="/$slug/tasks"
+                params={{ slug }}
+                search={{ filter: 'mine' }}
+                className={cn('inline-flex min-w-0 max-w-full items-center min-h-6 text-link underline', PHONE_TARGET)}
+              >
+                <span className="truncate">{t('openTasks')}</span>
               </Link>
             </p>
           )}
