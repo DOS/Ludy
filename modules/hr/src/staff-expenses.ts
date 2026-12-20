@@ -1865,6 +1865,7 @@ export const staffExpenseList = defineQuery({
         ])
         .where('c.org_id', '=', ctx.orgId)
         .where('c.work_location_id', 'in', managedLocationIds)
+        .where('c.status', '!=', 'draft')
         .orderBy('c.expense_on', 'desc')
         .orderBy('c.created_at', 'desc')
         .limit(input.limit);

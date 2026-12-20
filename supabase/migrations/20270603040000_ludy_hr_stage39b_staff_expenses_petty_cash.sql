@@ -1016,7 +1016,7 @@ BEGIN
     'USING ((SELECT ludy_kernel.ctx_actor_type()) = ''user'' AND ('
     '  EXISTS (SELECT 1 FROM ludy_kernel.tenant_member m WHERE m.org_id = staff_expense_claim.org_id AND m.user_id = (SELECT ludy_kernel.ctx_user_id()) AND m.role IN (''owner'', ''admin''))'
     '  OR ludy_hr.is_self_employee(org_id, employee_id)'
-    '  OR (work_location_id IS NOT NULL AND ludy_hr.is_active_location_manager(org_id, work_location_id))'
+    '  OR (work_location_id IS NOT NULL AND status <> ''draft'' AND ludy_hr.is_active_location_manager(org_id, work_location_id))'
     '))';
 
   EXECUTE 'DROP POLICY IF EXISTS staff_expense_claim_insert ON ludy_hr.staff_expense_claim';

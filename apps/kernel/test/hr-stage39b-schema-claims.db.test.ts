@@ -104,7 +104,7 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
 
   const extractApp = createExtractApp();
   const realExtractClient = createExtractClient({
-    baseUrl: 'http://extract.local',
+    url: 'http://extract.local',
     fetch: (input, init) => {
       const req = input instanceof Request ? input : new Request(input, init);
       return Promise.resolve(extractApp.fetch(req));
@@ -673,7 +673,20 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
       }),
     ).rejects.toMatchObject({ code: 'HR_STAFF_EXPENSE_BRANCH_FORBIDDEN', status: 403 });
 
-    // Branch Manager A sees ONLY Branch A claims, NEVER Branch B, and ZERO salary/payroll fields
+    // Staff A also saves a draft at Branch A; Branch Manager A must NOT see unsubmitted drafts
+    const staffADraft = await o.exec<HrStaffExpenseActionResult>(
+      o.staffA,
+      'hr.self.staff_expense.submit',
+      {
+        category: 'other',
+        expenseOn: '2026-10-12',
+        amount: '95000',
+        vendorName: 'Draft Private Vendor',
+        saveAsDraft: true,
+      },
+    );
+
+    // Branch Manager A sees ONLY submitted Branch A claims, NEVER drafts or Branch B, and ZERO salary/payroll fields
     const queueA = await o.query<HrStaffExpenseListResult>(o.branchMgrA, 'hr.staff_expense.list', {});
     expect(queueA.scope).toBe('branch');
     expect(queueA.canManagePolicies).toBe(false);
@@ -682,6 +695,7 @@ suite('HR Stage 39B S39B-1 staff expense schema, policies, branch review, PDPL e
       [claimAUnderCap.claimId, claimAOverCap.claimId, mgrOwnClaim.claimId].sort(),
     );
     expect(queueA.items.some((i) => i.id === claimB.claimId)).toBe(false);
+    expect(queueA.items.some((i) => i.id === staffADraft.claimId)).toBe(false);
 
     // Verify zero salary/payroll fields in branch manager payload
     const serializedQueue = JSON.stringify(queueA);
