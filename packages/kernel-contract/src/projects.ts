@@ -4946,6 +4946,14 @@ export const zProjectHandoverSnapshotPortal = z.object({
 });
 export type ProjectHandoverSnapshotPortal = z.infer<typeof zProjectHandoverSnapshotPortal>;
 
+export const zProjectHandoverSnapshotEsign = z.object({
+  envelopeId: zId,
+  linkedAt: z.string(),
+  certificateCode: z.string().max(64).nullable(),
+  signedAt: z.string().nullable(),
+});
+export type ProjectHandoverSnapshotEsign = z.infer<typeof zProjectHandoverSnapshotEsign>;
+
 export const zProjectHandoverPackSnapshot = z.object({
   generatedAt: z.string(),
   kind: zProjectHandoverPackKind,
@@ -4963,6 +4971,7 @@ export const zProjectHandoverPackSnapshot = z.object({
   milestones: z.array(zProjectHandoverSnapshotMilestone),
   portal: zProjectHandoverSnapshotPortal,
   internalMargin: zProjectMarginSummary.nullable(),
+  esign: zProjectHandoverSnapshotEsign.nullable().optional(),
 });
 export type ProjectHandoverPackSnapshot = z.infer<typeof zProjectHandoverPackSnapshot>;
 
@@ -5088,6 +5097,68 @@ export const zProjectHandoverPackSaveRetroToWikiResult = z.object({
   linkedToProject: z.boolean(),
 });
 export type ProjectHandoverPackSaveRetroToWikiResult = z.infer<typeof zProjectHandoverPackSaveRetroToWikiResult>;
+
+// Wave 34A Slice 1 (#10620): Handover Pack <-> eSign Bridge contracts.
+export const zProjectHandoverPackLinkEsignInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+  envelopeId: zId,
+});
+
+export const zProjectHandoverPackLinkEsignResult = z.object({
+  pack: zProjectHandoverPack,
+  canManage: z.boolean(),
+  envelopeId: zId,
+  envelopeStatus: z.string().min(1).max(64),
+});
+export type ProjectHandoverPackLinkEsignResult = z.infer<typeof zProjectHandoverPackLinkEsignResult>;
+
+export const zProjectHandoverPackSyncEsignInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+});
+
+export const zProjectHandoverPackSyncEsignResult = z.object({
+  synced: z.boolean(),
+  pack: zProjectHandoverPack,
+  canManage: z.boolean(),
+  envelopeId: zId,
+  envelopeStatus: z.string().min(1).max(64),
+  sealStatus: z.string().max(64).nullable(),
+  certificateCode: z.string().max(64).nullable(),
+  certificateVerifyPath: z.string().max(128).nullable(),
+  signedAt: z.string().nullable(),
+});
+export type ProjectHandoverPackSyncEsignResult = z.infer<typeof zProjectHandoverPackSyncEsignResult>;
+
+export const zProjectHandoverPackEsignStatusInput = z.strictObject({
+  projectId: zId,
+  packId: zId,
+});
+
+export const zProjectHandoverPackEsignStatusResult = z.object({
+  projectId: zId,
+  packId: zId,
+  packStatus: zProjectHandoverPackStatus,
+  signActive: z.boolean(),
+  envelopeId: zId.nullable(),
+  linkedAt: z.string().nullable(),
+  envelopeStatus: z.string().max(64).nullable(),
+  sealStatus: z.string().max(64).nullable(),
+  certificateCode: z.string().max(64).nullable(),
+  certificateVerifyPath: z.string().max(128).nullable(),
+  signedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  declinedAt: z.string().nullable(),
+  voidedAt: z.string().nullable(),
+  expiredAt: z.string().nullable(),
+  signedCount: z.number().int().min(0),
+  totalSigners: z.number().int().min(0),
+  canSync: z.boolean(),
+  needsSync: z.boolean(),
+  needsRelink: z.boolean(),
+});
+export type ProjectHandoverPackEsignStatusResult = z.infer<typeof zProjectHandoverPackEsignStatusResult>;
 
 // Wave 31B Slice 1 (#10092): SOP Playbooks re-export.
 export * from './projects-sop-playbooks.ts';

@@ -239,7 +239,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 216 commands and 142 queries with consistent module prefix', () => {
+  it('exports all 220 commands and 144 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -261,8 +261,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.change_order.apply',
       'projects.change_order.cancel',
       'projects.change_order.create',
+      'projects.change_order.link_esign',
       'projects.change_order.record_internal_decision',
       'projects.change_order.send_to_portal',
+      'projects.change_order.sync_esign',
       'projects.change_order.update',
       'projects.column.create',
       'projects.column.delete',
@@ -328,8 +330,10 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.update',
       'projects.handover_pack.approve',
       'projects.handover_pack.generate_draft',
+      'projects.handover_pack.link_esign',
       'projects.handover_pack.publish_to_portal',
       'projects.handover_pack.save_retro_to_wiki',
+      'projects.handover_pack.sync_esign',
       'projects.handover_pack.update',
       'projects.intake_form.create',
       'projects.intake_form.revoke',
@@ -475,6 +479,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.calendar_feed.get',
       'projects.cash_gap.brief_inputs',
       'projects.change_order.draft_source',
+      'projects.change_order.esign_status',
       'projects.change_order.get',
       'projects.change_order.list',
       'projects.comms.ai_digest_source',
@@ -515,6 +520,7 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.goal.checkins',
       'projects.goal.list',
       'projects.handover.email_enroll_options',
+      'projects.handover_pack.esign_status',
       'projects.handover_pack.get',
       'projects.handover_pack.list',
       'projects.handover_pack.vy_client_summary_source',
