@@ -24941,7 +24941,7 @@ export const en = {
     },
     coveredNote: '{count, plural, one {# purchase line is not listed: it replaces an invoice that is already in the register} other {# purchase lines are not listed: they replace invoices that are already in the register}}',
     fromLineIntro: 'From the purchase invoice dated {date}: the cost and the asset account are the line\'s. Enter the months of use, which the accountant decides under Circular 45/2013/TT-BTC.',
-    fromGuardIntro: 'Prefilled from the Circular 45/2013 capitalization guard reclassification dated {date}. Review the cost, accounts, and useful-life months before adding to the register.',
+    fromGuardIntro: 'Prefilled from the Circular 45 reclassification dated {date}. Review cost, accounts, and months before saving.',
     columns: { name: 'Asset', accounts: 'Accounts', schedule: 'Period', cost: 'Cost', posted: 'Depreciated', remaining: 'Remaining' },
     newPrepaid: 'Add prepaid tool (242)',
     tabs: {
@@ -24971,7 +24971,7 @@ export const en = {
     },
     capitalizationGuard: {
       title: 'Circular 45 capitalization guard',
-      subtitle: 'Direct-expensed lines (641, 642, 627, 154) from {from} to {to} that may require fixed asset capitalization (>= 30M VND) or prepaid allocation (10M-30M VND).',
+      subtitle: 'Expense lines (641/642/627/154) from {from} to {to} to review.',
       showFullYear: 'Show full year',
       badges: {
         highCount: '{count} high (>= 30M TSCĐ)',
@@ -24979,7 +24979,7 @@ export const en = {
       },
       emptyTitle: 'No direct-expensed capitalization risks detected',
       emptyHint: 'All scanned expense lines in this period stay below capitalization review thresholds or have already been reclassified.',
-      aiBadge: 'Ly autonomous classification',
+      aiBadge: '{finance} autonomous classification',
       aiSource: 'Classified from PII-free item descriptions and amount bands; ledger rules decide.',
       aiLoading: 'Refreshing autonomous classification...',
       ruleBadge: 'Rule-based scan',
@@ -25001,7 +25001,7 @@ export const en = {
         prepaid_242: 'Prepaid 242',
         valid_period_service: 'Valid period service',
       },
-      lyVerdictTag: 'Ly: {verdict}',
+      lyVerdictTag: '{finance}: {verdict}',
       suggestedMonths: 'Suggested {months} mos (TT45)',
       accountLabel: 'Account {code}',
       dateLabel: 'Posted {date}',

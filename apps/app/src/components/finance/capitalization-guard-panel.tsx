@@ -28,12 +28,22 @@ import {
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ludy/ui/components/table';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../entity-switcher.tsx';
 import { CoworkerAttribution } from '../proposal-surface.tsx';
 import { CardSkeleton, ErrorText, LoadError, MoneyText, PeekSheet } from '../ui.tsx';
 import { useAiAvailability } from '../../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
+import { useCoworkerNames } from '../../lib/coworker-names.ts';
 import type { FixedAssetKind } from '../../lib/fixed-assets.ts';
 import { formatDate, formatMoney } from '../../lib/format.ts';
 import { canEnterVoucher } from '../../lib/vouchers.ts';
@@ -65,12 +75,24 @@ export function isAuthorizedForReclassification(
   return canEnterVoucher(role);
 }
 
-/** Deterministic fingerprint of a guard report so opt-in AI enrichment never runs redundantly or renders stale rows. */
+/** Deterministic fingerprint of a guard report so opt-in AI enrichment never runs redundantly. */
 export function computeCandidateFingerprint(
   report: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate' | 'candidates'>,
 ): string {
   const keys = report.candidates.map((c) => `${c.candidateKey}:${c.netAmount}`).join('|');
   return `${report.legalEntityId}:${report.fromDate}:${report.toDate}:${keys}`;
+}
+
+/** Verifies an AI-enriched report belongs to the same entity and date span as the active base scan. */
+export function reportMatchesScope(
+  a: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate'>,
+  b: Pick<CapitalizationGuardReport, 'legalEntityId' | 'fromDate' | 'toDate'>,
+): boolean {
+  return (
+    a.legalEntityId === b.legalEntityId &&
+    a.fromDate === b.fromDate &&
+    a.toDate === b.toDate
+  );
 }
 
 /** Pure decimal.js check verifying a reclassification voucher draft is balanced (debit === credit > 0) and requires human approval. */
@@ -222,6 +244,7 @@ export interface CapitalizationGuardPanelProps {
   slug: string;
   canReclassify: boolean;
   period?: string | undefined;
+  fullYear?: string | undefined;
   highlighted?: boolean | undefined;
   onClearPeriod?: (() => void) | undefined;
   onOpenAssetPrefill?: ((prefill: CapitalizationAssetPrefill) => void) | undefined;
@@ -231,6 +254,7 @@ export function CapitalizationGuardPanel({
   slug,
   canReclassify,
   period,
+  fullYear,
   highlighted = false,
   onClearPeriod,
   onOpenAssetPrefill,
@@ -240,6 +264,7 @@ export function CapitalizationGuardPanel({
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const entity = useChosenEntity();
   const ai = useAiAvailability('finance');
+  const coworkerNames = useCoworkerNames();
 
   const headingId = useId();
   const legalSheetId = useId();
@@ -247,7 +272,7 @@ export function CapitalizationGuardPanel({
   const sectionRef = useRef<HTMLElement | null>(null);
   const legalTriggerRef = useRef<HTMLButtonElement | null>(null);
   const reclassTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const activeScope = `${entity.legalEntityId ?? ''}|${period ?? ''}`;
+  const activeScope = `${entity.legalEntityId ?? ''}|${period ?? ''}|${fullYear ?? ''}`;
   const activeScopeRef = useRef(activeScope);
   activeScopeRef.current = activeScope;
 
@@ -256,22 +281,29 @@ export function CapitalizationGuardPanel({
   const [reclassDrawer, setReclassDrawer] = useState<ActiveReclassDrawerState | null>(null);
   const [submittedProposals, setSubmittedProposals] = useState<Readonly<Record<string, string>>>({});
 
+  const dateFilter = useMemo(() => {
+    if (period) return { period };
+    if (fullYear && /^(20\d{2}|2100)$/.test(fullYear)) {
+      return { fromDate: `${fullYear}-01-01`, toDate: `${fullYear}-12-31` };
+    }
+    return {};
+  }, [period, fullYear]);
+
   const baseInput = useMemo(
     () => ({
-      ...(period ? { period } : {}),
+      ...dateFilter,
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       includeAi: false,
       language: locale as 'vi' | 'en',
     }),
-    [period, entity.legalEntityId, locale],
+    [dateFilter, entity.legalEntityId, locale],
   );
 
-  // Fast deterministic scan always runs first with zero AI tokens.
+  // Fast deterministic scan always runs first with zero AI tokens; refreshes on SSE journal_entry hints and window focus.
   const baseQuery = useQuery({
     ...orpc.fixedAssets.capitalizationGuard.queryOptions({ input: baseInput }),
     enabled: entity.ready,
     staleTime: 60_000,
-    refetchOnWindowFocus: false,
   });
 
   const baseReport = baseQuery.data;
@@ -291,12 +323,12 @@ export function CapitalizationGuardPanel({
 
   const aiInput = useMemo(
     () => ({
-      ...(period ? { period } : {}),
+      ...dateFilter,
       ...(entity.legalEntityId ? { legalEntityId: entity.legalEntityId } : {}),
       includeAi: true,
       language: locale as 'vi' | 'en',
     }),
-    [period, entity.legalEntityId, locale],
+    [dateFilter, entity.legalEntityId, locale],
   );
 
   const aiQuery = useQuery({
@@ -307,9 +339,9 @@ export function CapitalizationGuardPanel({
     retry: false,
   });
 
-  // Never show stale AI enrichment from a prior entity/period snapshot.
+  // Never show stale AI enrichment from a prior entity or date-span snapshot.
   const report: CapitalizationGuardReport | undefined =
-    aiQuery.data && computeCandidateFingerprint(aiQuery.data) === candidateFingerprint
+    aiQuery.data && baseReport && reportMatchesScope(aiQuery.data, baseReport)
       ? aiQuery.data
       : baseReport;
 
@@ -324,14 +356,14 @@ export function CapitalizationGuardPanel({
   const requestResetRef = useRef(requestMutation.reset);
   requestResetRef.current = requestMutation.reset;
 
-  // Reset transient drawers, mutation state, and submitted cache when switching legal entity or period.
+  // Reset transient drawers, mutation state, and submitted cache when switching legal entity, period, or year.
   useEffect(() => {
     setLegalDrawer(null);
     setReclassDrawer(null);
     setSeverityFilter('all');
     setSubmittedProposals({});
     requestResetRef.current();
-  }, [entity.legalEntityId, period]);
+  }, [entity.legalEntityId, period, fullYear]);
 
   // Scroll into view cleanly when navigated via #capitalization-guard deep-link.
   useEffect(() => {
@@ -543,7 +575,7 @@ export function CapitalizationGuardPanel({
               {aiUsed ? (
                 <CoworkerAttribution
                   coworker="finance"
-                  badgeLabel={t('aiBadge')}
+                  badgeLabel={t('aiBadge', { finance: coworkerNames.finance })}
                   badgeVariant="proposal"
                   source={t('aiSource')}
                   tag="ai"
@@ -658,6 +690,7 @@ export function CapitalizationGuardPanel({
                         >
                           {isAiClassification
                             ? t('lyVerdictTag', {
+                                finance: coworkerNames.finance,
                                 verdict: t(`verdicts.${candidate.classification.verdict}`),
                               })
                             : t(`verdicts.${candidate.classification.verdict}`)}
@@ -1016,55 +1049,53 @@ export function CapitalizationGuardPanel({
                     </Badge>
                   </div>
                   <div className="overflow-x-auto rounded-lg border border-border">
-                    <table className="w-full text-left text-xs" data-testid="cap-guard-draft-lines">
-                      <thead className="border-b border-border bg-muted/40 text-muted-foreground">
-                        <tr>
-                          <th scope="col" className="px-3 py-2 font-medium">
-                            {t('columns.account')}
-                          </th>
-                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                    <Table className="text-xs" data-testid="cap-guard-draft-lines">
+                      <TableHeader className="bg-muted/40">
+                        <TableRow>
+                          <TableHead scope="col">{t('columns.account')}</TableHead>
+                          <TableHead scope="col" className="text-right">
                             {t('columns.debit')}
-                          </th>
-                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                          </TableHead>
+                          <TableHead scope="col" className="text-right">
                             {t('columns.credit')}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
                         {activeReclassProposal.input.lines.map((line, index) => (
-                          <tr key={`${line.account}-${index}`}>
-                            <td className="px-3 py-2 font-mono text-foreground">{line.account}</td>
-                            <td className="px-3 py-2 text-right tabular-nums text-foreground">
+                          <TableRow key={`${line.account}-${index}`}>
+                            <TableCell className="font-mono text-foreground">{line.account}</TableCell>
+                            <TableCell className="text-right tabular-nums text-foreground">
                               {formatMoney(line.debit, locale, 'VND')}
-                            </td>
-                            <td className="px-3 py-2 text-right tabular-nums text-foreground">
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-foreground">
                               {formatMoney(line.credit, locale, 'VND')}
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         ))}
-                      </tbody>
-                      <tfoot className="border-t border-border bg-muted/20 font-semibold">
-                        <tr>
-                          <th scope="row" className="px-3 py-2 text-left font-semibold text-foreground">
+                      </TableBody>
+                      <TableFooter>
+                        <TableRow>
+                          <TableHead scope="row" className="font-semibold text-foreground">
                             {t('columns.total')}
-                          </th>
-                          <td className="px-3 py-2 text-right tabular-nums text-foreground">
+                          </TableHead>
+                          <TableCell className="text-right font-semibold tabular-nums text-foreground">
                             {formatMoney(
                               activeReclassTotals?.totalDebit ?? activeReclassProposal.amount,
                               locale,
                               'VND',
                             )}
-                          </td>
-                          <td className="px-3 py-2 text-right tabular-nums text-foreground">
+                          </TableCell>
+                          <TableCell className="text-right font-semibold tabular-nums text-foreground">
                             {formatMoney(
                               activeReclassTotals?.totalCredit ?? activeReclassProposal.amount,
                               locale,
                               'VND',
                             )}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
+                          </TableCell>
+                        </TableRow>
+                      </TableFooter>
+                    </Table>
                   </div>
                 </div>
 

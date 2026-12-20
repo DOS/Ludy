@@ -1792,7 +1792,6 @@ export function MonthEndHubView({
     }),
     enabled: entity.ready,
     staleTime: 60_000,
-    refetchOnWindowFocus: false,
   });
 
   // Keep activeTab and month in sync with in-app navigation (e.g. #receipts or ?month=YYYY-MM deep links).

@@ -674,12 +674,33 @@ export function FixedAssetsPage() {
   const [guardPeriod, setGuardPeriod] = useState<string | undefined>(() =>
     readGuardPeriodFromSearch(location.searchStr),
   );
+  const [guardFullYear, setGuardFullYear] = useState<string | undefined>(undefined);
   useEffect(() => {
-    setGuardPeriod(readGuardPeriodFromSearch(location.searchStr));
+    const next = readGuardPeriodFromSearch(location.searchStr);
+    setGuardPeriod(next);
+    if (next) setGuardFullYear(undefined);
   }, [location.searchStr]);
   useEffect(() => {
     setAdding(null);
   }, [entity.legalEntityId]);
+  const handleClearGuardPeriod = () => {
+    const priorYear = guardPeriod?.slice(0, 4);
+    const currentYear = vietnamToday().slice(0, 4);
+    setGuardPeriod(undefined);
+    setGuardFullYear(priorYear && priorYear < currentYear ? priorYear : undefined);
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('period');
+        const next = `${url.pathname}${url.search}${url.hash}`;
+        if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+          window.history.replaceState(window.history.state, '', next);
+        }
+      } catch {
+        // Ignore history restrictions in non-standard environments.
+      }
+    }
+  };
   const guardHighlighted =
     location.hash === `#${CAPITALIZATION_GUARD_ANCHOR_ID}` ||
     location.hash === CAPITALIZATION_GUARD_ANCHOR_ID ||
@@ -752,8 +773,9 @@ export function FixedAssetsPage() {
         slug={slug}
         canReclassify={canReclassify}
         period={guardPeriod}
+        fullYear={guardFullYear}
         highlighted={guardHighlighted}
-        onClearPeriod={() => setGuardPeriod(undefined)}
+        onClearPeriod={handleClearGuardPeriod}
         onOpenAssetPrefill={(prefill) => setAdding({ line: null, kind: prefill.kind, prefill })}
       />
       <UnregisteredLines canEnter={canEnter} onEnter={(line) => setAdding({ line, kind: line.kind })} />

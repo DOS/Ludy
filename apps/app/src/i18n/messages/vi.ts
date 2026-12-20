@@ -24960,7 +24960,7 @@ export const vi = {
     },
     coveredNote: '{count, plural, other {# dòng hóa đơn mua không liệt kê vì thay thế hóa đơn đã có trong sổ tài sản}}',
     fromLineIntro: 'Từ hóa đơn mua ngày {date}: nguyên giá và tài khoản tài sản lấy theo dòng hóa đơn. Hãy nhập số tháng sử dụng, do kế toán quyết định theo Thông tư 45/2013/TT-BTC.',
-    fromGuardIntro: 'Điền sẵn từ đề xuất chuyển loại vốn hóa theo Thông tư 45/2013 ngày {date}. Hãy rà soát nguyên giá, tài khoản và số tháng sử dụng trước khi thêm vào sổ tài sản.',
+    fromGuardIntro: 'Điền sẵn từ đề xuất chuyển loại TT 45 ngày {date}. Kiểm tra nguyên giá, tài khoản và số tháng trước khi lưu.',
     columns: { name: 'Tài sản', accounts: 'Tài khoản', schedule: 'Thời gian', cost: 'Nguyên giá', posted: 'Đã khấu hao', remaining: 'Còn lại' },
     newPrepaid: 'Thêm CCDC (TK 242)',
     tabs: {
@@ -24990,7 +24990,7 @@ export const vi = {
     },
     capitalizationGuard: {
       title: 'Cảnh báo vốn hóa tài sản (TT 45/2013)',
-      subtitle: 'Các dòng hạch toán thẳng vào chi phí (641, 642, 627, 154) từ {from} đến {to} có dấu hiệu cần ghi nhận TSCĐ (>= 30 triệu) hoặc phân bổ CCDC/chi phí trả trước (10-30 triệu).',
+      subtitle: 'Chi phí 641/642/627/154 từ {from} đến {to} cần rà soát vốn hóa.',
       showFullYear: 'Xem cả năm',
       badges: {
         highCount: '{count} mức cao (>= 30tr TSCĐ)',
@@ -24998,7 +24998,7 @@ export const vi = {
       },
       emptyTitle: 'Không phát hiện chi phí cần vốn hóa tài sản',
       emptyHint: 'Các bút toán chi phí trong kỳ rà soát đều dưới ngưỡng cần kiểm tra vốn hóa hoặc đã được chuyển loại sang tài khoản tài sản.',
-      aiBadge: 'Phân loại tự động bởi Ly',
+      aiBadge: 'Phân loại tự động bởi {finance}',
       aiSource: 'Phân loại từ mô tả hàng hóa đã lọc thông tin cá nhân và khoảng giá trị; quy tắc sổ sách vẫn quyết định.',
       aiLoading: 'Đang cập nhật phân loại tự động...',
       ruleBadge: 'Rà soát theo quy tắc',
@@ -25020,7 +25020,7 @@ export const vi = {
         prepaid_242: 'Trả trước 242',
         valid_period_service: 'Chi phí dịch vụ hợp lệ',
       },
-      lyVerdictTag: 'Ly: {verdict}',
+      lyVerdictTag: '{finance}: {verdict}',
       suggestedMonths: 'Gợi ý {months} tháng (TT45)',
       accountLabel: 'TK {code}',
       dateLabel: 'Ngày {date}',
