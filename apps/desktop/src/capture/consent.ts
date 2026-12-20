@@ -30,7 +30,123 @@ export const CONSENT_METHODS: readonly ConsentMethod[] = Object.freeze([
   'in_writing',
 ] as const);
 const CONSENT_METHOD_SET: ReadonlySet<string> = new Set(CONSENT_METHODS);
-const INVISIBLE_TITLE_CHARS_RE = /[\p{Cc}\p{Cf}\u00AD]/gu;
+const INVISIBLE_TITLE_CHARS_RE =
+  /[\p{Cc}\p{Cf}\u00AD\u115F\u1160\u180E\u2028\u2029\u2800\u3164\uFFA0\uFFF9-\uFFFB]|\u034F|\u180B|\u180C|\u180D/gu;
+const ISO_TIMESTAMP_MAX_CHARS = 64;
+const MINUTE_MS = 60_000;
+const STRICT_ISO_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+
+type OwnPropertyRead =
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: false; readonly present: false; readonly value: undefined };
+
+function isRecordObject(value: unknown): value is object {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readOwnProperty(obj: object, key: string): OwnPropertyRead {
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: (obj as Record<string, unknown>)[key] };
+  } catch {
+    return { ok: false, present: false, value: undefined };
+  }
+}
+
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  let start = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      if (i > start) out += raw.slice(start, i);
+      start = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      if (i > start) out += raw.slice(start, i);
+      start = i + 1;
+    }
+  }
+  if (start === 0) return raw;
+  return start < raw.length ? out + raw.slice(start) : out;
+}
+
+function stripInvisibleAndLoneSurrogates(text: string): string {
+  return stripLoneSurrogates(text).replace(INVISIBLE_TITLE_CHARS_RE, '');
+}
+
+function parseStrictIsoDate(raw: string): Date | null {
+  if (raw.length === 0 || raw.length > ISO_TIMESTAMP_MAX_CHARS) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const match = STRICT_ISO_DATE_RE.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const ms = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  const baseUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  if (!Number.isFinite(baseUtcMs)) return null;
+
+  const check = new Date(baseUtcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  let offsetMs = 0;
+  if (match[8] !== undefined && match[9] !== undefined && match[10] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMinute = Number(match[10]);
+    if (tzHour > 23 || tzMinute > 59) return null;
+    const sign = match[8] === '+' ? 1 : -1;
+    offsetMs = sign * (tzHour * 60 + tzMinute) * MINUTE_MS;
+  }
+
+  const utcMs = baseUtcMs - offsetMs;
+  if (!Number.isFinite(utcMs)) return null;
+  const date = new Date(utcMs);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function isCaptureKind(value: unknown): value is CaptureKind {
+  return value === 'extension' || value === 'app' || value === 'desktop';
+}
+
+function formatConflictTime(at: Date, lang: RecordingNoticeLanguage): string | null {
+  try {
+    const formatted = at.toLocaleTimeString(lang === 'en' ? 'en-US' : 'vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return typeof formatted === 'string' && formatted.trim().length > 0 ? formatted : null;
+  } catch {
+    return null;
+  }
+}
 
 export const BUILT_IN_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one'] as const;
 export type BuiltInSummaryTemplate = (typeof BUILT_IN_SUMMARY_TEMPLATES)[number];
@@ -74,14 +190,25 @@ export function consentBlocker(input: {
   title: string;
   consentMethod: string;
   consentAgreed: boolean;
-  strictConsentPolicy?: boolean;
+  strictConsentPolicy?: boolean | undefined;
 }): ConsentBlocker {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.title !== 'string') return 'title';
-  if (input.title.replace(INVISIBLE_TITLE_CHARS_RE, '').trim().length === 0) return 'title';
-  if (typeof input.consentMethod !== 'string' || !CONSENT_METHOD_SET.has(input.consentMethod)) return 'consentMethod';
-  const strictPolicy = input.strictConsentPolicy !== undefined && input.strictConsentPolicy !== false;
-  if (strictPolicy && input.consentMethod === 'told_at_start') return 'consentMethod';
-  if (input.consentAgreed !== true) return 'consentAgreed';
+  if (!isRecordObject(input)) return 'title';
+  const titleRead = readOwnProperty(input, 'title');
+  if (!titleRead.ok || !titleRead.present || typeof titleRead.value !== 'string') return 'title';
+  if (stripInvisibleAndLoneSurrogates(titleRead.value).trim().length === 0) return 'title';
+
+  const methodRead = readOwnProperty(input, 'consentMethod');
+  if (!methodRead.ok || !methodRead.present || typeof methodRead.value !== 'string' || !CONSENT_METHOD_SET.has(methodRead.value)) {
+    return 'consentMethod';
+  }
+
+  // Own-property-only read is intentional: ignore prototype-inherited policy values, default to non-strict only when absent/undefined/false, and fail closed to strict on non-boolean or throwing getters.
+  const strictRead = readOwnProperty(input, 'strictConsentPolicy');
+  const strictPolicy = !strictRead.ok || (strictRead.present && strictRead.value !== undefined && strictRead.value !== false);
+  if (strictPolicy && methodRead.value === 'told_at_start') return 'consentMethod';
+
+  const agreedRead = readOwnProperty(input, 'consentAgreed');
+  if (!agreedRead.ok || !agreedRead.present || agreedRead.value !== true) return 'consentAgreed';
   return null;
 }
 
@@ -115,29 +242,44 @@ const CAPTURE_KIND_LABELS: Readonly<Record<RecordingNoticeLanguage, Readonly<Rec
 // Formats 409 CAPTURE_ALREADY_RUNNING for both Vietnamese and English locales without leaking any person name.
 export function formatCaptureAlreadyRunning(details: CaptureHeld | null, language: RecordingNoticeLanguage = 'vi'): string {
   const lang: RecordingNoticeLanguage = language === 'en' ? 'en' : 'vi';
-  if (details && typeof details === 'object' && !Array.isArray(details) && typeof details.since === 'string' && details.since.trim().length > 0) {
-    const labels = CAPTURE_KIND_LABELS[lang];
-    if (typeof details.kind === 'string' && Object.hasOwn(labels, details.kind)) {
-      const at = new Date(details.since);
-      if (Number.isFinite(at.getTime())) {
-        const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const kind = labels[details.kind];
-        // A desktop holder may be the person's own capture that stopped without a goodbye (a crash, a restart, a closed lid): the server ends it after 90 seconds without a heartbeat, so starting again then works.
-        if (details.own === true) {
-          const hint =
-            details.kind === 'desktop'
-              ? lang === 'en'
-                ? ' If it stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.'
-                : ' Nếu bản ghi đó vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.'
-              : '';
-          return lang === 'en'
-            ? `You are already recording a meeting (${kind}, since ${time}). Stop that recording before starting a new one.${hint}`
-            : `Bạn đang ghi một cuộc họp bằng ${kind} từ ${time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.${hint}`;
+  if (isRecordObject(details)) {
+    const sinceRead = readOwnProperty(details, 'since');
+    const kindRead = readOwnProperty(details, 'kind');
+    if (
+      sinceRead.ok &&
+      sinceRead.present &&
+      typeof sinceRead.value === 'string' &&
+      kindRead.ok &&
+      kindRead.present &&
+      isCaptureKind(kindRead.value)
+    ) {
+      const at = parseStrictIsoDate(sinceRead.value);
+      if (at !== null) {
+        const ownRead = readOwnProperty(details, 'own');
+        if (ownRead.ok) {
+          const time = formatConflictTime(at, lang);
+          if (time !== null) {
+            const labels = CAPTURE_KIND_LABELS[lang];
+            const kindKey = kindRead.value;
+            const kind = labels[kindKey];
+            // A desktop holder may be the person's own capture that stopped without a goodbye (a crash, a restart, a closed lid): the server ends it after 90 seconds without a heartbeat, so starting again then works.
+            if (ownRead.present && ownRead.value === true) {
+              const hint =
+                kindKey === 'desktop'
+                  ? lang === 'en'
+                    ? ' If it stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.'
+                    : ' Nếu bản ghi đó vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.'
+                  : '';
+              return lang === 'en'
+                ? `You are already recording a meeting (${kind}, since ${time}). Stop that recording before starting a new one.${hint}`
+                : `Bạn đang ghi một cuộc họp bằng ${kind} từ ${time}. Hãy dừng bản ghi đó trước khi bắt đầu bản ghi mới.${hint}`;
+            }
+            if (lang === 'en') {
+              return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.${kindKey === 'desktop' ? ' If it is your own recording that stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ''}`;
+            }
+            return `${kind} đang ghi cuộc họp này từ ${time}. Hãy dùng hoặc xin chia sẻ cuộc họp đang ghi đó thay vì ghi thêm bản thứ hai.${kindKey === 'desktop' ? ' Nếu đó là bản ghi của chính bạn vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.' : ''}`;
+          }
         }
-        if (lang === 'en') {
-          return `${kind} has been recording this meeting since ${time}. Ask them to share the running meeting instead of recording twice.${details.kind === 'desktop' ? ' If it is your own recording that stopped suddenly (a crash or a restart), it ends by itself after about 90 seconds: press Start again then.' : ''}`;
-        }
-        return `${kind} đang ghi cuộc họp này từ ${time}. Hãy dùng hoặc xin chia sẻ cuộc họp đang ghi đó thay vì ghi thêm bản thứ hai.${details.kind === 'desktop' ? ' Nếu đó là bản ghi của chính bạn vừa bị dừng đột ngột (máy tắt hoặc ứng dụng bị đóng), nó tự kết thúc sau khoảng 90 giây: hãy bấm Bắt đầu lại sau đó.' : ''}`;
       }
     }
   }
