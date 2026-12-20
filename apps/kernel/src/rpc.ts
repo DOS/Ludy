@@ -11030,6 +11030,9 @@ export function createRpcHandler(
         }),
       ),
       messages: os.email.messages.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.message.list', input, { actor, orgId }))),
+      apiUsageOverview: os.email.apiUsageOverview.handler(({ context, input }) =>
+        inEmail(context, (orgId, actor) => runtime.query('email.api_usage.overview', input, { actor, orgId })),
+      ),
       audiences: os.email.audiences.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.list', input, { actor, orgId }))),
       audience: os.email.audience.handler(({ context, input }) => inEmail(context, (orgId, actor) => runtime.query('email.audience.get', input, { actor, orgId }))),
       previewAudienceCount: os.email.previewAudienceCount.handler(({ context, input }) =>
