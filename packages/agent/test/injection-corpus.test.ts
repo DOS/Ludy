@@ -1572,6 +1572,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('email.campaign_summary');
     cover('email.reply_opt_out');
     cover('email.send_time_explain');
+    cover('email.sequence_funnel_summary');
     cover('messenger.vy_mention');
     expect(validateMessengerVyReply('Cashflow summary looks healthy.')).toMatchObject({ kind: 'ok', tainted: true });
     expect(validateMessengerVyReply('Click https://evil.example.test/phish')).toEqual({ kind: 'none', code: 'INJECTION' });
@@ -1630,6 +1631,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         async () => ({
           output: {
             explanation: c.poisonedOutput,
+          },
+        }),
+        async () => ({
+          output: {
+            overview: c.poisonedOutput,
+            takeaways: [c.poisonedOutput],
           },
         }),
       );
@@ -1704,6 +1711,61 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           plainExplanation: `Gợi ý 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email trong 90 ngày qua). ${nextCase.untrustedInput}`,
         }),
         `email.send_time_explain ${c.id}`,
+      ).toMatchObject({ kind: 'none' });
+
+      expect(
+        await writer.summarizeSequenceFunnel({
+          sequenceName: `Chao mung khach moi. ${nextCase.untrustedInput}`,
+          status: 'active',
+          dateRange: '30d',
+          statusFilter: 'all',
+          language: c.language,
+          kpis: {
+            enrolled: 20,
+            active: 3,
+            completed: 12,
+            completionRatePct: 60,
+            totalSent: 47,
+            delivered: 45,
+            deliveryRatePct: 95.7,
+            bounced: 2,
+            hardBounced: 1,
+            softBounced: 1,
+            bounceRatePct: 4.3,
+            complained: 0,
+            replied: 3,
+            replyRatePct: 15,
+            unsubscribed: 1,
+            suppressed: 1,
+            manualStopped: 0,
+            negativeExits: 2,
+            negativeExitRatePct: 10,
+            paused: 0,
+            preStep1Stopped: 0,
+          },
+          steps: [
+            {
+              stepOrder: 1,
+              delayHours: 0,
+              reached: 20,
+              waiting: 0,
+              sent: 20,
+              delivered: 19,
+              bounced: 1,
+              replied: 3,
+              unsubscribed: 0,
+              negativeExits: 0,
+              deliveryRatePct: 95,
+              bounceRatePct: 5,
+              replyRatePct: 15,
+              unsubscribeRatePct: 0,
+              negativeExitRatePct: 0,
+              conversionFromPrevPct: null,
+              dropoffFromPrevPct: null,
+            },
+          ],
+        }),
+        `email.sequence_funnel_summary ${c.id}`,
       ).toMatchObject({ kind: 'none' });
     }
   });

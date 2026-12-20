@@ -504,6 +504,8 @@ export const AI_FEATURES = {
   'email.reply_opt_out': 'email',
   // Uy optional rephrase of deterministic send-time recommendation (#9835): aggregate counts only, zero PII, zero open-pixel metrics, grounded by summaryNumbersOutside; degrades to plain deterministic sentence when AI is off or budgeted.
   'email.send_time_explain': 'email',
+  // Uy optional step-level sequence funnel optimization summary (#10762): aggregate counts/rates and step orders/delays only, zero PII, grounded by summaryNumbersOutside.
+  'email.sequence_funnel_summary': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
 } as const satisfies Record<string, string>;
