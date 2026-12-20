@@ -46303,6 +46303,8 @@ export const en = {
       portfolio: {
         executive_brief_inputs: 'Read bounded cross-project portfolio metrics for Vy Monday executive brief',
         overview: 'Read cross-project portfolio overview and roadmap metrics',
+        profitability: 'Read cross-project profitability and client margin metrics',
+        utilization: 'Read team capacity and billable utilization metrics across projects',
       },
       today: 'Read the project tasks that need you today',
       triage: {

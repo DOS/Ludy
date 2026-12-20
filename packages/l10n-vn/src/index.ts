@@ -27,6 +27,7 @@ export * from './id-document.ts';
 export * from './receipt-document.ts';
 export * from './amount-in-words.ts';
 export * from './project-budget.ts';
+export * from './project-profitability.ts';
 export * from './project-retainer.ts';
 export * from './working-days.ts';
 export * from './sop-playbook-parser.ts';
