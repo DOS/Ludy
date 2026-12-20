@@ -12,6 +12,10 @@ import {
 
 const decoder = new TextDecoder('latin1');
 
+function decodePdf(bytes: Uint8Array): string {
+  return decoder.decode(bytes).replace(/\\([()\\])/g, '$1');
+}
+
 function extractPageStreams(pdfText: string): string[] {
   const streams: string[] = [];
   const re = /stream\n([\s\S]*?)endstream/g;
@@ -59,7 +63,7 @@ describe('project-esign-pdfs (#10620)', () => {
       currentTargetOn: '2026-12-28',
     });
 
-    const vnText = decoder.decode(vnBytes);
+    const vnText = decodePdf(vnBytes);
     expect(vnText.startsWith('%PDF-1.4\n')).toBe(true);
     expect(vnText.trimEnd().endsWith('%%EOF')).toBe(true);
     expect(vnText).toContain('PHU LUC DIEU CHINH PHAM VI VA PHAT SINH HOP DONG');
@@ -93,7 +97,7 @@ describe('project-esign-pdfs (#10620)', () => {
       currentTargetOn: '2026-12-20',
       legalClauses: ['Custom credit note clause applies on final settlement.'],
     });
-    const enText = decoder.decode(enBytes);
+    const enText = decodePdf(enBytes);
     expect(enText.startsWith('%PDF-1.4\n')).toBe(true);
     expect(enText.trimEnd().endsWith('%%EOF')).toBe(true);
     expect(enText).toContain('CONTRACT CHANGE ORDER ADDENDUM');
@@ -125,7 +129,7 @@ describe('project-esign-pdfs (#10620)', () => {
       legalClauses: longClauses,
     });
 
-    const text = decoder.decode(bytes);
+    const text = decodePdf(bytes);
     const streams = extractPageStreams(text);
     expect(streams.length).toBeGreaterThanOrEqual(2);
     expect(text).toContain(`/Count ${streams.length}`);
@@ -188,7 +192,7 @@ describe('project-esign-pdfs (#10620)', () => {
     } as unknown as HandoverAcceptancePdfInput;
 
     const vnBytes = buildHandoverAcceptancePdfBytes(unsafeExtraInput);
-    const vnText = decoder.decode(vnBytes);
+    const vnText = decodePdf(vnBytes);
     expect(vnText.startsWith('%PDF-1.4\n')).toBe(true);
     expect(vnText.trimEnd().endsWith('%%EOF')).toBe(true);
     expect(vnText).toContain('BIEN BAN NGHIEM THU VA BAN GIAO DU AN');
@@ -222,7 +226,7 @@ describe('project-esign-pdfs (#10620)', () => {
       internalMargin: 'SECRET-CO-MARGIN-443322',
       laborCost: 'SECRET-CO-COST-110099',
     } as unknown as ChangeOrderAddendumPdfInput;
-    const coText = decoder.decode(buildChangeOrderAddendumPdfBytes(coWithForbiddenFields));
+    const coText = decodePdf(buildChangeOrderAddendumPdfBytes(coWithForbiddenFields));
     expect(coText).not.toContain('SECRET-CO-MARGIN-443322');
     expect(coText).not.toContain('SECRET-CO-COST-110099');
   });
@@ -250,7 +254,7 @@ describe('project-esign-pdfs (#10620)', () => {
       milestones: [],
       deliverables,
     });
-    const text = decoder.decode(bytes);
+    const text = decodePdf(bytes);
     const streams = extractPageStreams(text);
     expect(text.startsWith('%PDF-1.4\n')).toBe(true);
     expect(text.trimEnd().endsWith('%%EOF')).toBe(true);

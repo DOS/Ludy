@@ -1599,6 +1599,7 @@ export const projectChangeOrderSyncEsign = defineCommand({
   writes: [
     tableWrite(TABLES, 'ludy_projects', 'project_change_order', [
       'status',
+      'portal_link_id',
       'approved_via',
       'decided_by_name',
       'decided_by_user_id',
@@ -1679,11 +1680,15 @@ export const projectChangeOrderSyncEsign = defineCommand({
     const decidedByName = await resolveEsignDecidedByName(signers, expectedSignerStatus, ctx.trx, userId);
     const decidedAtRaw = envelope.status === 'completed' ? envelope.completedAt : envelope.declinedAt;
     const decidedAt = decidedAtRaw ? new Date(decidedAtRaw) : ctx.now;
+    // Matches record_internal_decision: a draft CO that was never sent to the client portal must not
+    // become visible on a pre-attached portal link upon transitioning out of draft (portal SQL shows status <> 'draft').
+    const nextPortalLinkId = existing.status === 'draft' ? null : existing.portal_link_id;
 
     const updated = (await ctx.trx
       .updateTable('ludy_projects.project_change_order')
       .set({
         status: targetStatus,
+        portal_link_id: nextPortalLinkId,
         approved_via: 'esign',
         decided_by_name: decidedByName,
         decided_by_user_id: null,
