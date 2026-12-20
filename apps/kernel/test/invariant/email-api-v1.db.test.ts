@@ -1889,7 +1889,7 @@ suite('External Email API v1 `/api/v1/email/*` and unified org API key invariant
     expect(detailBody.template.publishedVersion).toBe(1);
     expect(detailBody.template.subject).toBe('Hoa don {{invoice_no}} tu {{company_name}}');
     expect(detailBody.template.blocks).toHaveLength(3);
-    expect(detailBody.template.textBody).toContain('{{invoice_no}}');
+    expect(detailBody.template.textBody).toContain('Hoa don [invoice_no] tri gia [amount].');
     expect(detailBody.template.variables).toEqual(['invoice_no', 'company_name', 'amount', 'customer_name', 'invoice_url']);
     expect(detailBody.template.contentSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(detailBody.template.publishedAt).toBeTruthy();
