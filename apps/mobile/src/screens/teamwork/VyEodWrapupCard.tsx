@@ -237,19 +237,17 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
 
       if (orgId && userId) {
         try {
-          const saved = await teamworkEodCache.save(snapshotWithoutVersion, {
+          await teamworkEodCache.save(snapshotWithoutVersion, {
             expectedEpoch: startEpoch,
           });
-          if (saved && isScopeStillActive()) {
-            setCachedEod({ v: 1, ...snapshotWithoutVersion });
-          }
         } catch {
           // Cache persistence is best-effort and must never mask fresh EOD wrap-up data.
-          if (isScopeStillActive()) {
-            setCachedEod({ v: 1, ...snapshotWithoutVersion });
-          }
         }
-      } else {
+        // Always display fresh server data for the active epoch/scope even if cache persistence declines an oversized payload.
+        if (teamworkEodCache.epoch() === startEpoch && isScopeStillActive()) {
+          setCachedEod({ v: 1, ...snapshotWithoutVersion });
+        }
+      } else if (isScopeStillActive()) {
         setCachedEod({ v: 1, ...snapshotWithoutVersion });
       }
       return outcome.value;
@@ -362,6 +360,8 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
             date: formatDateShort(outcome.value.dueOn, locale),
           }),
         });
+        // Refetch server wrap-up so summary and standup draft stay aligned after rollover.
+        void eodQuery.refetch();
       } finally {
         if (mountedRef.current) setRollingItemKey(null);
       }

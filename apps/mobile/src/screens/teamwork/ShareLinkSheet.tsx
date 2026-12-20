@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 1-Tap Client Portal & Org Wiki/SOP Native Share sheet (Wave 35C Slice 3, Refs #10841).
 // Strictly enforces ADR-0062 capability token hygiene: raw tokens live only in React state/ref,
-// are never persisted to secureKeyValue/QueryClient/logs, and are cleared immediately on close,
+// are never persisted to device storage, query caches, or logs, and are cleared immediately on close,
 // lock, org switch, sign-out, or unmount. Private notes are strictly refused with zero RPC calls.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
