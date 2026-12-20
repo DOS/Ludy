@@ -22,6 +22,7 @@ import {
   teamworkBriefCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkEodCache,
   teamworkManagerApprovalsCache,
   teamworkPhotoController,
   teamworkProjectsCache,
@@ -90,6 +91,7 @@ export default function App() {
         // Issue #10091 tenancy requirement: strictly wipe both Teamwork read cache and offline quick-capture queue on org switch so no org data lingers across tenants.
         void teamworkCache.clear();
         void teamworkBriefCache.clear();
+        void teamworkEodCache.clear();
         void teamworkProjectsCache.clear();
         void teamworkManagerApprovalsCache.clear();
         void teamworkSopCache.clear();
@@ -113,6 +115,7 @@ export default function App() {
         clearCaptureQueue: () => captureController.clearAll(),
         clearTeamworkCache: () => teamworkCache.clear(),
         clearTeamworkBriefCache: () => teamworkBriefCache.clear(),
+        clearTeamworkEodCache: () => teamworkEodCache.clear(),
         clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
         clearTeamworkManagerApprovalsCache: () => teamworkManagerApprovalsCache.clear(),
         clearTeamworkSopCache: () => teamworkSopCache.clear(),

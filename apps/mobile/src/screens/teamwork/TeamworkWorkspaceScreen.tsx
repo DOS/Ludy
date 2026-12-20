@@ -5,7 +5,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, AppState, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, ScrollView, Text, View } from 'react-native';
 import type { TeamworkDeepLinkRoute } from '../../push/deep-link.ts';
 import { deviceCrypto } from '../../platform/crypto.ts';
 import type { CapturedReceiptAsset } from '../../platform/media.ts';
@@ -182,6 +182,13 @@ import {
 } from './sop-model.ts';
 import { VyCatchupCard } from './VyCatchupCard.tsx';
 import { VyDailyBriefCard } from './VyDailyBriefCard.tsx';
+import { VyEodWrapupCard } from './VyEodWrapupCard.tsx';
+import { ShareLinkSheet, type ShareLinkSheetTarget } from './ShareLinkSheet.tsx';
+import {
+  applyTaskDueUpdatedToMyWorkSnapshot,
+  extractTimesheetEodSummary,
+} from './eod-wrapup-model.ts';
+import { canShareOrgDoc, canSharePortalLink } from './share-links-model.ts';
 
 export interface TeamworkWorkspaceScreenProps {
   serverUrl: string;
@@ -294,6 +301,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const [captureFeedback, setCaptureFeedback] = useState<TeamworkFeedbackBanner | null>(null);
   const [timeLogOpen, setTimeLogOpen] = useState(false);
   const [timeLogTarget, setTimeLogTarget] = useState<TimeLogTarget | null>(null);
+  const [shareSheetTarget, setShareSheetTarget] = useState<ShareLinkSheetTarget | null>(null);
   const [activeTimer, setActiveTimer] = useState<PersistedActiveTimer | null>(null);
   const [queuedTimeOps, setQueuedTimeOps] = useState<QueuedTimeOperation[]>([]);
   const [queuedTaskPhotos, setQueuedTaskPhotos] = useState<QueuedTaskPhotoItem[]>([]);
@@ -426,6 +434,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setAcknowledgingSopKey(null);
       setTimeLogOpen(false);
       setTimeLogTarget(null);
+      setShareSheetTarget(null);
       setTimerConflict(null);
       setTimeFeedback(null);
       setSelectedTaskTarget(null);
@@ -605,6 +614,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const resolved = resolveTeamworkDeepLink(initialTeamworkRoute, orgSlug);
     if (resolved) {
       setTimeLogOpen(false);
+      setShareSheetTarget(null);
       setSubTab(resolved.subTab);
       if (resolved.subTab === 'projects') {
         setSelectedProjectId(resolved.projectId);
@@ -1152,6 +1162,8 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               reviewDueOn: fresh.reviewDueOn,
               reviewOverdue: fresh.reviewOverdue,
               pinned: fresh.pinned,
+              notebookId: fresh.notebookId !== undefined ? fresh.notebookId : (doc.notebookId ?? null),
+              mine: fresh.mine !== undefined ? fresh.mine : doc.mine,
             };
           }),
           projectCatchups: prev?.projectCatchups ?? [],
@@ -1905,6 +1917,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           : t('teamwork.feedback.completed', { title: todo.title }),
       });
       void myWorkQuery.refetch();
+      void qc.invalidateQueries({ queryKey: ['teamwork', 'vy-eod-wrapup'] });
     } finally {
       setCompletingTodoId(null);
     }
@@ -2039,6 +2052,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }),
       });
       void myWorkQuery.refetch();
+      void qc.invalidateQueries({ queryKey: ['teamwork', 'vy-eod-wrapup'] });
     } finally {
       setReschedulingTodoId(null);
     }
@@ -2412,6 +2426,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   const handleOpenTimeLog = useCallback(
     (target?: TimeLogTarget) => {
+      setShareSheetTarget(null);
       setTimeLogTarget(target ?? null);
       setTimeFeedback(null);
       setTimerConflict(null);
@@ -3206,6 +3221,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (!weeklyOutcome || !weeklyOutcome.ok) return null;
     return summarizeWeeklyTimesheetPulse(weeklyOutcome.value, todayIso, locale);
   }, [weeklyOutcome, todayIso, locale]);
+  const eodTimesheetSummary = useMemo(
+    () => extractTimesheetEodSummary(weeklyOutcome?.ok ? weeklyOutcome.value : null, todayIso),
+    [weeklyOutcome, todayIso],
+  );
   const timeLogProjects = useMemo<TimeLogProjectOption[]>(() => {
     const projectMap = new Map<
       string,
@@ -4811,6 +4830,118 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const resolvedHeaderActionSlot = useCallback(
+    (context: ProjectCatchupSlotContext) => {
+      if (renderHeaderActionSlot) {
+        return renderHeaderActionSlot(context);
+      }
+      if (!allowed || !context.projectName) return null;
+      if (!canSharePortalLink({ canManage: context.canManage, role })) return null;
+      return (
+        <SecondaryButton
+          label={t('teamwork.share.portalTrigger')}
+          accessibilityLabel={t('teamwork.share.portalTriggerA11y', {
+            name: context.projectName,
+          })}
+          onPress={() => {
+            setTimeLogOpen(false);
+            setShareSheetTarget({
+              mode: 'portal',
+              projectId: context.projectId,
+              projectName: context.projectName,
+              canManage: Boolean(context.canManage),
+            });
+          }}
+        />
+      );
+    },
+    [renderHeaderActionSlot, allowed, role],
+  );
+
+  const handleEodItemRolledOver = useCallback(
+    (event: { kind: 'todo' | 'task'; id: string; dueOn: string; dueIso: string | null }) => {
+      const startEpoch = teamworkCache.epoch();
+      const prevSnap = cachedSnapshotRef.current;
+      if (prevSnap) {
+        const nextSnap =
+          event.kind === 'todo'
+            ? applyTodoRescheduledToSnapshot(prevSnap, event.id, event.dueOn, todayIso)
+            : event.dueIso
+              ? applyTaskDueUpdatedToMyWorkSnapshot(
+                  prevSnap,
+                  event.id,
+                  event.dueIso,
+                  event.dueOn,
+                  todayIso,
+                )
+              : null;
+        if (nextSnap) {
+          setCachedSnapshot(nextSnap);
+          const { v: _version, ...withoutVersion } = nextSnap;
+          void teamworkCache
+            .save(withoutVersion, { expectedEpoch: startEpoch })
+            .catch(() => undefined);
+        }
+      }
+      if (!isReadOnly) {
+        void myWorkQuery.refetch();
+        if (event.kind === 'task' && selectedProjectId) {
+          void projectBoardQuery.refetch();
+        }
+      }
+    },
+    [todayIso, isReadOnly, myWorkQuery, selectedProjectId, projectBoardQuery],
+  );
+
+  const handleEodTimesheetSubmitted = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+  }, [qc, weeklyTimesheetQueryKey]);
+
+  const resolvedEodWrapupSlot = useMemo(() => {
+    if (!allowed) return null;
+    return (
+      <VyEodWrapupCard
+        serverUrl={serverUrl}
+        orgId={effectiveOrgId}
+        orgSlug={orgSlug}
+        userId={userId}
+        role={role}
+        locale={locale}
+        timeZone={timeZone}
+        todayIso={todayIso}
+        isActiveTab={isActiveTab && subTab === 'my-work'}
+        isOfflineOrReadOnly={isOfflineOrReadOnly}
+        notesModuleDisabled={myWorkNotesModuleDisabled}
+        myWorkSnapshot={cachedSnapshot}
+        timesheetSummary={eodTimesheetSummary}
+        pendingTimeCount={queuedTimeOps.length}
+        isTimerRunning={activeTimer !== null || eodTimesheetSummary.hasRunningTimer}
+        onItemRolledOver={handleEodItemRolledOver}
+        onTimesheetSubmitted={handleEodTimesheetSubmitted}
+      />
+    );
+  }, [
+    allowed,
+    serverUrl,
+    effectiveOrgId,
+    orgSlug,
+    userId,
+    role,
+    locale,
+    timeZone,
+    todayIso,
+    isActiveTab,
+    subTab,
+    isOfflineOrReadOnly,
+    myWorkNotesModuleDisabled,
+    cachedSnapshot,
+    eodTimesheetSummary,
+    queuedTimeOps.length,
+    activeTimer,
+    handleEodItemRolledOver,
+    handleEodTimesheetSubmitted,
+  ]);
+
   const grouped = useMemo(
     () =>
       groupMyWorkItems({
@@ -4872,6 +5003,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   accessibilityLabel={t('teamwork.quickAddTriggerA11y')}
                   onPress={() => {
                     setTimeLogOpen(false);
+                    setShareSheetTarget(null);
                     setCaptureDefaultKind('todo');
                     setSubTab('quick-capture');
                   }}
@@ -4886,18 +5018,20 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             <ChoiceChip
               accessibilityRole="tab"
               label={t('teamwork.tabs.myWork')}
-              selected={!timeLogOpen && subTab === 'my-work'}
+              selected={!timeLogOpen && !shareSheetTarget && subTab === 'my-work'}
               onPress={() => {
                 setTimeLogOpen(false);
+                setShareSheetTarget(null);
                 setSubTab('my-work');
               }}
             />
             <ChoiceChip
               accessibilityRole="tab"
               label={t('teamwork.tabs.projects')}
-              selected={!timeLogOpen && subTab === 'projects'}
+              selected={!timeLogOpen && !shareSheetTarget && subTab === 'projects'}
               onPress={() => {
                 setTimeLogOpen(false);
+                setShareSheetTarget(null);
                 setSubTab('projects');
               }}
             />
@@ -4911,9 +5045,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                       })
                     : t('teamwork.tabs.approvals')
                 }
-                selected={!timeLogOpen && subTab === 'approvals'}
+                selected={!timeLogOpen && !shareSheetTarget && subTab === 'approvals'}
                 onPress={() => {
                   setTimeLogOpen(false);
+                  setShareSheetTarget(null);
                   setSubTab('approvals');
                 }}
               />
@@ -4926,9 +5061,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                     ? t('teamwork.tabs.sopBadge', { count: String(unackedSopCount) })
                     : t('teamwork.tabs.sop')
                 }
-                selected={!timeLogOpen && subTab === 'sop'}
+                selected={!timeLogOpen && !shareSheetTarget && subTab === 'sop'}
                 onPress={() => {
                   setTimeLogOpen(false);
+                  setShareSheetTarget(null);
                   setSubTab('sop');
                 }}
               />
@@ -4940,9 +5076,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                   ? t('teamwork.tabs.alertsBadge', { count: String(alertCount) })
                   : t('teamwork.tabs.alerts')
               }
-              selected={!timeLogOpen && subTab === 'alerts'}
+              selected={!timeLogOpen && !shareSheetTarget && subTab === 'alerts'}
               onPress={() => {
                 setTimeLogOpen(false);
+                setShareSheetTarget(null);
                 setSubTab('alerts');
               }}
             />
@@ -4954,9 +5091,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                     ? t('teamwork.tabs.quickCaptureBadge', { count: String(queuedItems.length) })
                     : t('teamwork.tabs.quickCapture')
                 }
-                selected={!timeLogOpen && subTab === 'quick-capture'}
+                selected={!timeLogOpen && !shareSheetTarget && subTab === 'quick-capture'}
                 onPress={() => {
                   setTimeLogOpen(false);
+                  setShareSheetTarget(null);
                   setSubTab('quick-capture');
                 }}
               />
@@ -4965,7 +5103,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         ) : null}
       </View>
 
-      {!orgAccessBlocked && activeTimer && !timeLogOpen ? (
+      {!orgAccessBlocked && activeTimer && !timeLogOpen && !shareSheetTarget ? (
         <RunningTimerBanner
           activeTimer={activeTimer}
           stopping={stoppingTimer}
@@ -4981,7 +5119,19 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         />
       ) : null}
 
-      {!orgAccessBlocked && timeLogOpen ? (
+      {!orgAccessBlocked && shareSheetTarget ? (
+        <ShareLinkSheet
+          serverUrl={serverUrl}
+          orgId={effectiveOrgId}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          isOfflineOrReadOnly={isOfflineOrReadOnly}
+          target={shareSheetTarget}
+          onClose={() => setShareSheetTarget(null)}
+        />
+      ) : !orgAccessBlocked && timeLogOpen ? (
         <QuickTimeLogSheet
           locale={locale}
           todayIso={todayIso}
@@ -5017,7 +5167,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       (orgAccessBlocked ||
         subTab === 'my-work' ||
         (subTab === 'quick-capture' && notesModuleDisabled)) ? (
-        <View style={[styles.scrollContent, { flex: 1 }]}>
+        <ScrollView
+          style={styles.scrollContainer}
+          contentContainerStyle={styles.scrollContent}
+        >
           <Banner tone="danger">
             <Body tone="danger">
               {blockingError.kind === 'mfa'
@@ -5049,7 +5202,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
               ) : null}
             </View>
           </Banner>
-        </View>
+          {blockingError.kind === 'module-disabled' && subTab === 'my-work'
+            ? resolvedEodWrapupSlot
+            : null}
+        </ScrollView>
       ) : subTab === 'projects' ? (
         !isReadOnly &&
         ((projectsOutcome && !projectsOutcome.ok && projectsOutcome.kind === 'module-disabled') ||
@@ -5228,7 +5384,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             feedback={projectsFeedback}
             dailyBriefSlot={resolvedDailyBriefSlot}
             renderProjectCatchupSlot={resolvedProjectCatchupSlot}
-            renderHeaderActionSlot={renderHeaderActionSlot}
+            renderHeaderActionSlot={resolvedHeaderActionSlot}
             pendingPhotoCountByTaskId={pendingPhotoCountByTaskId}
             onRefresh={() => {
               if (!isReadOnly) {
@@ -5518,6 +5674,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             refreshing={selectedSopNoteId ? sopDocQuery.isRefetching : sopListQuery.isRefetching}
             isOfflineOrReadOnly={sopOfflineOrReadOnly}
             feedback={sopFeedback}
+            headerActionSlot={
+              selectedSopDoc && canShareOrgDoc({ doc: selectedSopDoc, role }) ? (
+                <SecondaryButton
+                  label={t('teamwork.share.docTrigger')}
+                  accessibilityLabel={t('teamwork.share.docTriggerA11y', {
+                    title: selectedSopDoc.title,
+                  })}
+                  onPress={() => {
+                    setTimeLogOpen(false);
+                    setShareSheetTarget({
+                      mode: 'doc',
+                      doc: selectedSopDoc,
+                    });
+                  }}
+                />
+              ) : null
+            }
             catchupSlot={
               selectedSopDoc ? (
                 <VyCatchupCard
@@ -5735,6 +5908,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           acknowledgingSopKey={acknowledgingSopKey}
           feedback={myWorkFeedback}
           dailyBriefSlot={resolvedDailyBriefSlot}
+          eodWrapupSlot={resolvedEodWrapupSlot}
           onRefresh={() => {
             setTodayIso(todayIsoInTimeZone(timeZone));
             if (!isReadOnly) {
@@ -5751,6 +5925,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           onSyncNow={() => void runQueueFlush({ forceRetry: true, showFeedback: true })}
           onOpenQuickCapture={() => {
             setTimeLogOpen(false);
+            setShareSheetTarget(null);
             setCaptureDefaultKind('todo');
             setSubTab('quick-capture');
           }}
