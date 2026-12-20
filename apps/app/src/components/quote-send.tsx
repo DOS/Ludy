@@ -16,6 +16,7 @@ import { QuoteLogoField } from './quote-logo.tsx';
 import { ErrorText, Field, isEmailAddress } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 
 export const refreshQuoteQueries = () => {
@@ -44,16 +45,18 @@ export function NewLink({ quote, link }: { quote: Quote; link: QuoteLinkCreated 
     }
   };
   return (
-    <div className="space-y-2 rounded-md border border-border bg-muted p-3 text-sm" role="status" data-testid="quote-new-link">
-      <p className="font-medium text-foreground">{t('linkMade')}</p>
-      <p className="text-xs text-muted-foreground">{t('linkOnce')}</p>
+    <div className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3.5 text-sm" role="status" data-testid="quote-new-link">
+      <div className="space-y-0.5">
+        <p className="font-medium text-foreground">{t('linkMade')}</p>
+        <p className="text-xs text-muted-foreground">{t('linkOnce')}</p>
+      </div>
       <Input readOnly aria-label={t('linkLabel')} value={url} onFocus={(e) => e.currentTarget.select()} />
       <Textarea readOnly rows={3} aria-label={t('messageLabel')} value={message} onFocus={(e) => e.currentTarget.select()} />
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" onClick={() => void copy('message')}>
+        <Button type="button" size="sm" className={PHONE_TARGET} onClick={() => void copy('message')}>
           {copied === 'message' ? t('copied') : t('copyMessage')}
         </Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => void copy('link')}>
+        <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => void copy('link')}>
           {copied === 'link' ? t('copied') : t('copyLink')}
         </Button>
       </div>
@@ -104,9 +107,11 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
     if (!dirty && !send.isPending) send.mutate();
   };
   return (
-    <div role="group" className="space-y-3 rounded-md border border-border p-3" aria-label={t('title')} data-testid="quote-send">
-      <h4 className="text-sm font-medium text-foreground">{t('title')}</h4>
-      <p className="text-xs text-muted-foreground">{t('hint')}</p>
+    <div role="group" className="space-y-3 rounded-lg border border-border bg-card p-3.5" aria-label={t('title')} data-testid="quote-send">
+      <div className="space-y-0.5">
+        <h4 className="text-sm font-semibold text-foreground">{t('title')}</h4>
+        <p className="text-xs text-muted-foreground">{t('hint')}</p>
+      </div>
       <Field label={t('via')}>
         {(c) => (
           <NativeSelect {...c} className="w-full" value={via} onChange={(e) => setVia(e.target.value as 'link' | 'email')}>
@@ -149,7 +154,7 @@ export function QuoteSendPanel({ quote, dirty, onSent }: { quote: Quote; dirty: 
       )}
       {dirty && <p className="text-xs text-muted-foreground">{t('saveFirst')}</p>}
       {send.error && <ErrorText>{errorMessage(send.error)}</ErrorText>}
-      <Button type="button" size="sm" loading={send.isPending} disabled={dirty} onClick={sendNow}>
+      <Button type="button" size="sm" className={`w-full justify-center ${PHONE_TARGET}`} loading={send.isPending} disabled={dirty} onClick={sendNow}>
         {via === 'email' ? t('sendEmail') : t('sendLink')}
       </Button>
     </div>
@@ -170,11 +175,11 @@ export function QuoteLinks({ quote, canEdit }: { quote: Quote; canEdit: boolean 
   });
   const revoke = useMutation({ mutationFn: (linkId: string) => client.crm.quotes.revokeLink({ linkId }), onSuccess: refreshQuoteQueries });
   return (
-    <section className="space-y-3 rounded-md border border-border p-3" aria-label={t('links')} data-testid="quote-links">
+    <section className="space-y-3 rounded-lg border border-border bg-card p-3.5" aria-label={t('links')} data-testid="quote-links">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-sm font-medium text-foreground">{t('links')}</h4>
+        <h4 className="text-sm font-semibold text-foreground">{t('links')}</h4>
         {canEdit && quote.status === 'sent' && (
-          <Button type="button" size="sm" variant="outline" loading={create.isPending} onClick={() => create.mutate()}>
+          <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} loading={create.isPending} onClick={() => create.mutate()}>
             {t('newLink')}
           </Button>
         )}
@@ -184,15 +189,15 @@ export function QuoteLinks({ quote, canEdit }: { quote: Quote; canEdit: boolean 
       {quote.links.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t('noLinks')}</p>
       ) : (
-        <ul className="space-y-1 text-sm">
+        <ul className="space-y-1.5 text-sm">
           {quote.links.map((l) => (
-            <li key={l.id} className="flex flex-wrap items-center justify-between gap-2" data-testid="quote-link">
-              <span className="text-muted-foreground">
+            <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5" data-testid="quote-link">
+              <span className="text-xs text-muted-foreground">
                 {l.revokedAt ? <Badge variant="outline">{t('revoked')}</Badge> : l.live ? <Badge variant="success">{t('live')}</Badge> : <Badge variant="warning">{t('expiredLink')}</Badge>}{' '}
                 {t('linkMeta', { until: f.date(l.expiresAt.slice(0, 10)), views: String(l.views) })}
               </span>
               {canEdit && l.live && (
-                <Button type="button" size="sm" variant="ghost" loading={revoke.isPending && revoke.variables === l.id} onClick={() => revoke.mutate(l.id)}>
+                <Button type="button" size="sm" variant="ghost" className={PHONE_TARGET} loading={revoke.isPending && revoke.variables === l.id} onClick={() => revoke.mutate(l.id)}>
                   {t('revoke')}
                 </Button>
               )}
