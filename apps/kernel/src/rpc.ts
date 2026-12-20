@@ -14462,6 +14462,13 @@ export function createRpcHandler(
             }),
           ),
         },
+        paymentBankOptions: os.projects.portal.paymentBankOptions.handler(
+          projectsQuery('projects.portal.payment_bank_options'),
+        ),
+        csat: {
+          list: os.projects.portal.csat.list.handler(projectsQuery('projects.portal.csat.list')),
+          resolve: os.projects.portal.csat.resolve.handler(projectsCommand('projects.portal.csat.resolve')),
+        },
       },
       intakeForms: {
         list: os.projects.intakeForms.list.handler(projectsQuery('projects.intake_form.list')),

@@ -579,6 +579,10 @@ import {
   zProjectIntakeFormRevokeInput,
   zProjectIntakeFormUpdateResult,
   zProjectIntakeFormUpdateRpcInput,
+  zProjectPortalCsatListInput,
+  zProjectPortalCsatListResult,
+  zProjectPortalCsatResolveInput,
+  zProjectPortalCsatResolveResult,
   zProjectPortalDocRequestCreateInput,
   zProjectPortalDocRequestDeleteInput,
   zProjectPortalDocRequestDeleteResult,
@@ -606,6 +610,8 @@ import {
   zProjectPortalLinkCreateInput,
   zProjectPortalLinkCreateResult,
   zProjectPortalLinkListInput,
+  zProjectPortalPaymentBankOptionsInput,
+  zProjectPortalPaymentBankOptionsResult,
   zProjectPortalLinkListResult,
   zProjectPortalLinkMutateResult,
   zProjectPortalLinkRevokeInput,
@@ -1907,6 +1913,17 @@ export const projectsContract = {
       reminderDraft: oc
         .input(zProjectPortalDocRequestReminderDraftInput)
         .output(zProjectPortalDocRequestReminderDraftResult),
+    },
+    paymentBankOptions: oc
+      .input(zProjectPortalPaymentBankOptionsInput)
+      .output(zProjectPortalPaymentBankOptionsResult),
+    csat: {
+      list: oc
+        .input(zProjectPortalCsatListInput)
+        .output(zProjectPortalCsatListResult),
+      resolve: oc
+        .input(zProjectPortalCsatResolveInput.extend({ idempotencyKey: zId }))
+        .output(zProjectPortalCsatResolveResult),
     },
   },
   intakeForms: {
