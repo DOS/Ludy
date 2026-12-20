@@ -518,7 +518,7 @@ describe('Wave 35A Slice 2: Portal cash/retainer/CSAT helpers (#10870)', () => {
   });
 
   it('submits CSAT with x-portal-token header only and strips testimonial consent on rating <= 3', async () => {
-    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const createdRating: ProjectPortalPublicCsatRating = {
       id: CSAT_1,
       targetKind: 'project',
