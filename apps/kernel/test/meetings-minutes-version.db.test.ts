@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -318,5 +318,160 @@ suite('the second-language version of the published minutes (#4777)', () => {
     expect(audit.rows.length).toBeGreaterThan(0);
     const all = JSON.stringify(audit.rows);
     for (const text of [EN_SUMMARY, EN_DECISION, SUMMARY, DECISION, ITEM]) expect(all).not.toContain(text);
+  });
+
+  it('persists explicit ctx.now published_at and enforces ctx.now retention across publish, unpublish, and get (#10638)', async () => {
+    const meetingId = await seedPublished();
+    const src = await source(meetingId);
+    const summary = src.segments.find((s) => s.key === 'summary') as { key: string };
+    const decision = src.segments.find((s) => s.key.startsWith('decision:')) as { key: string };
+    const item = src.segments.find((s) => s.key.startsWith('item:')) as { key: string };
+    const segments = [
+      { key: summary.key, text: EN_SUMMARY },
+      { key: decision.key, text: EN_DECISION },
+      { key: item.key, text: EN_ITEM },
+    ];
+    // Explicit ctx.now timestamp 2 days in the past (distinct from Postgres pg_catalog.now()).
+    const fixedNow = new Date(Math.floor((Date.now() - 2 * 86_400_000) / 1000) * 1000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(fixedNow);
+      await exec('recorder', 'meetings.minutes_version.publish', { meetingId, language: 'en', hash: src.hash, segments });
+      const row = await sqlAdmin<{ published_at: Date }>(
+        'SELECT published_at FROM ludy_meetings.minutes_version WHERE org_id = $1 AND meeting_id = $2 AND language = $3',
+        [orgId, meetingId, 'en'],
+      );
+      expect(row.rows[0]?.published_at.toISOString()).toBe(fixedNow.toISOString());
+      const read = await query<MinutesVersions>('attendee', 'meetings.minutes_version.get', { meetingId });
+      expect(read.versions[0]?.publishedAt).toBe(fixedNow.toISOString());
+
+      // Advance ctx.now past text_retention_date (set to current_date + 5 while wall clock is still well before it).
+      await sqlAdmin(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date + 5 WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+      vi.setSystemTime(new Date(fixedNow.getTime() + 15 * 86_400_000));
+      expect(await refuses(exec('recorder', 'meetings.minutes_version.publish', { meetingId, language: 'en', hash: src.hash, segments }))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(exec('recorder', 'meetings.minutes_version.unpublish', { meetingId, language: 'en' }))).toBe('MEETING_NOT_FOUND');
+      expect(await refuses(query('attendee', 'meetings.minutes_version.get', { meetingId }))).toBe('MEETING_NOT_FOUND');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects lone UTF-16 surrogates and invisible-obfuscated contacts on publish before persisting JSONB (#10638)', async () => {
+    const meetingId = await seedPublished();
+    const src = await source(meetingId);
+    const summary = src.segments.find((s) => s.key === 'summary') as { key: string };
+    const decision = src.segments.find((s) => s.key.startsWith('decision:')) as { key: string };
+    const item = src.segments.find((s) => s.key.startsWith('item:')) as { key: string };
+
+    // Lone high and low surrogates bypass Zod string validation and must be rejected with MINUTES_VERSION_TEXT_REJECTED.
+    expect(
+      await refuses(
+        exec('recorder', 'meetings.minutes_version.publish', {
+          meetingId,
+          language: 'en',
+          hash: src.hash,
+          segments: [
+            { key: summary.key, text: `${EN_SUMMARY} \ud800` },
+            { key: decision.key, text: EN_DECISION },
+            { key: item.key, text: EN_ITEM },
+          ],
+        }),
+      ),
+    ).toBe('MINUTES_VERSION_TEXT_REJECTED');
+    expect(
+      await refuses(
+        exec('recorder', 'meetings.minutes_version.publish', {
+          meetingId,
+          language: 'en',
+          hash: src.hash,
+          segments: [
+            { key: summary.key, text: `${EN_SUMMARY} \udc00` },
+            { key: decision.key, text: EN_DECISION },
+            { key: item.key, text: EN_ITEM },
+          ],
+        }),
+      ),
+    ).toBe('MINUTES_VERSION_TEXT_REJECTED');
+    // Zero-width/bidi/tag-obfuscated URLs are refused as well.
+    expect(
+      await refuses(
+        exec('recorder', 'meetings.minutes_version.publish', {
+          meetingId,
+          language: 'en',
+          hash: src.hash,
+          segments: [
+            { key: summary.key, text: `${EN_SUMMARY} ht\u200btps://evil.example` },
+            { key: decision.key, text: EN_DECISION },
+            { key: item.key, text: EN_ITEM },
+          ],
+        }),
+      ),
+    ).not.toBeNull();
+    expect(await stored(meetingId)).toEqual([]);
+  });
+
+  it('locks the meeting before checking recorder ownership or retention so concurrent transfer or expiry cannot race past (#10638)', async () => {
+    const waitForLockWaiter = async (): Promise<void> => {
+      for (let i = 0; i < 60; i += 1) {
+        const res = await sqlAdmin<{ n: string }>(
+          `SELECT count(*)::text AS n FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND pid <> pg_catalog.pg_backend_pid()`,
+          [dbName],
+        );
+        if (Number(res.rows[0]?.n ?? 0) > 0) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+
+    // 1. Concurrent recorder transfer while publish waits on lockMeeting -> 403 FORBIDDEN, nothing persisted.
+    const transferId = await seedPublished();
+    const src = await source(transferId);
+    const summary = src.segments.find((s) => s.key === 'summary') as { key: string };
+    const decision = src.segments.find((s) => s.key.startsWith('decision:')) as { key: string };
+    const item = src.segments.find((s) => s.key.startsWith('item:')) as { key: string };
+    // Keep the original recorder as a meeting reader so post-transfer read succeeds and distinguishes 403 from 404.
+    await sqlAdmin('INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)', [orgId, randomUUID(), transferId, users.recorder]);
+    const locker1 = new pg.Client({ connectionString: adminUrl });
+    await locker1.connect();
+    try {
+      await locker1.query('BEGIN');
+      await locker1.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, transferId]);
+      const pendingPublish = exec('recorder', 'meetings.minutes_version.publish', {
+        meetingId: transferId,
+        language: 'en',
+        hash: src.hash,
+        segments: [
+          { key: summary.key, text: EN_SUMMARY },
+          { key: decision.key, text: EN_DECISION },
+          { key: item.key, text: EN_ITEM },
+        ],
+      });
+      await waitForLockWaiter();
+      await locker1.query('UPDATE ludy_meetings.meeting SET recorder_user_id = $3 WHERE org_id = $1 AND id = $2', [orgId, transferId, users.attendee]);
+      await locker1.query('COMMIT');
+      expect(await refuses(pendingPublish)).toBe('FORBIDDEN');
+      expect(await stored(transferId)).toEqual([]);
+    } finally {
+      await locker1.query('ROLLBACK').catch(() => undefined);
+      await locker1.end();
+    }
+
+    // 2. Concurrent retention expiry while unpublish waits on lockMeeting -> 404 MEETING_NOT_FOUND, version untouched.
+    const expiryId = await seedPublished();
+    await publish(expiryId);
+    const locker2 = new pg.Client({ connectionString: adminUrl });
+    await locker2.connect();
+    try {
+      await locker2.query('BEGIN');
+      await locker2.query('SELECT id FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2 FOR UPDATE', [orgId, expiryId]);
+      const pendingUnpublish = exec('recorder', 'meetings.minutes_version.unpublish', { meetingId: expiryId, language: 'en' });
+      await waitForLockWaiter();
+      await locker2.query(`UPDATE ludy_meetings.meeting SET text_retention_date = current_date - 1 WHERE org_id = $1 AND id = $2`, [orgId, expiryId]);
+      await locker2.query('COMMIT');
+      expect(await refuses(pendingUnpublish)).toBe('MEETING_NOT_FOUND');
+      expect(await stored(expiryId)).toEqual(['en']);
+    } finally {
+      await locker2.query('ROLLBACK').catch(() => undefined);
+      await locker2.end();
+    }
   });
 });
