@@ -1034,7 +1034,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         });
         earlyOverflowPromise.catch(() => undefined);
 
-        let earlyWorkerEnded: 'device_lost' | 'unknown' | null = null;
+        const earlyWorkerEndState: { reason: 'device_lost' | 'unknown' | null } = { reason: null };
         let rejectEarlyWorkerEnded: ((err: Error) => void) | null = null;
         const earlyWorkerEndedPromise = new Promise<never>((_resolve, reject) => {
           rejectEarlyWorkerEnded = reject;
@@ -1112,7 +1112,7 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
           if (stopFn) {
             triggerUnexpectedEndTeardown(`capture worker ended unexpectedly (${normalizedReason})`, normalizedReason);
           } else {
-            earlyWorkerEnded = normalizedReason;
+            earlyWorkerEndState.reason = normalizedReason;
             log(`capture worker ended before capture armed (${normalizedReason})`);
             rejectEarlyWorkerEnded?.(new Error(`CAPTURE_WORKER_ENDED_${normalizedReason.toUpperCase()}`));
             rejectEarlyWorkerEnded = null;
@@ -1177,8 +1177,8 @@ export function createDesktopCaptureModule(deps: DesktopCaptureDeps): CaptureMod
         if (earlyOverflow) {
           throw new Error('CAPTURE_PIECE_QUEUE_OVERFLOW');
         }
-        if (earlyWorkerEnded !== null) {
-          throw new Error(`CAPTURE_WORKER_ENDED_${earlyWorkerEnded.toUpperCase()}`);
+        if (earlyWorkerEndState.reason !== null) {
+          throw new Error(`CAPTURE_WORKER_ENDED_${earlyWorkerEndState.reason.toUpperCase()}`);
         }
 
         let stopping: Promise<void> | null = null;
