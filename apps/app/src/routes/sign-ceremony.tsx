@@ -40,6 +40,7 @@ import {
   loadCeremonyWorkspaceProfiles,
   publicSignApi,
   PublicSignError,
+  resolveClientSignEmbedContext,
   type PublicFieldSubmission,
   type PublicSignField,
   type PublicSignViewState,
@@ -1087,16 +1088,24 @@ export function SignCeremonyPage() {
   }, []);
 
   useEffect(() => {
+    const embedCtx = resolveClientSignEmbedContext();
+    if (embedCtx.mode === 'invalid_embed') {
+      forgetSignToken();
+      setViewError({ key: 'invalidHint' });
+      setViewState(null);
+      setLoadingView(false);
+      return;
+    }
     if (!token) return;
     void loadView(token);
   }, [token, tokenEpoch, loadView]);
 
-  // Emit narrow non-PII lifecycle events to the parent window ONLY when running inside ?embed=1 iframe mode (#9930).
+  // Emit narrow non-PII lifecycle events to the parent window ONLY when running inside ?embed=1&org=<slug> iframe mode (#9930, #10561).
   const lastEmbedEventRef = useRef<string | null>(null);
   useEffect(() => {
     if (typeof window === 'undefined' || window.parent === window) return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('embed') !== '1') return;
+    const embedCtx = resolveClientSignEmbedContext();
+    if (embedCtx.mode !== 'embed') return;
 
     let payload: { type: 'ludy:sign:ready' | 'ludy:sign:signed' | 'ludy:sign:declined' | 'ludy:sign:error'; status: string } | null =
       null;
