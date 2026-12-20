@@ -734,10 +734,17 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  v_sole_owner := ludy_hr.is_sole_owner_org(v_org);
+
   -- Draft -> cancelled: strictly owner/admin, core fields unchanged, review/sync NULL.
+  -- Beneficiary of an active employee cannot self-cancel their own draft line (e.g. clawback)
+  -- unless sole-owner OPC; PDPL erasure on ended employees remains permitted.
   IF OLD.status = 'draft' AND NEW.status = 'cancelled' THEN
     IF v_role NOT IN ('owner', 'admin') THEN
       RAISE EXCEPTION 'HR_COMMISSION_CANCEL_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    IF v_emp_status = 'active' AND v_user = v_emp_user_id AND NOT v_sole_owner THEN
+      RAISE EXCEPTION 'HR_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF NEW.plan_id IS DISTINCT FROM OLD.plan_id
        OR NEW.source_order_number IS DISTINCT FROM OLD.source_order_number
@@ -760,7 +767,6 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  v_sole_owner := ludy_hr.is_sole_owner_org(v_org);
   v_is_dept_mgr := OLD.department_id IS NOT NULL
     AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
     AND ludy_hr.is_active_dept_manager(v_org, v_emp_dept_id);

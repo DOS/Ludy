@@ -883,8 +883,14 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
       `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at)
        VALUES ($1, $2, $3, '2026-10', 'draft', 22, NULL, NULL),
               ($1, $4, $3, '2026-11', 'draft', 22, NULL, NULL),
-              ($1, $5, $3, '2026-09', 'approved', 22, $6, now())`,
-      [o1.orgId, draftRunId, o1.legalEntityId, wrongMonthDraftRunId, frozenRunId, o1.owner],
+              ($1, $5, $3, '2026-09', 'draft', 22, NULL, NULL)`,
+      [o1.orgId, draftRunId, o1.legalEntityId, wrongMonthDraftRunId, frozenRunId],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+          SET status = 'approved', approved_by = $3, approved_at = now()
+        WHERE org_id = $1 AND id = $2`,
+      [o1.orgId, frozenRunId, o1.owner],
     );
 
     // 1. DB invariants under tenant user context

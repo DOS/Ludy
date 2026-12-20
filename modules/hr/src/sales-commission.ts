@@ -545,30 +545,30 @@ async function assertNoLaterCommissionLine(
     id: string;
     employee_id: string;
     period_month: string;
-    created_at: Date | string;
   },
 ): Promise<void> {
-  const createdAt =
-    existing.created_at instanceof Date ? existing.created_at : new Date(existing.created_at);
-  const later = await trx
-    .selectFrom('ludy_hr.commission_statement_line')
-    .select('id')
-    .where('org_id', '=', orgId)
-    .where('legal_entity_id', '=', legalEntityId)
-    .where('employee_id', '=', existing.employee_id)
-    .where('period_month', '=', existing.period_month)
-    .where('line_kind', '=', 'commission')
-    .where('status', 'in', ['draft', 'approved'])
-    .where('id', '!=', existing.id)
-    .where((eb) =>
-      eb.or([
-        eb('created_at', '>', createdAt),
-        eb.and([eb('created_at', '=', createdAt), eb('id', '>', existing.id)]),
-      ]),
-    )
-    .limit(1)
-    .executeTakeFirst();
-  if (later) {
+  // Compare created_at in SQL against the target row to preserve full PostgreSQL microsecond precision.
+  const later = await sql<{ id: string }>`
+    SELECT later.id
+      FROM ludy_hr.commission_statement_line target
+      JOIN ludy_hr.commission_statement_line later
+        ON later.org_id = target.org_id
+       AND later.legal_entity_id = target.legal_entity_id
+       AND later.employee_id = target.employee_id
+       AND later.period_month = target.period_month
+       AND later.line_kind = 'commission'
+       AND later.status IN ('draft', 'approved')
+       AND later.id <> target.id
+       AND (
+         later.created_at > target.created_at
+         OR (later.created_at = target.created_at AND later.id > target.id)
+       )
+     WHERE target.org_id = ${orgId}
+       AND target.legal_entity_id = ${legalEntityId}
+       AND target.id = ${existing.id}
+     LIMIT 1
+  `.execute(trx);
+  if (later.rows.length > 0) {
     throw invalidLineState(
       'Không thể từ chối hoặc hủy dòng hoa hồng cũ hơn khi đã có dòng hoa hồng tạo sau trong cùng kỳ; hãy xử lý dòng mới hơn trước để bảo toàn bậc thang lũy tiến',
     );
@@ -1666,6 +1666,8 @@ export const commissionStatementCancel = defineCommand({
   }),
   writes: [tableWrite(hrManifest.tables, 'ludy_hr', 'commission_statement_line', ['status', 'updated_at'])],
   handler: async (ctx, input): Promise<HrCommissionStatementActionResult> => {
+    const callerUserId = requireStage6bUserId(ctx.actor);
+    const role = requireStage6bRole(ctx.role);
     const existing = await ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
       .select([
@@ -1675,7 +1677,6 @@ export const commissionStatementCancel = defineCommand({
         'employee_id',
         'line_kind',
         'status',
-        'created_at',
       ])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.lineId)
@@ -1687,6 +1688,18 @@ export const commissionStatementCancel = defineCommand({
     if (existing.status !== 'draft') {
       throw invalidLineState('Chỉ hủy được dòng sao kê hoa hồng đang ở trạng thái nháp');
     }
+
+    // Beneficiary cannot self-cancel their own draft line (e.g. an owner/admin cancelling a
+    // negative clawback created against themselves) unless sole-owner OPC.
+    await assertStage6bNotSelfApprover(
+      ctx.trx,
+      ctx.orgId,
+      callerUserId,
+      role,
+      existing.employee_id,
+      null,
+      true,
+    );
 
     if (existing.line_kind === 'commission') {
       await lockCommissionEmployeePeriod(ctx.trx, ctx.orgId, existing.employee_id, existing.period_month);
