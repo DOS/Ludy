@@ -16,6 +16,7 @@ import {
   type CachedTeamworkEodSnapshot,
 } from '../src/screens/teamwork/eod-cache.ts';
 import {
+  MAX_TIMESHEET_BATCH_SUBMIT_IDS,
   applyEodItemRolledOverToSnapshot,
   applyTaskDueUpdatedToMyWorkSnapshot,
   buildLocalDeterministicEodWrapup,
@@ -87,7 +88,7 @@ function makeDailyReview(overrides: Partial<DailyReviewApiResult> = {}): DailyRe
       completedToday: 2,
       completedTodosToday: 1,
       completedTasksToday: 1,
-      unfinishedToday: 2,
+      unfinishedToday: 1,
       overdue: 1,
     },
     summary: 'Hoàn thành 2 việc hôm nay, còn 2 việc cần xử lý hoặc dời sang ngày mai.',
@@ -307,7 +308,7 @@ function makeWeeklyGrid(options: { includeRunning?: boolean } = {}): ProjectTime
         billableMinutes: 210,
         totalHours: '3.50',
         billableHours: '3.50',
-        billableAmount: null,
+        billableAmount: '0',
         laborCostAmount: null,
         days: days.map((date) => ({
           date,
@@ -413,15 +414,19 @@ describe('1-Tap Portal & Wiki Native Share (Wave 35C Slice 3, #10841)', () => {
     expect(canShareOrgDoc({ doc: privateDoc, role: 'owner' })).toBe(false);
     expect(canShareOrgWiki({ doc: privateDoc, role: 'owner' })).toBe(false);
 
-    // Org notes require non-viewer + owner/admin/author
+    // Org notes require non-viewer + owner/admin/author; wiki links require owner/admin or notebook author
     const orgDocAuthor = { id: NOTE_1_ID, visibility: 'org' as const, mine: true, notebookId: NOTEBOOK_1_ID };
     const orgDocOther = { id: NOTE_1_ID, visibility: 'org' as const, mine: false, notebookId: null };
     expect(canShareOrgDoc({ doc: orgDocAuthor, role: 'member' })).toBe(true);
-    expect(canShareOrgWiki({ doc: orgDocAuthor, role: 'member' })).toBe(true);
+    expect(canShareOrgWiki({ doc: orgDocAuthor, role: 'member' })).toBe(false);
+    expect(canShareOrgWiki({ doc: orgDocAuthor, role: 'member', notebookMine: false })).toBe(false);
+    expect(canShareOrgWiki({ doc: orgDocAuthor, role: 'member', notebookMine: true })).toBe(true);
+    expect(canShareOrgWiki({ doc: orgDocAuthor, role: 'admin' })).toBe(true);
     expect(canShareOrgDoc({ doc: orgDocOther, role: 'member' })).toBe(false);
     expect(canShareOrgDoc({ doc: orgDocOther, role: 'admin' })).toBe(true);
     expect(canShareOrgWiki({ doc: orgDocOther, role: 'admin' })).toBe(false);
     expect(canShareOrgDoc({ doc: orgDocAuthor, role: 'viewer' })).toBe(false);
+    expect(canShareOrgWiki({ doc: orgDocAuthor, role: 'viewer', notebookMine: true })).toBe(false);
 
     // Defense-in-depth: private note RPC wrappers make ZERO network calls
     const listNotes = vi.fn();
@@ -546,11 +551,97 @@ describe('1-Tap Portal & Wiki Native Share (Wave 35C Slice 3, #10841)', () => {
       },
     };
     const orgDoc = { id: NOTE_1_ID, visibility: 'org' as const, notebookId: NOTEBOOK_1_ID };
-    const loadedOrg = await loadOrgDocShareLinksOnServer({ client: docClient, doc: orgDoc });
+    const loadedOrg = await loadOrgDocShareLinksOnServer({ client: docClient, doc: orgDoc, role: 'owner' });
     expect(loadedOrg.ok).toBe(true);
     if (loadedOrg.ok) {
       expect(loadedOrg.value.wikiSupported).toBe(false);
+      expect(loadedOrg.value.wikiCanManage).toBe(false);
       expect(loadedOrg.value.noteLinks).toEqual([]);
+    }
+
+    // Member who authored the note inside another member's org notebook sees wiki links read-only (wikiCanManage: false)
+    const memberNotNotebookAuthorClient: DocShareClient = {
+      notes: {
+        shareLinks: docClient.notes.shareLinks,
+        wikiLinks: {
+          list: vi.fn().mockResolvedValue([]),
+          create: vi.fn().mockResolvedValue({ link: { id: LINK_1_ID, expiresAt: null }, token: VALID_TOKEN }),
+          revoke: vi.fn().mockResolvedValue({ id: LINK_1_ID, notebookId: NOTEBOOK_1_ID, revokedAt: '2026-08-20T10:00:00Z' }),
+        },
+        notebooks: {
+          list: vi.fn().mockResolvedValue({
+            notebooks: [
+              {
+                id: NOTEBOOK_1_ID,
+                authorUserId: USER_2_ID,
+                mine: false,
+                editable: false,
+                visibility: 'org',
+                name: 'Company Wiki',
+                stackName: null,
+                pinned: false,
+                sortKey: '0001',
+                noteCount: 3,
+                revision: 1,
+                createdAt: '2026-08-01T00:00:00Z',
+                updatedAt: '2026-08-01T00:00:00Z',
+              },
+            ],
+            allCount: 3,
+            unfiledCount: 0,
+          }),
+        },
+      },
+    };
+    const memberOtherNotebook = await loadOrgDocShareLinksOnServer({
+      client: memberNotNotebookAuthorClient,
+      doc: orgDoc,
+      role: 'member',
+    });
+    expect(memberOtherNotebook.ok).toBe(true);
+    if (memberOtherNotebook.ok) {
+      expect(memberOtherNotebook.value.wikiSupported).toBe(true);
+      expect(memberOtherNotebook.value.wikiCanManage).toBe(false);
+    }
+
+    // Member who owns the org notebook can manage wiki links (wikiCanManage: true)
+    const memberOwnsNotebookClient: DocShareClient = {
+      notes: {
+        ...memberNotNotebookAuthorClient.notes,
+        notebooks: {
+          list: vi.fn().mockResolvedValue({
+            notebooks: [
+              {
+                id: NOTEBOOK_1_ID,
+                authorUserId: USER_1_ID,
+                mine: true,
+                editable: true,
+                visibility: 'org',
+                name: 'Team Wiki',
+                stackName: null,
+                pinned: false,
+                sortKey: '0001',
+                noteCount: 3,
+                revision: 1,
+                createdAt: '2026-08-01T00:00:00Z',
+                updatedAt: '2026-08-01T00:00:00Z',
+              },
+            ],
+            allCount: 3,
+            unfiledCount: 0,
+          }),
+        },
+      },
+    };
+    const memberOwnedNotebook = await loadOrgDocShareLinksOnServer({
+      client: memberOwnsNotebookClient,
+      doc: orgDoc,
+      role: 'member',
+    });
+    expect(memberOwnedNotebook.ok).toBe(true);
+    if (memberOwnedNotebook.ok) {
+      expect(memberOwnedNotebook.value.wikiSupported).toBe(true);
+      expect(memberOwnedNotebook.value.wikiCanManage).toBe(true);
     }
 
     const createdPage = await createNoteShareLinkOnServer({ client: docClient, doc: orgDoc });
@@ -619,16 +710,18 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
         {
           id: TODO_1_ID,
           title: 'Gửi báo giá đợt 2',
-          status: 'open',
           priority: 1,
+          tags: [],
           dueOn: '2026-08-19',
           dueTime: null,
+          timeZone: 'Asia/Ho_Chi_Minh',
           group: 'overdue',
           overdue: true,
-          revision: 2,
-          hasRecurrence: false,
-          stepsTotal: 0,
           stepsDone: 0,
+          stepsTotal: 0,
+          hasRecurrence: false,
+          tainted: false,
+          revision: 2,
         },
       ],
       tasks: [
@@ -639,6 +732,9 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
           due: '2026-08-20T10:00:00.000Z',
           group: 'today',
           overdue: false,
+          tainted: false,
+          stepsDone: 0,
+          stepsTotal: 0,
           projectId: PROJECT_1_ID,
           projectName: 'Dự án Alpha',
         },
@@ -660,10 +756,44 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
     });
     expect(localWrapup.ai).toBe('local');
     expect(localWrapup.tainted).toBe(false);
-    expect(localWrapup.counts.unfinishedToday).toBe(2);
+    // Disjoint counts: 1 non-overdue due today + 1 overdue
+    expect(localWrapup.counts.unfinishedToday).toBe(1);
     expect(localWrapup.counts.overdue).toBe(1);
     expect(localWrapup.unfinished.map((item) => item.id)).toEqual([TODO_1_ID, TASK_1_ID]);
     expect(localWrapup.standupDraft).toContain('3,50 giờ');
+
+    // Missing My Work cache reports unavailable task data rather than "all clear"
+    const missingMyWorkEn = buildLocalDeterministicEodWrapup({
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      language: 'en',
+      todayIso: '2026-08-20',
+      myWorkSnapshot: null,
+      todayMinutes: 0,
+      pendingTimeCount: 0,
+    });
+    expect(missingMyWorkEn.summary).toContain('unavailable');
+    expect(missingMyWorkEn.standupDraft).toBe('');
+    expect(missingMyWorkEn.standupDraft).not.toContain('All scheduled items for today are clear');
+
+    const missingMyWorkWithHours = buildLocalDeterministicEodWrapup({
+      serverUrl: SERVER,
+      orgId: ORG_A_ID,
+      orgSlug: 'acme-co',
+      userId: USER_1_ID,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      language: 'en',
+      todayIso: '2026-08-20',
+      myWorkSnapshot: null,
+      todayMinutes: 120,
+      pendingTimeCount: 0,
+    });
+    expect(missingMyWorkWithHours.summary).toContain('2.00h');
+    expect(missingMyWorkWithHours.standupDraft).toContain('Logged today: 2.00h');
+    expect(missingMyWorkWithHours.standupDraft).not.toContain('All scheduled items for today are clear');
 
     // loadDailyReviewFromServer handles MODULE_OFF cleanly
     const moduleOffClient: EodWrapupClient = {
@@ -741,6 +871,36 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       }),
     );
 
+    // Chunks >200 draft entries into <=200-ID batches with distinct idempotency keys
+    const manyIds = Array.from({ length: MAX_TIMESHEET_BATCH_SUBMIT_IDS + 5 }, (_, idx) =>
+      `01950000-0000-7000-8000-${String(idx + 1).padStart(12, '0')}`,
+    );
+    const chunkedBatchSubmit = vi.fn().mockImplementation(async (input: { entryIds: string[] }) => ({
+      submittedCount: input.entryIds.length,
+      entryIds: input.entryIds,
+      submittedAt: '2026-08-20T10:35:00.000Z',
+    }));
+    const onBatchSubmitted = vi.fn();
+    const chunkedOutcome = await submitDraftTimesheetOnServer({
+      client: { projects: { timesheet: { batchSubmit: chunkedBatchSubmit } } },
+      entryIds: manyIds,
+      timeZone: 'Asia/Ho_Chi_Minh',
+      crypto: counterCrypto(),
+      onBatchSubmitted,
+    });
+    expect(chunkedOutcome.ok).toBe(true);
+    if (chunkedOutcome.ok) {
+      expect(chunkedOutcome.value.submittedCount).toBe(MAX_TIMESHEET_BATCH_SUBMIT_IDS + 5);
+      expect(chunkedOutcome.value.entryIds).toHaveLength(MAX_TIMESHEET_BATCH_SUBMIT_IDS + 5);
+    }
+    expect(chunkedBatchSubmit).toHaveBeenCalledTimes(2);
+    expect(chunkedBatchSubmit.mock.calls[0]?.[0]?.entryIds).toHaveLength(MAX_TIMESHEET_BATCH_SUBMIT_IDS);
+    expect(chunkedBatchSubmit.mock.calls[1]?.[0]?.entryIds).toHaveLength(5);
+    expect(chunkedBatchSubmit.mock.calls[0]?.[0]?.idempotencyKey).not.toBe(
+      chunkedBatchSubmit.mock.calls[1]?.[0]?.idempotencyKey,
+    );
+    expect(onBatchSubmitted).toHaveBeenCalledTimes(2);
+
     // Viewer role is strictly forbidden from rolling over items
     const viewerBlocked = await rolloverEodItemOnServer({
       client: eodClient,
@@ -785,12 +945,16 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
       }),
     );
 
-    // Snapshot patching removes rolled-over item and updates task due in My Work
+    // Snapshot patching removes rolled-over item with disjoint overdue vs due-today counts
     const eodSnap: CachedTeamworkEodSnapshot = { v: 1, ...makeCachedEod() };
-    const patchedEod = applyEodItemRolledOverToSnapshot(eodSnap, TODO_1_ID, 'todo');
-    expect(patchedEod.unfinished.map((item) => item.id)).toEqual([TASK_1_ID]);
-    expect(patchedEod.counts.unfinishedToday).toBe(1);
-    expect(patchedEod.counts.overdue).toBe(0);
+    const patchedAfterOverdue = applyEodItemRolledOverToSnapshot(eodSnap, TODO_1_ID, 'todo');
+    expect(patchedAfterOverdue.unfinished.map((item) => item.id)).toEqual([TASK_1_ID]);
+    expect(patchedAfterOverdue.counts.unfinishedToday).toBe(1);
+    expect(patchedAfterOverdue.counts.overdue).toBe(0);
+    const patchedAfterTodayTask = applyEodItemRolledOverToSnapshot(patchedAfterOverdue, TASK_1_ID, 'task');
+    expect(patchedAfterTodayTask.unfinished).toEqual([]);
+    expect(patchedAfterTodayTask.counts.unfinishedToday).toBe(0);
+    expect(patchedAfterTodayTask.counts.overdue).toBe(0);
 
     const myWork: CachedMyWorkSnapshot = {
       v: 1,
@@ -810,6 +974,9 @@ describe('Metered @Vy Mobile End-of-Day Wrap-Up (Wave 35C Slice 3, #10841)', () 
           due: '2026-08-20T10:00:00.000Z',
           group: 'today',
           overdue: false,
+          tainted: false,
+          stepsDone: 0,
+          stepsTotal: 0,
           projectId: PROJECT_1_ID,
           projectName: 'Dự án Alpha',
         },

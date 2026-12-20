@@ -35,6 +35,7 @@ import {
 } from './time-model.ts';
 
 export const EOD_AUTO_EXPAND_HOUR = 16;
+export const MAX_TIMESHEET_BATCH_SUBMIT_IDS = 200;
 
 export type DailyReviewApiResult = Awaited<
   ReturnType<LudyClient['notes']['dailyReview']>
@@ -116,6 +117,7 @@ export function toCachedEodSnapshot(params: {
   userId: string;
   timeZone: string;
   language: Locale;
+  date?: string;
   savedAt: number;
   data: DailyReviewApiResult;
 }): Omit<CachedTeamworkEodSnapshot, 'v'> {
@@ -126,7 +128,7 @@ export function toCachedEodSnapshot(params: {
     userId: params.userId,
     timeZone: params.timeZone,
     language: params.language,
-    date: params.data.today,
+    date: params.date ?? params.data.today,
     tomorrow: params.data.tomorrow,
     savedAt: params.savedAt,
     ai: params.data.ai,
@@ -271,6 +273,7 @@ export function buildLocalDeterministicEodWrapup(params: {
   });
 
   const overdueCount = unfinished.filter((item) => item.overdue).length;
+  const unfinishedTodayCount = Math.max(0, unfinished.length - overdueCount);
   const tomorrowTop3 = unfinished.slice(0, 3).map((item) => ({
     id: item.id,
     kind: item.kind,
@@ -280,9 +283,17 @@ export function buildLocalDeterministicEodWrapup(params: {
     reason: item.reason,
   }));
 
+  const hasTaskSnapshot = myWorkSnapshot !== null;
   const hoursLabel = todayMinutes > 0 ? formatHoursLabel(todayMinutes, language) : null;
-  const summary =
-    language === 'en'
+  const summary = !hasTaskSnapshot
+    ? language === 'en'
+      ? hoursLabel
+        ? `Task list data is unavailable on this device (${hoursLabel} logged today).`
+        : 'Task list data is unavailable on this device right now.'
+      : hoursLabel
+        ? `Chưa có dữ liệu danh sách việc trên thiết bị (đã ghi ${hoursLabel} hôm nay).`
+        : 'Chưa có dữ liệu danh sách việc trên thiết bị lúc này.'
+    : language === 'en'
       ? unfinished.length === 0
         ? hoursLabel
           ? `No unfinished items due today (${hoursLabel} logged today).`
@@ -299,38 +310,45 @@ export function buildLocalDeterministicEodWrapup(params: {
           : `Còn ${unfinished.length} việc chưa xong (${overdueCount} quá hạn) trong hôm nay.`;
 
   const draftLines: string[] = [];
-  if (language === 'en') {
-    draftLines.push(`Daily wrap-up (${todayIso})`);
-    if (unfinished.length > 0) {
-      draftLines.push(`Open / rolling over (${unfinished.length}):`);
-      for (const item of unfinished.slice(0, 5)) {
-        draftLines.push(`- ${item.title}`);
+  if (hasTaskSnapshot) {
+    if (language === 'en') {
+      draftLines.push(`Daily wrap-up (${todayIso})`);
+      if (unfinished.length > 0) {
+        draftLines.push(`Open / rolling over (${unfinished.length}):`);
+        for (const item of unfinished.slice(0, 5)) {
+          draftLines.push(`- ${item.title}`);
+        }
+      } else {
+        draftLines.push('All scheduled items for today are clear.');
       }
     } else {
-      draftLines.push('All scheduled items for today are clear.');
-    }
-    if (hoursLabel) {
-      draftLines.push(`Logged today: ${hoursLabel}`);
-    }
-    if (pendingTimeCount > 0) {
-      draftLines.push(`Pending offline time entries: ${pendingTimeCount}`);
-    }
-  } else {
-    draftLines.push(`Tổng kết cuối ngày (${todayIso})`);
-    if (unfinished.length > 0) {
-      draftLines.push(`Việc còn mở / dự kiến dời (${unfinished.length}):`);
-      for (const item of unfinished.slice(0, 5)) {
-        draftLines.push(`- ${item.title}`);
+      draftLines.push(`Tổng kết cuối ngày (${todayIso})`);
+      if (unfinished.length > 0) {
+        draftLines.push(`Việc còn mở / dự kiến dời (${unfinished.length}):`);
+        for (const item of unfinished.slice(0, 5)) {
+          draftLines.push(`- ${item.title}`);
+        }
+      } else {
+        draftLines.push('Đã hoàn tất các việc đến hạn hôm nay.');
       }
-    } else {
-      draftLines.push('Đã hoàn tất các việc đến hạn hôm nay.');
     }
-    if (hoursLabel) {
-      draftLines.push(`Giờ công hôm nay: ${hoursLabel}`);
-    }
-    if (pendingTimeCount > 0) {
-      draftLines.push(`Lượt ghi giờ ngoại tuyến chờ đồng bộ: ${pendingTimeCount}`);
-    }
+  } else if (hoursLabel || pendingTimeCount > 0) {
+    draftLines.push(
+      language === 'en' ? `Daily wrap-up (${todayIso})` : `Tổng kết cuối ngày (${todayIso})`,
+    );
+  }
+
+  if (hoursLabel) {
+    draftLines.push(
+      language === 'en' ? `Logged today: ${hoursLabel}` : `Giờ công hôm nay: ${hoursLabel}`,
+    );
+  }
+  if (pendingTimeCount > 0) {
+    draftLines.push(
+      language === 'en'
+        ? `Pending offline time entries: ${pendingTimeCount}`
+        : `Lượt ghi giờ ngoại tuyến chờ đồng bộ: ${pendingTimeCount}`,
+    );
   }
 
   return {
@@ -350,7 +368,7 @@ export function buildLocalDeterministicEodWrapup(params: {
       completedToday: 0,
       completedTodosToday: 0,
       completedTasksToday: 0,
-      unfinishedToday: unfinished.length,
+      unfinishedToday: unfinishedTodayCount,
       overdue: overdueCount,
     },
     summary,
@@ -473,8 +491,12 @@ export function applyEodItemRolledOverToSnapshot(
     ...snapshot,
     counts: {
       ...snapshot.counts,
-      unfinishedToday: Math.max(0, snapshot.counts.unfinishedToday - 1),
-      overdue: removed.overdue ? Math.max(0, snapshot.counts.overdue - 1) : snapshot.counts.overdue,
+      unfinishedToday: removed.overdue
+        ? snapshot.counts.unfinishedToday
+        : Math.max(0, snapshot.counts.unfinishedToday - 1),
+      overdue: removed.overdue
+        ? Math.max(0, snapshot.counts.overdue - 1)
+        : snapshot.counts.overdue,
     },
     unfinished: nextUnfinished,
   };
@@ -574,6 +596,7 @@ export async function submitDraftTimesheetOnServer(params: {
   entryIds: readonly string[];
   timeZone: string;
   crypto: RandomBytesPort;
+  onBatchSubmitted?: () => void;
   onKernelError?: (error: unknown) => void;
 }): Promise<TeamworkActionOutcome<TimesheetBatchSubmitApiResult>> {
   const endpoint = params.client.projects?.timesheet?.batchSubmit;
@@ -583,13 +606,33 @@ export async function submitDraftTimesheetOnServer(params: {
   if (params.entryIds.length === 0) {
     return { ok: false, kind: 'generic', code: 'NO_DRAFTS', message: null };
   }
+  const safeTz = params.timeZone || DEFAULT_TEAMWORK_TIME_ZONE;
+  let totalSubmitted = 0;
+  const submittedIds: string[] = [];
+  let submittedAt: string | null = null;
   try {
-    const value = await endpoint({
-      entryIds: [...params.entryIds],
-      timeZone: params.timeZone || DEFAULT_TEAMWORK_TIME_ZONE,
-      idempotencyKey: createIdempotencyKey(params.crypto),
-    });
-    return { ok: true, value };
+    for (let i = 0; i < params.entryIds.length; i += MAX_TIMESHEET_BATCH_SUBMIT_IDS) {
+      const batch = params.entryIds.slice(i, i + MAX_TIMESHEET_BATCH_SUBMIT_IDS);
+      const value = await endpoint({
+        entryIds: [...batch],
+        timeZone: safeTz,
+        idempotencyKey: createIdempotencyKey(params.crypto),
+      });
+      totalSubmitted += value.submittedCount;
+      submittedIds.push(...value.entryIds);
+      if (value.submittedAt !== null) {
+        submittedAt = value.submittedAt;
+      }
+      params.onBatchSubmitted?.();
+    }
+    return {
+      ok: true,
+      value: {
+        submittedCount: totalSubmitted,
+        entryIds: submittedIds,
+        submittedAt,
+      },
+    };
   } catch (error) {
     return normalizeEodRpcError(error, params.onKernelError);
   }

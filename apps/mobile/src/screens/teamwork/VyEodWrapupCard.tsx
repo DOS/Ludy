@@ -230,6 +230,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
         userId: userId ?? '',
         timeZone,
         language: locale,
+        date: todayIso,
         savedAt: Date.now(),
         data: outcome.value,
       });
@@ -398,6 +399,7 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
         entryIds: timesheetSummary.draftEntryIds,
         timeZone,
         crypto: deviceCrypto,
+        onBatchSubmitted: () => onTimesheetSubmitted?.(),
         onKernelError: (err) => void session.reportKernelError(err),
       });
       if (!isScopeStillActive()) return;
@@ -575,13 +577,15 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
             </Banner>
           ) : null}
 
-          <Text style={[styles.meta, { color: palette.muted }]}>
-            {t('teamwork.eod.statsLine', {
-              done: String(activeSnapshot.counts.completedToday),
-              unfinished: String(activeSnapshot.counts.unfinishedToday),
-              overdue: String(activeSnapshot.counts.overdue),
-            })}
-          </Text>
+          {activeSnapshot.ai !== 'local' || myWorkSnapshot !== null ? (
+            <Text style={[styles.meta, { color: palette.muted }]}>
+              {t('teamwork.eod.statsLine', {
+                done: String(activeSnapshot.counts.completedToday),
+                unfinished: String(activeSnapshot.counts.unfinishedToday),
+                overdue: String(activeSnapshot.counts.overdue),
+              })}
+            </Text>
+          ) : null}
 
           {activeSnapshot.summary ? (
             <Text style={[styles.body, { color: palette.text }]}>{activeSnapshot.summary}</Text>
@@ -636,7 +640,11 @@ export function VyEodWrapupCard(props: VyEodWrapupCardProps) {
               })}
             </Text>
             {activeSnapshot.unfinished.length === 0 ? (
-              <Body tone="muted">{t('teamwork.eod.unfinishedEmpty')}</Body>
+              <Body tone="muted">
+                {activeSnapshot.ai === 'local' && myWorkSnapshot === null
+                  ? t('teamwork.eod.unfinishedUnavailable')
+                  : t('teamwork.eod.unfinishedEmpty')}
+              </Body>
             ) : (
               activeSnapshot.unfinished.map((item) => {
                 const itemKey = `${item.kind}:${item.id}`;

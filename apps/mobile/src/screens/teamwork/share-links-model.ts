@@ -88,6 +88,7 @@ export interface DocShareClient {
   notes: {
     shareLinks: Pick<LudyClient['notes']['shareLinks'], 'list' | 'create' | 'revoke'>;
     wikiLinks?: Pick<LudyClient['notes']['wikiLinks'], 'list' | 'create' | 'revoke'> | undefined;
+    notebooks?: Pick<LudyClient['notes']['notebooks'], 'list'> | undefined;
   };
 }
 
@@ -95,6 +96,7 @@ export interface OrgDocShareLinksData {
   noteLinks: NoteShareLinkItem[];
   wikiLinks: WikiShareLinkItem[];
   wikiSupported: boolean;
+  wikiCanManage: boolean;
 }
 
 export function resolveValidatedShareWebOrigin(
@@ -239,9 +241,15 @@ export function canShareOrgWiki(params: {
   doc: Pick<CachedSopListItem, 'visibility' | 'mine' | 'notebookId'> | null | undefined;
   role: OrgRole;
   canManage?: boolean | undefined;
+  notebookMine?: boolean | undefined;
 }): boolean {
-  if (!canShareOrgDoc(params)) return false;
-  return isValidUuid(params.doc?.notebookId);
+  const { doc, role, canManage, notebookMine } = params;
+  if (!doc || doc.visibility !== 'org') return false;
+  if (role === 'viewer') return false;
+  if (!isValidUuid(doc.notebookId)) return false;
+  if (canManage === true) return true;
+  if (role === 'owner' || role === 'admin') return true;
+  return notebookMine === true;
 }
 
 function stripControlChars(value: string): string {
@@ -412,6 +420,7 @@ export async function revokePortalLinkOnServer(params: {
 export async function loadOrgDocShareLinksOnServer(params: {
   client: DocShareClient;
   doc: Pick<CachedSopListItem, 'id' | 'visibility' | 'notebookId'>;
+  role?: OrgRole | undefined;
   onKernelError?: (error: unknown) => void;
 }): Promise<TeamworkActionOutcome<OrgDocShareLinksData>> {
   // Hard defense-in-depth: never issue any share-link RPC for private notes.
@@ -425,6 +434,7 @@ export async function loadOrgDocShareLinksOnServer(params: {
     const noteLinks = await params.client.notes.shareLinks.list({ noteId: params.doc.id });
     let wikiLinks: WikiShareLinkItem[] = [];
     let wikiSupported = false;
+    let wikiCanManage = false;
 
     if (isValidUuid(params.doc.notebookId) && params.client.notes.wikiLinks) {
       try {
@@ -432,6 +442,22 @@ export async function loadOrgDocShareLinksOnServer(params: {
           notebookId: params.doc.notebookId,
         });
         wikiSupported = true;
+        const isOrgAdmin = params.role === 'owner' || params.role === 'admin';
+        if (isOrgAdmin) {
+          wikiCanManage = true;
+        } else if (params.role !== 'viewer' && params.client.notes.notebooks) {
+          try {
+            const nbRes = await params.client.notes.notebooks.list({});
+            const matched = nbRes.notebooks.find((nb) => nb.id === params.doc.notebookId);
+            wikiCanManage = Boolean(matched && matched.visibility === 'org' && matched.mine);
+          } catch (nbErr) {
+            const normalizedNb = normalizeShareRpcError(nbErr, params.onKernelError);
+            if (normalizedNb.kind === 'auth' || normalizedNb.kind === 'mfa') {
+              return normalizedNb;
+            }
+            wikiCanManage = false;
+          }
+        }
       } catch (wikiErr) {
         const normalized = normalizeShareRpcError(wikiErr, params.onKernelError);
         if (normalized.kind === 'auth' || normalized.kind === 'mfa') {
@@ -439,10 +465,11 @@ export async function loadOrgDocShareLinksOnServer(params: {
         }
         // If parent notebook is private or inaccessible, keep page sharing working cleanly.
         wikiSupported = false;
+        wikiCanManage = false;
       }
     }
 
-    return { ok: true, value: { noteLinks, wikiLinks, wikiSupported } };
+    return { ok: true, value: { noteLinks, wikiLinks, wikiSupported, wikiCanManage } };
   } catch (error) {
     return normalizeShareRpcError(error, params.onKernelError);
   }

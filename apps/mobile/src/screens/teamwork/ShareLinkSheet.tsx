@@ -31,7 +31,6 @@ import {
   buildPortalShareUrl,
   buildWikiShareUrl,
   canShareOrgDoc,
-  canShareOrgWiki,
   canSharePortalLink,
   createNoteShareLinkOnServer,
   createPortalLinkOnServer,
@@ -119,6 +118,7 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
   const [noteLinks, setNoteLinks] = useState<NoteShareLinkItem[]>([]);
   const [wikiLinks, setWikiLinks] = useState<WikiShareLinkItem[]>([]);
   const [wikiSupported, setWikiSupported] = useState(false);
+  const [wikiCanManage, setWikiCanManage] = useState(false);
   const [ephemeralLink, setEphemeralLink] = useState<EphemeralShareLink | null>(null);
   const [creatingKind, setCreatingKind] = useState<'portal' | 'note' | 'wiki' | null>(null);
   const [rotatingLinkId, setRotatingLinkId] = useState<string | null>(null);
@@ -136,6 +136,12 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
 
   const activeScopeRef = useRef({ serverUrl, orgId, orgSlug, userId });
   activeScopeRef.current = { serverUrl, orgId, orgSlug, userId };
+  const isOfflineRef = useRef(isOfflineOrReadOnly);
+  isOfflineRef.current = isOfflineOrReadOnly;
+  const roleRef = useRef(role);
+  roleRef.current = role;
+  const targetRef = useRef(target);
+  targetRef.current = target;
 
   const targetKey =
     target.mode === 'portal'
@@ -213,26 +219,30 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
   const wikiAllowed =
     target.mode === 'doc' &&
     !isPrivateDoc &&
-    canShareOrgWiki({ doc: target.doc, role });
+    wikiSupported &&
+    wikiCanManage;
 
   const loadLinks = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     setLoadError(null);
 
-    if (isOfflineOrReadOnly) {
+    if (isOfflineRef.current) {
       setLoading(false);
       return;
     }
 
-    if (target.mode === 'portal') {
-      if (!canSharePortalLink({ canManage: target.canManage, role })) {
+    const curTarget = targetRef.current;
+    const curRole = roleRef.current;
+
+    if (curTarget.mode === 'portal') {
+      if (!canSharePortalLink({ canManage: curTarget.canManage, role: curRole })) {
         setLoading(false);
         return;
       }
       setLoading(true);
       const outcome = await loadPortalLinksOnServer({
         client,
-        projectId: target.projectId,
+        projectId: curTarget.projectId,
         onKernelError: (err) => void session.reportKernelError(err),
       });
       if (requestSeqRef.current !== seq || !isScopeStillActive()) return;
@@ -256,7 +266,7 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
     }
 
     // Strict defense-in-depth: never issue any share-link RPC for private notes or unauthorized users.
-    if (target.doc.visibility !== 'org' || !canShareOrgDoc({ doc: target.doc, role })) {
+    if (curTarget.doc.visibility !== 'org' || !canShareOrgDoc({ doc: curTarget.doc, role: curRole })) {
       setLoading(false);
       return;
     }
@@ -264,7 +274,8 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
     setLoading(true);
     const outcome = await loadOrgDocShareLinksOnServer({
       client,
-      doc: target.doc,
+      doc: curTarget.doc,
+      role: curRole,
       onKernelError: (err) => void session.reportKernelError(err),
     });
     if (requestSeqRef.current !== seq || !isScopeStillActive()) return;
@@ -288,7 +299,8 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
     setNoteLinks(outcome.value.noteLinks);
     setWikiLinks(outcome.value.wikiLinks);
     setWikiSupported(outcome.value.wikiSupported);
-  }, [client, isOfflineOrReadOnly, isScopeStillActive, role, target]);
+    setWikiCanManage(outcome.value.wikiCanManage);
+  }, [client, isScopeStillActive]);
 
   useEffect(() => {
     clearEphemeralLink();
@@ -299,6 +311,7 @@ export function ShareLinkSheet(props: ShareLinkSheetProps) {
     setNoteLinks([]);
     setWikiLinks([]);
     setWikiSupported(false);
+    setWikiCanManage(false);
     void loadLinks();
   }, [serverUrl, orgId, orgSlug, userId, targetKey, clearEphemeralLink, loadLinks]);
 
