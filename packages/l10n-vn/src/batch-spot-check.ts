@@ -88,7 +88,7 @@ export function requiresBatchSpotCheck(totalBatchCount: number): boolean {
  * Computes the required random spot-check sample size:
  * - 0 when totalBatchCount < 2 (single item or empty batch needs no batch spot-check).
  * - ceil(totalBatchCount * sampleRate), clamped to [1, min(10, totalBatchCount)] when totalBatchCount >= 2.
- * Uses decimal.js so values like 15 * 0.20 = 3 and 35 * 0.20 = 7 never suffer IEEE-754 float overshoot.
+ * Uses decimal.js so products like 25 * 0.28 = 7 never suffer IEEE-754 float overshoot to 8.
  */
 export function computeBatchSpotCheckSampleSize(
   totalBatchCount: number,

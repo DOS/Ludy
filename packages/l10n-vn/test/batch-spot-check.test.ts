@@ -15,8 +15,8 @@ import {
 
 function makeIds(count: number): string[] {
   return Array.from({ length: count }, (_, idx) => {
-    const suffix = String(idx + 1).padStart(12, '0');
-    return `11111111-1111-4111-8111-${suffix}`;
+    const suffix = (idx + 1).toString(16).padStart(12, '0');
+    return `a1b2c3d4-1111-4111-8111-${suffix}`;
   });
 }
 
@@ -43,13 +43,14 @@ describe('Batch spot-check sample-size calculation (#10902)', () => {
     expect(computeBatchSpotCheckSampleSize(5)).toBe(1);
     expect(computeBatchSpotCheckSampleSize(6)).toBe(2);
     expect(computeBatchSpotCheckSampleSize(10)).toBe(2);
-    // Exact decimal.js arithmetic: 15 * 0.20 = 3 and 35 * 0.20 = 7 (avoids IEEE-754 float overshoot to 4 / 8).
     expect(computeBatchSpotCheckSampleSize(15)).toBe(3);
     expect(computeBatchSpotCheckSampleSize(25)).toBe(5);
     expect(computeBatchSpotCheckSampleSize(35)).toBe(7);
     expect(computeBatchSpotCheckSampleSize(50)).toBe(10);
     expect(computeBatchSpotCheckSampleSize(51)).toBe(10);
     expect(computeBatchSpotCheckSampleSize(100)).toBe(10);
+    // Exact decimal.js arithmetic: 25 * 0.28 = 7 (avoids IEEE-754 float 7.000000000000001 -> Math.ceil 8).
+    expect(computeBatchSpotCheckSampleSize(25, '0.28')).toBe(7);
   });
 
   it('supports higher valid sample rates and rejects rates outside [0.20, 1.00]', () => {

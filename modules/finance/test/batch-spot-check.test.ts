@@ -27,8 +27,8 @@ const FOREIGN_ITEM_ID = '99999999-9999-4999-8999-999999999999';
 
 function makeItemIds(count: number): string[] {
   return Array.from({ length: count }, (_, idx) => {
-    const suffix = String(idx + 1).padStart(12, '0');
-    return `22222222-2222-4222-8222-${suffix}`;
+    const suffix = (idx + 1).toString(16).padStart(12, '0');
+    return `a2b2c2d2-2222-4222-8222-${suffix}`;
   });
 }
 
@@ -182,6 +182,28 @@ describe('Intake batch-approve spot-check contract schemas (#10902)', () => {
         verifiedItemIds: [ids[0]!],
         sampleRate: '20%',
         totalBatchCount: 2,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zIntakeBatchSpotCheck.safeParse({
+        sampleItemIds: [ids[0]!],
+        verifiedItemIds: [ids[0]!],
+        sampleRate: '0.00',
+        totalBatchCount: 2,
+      }).success,
+    ).toBe(false);
+
+    // Requires explicit itemIds whenever spotCheck is supplied so the approved set cannot drift concurrently.
+    expect(
+      zIntakeApproveBatchInput.safeParse({
+        batchId: BATCH_ID,
+        spotCheck: {
+          sampleItemIds: [ids[0]!],
+          verifiedItemIds: [ids[0]!],
+          sampleRate: '0.20',
+          totalBatchCount: 2,
+        },
       }).success,
     ).toBe(false);
 
