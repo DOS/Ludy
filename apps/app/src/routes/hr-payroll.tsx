@@ -46,6 +46,8 @@ import { HrBankExportPanel } from '../components/hr-bank-export-panel.tsx';
 import { HrContractorsWorkspace } from '../components/hr-contractors-workspace.tsx';
 import { HrExecutiveDashboard } from '../components/hr-executive-dashboard.tsx';
 import { HrDepartmentCostPanel } from '../components/hr-department-cost-panel.tsx';
+import { HrAttendancePayPanel } from '../components/hr-attendance-pay-panel.tsx';
+import { HrBranchPayrollCostPanel } from '../components/hr-branch-payroll-cost-panel.tsx';
 import { HrPayrollVariancePanel } from '../components/hr-payroll-variance-panel.tsx';
 import { HrPayrollCloseHubPanel } from '../components/hr/HrPayrollCloseHubPanel.tsx';
 import { HrPayrollVietQrPanel } from '../components/hr-payroll-vietqr-panel.tsx';
@@ -109,6 +111,8 @@ interface InputsState {
     namedInContract: boolean;
     code?: HrPayrollAllowanceCode | undefined;
     exemptAmount?: string | undefined;
+    calcBasis?: 'flat_monthly' | 'per_worked_day' | undefined;
+    prorateWithBase?: boolean | undefined;
   }[];
   deductions: { label: string; kind: (typeof HR_DEDUCTION_KINDS)[number]; amount: string }[];
   // What the form does not edit is kept as stored.
@@ -145,6 +149,13 @@ export function stateOf(inputs: Record<string, unknown>): InputsState {
       ...(inputs.kpiCommission !== undefined ? { kpiCommission: inputs.kpiCommission } : {}),
       ...(inputs.kpiCommissionFromEntries !== undefined
         ? { kpiCommissionFromEntries: inputs.kpiCommissionFromEntries }
+        : {}),
+      ...(inputs.attendanceBonus !== undefined ? { attendanceBonus: inputs.attendanceBonus } : {}),
+      ...(inputs.attendanceBonusFromPolicy !== undefined
+        ? { attendanceBonusFromPolicy: inputs.attendanceBonusFromPolicy }
+        : {}),
+      ...(inputs.attendanceWorkedDays !== undefined
+        ? { attendanceWorkedDays: inputs.attendanceWorkedDays }
         : {}),
     },
   };
@@ -1217,6 +1228,7 @@ export function Sheet({
   orgSlug: orgSlugProp,
   pendingAnchor,
   onAnchorHandled,
+  isOwnerOrAdmin = false,
 }: {
   runId: string;
   approvedRuns: readonly { id: string; month: string }[];
@@ -1224,6 +1236,7 @@ export function Sheet({
   orgSlug?: string | undefined;
   pendingAnchor?: string | null | undefined;
   onAnchorHandled?: (() => void) | undefined;
+  isOwnerOrAdmin?: boolean | undefined;
 }) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
@@ -1464,6 +1477,23 @@ export function Sheet({
         draft={draft}
         employees={s.lines.filter((l) => l.kind === 'pay').map((l) => ({ id: l.employeeId, name: l.employeeName }))}
         onChanged={refresh}
+      />
+      <HrAttendancePayPanel
+        runId={runId}
+        legalEntityId={s.run.legalEntityId}
+        month={s.run.month}
+        draft={draft}
+        onSynced={async () => {
+          setAccept(false);
+          setEditing(null);
+          await refresh();
+        }}
+      />
+      <HrBranchPayrollCostPanel
+        isOwnerOrAdmin={isOwnerOrAdmin}
+        runId={runId}
+        initialMonth={s.run.month}
+        legalEntityId={s.run.legalEntityId}
       />
       {draft && hasPayLines && thirteenthOpen && (
         <ThirteenthMonthPanel
@@ -1839,13 +1869,41 @@ export function Sheet({
   );
 }
 
+export type HrPayrollTab = 'payroll' | 'attendance_pay' | 'branch_cost' | 'contractors';
+
+export function resolvePayrollTabParam(search: string): HrPayrollTab {
+  const params = new URLSearchParams(search);
+  const raw = params.get('tab') ?? params.get('view');
+  if (raw === 'payroll' || raw === 'attendance_pay' || raw === 'branch_cost' || raw === 'contractors') {
+    return raw;
+  }
+  return 'payroll';
+}
+
 export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | undefined } = {}) {
   const t = useTranslations('hrPayroll');
   const f = useFormat();
-  const [activeTab, setActiveTab] = useState<'payroll' | 'contractors'>('payroll');
+  const [activeTab, setActiveTab] = useState<HrPayrollTab>(() =>
+    typeof window !== 'undefined' ? resolvePayrollTabParam(window.location?.search ?? '') : 'payroll',
+  );
+  const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
+  const orgRole = orgSlugProp
+    ? meQ.data?.orgs.find((o) => o.slug === orgSlugProp)?.role
+    : meQ.data?.orgs[0]?.role;
+  const isOwnerOrAdmin = orgRole === 'owner' || orgRole === 'admin';
+  const workLocationsQ = useQuery({
+    ...orpc.hr.workLocations.list.queryOptions({ input: { includeArchived: false } }),
+    enabled: isOwnerOrAdmin,
+    ...ONCE,
+  });
+  const hasBranches = (workLocationsQ.data?.locations ?? []).some((loc) => loc.archivedAt === null);
+  const canViewBranchCost = isOwnerOrAdmin && hasBranches;
+  const effectiveTab: HrPayrollTab = activeTab === 'branch_cost' && !canViewBranchCost ? 'payroll' : activeTab;
+
   const list = useQuery({ ...orpc.hr.payroll.runs.list.queryOptions({ input: { limit: 24 } }), ...ONCE });
   const entitiesQ = useQuery({ ...orpc.legalEntities.list.queryOptions(), ...ONCE });
   const [open, setOpen] = useState<string | null>(null);
+  const [attendancePayRunId, setAttendancePayRunId] = useState<string>('');
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
   const [month, setMonth] = useState(() => vietnamToday().slice(0, 7));
   const [runMonthSearch, setRunMonthSearch] = useState('');
@@ -1967,13 +2025,23 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
   const matchingMonthRuns = rows.filter((r) => r.month === month);
   const selectedMonthRunId = matchingMonthRuns.length === 1 ? matchingMonthRuns[0]?.id : undefined;
   const latestRun = rows[0];
+  const defaultAttendancePayRun =
+    (attendancePayRunId ? rows.find((r) => r.id === attendancePayRunId) : undefined) ??
+    openRunSummary ??
+    rows.find((r) => r.status === 'draft') ??
+    latestRun;
   return (
     <PageCanvas>
       <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('subtitleInfo')} />
       <Tabs
-        value={activeTab}
+        value={effectiveTab}
         onValueChange={(next) => {
-          if (next === 'payroll' || next === 'contractors') {
+          if (
+            next === 'payroll' ||
+            next === 'attendance_pay' ||
+            next === 'contractors' ||
+            (next === 'branch_cost' && canViewBranchCost)
+          ) {
             setActiveTab(next);
           }
         }}
@@ -1994,6 +2062,24 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             {t('tabs.payroll')}
           </TabsTrigger>
           <TabsTrigger
+            id="hr-payroll-tab-attendance-pay"
+            value="attendance_pay"
+            className="flex-none px-3"
+            data-testid="hr-payroll-tab-attendance-pay"
+          >
+            {t('tabs.attendancePay')}
+          </TabsTrigger>
+          {canViewBranchCost && (
+            <TabsTrigger
+              id="hr-payroll-tab-branch-cost"
+              value="branch_cost"
+              className="flex-none px-3"
+              data-testid="hr-payroll-tab-branch-cost"
+            >
+              {t('tabs.branchCost')}
+            </TabsTrigger>
+          )}
+          <TabsTrigger
             id="hr-payroll-tab-contractors"
             value="contractors"
             className="flex-none px-3"
@@ -2002,6 +2088,47 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             {t('tabs.contractors')}
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="attendance_pay" className="min-w-0 space-y-4">
+          {rows.length > 0 && (
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="hr-attendance-pay-run-select" className="text-xs text-muted-foreground">
+                  {t('attendancePay.runSelectLabel')}
+                </Label>
+                <NativeSelect
+                  id="hr-attendance-pay-run-select"
+                  className="max-md:[&_select]:min-h-11"
+                  value={defaultAttendancePayRun?.id ?? ''}
+                  onChange={(e) => setAttendancePayRunId(e.target.value)}
+                  data-testid="hr-attendance-pay-run-select"
+                >
+                  {rows.map((r) => (
+                    <NativeSelectOption key={r.id} value={r.id}>
+                      {r.month} ({t(`status.${r.status}`)})
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+          )}
+          <HrAttendancePayPanel
+            runId={defaultAttendancePayRun?.id}
+            legalEntityId={defaultAttendancePayRun?.legalEntityId}
+            month={defaultAttendancePayRun?.month ?? month}
+            draft={defaultAttendancePayRun?.status === 'draft'}
+            onSynced={refresh}
+          />
+        </TabsContent>
+
+        {canViewBranchCost && (
+          <TabsContent value="branch_cost" className="min-w-0">
+            <HrBranchPayrollCostPanel
+              isOwnerOrAdmin={isOwnerOrAdmin}
+              initialMonth={latestRun?.month ?? month}
+            />
+          </TabsContent>
+        )}
 
         <TabsContent value="contractors" className="min-w-0">
           <HrContractorsWorkspace />
@@ -2029,6 +2156,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               orgSlug={orgSlugProp ?? ''}
               pendingAnchor={pendingAnchor}
               onAnchorHandled={handleClearPendingAnchor}
+              isOwnerOrAdmin={isOwnerOrAdmin}
             />
           ) : (
             <div className="space-y-6">
@@ -2158,6 +2286,10 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
               >
                 <div className="space-y-6">
                   <HrExecutiveDashboard />
+                  <HrBranchPayrollCostPanel
+                    isOwnerOrAdmin={isOwnerOrAdmin}
+                    initialMonth={latestRun?.month ?? month}
+                  />
                   <HrDepartmentCostPanel />
                 </div>
               </DisclosureCard>
