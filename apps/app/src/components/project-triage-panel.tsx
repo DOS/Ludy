@@ -149,6 +149,7 @@ export function ProjectTriagePanel({
   initialSourceFilter = 'all',
   initialNotifyPending = false,
   onNotifyPendingChange,
+  onOpenTask,
   nowMs,
 }: {
   orgSlug: string;
