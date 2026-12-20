@@ -393,11 +393,11 @@ describe('handleSignDriveImportStart / Status (RPC)', () => {
     expect(result.status).toBe('completed');
     expect(executed.map((e) => e.command)).toEqual([
       'kernel.file.upload.admit',
-      'kernel.file.ingest',
       'kernel.file.upload.admit',
       'kernel.file.ingest',
+      'kernel.file.ingest',
     ]);
-    expect(executed[2]?.input).toEqual({
+    expect(executed[1]?.input).toEqual({
       sizeBytes: DOCX_BYTES.byteLength,
       sha256: docxSha,
     });

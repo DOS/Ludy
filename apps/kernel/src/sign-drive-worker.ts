@@ -129,6 +129,9 @@ function mapFailureError(error: unknown): { errorCode: string; retry: boolean } 
   if (error instanceof ExtractServiceError) {
     return { errorCode: 'SIGN_DRIVE_UNAVAILABLE', retry: true };
   }
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return { errorCode: 'SIGN_DRIVE_UNAVAILABLE', retry: true };
+  }
   return { errorCode: 'SIGN_DRIVE_IMPORT_FAILED', retry: false };
 }
 
@@ -190,10 +193,14 @@ export async function runSignDriveImportJob(
       signal,
       openStream: async (url, headers, maxBytes, streamSignal) => {
         const effectiveSignal = streamSignal ?? signal;
-        const abortReason = (): Error =>
-          effectiveSignal.reason instanceof Error
+        const abortReason = (): Error => {
+          if (timeoutSignal.aborted && !jobSignal?.aborted) {
+            return new EgressError('timeout', 'Google Drive download timed out');
+          }
+          return effectiveSignal.reason instanceof Error
             ? effectiveSignal.reason
             : new DOMException('Aborted', 'AbortError');
+        };
         if (effectiveSignal.aborted) {
           throw abortReason();
         }

@@ -2,7 +2,7 @@
 // PostgreSQL 17 security regression tests for eSign Wave 36A (#10561):
 //   - P0 Embedded Signing cross-tenant CSP / org binding (embedOrgSlug must match token org AND embed_enabled = true)
 //   - P1 Signer passcode gate on 2-arg email public_request_otp and public_verify_otp (Node + SQL definers)
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import pg from 'pg';
@@ -86,7 +86,7 @@ suite('eSign Wave 36A P0 security hardening on PostgreSQL 17 (#10561)', () => {
     const envelopeId = randomUUID();
     const signerId = randomUUID();
     const tokenId = randomUUID();
-    const rawToken = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '').slice(0, 16);
+    const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = sha256Hex(rawToken);
     const sourceSha = sha256Hex(`pdf-${envelopeId}`);
     const storageKey = `org/${opts.orgId}/${sourceSha}`;
@@ -186,20 +186,22 @@ suite('eSign Wave 36A P0 security hardening on PostgreSQL 17 (#10561)', () => {
 
     // Attacker org enables embed on attacker origin; victim org keeps embed disabled initially.
     await adminSql(
-      `INSERT INTO ludy_sign.brand_settings (org_id, embed_enabled, embed_allowed_origins)
-       VALUES ($1, true, ARRAY['https://attacker.example.com'])
+      `INSERT INTO ludy_sign.brand_settings (org_id, embed_enabled, embed_allowed_origins, updated_by)
+       VALUES ($1, true, ARRAY['https://attacker.example.com'], $2)
        ON CONFLICT (org_id) DO UPDATE
        SET embed_enabled = EXCLUDED.embed_enabled,
-           embed_allowed_origins = EXCLUDED.embed_allowed_origins`,
-      [attackerOrgId],
+           embed_allowed_origins = EXCLUDED.embed_allowed_origins,
+           updated_by = EXCLUDED.updated_by`,
+      [attackerOrgId, attackerOwnerId],
     );
     await adminSql(
-      `INSERT INTO ludy_sign.brand_settings (org_id, embed_enabled, embed_allowed_origins)
-       VALUES ($1, false, ARRAY[]::text[])
+      `INSERT INTO ludy_sign.brand_settings (org_id, embed_enabled, embed_allowed_origins, updated_by)
+       VALUES ($1, false, ARRAY[]::text[], $2)
        ON CONFLICT (org_id) DO UPDATE
        SET embed_enabled = EXCLUDED.embed_enabled,
-           embed_allowed_origins = EXCLUDED.embed_allowed_origins`,
-      [victimOrgId],
+           embed_allowed_origins = EXCLUDED.embed_allowed_origins,
+           updated_by = EXCLUDED.updated_by`,
+      [victimOrgId, victimOwnerId],
     );
   });
 

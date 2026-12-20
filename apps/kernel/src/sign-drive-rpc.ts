@@ -250,12 +250,24 @@ async function finalizeDriveImport(deps: {
     }
 
     const pdfFilename = await readStagedFilename(store, status.metaStorageKey, status.metaSha256);
+    const detectedVariables = [...status.detectedVariables];
+    const docxBytes =
+      detectedVariables.length > 0 && status.inputDocxStorageKey && status.inputDocxSha256
+        ? await readStagedDocxBytes(store, orgId, status.inputDocxStorageKey, status.inputDocxSha256)
+        : null;
 
     await runtime.execute(
       'kernel.file.upload.admit',
       { sizeBytes: pdfBytes.byteLength, sha256: status.pdfSha256! },
       { actor, orgId },
     );
+    if (docxBytes && status.inputDocxSha256) {
+      await runtime.execute(
+        'kernel.file.upload.admit',
+        { sizeBytes: docxBytes.byteLength, sha256: status.inputDocxSha256 },
+        { actor, orgId },
+      );
+    }
 
     const permanentKey = fileKey(orgId, status.pdfSha256!);
     const generation = await putFile(store, permanentKey, pdfBytes, 'application/pdf', status.pdfSha256!);
@@ -274,15 +286,8 @@ async function finalizeDriveImport(deps: {
       { actor, orgId },
     );
 
-    const detectedVariables = [...status.detectedVariables];
     let sourceDocxFileId: string | null = null;
-    if (detectedVariables.length > 0 && status.inputDocxStorageKey && status.inputDocxSha256) {
-      const docxBytes = await readStagedDocxBytes(store, orgId, status.inputDocxStorageKey, status.inputDocxSha256);
-      await runtime.execute(
-        'kernel.file.upload.admit',
-        { sizeBytes: docxBytes.byteLength, sha256: status.inputDocxSha256 },
-        { actor, orgId },
-      );
+    if (docxBytes && status.inputDocxSha256) {
       const docxPermanentKey = fileKey(orgId, status.inputDocxSha256);
       const docxGeneration = await putFile(store, docxPermanentKey, docxBytes, DOCX_MIME, status.inputDocxSha256);
       const ingestedDocx = await runtime.execute<{ fileId: string; duplicate: boolean }>(
