@@ -415,6 +415,37 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
       expect(container.textContent).toContain('common.error');
     }
 
+    // Missing/blank state or null org also fails closed without redirecting.
+    vi.clearAllMocks();
+    state.platformConnectStart.mockResolvedValueOnce({
+      state: '   ',
+      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=x',
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-platform-connect-google"]'));
+      await flushMicrotasks();
+    });
+    expect(assignMock).not.toHaveBeenCalled();
+    expect(state.rememberOAuthAttempt).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('common.error');
+
+    vi.clearAllMocks();
+    state.currentOrg = null;
+    await renderMounted(<MeetingPlatforms canConnect />);
+    state.platformConnectStart.mockResolvedValueOnce({
+      state: 'orgless-state',
+      authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=orgless-state',
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="meeting-platform-connect-google"]'));
+      await flushMicrotasks();
+    });
+    expect(assignMock).not.toHaveBeenCalled();
+    expect(state.rememberOAuthAttempt).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('common.error');
+    state.currentOrg = 'org-a';
+    await renderMounted(<MeetingPlatforms canConnect />);
+
     // Subsequent valid attempt clears the error and succeeds.
     vi.clearAllMocks();
     state.platformConnectStart.mockResolvedValueOnce({
@@ -576,15 +607,18 @@ describe('MeetingPlatforms mounted StrictMode hardening (#10796)', () => {
     const disconnectBtn = container
       .querySelectorAll('button')
       .find((b) => b.textContent === en.meetings.platform.settings.disconnect);
+    const refreshAllBtn = container.querySelector('[data-testid="meeting-platforms-refresh-all"]');
     await act(async () => {
       clickNode(refreshBtn);
       clickNode(refreshBtn);
       clickNode(disconnectBtn);
+      clickNode(refreshAllBtn);
       await flushMicrotasks();
     });
     expect(state.platformRefresh).toHaveBeenCalledTimes(1);
     expect(refreshBtn?.disabled).toBe(true);
     expect(disconnectBtn?.disabled).toBe(true);
+    expect(refreshAllBtn?.disabled).toBe(true);
     expect(container.querySelector('[data-testid="meeting-platform-confirm"]')).toBeNull();
 
     // Org switches before row refresh resolves -> suppresses toast.

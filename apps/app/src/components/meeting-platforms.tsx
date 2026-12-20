@@ -99,10 +99,12 @@ export function DisconnectAsk({ provider, name, id }: { provider: string; name: 
 function ConnectionRow({
   connection,
   refreshingAll,
+  onRowActionChange,
   onClearParentFeedback,
 }: {
   connection: MeetingPlatformConnectionView;
   refreshingAll: boolean;
+  onRowActionChange?: ((opKey: string, active: boolean) => void) | undefined;
   onClearParentFeedback?: (() => void) | undefined;
 }) {
   const t = useTranslations('meetings.platform.settings');
@@ -120,13 +122,22 @@ function ConnectionRow({
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const disconnectTriggerRef = useRef<HTMLButtonElement>(null);
   const restoreFocusOnCloseRef = useRef(false);
+  const onRowActionChangeRef = useRef(onRowActionChange);
+  onRowActionChangeRef.current = onRowActionChange;
 
   useEffect(() => {
     mountedRef.current = true;
+    const connectionId = connection.id;
     return () => {
       mountedRef.current = false;
+      if (refreshActiveSeqRef.current !== null) {
+        onRowActionChangeRef.current?.(`refresh:${connectionId}:${refreshActiveSeqRef.current}`, false);
+      }
+      if (disconnectActiveSeqRef.current !== null) {
+        onRowActionChangeRef.current?.(`disconnect:${connectionId}:${disconnectActiveSeqRef.current}`, false);
+      }
     };
-  }, []);
+  }, [connection.id]);
 
   const refresh = useMutation({
     mutationFn: (_vars: OrgScopedMutationVars) => orpc.meetingPlatform.refresh.call({ connectionId: connection.id }),
@@ -138,6 +149,7 @@ function ConnectionRow({
       await refreshAll();
     },
     onSettled: (_data, _error, vars) => {
+      onRowActionChangeRef.current?.(`refresh:${connection.id}:${vars.seq}`, false);
       if (refreshActiveSeqRef.current === vars.seq) {
         refreshActiveSeqRef.current = null;
       }
@@ -161,6 +173,7 @@ function ConnectionRow({
       await refreshAll();
     },
     onSettled: (_data, _error, vars) => {
+      onRowActionChangeRef.current?.(`disconnect:${connection.id}:${vars.seq}`, false);
       if (disconnectActiveSeqRef.current === vars.seq) {
         disconnectActiveSeqRef.current = null;
       }
@@ -281,6 +294,7 @@ function ConnectionRow({
                 const seq = disconnectSeqRef.current + 1;
                 disconnectSeqRef.current = seq;
                 disconnectActiveSeqRef.current = seq;
+                onRowActionChangeRef.current?.(`disconnect:${connection.id}:${seq}`, true);
                 refresh.reset();
                 disconnect.reset();
                 onClearParentFeedback?.();
@@ -317,6 +331,7 @@ function ConnectionRow({
                 const seq = refreshSeqRef.current + 1;
                 refreshSeqRef.current = seq;
                 refreshActiveSeqRef.current = seq;
+                onRowActionChangeRef.current?.(`refresh:${connection.id}:${seq}`, true);
                 disconnect.reset();
                 refresh.reset();
                 onClearParentFeedback?.();
@@ -361,11 +376,13 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
   const prevOrgRef = useRef<string | null>(currentOrg);
   const refreshAllInFlightRef = useRef(false);
   const refreshAllRunIdRef = useRef(0);
+  const activeRowOpsRef = useRef<Set<string>>(new Set());
   const startSeqRef = useRef(0);
   const startActiveSeqRef = useRef<number | null>(null);
   const connectSandboxSeqRef = useRef(0);
   const connectSandboxActiveSeqRef = useRef<number | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [rowActionsInFlight, setRowActionsInFlight] = useState(0);
   const [batchRefreshStatus, setBatchRefreshStatus] = useState<{
     orgSlug: string | null;
     succeeded: number;
@@ -373,6 +390,16 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
   } | null>(null);
   const [batchRefreshError, setBatchRefreshError] = useState<{ orgSlug: string | null; error: unknown } | null>(null);
   const [startUrlError, setStartUrlError] = useState<{ orgSlug: string | null; error: ClientError } | null>(null);
+
+  const handleRowActionChange = (opKey: string, active: boolean) => {
+    const ops = activeRowOpsRef.current;
+    const prevSize = ops.size;
+    if (active) ops.add(opKey);
+    else ops.delete(opKey);
+    if (ops.size !== prevSize && mountedRef.current) {
+      setRowActionsInFlight(ops.size);
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -406,16 +433,16 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
         return;
       }
       const safeUrl = parseSafeAuthorizeUrl(attempt?.authorizeUrl);
-      if (!safeUrl) {
+      const state = typeof attempt?.state === 'string' && attempt.state.trim() !== '' ? attempt.state : null;
+      if (!safeUrl || !state || !vars.orgSlug) {
         setStartUrlError({ orgSlug: vars.orgSlug, error: new ClientError('common.error', (tr) => tr('common.error')) });
         return;
       }
       // The org captured when connect was started: the platform sends the browser back to one address for every org.
-      const state = typeof attempt.state === 'string' && attempt.state.trim() !== '' ? attempt.state : null;
-      if (vars.orgSlug && state) rememberOAuthAttempt(state, vars.orgSlug);
+      rememberOAuthAttempt(state, vars.orgSlug);
       // A Microsoft tenant may need its administrator's consent: the address for them is kept with the attempt, so the return page can show it. Null for any other platform's address.
       const adminLink = adminConsentLink(safeUrl);
-      if (adminLink && state) rememberAdminLink(state, adminLink);
+      if (adminLink) rememberAdminLink(state, adminLink);
       window.location.assign(safeUrl);
     },
     onSettled: (_data, _error, vars) => {
@@ -435,7 +462,9 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
     prevOrgRef.current = currentOrg;
     refreshAllRunIdRef.current += 1;
     refreshAllInFlightRef.current = false;
+    activeRowOpsRef.current.clear();
     setRefreshingAll(false);
+    setRowActionsInFlight(0);
     setBatchRefreshStatus(null);
     setBatchRefreshError(null);
     startActiveSeqRef.current = null;
@@ -472,7 +501,14 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
   };
 
   const handleRefreshAllActive = async () => {
-    if (!canConnect || refreshAllInFlightRef.current || health.activeConnectionIds.length === 0) return;
+    if (
+      !canConnect ||
+      refreshAllInFlightRef.current ||
+      activeRowOpsRef.current.size > 0 ||
+      health.activeConnectionIds.length === 0
+    ) {
+      return;
+    }
     const capturedOrg = getCurrentOrg();
     const runId = refreshAllRunIdRef.current + 1;
     refreshAllRunIdRef.current = runId;
@@ -559,7 +595,7 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
                 variant="outline"
                 className="max-md:min-h-11"
                 loading={refreshingAll}
-                disabled={refreshingAll}
+                disabled={refreshingAll || rowActionsInFlight > 0}
                 onClick={() => void handleRefreshAllActive()}
                 data-testid="meeting-platforms-refresh-all"
               >
@@ -580,7 +616,13 @@ export function MeetingPlatforms({ canConnect }: { canConnect: boolean }) {
           {activeBatchError !== null && activeBatchError !== undefined && <ErrorText>{errorMessage(activeBatchError)}</ErrorText>}
           <ul className="divide-y">
             {rows.map((c) => (
-              <ConnectionRow key={c.id} connection={c} refreshingAll={refreshingAll} onClearParentFeedback={clearParentFeedback} />
+              <ConnectionRow
+                key={c.id}
+                connection={c}
+                refreshingAll={refreshingAll}
+                onRowActionChange={handleRowActionChange}
+                onClearParentFeedback={clearParentFeedback}
+              />
             ))}
           </ul>
         </>
