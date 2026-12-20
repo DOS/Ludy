@@ -4,7 +4,7 @@
 // deterministic Ly checks (`llmCost: 0`), and optional task-framed Ly brief (`tainted: true`, 100% AI-off fallback).
 // Strictly adheres to #1210: zero "Hoi Ly" / "Ask Ly" buttons, zero coworker chat drawers, zero chat switchers.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   HrAttendanceBonusPolicyView,
@@ -71,9 +71,16 @@ export function buildDeterministicAttendancePayPanelBrief(
   for (const check of preview.deterministicChecks) {
     highlights.push(isVi ? check.summaryVi : check.summaryEn);
   }
-  const nearMissRows = rows.filter((r) => r.nearMiss).slice(0, 3);
-  if (nearMissRows.length > 0 && highlights.length < 5) {
-    const aliases = nearMissRows.map((_, idx) => `E${idx + 1}`).join(', ');
+  const nearMissCheck = preview.deterministicChecks.find((c) => c.code === 'chuyen_can_near_miss');
+  const nearMissAliases =
+    nearMissCheck && nearMissCheck.aliases.length > 0
+      ? nearMissCheck.aliases.slice(0, 3)
+      : rows
+          .map((r, idx) => (r.nearMiss ? `E${idx + 1}` : null))
+          .filter((a): a is string => a !== null)
+          .slice(0, 3);
+  if (nearMissAliases.length > 0 && highlights.length < 5) {
+    const aliases = nearMissAliases.join(', ');
     highlights.push(
       isVi
         ? `Nhóm sát ngưỡng cần rà soát lại chấm công (${aliases}): tổng ${totals.nearMissCount} nhân sự.`
@@ -223,7 +230,10 @@ export function HrAttendancePayPanel({
       input: { runId: runId ?? '' },
     }),
     enabled: previewOverride === undefined && Boolean(runId),
-    ...ONCE,
+    staleTime: 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   const policies = policiesOverride ?? policiesQ.data ?? [];
@@ -273,7 +283,7 @@ export function HrAttendancePayPanel({
   const savePolicyMut = useMutation({
     mutationFn: () => {
       const normalizedMinWorked = minWorkedDays.trim() === '' ? null : minWorkedDays.trim();
-      const normalizedLoc = hasBranches && workLocationId !== '' ? workLocationId : null;
+      const normalizedLoc = workLocationId !== '' ? workLocationId : null;
       const normalizedDept = departmentId !== '' ? departmentId : null;
 
       if (editingPolicyId !== null) {
@@ -332,6 +342,15 @@ export function HrAttendancePayPanel({
       await onSynced?.();
     },
   });
+
+  // Reset confirmation, sync feedback, and advisory brief whenever the target payroll run changes.
+  useEffect(() => {
+    setSyncConfirmed(false);
+    setLastSyncResult(null);
+    setLyBrief(lyBriefOverride ?? null);
+    syncMut.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on runId change
+  }, [runId]);
 
   const canSavePolicy =
     name.trim().length > 0 &&
@@ -852,7 +871,7 @@ export function HrAttendancePayPanel({
                         </TableCell>
                         <TableCell data-label={t('colAttendanceBonus')} className={NUM}>
                           <div className="font-medium">{f.money(row.computedAttendanceBonus, 'VND')}</div>
-                          {row.attendanceBonusDiff !== '0' && (
+                          {!money(row.attendanceBonusDiff).isZero() && (
                             <div className="text-xs text-muted-foreground">
                               {t('diffLabel', { amount: f.money(row.attendanceBonusDiff, 'VND') })}
                             </div>
@@ -892,7 +911,7 @@ export function HrAttendancePayPanel({
                               variant="outline"
                               className={PHONE_TARGET}
                               loading={syncMut.isPending && syncMut.variables === row.lineId}
-                              disabled={syncMut.isPending}
+                              disabled={!syncConfirmed || syncMut.isPending}
                               onClick={() => syncMut.mutate(row.lineId)}
                               data-testid="hr-attendance-pay-reset-override"
                             >

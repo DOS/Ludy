@@ -1322,6 +1322,7 @@ export function HrSelfCompensationCard({
   dataOverride?: HrSelfCompensationResult;
 }) {
   const t = useTranslations('hrMy.compensation');
+  const tStage8c = useTranslations('hrPayroll.stage8c');
   const f = useFormat();
 
   const q = useQuery({
@@ -1353,7 +1354,14 @@ export function HrSelfCompensationCard({
               {data.allowances.map((a) => (
                 <TableRow key={a.id} data-testid="hr-my-allowance-row">
                   <TableCell className="font-medium">{a.label}</TableCell>
-                  <TableCell className={NUM}>{f.money(a.amount, 'VND')}</TableCell>
+                  <TableCell className={NUM}>
+                    {f.money(a.amount, 'VND')}
+                    {a.calcBasis === 'per_worked_day' && (
+                      <span className="ml-1 text-xs text-muted-foreground">
+                        {tStage8c('allowancePerDayUnit')}
+                      </span>
+                    )}
+                  </TableCell>
                   <TableCell className={NUM}>{f.money(a.taxExemptAmount, 'VND')}</TableCell>
                   <TableCell className={NUM}>{f.money(a.taxableAmount, 'VND')}</TableCell>
                 </TableRow>

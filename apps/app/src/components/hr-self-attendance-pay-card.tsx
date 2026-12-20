@@ -5,11 +5,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import type { HrSelfAttendancePayResult } from '@ludy/kernel-contract';
-import { money } from '@ludy/l10n-vn';
+import { money, toMoney } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card } from '@ludy/ui/components/card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
-import { DataTable, ErrorText, MoneyText, TableSkeleton } from './ui.tsx';
+import { DataTable, ErrorText, MoneyText } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 
@@ -63,12 +63,9 @@ export function HrSelfAttendancePayCard({
     return null;
   }
 
+  // Avoid layout flash on zero-setup orgs without attendance-bonus policies or per-worked-day allowances.
   if (q.isPending && dataOverride === undefined) {
-    return (
-      <Card className="block p-4" data-testid="hr-self-attendance-pay-loading">
-        <TableSkeleton columns={3} rows={2} />
-      </Card>
-    );
+    return null;
   }
 
   if (q.error && dataOverride === undefined) {
@@ -92,6 +89,10 @@ export function HrSelfAttendancePayCard({
 
   const bonus = data.attendanceBonus;
   const hasMealAllowance = !money(data.perWorkedDayTotals.mealAccruedAmount).isZero();
+  const mealExcessRaw = money(data.perWorkedDayTotals.mealAccruedAmount).minus(
+    money(data.perWorkedDayTotals.mealTaxExemptUsed),
+  );
+  const mealTaxableAmount = toMoney(mealExcessRaw.greaterThan(0) ? mealExcessRaw : money('0'));
   const mealCapPct = computeMealCapProgressPct(
     data.perWorkedDayTotals.mealTaxExemptUsed,
     data.perWorkedDayTotals.mealCapMonthlyLimit,
@@ -315,7 +316,7 @@ export function HrSelfAttendancePayCard({
               <p className="text-muted-foreground">
                 {data.perWorkedDayTotals.mealCapExceeded
                   ? t('mealCapExceededHint', {
-                      taxable: f.money(data.perWorkedDayTotals.taxableTotal, 'VND'),
+                      taxable: f.money(mealTaxableAmount, 'VND'),
                     })
                   : t('mealCapRemainingHint', {
                       remaining: f.money(data.perWorkedDayTotals.mealCapRemaining, 'VND'),

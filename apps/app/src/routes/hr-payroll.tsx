@@ -1887,9 +1887,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
     typeof window !== 'undefined' ? resolvePayrollTabParam(window.location?.search ?? '') : 'payroll',
   );
   const meQ = useQuery({ ...orpc.me.get.queryOptions(), ...ONCE });
-  const orgRole = orgSlugProp
-    ? meQ.data?.orgs.find((o) => o.slug === orgSlugProp)?.role
-    : meQ.data?.orgs[0]?.role;
+  const orgRole = orgSlugProp ? meQ.data?.orgs.find((o) => o.slug === orgSlugProp)?.role : undefined;
   const isOwnerOrAdmin = orgRole === 'owner' || orgRole === 'admin';
   const workLocationsQ = useQuery({
     ...orpc.hr.workLocations.list.queryOptions({ input: { includeArchived: false } }),
@@ -2113,6 +2111,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
             </div>
           )}
           <HrAttendancePayPanel
+            key={defaultAttendancePayRun?.id ?? 'none'}
             runId={defaultAttendancePayRun?.id}
             legalEntityId={defaultAttendancePayRun?.legalEntityId}
             month={defaultAttendancePayRun?.month ?? month}
@@ -2289,6 +2288,7 @@ export function HrPayrollContent({ orgSlug: orgSlugProp }: { orgSlug?: string | 
                   <HrBranchPayrollCostPanel
                     isOwnerOrAdmin={isOwnerOrAdmin}
                     initialMonth={latestRun?.month ?? month}
+                    sectionId="hr-payroll-analytics-branch-cost"
                   />
                   <HrDepartmentCostPanel />
                 </div>

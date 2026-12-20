@@ -109,6 +109,8 @@ export interface HrBranchPayrollCostPanelProps {
   initialMonth?: string | undefined;
   /** Optional legal entity scope. */
   legalEntityId?: string | undefined;
+  /** Optional DOM section id (set to empty string or omit when mounted alongside another instance). */
+  sectionId?: string | undefined;
   /** Optional overrides for SSR/unit testing. */
   dataOverride?: HrBranchPayrollCostResult | undefined;
   errorOverride?: unknown;
@@ -120,6 +122,7 @@ export function HrBranchPayrollCostPanel({
   runId,
   initialMonth,
   legalEntityId: legalEntityIdProp,
+  sectionId = 'hr-payroll-branch-cost',
   dataOverride,
   errorOverride,
   entitiesOverride,
@@ -188,6 +191,7 @@ export function HrBranchPayrollCostPanel({
   const entities = entitiesOverride ?? (Array.isArray(entitiesQ.data) ? entitiesQ.data : []);
   const data = dataOverride ?? branchCostQ.data;
   const queryError = errorOverride ?? branchCostQ.error;
+  const resolvedEntityId = activeLegalEntityId || data?.legalEntityId || entities[0]?.id || '';
 
   // Fail closed on forbidden errors for non-owner/admin callers.
   if (queryError && isForbiddenQueryError(queryError)) {
@@ -207,7 +211,7 @@ export function HrBranchPayrollCostPanel({
 
   return (
     <section
-      id="hr-payroll-branch-cost"
+      id={sectionId || undefined}
       tabIndex={-1}
       className="mb-6 min-w-0 space-y-4 outline-none print:hidden"
       aria-label={t('title')}
@@ -277,14 +281,14 @@ export function HrBranchPayrollCostPanel({
                 <NativeSelect
                   id="hr-branch-cost-entity"
                   className={PHONE_SELECT}
-                  value={activeLegalEntityId || data?.legalEntityId || ''}
+                  value={resolvedEntityId}
                   onChange={(e) => {
                     setSelectedEntityId(e.target.value);
                     setExportNotice(null);
                   }}
                   data-testid="hr-branch-cost-entity-select"
                 >
-                  <NativeSelectOption value="">{t('allEntities')}</NativeSelectOption>
+                  {!resolvedEntityId && <NativeSelectOption value="">{t('allEntities')}</NativeSelectOption>}
                   {entities.map((ent) => (
                     <NativeSelectOption key={ent.id} value={ent.id}>
                       {ent.name}

@@ -23,6 +23,19 @@ vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['hr'] }),
 }));
 
+vi.mock('@tanstack/react-router', () => ({
+  useParams: () => ({ slug: 'demo-org' }),
+  Link: ({ children, to, params, ...rest }: Record<string, unknown>) => {
+    const p = (params ?? {}) as Record<string, string>;
+    const href = String(to ?? '').replace(/\$(\w+)/g, (_m, k: string) => p[k] ?? '');
+    return (
+      <a href={href} {...rest}>
+        {children as never}
+      </a>
+    );
+  },
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   cache.current = new QC();
@@ -56,6 +69,10 @@ vi.mock('../src/lib/api.ts', async () => {
       },
     },
     queryClient: cache.current,
+    apiFetch: vi.fn(),
+    clientForOrg: () => ({}),
+    getCurrentOrg: () => 'demo-org',
+    takeOrgLeftNotice: () => null,
     errorMessage: (e: unknown) => String(e),
     isStepUpRequired: () => false,
   };
@@ -124,10 +141,8 @@ const SAMPLE_LOCATIONS: HrWorkLocationView[] = [
     code: 'Q1',
     name: 'Chi nhanh Quan 1',
     address: '123 Le Loi, Q1',
-    latitude: '10.7769',
-    longitude: '106.7009',
-    radiusMeters: 200,
-    isDefault: true,
+    managerUserId: null,
+    managerName: null,
     archivedAt: null,
     createdAt: '2026-10-01T00:00:00Z',
     updatedAt: '2026-10-01T00:00:00Z',
@@ -138,10 +153,8 @@ const SAMPLE_LOCATIONS: HrWorkLocationView[] = [
     code: 'Q7',
     name: 'Chi nhanh Quan 7',
     address: '456 Nguyen Van Linh, Q7',
-    latitude: '10.7327',
-    longitude: '106.7218',
-    radiusMeters: 200,
-    isDefault: false,
+    managerUserId: null,
+    managerName: null,
     archivedAt: null,
     createdAt: '2026-10-01T00:00:00Z',
     updatedAt: '2026-10-01T00:00:00Z',
@@ -542,12 +555,16 @@ describe('HR Stage 39A Slice 3 Web UI (#10361)', () => {
       taxableAmount: '0',
       calcBasis: 'per_worked_day',
       prorateCapDays: '22',
+      capLimit: '1200000',
+      capExceeded: false,
+      capRuleId: 'vn.lunch.2025-06',
       namedInContract: true,
       effectiveFrom: null,
       effectiveTo: null,
       active: true,
       note: null,
       createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
     };
 
     const htmlVi = wrap(
@@ -696,6 +713,29 @@ describe('HR Stage 39A Slice 3 Web UI (#10361)', () => {
     expect(activeHtml).toContain('data-testid="hr-self-per-day-allowance-row"');
     expect(computeMealCapProgressPct('900000', '1200000')).toBe(75);
     expect(computeMealCapProgressPct('1500000', '1200000')).toBe(100);
+
+    // When meal cap is exceeded alongside another taxable per-day allowance, meal hint shows meal excess (100,000), not total taxable (600,000).
+    const mealOverCapHtml = wrap(
+      <HrSelfAttendancePayCard
+        dataOverride={{
+          ...SAMPLE_SELF_ATTENDANCE_PAY,
+          perWorkedDayTotals: {
+            accruedTotal: '1800000',
+            taxExemptTotal: '1200000',
+            taxableTotal: '600000',
+            mealCapMonthlyLimit: '1200000',
+            mealAccruedAmount: '1300000',
+            mealTaxExemptUsed: '1200000',
+            mealCapRemaining: '0',
+            mealCapExceeded: true,
+          },
+        }}
+      />,
+      'vi',
+    );
+    expect(mealOverCapHtml).toContain('data-testid="hr-self-meal-cap-exceeded-badge"');
+    expect(mealOverCapHtml).toContain('100.000');
+    expect(mealOverCapHtml).not.toContain('600.000');
   });
 
   it('routes VyTasksRail S39A watches cleanly to /hr/payroll?tab=... and preserves S39A payroll line inputs', () => {
