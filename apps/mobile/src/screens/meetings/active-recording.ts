@@ -159,6 +159,7 @@ function isHoldableRefusalReason(reason: unknown): reason is HeldRecording['reas
   return typeof reason === 'string' && HOLDABLE_REFUSAL_REASONS.has(reason);
 }
 
+// Held recordings reference local device audio files tracked by the runtime file sweeper via asset.uri (#10756).
 function cloneRecordedAudioAsset(raw: unknown): RecordedMeetingAudio | null {
   if (!isRecord(raw)) return null;
   const uri = normalizeNonEmptyString(raw['uri']);
@@ -331,6 +332,7 @@ export function routeRefusedRecording(reason: string, sessionMovedDuringSave: bo
   return isHoldableRefusalReason(reason) ? 'hold' : 'delete';
 }
 
+// Preserves the existing void set() store contract (#10756); invalid payloads fail closed without poisoning held state.
 export function createHeldRecordingStore(): HeldRecordingStore {
   let current: HeldRecording | null = null;
   const listeners = new Set<() => void>();
