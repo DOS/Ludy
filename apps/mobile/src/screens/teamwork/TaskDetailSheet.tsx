@@ -199,7 +199,13 @@ export function TaskDetailSheet(props: TaskDetailSheetProps) {
   const checklistProgress = useMemo(() => countChecklistProgress(checklist), [checklist]);
   const checklistAtLimit = checklist.length >= TASK_DETAIL_CHECKLIST_MAX_STEPS;
   const writesDisabled =
-    isOfflineOrReadOnly || !canWrite || revisionConflict || loading || Boolean(detail?.fromOfflineCache);
+    isOfflineOrReadOnly ||
+    !canWrite ||
+    revisionConflict ||
+    loading ||
+    refreshing ||
+    savingStatus ||
+    Boolean(detail?.fromOfflineCache);
   const heading = detail
     ? detail.taskKey
       ? `[${detail.taskKey}] ${detail.title}`
@@ -475,7 +481,7 @@ export function TaskDetailSheet(props: TaskDetailSheetProps) {
                   key={statusOption}
                   label={t(taskStatusLabelKey(statusOption))}
                   selected={detail.status === statusOption}
-                  disabled={isOfflineOrReadOnly || !canWrite || savingStatus}
+                  disabled={writesDisabled || savingChecklist || savingDue}
                   onPress={() => {
                     if (detail.status !== statusOption) {
                       onChangeStatus(statusOption);
@@ -591,7 +597,7 @@ export function TaskDetailSheet(props: TaskDetailSheetProps) {
                   const rowDisabled = writesDisabled || savingChecklist;
                   return (
                     <Pressable
-                      key={`${index}-${step.text}`}
+                      key={String(index)}
                       accessibilityRole="checkbox"
                       accessibilityLabel={t('teamwork.taskDetail.checklistStepToggleA11y', {
                         text: step.text,

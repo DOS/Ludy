@@ -309,6 +309,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const taskDetailLoadSeqRef = useRef(0);
   const taskDetailLoadingRef = useRef(false);
   taskDetailLoadingRef.current = taskDetailLoading;
+  const taskDetailRefreshingRef = useRef(false);
+  taskDetailRefreshingRef.current = taskDetailRefreshing;
+  const taskDetailNeedsMfaRef = useRef(false);
+  taskDetailNeedsMfaRef.current = taskDetailNeedsMfa;
   const savingTaskChecklistRef = useRef(false);
   const savingTaskDueRef = useRef(false);
   const savingTaskStatusRef = useRef(false);
@@ -395,6 +399,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       setTaskDetailFeedback(null);
       setSyncingTaskPhotos(false);
       taskDetailLoadSeqRef.current += 1;
+      taskDetailLoadingRef.current = false;
+      taskDetailRefreshingRef.current = false;
+      taskDetailNeedsMfaRef.current = false;
       savingTaskChecklistRef.current = false;
       savingTaskDueRef.current = false;
       savingTaskStatusRef.current = false;
@@ -1633,6 +1640,18 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         );
         return;
       }
+      const hadTaskDetailMfa = taskDetailNeedsMfaRef.current;
+      if (hadTaskDetailMfa) {
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
+        if (selectedTaskTargetRef.current) {
+          setTaskDetailFeedback({
+            tone: 'info',
+            text: t('teamwork.taskDetail.mfaVerifiedRetryHint'),
+          });
+        }
+      }
       await Promise.all([
         myWorkQuery.refetch(),
         alertsQuery.refetch(),
@@ -1640,7 +1659,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         ...(subTab === 'projects' || timeLogOpen ? [projectsListQuery.refetch()] : []),
         ...(subTab === 'projects' && selectedProjectId ? [projectBoardQuery.refetch()] : []),
         ...(subTab === 'projects' && selectedTaskTargetRef.current
-          ? [loadSelectedTaskDetail(selectedTaskTargetRef.current, { isRefresh: true })]
+          ? [
+              loadSelectedTaskDetail(selectedTaskTargetRef.current, {
+                isRefresh: true,
+                preserveFeedback: hadTaskDetailMfa,
+              }),
+            ]
           : []),
         ...(subTab === 'sop' ? [sopListQuery.refetch()] : []),
         ...(subTab === 'sop' && selectedSopNoteId ? [sopDocQuery.refetch()] : []),
@@ -3173,6 +3197,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     ],
   );
 
+  const isTaskDetailWriteInFlight = useCallback(
+    () =>
+      savingTaskChecklistRef.current ||
+      savingTaskDueRef.current ||
+      savingTaskStatusRef.current ||
+      deletingAttachmentRef.current,
+    [],
+  );
+
   const loadSelectedTaskDetail = useCallback(
     async (
       target: {
@@ -3181,17 +3214,23 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         task: CachedProjectBoardTask;
         canWrite: boolean;
       },
-      options?: { isRefresh?: boolean; preserveFeedback?: boolean },
+      options?: { isRefresh?: boolean; preserveFeedback?: boolean; bypassWriteLock?: boolean },
     ) => {
+      if (!options?.bypassWriteLock && isTaskDetailWriteInFlight()) {
+        return;
+      }
       const seq = taskDetailLoadSeqRef.current + 1;
       taskDetailLoadSeqRef.current = seq;
       if (!options?.preserveFeedback) {
         setTaskDetailFeedback(null);
       }
       setTaskDetailError(null);
+      taskDetailNeedsMfaRef.current = false;
       setTaskDetailNeedsMfa(false);
 
       if (isReadOnly || !orgId || !userId) {
+        taskDetailLoadingRef.current = false;
+        taskDetailRefreshingRef.current = false;
         setTaskDetailLoading(false);
         setTaskDetailRefreshing(false);
         setTaskDetailConflict(false);
@@ -3204,8 +3243,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
 
       if (options?.isRefresh) {
+        taskDetailRefreshingRef.current = true;
         setTaskDetailRefreshing(true);
       } else {
+        taskDetailLoadingRef.current = true;
         setTaskDetailLoading(true);
       }
 
@@ -3228,8 +3269,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
                 : buildOfflineTaskDetail(target.projectId, target.task),
             );
             setTaskDetailError(null);
+            taskDetailNeedsMfaRef.current = false;
             setTaskDetailNeedsMfa(false);
           } else {
+            taskDetailNeedsMfaRef.current = outcome.kind === 'mfa';
             setTaskDetailNeedsMfa(outcome.kind === 'mfa');
             setTaskDetailError(
               outcome.kind === 'not-found'
@@ -3248,6 +3291,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
         setTaskDetailConflict(false);
         setTaskDetailError(null);
+        taskDetailNeedsMfaRef.current = false;
         setTaskDetailNeedsMfa(false);
         setTaskDetailData(outcome.value);
 
@@ -3270,12 +3314,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
       } finally {
         if (taskDetailLoadSeqRef.current === seq) {
+          taskDetailLoadingRef.current = false;
+          taskDetailRefreshingRef.current = false;
           setTaskDetailLoading(false);
           setTaskDetailRefreshing(false);
         }
       }
     },
     [
+      isTaskDetailWriteInFlight,
       isReadOnly,
       orgId,
       userId,
@@ -3330,16 +3377,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     async (index: number) => {
       const target = selectedTaskTargetRef.current;
       const cur = taskDetailDataRef.current;
-      if (!target || !cur || savingTaskChecklistRef.current) return;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return;
       if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
         setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
         return;
       }
-      if (taskDetailLoadingRef.current || cur.fromOfflineCache) {
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
         return;
       }
       const nextChecklist = toggleChecklistStep(cur.checklist, index);
       if (!nextChecklist) return;
+      taskDetailLoadSeqRef.current += 1;
       savingTaskChecklistRef.current = true;
       setSavingTaskChecklist(true);
       setTaskDetailFeedback(null);
@@ -3360,6 +3408,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           } else if (outcome.kind === 'offline') {
             setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
           } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
             setTaskDetailNeedsMfa(true);
             setTaskDetailError(t('teamwork.error.mfa'));
           } else {
@@ -3372,6 +3421,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             ? outcome.value.revision
             : cur.revision;
         setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
         setTaskDetailNeedsMfa(false);
         setTaskDetailError(null);
         setTaskDetailData((prev) =>
@@ -3391,6 +3441,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
     },
     [
+      isTaskDetailWriteInFlight,
       isReadOnly,
       projectsOfflineOrReadOnly,
       client,
@@ -3404,16 +3455,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     async (text: string): Promise<boolean> => {
       const target = selectedTaskTargetRef.current;
       const cur = taskDetailDataRef.current;
-      if (!target || !cur || savingTaskChecklistRef.current) return false;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return false;
       if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
         setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
         return false;
       }
-      if (taskDetailLoadingRef.current || cur.fromOfflineCache) {
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
         return false;
       }
       const appended = appendChecklistStep(cur.checklist, text);
       if (!appended.ok) return false;
+      taskDetailLoadSeqRef.current += 1;
       savingTaskChecklistRef.current = true;
       setSavingTaskChecklist(true);
       setTaskDetailFeedback(null);
@@ -3436,6 +3488,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           } else if (outcome.kind === 'offline') {
             setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
           } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
             setTaskDetailNeedsMfa(true);
             setTaskDetailError(t('teamwork.error.mfa'));
           } else {
@@ -3448,6 +3501,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             ? outcome.value.revision
             : cur.revision;
         setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
         setTaskDetailNeedsMfa(false);
         setTaskDetailError(null);
         setTaskDetailData((prev) =>
@@ -3468,6 +3522,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
     },
     [
+      isTaskDetailWriteInFlight,
       isReadOnly,
       projectsOfflineOrReadOnly,
       client,
@@ -3481,12 +3536,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     async (ymd: string | null): Promise<boolean> => {
       const target = selectedTaskTargetRef.current;
       const cur = taskDetailDataRef.current;
-      if (!target || !cur || savingTaskDueRef.current) return false;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return false;
       if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
         setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
         return false;
       }
-      if (taskDetailLoadingRef.current || cur.fromOfflineCache) {
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
         return false;
       }
       const dueIso = ymd === null ? null : dueYmdToIsoDatetime(ymd, timeZone);
@@ -3494,6 +3549,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         setTaskDetailFeedback({ tone: 'danger', text: t('teamwork.taskDetail.dueInvalidDate') });
         return false;
       }
+      taskDetailLoadSeqRef.current += 1;
       savingTaskDueRef.current = true;
       setSavingTaskDue(true);
       setTaskDetailFeedback(null);
@@ -3516,6 +3572,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           } else if (outcome.kind === 'offline') {
             setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
           } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
             setTaskDetailNeedsMfa(true);
             setTaskDetailError(t('teamwork.error.mfa'));
           } else {
@@ -3529,6 +3586,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             ? outcome.value.revision
             : cur.revision;
         setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
         setTaskDetailNeedsMfa(false);
         setTaskDetailError(null);
         setTaskDetailData((prev) =>
@@ -3551,6 +3609,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
     },
     [
+      isTaskDetailWriteInFlight,
       isReadOnly,
       projectsOfflineOrReadOnly,
       timeZone,
@@ -3566,11 +3625,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     async (status: CachedTaskStatus) => {
       const target = selectedTaskTargetRef.current;
       const cur = taskDetailDataRef.current;
-      if (!target || !cur || savingTaskStatusRef.current) return;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return;
       if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
         setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
         return;
       }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return;
+      }
+      taskDetailLoadSeqRef.current += 1;
       savingTaskStatusRef.current = true;
       setSavingTaskStatus(true);
       setTaskDetailFeedback(null);
@@ -3590,6 +3653,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           } else if (outcome.kind === 'offline') {
             setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
           } else if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
             setTaskDetailNeedsMfa(true);
             setTaskDetailError(t('teamwork.error.mfa'));
           } else {
@@ -3597,6 +3661,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        setTaskDetailConflict(false);
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
         setTaskDetailData((prev) =>
           prev && prev.taskId === cur.taskId ? { ...prev, status } : prev,
         );
@@ -3607,10 +3675,11 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             status: t(taskStatusLabelKey(status)),
           }),
         });
-        // Refresh detail silently so revision stays aligned after status transition.
-        void loadSelectedTaskDetail(
+        // Await the detail refresh while holding savingTaskStatusRef so the updated server
+        // revision lands before any checklist or due-date edit can fire a stale expectedRevision.
+        await loadSelectedTaskDetail(
           { ...target, task: { ...target.task, status } },
-          { isRefresh: true, preserveFeedback: true },
+          { isRefresh: true, preserveFeedback: true, bypassWriteLock: true },
         );
       } finally {
         savingTaskStatusRef.current = false;
@@ -3618,6 +3687,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       }
     },
     [
+      isTaskDetailWriteInFlight,
       isReadOnly,
       projectsOfflineOrReadOnly,
       client,
@@ -3700,11 +3770,16 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   const handleDeleteTaskAttachment = useCallback(
     async (attachment: TaskAttachmentItem) => {
       const target = selectedTaskTargetRef.current;
-      if (!target || deletingAttachmentRef.current) return;
+      const cur = taskDetailDataRef.current;
+      if (!target || !cur || isTaskDetailWriteInFlight()) return;
       if (isReadOnly || projectsOfflineOrReadOnly || !target.canWrite) {
         setTaskDetailFeedback({ tone: 'warn', text: t('teamwork.taskDetail.offlineWriteHint') });
         return;
       }
+      if (taskDetailLoadingRef.current || taskDetailRefreshingRef.current || cur.fromOfflineCache) {
+        return;
+      }
+      taskDetailLoadSeqRef.current += 1;
       deletingAttachmentRef.current = true;
       setDeletingAttachmentId(attachment.id);
       setTaskDetailFeedback(null);
@@ -3722,6 +3797,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         }
         if (!outcome.ok) {
           if (outcome.kind === 'mfa') {
+            taskDetailNeedsMfaRef.current = true;
             setTaskDetailNeedsMfa(true);
             setTaskDetailError(t('teamwork.error.mfa'));
           } else {
@@ -3735,6 +3811,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           }
           return;
         }
+        taskDetailNeedsMfaRef.current = false;
+        setTaskDetailNeedsMfa(false);
+        setTaskDetailError(null);
         setTaskDetailData((prev) =>
           prev && prev.taskId === target.task.id
             ? {
@@ -3750,11 +3829,12 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       } finally {
         deletingAttachmentRef.current = false;
         if (isScopeStillActive()) {
-          setDeletingAttachmentId((cur) => (cur === attachment.id ? null : cur));
+          setDeletingAttachmentId((curId) => (curId === attachment.id ? null : curId));
         }
       }
     },
     [
+      isTaskDetailWriteInFlight,
       isReadOnly,
       projectsOfflineOrReadOnly,
       client,

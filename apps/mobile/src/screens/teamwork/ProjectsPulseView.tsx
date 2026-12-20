@@ -329,67 +329,52 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
           },
         ]}
       >
-        {onOpenTaskDetail ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('teamwork.taskDetail.openButtonA11y', { title: task.title })}
-            onPress={() => onOpenTaskDetail(projectId, projectName, task, canWrite)}
-            style={{ minHeight: 48, gap: 6, justifyContent: 'center' }}
-          >
-            <Text style={[styles.cardTitle, { color: palette.text }]}>{heading}</Text>
-            <View style={styles.actionsRow}>
-              <Badge label={t(taskStatusLabelKey(task.status))} tone={taskStatusTone(task.status)} />
-              {task.stepsTotal > 0 ? (
-                <Badge
-                  label={t('teamwork.item.stepsProgress', {
-                    done: String(task.stepsDone),
-                    total: String(task.stepsTotal),
-                  })}
-                  tone="info"
-                />
-              ) : null}
-              {pendingPhotoCount > 0 ? (
-                <Badge
-                  label={t('teamwork.taskDetail.pendingPhotosBadge', {
-                    count: String(pendingPhotoCount),
-                  })}
-                  tone="warn"
-                />
-              ) : null}
-              {task.tainted ? (
-                <Badge label={t('teamwork.projects.taskTaintedBadge')} tone="warn" />
-              ) : null}
-            </View>
-          </Pressable>
-        ) : (
-          <>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>{heading}</Text>
+        {(() => {
+          const headerContent = (
+            <>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>{heading}</Text>
+              <View style={styles.actionsRow}>
+                <Badge label={t(taskStatusLabelKey(task.status))} tone={taskStatusTone(task.status)} />
+                {task.stepsTotal > 0 ? (
+                  <Badge
+                    label={t('teamwork.item.stepsProgress', {
+                      done: String(task.stepsDone),
+                      total: String(task.stepsTotal),
+                    })}
+                    tone="info"
+                  />
+                ) : null}
+                {pendingPhotoCount > 0 ? (
+                  <Badge
+                    label={t('teamwork.taskDetail.pendingPhotosBadge', {
+                      count: String(pendingPhotoCount),
+                    })}
+                    tone="warn"
+                  />
+                ) : null}
+                {task.tainted ? (
+                  <Badge label={t('teamwork.projects.taskTaintedBadge')} tone="warn" />
+                ) : null}
+              </View>
+            </>
+          );
 
-            <View style={styles.actionsRow}>
-              <Badge label={t(taskStatusLabelKey(task.status))} tone={taskStatusTone(task.status)} />
-              {task.stepsTotal > 0 ? (
-                <Badge
-                  label={t('teamwork.item.stepsProgress', {
-                    done: String(task.stepsDone),
-                    total: String(task.stepsTotal),
-                  })}
-                  tone="info"
-                />
-              ) : null}
-              {pendingPhotoCount > 0 ? (
-                <Badge
-                  label={t('teamwork.taskDetail.pendingPhotosBadge', {
-                    count: String(pendingPhotoCount),
-                  })}
-                  tone="warn"
-                />
-              ) : null}
-              {task.tainted ? (
-                <Badge label={t('teamwork.projects.taskTaintedBadge')} tone="warn" />
-              ) : null}
-            </View>
-          </>
-        )}
+          return onOpenTaskDetail ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('teamwork.taskDetail.openButtonA11y', { title: task.title })}
+              onPress={() => onOpenTaskDetail(projectId, projectName, task, canWrite)}
+              style={{ minHeight: 48, gap: 6, justifyContent: 'center' }}
+            >
+              {headerContent}
+              <Text style={[styles.meta, { color: palette.primary, fontWeight: '600' }]}>
+                {t('teamwork.taskDetail.openButton')}
+              </Text>
+            </Pressable>
+          ) : (
+            headerContent
+          );
+        })()}
 
         <View style={styles.row}>
           {task.assigneeName ? (
@@ -453,14 +438,6 @@ export function ProjectsPulseView(props: ProjectsPulseViewProps) {
               }
             }}
           />
-
-          {onOpenTaskDetail ? (
-            <SecondaryButton
-              label={t('teamwork.taskDetail.openButton')}
-              accessibilityLabel={t('teamwork.taskDetail.openButtonA11y', { title: task.title })}
-              onPress={() => onOpenTaskDetail(projectId, projectName, task, canWrite)}
-            />
-          ) : null}
 
           {onOpenTimeLog ? (
             <SecondaryButton

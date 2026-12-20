@@ -706,7 +706,7 @@ export function createTaskPhotoUploadController(
           };
         }
 
-        if (deps.store.epoch() !== startEpoch) {
+        if (!isActive(scope, startEpoch)) {
           stoppedReason = 'stale-session';
           break;
         }
@@ -790,10 +790,10 @@ export function createTaskPhotoUploadController(
               result: 'transient',
             };
           },
-          { expectedEpoch: startEpoch },
+          writeGuard(scope, startEpoch),
         );
 
-        if (applyRes.result === 'uploaded' && outcome.ok) {
+        if (applyRes.saved && applyRes.result === 'uploaded' && outcome.ok) {
           uploadedCount += 1;
           if (outcome.reconciledDuplicate) reconciledCount += 1;
           deps.store.deleteMemoryBytes(scope, itemId);

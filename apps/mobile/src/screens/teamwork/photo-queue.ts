@@ -753,6 +753,7 @@ export function createTeamworkPhotoQueue(store: KeyValue): TeamworkPhotoQueue {
 
     clearScope(scope) {
       if (!hasValidScope(scope)) return Promise.resolve();
+      clearEpoch += 1;
       clearMemoryForScope(scope);
       recoveredScopes.delete(scopeTupleKey(scope));
       return serialize(async () => {
@@ -763,7 +764,6 @@ export function createTeamworkPhotoQueue(store: KeyValue): TeamworkPhotoQueue {
           meta.orgId === scope.orgId.trim() &&
           meta.userId === scope.userId.trim()
         ) {
-          clearEpoch += 1;
           await clearUnlocked();
         }
       });

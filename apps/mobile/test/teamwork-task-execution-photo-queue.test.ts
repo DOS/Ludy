@@ -60,6 +60,7 @@ import {
   sanitizeHeaderFilename,
   uploadSingleTaskPhoto,
   type TaskPhotoUploadClient,
+  type TaskPhotoUploadedEvent,
 } from '../src/screens/teamwork/task-photo-uploader.ts';
 import { SERVER, counterCrypto, jsonResponse, memoryStore, nodeCrypto } from './helpers.ts';
 
@@ -883,6 +884,86 @@ describe('task-photo-uploader HTTP headers, SHA-256 reconciliation, single-fligh
       const afterRemove = await controller.removeItem(SCOPE_A, enq2.item.id);
       expect(afterRemove).toHaveLength(0);
     }
+  });
+
+  it('fences an in-flight upload when clearAll runs on logout/org-switch without emitting uploaded or persisting stale rows', async () => {
+    const store = memoryStore();
+    const queue = createTeamworkPhotoQueue(store);
+    const uploadedEvents: TaskPhotoUploadedEvent[] = [];
+    let releaseUpload!: () => void;
+    let uploadStarted!: () => void;
+    const uploadStartedPromise = new Promise<void>((resolve) => {
+      uploadStarted = resolve;
+    });
+    const sha = await computeBytesSha256Hex(nodeCrypto, JPEG_BYTES);
+
+    const controller = createTaskPhotoUploadController({
+      store: queue,
+      blobPort: makeFakeBlobPort({ 'file:///var/mobile/wipe-race.jpg': JPEG_BYTES }),
+      crypto: nodeCrypto,
+      now: () => 5_000_000,
+      getAccessToken: async () => 'tok-wipe',
+      createClient: () => ({
+        projects: {
+          task: {
+            attachmentsList: async () => ({
+              projectId: PROJECT_1_ID,
+              projectTaskId: PROJECT_TASK_1_ID,
+              taskId: TASK_1_ID,
+              attachments: [],
+            }),
+          },
+        },
+      }),
+      fetchFn: (async () => {
+        uploadStarted();
+        await new Promise<void>((resolve) => {
+          releaseUpload = resolve;
+        });
+        return jsonResponse(201, {
+          attachment: makeAttachment({
+            id: ATT_1_ID,
+            filename: 'wipe-race.jpg',
+            sha256: sha,
+            sizeBytes: JPEG_BYTES.byteLength,
+          }),
+        });
+      }) as typeof fetch,
+    });
+
+    controller.subscribeUploaded((ev) => uploadedEvents.push(ev));
+
+    await controller.enqueue(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        taskId: TASK_1_ID,
+        projectTaskId: PROJECT_TASK_1_ID,
+        asset: {
+          uri: 'file:///var/mobile/wipe-race.jpg',
+          bytes: JPEG_BYTES,
+          filename: 'wipe-race.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: JPEG_BYTES.byteLength,
+        },
+      },
+      { autoDrain: false },
+    );
+
+    const drainPromise = controller.drain(SCOPE_A);
+    await uploadStartedPromise;
+
+    const epochBeforeClear = queue.epoch();
+    await controller.clearAll();
+    expect(queue.epoch()).toBeGreaterThan(epochBeforeClear);
+
+    releaseUpload();
+    const drainRes = await drainPromise;
+    expect(drainRes.stoppedReason).toBe('stale-session');
+    expect(drainRes.uploadedCount).toBe(0);
+    expect(uploadedEvents).toHaveLength(0);
+    expect(await queue.load(SCOPE_A)).toHaveLength(0);
+    expect(store.data.size).toBe(0);
   });
 });
 
