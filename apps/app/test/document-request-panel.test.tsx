@@ -629,6 +629,7 @@ describe('DocumentRequestListPanel banner scrollIntoView (#10570)', () => {
 
   it('scrolls approveFeedback and panelError banners into view when they become non-null', async () => {
     cache.current.clear();
+    const invalidateSpy = vi.spyOn(cache.current, 'invalidateQueries').mockResolvedValue(undefined);
     cache.current.setQueryData(['financeDocumentRequests', 'list'], sampleRows);
     cache.current.setQueryData(
       ['financeDocumentRequests', 'matchCandidates', REQ_ACTIVE_ID],
@@ -646,52 +647,55 @@ describe('DocumentRequestListPanel banner scrollIntoView (#10570)', () => {
     document.body.appendChild(container);
     const root = createRoot(container);
 
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={cache.current}>
-          <I18nProvider>
-            <DocumentRequestListPanel
-              slug="demo"
-              legalEntityId={ENTITY_ID}
-              open
-              onOpenChange={() => {}}
-              canManage
-              initialExpandedRequestId={REQ_ACTIVE_ID}
-              initialFilter="all"
-            />
-          </I18nProvider>
-        </QueryClientProvider>,
-      );
-    });
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={cache.current}>
+            <I18nProvider>
+              <DocumentRequestListPanel
+                slug="demo"
+                legalEntityId={ENTITY_ID}
+                open
+                onOpenChange={() => {}}
+                canManage
+                initialExpandedRequestId={REQ_ACTIVE_ID}
+                initialFilter="all"
+              />
+            </I18nProvider>
+          </QueryClientProvider>,
+        );
+      });
 
-    const rootNode = container as unknown as FakeDomNode;
-    const approveBtn = rootNode.querySelector(`[data-testid="approve-match-${ITEM_ID}-${DOC_ID}"]`) as FakeDomNode | null;
-    expect(approveBtn).not.toBeNull();
+      const rootNode = container as unknown as FakeDomNode;
+      const approveBtn = rootNode.querySelector(`[data-testid="approve-match-${ITEM_ID}-${DOC_ID}"]`) as FakeDomNode | null;
+      expect(approveBtn).not.toBeNull();
 
-    // First click succeeds -> approveFeedback banner scrolls into view.
-    await act(async () => {
-      approveBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(scrollCalls).toContainEqual({
-      testId: `doc-request-match-feedback-${REQ_ACTIVE_ID}`,
-      arg: { behavior: 'smooth', block: 'nearest' },
-    });
+      // First click succeeds -> approveFeedback banner scrolls into view.
+      await act(async () => {
+        approveBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(scrollCalls).toContainEqual({
+        testId: `doc-request-match-feedback-${REQ_ACTIVE_ID}`,
+        arg: { behavior: 'smooth', block: 'nearest' },
+      });
 
-    // Second click rejects -> panelError banner scrolls into view.
-    await act(async () => {
-      approveBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(scrollCalls).toContainEqual({
-      testId: 'doc-request-panel-error',
-      arg: { behavior: 'smooth', block: 'nearest' },
-    });
-
-    await act(async () => {
-      root.unmount();
-    });
+      // Second click rejects -> panelError banner scrolls into view.
+      const retryBtn = rootNode.querySelector(`[data-testid="approve-match-${ITEM_ID}-${DOC_ID}"]`) as FakeDomNode | null;
+      expect(retryBtn).not.toBeNull();
+      await act(async () => {
+        retryBtn!.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(scrollCalls).toContainEqual({
+        testId: 'doc-request-panel-error',
+        arg: { behavior: 'smooth', block: 'nearest' },
+      });
+    } finally {
+      invalidateSpy.mockRestore();
+      await act(async () => {
+        root.unmount();
+      });
+    }
   });
 });
