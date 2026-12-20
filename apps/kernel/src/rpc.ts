@@ -157,7 +157,7 @@ import type { z } from 'zod';
 import type { CompanyCandidates, ConversationAutoDraft, ConversationTaskTitleSourceOutput, QuoteDecided, zAgentBudget, zAgentTemplate, zAiMeter, zAiUsageReport, zSignEnvelopeDetail, zSignTemplateDetail, zTask } from '@ludy/kernel-contract';
 import { attestSentQuoteLogoPdf, readLogoImage, renderQuotePdf, type DealInsightsSourceOutput, type EnrichmentAiSourceOutput, type FollowupSource, type MeetingBriefSource, type QuoteDocumentData, type SuggestedSlots } from '@ludy/mod-crm';
 import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } from '@ludy/kernel-contract';
-import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
+import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
 import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
@@ -415,6 +415,7 @@ import { prepareProjectPortfolioExecutiveBrief, projectPortfolioBriefAi } from '
 import { prepareProjectOkrRiskBrief, projectOkrRiskBriefAi } from './project-okr-risk-brief-ai.ts';
 import { prepareProjectCashGapBrief, projectCashGapBriefAi } from './project-cash-gap-brief-ai.ts';
 import { prepareProjectRetainerAdvisor, projectRetainerAdvisorAi } from './project-retainer-advisor-ai.ts';
+import { prepareProjectMarginAudit, projectMarginAuditAi } from './project-margin-audit-ai.ts';
 import { prepareProjectSopAdvisor, projectSopAdvisorAi } from './project-sop-advisor-ai.ts';
 import { prepareProjectExpenseCostAudit, projectExpenseCostAuditAi } from './project-expense-cost-audit-ai.ts';
 import { prepareProjectTimeBillingAudit, projectTimeBillingAuditAi } from './project-time-billing-audit-ai.ts';
@@ -2051,6 +2052,15 @@ export function createRpcHandler(
       ? {
           projectRetainerAdvisor:
             conversationReader.projectRetainerAdvisor.bind(conversationReader),
+        }
+      : null,
+    suggestionBudget(),
+  );
+  const projectMarginAuditCoworker = projectMarginAuditAi(
+    conversationReader?.projectMarginAudit
+      ? {
+          projectMarginAudit:
+            conversationReader.projectMarginAudit.bind(conversationReader),
         }
       : null,
     suggestionBudget(),
@@ -12073,6 +12083,28 @@ export function createRpcHandler(
       portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
       portfolioProfitability: os.projects.portfolioProfitability.handler(projectsQuery('projects.portfolio.profitability')),
       portfolioUtilization: os.projects.portfolioUtilization.handler(projectsQuery('projects.portfolio.utilization')),
+      portfolioMarginAudit: os.projects.portfolioMarginAudit.handler(({ context, input }) =>
+        inProjects(context, async (orgId, actor) => {
+          const source = await runtime.query<ProjectPortfolioMarginAuditInputs>(
+            'projects.portfolio.margin_audit_inputs',
+            {
+              ...(input.fromOn !== undefined && input.toOn !== undefined
+                ? { fromOn: input.fromOn, toOn: input.toOn }
+                : {}),
+              ...(input.currency !== undefined ? { currency: input.currency } : {}),
+              ...(input.includeArchived ? { includeArchived: true } : {}),
+            },
+            { actor, orgId },
+          );
+          return prepareProjectMarginAudit(
+            projectMarginAuditCoworker,
+            orgId,
+            actor.userId,
+            source,
+            input.language ?? 'vi',
+          );
+        }),
+      ),
       portfolioExecutiveBrief: os.projects.portfolioExecutiveBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectPortfolioExecutiveBriefInputs>(

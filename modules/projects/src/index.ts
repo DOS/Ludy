@@ -54,7 +54,12 @@ import {
   type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
-import { projectPortfolioProfitabilityQueries } from './profitability.ts';
+import {
+  projectPortfolioProfitabilityQueries,
+  projectsPortfolioMarginAuditInputs,
+  type ProjectPortfolioMarginAuditInputs,
+} from './profitability.ts';
+export { projectsPortfolioMarginAuditInputs, type ProjectPortfolioMarginAuditInputs };
 import {
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,

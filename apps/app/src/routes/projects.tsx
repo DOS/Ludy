@@ -258,6 +258,11 @@ const LazyProjectProfitabilityView = lazy(() =>
     default: m.ProjectProfitabilityView,
   })),
 );
+const LazyProjectMarginAuditTrigger = lazy(() =>
+  import('../components/projects/project-margin-audit-dialog.tsx').then((m) => ({
+    default: m.ProjectMarginAuditTrigger,
+  })),
+);
 const LazyProjectWorkloadPanel = lazy(() =>
   import('../components/project-workload-panel.tsx').then((m) => ({
     default: m.ProjectWorkloadPanel,
@@ -1087,7 +1092,26 @@ export function ProjectsPage() {
             </Suspense>
           ) : projectsViewMode === 'profitability' ? (
             <Suspense fallback={<ListSkeleton />}>
-              <LazyProjectProfitabilityView slug={slug} />
+              <LazyProjectProfitabilityView
+                slug={slug}
+                advisorSlot={(ctx) =>
+                  ctx.canViewFinancials ? (
+                    <Suspense fallback={null}>
+                      <LazyProjectMarginAuditTrigger
+                        slug={slug}
+                        disabled={ctx.hasDateWindowError}
+                        filters={{
+                          ...(ctx.fromOn !== undefined && ctx.toOn !== undefined
+                            ? { fromOn: ctx.fromOn, toOn: ctx.toOn }
+                            : {}),
+                          ...(ctx.currency !== undefined ? { currency: ctx.currency } : {}),
+                          ...(ctx.includeArchived ? { includeArchived: true } : {}),
+                        }}
+                      />
+                    </Suspense>
+                  ) : null
+                }
+              />
             </Suspense>
           ) : query.isPending ? (
             <ListSkeleton />
