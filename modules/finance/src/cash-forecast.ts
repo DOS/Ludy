@@ -28,6 +28,7 @@ import type { VatFilingPeriod } from '@ludy/kernel-contract';
 import { taxDuesOf } from '@ludy/kernel';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
+import { booksOn } from './books.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import {
   allocatePayable,
@@ -130,12 +131,13 @@ async function loadActiveRecurringTemplates(ctx: QueryContext, entity: string): 
   }));
 }
 
-// Deduplication signals for recurring fixed expenses (#10610): executed non-reversed generated vouchers, plus non-reversed
-// purchase documents and payment vouchers already posted in the current month up to `today`.
+// Deduplication signals for recurring fixed expenses (#10610): executed non-reversed generated vouchers dated <= today,
+// plus non-reversed purchase documents (in book currency) and payment vouchers already posted in the current month up to `today`.
 async function loadRecurringDedupSignals(
   ctx: QueryContext,
   entity: string,
   today: string,
+  currency: string,
   templates: readonly RecurringExpenseSchedule[],
   months: readonly string[],
 ): Promise<RecurringExpenseDedupSignals> {
@@ -160,8 +162,10 @@ async function loadRecurringDedupSignals(
         WHERE v.org_id = g.org_id
           AND v.legal_entity_id = g.legal_entity_id
           AND v.proposal_id = g.proposal_id
+          AND v.voucher_date <= ${today}::date
           AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
       )
+    ORDER BY g.period_ym ASC, g.template_id ASC
     LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx);
 
   const postedTemplatePeriods = new Set<string>();
@@ -183,6 +187,7 @@ async function loadRecurringDedupSignals(
           AND v.voucher_date >= ${firstMonthStart}::date
           AND v.voucher_date <= ${today}::date
           AND NOT ${reversedSource('v', VOUCHER_SOURCE)}
+        ORDER BY v.voucher_date DESC, v.id DESC
         LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx),
       sql<{ party_id: string; period_ym: string; amount: string }>`
         SELECT d.party_id, pg_catalog.to_char(d.invoice_date, 'YYYY-MM') AS period_ym, d.total::text AS amount
@@ -190,34 +195,42 @@ async function loadRecurringDedupSignals(
         WHERE d.org_id = ${ctx.orgId}
           AND d.legal_entity_id = ${entity}
           AND d.direction = 'purchase'
+          AND d.currency = ${currency}
           AND d.party_id = ANY(${partyIds}::uuid[])
           AND d.invoice_date >= ${firstMonthStart}::date
           AND d.invoice_date <= ${today}::date
           AND NOT ${reversedSource('d', 'finance.purchase_document')}
+        ORDER BY d.invoice_date DESC, d.id DESC
         LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx),
     ]);
     for (const r of vouchers.rows) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
     for (const r of docs.rows) postedPartyAmounts.push({ partyId: r.party_id, period: r.period_ym, amount: r.amount });
   }
 
+  // Account-level voucher dedup excludes vouchers already matched by party_id above so one voucher cannot suppress two distinct templates.
   const expenseAccounts = [...new Set(templates.map((t) => t.expenseAccount))];
   const accountVouchers = await sql<{ expense_account: string; period_ym: string; amount: string }>`
     SELECT jl.account_code AS expense_account, pg_catalog.to_char(je.entry_date, 'YYYY-MM') AS period_ym, jl.debit::text AS amount
     FROM ludy_finance.journal_entry je
     INNER JOIN ludy_finance.journal_line jl
       ON jl.org_id = je.org_id AND jl.entry_id = je.id AND jl.legal_entity_id = je.legal_entity_id
+    INNER JOIN ludy_finance.cash_voucher v
+      ON v.org_id = je.org_id AND v.id = je.source_id AND v.legal_entity_id = je.legal_entity_id
     WHERE je.org_id = ${ctx.orgId}
       AND je.legal_entity_id = ${entity}
       AND je.source_type = ${VOUCHER_SOURCE}
       AND je.reverses_entry_id IS NULL
       AND je.entry_date >= ${firstMonthStart}::date
       AND je.entry_date <= ${today}::date
+      AND v.voucher_type IN ('cash_payment', 'bank_debit')
+      AND (v.party_id IS NULL OR NOT (v.party_id = ANY(${partyIds}::uuid[])))
       AND jl.account_code = ANY(${expenseAccounts}::text[])
       AND jl.debit > 0
       AND NOT EXISTS (
         SELECT 1 FROM ludy_finance.journal_entry r
         WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
       )
+    ORDER BY je.entry_date DESC, je.id DESC
     LIMIT ${DEDUP_ROWS_MAX}`.execute(ctx.trx);
 
   const postedAccountAmounts = accountVouchers.rows.map((r) => ({
@@ -229,9 +242,12 @@ async function loadRecurringDedupSignals(
   return { postedTemplatePeriods, postedPartyAmounts, postedAccountAmounts };
 }
 
-// Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and TK 3382..3386, zero dependency on ludy_hr, #10610).
+// Trailing 6-month payroll ledger rows from ludy_finance (TK 334 and regime-aware statutory insurance accounts, zero dependency on ludy_hr, #10610).
+// Under TT133, 3385 is unemployment insurance (BHTN) and 3386 is deposits received; under TT99/TT200, 3386 is BHTN and 3385 is equitization payables.
 async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: string): Promise<PayrollLedgerRow[]> {
   const lookback = addDays(today, -PAYROLL_LOOKBACK_DAYS);
+  const books = await booksOn(ctx, entity, today);
+  const unemploymentPrefix = books.regime === 'tt133' ? '3385%' : '3386%';
   const { rows } = await sql<{
     entry_date: string;
     is_cash_settlement: boolean;
@@ -245,8 +261,8 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
       BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS is_cash_settlement,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS wages_debit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS wages_net_credit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' OR jl.account_code LIKE '3385%' OR jl.account_code LIKE '3386%' THEN jl.debit ELSE 0 END), 0)::text AS insurance_debit,
-      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' OR jl.account_code LIKE '3385%' OR jl.account_code LIKE '3386%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS insurance_net_credit
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' OR jl.account_code LIKE ${unemploymentPrefix} THEN jl.debit ELSE 0 END), 0)::text AS insurance_debit,
+      COALESCE(SUM(CASE WHEN jl.account_code LIKE '3382%' OR jl.account_code LIKE '3383%' OR jl.account_code LIKE '3384%' OR jl.account_code LIKE ${unemploymentPrefix} THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS insurance_net_credit
     FROM ludy_finance.journal_entry je
     INNER JOIN ludy_finance.journal_line jl
       ON jl.org_id = je.org_id AND jl.entry_id = je.id AND jl.legal_entity_id = je.legal_entity_id
@@ -269,8 +285,7 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
             OR p.account_code LIKE '3382%'
             OR p.account_code LIKE '3383%'
             OR p.account_code LIKE '3384%'
-            OR p.account_code LIKE '3385%'
-            OR p.account_code LIKE '3386%'
+            OR p.account_code LIKE ${unemploymentPrefix}
           )
       )
     GROUP BY je.id, je.entry_date
@@ -473,7 +488,7 @@ export async function financeCashForecast(ctx: QueryContext, input: FinanceCashF
     loadPayrollLedgerRows(ctx, entity, today),
     taxMarkers(ctx, entity, today, vatKind, fctDerived.markers),
   ]);
-  const recurringDedup = await loadRecurringDedupSignals(ctx, entity, today, recurringTemplates, months);
+  const recurringDedup = await loadRecurringDedupSignals(ctx, entity, today, currency, recurringTemplates, months);
 
   return buildCashForecast({
     legalEntityId: entity,

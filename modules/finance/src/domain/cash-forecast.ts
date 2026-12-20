@@ -48,6 +48,9 @@ import { addDays, allocateReceivable, daysBetween, type OpenInvoice, type SaleIn
 import { clampDayToMonth } from './recurring-expenses.ts';
 import { vatPeriod } from './vat-return.ts';
 
+const ZERO = new Decimal(0);
+const sumOf = (values: readonly DecimalValue[]): DecimalValue => values.reduce((total, v) => total.plus(v), ZERO);
+
 export interface ApprovedPayment {
   // The purchase invoice it pays (one payment per invoice) and what it pays, a decimal string above zero.
   documentId: string;
@@ -258,11 +261,7 @@ export function projectRecurringExpenses(
       }
 
       const manualHit = manualOutflows.find(
-        (m) =>
-          !m.used &&
-          m.period === period &&
-          recurringCategoryMatchesEntered(tpl.category, m.category) &&
-          (m.amount.equals(amount) || m.date === dueDate),
+        (m) => !m.used && m.period === period && recurringCategoryMatchesEntered(tpl.category, m.category) && m.amount.equals(amount),
       );
       if (manualHit) {
         manualHit.used = true;
@@ -298,17 +297,17 @@ export interface PayrollBaseline {
   monthlyNetPay: string;
   monthlyStatutoryInsurance: string;
   monthlyTotal: string;
-  settledWagesPeriods: Set<string>;
-  settledInsurancePeriods: Set<string>;
+  settledWagesByPeriod: ReadonlyMap<string, string>;
+  settledInsuranceByPeriod: ReadonlyMap<string, string>;
 }
 
 /**
- * Derives the latest approved/posted monthly payroll cash outflow from ludy_finance ledger rows (TK 334 and TK 3382..3386).
+ * Derives the latest approved/posted monthly payroll cash outflow from ludy_finance ledger rows (TK 334 and regime-specific statutory insurance TK 3382/3383/3384 + 3385 for TT133 or 3386 for TT99).
  * Prefers cash-settled payroll entries (giving exact outflow and pay day); falls back to latest net accrual (Cr 334 - Dr 334, default end-of-month).
  */
 export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): PayrollBaseline {
-  const settledWagesPeriods = new Set<string>();
-  const settledInsurancePeriods = new Set<string>();
+  const settledWagesByPeriod = new Map<string, string>();
+  const settledInsuranceByPeriod = new Map<string, string>();
 
   interface MonthBucket {
     settledWages: DecimalValue;
@@ -349,8 +348,8 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): Payrol
   }
 
   for (const [period, b] of byMonth) {
-    if (b.settledWages.greaterThan(0)) settledWagesPeriods.add(period);
-    if (b.settledInsurance.greaterThan(0)) settledInsurancePeriods.add(period);
+    if (b.settledWages.greaterThan(0)) settledWagesByPeriod.set(period, canonical(b.settledWages));
+    if (b.settledInsurance.greaterThan(0)) settledInsuranceByPeriod.set(period, canonical(b.settledInsurance));
   }
 
   const periodsDesc = [...byMonth.keys()].sort((a, b) => b.localeCompare(a));
@@ -379,8 +378,8 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): Payrol
         monthlyNetPay: canonical(b.settledWages),
         monthlyStatutoryInsurance: canonical(insurance),
         monthlyTotal: canonical(total),
-        settledWagesPeriods,
-        settledInsurancePeriods,
+        settledWagesByPeriod,
+        settledInsuranceByPeriod,
       };
     }
   }
@@ -397,8 +396,8 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): Payrol
         monthlyNetPay: canonical(b.accruedWages),
         monthlyStatutoryInsurance: canonical(insurance),
         monthlyTotal: canonical(total),
-        settledWagesPeriods,
-        settledInsurancePeriods,
+        settledWagesByPeriod,
+        settledInsuranceByPeriod,
       };
     }
   }
@@ -409,14 +408,15 @@ export function derivePayrollBaseline(rows: readonly PayrollLedgerRow[]): Payrol
     monthlyNetPay: '0',
     monthlyStatutoryInsurance: '0',
     monthlyTotal: '0',
-    settledWagesPeriods,
-    settledInsurancePeriods,
+    settledWagesByPeriod,
+    settledInsuranceByPeriod,
   };
 }
 
 /**
  * Projects monthly payroll + statutory insurance outflows within [today, today + days], deduplicated against
- * already-paid current-month settlements, manual cash_forecast_item payroll/insurance entries, and active payroll_bhxh recurring templates.
+ * already-paid current-month settlements (subtracting partial advances rather than wiping the whole month),
+ * manual cash_forecast_item payroll/insurance entries, and active payroll_bhxh recurring templates.
  */
 export function projectPayrollEstimate(
   rows: readonly PayrollLedgerRow[],
@@ -424,6 +424,7 @@ export function projectPayrollEstimate(
   entered: readonly EnteredForecastItem[],
   recurringExpenses: readonly CashForecastRecurringExpense[],
   days: number = CASH_FORECAST_DAYS,
+  activeRecurringPayrollTemplates: readonly RecurringExpenseSchedule[] = [],
 ): CashForecastPayrollEstimate {
   const baseline = derivePayrollBaseline(rows);
   if (baseline.baselinePeriod === null || new Decimal(baseline.monthlyTotal).lessThanOrEqualTo(0)) {
@@ -457,6 +458,14 @@ export function projectPayrollEstimate(
   for (const r of recurringExpenses) {
     if (r.category === 'payroll_bhxh') recurringPayrollPeriods.add(r.period);
   }
+  // Also skip any period where an active payroll_bhxh template falls in the horizon (even if deduped by a manual item or posted voucher).
+  for (const tpl of activeRecurringPayrollTemplates) {
+    if (tpl.category !== 'payroll_bhxh' || new Decimal(tpl.amount).lessThanOrEqualTo(0)) continue;
+    for (const period of months) {
+      const dueDate = clampDayToMonth(period, tpl.dayOfMonth);
+      if (dueDate >= today && dueDate <= last) recurringPayrollPeriods.add(period);
+    }
+  }
 
   const baseNetPay = new Decimal(baseline.monthlyNetPay);
   const baseInsurance = new Decimal(baseline.monthlyStatutoryInsurance);
@@ -467,8 +476,10 @@ export function projectPayrollEstimate(
     if (dueDate < today || dueDate > last) continue;
     if (recurringPayrollPeriods.has(period)) continue;
 
-    const netPay = baseline.settledWagesPeriods.has(period) || manualPayrollPeriods.has(period) ? ZERO : baseNetPay;
-    const insurance = baseline.settledInsurancePeriods.has(period) || manualInsurancePeriods.has(period) ? ZERO : baseInsurance;
+    const settledWages = new Decimal(baseline.settledWagesByPeriod.get(period) ?? '0');
+    const settledInsurance = new Decimal(baseline.settledInsuranceByPeriod.get(period) ?? '0');
+    const netPay = manualPayrollPeriods.has(period) ? ZERO : Decimal.max(ZERO, baseNetPay.minus(settledWages));
+    const insurance = manualInsurancePeriods.has(period) ? ZERO : Decimal.max(ZERO, baseInsurance.minus(settledInsurance));
     const total = netPay.plus(insurance);
     if (total.lessThanOrEqualTo(0)) continue;
 
@@ -637,9 +648,6 @@ export interface CashForecastInput {
   truncated: boolean;
 }
 
-const ZERO = new Decimal(0);
-const sumOf = (values: readonly DecimalValue[]): DecimalValue => values.reduce((total, v) => total.plus(v), ZERO);
-
 // The day index of a date from day 0: below 0 is before today, above CASH_FORECAST_DAYS is past the horizon.
 const indexOf = (today: string, date: string): number => daysBetween(today, date);
 
@@ -712,6 +720,7 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
     input.entered,
     recurringExpenses,
     CASH_FORECAST_DAYS,
+    input.recurringTemplates ?? [],
   );
   for (const occ of payrollEstimate.occurrences) {
     items.push({ kind: 'payroll_estimate', date: occ.dueDate, amount: occ.totalAmount, estimated: true });

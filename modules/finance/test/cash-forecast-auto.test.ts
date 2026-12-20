@@ -108,6 +108,21 @@ describe('projectRecurringExpenses (#10610)', () => {
     ]);
   });
 
+  it('does not deduplicate a recurring template against an unrelated manual item of a different amount on the same date', () => {
+    const unrelatedManual: EnteredForecastItem = {
+      category: 'other',
+      direction: 'out',
+      amount: '999000',
+      firstDate: '2026-10-31',
+      recurrence: 'once',
+      endDate: null,
+    };
+    const out = projectRecurringExpenses([saasTpl], TODAY, [unrelatedManual], undefined, 30);
+    expect(out).toHaveLength(1);
+    expect(out[0]?.dueDate).toBe('2026-10-31');
+    expect(out[0]?.amount).toBe('2500000');
+  });
+
   it('consumes each posted voucher once when two templates share the same account and amount', () => {
     const dupA: RecurringExpenseSchedule = { ...saasTpl, id: '0192f0aa-0001-7222-8333-944445555001', dayOfMonth: 12 };
     const dupB: RecurringExpenseSchedule = { ...saasTpl, id: '0192f0aa-0002-7222-8333-944445555002', dayOfMonth: 12 };
@@ -231,6 +246,62 @@ describe('derivePayrollBaseline & projectPayrollEstimate (#10610)', () => {
       { period: '2026-11', dueDate: '2026-11-08', netPayAmount: '0', statutoryInsuranceAmount: '11500000', totalAmount: '11500000', source: 'payroll_estimate' },
       { period: '2027-01', dueDate: '2027-01-08', netPayAmount: '45000000', statutoryInsuranceAmount: '11500000', totalAmount: '56500000', source: 'payroll_estimate' },
     ]);
+  });
+
+  it('subtracts partial current-month wage/insurance settlements rather than wiping out the whole month', () => {
+    const rows: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-09-25',
+        isCashSettlement: true,
+        wagesDebit: '45000000',
+        wagesNetCredit: '-45000000',
+        insuranceDebit: '11500000',
+        insuranceNetCredit: '-11500000',
+      },
+      // Partial advance in 2026-10 (note: baseline stays 2026-10 if 2026-10 has settledWages; test accrual baseline with partial settlement).
+    ];
+    // Accrual in 2026-09 (45M net + 11.5M insurance), partial insurance settled in 2026-10 (4M of 11.5M).
+    const accrualWithPartial: PayrollLedgerRow[] = [
+      {
+        entryDate: '2026-09-30',
+        isCashSettlement: false,
+        wagesDebit: '0',
+        wagesNetCredit: '45000000',
+        insuranceDebit: '0',
+        insuranceNetCredit: '11500000',
+      },
+      {
+        entryDate: '2026-10-05',
+        isCashSettlement: true,
+        wagesDebit: '0',
+        wagesNetCredit: '0',
+        insuranceDebit: '4000000',
+        insuranceNetCredit: '-4000000',
+      },
+    ];
+    const est = projectPayrollEstimate(accrualWithPartial, TODAY, [], [], 30);
+    expect(est.occurrences).toEqual([
+      { period: '2026-10', dueDate: '2026-10-31', netPayAmount: '45000000', statutoryInsuranceAmount: '7500000', totalAmount: '52500000', source: 'payroll_estimate' },
+    ]);
+    // Verify active payroll_bhxh template deduped by a manual item still suppresses payroll_estimate for that period.
+    const manualPayroll: EnteredForecastItem = {
+      category: 'payroll',
+      direction: 'out',
+      amount: '56500000',
+      firstDate: '2026-10-25',
+      recurrence: 'once',
+      endDate: null,
+    };
+    const activePayrollTpl: RecurringExpenseSchedule = {
+      id: TPL_PAYROLL,
+      category: 'payroll_bhxh',
+      amount: '56500000',
+      partyId: null,
+      expenseAccount: '334',
+      dayOfMonth: 25,
+    };
+    const estWithDedupedTpl = projectPayrollEstimate(rows, TODAY, [manualPayroll], [], 30, [activePayrollTpl]);
+    expect(estWithDedupedTpl.occurrences).toEqual([]);
   });
 });
 

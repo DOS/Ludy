@@ -63,7 +63,7 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
       async (c) =>
         (
           await c.query<{ id: string }>(
-            "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 2', 'enterprise', $2) RETURNING id",
+            "INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by) VALUES ($1, 'Chi nhánh 2', 'branch', $2) RETURNING id",
             [o.orgId, o.owner],
           )
         ).rows[0]?.id as string,
@@ -150,16 +150,15 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
-    await setRolePasswords(adminUrl, { app: 'app_pw', worker: 'worker_pw' });
+    await setRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' });
     const appUrl = new URL(adminUrl);
     appUrl.username = 'ludy_app';
-    appUrl.password = 'app_pw';
-    pool = createPool(appUrl.toString());
+    appUrl.password = 'test-app-pw';
+    pool = createPool({ connectionString: appUrl.toString(), max: 4 });
     db = createDb(pool);
-    rt = new Runtime(db, {
-      manifests: TEST_MANIFESTS,
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries, ...financeQueries],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
   }, 120_000);
 
@@ -219,22 +218,36 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
       active: false,
     });
 
-    // Seed an already-posted purchase document for the landlord in 2026-10 (deduplicates Oct rent).
+    // Seed an already-posted purchase document (with balanced journal entry) for the landlord in 2026-10 (deduplicates Oct rent).
     const docId = randomUUID();
-    await admin((c) =>
-      c.query(
+    const docEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
         `INSERT INTO ludy_finance.purchase_document
           (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
          VALUES ($1, $2, $3, 'C26TAA', 'P-001', '2026-10-05', 'VND', '15000000', '0', '15000000', 'purchase', $4)`,
         [o.orgId, docId, partyId, o.entity],
-      ),
-    );
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-05', 'Hóa đơn thuê văn phòng tháng 10', 'finance.purchase_document', $3, $4)`,
+        [o.orgId, docEntryId, docId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', '15000000', 0, NULL, $4), ($1, $2, 2, '331', 0, '15000000', $3, $4)`,
+        [o.orgId, docEntryId, partyId, o.entity],
+      );
+      await syncPeriodBalanceDelta(c, o.orgId, docEntryId);
+      await c.query('COMMIT');
+    });
 
     // Seed a manual cash_forecast_item for Nov payroll (deduplicates Nov net pay, leaves Nov insurance).
     await rt.execute(
       'finance.cash_forecast_item_set',
       { label: 'Lương tháng 11', category: 'payroll', direction: 'out', amount: '32000000', firstDate: '2026-11-25', recurrence: 'once' },
-      { actor: asUser(o.owner), orgId: o.orgId },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
     );
 
     const f = await forecast(o);
@@ -298,7 +311,7 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
     await seedRecurringTemplate(orgB, orgB.entity, { label: 'Thuê Org B', category: 'rent', amount: '12000000', dayOfMonth: 14 });
     await seedPayrollPayment(orgB, orgB.entity, '2026-09-20', '80000000', '20000000');
 
-    const fA1 = await forecast(orgA, { legalEntityId: orgA.entity });
+    const fA1 = await forecast(orgA, { legalEntityId: orgA.entity, includeTaxEstimates: false });
     expect(fA1.openingCash).toBe('20000000');
     expect(fA1.recurringExpenses).toEqual([]);
     expect(fA1.payrollEstimate?.monthlyTotal).toBe('35000000');
@@ -315,9 +328,38 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
     });
 
     // Org A Entity 2 has its own recurring template and zero payroll from Entity 1.
-    const fA2 = await forecast(orgA, { legalEntityId: entityA2 });
+    const fA2 = await forecast(orgA, { legalEntityId: entityA2, includeTaxEstimates: false });
     expect(fA2.recurringExpenses?.length).toBe(3);
     expect(fA2.payrollEstimate?.baselinePeriod).toBeNull();
     expect(fA2.payrollEstimate?.occurrences).toEqual([]);
+  });
+
+  it('ignores TK 3386 deposit entries on a TT133 entity when deriving statutory insurance', async () => {
+    const o = await setupOrg();
+    await seedOpeningCash(o, o.entity, '2026-09-01', '100000000');
+    // Seed a TT133 deposit refund (Dr 3386 / Cr 112) alongside a 334 wage payment (no 3383/3384/3385 insurance).
+    const depEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-09-25', 'Hoàn trả tiền ký quỹ', 'finance.cash_voucher', $2, $3)`,
+        [o.orgId, depEntryId, o.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '3386', '12000000', 0, $3), ($1, $2, 2, '112', 0, '12000000', $3)`,
+        [o.orgId, depEntryId, o.entity],
+      );
+      await syncPeriodBalanceDelta(c, o.orgId, depEntryId);
+      await c.query('COMMIT');
+    });
+    await seedPayrollPayment(o, o.entity, '2026-09-25', '25000000', '0');
+
+    const f = await forecast(o, { includeTaxEstimates: false });
+    expect(f.payrollEstimate?.monthlyNetPay).toBe('25000000');
+    // Under TT133, 3386 is deposits received (NOT BHTN), so monthlyStatutoryInsurance must stay 0.
+    expect(f.payrollEstimate?.monthlyStatutoryInsurance).toBe('0');
+    expect(f.payrollEstimate?.monthlyTotal).toBe('25000000');
   });
 });
