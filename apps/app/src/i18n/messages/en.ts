@@ -21440,6 +21440,7 @@ export const en = {
       import: 'CSV Import',
       templates: 'Templates',
       messages: 'Message log',
+      api: 'Email API',
       domains: 'Sender domains',
     },
     contacts: {
@@ -41484,6 +41485,9 @@ export const en = {
       },
     },
     email: {
+      api_usage: {
+        overview: 'Read External Email API usage overview and masked delivery logs',
+      },
       audience: {
         create: 'Create an email audience list or segment',
         get: 'Read an email audience and eligible recipients',

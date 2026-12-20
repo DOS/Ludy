@@ -70,6 +70,10 @@ interface ApiMessageRow {
 
 const toIso = (value: Date | string): string => (value instanceof Date ? value.toISOString() : new Date(value).toISOString());
 
+// Matches PostgreSQL's UTC day used by ludy_email.api_daily_usage_today() without wall-clock toISOString().slice(0, 10).
+const formatUtcDate = (value: Date): string =>
+  `${value.getUTCFullYear()}-${String(value.getUTCMonth() + 1).padStart(2, '0')}-${String(value.getUTCDate()).padStart(2, '0')}`;
+
 export const emailApiUsageOverview = defineQuery({
   name: 'email.api_usage.overview',
   input: zEmailApiUsageOverviewInput,
@@ -81,7 +85,7 @@ export const emailApiUsageOverview = defineQuery({
         pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS utc_day
     `.execute(ctx.trx);
     const todaySentCount = Math.max(0, Number(todayRows[0]?.cnt ?? 0));
-    const utcDay = todayRows[0]?.utc_day ?? new Date().toISOString().slice(0, 10);
+    const utcDay = todayRows[0]?.utc_day ?? formatUtcDate(new Date());
 
     const setting = await ctx.trx
       .selectFrom('ludy_email.marketing_setting')

@@ -21461,6 +21461,7 @@ export const vi = {
       import: 'Nhập CSV',
       templates: 'Mẫu email',
       messages: 'Nhật ký gửi thư',
+      api: 'Email API',
       domains: 'Tên miền gửi thư',
     },
     contacts: {
@@ -41508,6 +41509,9 @@ export const vi = {
       },
     },
     email: {
+      api_usage: {
+        overview: 'Xem tổng quan sử dụng và nhật ký External Email API',
+      },
       audience: {
         create: 'Tạo danh sách tĩnh hoặc phân khúc người nhận email',
         get: 'Xem chi tiết tệp người nhận và danh sách hợp lệ',
