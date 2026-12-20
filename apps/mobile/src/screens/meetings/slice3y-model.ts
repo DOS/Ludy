@@ -41,10 +41,65 @@ const CONTROL_CHECK_RE = new RegExp(
 );
 const UUID_PATTERN_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/i;
 const NAME_PLACEHOLDER_RE = /\{\{\s*name\s*\}\}/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function resolveExpectedMeetingId(rawMeetingId: unknown, expectedMeetingId: string): string | null {
+  const expected =
+    typeof expectedMeetingId === 'string' ? expectedMeetingId.trim().toLowerCase() : '';
+  if (!isValidUuid(expected)) return null;
+  if (rawMeetingId === undefined || rawMeetingId === null) return expected;
+  if (typeof rawMeetingId !== 'string') return null;
+  const trimmed = rawMeetingId.trim();
+  if (trimmed === '') return expected;
+  if (!isValidUuid(trimmed)) return null;
+  if (trimmed.toLowerCase() !== expected) return null;
+  return expected;
+}
+
+function parseCalendarYmd(raw: string): { year: string; month: string; day: string } | null {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  const match = ISO_DAY_RE.exec(trimmed);
+  if (!match?.[1] || !match[2] || !match[3]) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const time = Date.UTC(year, month - 1, day);
+  if (!Number.isFinite(time)) return null;
+  const probe = new Date(time);
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year: match[1], month: match[2], day: match[3] };
+}
+
+function sanitizeIsoTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string' || CONTROL_CHECK_RE.test(value)) return null;
+  const trimmed = value.trim();
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match?.[1] || !match[2] || !match[3] || !match[4]) return null;
+  if (parseCalendarYmd(match[1]) === null) return null;
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  const second = Number(match[4]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  if (match[7] !== undefined) {
+    const offsetHour = Number(match[7]);
+    const offsetMinute = match[8] !== undefined ? Number(match[8]) : 0;
+    if (offsetHour > 23 || offsetMinute > 59) return null;
+  }
+  if (!Number.isFinite(Date.parse(trimmed))) return null;
+  return trimmed;
 }
 
 function cleanOneLine(raw: string): string {
@@ -132,36 +187,30 @@ export function canViewOverdueReminderCard(input: {
  * Formats an ISO calendar day ("2026-12-31") as "31/12/2026", or returns null for invalid dates.
  */
 export function formatReminderDay(dueOn: string): string | null {
-  const match = ISO_DAY_RE.exec(dueOn);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const probe = new Date(Date.UTC(year, month - 1, day));
-  if (
-    probe.getUTCFullYear() !== year ||
-    probe.getUTCMonth() !== month - 1 ||
-    probe.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  return `${match[3]}/${match[2]}/${match[1]}`;
+  const parsed = parseCalendarYmd(dueOn);
+  if (parsed === null) return null;
+  return `${parsed.day}/${parsed.month}/${parsed.year}`;
 }
 
 /**
  * Whole days elapsed since the due day began in Vietnam time (UTC+7); clamped to >= 0.
  */
 export function computeDaysOverdue(dueOn: string, now: Date = new Date()): number {
-  if (formatReminderDay(dueOn) === null) return 0;
-  const dueMs = Date.parse(`${dueOn}T00:00:00+07:00`);
-  if (Number.isNaN(dueMs)) return 0;
-  return Math.max(0, Math.floor((now.getTime() - dueMs) / 86_400_000));
+  const parsed = parseCalendarYmd(dueOn);
+  if (parsed === null) return 0;
+  if (!(now instanceof Date)) return 0;
+  const nowMs = now.getTime();
+  if (!Number.isFinite(nowMs)) return 0;
+  const dueMs = Date.parse(`${parsed.year}-${parsed.month}-${parsed.day}T00:00:00+07:00`);
+  if (!Number.isFinite(dueMs)) return 0;
+  return Math.max(0, Math.floor((nowMs - dueMs) / 86_400_000));
 }
 
 /**
  * Maps overdue day count into the coarse lateness bucket sent to Vy wording (`days` | `week` | `weeks`).
  */
 export function reminderLateOf(daysOverdue: number): ReminderLate {
+  if (!Number.isFinite(daysOverdue)) return 'days';
   return daysOverdue <= 3 ? 'days' : daysOverdue <= 10 ? 'week' : 'weeks';
 }
 
@@ -178,7 +227,10 @@ export function buildMeetingReminderDraft(input: {
   labels: MeetingReminderLabels;
   max?: number;
 }): MeetingReminderDraft {
-  const max = input.max ?? REMINDER_MAX_CHARS;
+  const max =
+    typeof input.max === 'number' && Number.isFinite(input.max) && input.max > 0
+      ? input.max
+      : REMINDER_MAX_CHARS;
   const title = cleanReminderLine(input.title);
   const day = formatReminderDay(input.dueOn);
   if (title === '' || day === null) return EMPTY_REMINDER_DRAFT;
@@ -191,11 +243,12 @@ export function buildMeetingReminderDraft(input: {
   const text = [greeting, line, closing].filter((block) => block !== '').join('\n\n');
   if (NAME_PLACEHOLDER_RE.test(text)) return EMPTY_REMINDER_DRAFT;
 
+  const length = Array.from(text).length;
   return {
     text,
     ok: true,
-    length: text.length,
-    fits: text.length <= max,
+    length,
+    fits: length <= max,
   };
 }
 
@@ -221,9 +274,8 @@ export function sanitizeOverdueItems(
   expectedMeetingId: string,
 ): ReminderOverdueItems | null {
   if (!isRecord(raw)) return null;
-  const rawMeetingId = typeof raw.meetingId === 'string' ? raw.meetingId.trim() : '';
-  const meetingId = isValidUuid(rawMeetingId) ? rawMeetingId.toLowerCase() : expectedMeetingId.toLowerCase();
-  if (!isValidUuid(meetingId)) return null;
+  const meetingId = resolveExpectedMeetingId(raw.meetingId, expectedMeetingId);
+  if (meetingId === null) return null;
   if (!Array.isArray(raw.items)) return null;
 
   const items: ReminderOverdueItem[] = [];
@@ -341,9 +393,8 @@ export function sanitizeSpeakingStyle(
   expectedMeetingId: string,
 ): SpeakingStyle | null {
   if (!isRecord(raw)) return null;
-  const rawMeetingId = typeof raw.meetingId === 'string' ? raw.meetingId.trim() : '';
-  const meetingId = isValidUuid(rawMeetingId) ? rawMeetingId.toLowerCase() : expectedMeetingId.toLowerCase();
-  if (!isValidUuid(meetingId)) return null;
+  const meetingId = resolveExpectedMeetingId(raw.meetingId, expectedMeetingId);
+  if (meetingId === null) return null;
   if (raw.stage !== 'draft' && raw.stage !== 'published') return null;
   if (!Array.isArray(raw.speakers)) return null;
 
@@ -406,38 +457,76 @@ export function sanitizeSpeakingStyle(
   };
 }
 
+function finiteNonNegOrSentinel(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : -1;
+}
+
+function compareDesc(a: number, b: number): number {
+  if (b === a) return 0;
+  return b > a ? 1 : -1;
+}
+
 export function sortSpeakingStyleSpeakers(
   speakers: readonly SpeakerStyle[],
   sortBy: SpeakingStyleSort,
 ): SpeakerStyle[] {
-  const copy = [...speakers];
-  copy.sort((a, b) => {
+  const indexed = speakers.map((style, index) => ({ style, index }));
+  indexed.sort((left, right) => {
+    const a = left.style;
+    const b = right.style;
     if (sortBy === 'wpm') {
-      const aWpm = a.wordsPerMinute ?? -1;
-      const bWpm = b.wordsPerMinute ?? -1;
-      if (bWpm !== aWpm) return bWpm - aWpm;
+      const diff = compareDesc(
+        finiteNonNegOrSentinel(a.wordsPerMinute),
+        finiteNonNegOrSentinel(b.wordsPerMinute),
+      );
+      if (diff !== 0) return diff;
     } else if (sortBy === 'fillers') {
-      if (b.fillerShare !== a.fillerShare) return b.fillerShare - a.fillerShare;
-      if (b.fillerWords !== a.fillerWords) return b.fillerWords - a.fillerWords;
+      const shareDiff = compareDesc(
+        finiteNonNegOrSentinel(a.fillerShare),
+        finiteNonNegOrSentinel(b.fillerShare),
+      );
+      if (shareDiff !== 0) return shareDiff;
+      const countDiff = compareDesc(
+        finiteNonNegOrSentinel(a.fillerWords),
+        finiteNonNegOrSentinel(b.fillerWords),
+      );
+      if (countDiff !== 0) return countDiff;
     } else if (sortBy === 'stretch') {
-      if (b.longestStretchSeconds !== a.longestStretchSeconds) {
-        return b.longestStretchSeconds - a.longestStretchSeconds;
-      }
+      const stretchDiff = compareDesc(
+        finiteNonNegOrSentinel(a.longestStretchSeconds),
+        finiteNonNegOrSentinel(b.longestStretchSeconds),
+      );
+      if (stretchDiff !== 0) return stretchDiff;
     }
-    if (b.seconds !== a.seconds) return b.seconds - a.seconds;
-    return a.speaker.localeCompare(b.speaker);
+    const secondsDiff = compareDesc(
+      finiteNonNegOrSentinel(a.seconds),
+      finiteNonNegOrSentinel(b.seconds),
+    );
+    if (secondsDiff !== 0) return secondsDiff;
+    const aSpeaker = typeof a.speaker === 'string' ? a.speaker : '';
+    const bSpeaker = typeof b.speaker === 'string' ? b.speaker : '';
+    const nameDiff = aSpeaker.localeCompare(bSpeaker, 'vi');
+    if (nameDiff !== 0) return nameDiff;
+    return left.index - right.index;
   });
-  return copy;
+  return indexed.map((entry) => entry.style);
+}
+
+function finitePosSeconds(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 export function attachSpeakerTalkShares(
   speakers: readonly SpeakerStyle[],
 ): SpeakerStyleWithShare[] {
-  const totalSeconds = speakers.reduce((sum, s) => sum + (s.seconds > 0 ? s.seconds : 0), 0);
-  return speakers.map((style) => ({
-    style,
-    talkShare: totalSeconds > 0 ? Math.min(1, Math.max(0, style.seconds / totalSeconds)) : 0,
-  }));
+  const totalSeconds = speakers.reduce((sum, s) => sum + finitePosSeconds(s.seconds), 0);
+  const hasValidTotal = Number.isFinite(totalSeconds) && totalSeconds > 0;
+  return speakers.map((style) => {
+    const secs = finitePosSeconds(style.seconds);
+    const ratio = hasValidTotal && secs > 0 ? secs / totalSeconds : 0;
+    const talkShare = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
+    return { style, talkShare };
+  });
 }
 
 export function formatSpeakingClock(seconds: number): string {
@@ -477,7 +566,8 @@ export function formatSpeakingStylePlainText(input: {
   const sorted = sortSpeakingStyleSpeakers(input.style.speakers, input.sortBy ?? 'talkTime');
   const withShares = attachSpeakerTalkShares(sorted);
   const isVi = input.locale === 'vi';
-  const cleanTitle = stripRawUuids(cleanOneLine(input.meetingTitle));
+  const cleanTitle =
+    typeof input.meetingTitle === 'string' ? cleanOneLine(stripRawUuids(input.meetingTitle)) : '';
   const heading = isVi ? 'Nhịp nói & phân bổ thời lượng' : 'Talk time & speaking pace';
   const stageLabel =
     input.style.stage === 'draft'
@@ -490,23 +580,34 @@ export function formatSpeakingStylePlainText(input: {
 
   const lines: string[] = [cleanTitle ? `${heading}: ${cleanTitle} (${stageLabel})` : `${heading} (${stageLabel})`];
   for (const { style, talkShare } of withShares) {
-    const name = stripRawUuids(style.speaker) || (isVi ? 'Người nói' : 'Speaker');
+    const name =
+      (typeof style.speaker === 'string' ? cleanOneLine(stripRawUuids(style.speaker)) : '') ||
+      (isVi ? 'Người nói' : 'Speaker');
     const talkTime = `${formatSpeakingClock(style.seconds)} (${formatSpeakingPercent(talkShare, input.locale)})`;
+    const validWpm = clampNonNegInt(style.wordsPerMinute);
     const pace =
-      style.wordsPerMinute === null
+      validWpm === null
         ? isVi
           ? 'chưa đủ thời lượng'
           : 'not enough talk time'
         : isVi
-          ? `${style.wordsPerMinute} từ/phút`
-          : `${style.wordsPerMinute} wpm`;
+          ? `${validWpm} từ/phút`
+          : `${validWpm} wpm`;
+    const safeFillerWords = clampNonNegInt(style.fillerWords) ?? 0;
     const fillers = isVi
-      ? `${style.fillerWords} từ đệm (${formatSpeakingPercent(style.fillerShare, input.locale)})`
-      : `${style.fillerWords} fillers (${formatSpeakingPercent(style.fillerShare, input.locale)})`;
-    const topPart =
-      style.fillerTop.length > 0
-        ? ` [${style.fillerTop.map((f) => `${stripRawUuids(f.word)} x${f.count}`).join(', ')}]`
-        : '';
+      ? `${safeFillerWords} từ đệm (${formatSpeakingPercent(style.fillerShare, input.locale)})`
+      : `${safeFillerWords} fillers (${formatSpeakingPercent(style.fillerShare, input.locale)})`;
+    const safeTopEntries: string[] = [];
+    if (Array.isArray(style.fillerTop)) {
+      for (const f of style.fillerTop) {
+        if (!isRecord(f)) continue;
+        const word = typeof f.word === 'string' ? cleanOneLine(stripRawUuids(f.word)) : '';
+        const count = clampNonNegInt(f.count);
+        if (word === '' || count === null || count < 1) continue;
+        safeTopEntries.push(`${word} x${count}`);
+      }
+    }
+    const topPart = safeTopEntries.length > 0 ? ` [${safeTopEntries.join(', ')}]` : '';
     const stretch = isVi
       ? `đoạn dài nhất ${formatSpeakingClock(style.longestStretchSeconds)}`
       : `longest stretch ${formatSpeakingClock(style.longestStretchSeconds)}`;
@@ -595,7 +696,7 @@ export function glossaryTermProblem(term: string): Exclude<GlossaryTermProblemCo
   if (!/\p{L}/u.test(term)) return 'no-letter';
   const folded = term.normalize('NFKC');
   if (folded.includes('@') || /:\/\/|www\./i.test(folded)) return 'contact-or-url';
-  if ((term.match(/\p{Nd}/gu) ?? []).length > GLOSSARY_TERM_DIGITS_MAX) return 'too-many-digits';
+  if ((folded.match(/\p{Nd}/gu) ?? []).length > GLOSSARY_TERM_DIGITS_MAX) return 'too-many-digits';
   return null;
 }
 
@@ -610,9 +711,12 @@ export function validateGlossaryTermInput(
     return { ok: false, problem };
   }
   const lowered = cleaned.toLowerCase();
-  const excluded = excludeTermId ? excludeTermId.toLowerCase() : null;
+  const excludedTrimmed = typeof excludeTermId === 'string' ? excludeTermId.trim().toLowerCase() : '';
+  const excluded = excludedTrimmed !== '' ? excludedTrimmed : null;
   const duplicate = existingTerms.some(
-    (entry) => entry.term.toLowerCase() === lowered && entry.id.toLowerCase() !== excluded,
+    (entry) =>
+      cleanGlossaryTermText(entry.term).toLowerCase() === lowered &&
+      entry.id.trim().toLowerCase() !== excluded,
   );
   if (duplicate) {
     return { ok: false, problem: 'duplicate' };
@@ -660,9 +764,11 @@ export function sanitizeGlossaryTerms(raw: unknown): GlossaryTerms | null {
     if (!isRecord(entry)) continue;
     const id = typeof entry.id === 'string' ? entry.id.trim().toLowerCase() : '';
     const term = typeof entry.term === 'string' ? cleanGlossaryTermText(entry.term) : '';
-    const createdAt = typeof entry.createdAt === 'string' ? entry.createdAt : '';
-    const updatedAt = typeof entry.updatedAt === 'string' ? entry.updatedAt : '';
-    if (!isValidUuid(id) || seen.has(id) || term === '' || !createdAt || !updatedAt) continue;
+    const createdAt = sanitizeIsoTimestamp(entry.createdAt);
+    const updatedAt = sanitizeIsoTimestamp(entry.updatedAt);
+    if (!isValidUuid(id) || seen.has(id) || term === '' || createdAt === null || updatedAt === null) {
+      continue;
+    }
     seen.add(id);
     terms.push({ id, term, createdAt, updatedAt });
   }
@@ -682,7 +788,7 @@ export function filterGlossaryTerms(
 ): GlossaryTermView[] {
   const needle = cleanOneLine(query).toLowerCase();
   if (needle === '') return [...terms];
-  return terms.filter((entry) => entry.term.toLowerCase().includes(needle));
+  return terms.filter((entry) => cleanGlossaryTermText(entry.term).toLowerCase().includes(needle));
 }
 
 export function buildMinutesLinkSwitchSetPayload(enabled: boolean): { enabled: boolean } {
@@ -703,9 +809,15 @@ export function sanitizeOrgMinutesLinks(raw: unknown): OrgMinutesLinkList | null
     if (!isRecord(entry)) continue;
     const id = typeof entry.id === 'string' ? entry.id.trim().toLowerCase() : '';
     const meetingId = typeof entry.meetingId === 'string' ? entry.meetingId.trim().toLowerCase() : '';
-    const createdAt = typeof entry.createdAt === 'string' ? entry.createdAt : '';
-    const expiresAt = typeof entry.expiresAt === 'string' ? entry.expiresAt : '';
-    if (!isValidUuid(id) || !isValidUuid(meetingId) || seen.has(id) || !createdAt || !expiresAt) {
+    const createdAt = sanitizeIsoTimestamp(entry.createdAt);
+    const expiresAt = sanitizeIsoTimestamp(entry.expiresAt);
+    if (
+      !isValidUuid(id) ||
+      !isValidUuid(meetingId) ||
+      seen.has(id) ||
+      createdAt === null ||
+      expiresAt === null
+    ) {
       continue;
     }
     seen.add(id);
@@ -715,13 +827,11 @@ export function sanitizeOrgMinutesLinks(raw: unknown): OrgMinutesLinkList | null
         ? cleanOneLine(entry.meetingTitle)
         : null;
     const meetingTitle = rawTitle && rawTitle.length > 0 ? rawTitle : null;
-    const rawCreator = typeof entry.createdByName === 'string' ? cleanOneLine(entry.createdByName) : '';
+    const rawCreator =
+      typeof entry.createdByName === 'string' ? cleanOneLine(stripRawUuids(entry.createdByName)) : '';
     const createdByName = rawCreator.length > 0 ? rawCreator : null;
     const rawViews = canOpenMeeting ? clampNonNegInt(entry.views) : null;
-    const firstViewedAt =
-      canOpenMeeting && typeof entry.firstViewedAt === 'string' && entry.firstViewedAt.length > 0
-        ? entry.firstViewedAt
-        : null;
+    const firstViewedAt = canOpenMeeting ? sanitizeIsoTimestamp(entry.firstViewedAt) : null;
     items.push({
       id,
       meetingId,

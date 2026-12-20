@@ -64,6 +64,8 @@ import {
   summarizeOrgMinutesLinks,
   validateGlossaryTermInput,
   type ReminderOverdueItems,
+  type SpeakerStyle,
+  type SpeakingStyle,
 } from '../src/screens/meetings/slice3y-model.ts';
 import { SERVER } from './helpers.ts';
 
@@ -1840,5 +1842,478 @@ describe('Slice 3y: OverdueReminderCard behavioral hardening (#10188)', () => {
     expect(retryWhenIdle?.props['disabled']).toBe(false);
     pressElement(retryWhenIdle);
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Slice 3y: slice3y-model hardening (#10640)', () => {
+  it('1. fails closed on cross-meeting ID bleed and invalid expectedMeetingId in sanitizeOverdueItems and sanitizeSpeakingStyle', () => {
+    const overduePayload = {
+      meetingId: MEETING_2,
+      items: [{ itemId: ITEM_1, title: 'Chốt hợp đồng', dueOn: '2026-12-01' }],
+    };
+    // Foreign meetingId must return null instead of silently accepting foreign meeting data
+    expect(sanitizeOverdueItems(overduePayload, MEETING_1)).toBeNull();
+    // Invalid expectedMeetingId must return null even when raw.meetingId is a valid UUID
+    expect(sanitizeOverdueItems({ meetingId: MEETING_1, items: [] }, 'not-a-uuid')).toBeNull();
+    // Malformed non-empty raw.meetingId must fail closed
+    expect(sanitizeOverdueItems({ meetingId: 'not-a-uuid', items: [] }, MEETING_1)).toBeNull();
+    // Missing raw.meetingId falls back to validated expectedMeetingId
+    expect(sanitizeOverdueItems({ items: [] }, ` ${MEETING_1.toUpperCase()} `)).toEqual({
+      meetingId: MEETING_1,
+      items: [],
+    });
+    // Matching case-insensitive UUID succeeds
+    expect(
+      sanitizeOverdueItems(
+        { meetingId: ` ${MEETING_1.toUpperCase()} `, items: [] },
+        MEETING_1,
+      ),
+    ).toEqual({ meetingId: MEETING_1, items: [] });
+
+    const stylePayload = {
+      meetingId: MEETING_2,
+      stage: 'published' as const,
+      speakers: [
+        {
+          speaker: 'Minh An',
+          seconds: 60,
+          words: 120,
+          wordsPerMinute: 120,
+          fillerWords: 1,
+          fillerShare: 0.01,
+          fillerTop: [{ word: 'à', count: 1 }],
+          longestStretchSeconds: 20,
+        },
+      ],
+    };
+    expect(sanitizeSpeakingStyle(stylePayload, MEETING_1)).toBeNull();
+    expect(
+      sanitizeSpeakingStyle({ ...stylePayload, meetingId: MEETING_1 }, 'bad-id'),
+    ).toBeNull();
+    expect(
+      sanitizeSpeakingStyle({ ...stylePayload, meetingId: 'bad-id' }, MEETING_1),
+    ).toBeNull();
+    expect(
+      sanitizeSpeakingStyle(
+        { stage: 'draft', speakers: [] },
+        ` ${MEETING_1.toUpperCase()} `,
+      ),
+    ).toEqual({
+      meetingId: MEETING_1,
+      stage: 'draft',
+      speakers: [],
+    });
+  });
+
+  it('2. trims dueOn in formatReminderDay and guards invalid Date and non-finite days in computeDaysOverdue and reminderLateOf', () => {
+    expect(formatReminderDay('  2026-12-31  ')).toBe('31/12/2026');
+    expect(formatReminderDay('0050-01-01')).toBeNull();
+    expect(formatReminderDay('2026-02-29')).toBeNull();
+
+    const validNow = new Date('2026-12-18T12:00:00+07:00');
+    expect(computeDaysOverdue('  2026-12-16  ', validNow)).toBe(2);
+    expect(computeDaysOverdue('2026-12-16', new Date('invalid'))).toBe(0);
+    expect(Number.isNaN(computeDaysOverdue('2026-12-16', new Date('invalid')))).toBe(false);
+
+    expect(reminderLateOf(Number.NaN)).toBe('days');
+    expect(reminderLateOf(Number.POSITIVE_INFINITY)).toBe('days');
+    expect(reminderLateOf(Number.NEGATIVE_INFINITY)).toBe('days');
+    expect(reminderLateOf(-5)).toBe('days');
+    expect(reminderLateOf(3)).toBe('days');
+    expect(reminderLateOf(4)).toBe('week');
+    expect(reminderLateOf(11)).toBe('weeks');
+  });
+
+  it('3. guards non-finite/non-positive max and measures Unicode code points for astral emoji in buildMeetingReminderDraft', () => {
+    const labels = {
+      greeting: 'Chào anh/chị,',
+      line: (title: string, due: string) => `Nhắc: ${title} (${due})`,
+      closing: '',
+    };
+
+    // Astral emoji counts as 1 code point (not 2 UTF-16 code units) and never splits surrogate pairs
+    const emojiTitle = '🚀'.repeat(10);
+    const expectedText = `Chào anh/chị,\n\nNhắc: ${emojiTitle} (10/12/2026)`;
+    const expectedCodePoints = Array.from(expectedText).length;
+    expect(expectedText.length).toBe(expectedCodePoints + 10);
+
+    const exactFit = buildMeetingReminderDraft({
+      title: emojiTitle,
+      dueOn: '2026-12-10',
+      labels,
+      max: expectedCodePoints,
+    });
+    expect(exactFit.ok).toBe(true);
+    expect(exactFit.length).toBe(expectedCodePoints);
+    expect(exactFit.fits).toBe(true);
+    expect(exactFit.text).toBe(expectedText);
+
+    const oneShort = buildMeetingReminderDraft({
+      title: emojiTitle,
+      dueOn: '2026-12-10',
+      labels,
+      max: expectedCodePoints - 1,
+    });
+    expect(oneShort.ok).toBe(true);
+    expect(oneShort.length).toBe(expectedCodePoints);
+    expect(oneShort.fits).toBe(false);
+    expect(oneShort.text).toBe(expectedText);
+
+    // Non-finite or non-positive max falls back to REMINDER_MAX_CHARS
+    for (const badMax of [0, -10, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const shortDraft = buildMeetingReminderDraft({
+        title: 'Gửi hợp đồng',
+        dueOn: '2026-12-10',
+        labels,
+        max: badMax,
+      });
+      expect(shortDraft.ok).toBe(true);
+      expect(shortDraft.fits).toBe(true);
+
+      const hugeDraft = buildMeetingReminderDraft({
+        title: 'A'.repeat(REMINDER_MAX_CHARS),
+        dueOn: '2026-12-10',
+        labels,
+        max: badMax,
+      });
+      expect(hugeDraft.ok).toBe(true);
+      expect(hugeDraft.fits).toBe(false);
+    }
+  });
+
+  it('4. keeps sortSpeakingStyleSpeakers transitive with vi collation and original-index tie-break, and prevents NaN talkShare', () => {
+    const makeSpeaker = (overrides: Partial<SpeakerStyle>): SpeakerStyle => ({
+      speaker: 'Minh An',
+      seconds: 60,
+      words: 100,
+      wordsPerMinute: 100,
+      fillerWords: 2,
+      fillerShare: 0.02,
+      fillerTop: [],
+      longestStretchSeconds: 20,
+      ...overrides,
+    });
+
+    const corruptSpeakers: SpeakerStyle[] = [
+      makeSpeaker({
+        speaker: 'Đức',
+        seconds: Number.NaN,
+        wordsPerMinute: Number.NaN,
+        fillerShare: Number.NaN,
+        fillerWords: Number.NaN,
+        longestStretchSeconds: Number.NaN,
+      }),
+      makeSpeaker({
+        speaker: 'An',
+        seconds: Number.POSITIVE_INFINITY,
+        wordsPerMinute: Number.POSITIVE_INFINITY,
+        fillerShare: Number.POSITIVE_INFINITY,
+        fillerWords: Number.POSITIVE_INFINITY,
+        longestStretchSeconds: Number.POSITIVE_INFINITY,
+      }),
+      makeSpeaker({
+        speaker: 'Bình',
+        seconds: 120,
+        wordsPerMinute: 140,
+        fillerShare: 0.05,
+        fillerWords: 5,
+        longestStretchSeconds: 45,
+      }),
+      makeSpeaker({
+        speaker: 'Chi',
+        seconds: 40,
+        wordsPerMinute: 110,
+        fillerShare: 0.1,
+        fillerWords: 4,
+        longestStretchSeconds: 30,
+      }),
+    ];
+
+    // Valid finite speakers always sort ahead of NaN/Infinity speakers across every sort mode
+    expect(sortSpeakingStyleSpeakers(corruptSpeakers, 'talkTime').map((s) => s.speaker)).toEqual([
+      'Bình',
+      'Chi',
+      'An',
+      'Đức',
+    ]);
+    expect(sortSpeakingStyleSpeakers(corruptSpeakers, 'wpm').map((s) => s.speaker)).toEqual([
+      'Bình',
+      'Chi',
+      'An',
+      'Đức',
+    ]);
+    expect(sortSpeakingStyleSpeakers(corruptSpeakers, 'fillers').map((s) => s.speaker)).toEqual([
+      'Chi',
+      'Bình',
+      'An',
+      'Đức',
+    ]);
+    expect(sortSpeakingStyleSpeakers(corruptSpeakers, 'stretch').map((s) => s.speaker)).toEqual([
+      'Bình',
+      'Chi',
+      'An',
+      'Đức',
+    ]);
+
+    // Vietnamese locale ordering ('Dũng' < 'Đức' < 'Em') plus deterministic original-index tie-breaker
+    const tied: SpeakerStyle[] = [
+      makeSpeaker({ speaker: 'Em', seconds: 50, words: 1 }),
+      makeSpeaker({ speaker: 'Đức', seconds: 50, words: 2 }),
+      makeSpeaker({ speaker: 'Dũng', seconds: 50, words: 3 }),
+      makeSpeaker({ speaker: 'Đức', seconds: 50, words: 4 }),
+    ];
+    const sortedTied = sortSpeakingStyleSpeakers(tied, 'talkTime');
+    expect(sortedTied.map((s) => `${s.speaker}:${s.words}`)).toEqual([
+      'Dũng:3',
+      'Đức:2',
+      'Đức:4',
+      'Em:1',
+    ]);
+
+    // attachSpeakerTalkShares ignores NaN, Infinity, negative, and sum-overflow without ever returning NaN
+    const shares = attachSpeakerTalkShares([
+      makeSpeaker({ speaker: 'NaN', seconds: Number.NaN }),
+      makeSpeaker({ speaker: 'Inf', seconds: Number.POSITIVE_INFINITY }),
+      makeSpeaker({ speaker: 'Neg', seconds: -20 }),
+      makeSpeaker({ speaker: 'ValidA', seconds: 75 }),
+      makeSpeaker({ speaker: 'ValidB', seconds: 25 }),
+    ]);
+    expect(shares.map((s) => s.talkShare)).toEqual([0, 0, 0, 0.75, 0.25]);
+    for (const item of shares) {
+      expect(Number.isFinite(item.talkShare)).toBe(true);
+    }
+
+    const overflowShares = attachSpeakerTalkShares([
+      makeSpeaker({ speaker: 'Big1', seconds: Number.MAX_VALUE }),
+      makeSpeaker({ speaker: 'Big2', seconds: Number.MAX_VALUE }),
+    ]);
+    expect(overflowShares.map((s) => s.talkShare)).toEqual([0, 0]);
+  });
+
+  it('5. sanitizes direct SpeakingStyle objects and guards non-finite/negative metrics in formatSpeakingStylePlainText', () => {
+    const dirtyStyle: SpeakingStyle = {
+      meetingId: MEETING_1,
+      stage: 'published',
+      speakers: [
+        {
+          speaker: `Minh\u202E An\nline2 ${MEETING_1}\uD800`,
+          seconds: Number.NaN,
+          words: 100,
+          wordsPerMinute: Number.NaN,
+          fillerWords: -7,
+          fillerShare: Number.POSITIVE_INFINITY,
+          fillerTop: [
+            { word: `ờm\u202E\n${ITEM_1}\uD800`, count: 3 },
+            { word: MEETING_1, count: 4 },
+            { word: 'à', count: Number.NaN },
+            { word: 'ừm', count: Number.POSITIVE_INFINITY },
+            { word: 'thì', count: -2 },
+            { word: 'là', count: 0 },
+          ],
+          longestStretchSeconds: Number.POSITIVE_INFINITY,
+        },
+        {
+          speaker: MEETING_2,
+          seconds: 30,
+          words: 60,
+          wordsPerMinute: -15,
+          fillerWords: Number.POSITIVE_INFINITY,
+          fillerShare: Number.NaN,
+          fillerTop: [{ word: 'à', count: Number.NaN }],
+          longestStretchSeconds: -5,
+        },
+      ],
+    };
+
+    const textVi = formatSpeakingStylePlainText({
+      meetingTitle: `Họp\u202E\n${MEETING_1}\uD800`,
+      style: dirtyStyle,
+      locale: 'vi',
+    });
+    expect(textVi).not.toBeNull();
+    expect(textVi!).not.toMatch(UUID_RE);
+    expect(textVi!).not.toContain('\u202E');
+    expect(textVi!).not.toContain('\uD800');
+    expect(textVi!).not.toContain('NaN');
+    expect(textVi!).not.toContain('Infinity');
+    expect(textVi!).not.toContain('-7');
+    expect(textVi!).not.toContain('-15');
+    expect(textVi!).not.toContain('[]');
+    expect(textVi!).toContain('Họp (Đã xuất bản)');
+    expect(textVi!).toContain('- Minh An line2:');
+    expect(textVi!).toContain('[ờm x3]');
+    expect(textVi!).toContain('- Người nói:');
+    expect(textVi!).toContain('chưa đủ thời lượng');
+    expect(textVi!).toContain('0 từ đệm');
+
+    const textEn = formatSpeakingStylePlainText({
+      meetingTitle: 'Sync',
+      style: dirtyStyle,
+      locale: 'en',
+    });
+    expect(textEn).not.toBeNull();
+    expect(textEn!).toContain('- Speaker:');
+    expect(textEn!).toContain('not enough talk time');
+    expect(textEn!).toContain('0 fillers');
+  });
+
+  it('6. enforces NFKC digit cap, NFD dedupe/filter, strict ISO timestamps, and UUID stripping on createdByName', () => {
+    // NFKC compatibility/superscript/circled digits cannot bypass the 4-digit cap
+    expect(glossaryTermProblem('MST ¹²³⁴⁵')).toBe('too-many-digits');
+    expect(glossaryTermProblem('SKU ①②③④⑤')).toBe('too-many-digits');
+    expect(glossaryTermProblem('Order ０１２３４')).toBe('too-many-digits');
+    expect(glossaryTermProblem('MST ¹²³⁴')).toBeNull();
+
+    // NFD Vietnamese terms match NFC duplicate detection and filter queries, and excludeTermId is trimmed
+    const nfdTerm = 'Họp quý'.normalize('NFD');
+    const nfdSearchTerm = 'Báo giá'.normalize('NFD');
+    const existing = [
+      {
+        id: TERM_1,
+        term: nfdTerm,
+        createdAt: '2026-12-18T05:00:00.000Z',
+        updatedAt: '2026-12-18T05:00:00.000Z',
+      },
+      {
+        id: TERM_2,
+        term: nfdSearchTerm,
+        createdAt: '2026-12-18T05:01:00.000Z',
+        updatedAt: '2026-12-18T05:01:00.000Z',
+      },
+    ];
+    expect(validateGlossaryTermInput('Họp quý', existing)).toEqual({
+      ok: false,
+      problem: 'duplicate',
+    });
+    expect(validateGlossaryTermInput('Họp quý', existing, `  ${TERM_1.toUpperCase()}  `)).toEqual({
+      ok: true,
+      term: 'Họp quý',
+    });
+    expect(filterGlossaryTerms(existing, 'báo')).toHaveLength(1);
+    expect(filterGlossaryTerms(existing, 'họp'.normalize('NFD'))).toHaveLength(1);
+
+    // sanitizeGlossaryTerms rejects non-ISO and impossible Gregorian timestamps
+    const sanitizedGlossary = sanitizeGlossaryTerms({
+      terms: [
+        {
+          id: TERM_1,
+          term: 'Valid Leap Day',
+          createdAt: '2024-02-29T05:00:00.000Z',
+          updatedAt: '2026-12-18T12:00:00+07:00',
+        },
+        {
+          id: TERM_2,
+          term: 'Non-leap Feb 29',
+          createdAt: '2026-02-29T05:00:00.000Z',
+          updatedAt: '2026-12-18T05:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000403',
+          term: 'April 31',
+          createdAt: '2026-04-31T05:00:00.000Z',
+          updatedAt: '2026-12-18T05:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000404',
+          term: 'Date Only',
+          createdAt: '2026-12-18',
+          updatedAt: '2026-12-18T05:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000405',
+          term: 'Missing Offset',
+          createdAt: '2026-12-18T05:00:00',
+          updatedAt: '2026-12-18T05:00:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000406',
+          term: 'Bad UpdatedAt',
+          createdAt: '2026-12-18T05:00:00.000Z',
+          updatedAt: 'not-a-timestamp',
+        },
+      ],
+    });
+    expect(sanitizedGlossary?.terms).toEqual([
+      {
+        id: TERM_1,
+        term: 'Valid Leap Day',
+        createdAt: '2024-02-29T05:00:00.000Z',
+        updatedAt: '2026-12-18T12:00:00+07:00',
+      },
+    ]);
+
+    // sanitizeOrgMinutesLinks validates timestamps, nulls invalid firstViewedAt, and strips raw UUIDs from createdByName
+    const sanitizedLinks = sanitizeOrgMinutesLinks({
+      items: [
+        {
+          id: LINK_1,
+          meetingId: MEETING_1,
+          meetingTitle: 'Họp quý',
+          canOpenMeeting: true,
+          createdByName: `Minh An ${USER_1}`,
+          createdAt: '2026-12-18T05:00:00.000Z',
+          expiresAt: '2027-01-17T05:00:00.000Z',
+          views: 2,
+          firstViewedAt: '2026-02-29T06:00:00.000Z',
+        },
+        {
+          id: LINK_2,
+          meetingId: MEETING_2,
+          meetingTitle: 'Họp ẩn',
+          canOpenMeeting: false,
+          createdByName: USER_1,
+          createdAt: '2026-12-18T05:05:00+07:00',
+          expiresAt: '2027-01-17T05:05:00+07:00',
+          views: 5,
+          firstViewedAt: '2026-12-18T06:05:00.000Z',
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000503',
+          meetingId: MEETING_1,
+          meetingTitle: 'Bad CreatedAt',
+          canOpenMeeting: true,
+          createdByName: 'Lan Chi',
+          createdAt: '2026-02-30T05:00:00.000Z',
+          expiresAt: '2027-01-17T05:00:00.000Z',
+          views: 1,
+          firstViewedAt: null,
+        },
+        {
+          id: '00000000-0000-4000-8000-000000000504',
+          meetingId: MEETING_1,
+          meetingTitle: 'Bad ExpiresAt',
+          canOpenMeeting: true,
+          createdByName: 'Lan Chi',
+          createdAt: '2026-12-18T05:00:00.000Z',
+          expiresAt: '2026-12-18T25:00:00.000Z',
+          views: 1,
+          firstViewedAt: null,
+        },
+      ],
+    });
+    expect(sanitizedLinks?.items).toEqual([
+      {
+        id: LINK_1,
+        meetingId: MEETING_1,
+        meetingTitle: 'Họp quý',
+        canOpenMeeting: true,
+        createdByName: 'Minh An',
+        createdAt: '2026-12-18T05:00:00.000Z',
+        expiresAt: '2027-01-17T05:00:00.000Z',
+        views: 2,
+        firstViewedAt: null,
+      },
+      {
+        id: LINK_2,
+        meetingId: MEETING_2,
+        meetingTitle: null,
+        canOpenMeeting: false,
+        createdByName: null,
+        createdAt: '2026-12-18T05:05:00+07:00',
+        expiresAt: '2027-01-17T05:05:00+07:00',
+        views: null,
+        firstViewedAt: null,
+      },
+    ]);
   });
 });
