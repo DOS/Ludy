@@ -52,6 +52,7 @@ import {
   type TaxRiskPair7Facts,
 } from './domain/tax-risk-audit.ts';
 import {
+  DEFAULT_CIT_EXPOSURE_RATE,
   SUPPLIER_RISK_FINDINGS_CAP,
   SUPPLIER_RISK_SCAN_DOC_LIMIT,
   normalizeSellerKey,
@@ -814,6 +815,33 @@ function portalCheckFromShared(shared: SharedPortalCheck): {
   };
 }
 
+async function resolveSupplierRiskCitRate(
+  ctx: QueryContext,
+  entity: string,
+  b: MonthBounds,
+): Promise<string> {
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('kind')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', entity)
+    .executeTakeFirst();
+  if (entityRow?.kind === 'household') return '0';
+
+  const year = Number(b.month.slice(0, 4));
+  const monthNumber = Number(b.month.slice(5, 7));
+  if (!Number.isInteger(year) || year < CIT_RATE_FIRST_YEAR) {
+    return DEFAULT_CIT_EXPOSURE_RATE;
+  }
+  const quarter = `${year}-Q${Math.ceil(monthNumber / 3)}`;
+  try {
+    const est = await financeCitEstimate(ctx, { quarter, legalEntityId: entity }, b.last);
+    return money(est.rate.percent).dividedBy(100).toFixed();
+  } catch {
+    return DEFAULT_CIT_EXPOSURE_RATE;
+  }
+}
+
 // Wave 7A-1A (#10814): bounded, tenant-scoped (org_id + legal_entity_id under caller RLS)
 // Supplier Risk & 5M Split-Invoice Scanner. Zero N+1 loops: 1 bounded document query + batched
 // SQL-aggregated enrichment queries over scanned docIds and normalized seller tax codes.
@@ -827,47 +855,51 @@ async function readSupplierRiskScan(
   // Use actual current date for overdue evaluation so mid-month checks never flag future due dates as overdue.
   const asOfDate = today;
 
-  const { rows: rawDocs } = await sql<{
-    id: string;
-    invoice_date: string;
-    due_date: string | null;
-    canonical_party_id: string | null;
-    tax_code: string | null;
-    invoice_series: string;
-    invoice_number: string;
-    subtotal: string;
-    vat_amount: string;
-    total: string;
-    payment_method: string | null;
-  }>`
-    SELECT
-      d.id,
-      pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
-      CASE WHEN d.due_date IS NOT NULL THEN pg_catalog.to_char(d.due_date, 'YYYY-MM-DD') ELSE NULL END AS due_date,
-      COALESCE(p.duplicate_of, d.party_id)::text AS canonical_party_id,
-      COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS tax_code,
-      d.invoice_series,
-      d.invoice_number,
-      d.subtotal::text AS subtotal,
-      d.vat_amount::text AS vat_amount,
-      d.total::text AS total,
-      d.payment_method
-    FROM ludy_finance.purchase_document d
-    LEFT JOIN ludy_kernel.party p
-      ON p.org_id = d.org_id AND p.id = d.party_id
-    LEFT JOIN ludy_kernel.party kp
-      ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
-    WHERE d.org_id = ${ctx.orgId}::uuid
-      AND d.legal_entity_id = ${entity}::uuid
-      AND d.direction = 'purchase'
-      AND d.invoice_date >= (${b.from}::date - 6)
-      AND d.invoice_date <= ${b.last}::date
-      AND NOT EXISTS (
-        SELECT 1 FROM ludy_finance.purchase_document_void v
-        WHERE v.org_id = d.org_id AND v.document_id = d.id
-      )
-    ORDER BY d.invoice_date DESC, d.id ASC
-    LIMIT ${SUPPLIER_RISK_SCAN_DOC_LIMIT + 1}`.execute(ctx.trx);
+  const [rawDocsRes, citRate] = await Promise.all([
+    sql<{
+      id: string;
+      invoice_date: string;
+      due_date: string | null;
+      canonical_party_id: string | null;
+      tax_code: string | null;
+      invoice_series: string;
+      invoice_number: string;
+      subtotal: string;
+      vat_amount: string;
+      total: string;
+      payment_method: string | null;
+    }>`
+      SELECT
+        d.id,
+        pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD') AS invoice_date,
+        pg_catalog.to_char(d.due_date, 'YYYY-MM-DD') AS due_date,
+        COALESCE(p.duplicate_of, d.party_id)::text AS canonical_party_id,
+        COALESCE(NULLIF(pg_catalog.btrim(kp.tax_code), ''), NULLIF(pg_catalog.btrim(p.tax_code), '')) AS tax_code,
+        d.invoice_series,
+        d.invoice_number,
+        d.subtotal::text AS subtotal,
+        d.vat_amount::text AS vat_amount,
+        d.total::text AS total,
+        d.payment_method
+      FROM ludy_finance.purchase_document d
+      LEFT JOIN ludy_kernel.party p
+        ON p.org_id = d.org_id AND p.id = d.party_id
+      LEFT JOIN ludy_kernel.party kp
+        ON kp.org_id = p.org_id AND kp.id = p.duplicate_of
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.legal_entity_id = ${entity}::uuid
+        AND d.direction = 'purchase'
+        AND d.invoice_date >= (${b.from}::date - 6)
+        AND d.invoice_date <= ${b.last}::date
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document_void v
+          WHERE v.org_id = d.org_id AND v.document_id = d.id
+        )
+      ORDER BY d.invoice_date DESC, d.id ASC
+      LIMIT ${SUPPLIER_RISK_SCAN_DOC_LIMIT + 1}`.execute(ctx.trx),
+    resolveSupplierRiskCitRate(ctx, entity, b),
+  ]);
+  const rawDocs = rawDocsRes.rows;
 
   const sourceTruncated = rawDocs.length > SUPPLIER_RISK_SCAN_DOC_LIMIT;
   const docs = sourceTruncated ? rawDocs.slice(0, SUPPLIER_RISK_SCAN_DOC_LIMIT) : rawDocs;
@@ -997,11 +1029,11 @@ async function readSupplierRiskScan(
           WHERE bv.fx_settlements IS NOT NULL
             AND (elem ->> 'bookVnd') ~ '^[0-9]+(\\.[0-9]+)?$'
           UNION ALL
-          -- 4. Single-invoice proposal matchedBy.invoice fallback
+          -- 4. Single-invoice proposal matchedBy.invoice fallback (capped to actual 331 payable debit)
           SELECT
             td.id AS document_id,
             bv.voucher_id,
-            bv.amount::numeric AS applied
+            GREATEST(0, LEAST(bv.amount::numeric, COALESCE(x.settled_331, 0))) AS applied
           FROM active_bank_vouchers bv
           JOIN ludy_kernel.proposal q
             ON q.org_id = ${ctx.orgId}::uuid
@@ -1013,6 +1045,19 @@ async function readSupplierRiskScan(
             ON td.party_group_id = bv.party_group_id
            AND td.invoice_series = q.payload #>> '{matchedBy,invoice,series}'
            AND td.invoice_number = q.payload #>> '{matchedBy,invoice,number}'
+          CROSS JOIN LATERAL (
+            SELECT COALESCE(pg_catalog.sum(l.debit - l.credit), 0) AS settled_331
+            FROM ludy_finance.journal_entry e
+            JOIN ludy_finance.journal_line l
+              ON l.org_id = e.org_id AND l.entry_id = e.id
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.legal_entity_id = ${entity}::uuid
+              AND e.source_type = ${VOUCHER_SOURCE}
+              AND e.source_id = bv.voucher_id
+              AND e.reverses_entry_id IS NULL
+              AND ${latestRevision('e')}
+              AND ${prefixConditionSql(sql.ref('l.account_code'), '331')}
+          ) x
           WHERE bv.fx_settlements IS NULL
         ),
         deduped AS (
@@ -1205,6 +1250,7 @@ async function readSupplierRiskScan(
     asOfDate,
     periodFrom: b.from,
     periodTo: b.last,
+    citRate,
     ...(limit !== undefined ? { limit } : {}),
     sourceTruncated,
   });

@@ -29333,6 +29333,7 @@ export const en = {
       finance_capitalization_guard_classify: 'Classify direct-expensed fixed asset and prepaid candidates (Circular 45)',
       finance_tax_risk_explanation_draft: 'Tax-risk explanation template & evidence checklist',
       finance_owner_tax_brief: 'Owner tax confirmation brief readiness note',
+      finance_supplier_risk_summary: 'Supplier risk & 5M split-invoice executive summary',
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',
       finance_advance_settle: 'Propose purchase documents to settle staff advances',
       finance_intake_classify: 'Classify uploaded documents (Ly AI)',
@@ -44045,6 +44046,9 @@ export const en = {
       month_close: 'Read what is still open for the month close',
       tax_risk_audit: {
         period: 'Read the 6-pair cross-audit and tax risk score of a month',
+      },
+      supplier_risk: {
+        scan: 'Scan supplier risk and 5M split-invoice patterns for a month',
       },
       risk_control: {
         summary: 'Read the accounting risk control summary for a period: duplicate supplier invoices, high-value purchases missing tax code, and stale pending proposals',

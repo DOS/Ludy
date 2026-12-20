@@ -455,12 +455,18 @@ export function resolveLegalCitation(id: string, asOfDate: string): ResolvedLega
  * that are effective or amended on that date; otherwise returns the full registry.
  */
 export function listLegalCitations(asOfDate?: string): LegalCitation[] {
-  if (asOfDate !== undefined) {
-    assertIsoDate(asOfDate);
+  if (asOfDate === undefined) {
+    return LEGAL_CITATION_IDS.map((id) => LEGAL_CITATION_REGISTRY[id]);
   }
-  const all = LEGAL_CITATION_IDS.map((id) => LEGAL_CITATION_REGISTRY[id]);
-  if (asOfDate === undefined) return all;
-  return all.filter((c) => isInEffectOn(c, asOfDate));
+  assertIsoDate(asOfDate);
+  const active: LegalCitation[] = [];
+  for (const id of LEGAL_CITATION_IDS) {
+    const resolved = resolveLegalCitation(id, asOfDate);
+    if (resolved && (resolved.status === 'effective' || resolved.status === 'amended')) {
+      active.push(resolved.citation);
+    }
+  }
+  return active;
 }
 
 /**
