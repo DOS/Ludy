@@ -2,7 +2,7 @@
 // eSign envelopes list route (/$slug/sign/envelopes): upload PDF, filter status tabs, copy Zalo link, remind, download (#3325).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { COWORKER_ROSTER } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -26,24 +26,13 @@ import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
-import { AuditDossierDialog } from '../components/sign/audit-dossier-dialog.tsx';
-import { SignTeamDigestDialog } from '../components/sign/sign-team-digest-dialog.tsx';
-import { SignClosedRecoveryPanel } from '../components/sign/sign-closed-recovery-panel.tsx';
-import { SignExpiringLinksPanel } from '../components/sign/sign-expiring-links-panel.tsx';
-import { SignScheduledQueuePanel } from '../components/sign/sign-scheduled-queue-panel.tsx';
-import { ContractDrafterDialog } from '../components/sign/contract-drafter-dialog.tsx';
 import { ContractVaultBar } from '../components/sign/contract-vault-bar.tsx';
-import { FollowupEnvelopeDialog } from '../components/sign/followup-envelope-dialog.tsx';
-import { MoveToFolderDialog } from '../components/sign/move-to-folder-dialog.tsx';
-import { PostSignArchiveOrganizerDialog } from '../components/sign/post-sign-archive-organizer-dialog.tsx';
 import { SignFoldersBar } from '../components/sign/sign-folders-bar.tsx';
 import {
   SignBatchObligationTasksDialog,
   SignObligationRowTaskButton,
 } from '../components/sign/sign-obligation-task-button.tsx';
-import { SignReceivablesPanel } from '../components/sign/sign-receivables-panel.tsx';
 import { FolderIcon, MoreHorizontalIcon, StarIcon } from '../components/sign/sign-icons.tsx';
-import { VoidEnvelopeDialog } from '../components/sign/void-envelope-dialog.tsx';
 import {
   DocxWarningsAlert,
   inspectSelectedSignUploadFile,
@@ -61,14 +50,11 @@ import {
   subscribePendingDocxListNotices,
   upsertPendingDocxListNotice,
 } from '../lib/sign-docx-notices.ts';
-import { VersionDiffDialog } from '../components/sign/version-diff-dialog.tsx';
 import {
   SignCounterpartyLineagePanel,
   type CounterpartyCompareEnvelopeOption,
 } from '../components/sign/sign-counterparty-lineage-panel.tsx';
 import { SignConversionPulseStrip } from '../components/sign/conversion-pulse-strip.tsx';
-import { SignAnalyticsDrawer } from '../components/sign/sign-analytics-drawer.tsx';
-import { SignFieldResponsesDrawer } from '../components/sign/sign-field-responses-drawer.tsx';
 import {
   SignSignerProgressPanel,
   WaitingViewToggle,
@@ -128,9 +114,6 @@ import type { SignFollowupRelationshipKind } from '../lib/sign-api.ts';
 import { buildInPersonSigningUrl, buildSigningUrl, copyTextToClipboard } from '../lib/sign-hash.ts';
 import { buildSignZaloRemindDraft, isConfidentialSignSourceKind } from '../lib/sign-zalo-handoff.ts';
 import { toast } from '../lib/toast.ts';
-import { ArchiveExternalDialog } from '../components/sign/archive-external-dialog.tsx';
-import { BulkArchiveExternalDialog } from '../components/sign/bulk-archive-external-dialog.tsx';
-import { SignCounterKioskQueueDialog } from '../components/sign/sign-counter-kiosk-queue-dialog.tsx';
 import { SignEmptyOnboarding } from '../components/sign/sign-empty-onboarding.tsx';
 import { SignSetupWizardFields } from '../components/sign/sign-setup-wizard.tsx';
 import { DataTable, Empty, ErrorText, MoneyText, PageCanvas, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
@@ -162,6 +145,74 @@ import {
   isEnvelopeScheduled,
   type SignSidebarShortcutSearch,
 } from '../lib/sign-dashboard-layout.ts';
+
+const AuditDossierDialog = lazy(() =>
+  import('../components/sign/audit-dossier-dialog.tsx').then((m) => ({ default: m.AuditDossierDialog })),
+);
+const SignTeamDigestDialog = lazy(() =>
+  import('../components/sign/sign-team-digest-dialog.tsx').then((m) => ({ default: m.SignTeamDigestDialog })),
+);
+const SignClosedRecoveryPanel = lazy(() =>
+  import('../components/sign/sign-closed-recovery-panel.tsx').then((m) => ({ default: m.SignClosedRecoveryPanel })),
+);
+const SignExpiringLinksPanel = lazy(() =>
+  import('../components/sign/sign-expiring-links-panel.tsx').then((m) => ({ default: m.SignExpiringLinksPanel })),
+);
+const SignScheduledQueuePanel = lazy(() =>
+  import('../components/sign/sign-scheduled-queue-panel.tsx').then((m) => ({ default: m.SignScheduledQueuePanel })),
+);
+const ContractDrafterDialog = lazy(() =>
+  import('../components/sign/contract-drafter-dialog.tsx').then((m) => ({ default: m.ContractDrafterDialog })),
+);
+const FollowupEnvelopeDialog = lazy(() =>
+  import('../components/sign/followup-envelope-dialog.tsx').then((m) => ({ default: m.FollowupEnvelopeDialog })),
+);
+const MoveToFolderDialog = lazy(() =>
+  import('../components/sign/move-to-folder-dialog.tsx').then((m) => ({ default: m.MoveToFolderDialog })),
+);
+const PostSignArchiveOrganizerDialog = lazy(() =>
+  import('../components/sign/post-sign-archive-organizer-dialog.tsx').then((m) => ({
+    default: m.PostSignArchiveOrganizerDialog,
+  })),
+);
+const SignReceivablesPanel = lazy(() =>
+  import('../components/sign/sign-receivables-panel.tsx').then((m) => ({ default: m.SignReceivablesPanel })),
+);
+const VoidEnvelopeDialog = lazy(() =>
+  import('../components/sign/void-envelope-dialog.tsx').then((m) => ({ default: m.VoidEnvelopeDialog })),
+);
+const VersionDiffDialog = lazy(() =>
+  import('../components/sign/version-diff-dialog.tsx').then((m) => ({ default: m.VersionDiffDialog })),
+);
+const SignAnalyticsDrawer = lazy(() =>
+  import('../components/sign/sign-analytics-drawer.tsx').then((m) => ({ default: m.SignAnalyticsDrawer })),
+);
+const SignFieldResponsesDrawer = lazy(() =>
+  import('../components/sign/sign-field-responses-drawer.tsx').then((m) => ({ default: m.SignFieldResponsesDrawer })),
+);
+const ArchiveExternalDialog = lazy(() =>
+  import('../components/sign/archive-external-dialog.tsx').then((m) => ({ default: m.ArchiveExternalDialog })),
+);
+const BulkArchiveExternalDialog = lazy(() =>
+  import('../components/sign/bulk-archive-external-dialog.tsx').then((m) => ({
+    default: m.BulkArchiveExternalDialog,
+  })),
+);
+const SignCounterKioskQueueDialog = lazy(() =>
+  import('../components/sign/sign-counter-kiosk-queue-dialog.tsx').then((m) => ({
+    default: m.SignCounterKioskQueueDialog,
+  })),
+);
+
+function useEverOpened(open: boolean): boolean {
+  const [everOpened, setEverOpened] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setEverOpened(true);
+    }
+  }, [open]);
+  return open || everOpened;
+}
 
 export type RadarFilterKind = 'all' | 'expiring' | 'obligations' | 'deposits';
 
@@ -2623,6 +2674,8 @@ export function SignEnvelopesPage() {
   const [pulseWindowDays, setPulseWindowDays] = useState<SignPulseWindowDays>(30);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [fieldResponsesOpen, setFieldResponsesOpen] = useState(false);
+  const mountAnalyticsDrawer = useEverOpened(analyticsOpen);
+  const mountFieldResponsesDrawer = useEverOpened(fieldResponsesOpen);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const fieldResponsesTriggerRef = useRef<HTMLButtonElement | null>(null);
   const toolsMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -4554,7 +4607,9 @@ export function SignEnvelopesPage() {
             }}
           />
         ) : isReceivablesTab ? (
-          <SignReceivablesPanel slug={slug} canWriteSign={canWriteSign} />
+          <Suspense fallback={<TableSkeleton columns={5} rows={4} />}>
+            <SignReceivablesPanel slug={slug} canWriteSign={canWriteSign} />
+          </Suspense>
         ) : (
         <>
           {isWaitingTab ? (
@@ -4670,16 +4725,18 @@ export function SignEnvelopesPage() {
             </div>
           ) : null}
           {tab === 'closed' ? (
-            <SignClosedRecoveryPanel
-              slug={slug}
-              canWriteSign={canWriteSign}
-              canAskVy={canAskVy}
-              onDuplicate={(item) => void handleDuplicateEnvelope(item)}
-              pendingDuplicateId={pendingRowAction?.kind === 'duplicate' ? pendingRowAction.id : null}
-            />
+            <Suspense fallback={null}>
+              <SignClosedRecoveryPanel
+                slug={slug}
+                canWriteSign={canWriteSign}
+                canAskVy={canAskVy}
+                onDuplicate={(item) => void handleDuplicateEnvelope(item)}
+                pendingDuplicateId={pendingRowAction?.kind === 'duplicate' ? pendingRowAction.id : null}
+              />
+            </Suspense>
           ) : null}
           {tab === 'actionNeeded' ? (
-            <>
+            <Suspense fallback={null}>
               <SignScheduledQueuePanel
                 key={slug}
                 slug={slug}
@@ -4693,7 +4750,7 @@ export function SignEnvelopesPage() {
                 canAskVy={canAskVy}
                 canManageEnvelope={(createdBy) => canManageEnvelope({ createdBy: createdBy ?? '' })}
               />
-            </>
+            </Suspense>
           ) : null}
           {envelopesQuery.isLoading ? <TableSkeleton columns={5} rows={4} /> : null}
           {envelopesQuery.isError ? <ErrorText>{errorMessage(envelopesQuery.error)}</ErrorText> : null}
@@ -5297,38 +5354,42 @@ export function SignEnvelopesPage() {
       ) : null}
 
       {archiveExternalOpen ? (
-        <ArchiveExternalDialog
-          key={`archive-${slug}`}
-          orgSlug={slug || undefined}
-          folders={folders}
-          onClose={() => setArchiveExternalOpen(false)}
-          onArchived={async (envelopeId) => {
-            setArchiveExternalOpen(false);
-            toast(t('externalArchive.successToast'));
-            await Promise.all([
-              queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
-              queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
-            ]);
-            await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
-          }}
-        />
+        <Suspense fallback={null}>
+          <ArchiveExternalDialog
+            key={`archive-${slug}`}
+            orgSlug={slug || undefined}
+            folders={folders}
+            onClose={() => setArchiveExternalOpen(false)}
+            onArchived={async (envelopeId) => {
+              setArchiveExternalOpen(false);
+              toast(t('externalArchive.successToast'));
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+                queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
+              ]);
+              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {bulkArchiveOpen ? (
-        <BulkArchiveExternalDialog
-          key={`bulk-archive-${slug}`}
-          orgSlug={slug || undefined}
-          folders={folders}
-          onClose={() => setBulkArchiveOpen(false)}
-          onOpenRenewalRadar={() => {
-            setBulkArchiveOpen(false);
-            setTab('renewals');
-          }}
-          onOpenEnvelope={(envelopeId) => {
-            setBulkArchiveOpen(false);
-            void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkArchiveExternalDialog
+            key={`bulk-archive-${slug}`}
+            orgSlug={slug || undefined}
+            folders={folders}
+            onClose={() => setBulkArchiveOpen(false)}
+            onOpenRenewalRadar={() => {
+              setBulkArchiveOpen(false);
+              setTab('renewals');
+            }}
+            onOpenEnvelope={(envelopeId) => {
+              setBulkArchiveOpen(false);
+              void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {createOpen ? (
@@ -5520,152 +5581,178 @@ export function SignEnvelopesPage() {
       </Dialog>
 
       {diffOpen ? (
-        <VersionDiffDialog
-          open={diffOpen}
-          onOpenChange={(next) => {
-            setDiffOpen(next);
-            if (!next) setDiffInitialPair(null);
-          }}
-          existingEnvelopes={diffInitialPair ? diffInitialPair.envelopes : items}
-          initialV1EnvelopeId={diffInitialPair?.v1EnvelopeId}
-          initialV2EnvelopeId={diffInitialPair?.v2EnvelopeId}
-          onEnvelopeCreated={async (envelopeId) => {
-            await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
-            if (slug) {
-              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <VersionDiffDialog
+            open={diffOpen}
+            onOpenChange={(next) => {
+              setDiffOpen(next);
+              if (!next) setDiffInitialPair(null);
+            }}
+            existingEnvelopes={diffInitialPair ? diffInitialPair.envelopes : items}
+            initialV1EnvelopeId={diffInitialPair?.v1EnvelopeId}
+            initialV2EnvelopeId={diffInitialPair?.v2EnvelopeId}
+            onEnvelopeCreated={async (envelopeId) => {
+              await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              if (slug) {
+                await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {dossierOpen ? (
-        <AuditDossierDialog
-          open={dossierOpen}
-          onOpenChange={setDossierOpen}
-          orgSlug={slug || undefined}
-          canUseVy={canAskVy}
-        />
+        <Suspense fallback={null}>
+          <AuditDossierDialog
+            open={dossierOpen}
+            onOpenChange={setDossierOpen}
+            orgSlug={slug || undefined}
+            canUseVy={canAskVy}
+          />
+        </Suspense>
       ) : null}
 
       {teamDigestOpen ? (
-        <SignTeamDigestDialog
-          open={teamDigestOpen}
-          onOpenChange={setTeamDigestOpen}
-          slug={slug}
-          canUseVy={canAskVy}
-          members={orgQuery.data?.members}
-        />
+        <Suspense fallback={null}>
+          <SignTeamDigestDialog
+            open={teamDigestOpen}
+            onOpenChange={setTeamDigestOpen}
+            slug={slug}
+            canUseVy={canAskVy}
+            members={orgQuery.data?.members}
+          />
+        </Suspense>
       ) : null}
 
       {drafterOpen ? (
-        <ContractDrafterDialog
-          open={drafterOpen}
-          onOpenChange={(next) => {
-            setDrafterOpen(next);
-            if (!next) setDrafterInitialKind(undefined);
-          }}
-          initialKind={drafterInitialKind}
-          defaultPartyAName={defaultPartyAName}
-          orgSlug={slug}
-          hasWriterRole={canWriteSign}
-          onEnvelopeCreated={async (envelopeId) => {
-            await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
-            if (slug) {
-              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
-            }
-          }}
-          onTemplateCreated={async () => {
-            await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
-            if (slug) {
-              await navigate({ to: '/$slug/sign/templates', params: { slug } });
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <ContractDrafterDialog
+            open={drafterOpen}
+            onOpenChange={(next) => {
+              setDrafterOpen(next);
+              if (!next) setDrafterInitialKind(undefined);
+            }}
+            initialKind={drafterInitialKind}
+            defaultPartyAName={defaultPartyAName}
+            orgSlug={slug}
+            hasWriterRole={canWriteSign}
+            onEnvelopeCreated={async (envelopeId) => {
+              await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              if (slug) {
+                await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: envelopeId } });
+              }
+            }}
+            onTemplateCreated={async () => {
+              await queryClient.invalidateQueries({ queryKey: ['sign', 'templates'] });
+              if (slug) {
+                await navigate({ to: '/$slug/sign/templates', params: { slug } });
+              }
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {followupTarget ? (
-        <FollowupEnvelopeDialog
-          parentEnvelopeId={followupTarget.parentEnvelopeId}
-          parentTitle={followupTarget.parentTitle}
-          defaultRelationshipKind={followupTarget.defaultRelationshipKind}
-          parentEffectiveDate={followupTarget.parentEffectiveDate}
-          defaultExpiryDate={followupTarget.defaultExpiryDate}
-          defaultContractValue={followupTarget.defaultContractValue}
-          defaultCurrency={followupTarget.defaultCurrency}
-          onClose={() => setFollowupTarget(null)}
-          onCreated={async (newEnvelopeId) => {
-            setFollowupTarget(null);
-            await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
-            if (slug) {
-              await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <FollowupEnvelopeDialog
+            parentEnvelopeId={followupTarget.parentEnvelopeId}
+            parentTitle={followupTarget.parentTitle}
+            defaultRelationshipKind={followupTarget.defaultRelationshipKind}
+            parentEffectiveDate={followupTarget.parentEffectiveDate}
+            defaultExpiryDate={followupTarget.defaultExpiryDate}
+            defaultContractValue={followupTarget.defaultContractValue}
+            defaultCurrency={followupTarget.defaultCurrency}
+            onClose={() => setFollowupTarget(null)}
+            onCreated={async (newEnvelopeId) => {
+              setFollowupTarget(null);
+              await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              if (slug) {
+                await navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: newEnvelopeId } });
+              }
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {moveFolderTarget ? (
-        <MoveToFolderDialog
-          envelope={moveFolderTarget}
-          folders={folders}
-          canAskVy={canAskVy}
-          onClose={() => setMoveFolderTarget(null)}
-          onMoved={refreshFoldersAndEnvelopes}
-        />
+        <Suspense fallback={null}>
+          <MoveToFolderDialog
+            envelope={moveFolderTarget}
+            folders={folders}
+            canAskVy={canAskVy}
+            onClose={() => setMoveFolderTarget(null)}
+            onMoved={refreshFoldersAndEnvelopes}
+          />
+        </Suspense>
       ) : null}
 
       {canWriteSign && archiveOrganizerOpen ? (
-        <PostSignArchiveOrganizerDialog
-          key={`archive-organizer-${slug}`}
-          open={archiveOrganizerOpen}
-          onOpenChange={setArchiveOrganizerOpen}
-          orgSlug={slug || undefined}
-          envelopes={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).filter((item) => canActOnEnvelope(item))}
-          folders={folders}
-          onChanged={refreshFoldersAndEnvelopes}
-        />
+        <Suspense fallback={null}>
+          <PostSignArchiveOrganizerDialog
+            key={`archive-organizer-${slug}`}
+            open={archiveOrganizerOpen}
+            onOpenChange={setArchiveOrganizerOpen}
+            orgSlug={slug || undefined}
+            envelopes={(allEnvelopesQuery.data?.items ?? overviewEnvelopes).filter((item) => canActOnEnvelope(item))}
+            folders={folders}
+            onChanged={refreshFoldersAndEnvelopes}
+          />
+        </Suspense>
       ) : null}
 
       {voidTarget ? (
-        <VoidEnvelopeDialog
-          envelope={voidTarget}
-          onClose={() => setVoidTarget(null)}
-          onVoided={refreshFoldersAndEnvelopes}
-        />
+        <Suspense fallback={null}>
+          <VoidEnvelopeDialog
+            envelope={voidTarget}
+            onClose={() => setVoidTarget(null)}
+            onVoided={refreshFoldersAndEnvelopes}
+          />
+        </Suspense>
       ) : null}
 
       {kioskQueueState ? (
-        <SignCounterKioskQueueDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setKioskQueueState(null);
-          }}
-          envelopes={kioskQueueState.envelopes}
-          skipSetup={kioskQueueState.skipSetup}
-          onQueueChanged={async () => {
-            await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
-          }}
-        />
+        <Suspense fallback={null}>
+          <SignCounterKioskQueueDialog
+            open
+            onOpenChange={(next) => {
+              if (!next) setKioskQueueState(null);
+            }}
+            envelopes={kioskQueueState.envelopes}
+            skipSetup={kioskQueueState.skipSetup}
+            onQueueChanged={async () => {
+              await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+            }}
+          />
+        </Suspense>
       ) : null}
-      <SignAnalyticsDrawer
-        open={analyticsOpen}
-        onOpenChange={setAnalyticsOpen}
-        slug={slug}
-      />
-      <SignFieldResponsesDrawer
-        open={fieldResponsesOpen}
-        onOpenChange={setFieldResponsesOpen}
-        slug={slug}
-        triggerRef={fieldResponsesTriggerRef}
-        initialFolderId={
-          activeFolderId &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeFolderId) &&
-          folders.some((fd) => fd.id === activeFolderId)
-            ? activeFolderId
-            : null
-        }
-        folders={folders}
-        canAskVy={canAskVy}
-      />
+      {mountAnalyticsDrawer ? (
+        <Suspense fallback={null}>
+          <SignAnalyticsDrawer
+            open={analyticsOpen}
+            onOpenChange={setAnalyticsOpen}
+            slug={slug}
+          />
+        </Suspense>
+      ) : null}
+      {mountFieldResponsesDrawer ? (
+        <Suspense fallback={null}>
+          <SignFieldResponsesDrawer
+            open={fieldResponsesOpen}
+            onOpenChange={setFieldResponsesOpen}
+            slug={slug}
+            triggerRef={fieldResponsesTriggerRef}
+            initialFolderId={
+              activeFolderId &&
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(activeFolderId) &&
+              folders.some((fd) => fd.id === activeFolderId)
+                ? activeFolderId
+                : null
+            }
+            folders={folders}
+            canAskVy={canAskVy}
+          />
+        </Suspense>
+      ) : null}
     </PageCanvas>
   );
 }
