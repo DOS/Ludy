@@ -805,6 +805,15 @@ export const hrManifest = defineModule({
       shift_template: columns(
         ['org_id', 'id', 'legal_entity_id', 'code', 'name', 'start_minute', 'end_minute', 'break_minutes', 'grace_late_minutes', 'grace_early_minutes', 'crosses_midnight', 'archived_at', 'created_by', 'created_at', 'updated_at'],
       ),
+      // Non-trip staff daily operating expense and petty-cash reimbursement claims (#10650 Stage 39B S39B-1): `amount` stays `internal` in the global bare-column map (`audit-facts.test.ts`), omitted from `ctx.audit` so raw VND figures never enter WORM `audit_event`.
+      staff_expense_claim: columns(
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'department_id', 'work_location_id', 'category', 'expense_on', 'amount', 'has_vat_invoice', 'receipt_mime_type', 'receipt_size_bytes', 'receipt_sha256', 'ocr_suggested', 'status', 'settlement_mode', 'settlement_month', 'payroll_run_id', 'finance_proposal_id', 'settled_at', 'reviewed_by', 'reviewed_at', 'created_by', 'created_at', 'updated_at'],
+        { vendor_name: 'pii', invoice_number: 'pii', description: 'pii', receipt_filename: 'pii', decision_note: 'pii' },
+      ),
+      // Per-legal-entity and optional branch soft-cap and VAT threshold policies for staff daily expenses (#10650 Stage 39B S39B-1).
+      staff_expense_policy: columns(
+        ['org_id', 'id', 'legal_entity_id', 'work_location_id', 'category', 'monthly_soft_cap_vnd', 'branch_manager_max_approve_vnd', 'vat_invoice_threshold_vnd', 'require_receipt', 'active', 'created_by', 'created_at', 'updated_at'],
+      ),
       // Employee monthly timesheet sign-off confirmation & dispute snapshots (#8005 Stage 19 S19-1): dispute/resolution notes scrubbed on PDPL erase.
       timesheet_confirmation: columns(
         ['org_id', 'id', 'legal_entity_id', 'period_id', 'employee_id', 'department_id', 'standard_days', 'worked_days', 'worked_hours', 'paid_leave_days', 'unpaid_days', 'ot_weekday_hours', 'ot_weekend_hours', 'ot_holiday_hours', 'night_hours', 'late_count', 'early_leave_count', 'missing_checkout_count', 'status', 'confirmed_at', 'confirmed_by', 'disputed_at', 'correction_id', 'resolved_at', 'resolved_by', 'snapshot_at', 'created_at', 'updated_at'],
@@ -915,6 +924,8 @@ export const hrManifest = defineModule({
     { type: 'hr.shift_staffing_target', table: 'shift_staffing_target', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_swap_request', table: 'shift_swap_request', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.shift_template', table: 'shift_template', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.staff_expense_claim', table: 'staff_expense_claim', legalEntityScoped: true, audit: 'command' },
+    { type: 'hr.staff_expense_policy', table: 'staff_expense_policy', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.timesheet_confirmation', table: 'timesheet_confirmation', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.timesheet_period', table: 'timesheet_period', legalEntityScoped: true, audit: 'command' },
     { type: 'hr.work_location', table: 'work_location', legalEntityScoped: true, audit: 'command' },

@@ -3,8 +3,8 @@
 // the transcript lines of THIS meeting that the member reads (the same row security, so a reader sees only the published lines), every sentence carries the time of the line it rests on and a click
 // takes the transcript there. Code checked each sentence before it got here; this screen shows what the server kept, and the answer lives only in this component's state. With Vy unavailable the same
 // box lists the lines of this meeting that hold the question's main words, so the core works with AI off.
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ASK_QUESTION_MAX, ASK_QUESTION_MIN, type AskAnswer, type MeetingSearchHit } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -30,18 +30,25 @@ import {
 const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const ASK_THIS_STARTERS = getAskStarters('meeting');
 
+function isValidStartSeconds(seconds: number): boolean {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0;
+}
+
 // A time that takes the transcript to a line: the visible time is the button's name, and the target is 44 px high on a phone.
 function TimeButton({ line, onJump }: { line: MeetingSearchHit; onJump: (seconds: number) => void }) {
   const t = useTranslations('meetings.askThis');
+  const seconds = line.startSeconds;
+  if (!isValidStartSeconds(seconds)) return null;
+  const label = clock(seconds);
   return (
     <button
       type="button"
       className="inline-flex min-h-8 items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-foreground transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 max-md:min-h-11"
-      aria-label={t('open', { time: clock(line.startSeconds) })}
-      onClick={() => onJump(line.startSeconds)}
+      aria-label={t('open', { time: label })}
+      onClick={() => onJump(seconds)}
       data-testid="ask-this-time"
     >
-      {clock(line.startSeconds)}
+      {label}
     </button>
   );
 }
@@ -66,14 +73,24 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
   const ta = useTranslations('meetings.ask');
   const f = useFormat();
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const [prevAnswer, setPrevAnswer] = useState(answer);
+  const [copying, setCopying] = useState(false);
+  const [prevCopySource, setPrevCopySource] = useState<{ answer: AskAnswer; question: string | null | undefined }>({
+    answer,
+    question,
+  });
   const mountedRef = useRef(true);
   const copySeqRef = useRef(0);
+  const copyInFlightRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevCopyEffectSourceRef = useRef<{ answer: AskAnswer; question: string | null | undefined }>({
+    answer,
+    question,
+  });
 
-  if (answer !== prevAnswer) {
-    setPrevAnswer(answer);
+  if (prevCopySource.answer !== answer || prevCopySource.question !== question) {
+    setPrevCopySource({ answer, question });
     setCopyState('idle');
+    setCopying(false);
   }
 
   useEffect(() => {
@@ -81,6 +98,7 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
     return () => {
       mountedRef.current = false;
       copySeqRef.current += 1;
+      copyInFlightRef.current = false;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -89,23 +107,43 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
   }, []);
 
   useEffect(() => {
+    if (
+      prevCopyEffectSourceRef.current.answer === answer &&
+      prevCopyEffectSourceRef.current.question === question
+    ) {
+      return;
+    }
+    prevCopyEffectSourceRef.current = { answer, question };
     copySeqRef.current += 1;
+    copyInFlightRef.current = false;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-  }, [answer]);
+    setCopyState('idle');
+    setCopying(false);
+  }, [answer, question]);
 
-  const copyPayload = formatAskAnswerCopy(answer, { question, formatDate: f.date, formatTime: clock });
+  const copyPayload = formatAskAnswerCopy(answer, {
+    question,
+    formatDate: f.date,
+    formatTime: (seconds) => (isValidStartSeconds(seconds) ? clock(seconds) : ''),
+  });
   const handleCopy = () => {
-    if (copyPayload === '') return;
+    if (copyPayload === '' || copyInFlightRef.current) return;
+    copyInFlightRef.current = true;
+    setCopying(true);
     const seq = ++copySeqRef.current;
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
     const settle = (ok: boolean) => {
+      if (copySeqRef.current === seq) {
+        copyInFlightRef.current = false;
+      }
       if (!mountedRef.current || copySeqRef.current !== seq) return;
+      setCopying(false);
       setCopyState(ok ? 'copied' : 'failed');
       copyTimerRef.current = setTimeout(() => {
         if (mountedRef.current && copySeqRef.current === seq) {
@@ -114,7 +152,16 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
         }
       }, ASK_COPY_FEEDBACK_MS);
     };
-    void copyText(copyPayload).then(settle, () => settle(false));
+    try {
+      void Promise.resolve(copyText(copyPayload)).then(settle, () => settle(false));
+    } catch {
+      settle(false);
+    }
+  };
+
+  const safeJump = (seconds: number) => {
+    if (!isValidStartSeconds(seconds)) return;
+    onJump(seconds);
   };
 
   if (answer.state === 'answered') {
@@ -127,7 +174,7 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
             variant="outline"
             size="xs"
             className="max-md:min-h-11"
-            disabled={copyPayload === ''}
+            disabled={copyPayload === '' || copying}
             onClick={handleCopy}
             data-testid="ask-this-copy"
           >
@@ -147,9 +194,10 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
             <li key={index} className="space-y-1" data-testid="ask-this-sentence">
               <p className="whitespace-pre-wrap text-sm">{sentence.text}</p>
               <div className="flex flex-wrap gap-1">
-                {sentence.sources.map((place) => {
+                {sentence.sources.map((place, sourceIndex) => {
+                  if (!Number.isInteger(place) || place < 0 || place >= answer.sources.length) return null;
                   const source = answer.sources[place];
-                  return source ? <TimeButton key={`${index}-${place}`} line={source} onJump={onJump} /> : null;
+                  return source ? <TimeButton key={`${index}-${place}-${sourceIndex}`} line={source} onJump={safeJump} /> : null;
                 })}
               </div>
             </li>
@@ -166,7 +214,7 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
       {answer.hits.length > 0 && (
         <>
           <p className="text-xs text-muted-foreground">{ta('noneHits')}</p>
-          <PlainLines lines={answer.hits} onJump={onJump} />
+          <PlainLines lines={answer.hits} onJump={safeJump} />
         </>
       )}
     </div>
@@ -174,6 +222,15 @@ export function AskThisResult({ answer, onJump, question }: { answer: AskAnswer;
 }
 
 export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId: string; hasTranscript: boolean; onJump: (seconds: number) => void }) {
+  const queryClient = useQueryClient();
+  const baseId = useId();
+  const labelId = `${baseId}-label`;
+  const inputId = `${baseId}-input`;
+  const hintId = `${baseId}-hint`;
+  const shortcutHintId = `${baseId}-shortcut-hint`;
+  const counterId = `${baseId}-counter`;
+  const tooShortId = `${baseId}-too-short`;
+
   const t = useTranslations('meetings.askThis');
   const ta = useTranslations('meetings.ask');
   const f = useFormat();
@@ -188,27 +245,75 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
   const [askError, setAskError] = useState<{ meetingId: string; error: unknown } | null>(null);
   const [pendingState, setPendingState] = useState<{ meetingId: string; seq: number } | null>(null);
   const [prevMeetingId, setPrevMeetingId] = useState(meetingId);
+  const [prevHasTranscript, setPrevHasTranscript] = useState(hasTranscript);
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const mountedRef = useRef(true);
   const reqSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
   const activeMeetingIdRef = useRef(meetingId);
+  const activeHasTranscriptRef = useRef(hasTranscript);
 
   const ask = useMutation({
-    mutationFn: ({ question, meetingId: targetMeetingId }: { question: string; meetingId: string }): Promise<AskAnswer> =>
+    mutationFn: async ({ question, meetingId: targetMeetingId }: { question: string; meetingId: string; seq: number }): Promise<AskAnswer> =>
       orpc.meetings.ask.ask.call({ question, meetingId: targetMeetingId }),
+    onSuccess: (data, { meetingId: targetMeetingId, seq }) => {
+      if (
+        !mountedRef.current ||
+        reqSeqRef.current !== seq ||
+        activeMeetingIdRef.current !== targetMeetingId ||
+        !activeHasTranscriptRef.current
+      ) {
+        return;
+      }
+      setPendingState(null);
+      setAnswerState({ meetingId: targetMeetingId, answer: data });
+    },
+    onError: (err, { meetingId: targetMeetingId, seq }) => {
+      if (
+        !mountedRef.current ||
+        reqSeqRef.current !== seq ||
+        activeMeetingIdRef.current !== targetMeetingId ||
+        !activeHasTranscriptRef.current
+      ) {
+        return;
+      }
+      setPendingState(null);
+      setAskError({ meetingId: targetMeetingId, error: err });
+    },
+    onSettled: (_data, _err, { meetingId: targetMeetingId, seq }) => {
+      if (reqSeqRef.current === seq && activeMeetingIdRef.current === targetMeetingId) {
+        inFlightRef.current = false;
+      }
+      if (
+        !mountedRef.current ||
+        reqSeqRef.current !== seq ||
+        activeMeetingIdRef.current !== targetMeetingId ||
+        !activeHasTranscriptRef.current
+      ) {
+        return;
+      }
+      setPendingState(null);
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.ask.status.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.ai.meter.key() });
+    },
   });
   const { reset: resetAsk } = ask;
 
-  // Reset immediately during render when switching meetings so no frame leaks answers or seek timestamps across meetings.
-  if (meetingId !== prevMeetingId) {
+  // Reset immediately during render when switching meetings or losing transcript so no frame leaks stale state.
+  if (meetingId !== prevMeetingId || hasTranscript !== prevHasTranscript) {
+    const meetingChanged = meetingId !== prevMeetingId;
     setPrevMeetingId(meetingId);
-    setText('');
-    setTooShort(false);
-    setAsked(null);
-    setPlain(null);
-    setAnswerState(null);
-    setAskError(null);
-    setPendingState(null);
+    setPrevHasTranscript(hasTranscript);
+    if (meetingChanged || !hasTranscript) {
+      setText('');
+      setTooShort(false);
+      setAsked(null);
+      setPlain(null);
+      setAnswerState(null);
+      setAskError(null);
+      setPendingState(null);
+    }
   }
 
   useEffect(() => {
@@ -216,22 +321,31 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     return () => {
       mountedRef.current = false;
       reqSeqRef.current += 1;
+      inFlightRef.current = false;
     };
   }, []);
 
   useEffect(() => {
-    if (activeMeetingIdRef.current === meetingId) return;
+    const meetingChanged = activeMeetingIdRef.current !== meetingId;
+    const transcriptRemoved = activeHasTranscriptRef.current && !hasTranscript;
     activeMeetingIdRef.current = meetingId;
+    activeHasTranscriptRef.current = hasTranscript;
+    if (!meetingChanged && !transcriptRemoved) return;
     reqSeqRef.current += 1;
+    inFlightRef.current = false;
+    setText('');
+    setTooShort(false);
+    setAsked(null);
+    setPlain(null);
     setAnswerState(null);
     setAskError(null);
     setPendingState(null);
     resetAsk();
-  }, [meetingId, resetAsk]);
+  }, [meetingId, hasTranscript, resetAsk]);
 
   const lines = useQuery({
     ...orpc.meetings.ask.lines.queryOptions({ input: { question: plain ?? '------', meetingId } }),
-    enabled: plain !== null,
+    enabled: hasTranscript && plain !== null,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
@@ -242,16 +356,18 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
   const left = ai.percent != null ? Math.max(0, 100 - ai.percent) : null;
   const charCount = getAskCharCountState(text, ASK_QUESTION_MAX);
 
-  const visibleAnswer = answerState !== null && answerState.meetingId === meetingId ? answerState.answer : null;
-  const visibleError = askError !== null && askError.meetingId === meetingId ? askError.error : null;
-  const isAskPending = pendingState !== null && pendingState.meetingId === meetingId;
+  const visibleAnswer = hasTranscript && answerState !== null && answerState.meetingId === meetingId ? answerState.answer : null;
+  const visibleError = hasTranscript && askError !== null && askError.meetingId === meetingId ? askError.error : null;
+  const isAskPending = hasTranscript && pendingState !== null && pendingState.meetingId === meetingId;
 
   const handleJump = (seconds: number) => {
-    if (activeMeetingIdRef.current !== meetingId) return;
+    if (!isValidStartSeconds(seconds)) return;
+    if (activeMeetingIdRef.current !== meetingId || !activeHasTranscriptRef.current) return;
     onJump(seconds);
   };
 
   const runQuestion = (rawQuestion: string) => {
+    if (!hasTranscript || !status.data || inFlightRef.current || isAskPending) return;
     const question = rawQuestion.trim();
     if (question.length < ASK_QUESTION_MIN) {
       setTooShort(true);
@@ -262,25 +378,12 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     const targetMeetingId = meetingId;
     const seq = ++reqSeqRef.current;
     if (blocked === null) {
+      inFlightRef.current = true;
       setPlain(null);
       setAnswerState(null);
       setAskError(null);
       setPendingState({ meetingId: targetMeetingId, seq });
-      ask.mutate(
-        { question, meetingId: targetMeetingId },
-        {
-          onSuccess: (data) => {
-            if (!mountedRef.current || reqSeqRef.current !== seq || activeMeetingIdRef.current !== targetMeetingId) return;
-            setPendingState(null);
-            setAnswerState({ meetingId: targetMeetingId, answer: data });
-          },
-          onError: (err) => {
-            if (!mountedRef.current || reqSeqRef.current !== seq || activeMeetingIdRef.current !== targetMeetingId) return;
-            setPendingState(null);
-            setAskError({ meetingId: targetMeetingId, error: err });
-          },
-        },
-      );
+      ask.mutate({ question, meetingId: targetMeetingId, seq });
     } else {
       // Vy cannot be asked: the lines of this meeting that hold the question's main words (no model, nothing to approve).
       ask.reset();
@@ -293,12 +396,13 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (isAskPending) return;
+    if (inFlightRef.current || isAskPending) return;
     runQuestion(text);
   };
 
   const clear = () => {
     reqSeqRef.current += 1;
+    inFlightRef.current = false;
     ask.reset();
     setPendingState(null);
     setAnswerState(null);
@@ -307,6 +411,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
     setPlain(null);
     setText('');
     setTooShort(false);
+    textareaRef.current?.focus();
   };
 
   const hasContentOrResult =
@@ -315,7 +420,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (shouldSubmitAskShortcut(e)) {
       e.preventDefault();
-      if (!isAskPending) runQuestion(text);
+      if (!inFlightRef.current && !isAskPending) runQuestion(text);
       return;
     }
     if (shouldClearAskOnEscape(e, hasContentOrResult)) {
@@ -327,21 +432,22 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
 
   // A meeting with no transcript has nothing to ask about, and nothing shows before the server has answered.
   if (!hasTranscript || !status.data) return null;
-  const describedBy = charCount.visible
-    ? 'ask-this-hint ask-this-shortcut-hint ask-this-counter'
-    : 'ask-this-hint ask-this-shortcut-hint';
+  const describedByParts = [hintId, shortcutHintId];
+  if (charCount.visible) describedByParts.push(counterId);
+  if (tooShort) describedByParts.push(tooShortId);
+  const describedBy = describedByParts.join(' ');
 
   return (
-    <section className="space-y-3 rounded-lg border p-3" aria-labelledby="ask-this-label" data-testid="meeting-ask-this">
+    <section className="space-y-3 rounded-lg border p-3" aria-labelledby={labelId} data-testid="meeting-ask-this">
       <form className="space-y-2" onSubmit={submit}>
         <div className="max-w-2xl space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Label id="ask-this-label" htmlFor="ask-this-input">
+            <Label id={labelId} htmlFor={inputId}>
               {t('label')}
             </Label>
             {charCount.visible && (
               <span
-                id="ask-this-counter"
+                id={counterId}
                 className={charCount.atLimit ? 'text-xs text-destructive' : charCount.nearLimit ? 'text-xs text-warning' : 'text-xs text-muted-foreground'}
                 data-testid="ask-this-counter"
               >
@@ -350,7 +456,10 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
             )}
           </div>
           <Textarea
-            id="ask-this-input"
+            ref={textareaRef}
+            id={inputId}
+            data-testid="ask-this-input"
+            aria-invalid={tooShort || undefined}
             aria-describedby={describedBy}
             rows={2}
             maxLength={ASK_QUESTION_MAX}
@@ -374,6 +483,7 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
               className="max-md:min-h-11"
               disabled={isAskPending}
               onClick={() => {
+                if (inFlightRef.current || isAskPending) return;
                 const starterQuestion = t(`workbench.${starter.questionKey}`);
                 setText(starterQuestion);
                 runQuestion(starterQuestion);
@@ -408,15 +518,15 @@ export function MeetingAskThis({ meetingId, hasTranscript, onJump }: { meetingId
         </div>
       </form>
       <div className="space-y-1">
-        <p id="ask-this-hint" className="text-xs text-muted-foreground">
+        <p id={hintId} className="text-xs text-muted-foreground">
           {t('hint')}
         </p>
-        <p id="ask-this-shortcut-hint" className="text-xs text-muted-foreground">
+        <p id={shortcutHintId} className="text-xs text-muted-foreground">
           {t('workbench.shortcutHint')}
         </p>
       </div>
       <div aria-live="polite" className="space-y-2">
-        {tooShort && <ErrorText>{ta('tooShort', { min: String(ASK_QUESTION_MIN) })}</ErrorText>}
+        {tooShort && <ErrorText id={tooShortId}>{ta('tooShort', { min: String(ASK_QUESTION_MIN) })}</ErrorText>}
         {isAskPending && <p className="text-xs">{ta('running')}</p>}
         {visibleError !== null && <ErrorText>{errorMessage(visibleError)}</ErrorText>}
         {visibleAnswer !== null && asked !== null && <AskThisResult answer={visibleAnswer} onJump={handleJump} question={asked} />}

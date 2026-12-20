@@ -37,7 +37,7 @@ export async function appScreens(page: Page): Promise<string[]> {
     await expect(link).toHaveAttribute('aria-current', isSettingsLink ? 'true' : 'page');
     await page.waitForLoadState('networkidle');
     const urlPath = new URL(page.url()).pathname;
-    if (urlPath.endsWith('/overview') || urlPath.endsWith('/messenger')) {
+    if (urlPath.endsWith('/overview') || urlPath.endsWith('/messenger') || urlPath.endsWith('/vy')) {
       links.add(urlPath);
       continue;
     }

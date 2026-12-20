@@ -160,6 +160,8 @@ const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   { t: "ludy_hr.shift_open_claim", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.shift_open_slot", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.shift_staffing_target", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.staff_expense_claim", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_hr.staff_expense_policy", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.timesheet_confirmation", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.timesheet_period", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_hr.work_location", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
@@ -177,6 +179,7 @@ const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
 const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyEntry[] = [
   // #10094 (Stage 38B S38B-1): ludy_hr.kiosk_device and ludy_hr.kiosk_offline_punch graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to MCP_SEALED_CLOSED_POLICIES above.
+  // #10650 (Stage 39B, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to MCP_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -289,6 +292,8 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
   { t: "ludy_hr.shift_open_claim", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.shift_open_slot", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.shift_staffing_target", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.staff_expense_claim", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_hr.staff_expense_policy", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.timesheet_confirmation", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.timesheet_period", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_hr.work_location", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -304,6 +309,7 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
 const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedClosedPolicyEntry[] = [
   // #10094 (Stage 38B S38B-1): ludy_hr.kiosk_device and ludy_hr.kiosk_offline_punch graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #10359 (Stage 39A, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
+  // #10650 (Stage 39B, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,

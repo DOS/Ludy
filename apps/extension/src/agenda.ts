@@ -10,6 +10,8 @@ export const AGENDA_SCOPE = 'agenda';
 
 const AGENDA_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ORG_SLUG_RE = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/i;
+const MAX_DNS_HOST_LENGTH = 253;
+const ZOOM_SUBDOMAIN_HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+zoom\.us$/;
 const MAX_EVENT_TITLE_CODEPOINTS = 200;
 const MAX_JOIN_HOST_CODEPOINTS = 100;
 const MAX_SHORT_DATE_CODEPOINTS = 16;
@@ -72,7 +74,7 @@ const IMMINENT_THRESHOLD_MS = 5 * MINUTE_MS;
 const VIETNAM_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 const ISO_YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_TIMESTAMP_RE =
-  /^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+  /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):?(\d{2}))?$/i;
 
 export interface AgendaPrepCountLabels {
   readonly actionOne: string;
@@ -111,15 +113,24 @@ function isLineBreakOrTabCodePoint(cp: number): boolean {
   );
 }
 
-function isControlOrBidiCodePoint(cp: number): boolean {
+function isControlOrInvisibleCodePoint(cp: number): boolean {
   return (
     cp <= 0x1f ||
     (cp >= 0x7f && cp <= 0x9f) ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
     cp === 0x061c ||
-    cp === 0x200e ||
-    cp === 0x200f ||
+    (cp >= 0x200b && cp <= 0x200f) ||
     (cp >= 0x202a && cp <= 0x202e) ||
-    (cp >= 0x2066 && cp <= 0x2069)
+    (cp >= 0x2060 && cp <= 0x2064) ||
+    (cp >= 0x2066 && cp <= 0x2069) ||
+    cp === 0x2800 ||
+    cp === 0x3164 ||
+    (cp >= 0xd800 && cp <= 0xdfff) ||
+    cp === 0xfeff ||
+    cp === 0xffa0 ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0xe0000 && cp <= 0xe007f)
   );
 }
 
@@ -130,11 +141,11 @@ function cleanSingleLine(value: string): string {
     if (cp === undefined) continue;
     if (isLineBreakOrTabCodePoint(cp)) {
       out += ' ';
-    } else if (!isControlOrBidiCodePoint(cp)) {
+    } else if (!isControlOrInvisibleCodePoint(cp)) {
       out += ch;
     }
   }
-  return out.replace(/\s+/g, ' ').trim();
+  return out.normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 function parseTimestampMs(raw: string): number {
@@ -145,6 +156,15 @@ function parseTimestampMs(raw: string): number {
   }
   const tsMatch = ISO_TIMESTAMP_RE.exec(trimmed);
   if (!tsMatch?.[1] || !isValidYmd(tsMatch[1])) return Number.NaN;
+  const hour = Number(tsMatch[2]);
+  const minute = Number(tsMatch[3]);
+  const second = tsMatch[4] === undefined ? 0 : Number(tsMatch[4]);
+  if (hour > 23 || minute > 59 || second > 59) return Number.NaN;
+  if (tsMatch[5] !== undefined && tsMatch[6] !== undefined) {
+    const offsetHour = Number(tsMatch[5]);
+    const offsetMinute = Number(tsMatch[6]);
+    if (offsetHour > 23 || offsetMinute > 59) return Number.NaN;
+  }
   return Date.parse(trimmed);
 }
 
@@ -166,7 +186,9 @@ function isValidYmd(raw: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const check = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
   return (
     check.getUTCFullYear() === year &&
     check.getUTCMonth() === month - 1 &&
@@ -176,13 +198,15 @@ function isValidYmd(raw: string): boolean {
 
 /**
  * Returns the Vietnam (UTC+7, fixed offset with no DST) calendar date as YYYY-MM-DD.
- * Returns an empty string when nowMs is not finite.
+ * Returns an empty string when nowMs is not finite or its Vietnam year is outside 0001..9999.
  */
 export function vietnamTodayIso(nowMs: number = Date.now()): string {
   if (!Number.isFinite(nowMs)) return '';
   const vn = new Date(nowMs + VIETNAM_UTC_OFFSET_MS);
   if (Number.isNaN(vn.getTime())) return '';
-  const y = String(vn.getUTCFullYear()).padStart(4, '0');
+  const year = vn.getUTCFullYear();
+  if (year < 1 || year > 9999) return '';
+  const y = String(year).padStart(4, '0');
   const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
   const d = String(vn.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
@@ -224,6 +248,8 @@ export function formatPrepShortDate(raw: string): string {
   if (Number.isNaN(parsedMs)) return trimCodePoints(trimmed, MAX_SHORT_DATE_CODEPOINTS);
   const vn = new Date(parsedMs + VIETNAM_UTC_OFFSET_MS);
   if (Number.isNaN(vn.getTime())) return trimCodePoints(trimmed, MAX_SHORT_DATE_CODEPOINTS);
+  const year = vn.getUTCFullYear();
+  if (year < 1 || year > 9999) return trimCodePoints(trimmed, MAX_SHORT_DATE_CODEPOINTS);
   const day = String(vn.getUTCDate()).padStart(2, '0');
   const month = String(vn.getUTCMonth() + 1).padStart(2, '0');
   return `${day}/${month}`;
@@ -270,27 +296,35 @@ export function formatAgendaPrepForCopy(
   if (actions.length === 0 && decisions.length === 0) return '';
 
   const todayIso = options?.todayIso ?? vietnamTodayIso();
+  const titleLabel = cleanSingleLine(labels.title);
+  const fromTemplate = cleanSingleLine(labels.from);
+  const actionsHeading = cleanSingleLine(labels.actionsHeading);
+  const decisionsHeading = cleanSingleLine(labels.decisionsHeading);
+  const dueTemplate = cleanSingleLine(labels.due);
+  const overdueLabel = cleanSingleLine(labels.overdue);
+
   const prevDate = formatPrepShortDate(item.previousMeetingDate);
   const cleanTitle = cleanSingleLine(item.previousMeetingTitle);
-  const fromArg = prevDate ? `${cleanTitle} (${prevDate})` : cleanTitle;
-  const fromLine = labels.from.replace('{title}', () => fromArg);
-  const sections: string[] = [`${labels.title} - ${fromLine}`];
+  const fromArg = cleanTitle && prevDate ? `${cleanTitle} (${prevDate})` : cleanTitle || prevDate;
+  const fromLine = fromArg !== '' && fromTemplate !== '' ? fromTemplate.replace('{title}', () => fromArg) : '';
+  const header = titleLabel && fromLine ? `${titleLabel} - ${fromLine}` : titleLabel || fromLine;
+  const sections: string[] = header ? [header] : [];
 
   if (actions.length > 0) {
     const lines = actions.map((action) => {
       if (!action.dueDate) return `- ${action.title}`;
       const formattedDue = formatPrepShortDate(action.dueDate);
       if (!formattedDue) return `- ${action.title}`;
-      const dueLabel = labels.due.replace('{date}', () => formattedDue);
+      const dueLabel = dueTemplate ? dueTemplate.replace('{date}', () => formattedDue) : formattedDue;
       const overdue = isPrepActionOverdue(action.dueDate, todayIso);
-      return overdue ? `- ${action.title} (${dueLabel}, ${labels.overdue})` : `- ${action.title} (${dueLabel})`;
+      return overdue && overdueLabel ? `- ${action.title} (${dueLabel}, ${overdueLabel})` : `- ${action.title} (${dueLabel})`;
     });
-    sections.push(`${labels.actionsHeading}:\n${lines.join('\n')}`);
+    sections.push(actionsHeading ? `${actionsHeading}:\n${lines.join('\n')}` : lines.join('\n'));
   }
 
   if (decisions.length > 0) {
     const lines = decisions.map((decision) => `- ${decision}`);
-    sections.push(`${labels.decisionsHeading}:\n${lines.join('\n')}`);
+    sections.push(decisionsHeading ? `${decisionsHeading}:\n${lines.join('\n')}` : lines.join('\n'));
   }
 
   return sections.join('\n\n');
@@ -359,8 +393,8 @@ export function formatAgendaCountdown(
 }
 
 function trimCodePoints(value: string, max: number): string {
-  if (max <= 0) return '';
-  return [...cleanSingleLine(value)].slice(0, max).join('').trim();
+  if (!Number.isFinite(max) || max <= 0) return '';
+  return [...cleanSingleLine(value)].slice(0, Math.floor(max)).join('').trim();
 }
 
 // The answer of meetings.agenda.next, checked, not trusted: a damaged answer is no card at all (null). At most 5 events, every field the right kind.
@@ -463,6 +497,7 @@ export function agendaPrepUrl(baseAddress: string, previousMeetingId: string, or
   const parsed = parseAddress(baseAddress, { allowLoopbackIp: true });
   if ('problem' in parsed || parsed.origin !== baseAddress) return null;
   if (typeof orgSlug !== 'string' || !ORG_SLUG_RE.test(orgSlug)) return null;
+  if (orgSlug.toLowerCase() === 'o') return null;
   try {
     return ludyUrl(parsed.origin, `/${encodeURIComponent(orgSlug)}/meetings/${encodeURIComponent(id)}`);
   } catch {
@@ -473,9 +508,10 @@ export function agendaPrepUrl(baseAddress: string, previousMeetingId: string, or
 // The name of the service a join host belongs to, or null for a host the card does not name.
 export function serviceOfHost(host: string | null): 'meet' | 'zoom' | 'teams' | null {
   if (!host) return null;
-  const h = host.toLowerCase();
+  const h = host.trim().toLowerCase();
+  if (h === '') return null;
   if (h === 'meet.google.com') return 'meet';
-  if (h === 'zoom.us' || h.endsWith('.zoom.us')) return 'zoom';
+  if (h === 'zoom.us' || (h.length <= MAX_DNS_HOST_LENGTH && ZOOM_SUBDOMAIN_HOST_RE.test(h))) return 'zoom';
   if (h === 'teams.microsoft.com' || h === 'teams.live.com') return 'teams';
   return null;
 }
@@ -483,15 +519,27 @@ export function serviceOfHost(host: string | null): 'meet' | 'zoom' | 'teams' | 
 // Brand names, the same in both languages.
 export const SERVICE_NAMES = { meet: 'Google Meet', zoom: 'Zoom', teams: 'Microsoft Teams' } as const;
 
+function formatLocalTime(date: Date, locale?: string): string {
+  const options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+  try {
+    return date.toLocaleTimeString(locale, options);
+  } catch {
+    try {
+      return date.toLocaleTimeString(undefined, options);
+    } catch {
+      const h = String(date.getHours()).padStart(2, '0');
+      const m = String(date.getMinutes()).padStart(2, '0');
+      return `${h}:${m}`;
+    }
+  }
+}
+
 // The line of one card: "Sắp họp: <title> 09:00 (Google Meet)", the place only when the host is one of the three the card names. `time` is the start in the browser's own clock.
 export function agendaLine(template: string, untitled: string, event: AgendaEvent, locale?: string): string {
   const service = serviceOfHost(event.joinHost);
   const parsedMs = parseTimestampMs(event.startsAt);
   const parsedDate = Number.isFinite(parsedMs) ? new Date(parsedMs) : null;
-  const time =
-    parsedDate && !Number.isNaN(parsedDate.getTime())
-      ? parsedDate.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-      : '';
+  const time = parsedDate && !Number.isNaN(parsedDate.getTime()) ? formatLocalTime(parsedDate, locale) : '';
   const cleanedTitle = cleanSingleLine(event.title);
   const cleanUntitled = cleanSingleLine(untitled);
   const normalizedTemplate =

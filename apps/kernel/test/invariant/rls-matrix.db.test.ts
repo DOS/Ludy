@@ -224,6 +224,7 @@ const PENDING_TABLES = new Set<string>([
   // #7930 (Wave 64b, step 1; Refs #7891): ludy_finance.tax_filing_receipt graduated to active RLS checks in Step 1.
   // #8645 (Upgrade 2 Slice 2/3, step 1; Refs #8572): ludy_finance.tax_risk_explanation graduated to active RLS checks in Step 1.
   // Stage 39A HR (#10359, Step 0 #10367 -> S39A-1): ludy_hr.attendance_bonus_policy and ludy_hr.payroll_branch_allocation graduated to active RLS checks in S39A-1.
+  // Stage 39B HR (#10650, Step 0 #10671 -> S39B-1): ludy_hr.staff_expense_claim and ludy_hr.staff_expense_policy graduated to active RLS checks in S39B-1.
   // #10094 (Stage 38B, S38B-1): branch_qr_secret, employee_kiosk_pin, kiosk_device, and kiosk_offline_punch graduated to active RLS checks.
   // Stage 38A HR (#9861, #9869): shift_staffing_target and work_location graduated to active RLS checks in S38A-1.
   // Stage 19 HR (#8004, #8005): timesheet_confirmation and timesheet_period graduated to active RLS checks in S19-1.
@@ -247,12 +248,7 @@ const PENDING_TABLES = new Set<string>([
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
   // #8350 (Wave 17C Slice 2, ADR-0037): ludy_notes.todo_filter graduated to active RLS checks.
   // #8775 -> #8778 (Wave 19B Step 0 -> Slice 2, Refs #8774): ludy_notes.note_comment and ludy_notes.note_read_ack graduated to active RLS checks.
-  // #10619 (Wave 34D Slice 1, step 0): multi-page Wiki share links & OTP machinery + SOP onboarding packs/items/assignments. Land before their tables.
-  'ludy_notes.notebook_share_link',
-  'ludy_notes.notebook_share_otp',
-  'ludy_notes.sop_onboarding_assignment',
-  'ludy_notes.sop_onboarding_pack',
-  'ludy_notes.sop_onboarding_pack_item',
+  // #10619 (Wave 34D Slice 1, step 0 -> Main S1): ludy_notes.notebook_share_link, ludy_notes.notebook_share_otp, ludy_notes.sop_onboarding_pack, ludy_notes.sop_onboarding_pack_item, and ludy_notes.sop_onboarding_assignment graduated to active RLS checks.
   // #6617 / #6618 Step 0 (Projects Pro Wave 13, ADR-0066): Slice 1 (#6619) landed project_goal and project_goal_link;
   // Slice 2 (#6620) landed project_custom_field and project_task_field_value;
   // Slice 3 (#6621) graduated project_automation_proposal, project_automation_rule, and project_automation_run.
@@ -403,6 +399,8 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.shift_staffing_target', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch-manager shift staffing targets run only in a user context.
   ['ludy_hr.shift_swap_request', () => 'false'], // HR, as above.
   ['ludy_hr.shift_template', () => 'false'], // HR, as above.
+  ['ludy_hr.staff_expense_claim', () => 'false'], // HR Stage 39B (#10650): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin, active branch-manager, and linked self-employee daily expense claims run only in a user context.
+  ['ludy_hr.staff_expense_policy', () => 'false'], // HR Stage 39B (#10650): closed to agent and sealed contexts (mcp_sealed_closed, member_vy_sealed_closed); owner/admin policy management, active branch-manager, and linked active employee reads run only in a user context.
   ['ludy_hr.timesheet_confirmation', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked self-employee monthly timesheet confirmations run only in a user context.
   ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
   ['ludy_hr.work_location', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch/employee work location reads run only in a user context.
@@ -691,6 +689,8 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_hr.shift_staffing_target', 'false'],
   ['ludy_hr.shift_swap_request', 'false'],
   ['ludy_hr.shift_template', 'false'],
+  ['ludy_hr.staff_expense_claim', 'false'],
+  ['ludy_hr.staff_expense_policy', 'false'],
   ['ludy_hr.timesheet_confirmation', 'false'],
   ['ludy_hr.timesheet_period', 'false'],
   ['ludy_hr.work_location', 'false'],
@@ -6781,6 +6781,38 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
+  // #10650 (Stage 39B, Step 0): non-trip staff daily expense and petty-cash claim per legal entity and employee (owner/admin, active branch-manager, and linked self-employee in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). Omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.staff_expense_claim': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => {
+      const employee = randomUUID();
+      return {
+        setup: [{ table: 'ludy_hr.payroll_employee', values: { org_id: o.id, id: employee, display_name: 'RLS matrix' } }],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          employee_id: employee,
+          category: 'transport_grab',
+          expense_on: `${payrollMonth()}-02`,
+          amount: '150000',
+          status: 'draft',
+        },
+      };
+    },
+  },
+  // #10650 (Stage 39B, Step 0): non-trip staff daily expense and petty-cash policy per legal entity and optional work location (owner/admin write and owner/admin, active branch-manager, or linked active employee read in a user context; apply_tenant_rls, le_scope, mcp_sealed_closed, member_vy_sealed_closed, DELETE false; system and agent contexts read and write none). active='false' avoids partial active unique index collisions across multiple matrix rows; omits legal_entity_id for b_legal_entity and created_by for DEFAULT ludy_kernel.ctx_user_id(). Lands in PENDING_TABLES before its migration.
+  'ludy_hr.staff_expense_policy': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        category: 'transport_grab',
+        vat_invoice_threshold_vnd: '200000',
+        active: 'false',
+      },
+    }),
+  },
   // #8004 / #8005 (Stage 19, Step 0): employee confirmation/dispute row on a monthly timesheet review period (owner/admin/L1 and linked self-employee in a user context; closed to system and agent contexts). Lands in PENDING_TABLES before its migration.
   'ludy_hr.timesheet_confirmation': {
     update: { set: 'updated_at = updated_at' },
@@ -8553,7 +8585,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   },
   // A shared notebook, so the system context keeps a row to read, beside a private one (its setup).
   'ludy_notes.notebook': { make: (o) => ({ setup: [{ table: 'ludy_notes.notebook', values: notesNotebookRow(o, 'private') }], row: notesNotebookRow(o, 'org') }) },
-  // Wave 34D Slice 1 (#10619, step 0): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): public read-only multi-page Wiki capability share link for shared ('org') notebooks only (token_hash only, strictly forbidden on private notebooks).
   'ludy_notes.notebook_share_link': {
     make: (o) => {
       const notebook = notesNotebookRow(o, 'org');
@@ -8569,7 +8601,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Definer-only machinery (Wave 34D Slice 1, #10619, step 0): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp). Lands in PENDING_TABLES before its migration.
+  // Definer-only machinery (Wave 34D Slice 1, #10619): short-lived hashed 6-digit email OTP challenges for OTP-gated multi-page Wiki share links (mirroring note_share_otp).
   'ludy_notes.notebook_share_otp': {
     make: (o) => {
       const notebook = notesNotebookRow(o, 'org');
@@ -8599,7 +8631,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack member assignment (assignee + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_assignment': {
     make: (o) => {
       const pack = {
@@ -8621,7 +8653,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack header (active packs + owner/admin/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_pack': {
     make: (o) => ({
       row: {
@@ -8633,7 +8665,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // Wave 34D Slice 1 (#10619, step 0): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none). Lands in PENDING_TABLES before its migration.
+  // Wave 34D Slice 1 (#10619): SOP onboarding pack item bound to a shared ('org') SOP note (human/system SELECT, owner/admin human writes, agent contexts read/write none).
   'ludy_notes.sop_onboarding_pack_item': {
     make: (o) => {
       const pack = {

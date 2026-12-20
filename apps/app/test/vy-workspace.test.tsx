@@ -228,4 +228,20 @@ describe('VyWorkspacePage', () => {
     // Task 2 (todo) should map to needsInput and show Cần ý kiến (or equivalent)
     expect(text).toContain('Cần ý kiến');
   });
+
+  it('renders full-height workspace layout with starter prompt chips when thread is empty (#10720)', async () => {
+    const container = await mountPage('vi');
+    const page = container.querySelector('[data-testid="vy-workspace-page"]');
+    expect(page).not.toBeNull();
+    expect(page?.getAttribute('class')).toContain('md:h-[calc(100dvh-3rem)]');
+
+    const panel = container.querySelector('[data-testid="coworker-chat-panel"]');
+    expect(panel?.getAttribute('data-layout')).toBe('workspace');
+
+    const starters = container.querySelector('[data-testid="vy-workspace-starter-prompts"]');
+    expect(starters).not.toBeNull();
+    const chipButtons = starters?.querySelectorAll('button') ?? [];
+    expect(chipButtons.length).toBeGreaterThanOrEqual(2);
+    expect(chipButtons.length).toBeLessThanOrEqual(3);
+  });
 });

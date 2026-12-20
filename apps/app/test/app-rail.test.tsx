@@ -11,8 +11,8 @@ vi.mock('use-intl', () => ({
 
 let mockPathname = '/acme';
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to, className, 'aria-current': ariaCurrent, 'aria-label': ariaLabel, onClick }: { children: ReactNode, to: string, className?: string, 'aria-current'?: AriaAttributes['aria-current'], 'aria-label'?: string, onClick?: (e: any) => void }) => (
-    <a href={to} className={className} aria-current={ariaCurrent} aria-label={ariaLabel} onClick={onClick} data-testid="link">
+  Link: ({ children, to, params, className, 'aria-current': ariaCurrent, 'aria-label': ariaLabel, 'data-testid': testId, onClick }: { children: ReactNode, to: string, params?: Record<string, string>, className?: string, 'aria-current'?: AriaAttributes['aria-current'], 'aria-label'?: string, 'data-testid'?: string, onClick?: (e: any) => void }) => (
+    <a href={to.replace('$slug', params?.slug ?? '$slug')} className={className} aria-current={ariaCurrent} aria-label={ariaLabel} onClick={onClick} data-testid={testId ?? 'link'}>
       {children}
     </a>
   ),
@@ -281,5 +281,60 @@ describe('AppRail', () => {
     );
     expect(drawerHtml).toContain('aria-label="apps.messenger (4)"');
     expect(drawerHtml).not.toContain('data-testid="rail-settings-link"');
+  });
+
+  it('renders Vy as a router Link to /$slug/vy with aria-current="page" on /vy routes (#10720)', () => {
+    mockCollapsed = false;
+    mockPathname = '/acme/vy';
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(html).toContain('href="/acme/vy"');
+    expect(html).toContain('data-testid="rail-vy-link"');
+    expect(html).toMatch(/<a[^>]*href="\/acme\/vy"[^>]*aria-current="page"[^>]*data-testid="rail-vy-link"/);
+    expect(html).not.toMatch(/<button[^>]*aria-label="Vy"/);
+    const activeCount = (html.match(/aria-current="page"/g) || []).length;
+    expect(activeCount).toBe(1);
+
+    mockPathname = '/acme/tasks';
+    const nonVyHtml = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={mockApps}
+        currentAppId={'teamwork' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(nonVyHtml).toContain('href="/acme/vy"');
+    expect(nonVyHtml).not.toMatch(/<a[^>]*href="\/acme\/vy"[^>]*aria-current="page"/);
+
+    mockPathname = '/acme/vy';
+    const drawerHtml = renderToStaticMarkup(
+      <AppRail
+        variant="drawer"
+        slug="acme"
+        apps={mockApps}
+        currentAppId={null}
+        badges={{}}
+        appDots={{}}
+        onNavigate={vi.fn()}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(drawerHtml).toContain('href="/acme/vy"');
+    expect(drawerHtml).toContain('data-testid="rail-vy-link"');
+    expect(drawerHtml).toContain('min-h-[44px] min-w-[44px]');
   });
 });

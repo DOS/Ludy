@@ -12,7 +12,17 @@ export const CASH_FORECAST_SENTENCES_MAX = 3;
 
 // entered_in and entered_out are the items the owner entered (#5326): the note is told the kind only, never the owner's label or its category.
 // derived_tax is an estimated VAT payable or provisional CIT outflow derived from the books (#6773).
-export type CashForecastFactItemKind = 'receipt' | 'payable' | 'approved_payment' | 'unlinked_payable' | 'entered_in' | 'entered_out' | 'derived_tax';
+// recurring_expense and payroll_estimate are auto-populated from active recurring templates and latest posted payroll (#10610).
+export type CashForecastFactItemKind =
+  | 'receipt'
+  | 'payable'
+  | 'approved_payment'
+  | 'unlinked_payable'
+  | 'entered_in'
+  | 'entered_out'
+  | 'derived_tax'
+  | 'recurring_expense'
+  | 'payroll_estimate';
 export type CashForecastNotIncluded = 'payroll' | 'insurance' | 'tax' | 'rent' | 'loans' | 'recurring';
 
 // What the note is written from: the opening cash, the lowest balance and its day, the three checkpoints and the largest items up to the low day, as decimal strings and ISO dates.
@@ -26,6 +36,14 @@ export interface CashForecastFacts {
   overdueReceiptsNotCounted: string;
   unlinkedReceivablesNotCounted: string;
   notIncluded: readonly CashForecastNotIncluded[];
+  // Optional deterministic 30-day cash-dip summary (PII-free: date, shortfall, payroll & tax totals only, #10610).
+  cashDipAlert?:
+    | {
+        date: string;
+        shortfall: string;
+        obligations: { payroll: string; tax: string; total: string };
+      }
+    | undefined;
   // True when the entity has more parties or documents than one forecast reads, so the figures are partial.
   truncated: boolean;
 }
@@ -45,6 +63,8 @@ const KIND_LABEL = {
     entered_in: 'khoản thu dự kiến do chủ doanh nghiệp nhập',
     entered_out: 'khoản chi dự kiến do chủ doanh nghiệp nhập',
     derived_tax: 'khoản thuế ước tính từ sổ (GTGT hoặc TNDN tạm nộp)',
+    recurring_expense: 'chi phí định kỳ từ mẫu hoạt động',
+    payroll_estimate: 'ước tính chi lương và bảo hiểm từ kỳ lương gần nhất',
   },
   en: {
     receipt: 'receipt from a sales invoice falling due',
@@ -54,6 +74,8 @@ const KIND_LABEL = {
     entered_in: 'expected receipt entered by the owner',
     entered_out: 'expected cost entered by the owner',
     derived_tax: 'estimated tax payment from the books (VAT or provisional CIT)',
+    recurring_expense: 'recurring fixed expense from an active template',
+    payroll_estimate: 'estimated payroll and statutory insurance from the latest posted payroll',
   },
 } as const;
 const PAYABLE_CONCRETE_LABEL = {
@@ -97,6 +119,14 @@ export function cashForecastFactsText(facts: CashForecastFacts): string {
   }
   if (!new Decimal(facts.unlinkedReceivablesNotCounted).isZero()) {
     lines.push(vi ? `- Phải thu (131) chưa gắn với hóa đơn bán, không tính: ${money(facts.unlinkedReceivablesNotCounted)}` : `- Receivables (131) not tied to a sales invoice, not counted: ${money(facts.unlinkedReceivablesNotCounted)}`);
+  }
+  if (facts.cashDipAlert) {
+    const dip = facts.cashDipAlert;
+    lines.push(
+      vi
+        ? `- Cảnh báo thiếu hụt tiền trong 30 ngày (${dip.date}): thiếu hụt ${money(dip.shortfall)}, nghĩa vụ lương ${money(dip.obligations.payroll)}, thuế ${money(dip.obligations.tax)}`
+        : `- 30-day cash-dip alert (${dip.date}): shortfall ${money(dip.shortfall)}, payroll obligations ${money(dip.obligations.payroll)}, tax obligations ${money(dip.obligations.tax)}`,
+    );
   }
   const left = facts.notIncluded.map((k) => NOT_INCLUDED_LABEL[facts.language][k]).join(', ');
   lines.push(vi ? `Không có trong dự báo: ${left}.` : `Not in the forecast: ${left}.`);

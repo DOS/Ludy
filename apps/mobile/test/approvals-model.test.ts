@@ -1095,4 +1095,28 @@ describe('queue filtering, localized Today notices, directional accounts and det
     // The app has a name of its own for a title key this app does not know yet.
     expect(formatTodayNoticeTitle(notice('meetings.somethingNew', { count: 1 }, 'flag'), 'en')).toContain('Meetings');
   });
+
+  it('formats projects.marginThin in both Vietnamese and English (#10648)', () => {
+    const projectNotice = {
+      key: 'proj-margin-thin',
+      kind: 'flag' as const,
+      app: 'projects' as const,
+      id: 'margin-thin',
+      titleKey: 'projects.marginThin',
+      titleParams: { count: 2 },
+      amount: null,
+      currency: null,
+      count: 2,
+      dueAt: null,
+      severity: 'warn' as const,
+      webPath: '/projects?view=profitability',
+      aiCoworkerLabel: 'Vy',
+    };
+    expect(formatTodayNoticeTitle(projectNotice, 'vi')).toBe(
+      '2 dự án đang triển khai có biên lợi nhuận mỏng dưới 20% cần rà soát',
+    );
+    expect(formatTodayNoticeTitle(projectNotice, 'en')).toBe(
+      '2 active project(s) have a thin profit margin under 20%',
+    );
+  });
 });

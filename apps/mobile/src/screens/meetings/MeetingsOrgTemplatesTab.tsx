@@ -27,6 +27,25 @@ import {
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { MinutesTemplateView } from './model.ts';
 
+export function sliceByCodePoints(value: string, maxCodePoints: number): string {
+  if (maxCodePoints <= 0) return '';
+  const chars = Array.from(value);
+  return chars.length <= maxCodePoints ? value : chars.slice(0, maxCodePoints).join('');
+}
+
+export function normalizeSectionTitleKey(raw: string): string {
+  return cleanTemplateText(raw).normalize('NFC').toLowerCase();
+}
+
+export function buildDuplicateTemplateName(rawName: string, copySuffix: string): string {
+  const cleanBase = cleanTemplateText(rawName);
+  const suffixLen = Array.from(copySuffix).length;
+  const baseBudget = Math.max(0, TEMPLATE_NAME_MAX - suffixLen);
+  const slicedBase = Array.from(cleanBase).slice(0, baseBudget).join('').trimEnd();
+  const combined = slicedBase.length > 0 ? `${slicedBase}${copySuffix}` : cleanTemplateText(copySuffix);
+  return Array.from(combined).slice(0, TEMPLATE_NAME_MAX).join('');
+}
+
 export function MeetingsOrgTemplatesTab({
   query,
   isReadOnly,
@@ -54,18 +73,66 @@ export function MeetingsOrgTemplatesTab({
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const actingRef = useRef(false);
+  const alertOpenRef = useRef(false);
+  const alertSeqRef = useRef(0);
+  const editorSeqRef = useRef(0);
   const nextSectionClientIdRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      alertSeqRef.current += 1;
+      alertOpenRef.current = false;
     };
   }, []);
 
+  const hasQueryData = query.data !== undefined && query.data !== null;
   const templates = useMemo(() => query.data?.templates ?? [], [query.data?.templates]);
-  const activeCount = templates.filter((tpl) => !tpl.archived).length;
+  const activeCount = useMemo(() => templates.filter((tpl) => !tpl.archived).length, [templates]);
   const isBusy = submitting || archivingId !== null;
+
+  useEffect(() => {
+    if (hasQueryData) return;
+    editorSeqRef.current += 1;
+    setEditingId(null);
+    setIsArchivedView(false);
+    setDraftName('');
+    setDraftSections([]);
+    setConfirmArchiveId(null);
+    setSearchQuery('');
+    setFilter('all');
+  }, [hasQueryData]);
+
+  useEffect(() => {
+    if (editingId === null) return;
+    if (isReadOnly && (editingId === 'new' || !isArchivedView)) {
+      editorSeqRef.current += 1;
+      setEditingId(null);
+      setIsArchivedView(false);
+      setDraftName('');
+      setDraftSections([]);
+      return;
+    }
+    if (!hasQueryData || editingId === 'new') return;
+    const target = templates.find((tpl) => tpl.id === editingId);
+    if (!target) {
+      editorSeqRef.current += 1;
+      setEditingId(null);
+      setIsArchivedView(false);
+      setDraftName('');
+      setDraftSections([]);
+      return;
+    }
+    const targetArchived = Boolean(target.archived);
+    if (isArchivedView !== targetArchived) {
+      editorSeqRef.current += 1;
+      setEditingId(null);
+      setIsArchivedView(false);
+      setDraftName('');
+      setDraftSections([]);
+    }
+  }, [editingId, hasQueryData, isArchivedView, isReadOnly, templates]);
 
   useEffect(() => {
     if (confirmArchiveId === null || archivingId !== null) return;
@@ -83,15 +150,51 @@ export function MeetingsOrgTemplatesTab({
     let res = templates;
     if (filter === 'active') res = res.filter((tpl) => !tpl.archived);
     if (filter === 'archived') res = res.filter((tpl) => tpl.archived);
-    if (searchQuery.trim().length > 0) {
-      const q = removeDiacritics(searchQuery.trim());
-      res = res.filter((tpl) => removeDiacritics(tpl.name).includes(q));
+    const cleanedSearch = cleanTemplateText(searchQuery);
+    if (cleanedSearch.length > 0) {
+      const q = removeDiacritics(cleanedSearch);
+      if (q.length > 0) {
+        res = res.filter((tpl) => removeDiacritics(cleanTemplateText(tpl.name)).includes(q));
+      }
     }
     return res;
   }, [templates, filter, searchQuery]);
 
+  const sectionTitleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of draftSections) {
+      const key = normalizeSectionTitleKey(s.title);
+      if (key !== '') {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [draftSections]);
+
+  function showValidationAlert(title: string, message: string) {
+    if (alertOpenRef.current) return;
+    const alertSeq = ++alertSeqRef.current;
+    alertOpenRef.current = true;
+    const releaseAlertGuard = () => {
+      if (alertSeqRef.current === alertSeq) {
+        alertOpenRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        title,
+        message,
+        [{ text: t('meetings.admin.close'), onPress: releaseAlertGuard }],
+        { cancelable: true, onDismiss: releaseAlertGuard },
+      );
+    } catch {
+      releaseAlertGuard();
+    }
+  }
+
   function handleAdd() {
     if (actingRef.current || isReadOnly || isBusy || activeCount >= TEMPLATES_ACTIVE_MAX) return;
+    editorSeqRef.current += 1;
     setConfirmArchiveId(null);
     setIsArchivedView(false);
     setEditingId('new');
@@ -103,68 +206,125 @@ export function MeetingsOrgTemplatesTab({
     if (actingRef.current || isBusy) return;
     const archived = Boolean(tpl.archived);
     if (!archived && isReadOnly) return;
+    editorSeqRef.current += 1;
     setConfirmArchiveId(null);
     setIsArchivedView(archived);
     setEditingId(tpl.id);
-    setDraftName(tpl.name);
-    setDraftSections(tpl.sections.map((s, i) => ({ ...s, clientId: s.key ?? `e-${i}` })));
+    setDraftName(sliceByCodePoints(cleanTemplateText(tpl.name), TEMPLATE_NAME_MAX));
+    setDraftSections(
+      tpl.sections.map((s) => ({
+        ...s,
+        title: sliceByCodePoints(cleanTemplateText(s.title), SECTION_TITLE_MAX),
+        hint: sliceByCodePoints(cleanTemplateText(s.hint), SECTION_HINT_MAX),
+        clientId: `e-${++nextSectionClientIdRef.current}`,
+      })),
+    );
   }
 
   function handleDuplicate(tpl: MinutesTemplateView) {
     if (actingRef.current || isReadOnly || isBusy || activeCount >= TEMPLATES_ACTIVE_MAX) return;
+    editorSeqRef.current += 1;
     setConfirmArchiveId(null);
     setIsArchivedView(false);
     setEditingId('new');
-    setDraftName(
-      Array.from(`${tpl.name}${t('meetings.admin.templates.copySuffix')}`)
-        .slice(0, TEMPLATE_NAME_MAX)
-        .join(''),
+    setDraftName(buildDuplicateTemplateName(tpl.name, t('meetings.admin.templates.copySuffix')));
+    const duplicatedSections = tpl.sections.slice(0, SECTIONS_MAX).map((s) => ({
+      title: sliceByCodePoints(cleanTemplateText(s.title), SECTION_TITLE_MAX),
+      hint: sliceByCodePoints(cleanTemplateText(s.hint), SECTION_HINT_MAX),
+      clientId: `d-${++nextSectionClientIdRef.current}`,
+    }));
+    setDraftSections(
+      duplicatedSections.length > 0
+        ? duplicatedSections
+        : [{ title: '', hint: '', clientId: `d-${++nextSectionClientIdRef.current}` }],
     );
-    setDraftSections(tpl.sections.map((s, i) => ({ title: s.title, hint: s.hint, clientId: `d-${i}` })));
+  }
+
+  function handleChangeDraftName(value: string) {
+    if (actingRef.current || isBusy || isArchivedView || isReadOnly) return;
+    setDraftName(sliceByCodePoints(value, TEMPLATE_NAME_MAX));
+  }
+
+  function handleUpdateSectionField(clientId: string, field: 'title' | 'hint', rawValue: string) {
+    if (actingRef.current || isBusy || isArchivedView || isReadOnly) return;
+    const maxLen = field === 'title' ? SECTION_TITLE_MAX : SECTION_HINT_MAX;
+    const value = sliceByCodePoints(rawValue, maxLen);
+    setDraftSections((prev) => {
+      const idx = prev.findIndex((item) => item.clientId === clientId);
+      if (idx < 0) return prev;
+      const curr = prev[idx];
+      if (!curr || curr[field] === value) return prev;
+      const next = [...prev];
+      next[idx] = { ...curr, [field]: value };
+      return next;
+    });
   }
 
   function handleAddSection() {
-    if (isBusy || isArchivedView || isReadOnly || draftSections.length >= SECTIONS_MAX) return;
-    setDraftSections([
-      ...draftSections,
-      { title: '', hint: '', clientId: `new-${++nextSectionClientIdRef.current}` },
-    ]);
+    if (actingRef.current || isBusy || isArchivedView || isReadOnly) return;
+    setDraftSections((prev) => {
+      if (prev.length >= SECTIONS_MAX) return prev;
+      return [
+        ...prev,
+        { title: '', hint: '', clientId: `new-${++nextSectionClientIdRef.current}` },
+      ];
+    });
   }
 
   function handleRemoveSection(index: number) {
-    if (isBusy || isArchivedView || isReadOnly || draftSections.length <= SECTIONS_MIN) return;
-    const next = [...draftSections];
-    next.splice(index, 1);
-    setDraftSections(next);
+    if (actingRef.current || isBusy || isArchivedView || isReadOnly) return;
+    if (!Number.isInteger(index)) return;
+    setDraftSections((prev) => {
+      if (prev.length <= SECTIONS_MIN || index < 0 || index >= prev.length) return prev;
+      const next = [...prev];
+      next.splice(index, 1);
+      return next;
+    });
   }
 
   function handleMoveUp(index: number) {
-    if (isBusy || isArchivedView || isReadOnly || index === 0) return;
-    const next = [...draftSections];
-    const prev = next[index - 1];
-    const curr = next[index];
-    if (prev && curr) {
+    if (actingRef.current || isBusy || isArchivedView || isReadOnly) return;
+    if (!Number.isInteger(index)) return;
+    setDraftSections((prev) => {
+      if (index <= 0 || index >= prev.length) return prev;
+      const next = [...prev];
+      const previous = next[index - 1];
+      const curr = next[index];
+      if (!previous || !curr) return prev;
       next[index - 1] = curr;
-      next[index] = prev;
-    }
-    setDraftSections(next);
+      next[index] = previous;
+      return next;
+    });
   }
 
   function handleMoveDown(index: number) {
-    if (isBusy || isArchivedView || isReadOnly || index === draftSections.length - 1) return;
-    const next = [...draftSections];
-    const curr = next[index];
-    const following = next[index + 1];
-    if (curr && following) {
+    if (actingRef.current || isBusy || isArchivedView || isReadOnly) return;
+    if (!Number.isInteger(index)) return;
+    setDraftSections((prev) => {
+      if (index < 0 || index >= prev.length - 1) return prev;
+      const next = [...prev];
+      const curr = next[index];
+      const following = next[index + 1];
+      if (!curr || !following) return prev;
       next[index] = following;
       next[index + 1] = curr;
-    }
-    setDraftSections(next);
+      return next;
+    });
   }
 
   async function handleSave() {
     if (actingRef.current || isReadOnly || isBusy || isArchivedView || editingId === null) return;
     const targetId = editingId;
+    if (targetId === 'new') {
+      if (activeCount >= TEMPLATES_ACTIVE_MAX) {
+        showValidationAlert(t('meetings.admin.templates.error'), t('meetings.admin.templates.errorMax'));
+        return;
+      }
+    } else {
+      const existing = templates.find((tpl) => tpl.id === targetId);
+      if (!existing || existing.archived) return;
+    }
+
     const cleanName = cleanTemplateText(draftName);
     const cleanSections = draftSections.map((s) => ({
       ...(targetId === 'new' ? {} : s.key ? { key: s.key } : {}),
@@ -173,11 +333,11 @@ export function MeetingsOrgTemplatesTab({
     }));
 
     if (cleanSections.length < SECTIONS_MIN || cleanSections.length > SECTIONS_MAX) {
-      Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.errorSectionsInvalid'));
+      showValidationAlert(t('meetings.admin.templates.error'), t('meetings.admin.templates.errorSectionsInvalid'));
       return;
     }
     if (!cleanName || cleanSections.some((s) => !s.title)) {
-      Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationEmpty'));
+      showValidationAlert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationEmpty'));
       return;
     }
     if (
@@ -188,15 +348,16 @@ export function MeetingsOrgTemplatesTab({
           Array.from(s.hint).length > SECTION_HINT_MAX,
       )
     ) {
-      Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.errorSectionsInvalid'));
+      showValidationAlert(t('meetings.admin.templates.error'), t('meetings.admin.templates.errorSectionsInvalid'));
       return;
     }
-    const titles = new Set(cleanSections.map((s) => s.title.toLowerCase()));
+    const titles = new Set(cleanSections.map((s) => normalizeSectionTitleKey(s.title)));
     if (titles.size !== cleanSections.length) {
-      Alert.alert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationDuplicate'));
+      showValidationAlert(t('meetings.admin.templates.error'), t('meetings.admin.templates.validationDuplicate'));
       return;
     }
 
+    const saveSeq = editorSeqRef.current;
     actingRef.current = true;
     setSubmitting(true);
     let ok = false;
@@ -212,15 +373,22 @@ export function MeetingsOrgTemplatesTab({
       actingRef.current = false;
       if (mountedRef.current) setSubmitting(false);
     }
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || editorSeqRef.current !== saveSeq) return;
     if (ok) {
       setEditingId(null);
       setIsArchivedView(false);
+      setDraftName('');
+      setDraftSections([]);
     }
   }
 
   async function handleConfirmArchive(id: string) {
     if (actingRef.current || isReadOnly || isBusy) return;
+    const existing = templates.find((tpl) => tpl.id === id);
+    if (!existing || existing.archived) {
+      setConfirmArchiveId((prev) => (prev === id ? null : prev));
+      return;
+    }
     actingRef.current = true;
     setArchivingId(id);
     let ok = false;
@@ -234,7 +402,7 @@ export function MeetingsOrgTemplatesTab({
     }
     if (!mountedRef.current) return;
     if (ok) {
-      setConfirmArchiveId(null);
+      setConfirmArchiveId((prev) => (prev === id ? null : prev));
     }
   }
 
@@ -260,67 +428,82 @@ export function MeetingsOrgTemplatesTab({
             style={[styles.input, { color: palette.text, borderColor: palette.border }]}
             value={draftName}
             accessibilityLabel={t('meetings.admin.templates.name')}
-            onChangeText={setDraftName}
-            maxLength={TEMPLATE_NAME_MAX}
+            onChangeText={handleChangeDraftName}
             editable={!isBusy && !isArchivedView && !isReadOnly}
           />
           <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(draftName).length}/{TEMPLATE_NAME_MAX}</Text>
         </View>
 
-        {draftSections.map((section, idx) => (
-          <View key={section.clientId} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{t('meetings.admin.templates.section', { index: String(idx + 1) })}</Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <View style={{ minWidth: 48 }}><LinkButton label="↑" accessibilityLabel={t('meetings.admin.templates.moveUp')} onPress={() => handleMoveUp(idx)} disabled={idx === 0 || isBusy || isArchivedView || isReadOnly} /></View>
-                <View style={{ minWidth: 48 }}><LinkButton label="↓" accessibilityLabel={t('meetings.admin.templates.moveDown')} onPress={() => handleMoveDown(idx)} disabled={idx === draftSections.length - 1 || isBusy || isArchivedView || isReadOnly} /></View>
-                <View style={{ minWidth: 48 }}><LinkButton label="✕" accessibilityLabel={t('meetings.admin.templates.remove')} onPress={() => handleRemoveSection(idx)} disabled={draftSections.length <= SECTIONS_MIN || isBusy || isArchivedView || isReadOnly} /></View>
+        {draftSections.map((section, idx) => {
+          const sectionLabel = t('meetings.admin.templates.section', { index: String(idx + 1) });
+          const titleKey = normalizeSectionTitleKey(section.title);
+          const isDuplicateTitle = titleKey !== '' && (sectionTitleCounts.get(titleKey) ?? 0) > 1;
+          return (
+            <View key={section.clientId} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{sectionLabel}</Text>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ minWidth: 48, minHeight: 44 }}>
+                    <LinkButton
+                      label="↑"
+                      accessibilityLabel={`${sectionLabel}: ${t('meetings.admin.templates.moveUp')}`}
+                      onPress={() => handleMoveUp(idx)}
+                      disabled={idx === 0 || isBusy || isArchivedView || isReadOnly}
+                    />
+                  </View>
+                  <View style={{ minWidth: 48, minHeight: 44 }}>
+                    <LinkButton
+                      label="↓"
+                      accessibilityLabel={`${sectionLabel}: ${t('meetings.admin.templates.moveDown')}`}
+                      onPress={() => handleMoveDown(idx)}
+                      disabled={idx === draftSections.length - 1 || isBusy || isArchivedView || isReadOnly}
+                    />
+                  </View>
+                  <View style={{ minWidth: 48, minHeight: 44 }}>
+                    <LinkButton
+                      label="✕"
+                      accessibilityLabel={`${sectionLabel}: ${t('meetings.admin.templates.remove')}`}
+                      onPress={() => handleRemoveSection(idx)}
+                      disabled={draftSections.length <= SECTIONS_MIN || isBusy || isArchivedView || isReadOnly}
+                    />
+                  </View>
+                </View>
               </View>
+              <TextInput
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                value={section.title}
+                onChangeText={(v) => handleUpdateSectionField(section.clientId, 'title', v)}
+                placeholder={t('meetings.admin.templates.sectionTitle')}
+                accessibilityLabel={`${sectionLabel}: ${t('meetings.admin.templates.sectionTitle')}`}
+                placeholderTextColor={palette.muted}
+                editable={!isBusy && !isArchivedView && !isReadOnly}
+              />
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                {isDuplicateTitle ? (
+                  <Text
+                    accessibilityRole="alert"
+                    accessibilityLiveRegion="polite"
+                    style={[styles.meta, { color: palette.danger }]}
+                  >
+                    {t('meetings.admin.templates.validationDuplicate')}
+                  </Text>
+                ) : <View />}
+                <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(section.title).length}/{SECTION_TITLE_MAX}</Text>
+              </View>
+              <TextInput
+                style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 60 }]}
+                value={section.hint}
+                onChangeText={(v) => handleUpdateSectionField(section.clientId, 'hint', v)}
+                placeholder={t('meetings.admin.templates.sectionHint')}
+                accessibilityLabel={`${sectionLabel}: ${t('meetings.admin.templates.sectionHint')}`}
+                placeholderTextColor={palette.muted}
+                multiline
+                editable={!isBusy && !isArchivedView && !isReadOnly}
+              />
+              <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(section.hint).length}/{SECTION_HINT_MAX}</Text>
             </View>
-            <TextInput
-              style={[styles.input, { color: palette.text, borderColor: palette.border }]}
-              value={section.title}
-              onChangeText={(v) => {
-                const next = [...draftSections];
-                const curr = next[idx];
-                if (curr) {
-                  next[idx] = { ...curr, title: v };
-                  setDraftSections(next);
-                }
-              }}
-              placeholder={t('meetings.admin.templates.sectionTitle')}
-              accessibilityLabel={t('meetings.admin.templates.sectionTitle')}
-              placeholderTextColor={palette.muted}
-              maxLength={SECTION_TITLE_MAX}
-              editable={!isBusy && !isArchivedView && !isReadOnly}
-            />
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-              {draftSections.filter((s) => cleanTemplateText(s.title).toLowerCase() === cleanTemplateText(section.title).toLowerCase() && cleanTemplateText(section.title) !== '').length > 1 ? (
-                <Text style={[styles.meta, { color: palette.danger }]}>{t('meetings.admin.templates.validationDuplicate')}</Text>
-              ) : <View />}
-              <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(section.title).length}/{SECTION_TITLE_MAX}</Text>
-            </View>
-            <TextInput
-              style={[styles.input, { color: palette.text, borderColor: palette.border, minHeight: 60 }]}
-              value={section.hint}
-              onChangeText={(v) => {
-                const next = [...draftSections];
-                const curr = next[idx];
-                if (curr) {
-                  next[idx] = { ...curr, hint: v };
-                  setDraftSections(next);
-                }
-              }}
-              placeholder={t('meetings.admin.templates.sectionHint')}
-              accessibilityLabel={t('meetings.admin.templates.sectionHint')}
-              placeholderTextColor={palette.muted}
-              multiline
-              maxLength={SECTION_HINT_MAX}
-              editable={!isBusy && !isArchivedView && !isReadOnly}
-            />
-            <Text style={[styles.meta, { color: palette.muted, textAlign: 'right' }]}>{Array.from(section.hint).length}/{SECTION_HINT_MAX}</Text>
-          </View>
-        ))}
+          );
+        })}
 
         {!isArchivedView ? (
           <SecondaryButton
@@ -343,8 +526,11 @@ export function MeetingsOrgTemplatesTab({
             label={isArchivedView ? t('meetings.admin.close') : t('meetings.admin.cancel')}
             onPress={() => {
               if (actingRef.current || isBusy) return;
+              editorSeqRef.current += 1;
               setEditingId(null);
               setIsArchivedView(false);
+              setDraftName('');
+              setDraftSections([]);
             }}
             disabled={isBusy}
           />
@@ -401,7 +587,7 @@ export function MeetingsOrgTemplatesTab({
       ) : null}
       {query.isError ? (
         <Banner tone="danger">
-          <Body tone="danger">{t('meetings.admin.links.error')}</Body>
+          <Body tone="danger">{t('meetings.admin.templates.error')}</Body>
         </Banner>
       ) : null}
 
@@ -415,7 +601,7 @@ export function MeetingsOrgTemplatesTab({
               const isArchivingThis = archivingId === tpl.id;
               return (
                 <View key={tpl.id} style={{ padding: 12, borderWidth: 1, borderColor: palette.border, borderRadius: 8, gap: 8, opacity: tpl.archived ? 0.6 : 1 }}>
-                  <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{tpl.name}</Text>
+                  <Text style={[styles.body, { color: palette.text, fontWeight: 'bold' }]}>{cleanTemplateText(tpl.name)}</Text>
                   <Text style={[styles.meta, { color: palette.muted }]}>
                     {t('meetings.admin.templates.sectionCount', { count: String(tpl.sections.length) })}
                     {tpl.archived ? ' · ' + t('meetings.admin.templates.archived') : ''}

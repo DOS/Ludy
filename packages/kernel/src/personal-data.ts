@@ -38,6 +38,9 @@ import {
   NOTE_TITLE_MAX,
   NOTEBOOK_NAME_MAX,
   NOTEBOOK_STACK_MAX,
+  SOP_ONBOARDING_PACK_DESC_MAX,
+  SOP_ONBOARDING_PACK_ROLE_MAX,
+  SOP_ONBOARDING_PACK_TITLE_MAX,
   PROJECT_AUTOMATION_DECISION_NOTE_MAX,
   PROJECT_AUTOMATION_PROPOSAL_TITLE_MAX,
   PROJECT_AUTOMATION_REASON_MAX,
@@ -969,6 +972,38 @@ export const PERSONAL_DATA_COLUMNS = {
     machinery: true,
     reason: 'Keyed SHA-256 hash on ephemeral public note share link OTP row (#8344); row is deleted together with note_share_otp.email on erasure',
   },
+  'ludy_notes.notebook_share_link.allowed_emails': {
+    kind: 'email_list',
+    handling: 'erase',
+    reason: 'Optional reader email allowlist on a shared multi-page wiki notebook link (#10619); erased on matching email (and revokes the link if empty)',
+  },
+  'ludy_notes.notebook_share_otp.email': {
+    kind: 'email',
+    handling: 'erase',
+    machinery: true,
+    reason: 'Ephemeral public wiki notebook share link OTP challenge address (#10619); erased by ludy_notes.personal_erase_notebook_share_machinery and swept nightly',
+  },
+  'ludy_notes.notebook_share_otp.email_hash': {
+    kind: 'other',
+    handling: 'hashed',
+    machinery: true,
+    reason: 'Keyed SHA-256 hash on ephemeral public wiki notebook share link OTP row (#10619); row is deleted together with notebook_share_otp.email on erasure',
+  },
+  'ludy_notes.sop_onboarding_pack.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title of an onboarding SOP pack (#10619); matching personal data is redacted in place while keeping the pack usable',
+  },
+  'ludy_notes.sop_onboarding_pack.description': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional description of an onboarding SOP pack (#10619); matching personal data is redacted in place or cleared if empty',
+  },
+  'ludy_notes.sop_onboarding_pack.role_label': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Optional role label on an onboarding SOP pack (#10619); matching personal data is redacted in place or cleared if empty',
+  },
   // Meetings (ADR-0047 points 7 and 11, issues #2579, #2594): a recording holds voices (its file references are not classified: a column named file_id is shared by every table, and a class on that name would force auditValue on every file fact of the books), and
   // what was said, summarized and promised may name or describe a person. The text columns are free text the finder searches (freeTextMatch): the rows an actor reads
   // are listed like any other (row security keeps an attendees-only meeting and every draft to its readers), and what the owner cannot read is counted per recorder through
@@ -1203,6 +1238,11 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_hr.business_trip_expense.description': { kind: 'other', handling: 'erase', reason: "An employee's free-text note on a business trip expense item; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.business_trip_expense.receipt_filename': { kind: 'other', handling: 'erase', reason: "Uploaded receipt filename on an employee's business trip expense item; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.business_trip_expense.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's business trip expense item; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.staff_expense_claim.vendor_name': { kind: 'other', handling: 'erase', reason: "Merchant or supplier name on an employee's staff expense claim; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.staff_expense_claim.invoice_number': { kind: 'other', handling: 'erase', reason: "Invoice or receipt reference number on an employee's staff expense claim; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.staff_expense_claim.description': { kind: 'other', handling: 'erase', reason: "An employee's free-text note on a staff expense claim; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.staff_expense_claim.receipt_filename': { kind: 'other', handling: 'erase', reason: "Uploaded receipt filename on an employee's staff expense claim; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
+  'ludy_hr.staff_expense_claim.decision_note': { kind: 'other', handling: 'erase', reason: "An approver's note on an employee's staff expense claim; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.change_summary': { kind: 'other', handling: 'erase', reason: "Free-text contract amendment summary on an employee's addendum; hr.payroll.employee.erase redacts it once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.previous_title': { kind: 'other', handling: 'erase', reason: "Previous role title recorded on an employee's contract addendum; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
   'ludy_hr.contract_addendum.new_title': { kind: 'other', handling: 'erase', reason: "New role title recorded on an employee's contract addendum; hr.payroll.employee.erase clears it once the retention after the last day of work has passed" },
@@ -6356,6 +6396,34 @@ export const personalDataErase = defineCommand({
            AND t.allowed_emails IS NOT NULL
            AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
       add('ludy_notes.note_share_link.allowed_emails', Number(noteShareErased.numAffectedRows ?? 0));
+
+      // Public multi-page wiki notebook share link allowed_emails (#10619, Wave 34D Slice 1): remove matching email and revoke in one atomic UPDATE
+      // if removing the email empties the allowlist so a restricted link never degrades into an open link.
+      const notebookShareErased = await sql`
+        UPDATE ludy_notes.notebook_share_link t
+           SET allowed_emails = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN NULL
+                 ELSE ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+               END,
+               revoked_at = CASE
+                 WHEN COALESCE(
+                   pg_catalog.cardinality(
+                     ARRAY(SELECT r.v FROM pg_catalog.unnest(t.allowed_emails) AS r(v) WHERE pg_catalog.lower(r.v) <> ${probe.email})
+                   ),
+                   0
+                 ) = 0 THEN COALESCE(t.revoked_at, ${ctx.now})
+                 ELSE t.revoked_at
+               END,
+               updated_at = ${ctx.now}
+         WHERE t.org_id = ${ctx.orgId}::uuid
+           AND t.allowed_emails IS NOT NULL
+           AND ${match('email_list', 't.allowed_emails') ?? never}`.execute(ctx.trx);
+      add('ludy_notes.notebook_share_link.allowed_emails', Number(notebookShareErased.numAffectedRows ?? 0));
     }
 
     // Unsealed eSign recipients (#3323, #3427): erase unsealed signers (locking envelope -> signer -> signing_token ->
@@ -6423,6 +6491,11 @@ export const personalDataErase = defineCommand({
         SELECT ludy_notes.personal_erase_note_share_machinery(${probe.email}) AS counts`.execute(ctx.trx);
       add('ludy_notes.note_share_otp.email', Number(noteShareMachinery[0]?.counts?.otps ?? 0));
       add('ludy_notes.note_share_link.allowed_emails', Number(noteShareMachinery[0]?.counts?.private_links ?? 0));
+
+      const { rows: notebookShareMachinery } = await sql<{ counts: { otps: number; private_links?: number } }>`
+        SELECT ludy_notes.personal_erase_notebook_share_machinery(${probe.email}) AS counts`.execute(ctx.trx);
+      add('ludy_notes.notebook_share_otp.email', Number(notebookShareMachinery[0]?.counts?.otps ?? 0));
+      add('ludy_notes.notebook_share_link.allowed_emails', Number(notebookShareMachinery[0]?.counts?.private_links ?? 0));
     }
 
     // The raw body of a bank feed notice that waits for the worker (#4203): a notice whose text mentions the value is deleted (it is only a hint to pull and is deleted, not redacted, so the short-number guard below does not apply to it: a short number can only delete a hint that is rebuilt by the next notice). Through the owner-only definer: the table has no login role grant.
@@ -6602,6 +6675,64 @@ export const personalDataErase = defineCommand({
        RETURNING ${mentions('o.body')} AS body, (o.section_heading IS NOT NULL AND ${mentions('o.section_heading')}) AS section_heading`.execute(ctx.trx);
     add('ludy_notes.note_comment.body', noteComments.filter((c) => c.body).length);
     add('ludy_notes.note_comment.section_heading', noteComments.filter((c) => c.section_heading).length);
+    // Onboarding SOP packs (#10619): redact matching text in place while preserving title non-empty and nullable description/role_label constraints.
+    const { rows: sopOnboardingPacks } = await sql<{ title: boolean; description: boolean; role_label: boolean }>`
+      UPDATE ludy_notes.sop_onboarding_pack t
+         SET title = CASE
+               WHEN ${mentions('t.title')} THEN COALESCE(
+                 NULLIF(
+                   pg_catalog.btrim(
+                     CASE
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_TITLE_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_TITLE_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       ELSE ${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}
+                     END
+                   ),
+                   ''
+                 ),
+                 ${ERASED_TEXT_MARK}
+               )
+               ELSE t.title
+             END,
+             description = CASE
+               WHEN t.description IS NOT NULL AND ${mentions('t.description')} THEN
+                 NULLIF(
+                   pg_catalog.btrim(
+                     CASE
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_DESC_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_DESC_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       ELSE ${freeTextRedact(probe, sql.ref('t.description'), ERASED_TEXT_MARK)}
+                     END
+                   ),
+                   ''
+                 )
+               ELSE t.description
+             END,
+             role_label = CASE
+               WHEN t.role_label IS NOT NULL AND ${mentions('t.role_label')} THEN
+                 NULLIF(
+                   pg_catalog.btrim(
+                     CASE
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}) > ${SOP_ONBOARDING_PACK_ROLE_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}, ${SOP_ONBOARDING_PACK_ROLE_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       ELSE ${freeTextRedact(probe, sql.ref('t.role_label'), ERASED_TEXT_MARK)}
+                     END
+                   ),
+                   ''
+                 )
+               ELSE t.role_label
+             END,
+             updated_by = COALESCE(${ctx.actor.type === 'user' ? ctx.actor.userId : null}::uuid, t.updated_by),
+             updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
+        FROM ludy_notes.sop_onboarding_pack o
+       WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid
+         AND (${mentions('t.title')} OR (t.description IS NOT NULL AND ${mentions('t.description')}) OR (t.role_label IS NOT NULL AND ${mentions('t.role_label')}))
+       RETURNING ${mentions('o.title')} AS title,
+                 (o.description IS NOT NULL AND ${mentions('o.description')}) AS description,
+                 (o.role_label IS NOT NULL AND ${mentions('o.role_label')}) AS role_label`.execute(ctx.trx);
+    add('ludy_notes.sop_onboarding_pack.title', sopOnboardingPacks.filter((p) => p.title).length);
+    add('ludy_notes.sop_onboarding_pack.description', sopOnboardingPacks.filter((p) => p.description).length);
+    add('ludy_notes.sop_onboarding_pack.role_label', sopOnboardingPacks.filter((p) => p.role_label).length);
     const { rows: sharedNoteAttachments } =
       lockedSharedNoteIds.length === 0
         ? { rows: [] }

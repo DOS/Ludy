@@ -43,6 +43,27 @@ import {
   zHrSelfAttendancePayAsk,
   zHrSelfAttendancePayResult,
 } from './hr-stage39a.ts';
+import {
+  zHrSelfStaffExpenseDuplicateCheck,
+  zHrSelfStaffExpenseDuplicateCheckResult,
+  zHrSelfStaffExpenseList,
+  zHrSelfStaffExpenseListResult,
+  zHrSelfStaffExpenseSubmit,
+  zHrSelfStaffExpenseUpdateDraft,
+  zHrStaffExpenseActionResult,
+  zHrStaffExpenseApprove,
+  zHrStaffExpenseList,
+  zHrStaffExpenseListResult,
+  zHrStaffExpenseOcrAutofillInput,
+  zHrStaffExpenseOcrAutofillResult,
+  zHrStaffExpensePolicyActionResult,
+  zHrStaffExpensePolicyList,
+  zHrStaffExpensePolicyListResult,
+  zHrStaffExpensePolicyRef,
+  zHrStaffExpensePolicyUpsert,
+  zHrStaffExpenseRef,
+  zHrStaffExpenseReject,
+} from './hr-stage39b.ts';
 import { z } from 'zod';
 import {
   zContact,
@@ -1648,6 +1669,17 @@ export const hrContract = {
       cancel: oc.input(zHrTripExpenseRef).output(zHrTripExpenseActionResult),
       ocrAutofill: oc.input(zHrReceiptOcrAutofillInput).output(zHrReceiptOcrAutofillResult),
     },
+    staffExpense: {
+      list: oc.input(zHrSelfStaffExpenseList).output(zHrSelfStaffExpenseListResult),
+      checkDuplicate: oc
+        .input(zHrSelfStaffExpenseDuplicateCheck)
+        .output(zHrSelfStaffExpenseDuplicateCheckResult),
+      submit: oc.input(zHrSelfStaffExpenseSubmit).output(zHrStaffExpenseActionResult),
+      updateDraft: oc.input(zHrSelfStaffExpenseUpdateDraft).output(zHrStaffExpenseActionResult),
+      submitDraft: oc.input(zHrStaffExpenseRef).output(zHrStaffExpenseActionResult),
+      cancel: oc.input(zHrStaffExpenseRef).output(zHrStaffExpenseActionResult),
+      ocrAutofill: oc.input(zHrStaffExpenseOcrAutofillInput).output(zHrStaffExpenseOcrAutofillResult),
+    },
     requestDraft: oc.input(zHrSelfRequestDraftAsk).output(zHrSelfRequestDraftResult),
     policyQa: oc.input(zHrSelfPolicyQaAsk).output(zHrSelfPolicyQaResult),
     assets: {
@@ -1894,6 +1926,16 @@ export const hrContract = {
       reject: oc.input(zHrTripExpenseReject).output(zHrTripExpenseActionResult),
       ocrAutofill: oc.input(zHrReceiptOcrAutofillInput).output(zHrReceiptOcrAutofillResult),
     },
+  },
+  staffExpense: {
+    policy: {
+      list: oc.input(zHrStaffExpensePolicyList).output(zHrStaffExpensePolicyListResult),
+      upsert: oc.input(zHrStaffExpensePolicyUpsert).output(zHrStaffExpensePolicyActionResult),
+      archive: oc.input(zHrStaffExpensePolicyRef).output(zHrStaffExpensePolicyActionResult),
+    },
+    list: oc.input(zHrStaffExpenseList).output(zHrStaffExpenseListResult),
+    approve: oc.input(zHrStaffExpenseApprove).output(zHrStaffExpenseActionResult),
+    reject: oc.input(zHrStaffExpenseReject).output(zHrStaffExpenseActionResult),
   },
   probation: {
     preview: oc.input(zHrProbationPreviewAsk).output(zHrProbationPreviewResult),

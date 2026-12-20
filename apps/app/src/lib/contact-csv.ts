@@ -7,8 +7,10 @@ import type { SheetRows } from './xlsx.ts';
 
 export const IMPORT_FIELDS = ['name', 'kind', 'taxCode', 'email', 'phone', 'address', 'company'] as const;
 export type ImportField = (typeof IMPORT_FIELDS)[number];
+export const COMPANY_IMPORT_FIELDS = ['name', 'kind', 'taxCode', 'email', 'phone', 'address'] as const;
 // Most bytes of a file the screen reads (the server takes 2,000 rows).
 export const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+export const COMPANY_SAMPLE_FILENAME = 'ludy-companies-template.csv';
 
 export interface ParsedCsv {
   header: string[];
@@ -142,16 +144,22 @@ const ALIASES: Record<ImportField, readonly string[]> = {
 };
 
 // The field each header names, by index, or null: a field is taken by the first header that names it.
-export function guessMapping(header: readonly string[]): (ImportField | null)[] {
+export function guessMapping(header: readonly string[], opts?: { mode?: 'people' | 'companies' }): (ImportField | null)[] {
   const folded = header.map(foldHeader);
+  const companyMode = opts?.mode === 'companies';
   // A file that has a column naming a person: that one is the Name wherever it stands, and a column naming a company is the Company of each row.
-  // A file with no such column is a list of companies: its company column is the Name, as before.
-  const peopleFile = folded.some((h) => PERSON_NAME_HEADERS.includes(h));
+  // A file with no such column (or any file imported on the dedicated Companies import route, #10659) is a list of companies:
+  // its company column is the Name and the employer 'company' field is never mapped.
+  const peopleFile = !companyMode && folded.some((h) => PERSON_NAME_HEADERS.includes(h));
+  const hasCompanyHeader = companyMode && folded.some((h) => COMPANY_HEADERS.includes(h));
   const taken = new Set<ImportField>();
   return folded.map((h) => {
     const field = IMPORT_FIELDS.find((f) => {
       if (taken.has(f) || !ALIASES[f].includes(h)) return false;
-      if (f === 'name') return peopleFile ? PERSON_NAME_HEADERS.includes(h) : true;
+      if (f === 'name') {
+        if (companyMode) return hasCompanyHeader ? COMPANY_HEADERS.includes(h) : true;
+        return peopleFile ? PERSON_NAME_HEADERS.includes(h) : true;
+      }
       if (f === 'company') return peopleFile;
       return true;
     });
@@ -162,7 +170,12 @@ export function guessMapping(header: readonly string[]): (ImportField | null)[] 
 
 // The rows as crm.import.stage takes them: the mapped cells, the rest empty, one per row of the file in the same order, so
 // the row number the server reports is the position in the file (the first row under the header is 1).
-export function mappedRows(rows: readonly string[][], mapping: readonly (ImportField | null)[], numeric?: readonly (readonly boolean[])[]): ImportRowInput[] {
+export function mappedRows(
+  rows: readonly string[][],
+  mapping: readonly (ImportField | null)[],
+  numeric?: readonly (readonly boolean[])[],
+  opts?: { defaultKind?: 'organization' | 'person' },
+): ImportRowInput[] {
   return rows.map((cells, r) => {
     const pick = (field: ImportField): string => {
       const at = mapping.indexOf(field);
@@ -174,7 +187,15 @@ export function mappedRows(rows: readonly string[][], mapping: readonly (ImportF
       const lost = field === 'phone' ? /^(?:\d{9}|[2-8]\d{9})$/.test(text) : field === 'taxCode' || field === 'company' ? /^\d{9}$/.test(text) : false;
       return lost ? `0${text}` : text;
     };
-    return { kind: pick('kind') || null, name: pick('name'), taxCode: pick('taxCode') || null, email: pick('email') || null, phone: pick('phone') || null, address: pick('address') || null, company: pick('company') || null };
+    return {
+      kind: pick('kind') || opts?.defaultKind || null,
+      name: pick('name'),
+      taxCode: pick('taxCode') || null,
+      email: pick('email') || null,
+      phone: pick('phone') || null,
+      address: pick('address') || null,
+      company: pick('company') || null,
+    };
   });
 }
 
@@ -191,4 +212,15 @@ export function rejectsCsv(header: readonly string[], rows: readonly string[][],
   const lines = [[...header, reasonHeader].map(quote).join(',')];
   rows.forEach((cells, i) => lines.push([...header.map((_, c) => cells[c] ?? ''), extra[i] ?? ''].map(quote).join(',')));
   return `﻿${lines.join('\r\n')}\r\n`;
+}
+
+// UTF-8 BOM formula-safe sample CSV with 2 fictional Vietnam SME companies (#10659).
+export function buildCompanySampleCsv(): string {
+  const header = ['Tên công ty', 'Mã số thuế', 'Email', 'Số điện thoại', 'Địa chỉ'];
+  const sampleRows = [
+    ['Công ty TNHH Minh Khang', '0312345678', 'lienhe@minhkhang.example', '028 3812 3456', '12 Nguyễn Huệ, Quận 1, TP.HCM'],
+    ['Công ty Cổ phần Tân Phát', '0109876543', 'kinhdoanh@tanphat.example', '024 3912 6789', '45 Trần Hưng Đạo, Hoàn Kiếm, Hà Nội'],
+  ];
+  const lines = [header, ...sampleRows].map((row) => row.map(quote).join(','));
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
 }

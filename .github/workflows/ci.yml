@@ -52,7 +52,7 @@ jobs:
           fi
 
   # The checks run in parallel jobs (#1041, #5169, #9387): lint, generated database types and web build run in `static`,
-  # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across three parallel shards, the database
+  # typecheck in `typecheck` across three parallel parts, unit tests in `unit` across five parallel shards, the database
   # tests in `db` split in eighteen balanced shards plus a heavy-files job, and `check` below, the required
   # "Lint, typecheck, test", passes only when every one of them passed.
   static:
@@ -172,18 +172,18 @@ jobs:
             *) echo "::error::Unknown typecheck part: $PART"; exit 1 ;;
           esac
 
-  # Unit tests split across three parallel shards (#5169, #9059) so they stay well under the 25-minute runner limit
+  # Unit tests split across five parallel shards (#5169, #9059, #10667) so they stay well under the 30-minute runner limit
   # without competing with the web app build or the typecheck parts. No PostgreSQL service is needed here; only S3 tests use MinIO.
   unit:
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
-    name: Unit tests (shard ${{ matrix.shard }} of 3)
+    name: Unit tests (shard ${{ matrix.shard }} of 5)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +218,7 @@ jobs:
         env:
           LUDY_TEST_S3_URL: http://ludy-ci:ludy-ci-minio@127.0.0.1:9000/ludy-test
           SHARD: ${{ matrix.shard }}
-        run: pnpm exec vitest run --project unit --shard="$SHARD/3" --maxWorkers=2
+        run: pnpm exec vitest run --project unit --shard="$SHARD/5" --maxWorkers=2
 
   # The database tests ran one file at a time and took 17 minutes in one job (#1041); since #9386 the `db` project runs two
   # files at once and the files that touch cluster-wide state run one at a time after it, in `db-serial`
@@ -710,7 +710,7 @@ jobs:
       - name: Load the unpacked extension in Chromium
         run: pnpm --filter @ludy/extension test:e2e -- --trace off
 
-  # The required check: it passes only when the static job, all three typecheck parts, all three unit test shards, knip, the marketing site, the extension, every database part, the shared-database
+  # The required check: it passes only when the static job, all three typecheck parts, all five unit test shards, knip, the marketing site, the extension, every database part, the shared-database
   # invariants, the Supabase image (T17), the kernel, extract, media and bot images (T12), the split stack (T7), the backup drill and MCP conformance passed, so a
   # failed, cancelled or skipped part fails it (#3974: before, a red T12 or T17 job blocked neither a merge nor a release).
   check:

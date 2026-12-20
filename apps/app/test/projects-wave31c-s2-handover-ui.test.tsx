@@ -290,6 +290,7 @@ const LIVE_PORTAL_LINK: ProjectPortalLinkItem = {
   allowClientFeedback: true,
   allowedEmails: [],
   brand: null,
+  wikiNotebookId: null,
   createdBy: '00000000-0000-4000-8000-000000000001',
   createdByName: 'Lan PM',
   canManage: true,

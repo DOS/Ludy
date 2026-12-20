@@ -370,6 +370,7 @@ const SCROLL_STEP = 24;
 export function DealBoard({
   members,
   canEdit,
+  enabled = true,
   filters,
   onShowAll,
   onAdd,
@@ -378,6 +379,8 @@ export function DealBoard({
 }: {
   members: readonly Member[];
   canEdit: boolean;
+  // Wait for initial pipeline setup on a brand-new org so the board does not cache empty columns before stages exist.
+  enabled?: boolean | undefined;
   // Opens the screen's "Thêm deal"; clicking a column's `+` button passes that stage's id.
   onAdd: (stageId?: string) => void;
   // Opens the Deals CSV import modal (#10560) from the empty board state.
@@ -394,7 +397,7 @@ export function DealBoard({
   // A saved view's filter (K3): the board shows the deals the list shows for it, and its cache entry is the view's own.
   const boardInput = filters ? { filters } : {};
   const boardKey = orpc.crm.deals.board.queryKey({ input: boardInput });
-  const board = useQuery(orpc.crm.deals.board.queryOptions({ input: boardInput }));
+  const board = useQuery({ ...orpc.crm.deals.board.queryOptions({ input: boardInput }), enabled });
   const [dragging, setDragging] = useState<Deal | null>(null);
   const [over, setOver] = useState<Drop | null>(null);
   // A move into a lost stage waits for its reason.
@@ -475,7 +478,7 @@ export function DealBoard({
   };
 
   if (board.error) return <ErrorText>{errorMessage(board.error)}</ErrorText>;
-  if (board.isPending) return <BoardSkeleton label={t('board.loading')} />;
+  if (!enabled || board.isPending) return <BoardSkeleton label={t('board.loading')} />;
   if (columns.length === 0) return <Empty title={t('empty')} hint={canEdit ? t('emptyHint') : undefined} />;
   // No deal at all, no filter on: empty columns say nothing, so the screen says what to do. A deal closed more than 30 days ago is not on the board.
   if (!filters && isEmptyBoard(board.data)) return <DealsEmpty title={t('board.emptyTitle')} hint={canEdit ? t('board.emptyHint') : undefined} canEdit={canEdit} onAdd={() => onAdd()} onImportCsv={onImportCsv} />;

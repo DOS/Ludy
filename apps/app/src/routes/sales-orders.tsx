@@ -1,0 +1,557 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Org-wide Sales Orders workspace (/$slug/orders, #10657):
+// - Full-bleed layout grouped under Deals TAB_GROUPS (Deals | Quotes | Sales Orders).
+// - Interactive StatStrip using Decimal (@ludy/l10n-vn) for exact confirmed money totals and cancelled counts.
+// - Embedded FilterBar (accent-insensitive search + status pills), stacked mobile-friendly DataTable with deal and
+//   customer links, OrderSettlementChip, conditional Finance invoice status badge (gracefully hidden when Finance is
+//   off or unavailable), and cursor pagination. Works fully with Finance off and AI off; zero coworker chat buttons.
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { Link, useParams, useSearch } from '@tanstack/react-router';
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  ORDER_LINE_INVOICE_ORDERS_MAX,
+  SALES_ORDER_STATUSES,
+  type SalesOrderStatus,
+  type SalesOrderSummary,
+} from '@ludy/kernel-contract';
+import { Decimal } from '@ludy/l10n-vn';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { FilterBar } from '@ludy/ui/components/filter-bar';
+import { Input } from '@ludy/ui/components/input';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
+import { TableCell, TableRow } from '@ludy/ui/components/table';
+import { DealsWorkspaceTabs } from '../components/deals-workspace-tabs.tsx';
+import { OrderSettlementChip, financeModuleEnabled, useOrderSettlements } from '../components/order-settlement-chip.tsx';
+import { CodeText, DataTable, Empty, LoadError, MoneyText, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
+import { useLocaleSetting } from '../i18n/provider.tsx';
+import { orpc } from '../lib/api.ts';
+import { formatDate, formatMoney } from '../lib/format.ts';
+import { useModulesVersion } from '../lib/org-modules.ts';
+import { foldWord } from '../lib/search-fold.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
+
+type SalesOrderCursor = { createdAt: string; id: string };
+
+export interface SalesOrdersKpi {
+  confirmedCount: number;
+  confirmedTotal: string;
+  cancelledCount: number;
+  cancelledTotal: string;
+}
+
+export type OrderInvoiceSummaryState = 'none' | 'draft' | 'partial' | 'issued';
+
+const SEARCH_WORD_RE = /[\p{L}\p{N}]+/gu;
+
+function normalizeSearch(raw: string): string {
+  return foldWord(raw).trim().replace(/\s+/g, ' ');
+}
+
+function matchesSearch(parts: ReadonlyArray<string | null | undefined>, query: string): boolean {
+  const normalized = normalizeSearch(query);
+  if (normalized === '') return true;
+  const haystack = normalizeSearch(parts.filter((part): part is string => Boolean(part)).join(' '));
+  if (haystack.includes(normalized)) return true;
+  const tokens = normalized.match(SEARCH_WORD_RE) ?? [];
+  if (tokens.length === 0) return false;
+  const words = haystack.match(SEARCH_WORD_RE) ?? [];
+  return tokens.every((token) => words.some((word) => word.startsWith(token)));
+}
+
+/** Aggregates confirmed and cancelled sales orders strictly via Decimal (never JS Number). */
+export function summarizeSalesOrders(items: readonly SalesOrderSummary[]): SalesOrdersKpi {
+  let confirmedCount = 0;
+  let confirmedTotal = new Decimal(0);
+  let cancelledCount = 0;
+  let cancelledTotal = new Decimal(0);
+
+  for (const order of items) {
+    let amount: InstanceType<typeof Decimal> | null = null;
+    try {
+      const parsed = new Decimal(order.total);
+      if (parsed.isFinite()) amount = parsed;
+    } catch {
+      amount = null;
+    }
+    if (order.status === 'confirmed') {
+      confirmedCount += 1;
+      if (amount !== null) confirmedTotal = confirmedTotal.plus(amount);
+    } else if (order.status === 'cancelled') {
+      cancelledCount += 1;
+      if (amount !== null) cancelledTotal = cancelledTotal.plus(amount);
+    }
+  }
+
+  return {
+    confirmedCount,
+    confirmedTotal: confirmedTotal.toFixed(),
+    cancelledCount,
+    cancelledTotal: cancelledTotal.toFixed(),
+  };
+}
+
+/** Filters loaded sales orders by status and accent-insensitive text across order number, quote number, deal title, and customer name. */
+export function filterSalesOrders(
+  items: readonly SalesOrderSummary[],
+  search: string,
+  status: SalesOrderStatus | '',
+): SalesOrderSummary[] {
+  return items.filter((order) => {
+    if (status !== '' && order.status !== status) return false;
+    if (search.trim() !== '') {
+      return matchesSearch([order.number, order.quoteNumber, order.dealTitle, order.buyerName], search);
+    }
+    return true;
+  });
+}
+
+/** Summarizes per-line Finance e-invoice status into one compact badge state for an order row. */
+export function summarizeOrderInvoiceState(
+  lines: ReadonlyArray<{ lineNo: number; state: 'draft' | 'issued' }> | undefined,
+  lineCount: number,
+): OrderInvoiceSummaryState {
+  if (!lines || lines.length === 0) return 'none';
+  const issuedCount = lines.filter((line) => line.state === 'issued').length;
+  const draftCount = lines.filter((line) => line.state === 'draft').length;
+  if (issuedCount > 0) {
+    if (draftCount === 0 && (lineCount <= 0 || issuedCount >= lineCount)) return 'issued';
+    return 'partial';
+  }
+  return draftCount > 0 ? 'draft' : 'none';
+}
+
+function invoiceBadgeVariant(state: OrderInvoiceSummaryState): 'success' | 'secondary' | 'warning' | 'outline' {
+  if (state === 'issued') return 'success';
+  if (state === 'partial') return 'secondary';
+  if (state === 'draft') return 'warning';
+  return 'outline';
+}
+
+export function SalesOrdersPage() {
+  const { slug = '' } = useParams({ strict: false }) as { slug?: string };
+  const routeSearch = useSearch({ strict: false }) as { status?: SalesOrderStatus; q?: string } | undefined;
+  const t = useTranslations('quotes');
+  const { locale } = useLocaleSetting();
+
+  const urlStatus = routeSearch?.status ?? '';
+  const urlQuery = routeSearch?.q ?? '';
+  const [statusFilter, setStatusFilter] = useState<SalesOrderStatus | ''>(() => urlStatus);
+  const [search, setSearch] = useState(() => urlQuery);
+  const [unfilteredSnapshot, setUnfilteredSnapshot] = useState<{
+    slug: string;
+    items: readonly SalesOrderSummary[];
+    hasMore: boolean;
+    capturedAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setStatusFilter(urlStatus);
+    setSearch(urlQuery);
+  }, [slug, urlStatus, urlQuery]);
+
+  useModulesVersion();
+  const withFinance = financeModuleEnabled();
+
+  const listOptions = orpc.crm.salesOrders.list.infiniteOptions({
+    input: (cursor: SalesOrderCursor | undefined) => ({
+      ...(statusFilter ? { status: statusFilter } : {}),
+      ...(cursor ? { cursor } : {}),
+    }),
+    initialPageParam: undefined as SalesOrderCursor | undefined,
+    getNextPageParam: (page) => page.next ?? undefined,
+  });
+  const ordersQuery = useInfiniteQuery({
+    ...listOptions,
+    queryKey: [...listOptions.queryKey, slug],
+    placeholderData: (previousData, previousQuery) =>
+      slug.length > 0 && previousQuery?.queryKey.at(-1) === slug ? previousData : undefined,
+  });
+
+  const loadedRows = useMemo(() => ordersQuery.data?.pages.flatMap((page) => page.items) ?? [], [ordersQuery.data]);
+
+  useEffect(() => {
+    if (statusFilter === '' && !ordersQuery.isPlaceholderData && ordersQuery.data) {
+      const hasMore = Boolean(ordersQuery.hasNextPage);
+      const capturedAt = ordersQuery.dataUpdatedAt;
+      setUnfilteredSnapshot((prev) =>
+        prev &&
+        prev.slug === slug &&
+        prev.items === loadedRows &&
+        prev.hasMore === hasMore &&
+        prev.capturedAt === capturedAt
+          ? prev
+          : { slug, items: loadedRows, hasMore, capturedAt },
+      );
+    } else if (statusFilter !== '' && !ordersQuery.isPlaceholderData && ordersQuery.data) {
+      const updatedAt = ordersQuery.dataUpdatedAt;
+      setUnfilteredSnapshot((prev) => (prev && updatedAt > prev.capturedAt ? null : prev));
+    }
+  }, [
+    slug,
+    statusFilter,
+    ordersQuery.isPlaceholderData,
+    ordersQuery.data,
+    ordersQuery.hasNextPage,
+    ordersQuery.dataUpdatedAt,
+    loadedRows,
+  ]);
+
+  const currentUnfiltered =
+    statusFilter === '' && !ordersQuery.isPlaceholderData && ordersQuery.data
+      ? {
+          slug,
+          items: loadedRows,
+          hasMore: Boolean(ordersQuery.hasNextPage),
+          capturedAt: ordersQuery.dataUpdatedAt,
+        }
+      : null;
+  const snapshotFresh =
+    unfilteredSnapshot !== null &&
+    unfilteredSnapshot.slug === slug &&
+    !(
+      statusFilter !== '' &&
+      Boolean(ordersQuery.data) &&
+      !ordersQuery.isPlaceholderData &&
+      ordersQuery.dataUpdatedAt > unfilteredSnapshot.capturedAt
+    );
+  const activeUnfiltered = currentUnfiltered ?? (snapshotFresh ? unfilteredSnapshot : null);
+  const kpiSource = activeUnfiltered ? activeUnfiltered.items : loadedRows;
+  const kpi = useMemo(() => summarizeSalesOrders(kpiSource), [kpiSource]);
+  const confirmedComplete = activeUnfiltered
+    ? !activeUnfiltered.hasMore
+    : statusFilter === 'confirmed' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
+  const confirmedKnown = Boolean(activeUnfiltered) || statusFilter === 'confirmed';
+  const cancelledComplete = activeUnfiltered
+    ? !activeUnfiltered.hasMore
+    : statusFilter === 'cancelled' && Boolean(ordersQuery.data) && !ordersQuery.isPlaceholderData && !ordersQuery.hasNextPage;
+  const cancelledKnown = Boolean(activeUnfiltered) || statusFilter === 'cancelled';
+  const rows = useMemo(() => filterSalesOrders(loadedRows, search, statusFilter), [loadedRows, search, statusFilter]);
+
+  const confirmedOrderIds = useMemo(
+    () => loadedRows.filter((order) => order.status === 'confirmed').map((order) => order.id),
+    [loadedRows],
+  );
+  const settlements = useOrderSettlements(confirmedOrderIds, { enabled: withFinance });
+
+  const invoiceOrderIds = useMemo(
+    () => confirmedOrderIds.slice(0, ORDER_LINE_INVOICE_ORDERS_MAX),
+    [confirmedOrderIds],
+  );
+  const invoiceOptions = orpc.einvoice.drafts.orderLines.queryOptions({ input: { orderIds: invoiceOrderIds } });
+  const invoiceStates = useQuery({
+    ...invoiceOptions,
+    queryKey: [...invoiceOptions.queryKey, slug],
+    enabled: withFinance && invoiceOrderIds.length > 0,
+    retry: false,
+  });
+
+  const showFinanceColumn =
+    withFinance && !(invoiceStates.isError && (settlements.isError || !settlements.enabled));
+
+  const invoiceStateByOrder = useMemo(() => {
+    const map = new Map<string, ReadonlyArray<{ lineNo: number; state: 'draft' | 'issued' }>>();
+    for (const entry of invoiceStates.data?.orders ?? []) {
+      map.set(entry.orderId, entry.lines);
+    }
+    return map;
+  }, [invoiceStates.data]);
+  const askedInvoiceOrderIds = useMemo(() => new Set(invoiceOrderIds), [invoiceOrderIds]);
+
+  const hasActiveFilters = statusFilter !== '' || search.trim() !== '';
+  const clearFilters = () => {
+    setStatusFilter('');
+    setSearch('');
+  };
+  const toggleStatus = (status: SalesOrderStatus) => {
+    setStatusFilter((current) => (current === status ? '' : status));
+  };
+
+  const head = [
+    t('ordersWorkspace.columns.order'),
+    t('ordersWorkspace.columns.deal'),
+    t('ordersWorkspace.columns.customer'),
+    t('ordersWorkspace.columns.status'),
+    t('ordersWorkspace.columns.orderDate'),
+    t('ordersWorkspace.columns.total'),
+    ...(showFinanceColumn ? [t('ordersWorkspace.columns.finance')] : []),
+  ];
+
+  return (
+    <div className="px-4 py-3 md:px-6" data-testid="sales-orders-workspace">
+      <ScreenTitle name={t('ordersWorkspace.title')} />
+      <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('ordersWorkspace.title')}</h1>
+          <DealsWorkspaceTabs active="orders" slug={slug} />
+        </div>
+      </header>
+
+      <StatStrip columns={2} className="mb-4" aria-label={t('ordersWorkspace.kpiLabel')} data-testid="orders-stat-strip">
+        <StatCard
+          density="compact"
+          data-testid="orders-stat-confirmed"
+          label={t('ordersWorkspace.confirmed')}
+          value={
+            !confirmedKnown ? (
+              t('ordersWorkspace.notLoaded')
+            ) : confirmedComplete ? (
+              <MoneyText>{formatMoney(kpi.confirmedTotal, locale, 'VND')}</MoneyText>
+            ) : (
+              t('ordersWorkspace.loadedCountPlus', { count: String(kpi.confirmedCount) })
+            )
+          }
+          hint={
+            !confirmedKnown
+              ? t('ordersWorkspace.selectAllToView')
+              : confirmedComplete
+                ? t('ordersWorkspace.orderCount', { count: String(kpi.confirmedCount) })
+                : t('ordersWorkspace.loadAllForTotal')
+          }
+          active={statusFilter === 'confirmed'}
+          onClick={() => toggleStatus('confirmed')}
+        />
+        <StatCard
+          density="compact"
+          data-testid="orders-stat-cancelled"
+          label={t('ordersWorkspace.cancelled')}
+          value={
+            !cancelledKnown
+              ? t('ordersWorkspace.notLoaded')
+              : cancelledComplete
+                ? kpi.cancelledCount
+                : t('ordersWorkspace.loadedCountPlus', { count: String(kpi.cancelledCount) })
+          }
+          hint={
+            !cancelledKnown
+              ? t('ordersWorkspace.selectAllToView')
+              : cancelledComplete
+                ? formatMoney(kpi.cancelledTotal, locale, 'VND')
+                : t('ordersWorkspace.loadAllForTotal')
+          }
+          active={statusFilter === 'cancelled'}
+          onClick={() => toggleStatus('cancelled')}
+        />
+      </StatStrip>
+
+      <FilterBar
+        variant="embedded"
+        className="mb-4 rounded-xl border border-border"
+        role="search"
+        aria-label={t('ordersWorkspace.filterLabel')}
+        hasActiveFilters={hasActiveFilters}
+        onClearAll={clearFilters}
+        clearLabel={t('ordersWorkspace.clearFilters')}
+        search={
+          <div className="min-w-44 flex-1 sm:max-w-xs">
+            <Input
+              id="orders-search"
+              type="search"
+              aria-label={t('ordersWorkspace.searchLabel')}
+              placeholder={t('ordersWorkspace.searchPlaceholder')}
+              maxLength={100}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              data-testid="orders-search-input"
+            />
+          </div>
+        }
+        filters={
+          <div
+            className="flex flex-wrap items-center gap-1.5"
+            role="group"
+            aria-label={t('ordersWorkspace.statusFilterLabel')}
+            data-testid="orders-status-pills"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant={statusFilter === '' ? 'default' : 'outline'}
+              aria-pressed={statusFilter === ''}
+              className={PHONE_TARGET}
+              onClick={() => setStatusFilter('')}
+              data-testid="orders-status-pill-all"
+            >
+              {t('ordersWorkspace.statusAll')}
+            </Button>
+            {SALES_ORDER_STATUSES.map((status) => {
+              const active = statusFilter === status;
+              return (
+                <Button
+                  key={status}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'default' : 'outline'}
+                  aria-pressed={active}
+                  className={PHONE_TARGET}
+                  onClick={() => setStatusFilter(active ? '' : status)}
+                  data-testid={`orders-status-pill-${status}`}
+                >
+                  {t(`orders.status.${status}`)}
+                </Button>
+              );
+            })}
+          </div>
+        }
+      />
+
+      {ordersQuery.isPending && loadedRows.length === 0 ? (
+        <TableSkeleton columns={head.length} />
+      ) : ordersQuery.error && loadedRows.length === 0 ? (
+        <LoadError error={ordersQuery.error} refetch={ordersQuery.refetch} isFetching={ordersQuery.isFetching} />
+      ) : rows.length === 0 ? (
+        <>
+          <Empty
+            title={hasActiveFilters ? t('ordersWorkspace.noMatch') : t('ordersWorkspace.empty')}
+            hint={
+              hasActiveFilters
+                ? ordersQuery.hasNextPage
+                  ? t('ordersWorkspace.noMatchLoadMoreHint')
+                  : undefined
+                : t('ordersWorkspace.emptyHint')
+            }
+          />
+          {ordersQuery.hasNextPage && (
+            <div className="mt-3 flex justify-center sm:justify-start">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                loading={ordersQuery.isFetchingNextPage}
+                disabled={ordersQuery.isFetchingNextPage}
+                onClick={() => void ordersQuery.fetchNextPage()}
+                data-testid="orders-load-more"
+              >
+                {t('ordersWorkspace.loadMore')}
+              </Button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <DataTable head={head} numeric={[5]} stacked>
+            {rows.map((order) => {
+              const settlement = settlements.itemsByOrderId.get(order.id) ?? null;
+              const showInvoiceBadge =
+                withFinance &&
+                order.status === 'confirmed' &&
+                askedInvoiceOrderIds.has(order.id) &&
+                Boolean(invoiceStates.data) &&
+                !invoiceStates.isError;
+              const invoiceState = showInvoiceBadge
+                ? summarizeOrderInvoiceState(invoiceStateByOrder.get(order.id), order.lineCount)
+                : null;
+              const invoiceBadgeLabel =
+                invoiceState === 'partial'
+                  ? t('ordersWorkspace.invoicePartial')
+                  : invoiceState
+                    ? t(`orders.invoiceState.${invoiceState}`)
+                    : null;
+
+              return (
+                <TableRow key={order.id} data-testid="order-workspace-row">
+                  <TableCell className="text-sm">
+                    <div className="flex flex-col gap-0.5">
+                      <Link
+                        to="/$slug/deals/$dealId"
+                        params={{ slug, dealId: order.dealId }}
+                        search={{ tab: 'quotes', quote: order.quoteId }}
+                        className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                        data-testid="order-workspace-open-link"
+                      >
+                        <CodeText>{order.number}</CodeText>
+                      </Link>
+                      {order.quoteNumber && (
+                        <span className="text-xs text-muted-foreground">
+                          {t('orders.fromQuote', { quote: order.quoteNumber })}
+                        </span>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell data-label={t('ordersWorkspace.columns.deal')} className="text-sm">
+                    <Link
+                      to="/$slug/deals/$dealId"
+                      params={{ slug, dealId: order.dealId }}
+                      search={{ tab: 'quotes', quote: order.quoteId }}
+                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                      data-testid="order-workspace-deal-link"
+                    >
+                      {order.dealTitle}
+                    </Link>
+                  </TableCell>
+                  <TableCell data-label={t('ordersWorkspace.columns.customer')} className="text-sm">
+                    <Link
+                      to="/$slug/contacts/$contactId"
+                      params={{ slug, contactId: order.partyId }}
+                      className={`inline-flex items-center rounded-sm text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+                      data-testid="order-workspace-party-link"
+                    >
+                      {order.buyerName}
+                    </Link>
+                  </TableCell>
+                  <TableCell data-label={t('ordersWorkspace.columns.status')} className="text-sm">
+                    <Badge
+                      variant={order.status === 'confirmed' ? 'success' : 'outline'}
+                      data-testid="order-workspace-status"
+                    >
+                      {t(`orders.status.${order.status}`)}
+                    </Badge>
+                  </TableCell>
+                  <TableCell data-label={t('ordersWorkspace.columns.orderDate')} className="text-sm tabular-nums">
+                    {formatDate(order.orderDate, locale)}
+                  </TableCell>
+                  <TableCell data-label={t('ordersWorkspace.columns.total')} className="text-right text-sm">
+                    <div className="flex flex-col sm:items-end">
+                      <MoneyText className="font-semibold text-foreground">
+                        {formatMoney(order.total, locale, 'VND')}
+                      </MoneyText>
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        {t('workspace.lineCount', { count: String(order.lineCount) })}
+                      </span>
+                    </div>
+                  </TableCell>
+                  {showFinanceColumn && (
+                    <TableCell data-label={t('ordersWorkspace.columns.finance')} className="text-sm">
+                      {order.status === 'confirmed' && (invoiceBadgeLabel || settlement) ? (
+                        <div className="flex flex-wrap items-center gap-1.5" data-testid="order-workspace-finance-cell">
+                          {invoiceBadgeLabel && invoiceState && (
+                            <Badge
+                              variant={invoiceBadgeVariant(invoiceState)}
+                              data-testid="order-workspace-invoice-badge"
+                              data-invoice-state={invoiceState}
+                            >
+                              {invoiceBadgeLabel}
+                            </Badge>
+                          )}
+                          <OrderSettlementChip settlement={settlement} />
+                        </div>
+                      ) : null}
+                    </TableCell>
+                  )}
+                </TableRow>
+              );
+            })}
+          </DataTable>
+          {ordersQuery.hasNextPage && (
+            <div className="mt-3 flex justify-center sm:justify-start">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={PHONE_TARGET}
+                loading={ordersQuery.isFetchingNextPage}
+                disabled={ordersQuery.isFetchingNextPage}
+                onClick={() => void ordersQuery.fetchNextPage()}
+                data-testid="orders-load-more"
+              >
+                {t('ordersWorkspace.loadMore')}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

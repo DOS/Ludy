@@ -40,6 +40,18 @@ import {
 import { createTeamworkBriefCache, type TeamworkBriefCache } from './screens/teamwork/brief-cache.ts';
 import { createTeamworkCache, type TeamworkCache } from './screens/teamwork/cache.ts';
 import { createTeamworkCaptureQueue, type TeamworkCaptureQueue } from './screens/teamwork/offline-queue.ts';
+import {
+  createTeamworkProjectsCache,
+  type TeamworkProjectsCache,
+} from './screens/teamwork/projects-cache.ts';
+import {
+  createTeamworkSopCache,
+  type TeamworkSopCache,
+} from './screens/teamwork/sop-cache.ts';
+import {
+  createTeamworkTimeQueue,
+  type TeamworkTimeQueue,
+} from './screens/teamwork/time-queue.ts';
 
 export const locale = deviceLocale();
 export const t = createTranslator(locale);
@@ -49,7 +61,10 @@ export const conversationsCache: ConversationsCache = createConversationsCache(s
 export const meetingsCache: MeetingsCache = createMeetingsCache(secureKeyValue);
 export const teamworkCache: TeamworkCache = createTeamworkCache(secureKeyValue);
 export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(secureKeyValue);
+export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
+export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
+export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
 export const deviceAudioPlayer: MeetingAudioPlayerPort = createMeetingAudioPlayerPort({

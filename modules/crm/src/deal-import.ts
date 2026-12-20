@@ -487,12 +487,26 @@ export const dealImportCsv = defineCommand({
       const partyIdList = [...matchedPartyIds];
       const foldedTitles = [...new Set(validRows.map((r) => r.foldedTitle).filter((t) => t !== ''))];
       if (partyIdList.length > 0 && foldedTitles.length > 0) {
+        // Canonicalize existing deal party_ids through duplicate_of so deals attached to a merged alias party
+        // are still detected as duplicates when importing against the canonical survivor or any alias (#10606).
         const { rows } = await sql<{ party_id: string; folded_title: string }>`
-          SELECT d.party_id, COALESCE(NULLIF(ludy_kernel.search_fold(d.title), ''), pg_catalog.lower(d.title)) AS folded_title
-          FROM ludy_crm.deal d
-          WHERE d.org_id = ${ctx.orgId}::uuid
-            AND d.party_id = ANY(${sql.val(partyIdList)}::uuid[])
-            AND COALESCE(NULLIF(ludy_kernel.search_fold(d.title), ''), pg_catalog.lower(d.title)) = ANY(${sql.val(foldedTitles)}::text[])
+          WITH target_parties AS (
+            SELECT p.id, COALESCE(p.duplicate_of, p.id) AS canonical_id
+            FROM ludy_kernel.party p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND (
+                p.id = ANY(${sql.val(partyIdList)}::uuid[])
+                OR p.duplicate_of = ANY(${sql.val(partyIdList)}::uuid[])
+              )
+          )
+          SELECT
+            tp.canonical_id AS party_id,
+            COALESCE(NULLIF(ludy_kernel.search_fold(d.title), ''), pg_catalog.lower(d.title)) AS folded_title
+          FROM target_parties tp
+          JOIN ludy_crm.deal d
+            ON d.org_id = ${ctx.orgId}::uuid
+           AND d.party_id = tp.id
+          WHERE COALESCE(NULLIF(ludy_kernel.search_fold(d.title), ''), pg_catalog.lower(d.title)) = ANY(${sql.val(foldedTitles)}::text[])
         `.execute(ctx.trx);
         for (const r of rows) existingDealKeys.add(`${r.party_id}\u0001${r.folded_title}`);
       }
@@ -500,9 +514,9 @@ export const dealImportCsv = defineCommand({
 
     // In-memory resolution pass: plan party creations and deals without writing orphan parties for error/duplicate rows.
     const plannedCompanyByFolded = new Map<string, string>();
-    const plannedPersonByEmail = new Map<string, string>();
-    const plannedPersonByPhone = new Map<string, string>();
-    const plannedPersonByName = new Map<string, string>();
+    const plannedPersonByEmail = new Map<string, Set<string>>();
+    const plannedPersonByPhone = new Map<string, Set<string>>();
+    const plannedPersonByName = new Map<string, Set<string>>();
     const companiesToCreate: PlannedCompany[] = [];
     const contactsToCreate: PlannedContact[] = [];
     const dealsToCreate: PlannedDeal[] = [];
@@ -544,33 +558,31 @@ export const dealImportCsv = defineCommand({
 
       if (hasContact) {
         const existingHit = resolveExistingPerson(row, existingPersonByEmail, existingPersonByPhone, existingPersonByName);
-        if (existingHit.kind === 'ambiguous') {
+        const plannedHit = resolveExistingPerson(row, plannedPersonByEmail, plannedPersonByPhone, plannedPersonByName);
+        if (
+          existingHit.kind === 'ambiguous' ||
+          plannedHit.kind === 'ambiguous' ||
+          (existingHit.kind === 'matched' && plannedHit.kind === 'matched')
+        ) {
           resultsByIndex[row.index] = { rowNo: row.rowNo, status: 'error', dealId: null, partyId: null, stageId: null, stageFallback: false, errorCode: 'AMBIGUOUS_PARTY' };
           errorRows++;
           continue;
         }
         if (existingHit.kind === 'matched') {
           contactId = existingHit.id;
-        } else {
-          const hasContactIdentifier = row.contactEmailLower !== null || row.contactPhoneKey !== null;
-          const plannedHit =
-            (row.contactEmailLower ? plannedPersonByEmail.get(row.contactEmailLower) : undefined) ??
-            (row.contactPhoneKey ? plannedPersonByPhone.get(row.contactPhoneKey) : undefined) ??
-            (!hasContactIdentifier && row.contactFolded ? plannedPersonByName.get(row.contactFolded) : undefined);
-          if (plannedHit) {
-            contactId = plannedHit;
-          } else if (input.createMissingParties) {
-            const newId = randomUUID();
-            contactId = newId;
-            pendingNewContact = {
-              id: newId,
-              name: row.contactName ?? row.contactEmail ?? row.contactPhone ?? '',
-              email: row.contactEmail,
-              phone: row.contactPhone,
-              companyId,
-              companyIsExisting,
-            };
-          }
+        } else if (plannedHit.kind === 'matched') {
+          contactId = plannedHit.id;
+        } else if (input.createMissingParties) {
+          const newId = randomUUID();
+          contactId = newId;
+          pendingNewContact = {
+            id: newId,
+            name: row.contactName ?? row.contactEmail ?? row.contactPhone ?? '',
+            email: row.contactEmail,
+            phone: row.contactPhone,
+            companyId,
+            companyIsExisting,
+          };
         }
       }
 
@@ -605,9 +617,9 @@ export const dealImportCsv = defineCommand({
       }
       if (pendingNewContact) {
         contactsToCreate.push(pendingNewContact);
-        if (row.contactEmailLower) plannedPersonByEmail.set(row.contactEmailLower, pendingNewContact.id);
-        if (row.contactPhoneKey) plannedPersonByPhone.set(row.contactPhoneKey, pendingNewContact.id);
-        if (row.contactFolded) plannedPersonByName.set(row.contactFolded, pendingNewContact.id);
+        addToIndex(plannedPersonByEmail, row.contactEmailLower, pendingNewContact.id);
+        addToIndex(plannedPersonByPhone, row.contactPhoneKey, pendingNewContact.id);
+        addToIndex(plannedPersonByName, row.contactFolded, pendingNewContact.id);
       }
 
       const dealId = randomUUID();

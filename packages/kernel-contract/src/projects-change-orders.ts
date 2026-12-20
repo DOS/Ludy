@@ -712,3 +712,120 @@ export const zProjectChangeOrderVyDraftResult: z.ZodType<
   tainted: z.literal(true),
   humanApprovalRequired: z.literal(true),
 });
+
+// ---------------------------------------------------------------------------
+// Wave 34A Slice 1 (#10620): Change Order <-> eSign Bridge
+// ---------------------------------------------------------------------------
+
+export const zProjectChangeOrderLinkEsignInput = z.strictObject({
+  projectId: zId,
+  changeOrderId: zId,
+  envelopeId: zId,
+  markSent: z.boolean().optional(),
+});
+
+export interface ProjectChangeOrderLinkEsignResult {
+  changeOrder: ProjectChangeOrderItem;
+  envelopeId: string;
+  envelopeStatus: string;
+}
+
+export const zProjectChangeOrderLinkEsignResult: z.ZodType<
+  ProjectChangeOrderLinkEsignResult,
+  ProjectChangeOrderLinkEsignResult
+> = z.strictObject({
+  changeOrder: zProjectChangeOrderItem,
+  envelopeId: zId,
+  envelopeStatus: z.string().min(1).max(64),
+});
+
+export const zProjectChangeOrderSyncEsignInput = z.strictObject({
+  projectId: zId,
+  changeOrderId: zId,
+});
+
+export interface ProjectChangeOrderSyncEsignResult {
+  synced: boolean;
+  changeOrder: ProjectChangeOrderItem;
+  envelopeId: string;
+  envelopeStatus: string;
+  sealStatus: string | null;
+  certificateCode: string | null;
+  certificateVerifyPath: string | null;
+}
+
+export const zProjectChangeOrderSyncEsignResult: z.ZodType<
+  ProjectChangeOrderSyncEsignResult,
+  ProjectChangeOrderSyncEsignResult
+> = z.strictObject({
+  synced: z.boolean(),
+  changeOrder: zProjectChangeOrderItem,
+  envelopeId: zId,
+  envelopeStatus: z.string().min(1).max(64),
+  sealStatus: z.string().max(64).nullable(),
+  certificateCode: z.string().max(64).nullable(),
+  certificateVerifyPath: z.string().max(128).nullable(),
+});
+
+export const zProjectChangeOrderEsignStatusInput = z.strictObject({
+  projectId: zId,
+  changeOrderIds: z.array(zId).max(PROJECT_CHANGE_ORDERS_MAX).optional(),
+});
+
+export interface ProjectChangeOrderEsignStatusItem {
+  changeOrderId: string;
+  code: string;
+  changeOrderStatus: ProjectChangeOrderStatus;
+  envelopeId: string;
+  envelopeStatus: string | null;
+  sealStatus: string | null;
+  certificateCode: string | null;
+  certificateVerifyPath: string | null;
+  completedAt: string | null;
+  declinedAt: string | null;
+  voidedAt: string | null;
+  expiredAt: string | null;
+  signedCount: number;
+  totalSigners: number;
+  canSync: boolean;
+  needsSync: boolean;
+  needsRelink: boolean;
+}
+
+export const zProjectChangeOrderEsignStatusItem: z.ZodType<
+  ProjectChangeOrderEsignStatusItem,
+  ProjectChangeOrderEsignStatusItem
+> = z.strictObject({
+  changeOrderId: zId,
+  code: z.string().max(32),
+  changeOrderStatus: zProjectChangeOrderStatus,
+  envelopeId: zId,
+  envelopeStatus: z.string().max(64).nullable(),
+  sealStatus: z.string().max(64).nullable(),
+  certificateCode: z.string().max(64).nullable(),
+  certificateVerifyPath: z.string().max(128).nullable(),
+  completedAt: z.string().nullable(),
+  declinedAt: z.string().nullable(),
+  voidedAt: z.string().nullable(),
+  expiredAt: z.string().nullable(),
+  signedCount: z.number().int().min(0),
+  totalSigners: z.number().int().min(0),
+  canSync: z.boolean(),
+  needsSync: z.boolean(),
+  needsRelink: z.boolean(),
+});
+
+export interface ProjectChangeOrderEsignStatusResult {
+  projectId: string;
+  signActive: boolean;
+  items: ProjectChangeOrderEsignStatusItem[];
+}
+
+export const zProjectChangeOrderEsignStatusResult: z.ZodType<
+  ProjectChangeOrderEsignStatusResult,
+  ProjectChangeOrderEsignStatusResult
+> = z.strictObject({
+  projectId: zId,
+  signActive: z.boolean(),
+  items: z.array(zProjectChangeOrderEsignStatusItem),
+});

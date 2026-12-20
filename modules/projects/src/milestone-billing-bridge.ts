@@ -147,8 +147,12 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
       );
     }
 
-    // Serialize linking of the same envelope across milestones in this org so two concurrent
-    // calls can never bind one envelope to two distinct milestones.
+    // Serialize linking of the same envelope across milestones, change orders, and handover packs
+    // in this org so concurrent calls can never bind one envelope to two distinct entities.
+    const sharedEnvLockKey = `projects.esign.envelope:${ctx.orgId}:${envelope.id}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${sharedEnvLockKey}, 0))`.execute(
+      ctx.trx,
+    );
     const envLockKey = `projects.milestone.envelope:${ctx.orgId}:${envelope.id}`;
     await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${envLockKey}, 0))`.execute(
       ctx.trx,
@@ -241,6 +245,38 @@ export const projectMilestoneLinkAcceptanceEnvelope = defineCommand({
         'MILESTONE_BILLING_LOCKED',
         409,
         'Hồ sơ eSign này đã được gắn với một cột mốc khác trong dự án',
+      );
+    }
+
+    const duplicateChangeOrder = await ctx.trx
+      .selectFrom('ludy_projects.project_change_order')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where('esign_envelope_id', '=', envelope.id)
+      .limit(1)
+      .executeTakeFirst();
+    if (duplicateChangeOrder) {
+      throw new DomainError(
+        'MILESTONE_BILLING_LOCKED',
+        409,
+        'Hồ sơ eSign này đã được gắn với một phụ lục phát sinh trong dự án',
+      );
+    }
+
+    const duplicateHandoverPack = await ctx.trx
+      .selectFrom('ludy_projects.project_handover_pack')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('project_id', '=', project.id)
+      .where(sql<boolean>`snapshot_json -> 'esign' ->> 'envelopeId' = ${envelope.id}`)
+      .limit(1)
+      .executeTakeFirst();
+    if (duplicateHandoverPack) {
+      throw new DomainError(
+        'MILESTONE_BILLING_LOCKED',
+        409,
+        'Hồ sơ eSign này đã được gắn với một hồ sơ bàn giao trong dự án',
       );
     }
 

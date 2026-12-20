@@ -204,6 +204,7 @@ export const projectsManifest = defineModule({
           'brand_accent',
           'brand_logo',
           'hide_brand_footer',
+          'wiki_notebook_id',
         ],
         { label: 'pii', brand_name: 'pii', token_hash: 'sensitive', allowed_emails: 'contact' },
       ),

@@ -13,6 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { orpc } from '../lib/api.ts';
 import { appOrigin, BOOKING_EVENT_TYPES_ID, BOOKING_SETTINGS_ID, bookingLinkOf } from '../lib/booking.ts';
+import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 /** The booking link of one event type of the org. */
 export const bookingUrlOf = (orgSlug: string, type: Pick<EventType, 'slug'>) => bookingLinkOf(appOrigin(), orgSlug, type.slug);
@@ -45,13 +46,13 @@ export function CopyBookingLinkButton({ url, title, onFail, variant = 'outline' 
   };
   return (
     <>
-      <Button size="sm" variant={variant} onClick={() => void copy()} aria-label={!copied && title ? t('copyOf', { title }) : undefined}>
+      <Button size="sm" variant={variant} className={PHONE_TARGET} onClick={() => void copy()} aria-label={!copied && title ? t('copyOf', { title }) : undefined}>
         {copied ? t('copied') : t('copy')}
       </Button>
       <span role="status" className="sr-only">
         {copied ? t('copied') : ''}
       </span>
-      {manual && <Input ref={field} readOnly value={url} aria-label={t('field')} className="w-full min-w-48 font-mono text-xs" onFocus={(e) => e.target.select()} />}
+      {manual && <Input ref={field} readOnly value={url} aria-label={t('field')} className="min-w-0 w-full font-mono text-xs sm:min-w-48" onFocus={(e) => e.target.select()} />}
     </>
   );
 }
@@ -60,7 +61,7 @@ export function CopyBookingLinkButton({ url, title, onFail, variant = 'outline' 
 export function OpenBookingPageLink({ url, title, label }: { url: string; title?: string; label: 'open' | 'view' }) {
   const t = useTranslations('bookings.link');
   return (
-    <a href={url} target="_blank" rel="noopener noreferrer" className={buttonVariants({ size: 'sm', variant: 'outline' })} aria-label={title ? t(`${label}Of`, { title }) : undefined}>
+    <a href={url} target="_blank" rel="noopener noreferrer" className={buttonVariants({ size: 'sm', variant: 'outline', className: PHONE_TARGET })} aria-label={title ? t(`${label}Of`, { title }) : undefined}>
       {t(label)}
     </a>
   );
@@ -123,7 +124,7 @@ export function BookingLinkBlock({ link }: { link: BookingLinkState }) {
           label={t('field')}
           copyLabel={t('copy')}
           copiedLabel={t('copied')}
-          className="min-w-48 flex-1"
+          className="min-w-0 w-full sm:min-w-48 sm:flex-1"
         />
         <OpenBookingPageLink url={link.url} label="open" />
       </div>

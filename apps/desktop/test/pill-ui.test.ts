@@ -27,6 +27,7 @@ import {
   sanitizePillText,
   type PillAudioHealth,
   type PillNoteResponse,
+  type PillQuickTag,
   type PillViewPayload,
 } from '../src/capture/ui/pill-ui.ts';
 
@@ -3190,6 +3191,404 @@ describe('pill-ui DOM and styles', () => {
       expect(submitted).toEqual([{ text: 'Chốt hợp đồng Q4', elapsedSeconds: 30 }]);
       expect(input.value).toBe('');
       expect(noteStatus.textContent).toBe('Đã lưu');
+    } finally {
+      g.window = prevWindow;
+      g.document = prevDocument;
+    }
+  });
+
+  it('hardens sanitizePillText, Vietnamese NFD quick-tags, fail-closed audio health, clock bounds, and frozen PILL_QUICK_TAGS (#10665)', () => {
+    // 1. Deep-frozen PILL_QUICK_TAGS.
+    expect(Object.isFrozen(PILL_QUICK_TAGS)).toBe(true);
+    for (const tag of PILL_QUICK_TAGS) {
+      expect(Object.isFrozen(tag)).toBe(true);
+    }
+    expect(() => {
+      (PILL_QUICK_TAGS as PillQuickTag[]).push({
+        id: 'decision',
+        elementId: 'x',
+        label: 'x',
+        prefix: '[x] ',
+      });
+    }).toThrow(TypeError);
+    expect(() => {
+      (PILL_QUICK_TAGS[0] as { label: string }).label = 'Mutated';
+    }).toThrow(TypeError);
+
+    // 2. sanitizePillText: non-string, line separators -> spaces, invisible/tag/lone-surrogate stripping, NFC.
+    expect(sanitizePillText(undefined)).toBe('');
+    expect(sanitizePillText({})).toBe('');
+    expect(sanitizePillText(['a'])).toBe('');
+    expect(sanitizePillText('Chốt\r\ngiá\t15tr\u2028hôm\u2029nay')).toBe('Chốt giá 15tr hôm nay');
+    expect(sanitizePillText('  Họp\n\n  tuần\t\t3  ')).toBe('Họp tuần 3');
+    expect(
+      sanitizePillText(
+        ' \u200B\u200C\u200D\u2060\uFEFF\u00AD\u034F\u115F\u1160\u180E\u2800\u3164\uFFA0\u{E0001}\u{E0061}\uDC01\uD800 ',
+      ),
+    ).toBe('');
+    expect(sanitizePillText('Họp\uD800 chốt\uDC00 giá\u{E0061}\u200B 🎯')).toBe('Họp chốt giá 🎯');
+    expect(sanitizePillText('\uDC00\uD800')).toBe('');
+    const nfdTitle = 'Họp quyết định kế hoạch'.normalize('NFD');
+    expect(sanitizePillText(nfdTitle)).toBe('Họp quyết định kế hoạch');
+
+    // 3. Vietnamese NFD + invisible quick-tag detection & non-stacking prefix replacement.
+    const nfdDecision = '[Quyết định] Chốt giá 15tr'.normalize('NFD');
+    const nfdAction = '[Việc cần làm] Gửi báo giá'.normalize('NFD');
+    const nfdQuestion = '[Câu hỏi] Khi nào giao?'.normalize('NFD');
+    expect(detectPillQuickTagId(nfdDecision)).toBe('decision');
+    expect(detectPillQuickTagId(nfdAction)).toBe('action');
+    expect(detectPillQuickTagId(nfdQuestion)).toBe('question');
+    expect(detectPillQuickTagId(`\u200B\u202E${nfdDecision}`)).toBe('decision');
+    expect(detectPillQuickTagId(null as unknown as string)).toBeNull();
+    expect(detectPillQuickTagId(42 as unknown as string)).toBeNull();
+
+    expect(applyPillQuickTagPrefix(nfdDecision, '[Việc cần làm] ')).toBe('[Việc cần làm] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix(nfdDecision, '[Quyết định] ')).toBe('[Quyết định] Chốt giá 15tr');
+    expect(applyPillQuickTagPrefix(`\u200B\u202E  ${nfdAction}`, '[Câu hỏi] ')).toBe('[Câu hỏi] Gửi báo giá');
+    expect(applyPillQuickTagPrefix(null as unknown as string, '[Quyết định] ')).toBe('[Quyết định] ');
+    expect(applyPillQuickTagPrefix('Chốt giá', null as unknown as string)).toBe('Chốt giá');
+
+    // 4. Fail-closed formatPillAudioHealth.
+    for (const badHealth of [
+      null,
+      undefined,
+      'active',
+      123,
+      true,
+      [],
+      {},
+      { app: 'unknown', mic: 'bogus' },
+      { app: undefined, mic: null },
+    ]) {
+      for (const paused of [false, true]) {
+        expect(formatPillAudioHealth(badHealth as unknown as PillAudioHealth, paused)).toEqual({
+          visible: false,
+          app: { visible: false, state: 'off', text: '', ariaLabel: '' },
+          mic: { visible: false, state: 'off', text: '', ariaLabel: '' },
+          containerAriaLabel: 'Trạng thái âm thanh trực tiếp',
+        });
+      }
+    }
+    expect(
+      formatPillAudioHealth({ app: 'active', mic: 'unknown' as unknown as PillAudioHealth['mic'] }, false),
+    ).toEqual({
+      visible: true,
+      app: { visible: true, state: 'active', text: 'Ứng dụng: Đang thu', ariaLabel: 'Âm thanh ứng dụng: Đang thu' },
+      mic: { visible: false, state: 'off', text: '', ariaLabel: '' },
+      containerAriaLabel: 'Trạng thái âm thanh: Ứng dụng: Đang thu',
+    });
+
+    // 5. Elapsed / frozen timestamp overflow bounds.
+    expect(formatPillClock(359_999_000)).toBe('99:59:59');
+    expect(formatPillClock(360_000_000)).toBe('99:59:59');
+    expect(formatPillClock(Number.MAX_VALUE)).toBe('99:59:59');
+    expect(formatPillClock(1e308)).toBe('99:59:59');
+    expect(formatPillFrozenTimestamp(359_999)).toBe('[99:59:59]');
+    expect(formatPillFrozenTimestamp(360_000)).toBe('[99:59:59]');
+    expect(formatPillFrozenTimestamp(Number.MAX_VALUE)).toBe('[99:59:59]');
+    expect(formatPillFrozenTimestamp(1e306)).toBe('[99:59:59]');
+    expect(formatPillFrozenTimestamp(Number.POSITIVE_INFINITY)).toBe('[00:00]');
+    expect(formatPillFrozenTimestamp(Number.NEGATIVE_INFINITY)).toBe('[00:00]');
+    expect(formatPillFrozenTimestamp('65' as unknown as number)).toBe('[00:00]');
+  });
+
+  it('normalizes meetingId transitions, clamps huge elapsedMs in DOM, rejects invisible notes, and detaches all DOM listeners idempotently on dispose() (#10665)', async () => {
+    interface TrackedEvent {
+      key?: string;
+      repeat?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+      preventDefault(): void;
+    }
+    const makeTrackedEl = (id: string) => {
+      const listeners = new Map<string, Set<(ev: TrackedEvent) => void>>();
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      let addedCount = 0;
+      let removedCount = 0;
+      return {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        dataset: {} as Record<string, string | undefined>,
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        focus: () => undefined,
+        setSelectionRange: () => undefined,
+        addEventListener(type: string, cb: (ev: TrackedEvent) => void) {
+          const set = listeners.get(type) ?? new Set<(ev: TrackedEvent) => void>();
+          set.add(cb);
+          listeners.set(type, set);
+          addedCount += 1;
+        },
+        removeEventListener(type: string, cb: (ev: TrackedEvent) => void) {
+          if (listeners.get(type)?.delete(cb)) {
+            removedCount += 1;
+          }
+        },
+        listenerCount() {
+          let total = 0;
+          for (const set of listeners.values()) total += set.size;
+          return total;
+        },
+        counts: () => ({ addedCount, removedCount }),
+        dispatch(type: string, init: Partial<TrackedEvent> = {}) {
+          for (const cb of Array.from(listeners.get(type) ?? [])) {
+            cb({ ...init, preventDefault() {} });
+          }
+        },
+      };
+    };
+
+    const allIds = [
+      'pill-shell',
+      'pill-paused-badge',
+      'pill-pause',
+      'pill-title',
+      'pill-clock',
+      'pill-warning',
+      'pill-mac-settings',
+      'pill-stop',
+      'pill-event',
+      'pill-event-title',
+      'pill-detach',
+      'pill-detach-status',
+      'pill-bookmark',
+      'pill-note-toggle',
+      'pill-notes-count',
+      'pill-note-bar',
+      'pill-note-timestamp',
+      'pill-note-input',
+      'pill-note-save',
+      'pill-note-status',
+      'pill-audio-health',
+      'pill-health-app',
+      'pill-health-mic',
+      'pill-tag-decision',
+      'pill-tag-action',
+      'pill-tag-question',
+    ];
+    const interactiveIds = [
+      'pill-bookmark',
+      'pill-note-toggle',
+      'pill-note-input',
+      'pill-note-save',
+      'pill-tag-decision',
+      'pill-tag-action',
+      'pill-tag-question',
+      'pill-pause',
+      'pill-stop',
+      'pill-detach',
+      'pill-mac-settings',
+    ];
+    const byId = new Map(allIds.map((id) => [id, makeTrackedEl(id)]));
+    byId.get('pill-note-bar')!.classList.add('hidden');
+    byId.get('pill-audio-health')!.classList.add('hidden');
+
+    const winListeners = new Map<string, Set<() => void>>();
+    let pushUpdate: (state: PillViewPayload) => void = () => {};
+    const actionCounts = {
+      stop: 0,
+      pause: 0,
+      resume: 0,
+      detach: 0,
+      bookmark: 0,
+      quickNote: 0,
+      expand: 0,
+      macSettings: 0,
+    };
+    const submittedNotes: Array<{ text: string; elapsedSeconds?: number }> = [];
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    try {
+      g.document = { getElementById: (id: string) => byId.get(id) ?? null };
+      g.window = {
+        addEventListener: (type: string, cb: () => void) => {
+          const set = winListeners.get(type) ?? new Set<() => void>();
+          set.add(cb);
+          winListeners.set(type, set);
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          winListeners.get(type)?.delete(cb);
+        },
+        ludyDesktopBridge: {
+          pillInit: async (): Promise<PillViewPayload> => ({
+            meetingId: 'm-norm',
+            title: 'Họp chuẩn hóa',
+            elapsedMs: 40_000,
+            paused: true,
+            warning: 'Cảnh báo',
+            macAudioSettingsAvailable: true,
+            eventTitle: 'Weekly Sync',
+            eventDetached: false,
+            audioHealth: { app: 'unknown' as unknown as PillAudioHealth['app'], mic: 'bogus' as unknown as PillAudioHealth['mic'] },
+          }),
+          pillStop: async () => {
+            actionCounts.stop += 1;
+          },
+          pillPause: async () => {
+            actionCounts.pause += 1;
+            return { ok: true };
+          },
+          pillResume: async () => {
+            actionCounts.resume += 1;
+            return { ok: true };
+          },
+          pillDetachEvent: async () => {
+            actionCounts.detach += 1;
+            return { ok: true };
+          },
+          pillBookmark: async () => {
+            actionCounts.bookmark += 1;
+            return { ok: true };
+          },
+          pillQuickNote: async (text: string, elapsedSeconds?: number) => {
+            actionCounts.quickNote += 1;
+            submittedNotes.push({ text, ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}) });
+            return { ok: true, notesCount: submittedNotes.length };
+          },
+          pillSetExpanded: async (expanded: boolean) => {
+            actionCounts.expand += 1;
+            return { ok: true, expanded };
+          },
+          openMacAudioSettings: async () => {
+            actionCounts.macSettings += 1;
+          },
+          onPillUpdate: (cb: (state: PillViewPayload) => void) => {
+            pushUpdate = cb;
+            return () => undefined;
+          },
+          onPillFocusNote: () => () => undefined,
+        },
+      };
+
+      bootPillUi();
+      await flush();
+
+      const input = byId.get('pill-note-input')!;
+      const tsBadge = byId.get('pill-note-timestamp')!;
+      const clockEl = byId.get('pill-clock')!;
+      const shellEl = byId.get('pill-shell')!;
+      const audioHealthEl = byId.get('pill-audio-health')!;
+      const decisionChip = byId.get('pill-tag-decision')!;
+      const actionChip = byId.get('pill-tag-action')!;
+
+      // Unknown audioHealth failed closed so the health row stays hidden.
+      expect(audioHealthEl.classList.contains('hidden')).toBe(true);
+
+      // Expand composer, compose NFD draft, verify aria-pressed and non-stacking replacement.
+      byId.get('pill-note-toggle')!.dispatch('click');
+      input.value = '[Quyết định] Chốt hạn'.normalize('NFD');
+      input.dispatch('input');
+      expect(decisionChip.getAttribute('aria-pressed')).toBe('true');
+      actionChip.dispatch('click');
+      expect(input.value).toBe('[Việc cần làm] Chốt hạn');
+      expect(actionChip.getAttribute('aria-pressed')).toBe('true');
+
+      // Whitespace/invisible-wrapped same meetingId or blank meetingId must NOT reset draft or pause state.
+      pushUpdate({
+        meetingId: '  m-norm\u200B  ',
+        title: 'Họp chuẩn hóa',
+        elapsedMs: 50_000,
+        paused: true,
+        warning: null,
+        notesExpanded: true,
+      });
+      pushUpdate({
+        meetingId: '  \u200B\uFEFF  ',
+        title: 'Họp chuẩn hóa',
+        elapsedMs: 55_000,
+        paused: true,
+        warning: null,
+        notesExpanded: true,
+      });
+      expect(input.value).toBe('[Việc cần làm] Chốt hạn');
+      expect(tsBadge.textContent).toBe('[00:40]');
+      expect(shellEl.classList.contains('is-paused')).toBe(true);
+
+      // Real meetingId switch (even with surrounding whitespace) resets once; canonical ID does not reset again.
+      pushUpdate({
+        meetingId: '  m-next  ',
+        title: 'Cuộc họp mới',
+        elapsedMs: Number.MAX_VALUE,
+        paused: false,
+        warning: null,
+        notesExpanded: true,
+      });
+      expect(input.value).toBe('');
+      expect(shellEl.classList.contains('is-paused')).toBe(false);
+      expect(clockEl.textContent).toBe('99:59:59');
+      expect(tsBadge.textContent).toBe('[99:59:59]');
+
+      input.value = 'Giữ nguyên draft';
+      pushUpdate({
+        meetingId: 'm-next',
+        title: 'Cuộc họp mới',
+        elapsedMs: Number.MAX_VALUE,
+        paused: false,
+        warning: null,
+        notesExpanded: true,
+      });
+      expect(input.value).toBe('Giữ nguyên draft');
+
+      // Invisible-only quick note is rejected without calling bridge.pillQuickNote.
+      input.value = '\u200B\uFEFF\u{E0061}\uD800\u3164\u2800';
+      input.dispatch('keydown', { key: 'Enter', repeat: false });
+      await flush();
+      expect(submittedNotes).toEqual([]);
+
+      // Submitting a note at clamped huge elapsedMs sends clamped 359_999 seconds and clean NFC text.
+      input.value = 'Ghi chú\nđầu tiên'.normalize('NFD');
+      input.dispatch('keydown', { key: 'Enter', repeat: false });
+      await flush();
+      expect(submittedNotes).toEqual([{ text: 'Ghi chú đầu tiên', elapsedSeconds: 359_999 }]);
+
+      // Verify every interactive element currently has at least one attached DOM listener.
+      for (const id of interactiveIds) {
+        expect(byId.get(id)!.listenerCount()).toBeGreaterThan(0);
+      }
+
+      // Trigger dispose() twice via pagehide + beforeunload -> all DOM listeners detached idempotently.
+      const pagehideCbs = Array.from(winListeners.get('pagehide') ?? []);
+      const beforeunloadCbs = Array.from(winListeners.get('beforeunload') ?? []);
+      for (const cb of pagehideCbs) cb();
+      for (const cb of beforeunloadCbs) cb();
+
+      for (const id of interactiveIds) {
+        const el = byId.get(id)!;
+        expect(el.listenerCount()).toBe(0);
+        expect(el.counts().removedCount).toBe(el.counts().addedCount);
+      }
+
+      // Post-dispose events on every interactive element trigger zero bridge actions.
+      const beforeDisposeActions = { ...actionCounts };
+      byId.get('pill-bookmark')!.dispatch('click');
+      byId.get('pill-note-toggle')!.dispatch('click');
+      input.value = 'Sau khi dispose';
+      input.dispatch('input');
+      input.dispatch('keydown', { key: 'Enter' });
+      byId.get('pill-note-save')!.dispatch('click');
+      decisionChip.dispatch('click');
+      decisionChip.dispatch('keydown', { key: 'Escape' });
+      actionChip.dispatch('click');
+      byId.get('pill-tag-question')!.dispatch('click');
+      byId.get('pill-pause')!.dispatch('click');
+      byId.get('pill-stop')!.dispatch('click');
+      byId.get('pill-detach')!.dispatch('click');
+      byId.get('pill-mac-settings')!.dispatch('click');
+      await flush();
+
+      expect(actionCounts).toEqual(beforeDisposeActions);
     } finally {
       g.window = prevWindow;
       g.document = prevDocument;

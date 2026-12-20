@@ -42,25 +42,101 @@ interface SettingsBridge {
 }
 
 const RESERVED_SINGLE_MOD_KEYS = new Set(['A', 'C', 'V', 'X', 'Z', 'W', 'Q']);
+const DEFAULT_QUICK_ADD_ACC = 'CommandOrControl+Shift+L';
+const DEFAULT_REC_BOOKMARK_ACC = 'CommandOrControl+Alt+M';
+const DEFAULT_REC_NOTE_ACC = 'CommandOrControl+Alt+N';
+const DEFAULT_REC_PAUSE_ACC = 'CommandOrControl+Alt+P';
+const MAX_ORG_SLUG_CP = 120;
+const MAX_SERVER_HOST_CP = 256;
+const MAX_ACCELERATOR_CP = 128;
+const MAX_ERROR_TEXT_CP = 320;
+const LINE_SEPARATOR_RE = /[\r\n\t\v\f\u0085\u2028\u2029]+/g;
+const UNSAFE_UNICODE_RE =
+  /[\p{Cc}\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180E\u2800\u3164\uFFA0\u{E0000}-\u{E007F}]+/gu;
+
+type SupportedPlatform = 'darwin' | 'win32' | 'linux';
+
+function stripLoneSurrogates(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i]! + raw[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += raw[i]!;
+  }
+  return out;
+}
+
+function sanitizeDisplayText(raw: unknown, maxCodePoints: number): string {
+  if (typeof raw !== 'string') return '';
+  if (typeof maxCodePoints !== 'number' || !Number.isFinite(maxCodePoints)) return '';
+  const limit = Math.floor(maxCodePoints);
+  if (limit <= 0) return '';
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(LINE_SEPARATOR_RE, ' ')
+    .replace(UNSAFE_UNICODE_RE, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (cleaned.length === 0) return '';
+  const codePoints = Array.from(cleaned);
+  if (codePoints.length <= limit) return cleaned;
+  return codePoints.slice(0, limit).join('').trimEnd();
+}
+
+function sanitizeAcceleratorText(raw: unknown): string {
+  return sanitizeDisplayText(raw, MAX_ACCELERATOR_CP);
+}
+
+function sanitizeAcceleratorOrFallback(raw: unknown, fallback: string): string {
+  const cleaned = sanitizeAcceleratorText(raw);
+  return formatAcceleratorLabel(cleaned).length > 0 ? cleaned : fallback;
+}
+
+function normalizePlatform(platform: unknown): SupportedPlatform {
+  if (platform === 'darwin' || platform === 'win32' || platform === 'linux') {
+    return platform;
+  }
+  return 'win32';
+}
+
+function hasSignedInOrg(state: Pick<SettingsViewState, 'orgSlug'> | null | undefined): boolean {
+  if (!state || typeof state !== 'object') return false;
+  return sanitizeDisplayText(state.orgSlug, MAX_ORG_SLUG_CP).length > 0;
+}
 
 export function formatAcceleratorLabel(accelerator: string, platform = 'win32'): string {
-  const isMac = platform === 'darwin';
-  return accelerator
+  const cleaned = sanitizeAcceleratorText(accelerator);
+  if (!cleaned) return '';
+  const isMac = normalizePlatform(platform) === 'darwin';
+  return cleaned
     .split('+')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
     .map((part) => {
-      const trimmed = part.trim();
-      const lower = trimmed.toLowerCase();
+      const lower = part.toLowerCase();
       if (lower === 'commandorcontrol' || lower === 'cmdorctrl') return isMac ? 'Cmd' : 'Ctrl';
       if (lower === 'command' || lower === 'cmd') return 'Cmd';
       if (lower === 'control' || lower === 'ctrl') return 'Ctrl';
       if (lower === 'alt' || lower === 'option') return isMac ? 'Option' : 'Alt';
-      return trimmed;
+      return part;
     })
     .join('+');
 }
 
 export function isReservedSingleModifierShortcut(accelerator: string): boolean {
-  const parts = accelerator
+  const cleaned = sanitizeAcceleratorText(accelerator);
+  if (!cleaned) return false;
+  const parts = cleaned
     .split('+')
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
@@ -94,8 +170,11 @@ function isImeComposing(event: KeyboardEvent): boolean {
   return Boolean(event.isComposing) || event.keyCode === 229;
 }
 
-function scopeKeyFor(state: Pick<SettingsViewState, 'serverHost' | 'orgSlug'>): string {
-  return `${state.serverHost ?? ''}|${state.orgSlug ?? ''}`;
+export function scopeKeyFor(state: Pick<SettingsViewState, 'serverHost' | 'orgSlug'> | null | undefined): string {
+  if (!state || typeof state !== 'object') return JSON.stringify(['', '']);
+  const sanitizedHost = sanitizeDisplayText(state.serverHost, MAX_SERVER_HOST_CP).toLowerCase();
+  const sanitizedSlug = sanitizeDisplayText(state.orgSlug, MAX_ORG_SLUG_CP);
+  return JSON.stringify([sanitizedHost, sanitizedSlug]);
 }
 
 export function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
@@ -125,25 +204,25 @@ export function keyFromKeyboardEvent(event: KeyboardEvent): string | null {
   return `${mods.join('+')}+${main}`;
 }
 
-const DEFAULT_REC_BOOKMARK_ACC = 'CommandOrControl+Alt+M';
-const DEFAULT_REC_NOTE_ACC = 'CommandOrControl+Alt+N';
-const DEFAULT_REC_PAUSE_ACC = 'CommandOrControl+Alt+P';
+const SPECIAL_KEY_ALIASES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    ENTER: 'RETURN',
+    SPACEBAR: 'SPACE',
+    ESC: 'ESCAPE',
+  }),
+);
 
-const SPECIAL_KEY_ALIASES: Readonly<Record<string, string>> = {
-  ENTER: 'RETURN',
-  SPACEBAR: 'SPACE',
-  ESC: 'ESCAPE',
-};
-
-function acceleratorConflictSignature(accelerator: string, platform = 'win32'): string {
-  const isMac = platform === 'darwin';
-  const parts = accelerator
+export function acceleratorConflictSignature(accelerator: string, platform = 'win32'): string {
+  const cleaned = sanitizeAcceleratorText(accelerator);
+  if (!cleaned) return '';
+  const isMac = normalizePlatform(platform) === 'darwin';
+  const parts = cleaned
     .split('+')
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
-  if (parts.length < 2) return accelerator.trim().toLowerCase();
+  if (parts.length < 2) return parts.length === 1 ? parts[0]!.toLowerCase() : '';
   const rawMain = parts[parts.length - 1]!.toUpperCase();
-  const main = SPECIAL_KEY_ALIASES[rawMain] ?? rawMain;
+  const main = Object.hasOwn(SPECIAL_KEY_ALIASES, rawMain) ? SPECIAL_KEY_ALIASES[rawMain]! : rawMain;
   const mods = Array.from(
     new Set(
       parts.slice(0, -1).map((raw) => {
@@ -154,7 +233,7 @@ function acceleratorConflictSignature(accelerator: string, platform = 'win32'): 
         if (lower === 'alt' || lower === 'option') return 'Alt';
         if (lower === 'shift') return 'Shift';
         if (lower === 'super' || lower === 'meta') return 'Super';
-        return raw;
+        return lower;
       }),
     ),
   ).sort();
@@ -192,15 +271,17 @@ export function validateHotkeyConflicts(
     };
   }
 
+  const normalizedPlatform = normalizePlatform(platform);
   if (fields.length > 1) {
     const seen = new Map<string, ShortcutValidationField>();
     let firstMessage: string | null = null;
     const invalidIds: string[] = [];
     const invalidSet = new Set<string>();
     for (const entry of fields) {
-      const trimmed = entry.value.trim();
-      if (!trimmed) continue;
-      const sig = acceleratorConflictSignature(trimmed, platform);
+      const cleaned = sanitizeAcceleratorText(entry.value);
+      if (!cleaned) continue;
+      const sig = acceleratorConflictSignature(cleaned, normalizedPlatform);
+      if (!sig) continue;
       const existing = seen.get(sig);
       if (existing) {
         if (firstMessage === null) {
@@ -254,10 +335,10 @@ function createShortcutFieldController(options: {
   onChange: () => void;
 }): ShortcutFieldController {
   const { id, label, inputEl, resetBtn, canEdit, onChange } = options;
-  let defaultAcc = options.initialDefault;
-  let currentPlatform = 'win32';
-  let lastCanonicalAcc = options.initialDefault;
-  let lastDisplayedAcc = formatAcceleratorLabel(options.initialDefault, currentPlatform);
+  let defaultAcc = sanitizeAcceleratorOrFallback(options.initialDefault, options.initialDefault);
+  let currentPlatform: SupportedPlatform = 'win32';
+  let lastCanonicalAcc = defaultAcc;
+  let lastDisplayedAcc = formatAcceleratorLabel(defaultAcc, currentPlatform);
   let fieldDisposed = false;
 
   const resetToDefault = (): void => {
@@ -312,11 +393,12 @@ function createShortcutFieldController(options: {
     inputEl,
     label,
     sync(accelerator, nextDefault, platform, disabled, preserveValue = false) {
-      currentPlatform = platform;
-      defaultAcc = nextDefault;
+      const safePlatform = normalizePlatform(platform);
+      currentPlatform = safePlatform;
+      defaultAcc = sanitizeAcceleratorOrFallback(nextDefault, options.initialDefault);
       if (!preserveValue) {
-        lastCanonicalAcc = accelerator;
-        lastDisplayedAcc = formatAcceleratorLabel(accelerator, platform);
+        lastCanonicalAcc = sanitizeAcceleratorOrFallback(accelerator, defaultAcc);
+        lastDisplayedAcc = formatAcceleratorLabel(lastCanonicalAcc, safePlatform);
         if (inputEl) {
           inputEl.value = lastDisplayedAcc;
         }
@@ -330,8 +412,10 @@ function createShortcutFieldController(options: {
     },
     resetToDefault,
     valueToSave() {
-      if (!inputEl) return lastCanonicalAcc;
-      return inputEl.value === lastDisplayedAcc ? lastCanonicalAcc : inputEl.value.trim();
+      if (!inputEl) return sanitizeAcceleratorText(lastCanonicalAcc);
+      const rawValue = typeof inputEl.value === 'string' ? inputEl.value : '';
+      const selected = rawValue === lastDisplayedAcc ? lastCanonicalAcc : rawValue;
+      return sanitizeAcceleratorText(selected);
     },
     setInvalid(invalid: boolean) {
       if (invalid) inputEl?.setAttribute?.('aria-invalid', 'true');
@@ -360,9 +444,10 @@ function createShortcutFieldController(options: {
 
 export function bootSettingsUi(): void {
   const bridge = (window as unknown as { ludyDesktopBridge?: SettingsBridge }).ludyDesktopBridge;
-  if (!bridge) return;
+  if (!bridge || typeof bridge !== 'object') return;
 
-  let currentPlatform = 'win32';
+  let currentPlatform: SupportedPlatform = 'win32';
+  let lastPlatform: SupportedPlatform | null = null;
   let busy = false;
   let signedIn = false;
   let notificationsAvailable = false;
@@ -411,8 +496,9 @@ export function bootSettingsUi(): void {
   let allFields: ShortcutFieldController[] = [];
 
   const setError = (msg: string | null) => {
-    if (msg) {
-      errorBox.textContent = msg;
+    const safeMsg = msg ? sanitizeDisplayText(msg, MAX_ERROR_TEXT_CP) : '';
+    if (safeMsg) {
+      errorBox.textContent = safeMsg;
       errorBox.classList.remove('hidden');
       statusBox.textContent = '';
       statusBox.classList.add('hidden');
@@ -427,13 +513,17 @@ export function bootSettingsUi(): void {
     statusBox.classList.add('hidden');
   };
 
+  const clearConflictPreview = () => {
+    if (hotkeyConflictPreviewBox) {
+      hotkeyConflictPreviewBox.textContent = '';
+      hotkeyConflictPreviewBox.classList.add('hidden');
+    }
+  };
+
   const updateHotkeyConflictPreview = (): ShortcutConflictPreview | null => {
     if (!signedIn) {
       for (const field of allFields) field.clearInvalid();
-      if (hotkeyConflictPreviewBox) {
-        hotkeyConflictPreviewBox.textContent = '';
-        hotkeyConflictPreviewBox.classList.add('hidden');
-      }
+      clearConflictPreview();
       return null;
     }
     const conflict = validateHotkeyConflicts(
@@ -449,8 +539,7 @@ export function bootSettingsUi(): void {
         hotkeyConflictPreviewBox.textContent = conflict.message;
         hotkeyConflictPreviewBox.classList.remove('hidden');
       } else {
-        hotkeyConflictPreviewBox.textContent = '';
-        hotkeyConflictPreviewBox.classList.add('hidden');
+        clearConflictPreview();
       }
     }
     return conflict;
@@ -476,7 +565,7 @@ export function bootSettingsUi(): void {
     label: 'Lưu nhanh',
     inputEl: shortcutInput,
     resetBtn: shortcutResetBtn,
-    initialDefault: 'CommandOrControl+Shift+L',
+    initialDefault: DEFAULT_QUICK_ADD_ACC,
     canEdit,
     onChange: onShortcutChange,
   });
@@ -556,9 +645,18 @@ export function bootSettingsUi(): void {
     state: SettingsViewState,
     options: { preserveEdits?: boolean; saveError?: string | undefined } = {},
   ) => {
+    const safeOrgSlug = sanitizeDisplayText(state.orgSlug, MAX_ORG_SLUG_CP);
+    const safeServerHost = sanitizeDisplayText(state.serverHost, MAX_SERVER_HOST_CP);
+    const safeRecordingHotkeyError = sanitizeDisplayText(state.recordingHotkeyError, MAX_ERROR_TEXT_CP);
+    const safeShortcutError = sanitizeDisplayText(state.shortcutError, MAX_ERROR_TEXT_CP);
+    const safeSaveError = sanitizeDisplayText(options.saveError, MAX_ERROR_TEXT_CP);
+    const nextPlatform = normalizePlatform(state.platform);
+    const platformChanged = lastPlatform !== null && lastPlatform !== nextPlatform;
+    lastPlatform = nextPlatform;
+
     const nextScopeKey = scopeKeyFor(state);
     const scopeChanged = activeScopeKey !== nextScopeKey;
-    const isSignedIn = Boolean(state.orgSlug);
+    const isSignedIn = safeOrgSlug.length > 0;
     const resetTransientState = scopeChanged || !isSignedIn;
     activeScopeKey = nextScopeKey;
 
@@ -569,79 +667,75 @@ export function bootSettingsUi(): void {
       saveSeq += 1;
       setError(null);
       clearStatus();
+      clearConflictPreview();
       for (const field of allFields) field.clearInvalid();
     }
 
     const preserveEdits = options.preserveEdits === true && isSignedIn && !scopeChanged;
     const prevServerRecordingHotkeysEnabled = lastServerRecordingHotkeysEnabled;
     lastServerRecordingHotkeysEnabled = state.recordingHotkeysEnabled === true;
-    currentPlatform = state.platform;
+    currentPlatform = nextPlatform;
     signedIn = isSignedIn;
-    notificationsAvailable = Boolean(state.notificationsAvailable);
-    notesAvailable = Boolean(state.notesAvailable);
-    const osName = state.platform === 'darwin' ? 'macOS' : 'Windows';
-    if (state.orgSlug) {
-      const parts = [`Tổ chức: ${state.orgSlug}`, `Hệ điều hành: ${osName}`];
-      if (state.serverHost) parts.push(`Máy chủ: ${state.serverHost}`);
+    notificationsAvailable = state.notificationsAvailable === true;
+    notesAvailable = state.notesAvailable === true;
+    const osName = nextPlatform === 'darwin' ? 'macOS' : nextPlatform === 'linux' ? 'Linux' : 'Windows';
+    if (isSignedIn) {
+      const parts = [`Tổ chức: ${safeOrgSlug}`, `Hệ điều hành: ${osName}`];
+      if (safeServerHost) parts.push(`Máy chủ: ${safeServerHost}`);
       accountEl.textContent = parts.join(' · ');
       signedOutBox?.classList.add('hidden');
-      if (state.reconnectNeeded) reconnectBox.classList.remove('hidden');
+      if (state.reconnectNeeded === true) reconnectBox.classList.remove('hidden');
       else reconnectBox.classList.add('hidden');
     } else {
-      accountEl.textContent = state.serverHost ? `Chưa đăng nhập vào Ludy · Máy chủ: ${state.serverHost}` : 'Chưa đăng nhập vào Ludy';
+      accountEl.textContent = safeServerHost ? `Chưa đăng nhập vào Ludy · Máy chủ: ${safeServerHost}` : 'Chưa đăng nhập vào Ludy';
       signedOutBox?.classList.remove('hidden');
       reconnectBox.classList.add('hidden');
     }
 
     if (!preserveEdits) {
-      notifyToggle.checked = state.notificationsEnabled;
-      quickAddToggle.checked = state.quickAddEnabled;
+      notifyToggle.checked = state.notificationsEnabled === true;
+      quickAddToggle.checked = state.quickAddEnabled === true;
       if (recordingHotkeysToggle) {
         recordingHotkeysToggle.checked = state.recordingHotkeysEnabled === true;
       }
     } else {
-      if (state.shortcutError && !state.quickAddEnabled) {
+      if (safeShortcutError && state.quickAddEnabled === false) {
         quickAddToggle.checked = false;
       }
       if (
         recordingHotkeysToggle &&
-        state.recordingHotkeyError &&
+        safeRecordingHotkeyError &&
         state.recordingHotkeysEnabled === false &&
-        (prevServerRecordingHotkeysEnabled || (options.saveError !== undefined && options.saveError === state.recordingHotkeyError))
+        (prevServerRecordingHotkeysEnabled || (safeSaveError.length > 0 && safeSaveError === safeRecordingHotkeyError))
       ) {
         recordingHotkeysToggle.checked = false;
       }
     }
 
     const fieldDisabled = !signedIn || busy;
-    quickAddField.sync(state.quickAddAccelerator, state.defaultAccelerator, currentPlatform, fieldDisabled, preserveEdits);
-    recordingBookmarkField.sync(
-      state.recordingBookmarkAccelerator ?? DEFAULT_REC_BOOKMARK_ACC,
-      state.defaultRecordingBookmarkAccelerator ?? DEFAULT_REC_BOOKMARK_ACC,
-      currentPlatform,
-      fieldDisabled,
-      preserveEdits,
+    const defaultQuickAdd = sanitizeAcceleratorOrFallback(state.defaultAccelerator, DEFAULT_QUICK_ADD_ACC);
+    const quickAddAcc = sanitizeAcceleratorOrFallback(state.quickAddAccelerator, defaultQuickAdd);
+    const defaultBookmark = sanitizeAcceleratorOrFallback(
+      state.defaultRecordingBookmarkAccelerator,
+      DEFAULT_REC_BOOKMARK_ACC,
     );
-    recordingNoteField.sync(
-      state.recordingNoteAccelerator ?? DEFAULT_REC_NOTE_ACC,
-      state.defaultRecordingNoteAccelerator ?? DEFAULT_REC_NOTE_ACC,
-      currentPlatform,
-      fieldDisabled,
-      preserveEdits,
-    );
-    recordingPauseField.sync(
-      state.recordingPauseAccelerator ?? DEFAULT_REC_PAUSE_ACC,
-      state.defaultRecordingPauseAccelerator ?? DEFAULT_REC_PAUSE_ACC,
-      currentPlatform,
-      fieldDisabled,
-      preserveEdits,
-    );
+    const bookmarkAcc = sanitizeAcceleratorOrFallback(state.recordingBookmarkAccelerator, defaultBookmark);
+    const defaultNote = sanitizeAcceleratorOrFallback(state.defaultRecordingNoteAccelerator, DEFAULT_REC_NOTE_ACC);
+    const noteAcc = sanitizeAcceleratorOrFallback(state.recordingNoteAccelerator, defaultNote);
+    const defaultPause = sanitizeAcceleratorOrFallback(state.defaultRecordingPauseAccelerator, DEFAULT_REC_PAUSE_ACC);
+    const pauseAcc = sanitizeAcceleratorOrFallback(state.recordingPauseAccelerator, defaultPause);
+
+    quickAddField.sync(quickAddAcc, defaultQuickAdd, currentPlatform, fieldDisabled, preserveEdits);
+    recordingBookmarkField.sync(bookmarkAcc, defaultBookmark, currentPlatform, fieldDisabled, preserveEdits);
+    recordingNoteField.sync(noteAcc, defaultNote, currentPlatform, fieldDisabled, preserveEdits);
+    recordingPauseField.sync(pauseAcc, defaultPause, currentPlatform, fieldDisabled, preserveEdits);
 
     if (recordingHotkeysStatusEl) {
-      if (state.orgSlug && state.recordingHotkeysEnabled === true) {
-        recordingHotkeysStatusEl.textContent = state.recordingCaptureActive
-          ? 'Đang bật cho phiên ghi âm hiện tại.'
-          : 'Đã bật sẵn. Phím tắt chỉ kích hoạt khi bắt đầu ghi âm.';
+      if (isSignedIn && state.recordingHotkeysEnabled === true) {
+        recordingHotkeysStatusEl.textContent =
+          state.recordingCaptureActive === true
+            ? 'Đang bật cho phiên ghi âm hiện tại.'
+            : 'Đã bật sẵn. Phím tắt chỉ kích hoạt khi bắt đầu ghi âm.';
         recordingHotkeysStatusEl.classList.remove('hidden');
       } else {
         recordingHotkeysStatusEl.textContent = '';
@@ -650,8 +744,8 @@ export function bootSettingsUi(): void {
     }
 
     if (recordingHotkeysErrorBox) {
-      if (state.recordingHotkeyError) {
-        recordingHotkeysErrorBox.textContent = state.recordingHotkeyError;
+      if (isSignedIn && safeRecordingHotkeyError) {
+        recordingHotkeysErrorBox.textContent = safeRecordingHotkeyError;
         recordingHotkeysErrorBox.classList.remove('hidden');
       } else {
         recordingHotkeysErrorBox.textContent = '';
@@ -661,15 +755,15 @@ export function bootSettingsUi(): void {
 
     syncControlDisabledState();
 
-    if (state.shortcutError) {
-      shortcutErrorBox.textContent = state.shortcutError;
+    if (isSignedIn && safeShortcutError) {
+      shortcutErrorBox.textContent = safeShortcutError;
       shortcutErrorBox.classList.remove('hidden');
     } else {
       shortcutErrorBox.textContent = '';
       shortcutErrorBox.classList.add('hidden');
     }
 
-    if (!preserveEdits || !state.orgSlug) {
+    if (!preserveEdits || !isSignedIn || platformChanged) {
       updateHotkeyConflictPreview();
     }
   };
@@ -731,10 +825,7 @@ export function bootSettingsUi(): void {
 
     const conflict = updateHotkeyConflictPreview();
     if (conflict) {
-      if (hotkeyConflictPreviewBox) {
-        hotkeyConflictPreviewBox.textContent = '';
-        hotkeyConflictPreviewBox.classList.add('hidden');
-      }
+      clearConflictPreview();
       const firstInvalid = allFields.find((field) => field.id === conflict.invalidIds[0]);
       firstInvalid?.markInvalid();
       setError(conflict.message);
@@ -767,23 +858,24 @@ export function bootSettingsUi(): void {
       const validResState =
         res.state && typeof res.state === 'object' && !Array.isArray(res.state) ? res.state : null;
       if (!res.ok) {
+        const safeResError = sanitizeDisplayText(res.error, MAX_ERROR_TEXT_CP);
         if (validResState) {
           const resScope = scopeKeyFor(validResState);
-          renderState(validResState, { preserveEdits: dirty, saveError: res.error });
-          if (resScope !== reqScope || !validResState.orgSlug) {
+          renderState(validResState, { preserveEdits: dirty, saveError: safeResError || undefined });
+          if (resScope !== reqScope || !hasSignedInOrg(validResState)) {
             return;
           }
         }
         busy = false;
         syncControlDisabledState();
-        const msg = res.error ?? 'Không lưu được cài đặt.';
-        if (/^Phím tắt Đánh dấu\b/i.test(msg) && hasRecordingSection) {
+        const msg = (safeResError || 'Không lưu được cài đặt.').normalize('NFC');
+        if (/^Phím tắt Đánh dấu\b/iu.test(msg) && hasRecordingSection) {
           recordingBookmarkField.markInvalid();
-        } else if (/^Phím tắt Ghi chú nhanh\b/i.test(msg) && hasRecordingSection) {
+        } else if (/^Phím tắt Ghi chú nhanh\b/iu.test(msg) && hasRecordingSection) {
           recordingNoteField.markInvalid();
-        } else if (/^Phím tắt Tạm dừng/i.test(msg) && hasRecordingSection) {
+        } else if (/^Phím tắt (?:Tạm dừng|Bắt đầu\/Dừng ghi\b)/iu.test(msg) && hasRecordingSection) {
           recordingPauseField.markInvalid();
-        } else if (/phím tắt|phím /i.test(msg)) {
+        } else if (/phím tắt|phím /iu.test(msg)) {
           quickAddField.markInvalid();
         }
         setError(msg);
@@ -792,7 +884,11 @@ export function bootSettingsUi(): void {
       if (validResState) {
         const resScope = scopeKeyFor(validResState);
         renderState(validResState, { preserveEdits: false });
-        if (resScope !== reqScope || !validResState.orgSlug) return;
+        if (resScope !== reqScope || !hasSignedInOrg(validResState)) return;
+      } else {
+        for (const field of allFields) field.clearInvalid();
+        clearConflictPreview();
+        updateHotkeyConflictPreview();
       }
       dirty = false;
       statusBox.textContent = 'Đã lưu cài đặt.';
@@ -823,12 +919,22 @@ export function bootSettingsUi(): void {
     }
   };
 
-  const unsubscribeState = bridge.onSettingsState((state) => {
-    if (disposed || !state || typeof state !== 'object' || Array.isArray(state)) return;
-    receivedPushedState = true;
-    renderState(state, { preserveEdits: dirty || busy });
-    applyInitialFocus();
-  });
+  let unsubscribeState: (() => void) | null = null;
+  if (typeof bridge.onSettingsState === 'function') {
+    try {
+      const maybeUnsub = bridge.onSettingsState((state) => {
+        if (disposed || !state || typeof state !== 'object' || Array.isArray(state)) return;
+        receivedPushedState = true;
+        renderState(state, { preserveEdits: dirty || busy });
+        applyInitialFocus();
+      });
+      if (typeof maybeUnsub === 'function') {
+        unsubscribeState = maybeUnsub;
+      }
+    } catch {
+      unsubscribeState = null;
+    }
+  }
 
   const dispose = () => {
     if (disposed) return;
@@ -840,6 +946,7 @@ export function bootSettingsUi(): void {
       } catch {
         // Ignore teardown errors from preload bridge.
       }
+      unsubscribeState = null;
     }
     for (const field of fieldControllers) {
       field.dispose();

@@ -12,11 +12,16 @@ import {
   projectUnassignedTasks,
 } from './projects.ts';
 import {
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
   projectsMobileDailyBriefStatus,
   projectsToday,
   type ProjectsMobileDailyBriefStatus,
 } from './today.ts';
-export { projectsMobileDailyBriefStatus, type ProjectsMobileDailyBriefStatus };
+export {
+  MANAGER_ONLY_PROJECT_TODAY_KEYS,
+  projectsMobileDailyBriefStatus,
+  type ProjectsMobileDailyBriefStatus,
+};
 import { projectEmbedQueries, projectEmbedsResolve } from './embeds.ts';
 import {
   projectMessengerBridgeCommands,
@@ -49,6 +54,12 @@ import {
   type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
+import {
+  projectPortfolioProfitabilityQueries,
+  projectsPortfolioMarginAuditInputs,
+  type ProjectPortfolioMarginAuditInputs,
+} from './profitability.ts';
+export { projectsPortfolioMarginAuditInputs, type ProjectPortfolioMarginAuditInputs };
 import {
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
@@ -136,21 +147,27 @@ import {
   projectChangeOrderCancel,
   projectChangeOrderCommands,
   projectChangeOrderCreate,
+  projectChangeOrderEsignStatus,
   projectChangeOrderGet,
+  projectChangeOrderLinkEsign,
   projectChangeOrderList,
   projectChangeOrderQueries,
   projectChangeOrderRecordInternalDecision,
   projectChangeOrderSendToPortal,
+  projectChangeOrderSyncEsign,
   projectChangeOrderUpdate,
 } from './change-orders.ts';
 export {
   projectChangeOrderApply,
   projectChangeOrderCancel,
   projectChangeOrderCreate,
+  projectChangeOrderEsignStatus,
   projectChangeOrderGet,
+  projectChangeOrderLinkEsign,
   projectChangeOrderList,
   projectChangeOrderRecordInternalDecision,
   projectChangeOrderSendToPortal,
+  projectChangeOrderSyncEsign,
   projectChangeOrderUpdate,
 };
 import {
@@ -164,14 +181,27 @@ export {
   type ProjectChangeOrderDraftSource,
 };
 import {
+  projectEsignHandoffDraftQueries,
+  projectEsignHandoffVyDraftSource,
+  type ProjectEsignHandoffVyDraftSource,
+} from './esign-handoff-draft.ts';
+export {
+  projectEsignHandoffDraftQueries,
+  projectEsignHandoffVyDraftSource,
+  type ProjectEsignHandoffVyDraftSource,
+};
+import {
   projectHandoverPackApprove,
   projectHandoverPackCommands,
+  projectHandoverPackEsignStatus,
   projectHandoverPackGenerateDraft,
   projectHandoverPackGet,
+  projectHandoverPackLinkEsign,
   projectHandoverPackList,
   projectHandoverPackPublishToPortal,
   projectHandoverPackQueries,
   projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackSyncEsign,
   projectHandoverPackUpdate,
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
@@ -941,11 +971,14 @@ export {
   projectExpenseProposeFinanceVoucher,
   projectExpenseResetRejectedProposal,
   projectHandoverPackApprove,
+  projectHandoverPackEsignStatus,
   projectHandoverPackGenerateDraft,
   projectHandoverPackGet,
+  projectHandoverPackLinkEsign,
   projectHandoverPackList,
   projectHandoverPackPublishToPortal,
   projectHandoverPackSaveRetroToWiki,
+  projectHandoverPackSyncEsign,
   projectHandoverPackUpdate,
   projectHandoverPackVyClientSummarySource,
   projectHandoverPackVyRetrospectiveSource,
@@ -1095,6 +1128,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  ...projectPortfolioProfitabilityQueries,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
@@ -1150,5 +1184,6 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectPartySummaryQueries,
   ...projectChangeOrderQueries,
   ...projectChangeOrderDraftQueries,
+  ...projectEsignHandoffDraftQueries,
   ...projectClientDeliveryBriefQueries,
 ] as unknown as QueryDef<unknown, unknown>[];

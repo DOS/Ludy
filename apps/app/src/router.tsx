@@ -12,6 +12,7 @@ import { ScreenTitle } from './components/ui.tsx';
 import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import { clearOauthLoginAttempt, clearOauthMfaAttempt, clearOauthSignedOut, maybeRedirectOauthLoginBeforeLoad } from './lib/oauth-login.ts';
+import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { effectiveModules, outsideInstalled, screenInstalled } from './lib/modules.ts';
@@ -149,12 +150,15 @@ const ProjectDetailPage = lazyRouteComponent(() => import('./routes/projects.tsx
 const ProjectsPage = lazyRouteComponent(() => import('./routes/projects.tsx'), 'ProjectsPage');
 const BookingsPage = lazyRouteComponent(() => import('./routes/bookings.tsx'), 'BookingsPage');
 const ContactImportPage = lazyRouteComponent(() => import('./routes/contact-import.tsx'), 'ContactImportPage');
+const CompanyImportPage = lazyRouteComponent(() => import('./routes/contact-import.tsx'), 'CompanyImportPage');
 const ContactDetailPage = lazyRouteComponent(() => import('./routes/contact-detail.tsx'), 'ContactDetailPage');
 const CompanyDetailPage = lazyRouteComponent(() => import('./routes/company-detail.tsx'), 'CompanyDetailPage');
 const CompaniesPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'CompaniesPage');
 const ContactsPage = lazyRouteComponent(() => import('./routes/contacts.tsx'), 'ContactsPage');
 const DealDetailPage = lazyRouteComponent(() => import('./routes/deal-detail.tsx'), 'DealDetailPage');
 const DealsPage = lazyRouteComponent(() => import('./routes/deals.tsx'), 'DealsPage');
+const QuotesPage = lazyRouteComponent(() => import('./routes/quotes.tsx'), 'QuotesPage');
+const SalesOrdersPage = lazyRouteComponent(() => import('./routes/sales-orders.tsx'), 'SalesOrdersPage');
 const NotesPage = lazyRouteComponent(() => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyRouteComponent(() => import('./routes/my-work.tsx'), 'MyWorkPage');
 const VatPage = lazyRouteComponent(() => import('./routes/vat.tsx'), 'VatPage');
@@ -1313,15 +1317,23 @@ const tasksRoute = createRoute({
   },
   component: TasksPage,
 });
-const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past' } =>
-  search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {};
-// The bookings of the public booking page (#1320, #8185), with the crm module.
+const BOOKING_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parseBookingsSearch = (search: Record<string, unknown>): { period?: 'upcoming' | 'past'; tab?: 'bookings' | 'event-types'; booking?: string } => ({
+  ...(search.period === 'past' || search.period === 'upcoming' ? { period: search.period } : {}),
+  ...(search.tab === 'bookings' || search.tab === 'event-types' ? { tab: search.tab } : {}),
+  ...(typeof search.booking === 'string' && BOOKING_TARGET_UUID_RE.test(search.booking) ? { booking: search.booking.toLowerCase() } : {}),
+});
+// The bookings of the public booking page (#1320, #8185, #10658), with the crm module.
 const bookingsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'bookings', validateSearch: parseBookingsSearch, component: BookingsPage });
 const CONTACT_TARGET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string; contact?: string } => ({
-  ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
-  ...(typeof search.contact === 'string' && CONTACT_TARGET_UUID_RE.test(search.contact) ? { contact: search.contact.toLowerCase() } : {}),
-});
+const parseContactTargetSearch = (search: Record<string, unknown>): { c?: string; contact?: string; view?: string } => {
+  const view = normalizeCrmViewId(search.view);
+  return {
+    ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
+    ...(typeof search.contact === 'string' && CONTACT_TARGET_UUID_RE.test(search.contact) ? { contact: search.contact.toLowerCase() } : {}),
+    ...(view ? { view } : {}),
+  };
+};
 // The contacts of the CRM (#2228, #10565): the org's parties with search, filters and saved views.
 // Legacy ?c=<uuid> and ?contact=<uuid> links redirect to the dedicated Contact Detail page.
 const contactsRoute = createRoute({
@@ -1357,10 +1369,14 @@ const contactDetailRoute = createRoute({
   },
   component: ContactDetailPage,
 });
-const parseCompanyTargetSearch = (search: Record<string, unknown>): { c?: string; company?: string } => ({
-  ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
-  ...(typeof search.company === 'string' && CONTACT_TARGET_UUID_RE.test(search.company) ? { company: search.company.toLowerCase() } : {}),
-});
+const parseCompanyTargetSearch = (search: Record<string, unknown>): { c?: string; company?: string; view?: string } => {
+  const view = normalizeCrmViewId(search.view);
+  return {
+    ...(typeof search.c === 'string' && CONTACT_TARGET_UUID_RE.test(search.c) ? { c: search.c.toLowerCase() } : {}),
+    ...(typeof search.company === 'string' && CONTACT_TARGET_UUID_RE.test(search.company) ? { company: search.company.toLowerCase() } : {}),
+    ...(view ? { view } : {}),
+  };
+};
 // The companies, apart from the people (#2438, #10566): the same list with the kind fixed.
 // Legacy ?c=<uuid> and ?company=<uuid> links redirect to the dedicated Company Detail page.
 const companiesRoute = createRoute({
@@ -1395,18 +1411,23 @@ const companyDetailRoute = createRoute({
   },
   component: CompanyDetailPage,
 });
-// Importing contacts from a CSV (#2229).
+// Importing contacts from a CSV (#2229) and companies on their dedicated route (#10659).
 const contactImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'contacts/import', component: ContactImportPage });
+const companyImportRoute = createRoute({ getParentRoute: () => orgRoute, path: 'companies/import', component: CompanyImportPage });
 const DEAL_BOARD_TABS = new Set(['board', 'list', 'next', 'reports']);
 // The org's deals (#2225), with the crm module.
 const dealsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'deals',
-  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports' } => ({
-    ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
-    ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
-    ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
-  }),
+  validateSearch: (search: Record<string, unknown>): { deal?: string; quote?: string; tab?: 'board' | 'list' | 'next' | 'reports'; view?: string } => {
+    const view = normalizeCrmViewId(search.view);
+    return {
+      ...(typeof search.deal === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.deal) ? { deal: search.deal.toLowerCase() } : {}),
+      ...(typeof search.quote === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(search.quote) ? { quote: search.quote.toLowerCase() } : {}),
+      ...(typeof search.tab === 'string' && DEAL_BOARD_TABS.has(search.tab) ? { tab: search.tab as 'board' | 'list' | 'next' | 'reports' } : {}),
+      ...(view ? { view } : {}),
+    };
+  },
   loader: ({ params }) => {
     // Pipeline stages are bounded and shared by both board and list views on desktop and mobile.
     prefetchActiveOrg(params.slug, orpc.crm.pipeline.stages.queryOptions({ input: {} }));
@@ -1429,6 +1450,36 @@ const dealDetailRoute = createRoute({
     prefetchActiveOrg(params.slug, orpc.crm.pipeline.stages.queryOptions({ input: {} }));
   },
   component: DealDetailPage,
+});
+const QUOTE_WORKSPACE_STATUSES = new Set(['draft', 'sent', 'accepted', 'declined', 'superseded']);
+// Org-wide Quotes workspace (#10657), grouped under Deals tabs.
+const quotesRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'quotes',
+  validateSearch: (search: Record<string, unknown>): { status?: 'draft' | 'sent' | 'accepted' | 'declined' | 'superseded'; q?: string } => ({
+    ...(typeof search.status === 'string' && QUOTE_WORKSPACE_STATUSES.has(search.status)
+      ? { status: search.status as 'draft' | 'sent' | 'accepted' | 'declined' | 'superseded' }
+      : {}),
+    ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
+  }),
+  loader: ({ params }) => {
+    const reportOpts = orpc.crm.quotes.report.queryOptions({ input: { days: null } });
+    prefetchActiveOrg(params.slug, { ...reportOpts, queryKey: [...reportOpts.queryKey, params.slug] });
+  },
+  component: QuotesPage,
+});
+const SALES_ORDER_WORKSPACE_STATUSES = new Set(['confirmed', 'cancelled']);
+// Org-wide Sales Orders workspace (#10657), grouped under Deals tabs.
+const salesOrdersRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'orders',
+  validateSearch: (search: Record<string, unknown>): { status?: 'confirmed' | 'cancelled'; q?: string } => ({
+    ...(typeof search.status === 'string' && SALES_ORDER_WORKSPACE_STATUSES.has(search.status)
+      ? { status: search.status as 'confirmed' | 'cancelled' }
+      : {}),
+    ...(typeof search.q === 'string' && search.q.trim() ? { q: search.q.trim().slice(0, 100) } : {}),
+  }),
+  component: SalesOrdersPage,
 });
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.
 const notesRoute = createRoute({
@@ -1690,7 +1741,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

@@ -50,7 +50,7 @@ describe('unit CI worker cap (#4072)', () => {
     expect(unitStep).not.toBeNull();
     const runCmd = unitStep?.[1] ?? '';
     expect(runCmd).toContain('--project unit');
-    expect(runCmd).toContain('--shard="$SHARD/3"');
+    expect(runCmd).toContain('--shard="$SHARD/5"');
     expect(runCmd).toContain(`--maxWorkers=${CI_UNIT_MAX_WORKERS}`);
     expect(runCmd).not.toContain('testTimeout');
   });
