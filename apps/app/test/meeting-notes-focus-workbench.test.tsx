@@ -23,6 +23,7 @@ import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildTranscriptFileSummary,
   canonicalOpenFocusAskKey,
+  copyWorkbenchText,
   countNotesPreviewLines,
   countOpenFocusPicks,
   extractTranscriptPreviewLines,
@@ -34,7 +35,12 @@ import {
   formatNotesPreviewPlainText,
   formatOpenFocusChecklistPlainText,
   getNotesCharBudget,
+  sanitizeWorkbenchInline,
+  sanitizeWorkbenchMultiline,
+  stripUnsafeChars,
   summarizeNotesMinutesDraft,
+  type NotesPreviewFilter,
+  type OpenFocusFilter,
 } from '../src/lib/meeting-notes-focus-workbench.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -462,6 +468,445 @@ describe('meeting-notes-focus-workbench pure helpers', () => {
       previewLines: ['Lan: Chào nhóm', 'Minh: Bắt đầu họp'],
       truncated: true,
     });
+  });
+
+  it('strips Unicode control, format, invisible, tag, and lone surrogate chars, normalizes line breaks and Vietnamese NFD to NFC (#10758)', () => {
+    const nfd = 'Họp tuần Tiếng Việt'.normalize('NFD');
+    expect(nfd).not.toBe('Họp tuần Tiếng Việt');
+    expect(stripUnsafeChars(nfd, false)).toBe('Họp tuần Tiếng Việt');
+    expect(stripUnsafeChars('e\u200b\u0302', false)).toBe('ê');
+
+    const dirty =
+      'A\u0000\u0007\u007f\u008f\u00ad\u034f\u061c\u200b\u200c\u200d\u200e\u200f\u202e\u2060\u2066\ufeff' +
+      '\ud800\u{e0000}\u{e0001}\u{e0020}\u{e007f}B\udfff😀';
+    expect(stripUnsafeChars(dirty, false)).toBe('AB😀');
+    expect(sanitizeWorkbenchInline(dirty)).toBe('AB😀');
+
+    expect(stripUnsafeChars('L1\u2028L2\u2029L3\u0085L4\r\nL5', true)).toBe('L1\nL2\nL3\nL4\nL5');
+    expect(sanitizeWorkbenchInline('L1\u2028L2\u2029L3\u0085L4')).toBe('L1 L2 L3 L4');
+    expect(sanitizeWorkbenchMultiline(`${nfd}\u2028Dòng 2\u00a0  \u2029\u200b  `)).toBe(
+      'Họp tuần Tiếng Việt\nDòng 2',
+    );
+    expect(sanitizeWorkbenchInline(null)).toBe('');
+    expect(sanitizeWorkbenchMultiline(undefined)).toBe('');
+  });
+
+  it('scrubs raw and zero-width-obfuscated UUIDs consistently across all plain-text formatters and clipboard helper (#10758)', async () => {
+    const obfuscatedMeeting = '0000\u200b0000-0000-\u20604000-8000-\ufeff000000009881';
+    const obfuscatedRun = '11111111-\u00ad1111-4111-\u034f8111-11111111\u{e0020}1111';
+    const obfuscatedPick = '22222222-2222-\u200d4222-8222-222222222221';
+
+    expect(
+      formatNotesPlainText(
+        `Ghi chú ${obfuscatedMeeting}\n   Giữ thụt lề\n${obfuscatedRun}\nXong (${PICK_1})`,
+      ),
+    ).toBe('Ghi chú\n   Giữ thụt lề\n\nXong');
+
+    const previewOut = formatNotesPreviewPlainText(
+      [
+        {
+          key: 'progress',
+          lines: [
+            { own: true, text: `Chốt đơn (${obfuscatedMeeting})`, seconds: null },
+            { own: true, text: obfuscatedRun, seconds: null },
+            { own: false, text: `Nhắc khách ${obfuscatedPick}`, seconds: 65 },
+          ],
+        },
+      ],
+      {
+        sectionHeadingOf: () => `Tiến độ ${obfuscatedMeeting}`,
+        addedTag: `Vy ${obfuscatedRun}`,
+      },
+    );
+    expect(previewOut).toBe('Tiến độ\n- Chốt đơn\n- [Vy · 1:05] Nhắc khách');
+    expect(previewOut).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}/i);
+
+    const minutesOut = formatNotesMinutesPlainText(
+      {
+        summary: `Tóm tắt ${obfuscatedMeeting}\n${obfuscatedRun}`,
+        decisions: [
+          { text: `Duyệt gói (${obfuscatedPick})`, noteLine: 1 },
+          { text: obfuscatedRun, noteLine: 2 },
+        ],
+        items: [
+          { title: `Gửi hợp đồng ${obfuscatedMeeting}`, who: obfuscatedRun, when: `Thứ 6 ${obfuscatedPick}`, noteLine: 3 },
+          { title: obfuscatedPick, who: 'Chị Lan', when: '', noteLine: 4 },
+        ],
+      },
+      {
+        summaryHeading: `Summary ${obfuscatedMeeting}`,
+        decisionsHeading: 'Decisions',
+        itemsHeading: 'Items',
+        unassignedLabel: 'Unassigned',
+        citeLine: (line) => `Line #${line} ${obfuscatedRun}`,
+      },
+    );
+    expect(minutesOut).toBe(
+      'Summary\nTóm tắt\n\nDecisions\n- Duyệt gói (Line #1)\n\nItems\n- [ ] Gửi hợp đồng (Unassigned · Thứ 6 · Line #3)',
+    );
+    expect(minutesOut).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}/i);
+
+    const focusOut = formatOpenFocusChecklistPlainText(
+      {
+        by: 'vy',
+        why: null,
+        picks: [
+          makePick(PICK_1, { title: obfuscatedPick, reason: null }),
+          makePick(PICK_2, {
+            title: `Thu công nợ ${obfuscatedMeeting}`,
+            meetingTitle: `Họp tuần (${obfuscatedRun})`,
+            whenDate: '2026-12-20',
+            reason: `Quá hạn ${obfuscatedPick}`,
+          }),
+        ],
+        rows: 2,
+        offered: 2,
+        more: false,
+        dropped: 0,
+      },
+      {
+        heading: `Ưu tiên ${obfuscatedRun}`,
+        overdueLabel: 'Overdue',
+        unassignedLabel: 'Unassigned',
+        dueLabel: (d) => `Due: ${d}`,
+        meetingLabel: (m) => `Meeting: ${m}`,
+      },
+    );
+    expect(focusOut).toBe('Ưu tiên\n1. [ ] Thu công nợ (Due: 2026-12-20 · Meeting: Họp tuần)\n   Quá hạn');
+    expect(focusOut).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}/i);
+
+    const copied: string[] = [];
+    expect(
+      await copyWorkbenchText(obfuscatedMeeting, async (value) => {
+        copied.push(value);
+        return true;
+      }),
+    ).toBe(false);
+    expect(copied).toEqual([]);
+    expect(
+      await copyWorkbenchText(`Copy ${obfuscatedRun}`, async (value) => {
+        copied.push(value);
+        return true;
+      }),
+    ).toBe(true);
+    expect(copied).toEqual(['Copy']);
+  });
+
+  it('enforces finite numeric bounds across char budget, clock formatting, preview extraction, file summary, and noteLine (#10758)', () => {
+    for (const badMax of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const budget = getNotesCharBudget('Xin chào', badMax);
+      expect(budget.max).toBe(NOTES_BODY_MAX);
+      expect(Number.isFinite(budget.used)).toBe(true);
+      expect(Number.isFinite(budget.remaining)).toBe(true);
+      expect(Number.isFinite(budget.percent)).toBe(true);
+    }
+    const zeroMax = getNotesCharBudget('AB', 0);
+    expect(zeroMax).toEqual({
+      used: 2,
+      max: 1,
+      remaining: 0,
+      percent: 100,
+      nearLimit: true,
+      atLimit: true,
+      tone: 'limit',
+    });
+    const negMax = getNotesCharBudget('', -50);
+    expect(negMax.max).toBe(1);
+    expect(negMax.remaining).toBe(1);
+    expect(negMax.percent).toBe(0);
+
+    const clockSpy = vi.fn((s: number) => `t=${s}`);
+    const clockPreview = formatNotesPreviewPlainText(
+      [
+        {
+          key: 'progress',
+          lines: [
+            { own: false, text: 'NaN time', seconds: Number.NaN },
+            { own: false, text: 'Inf time', seconds: Number.POSITIVE_INFINITY },
+            { own: false, text: 'Neg time', seconds: -12 },
+            { own: false, text: 'Zero time', seconds: 0 },
+            { own: false, text: 'Hour time', seconds: 3661 },
+            { own: false, text: 'Huge time', seconds: 1e12 },
+          ],
+        },
+      ],
+      { addedTag: 'Added' },
+    );
+    expect(clockPreview).toBe(
+      '- [Added] NaN time\n- [Added] Inf time\n- [Added] Neg time\n- [Added · 0:00] Zero time\n- [Added · 1:01:01] Hour time\n- [Added · 99:59:59] Huge time',
+    );
+    expect(clockPreview).not.toContain('NaN');
+    expect(clockPreview).not.toContain('Infinity');
+
+    formatNotesPreviewPlainText(
+      [
+        {
+          key: 'progress',
+          lines: [
+            { own: false, text: 'Skip bad', seconds: Number.NaN },
+            { own: false, text: 'Skip neg', seconds: -1 },
+            { own: false, text: 'Valid capped', seconds: 1e12 },
+          ],
+        },
+      ],
+      { formatClock: clockSpy },
+    );
+    expect(clockSpy).toHaveBeenCalledTimes(1);
+    expect(clockSpy).toHaveBeenCalledWith(99 * 3600 + 59 * 60 + 59);
+
+    const invisibleText =
+      'Dòng 1\u2028\u200b\u2060\ufeff\u00ad\u034f\ud800\u{e0020}\u00a0\u2029Dòng 2\u0085\u200b\u202e\u0007  ';
+    expect(extractTranscriptPreviewLines(invisibleText, Number.NaN, Number.POSITIVE_INFINITY)).toEqual({
+      lines: ['Dòng 1', 'Dòng 2'],
+      totalNonEmptyLines: 2,
+      truncated: false,
+    });
+    expect(extractTranscriptPreviewLines('Line 1\nLine 2\nLine 3', -5, Number.NaN)).toEqual({
+      lines: ['Line 1'],
+      totalNonEmptyLines: 3,
+      truncated: true,
+    });
+
+    const badSummary = buildTranscriptFileSummary(
+      {
+        name: '\u200b  ',
+        format: 'txt',
+        text: 'Dòng 1\n\u200b\u00a0',
+        count: Number.NaN,
+        estimated: false,
+      },
+      Number.NEGATIVE_INFINITY,
+    );
+    expect(badSummary.name).toBe('transcript.txt');
+    expect(badSummary.linesCount).toBe(0);
+    expect(badSummary.truncated).toBe(false);
+    expect(
+      buildTranscriptFileSummary({
+        name: 'a.txt',
+        format: 'txt',
+        text: 'Dòng 1',
+        count: -4,
+        estimated: false,
+      }).linesCount,
+    ).toBe(0);
+    expect(
+      buildTranscriptFileSummary({
+        name: 'a.txt',
+        format: 'txt',
+        text: 'Dòng 1',
+        count: undefined as unknown as number,
+        estimated: false,
+      }).linesCount,
+    ).toBe(0);
+    expect(
+      buildTranscriptFileSummary({
+        name: 'a.txt',
+        format: 'txt',
+        text: 'Dòng 1',
+        count: 3.9,
+        estimated: false,
+      }).linesCount,
+    ).toBe(3);
+    expect(formatFileSizeLabel(Number.NaN)).toBe('0 B');
+    expect(formatFileSizeLabel(Number.POSITIVE_INFINITY)).toBe('0 B');
+
+    const citeSpy = vi.fn((line: number) => `L${line}`);
+    const badCiteOut = formatNotesMinutesPlainText(
+      {
+        summary: '',
+        decisions: [
+          { text: 'NaN line', noteLine: Number.NaN },
+          { text: 'Zero line', noteLine: 0 },
+          { text: 'Neg line', noteLine: -3 },
+          { text: 'Float line', noteLine: 2.9 },
+        ],
+        items: [{ title: 'Inf item', who: '', when: '', noteLine: Number.POSITIVE_INFINITY }],
+      },
+      {
+        summaryHeading: 'Summary',
+        decisionsHeading: 'Decisions',
+        itemsHeading: 'Items',
+        unassignedLabel: '',
+        citeLine: citeSpy,
+      },
+    );
+    expect(citeSpy).toHaveBeenCalledTimes(1);
+    expect(citeSpy).toHaveBeenCalledWith(2);
+    expect(badCiteOut).toContain('- Float line (L2)');
+    expect(badCiteOut).not.toContain('NaN');
+    expect(badCiteOut).not.toContain('Infinity');
+  });
+
+  it('recovers deterministically from throwing callbacks, rejects impossible Gregorian dates, and catches clipboard errors (#10758)', async () => {
+    const previewRes = formatNotesPreviewPlainText(
+      [
+        {
+          key: 'progress',
+          lines: [{ own: false, text: 'Recovered line', seconds: 125 }],
+        },
+        {
+          key: MEETING_1,
+          lines: [{ own: true, text: 'Uuid key fallback omitted', seconds: null }],
+        },
+      ],
+      {
+        sectionHeadingOf: () => {
+          throw new Error('heading boom');
+        },
+        formatClock: () => {
+          throw new Error('clock boom');
+        },
+      },
+    );
+    expect(previewRes).toBe('progress\n- [2:05] Recovered line\n\n- Uuid key fallback omitted');
+
+    const minutesRes = formatNotesMinutesPlainText(
+      {
+        summary: 'Tóm tắt',
+        decisions: [{ text: 'Chốt giá', noteLine: 1 }],
+        items: [{ title: 'Gửi file', who: 'Lan', when: 'Mai', noteLine: 2 }],
+      },
+      {
+        summaryHeading: 'Summary',
+        decisionsHeading: 'Decisions',
+        itemsHeading: 'Items',
+        unassignedLabel: 'Unassigned',
+        citeLine: () => {
+          throw new Error('cite boom');
+        },
+      },
+    );
+    expect(minutesRes).toBe('Summary\nTóm tắt\n\nDecisions\n- Chốt giá\n\nItems\n- [ ] Gửi file (Lan · Mai)');
+
+    const dateSpy = vi.fn((iso: string) => `fmt:${iso}`);
+    const invalidDatesRes = formatOpenFocusChecklistPlainText(
+      {
+        by: 'rules',
+        why: 'off',
+        picks: [
+          makePick(PICK_1, { title: 'Impossible Feb 31', whenDate: '2026-02-31' }),
+          makePick(PICK_2, { title: 'Non-leap Feb 29', whenDate: '2026-02-29' }),
+          makePick(PICK_3, { title: 'Year under 100', whenDate: '0099-12-31' }),
+          makePick(RUN_1, { title: 'Valid leap day', whenDate: '2024-02-29' }),
+        ],
+        rows: 4,
+        offered: 0,
+        more: false,
+        dropped: 0,
+      },
+      {
+        heading: 'Focus',
+        overdueLabel: 'Overdue',
+        unassignedLabel: 'Unassigned',
+        dueLabel: (d) => `Due: ${d}`,
+        meetingLabel: (m) => `Meeting: ${m}`,
+        formatDate: dateSpy,
+      },
+    );
+    expect(dateSpy).toHaveBeenCalledTimes(1);
+    expect(dateSpy).toHaveBeenCalledWith('2024-02-29');
+    expect(invalidDatesRes).not.toContain('2026-02-31');
+    expect(invalidDatesRes).not.toContain('2026-02-29');
+    expect(invalidDatesRes).not.toContain('0099-12-31');
+    expect(invalidDatesRes).toContain('Due: fmt:2024-02-29');
+
+    const throwingFocusRes = formatOpenFocusChecklistPlainText(
+      {
+        by: 'rules',
+        why: 'off',
+        picks: [makePick(PICK_1, { title: 'Fallback labels', whenDate: '2026-12-20', meetingTitle: 'Ops Sync' })],
+        rows: 1,
+        offered: 0,
+        more: false,
+        dropped: 0,
+      },
+      {
+        heading: 'Focus',
+        overdueLabel: 'Overdue',
+        unassignedLabel: 'Unassigned',
+        formatDate: () => {
+          throw new Error('date boom');
+        },
+        dueLabel: () => {
+          throw new Error('due boom');
+        },
+        meetingLabel: () => {
+          throw new Error('meeting boom');
+        },
+      },
+    );
+    expect(throwingFocusRes).toBe('Focus\n1. [ ] Fallback labels (2026-12-20 · Ops Sync)');
+
+    expect(
+      await copyWorkbenchText('Valid text', () => {
+        throw new Error('sync clipboard failure');
+      }),
+    ).toBe(false);
+    expect(
+      await copyWorkbenchText('Valid text', async () => {
+        throw new Error('async clipboard failure');
+      }),
+    ).toBe(false);
+  });
+
+  it('keeps draft counts consistent with visible output, defaults unknown filters to all, and canonicalizes OpenFocusAsk keys (#10758)', () => {
+    const draft: Pick<NotesMinutesAnswer, 'summary' | 'decisions' | 'items'> = {
+      summary: `\u200b${MEETING_1}`,
+      decisions: [
+        { text: '  \u200b\ud800 ', noteLine: 1 },
+        { text: RUN_1, noteLine: 2 },
+        { text: 'Chốt tiến độ', noteLine: 3 },
+      ],
+      items: [
+        { title: '', who: 'Lan', when: '', noteLine: 4 },
+        { title: `0000\u200b0000-0000-4000-8000-000000009881`, who: 'Lan', when: '', noteLine: 5 },
+        { title: 'Gửi biên bản', who: 'Lan', when: 'Thứ 6', noteLine: 6 },
+      ],
+    };
+    const counts = summarizeNotesMinutesDraft(draft);
+    expect(counts).toEqual({ hasSummary: false, decisions: 1, items: 1, totalSections: 2 });
+    const plain = formatNotesMinutesPlainText(draft, {
+      summaryHeading: 'Summary',
+      decisionsHeading: 'Decisions',
+      itemsHeading: 'Items',
+      unassignedLabel: 'Unassigned',
+    });
+    expect(plain.split('\n\n')).toHaveLength(counts.totalSections);
+    expect(plain).not.toContain('Summary');
+
+    const previewSections: NotesPreview['enhanced']['sections'] = [
+      {
+        key: 'progress',
+        lines: [
+          { own: true, text: 'Own', seconds: null },
+          { own: false, text: 'Added', seconds: 10 },
+        ],
+      },
+    ];
+    expect(filterNotesPreviewSections(previewSections, 'unexpected' as NotesPreviewFilter)).toEqual(previewSections);
+
+    const picks = [
+      makePick(PICK_1, { overdue: true, assigned: true }),
+      makePick(PICK_2, { overdue: false, assigned: false }),
+    ];
+    expect(filterOpenFocusPicks(picks, 'unexpected' as OpenFocusFilter)).toEqual(picks);
+
+    const keyA = canonicalOpenFocusAskKey('  ACME\u200b ', {
+      q: `  ${'Họp   tuần'.normalize('NFD')}\u200b\u2028Tiếng\tViệt  `,
+      partyId: `  ${MEETING_1.toUpperCase()} `,
+      dealId: '   ',
+      projectId: '\u200b',
+      ownerScope: 'mine',
+      overdueOnly: true,
+    });
+    const keyB = canonicalOpenFocusAskKey('acme', {
+      overdueOnly: true,
+      ownerScope: 'mine',
+      partyId: MEETING_1.toLowerCase(),
+      dealId: undefined,
+      q: 'Họp tuần Tiếng Việt',
+    });
+    expect(keyA).toBe(keyB);
   });
 });
 
