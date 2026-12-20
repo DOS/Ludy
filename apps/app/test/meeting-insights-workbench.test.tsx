@@ -619,7 +619,8 @@ describe('Meeting Insights Workbench mounted DOM & a11y flows (#9757)', () => {
     const { container, render } = mount(<MeetingSearch slug="acme" />, 'vi');
     await render();
 
-    const input = container.querySelector('#meeting-content-search');
+    const input =
+      container.querySelector('[data-testid="meeting-content-search"]')?.querySelector('input[type="search"]') ?? null;
     expect(input).not.toBeNull();
     await act(async () => {
       setFieldValue(input!, 'chiết khấu');
