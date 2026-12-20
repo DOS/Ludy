@@ -129,6 +129,20 @@ function canonicalUniqueSortedIds(ids: readonly string[]): string[] {
   return Array.from(new Set(ids.map((id) => id.trim().toLowerCase()))).sort();
 }
 
+/**
+ * Only manual playbooks and recurring playbooks whose period matches the retainer cycle cadence
+ * participate in month-end retainer batch spawning. Weekly or mismatched-cadence playbooks stay
+ * under the recurring playbook worker so they are never double-spawned.
+ */
+function isPlaybookCompatibleWithRetainerCadence(
+  playbookCadence: string,
+  retainerCadence: ProjectRetainerCadence,
+): boolean {
+  if (playbookCadence === 'manual') return true;
+  if (retainerCadence === 'quarterly') return playbookCadence === 'quarterly';
+  return playbookCadence === 'monthly' || playbookCadence === 'month_end';
+}
+
 function emptyCounts(): ProjectRetainerMonthEndCounts {
   return {
     totalProjects: 0,
@@ -459,7 +473,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
             sp.project_id::text AS project_id,
             sp.id::text AS item_id,
             r.run_key AS run_key,
-            NULL::text AS extra_key
+            sp.cadence::text AS extra_key
           FROM ludy_projects.sop_playbook sp
           LEFT JOIN ludy_projects.sop_playbook_run r
             ON r.org_id = sp.org_id
@@ -531,7 +545,7 @@ export const projectRetainerMonthEndConsole = defineQuery({
       bucket.push(row);
     }
 
-    const playbooksByProject = new Map<string, Map<string, Set<string>>>();
+    const playbooksByProject = new Map<string, Map<string, { cadence: string; runKeys: Set<string> }>>();
     const liveTemplatesByProject = new Map<string, Set<string>>();
     const spawnedTemplatesByProjectPeriod = new Map<string, Set<string>>();
 
@@ -542,12 +556,12 @@ export const projectRetainerMonthEndConsole = defineQuery({
           pbMap = new Map();
           playbooksByProject.set(row.project_id, pbMap);
         }
-        let runs = pbMap.get(row.item_id);
-        if (!runs) {
-          runs = new Set();
-          pbMap.set(row.item_id, runs);
+        let entry = pbMap.get(row.item_id);
+        if (!entry) {
+          entry = { cadence: row.extra_key ?? 'manual', runKeys: new Set() };
+          pbMap.set(row.item_id, entry);
         }
-        if (row.run_key) runs.add(row.run_key);
+        if (row.run_key) entry.runKeys.add(row.run_key);
       } else if (row.kind === 'template') {
         let tplSet = liveTemplatesByProject.get(row.project_id);
         if (!tplSet) {
@@ -845,16 +859,19 @@ export const projectRetainerMonthEndConsole = defineQuery({
         netMarginAmount: canManage && !isCurrentArchived ? netMarginAmount : null,
       });
 
-      // Next-month SOP & template readiness (counts both manual retainer-ops runs and scheduled worker runs).
+      // Next-month SOP & template readiness (counts cadence-compatible playbooks for both
+      // manual retainer-ops runs and scheduled worker runs).
       const nextRunKey = `retainer-ops:${nextCycleWindow.periodKey}`;
       const projectPlaybooks = playbooksByProject.get(project.id);
-      const activePlaybookCount = projectPlaybooks ? projectPlaybooks.size : 0;
+      let activePlaybookCount = 0;
       let spawnedPlaybookCount = 0;
       if (projectPlaybooks) {
-        for (const [playbookId, runKeys] of projectPlaybooks.entries()) {
+        for (const [playbookId, pbEntry] of projectPlaybooks.entries()) {
+          if (!isPlaybookCompatibleWithRetainerCadence(pbEntry.cadence, cadence)) continue;
+          activePlaybookCount += 1;
           if (
-            runKeys.has(nextRunKey) ||
-            runKeys.has(`sched:${playbookId}:${nextCycleWindow.periodKey}`)
+            pbEntry.runKeys.has(nextRunKey) ||
+            pbEntry.runKeys.has(`sched:${playbookId}:${nextCycleWindow.periodKey}`)
           ) {
             spawnedPlaybookCount += 1;
           }
@@ -1137,6 +1154,14 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
       createdCount,
       alreadyMaterializedCount,
       skippedCount,
+      items: items.map((item) => ({
+        projectId: item.projectId,
+        status: item.status,
+        periodKey: item.periodKey,
+        milestoneId: item.milestoneId,
+        carryInHours: item.carryInHours,
+        tasksCreated: item.tasksCreated,
+      })),
     });
 
     return {
@@ -1200,6 +1225,7 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
     // 2. Pre-validate every project atomically (RBAC + non-archived) without locking project rows yet.
     const projectsById = new Map<string, ProjectRow>();
     const eligibleProjectIds: string[] = [];
+    const skipReasonByProjectId = new Map<string, 'skipped_not_retainer' | 'skipped_cadence_unset' | 'renewal_expired'>();
     const nextWindowByProjectId = new Map<string, ReturnType<typeof resolveRetainerPeriodWindow>>();
     for (const projectId of sortedProjectIds) {
       const project = await loadProject(ctx.trx, ctx.orgId, projectId, false);
@@ -1210,16 +1236,21 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
       const currentWindow = resolveRetainerPeriodWindow(monthWindow.startOn, cadence);
       const nextWindow = resolveRetainerPeriodWindow(currentWindow.nextCycleOn, cadence);
       nextWindowByProjectId.set(projectId, nextWindow);
-      const isRenewalExpired =
-        project.retainer_renewal_on !== null && nextWindow.startOn > project.retainer_renewal_on;
-      if (project.billing_mode === 'retainer' && project.retainer_cadence !== null && !isRenewalExpired) {
+      if (project.billing_mode !== 'retainer') {
+        skipReasonByProjectId.set(projectId, 'skipped_not_retainer');
+      } else if (project.retainer_cadence === null) {
+        skipReasonByProjectId.set(projectId, 'skipped_cadence_unset');
+      } else if (project.retainer_renewal_on !== null && nextWindow.startOn > project.retainer_renewal_on) {
+        skipReasonByProjectId.set(projectId, 'renewal_expired');
+      } else {
         eligibleProjectIds.push(projectId);
       }
     }
 
-    // 3. Load active project-bound SOP playbooks for eligible projects, enforce bounded transaction caps,
-    //    and acquire locks in global order: advisory -> sop_playbook -> position -> project -> milestone.
-    const { rows: activePlaybooks } =
+    // 3. Load active project-bound SOP playbooks for eligible projects, filter to cadence-compatible playbooks,
+    //    enforce bounded transaction caps, and acquire locks in global order:
+    //    advisory -> sop_playbook -> position -> project -> milestone.
+    const { rows: rawActivePlaybooks } =
       eligibleProjectIds.length > 0
         ? await sql<ActivePlaybookCandidate>`
             SELECT
@@ -1237,6 +1268,12 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
               AND pg_catalog.jsonb_array_length(steps) > 0
             ORDER BY id ASC`.execute(ctx.trx)
         : { rows: [] as ActivePlaybookCandidate[] };
+
+    const activePlaybooks = rawActivePlaybooks.filter((pb) => {
+      const project = projectsById.get(pb.project_id);
+      const retainerCadence: ProjectRetainerCadence = project?.retainer_cadence ?? 'monthly';
+      return isPlaybookCompatibleWithRetainerCadence(pb.cadence, retainerCadence);
+    });
 
     if (activePlaybooks.length > MAX_BATCH_PLAYBOOKS) {
       throw new DomainError(
@@ -1323,10 +1360,10 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
     }
 
     // 4. Spawn next-month SOP playbooks + retainer_template_ids idempotently per project.
-    const eligibleSet = new Set(eligibleProjectIds);
     let spawnedProjectCount = 0;
     let alreadySpawnedProjectCount = 0;
     let noSourceProjectCount = 0;
+    let skippedProjectCount = 0;
     let totalPlaybooksRun = 0;
     let totalTemplatesSpawned = 0;
     let totalTasksCreated = 0;
@@ -1338,13 +1375,14 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
       const nextPeriodKey = nextWindow.periodKey;
       const runKey = `retainer-ops:${nextPeriodKey}`;
 
-      if (!eligibleSet.has(projectId)) {
-        noSourceProjectCount += 1;
+      const skipReason = skipReasonByProjectId.get(projectId);
+      if (skipReason) {
+        skippedProjectCount += 1;
         items.push({
           projectId,
           nextPeriodKey,
           runKey,
-          status: 'no_sources',
+          status: skipReason,
           playbooksRun: 0,
           playbooksSkipped: 0,
           templatesSpawned: 0,
@@ -1587,9 +1625,19 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
       spawnedProjectCount,
       alreadySpawnedProjectCount,
       noSourceProjectCount,
+      skippedProjectCount,
       totalPlaybooksRun,
       totalTemplatesSpawned,
       totalTasksCreated,
+      items: items.map((item) => ({
+        projectId: item.projectId,
+        nextPeriodKey: item.nextPeriodKey,
+        runKey: item.runKey,
+        status: item.status,
+        playbooksRun: item.playbooksRun,
+        templatesSpawned: item.templatesSpawned,
+        tasksCreated: item.tasksCreated,
+      })),
     });
 
     return {
@@ -1597,6 +1645,7 @@ export const projectRetainerBatchSpawnNextMonthTasks = defineCommand({
       spawnedProjectCount,
       alreadySpawnedProjectCount,
       noSourceProjectCount,
+      skippedProjectCount,
       totalPlaybooksRun,
       totalTemplatesSpawned,
       totalTasksCreated,
@@ -1777,16 +1826,8 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
             });
             continue;
           }
-          if (error.code === 'MILESTONE_BILLING_LOCKED') {
-            alreadyProposedCount += 1;
-            items.push({
-              milestoneId: milestone.id,
-              projectId: milestone.project_id,
-              status: 'already_proposed',
-              proposalId: milestone.billing_proposal_id,
-            });
-            continue;
-          }
+          // Note: MILESTONE_BILLING_LOCKED originates from PostgreSQL 23505 which aborts the active
+          // transaction (25P02 on subsequent statements), so let it propagate cleanly instead of catching.
           if (error.code === 'MILESTONE_ARCHIVED') {
             skippedCount += 1;
             items.push({
@@ -1820,6 +1861,12 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       skippedCount,
       vatRate: input.vatRate ?? '8%',
       createPaymentIntent: Boolean(input.createPaymentIntent),
+      items: items.map((item) => ({
+        milestoneId: item.milestoneId,
+        projectId: item.projectId,
+        status: item.status,
+        proposalId: item.proposalId,
+      })),
     });
 
     return {

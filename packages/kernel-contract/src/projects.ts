@@ -7055,6 +7055,9 @@ export const PROJECT_RETAINER_BATCH_SPAWN_ITEM_STATUSES = [
   'spawned',
   'already_spawned',
   'no_sources',
+  'skipped_not_retainer',
+  'skipped_cadence_unset',
+  'renewal_expired',
 ] as const;
 export type ProjectRetainerBatchSpawnItemStatus =
   (typeof PROJECT_RETAINER_BATCH_SPAWN_ITEM_STATUSES)[number];
@@ -7087,6 +7090,7 @@ export const zProjectRetainerBatchSpawnNextMonthTasksResult = z.object({
   spawnedProjectCount: z.number().int().nonnegative(),
   alreadySpawnedProjectCount: z.number().int().nonnegative(),
   noSourceProjectCount: z.number().int().nonnegative(),
+  skippedProjectCount: z.number().int().nonnegative(),
   totalPlaybooksRun: z.number().int().nonnegative(),
   totalTemplatesSpawned: z.number().int().nonnegative(),
   totalTasksCreated: z.number().int().nonnegative(),
