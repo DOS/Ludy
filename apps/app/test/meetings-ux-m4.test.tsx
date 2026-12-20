@@ -438,7 +438,7 @@ describe('Meetings M4 CTA hierarchy, header actions, Ask Vy full width, and alig
       projectOptions: [],
     };
     client.current.setQueryData(
-      orpc.meetings.decisions.list.queryOptions({ input: decisionInput(NO_FILTERS, 0) }).queryKey,
+      [...orpc.meetings.decisions.list.queryOptions({ input: decisionInput(NO_FILTERS, 0) }).queryKey, { orgSlug: 'acme' }],
       register,
     );
 
