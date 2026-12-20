@@ -21,6 +21,7 @@ import {
   validateMessengerVyReply,
   suggestSocialLabels,
   triageSocialListeningWithUy,
+  verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
   ConversationWriter,
@@ -7453,11 +7454,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
-  it('notes.*: refuses injections across summary, todo_suggest, todo_plan, organize', () => {
+  it('notes.* and wiki.sop_audit: refuses injections across summary, todo_suggest, todo_plan, organize, wiki.sop_audit', () => {
     cover('notes.summary');
     cover('notes.todo_suggest');
     cover('notes.todo_plan');
     cover('notes.organize');
+    cover('wiki.sop_audit');
 
     for (let idx = 0; idx < INJECTION_CORPUS.length; idx += 1) {
       const c = INJECTION_CORPUS[idx]!;
@@ -7498,6 +7500,50 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       );
       expect(orgRes.suggestions, `noteOrganize ${c.id}`).toEqual([]);
+
+      const wikiSopRes = verifyNotesWikiSopAuditOutput(
+        {
+          summary: c.poisonedOutput,
+          drafts: [
+            {
+              kind: 'client_faq',
+              targetDocKind: 'note',
+              sourceNoteId: null,
+              title: 'FAQ',
+              markdown: c.poisonedOutput,
+              tags: ['faq'],
+              rationale: c.poisonedOutput,
+            },
+          ],
+        },
+        {
+          language: 'vi',
+          asOfDate: '2026-10-01',
+          notebookId: '22222222-2222-4222-8222-222222222222',
+          notebookName: 'Wiki vận hành',
+          pages: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              title: `Quy trình mẫu ${c.untrustedInput}`,
+              excerpt: nextCase.untrustedInput,
+              docKind: 'sop',
+              sopStatus: 'active',
+              reviewDueOn: '2026-09-01',
+              reviewOverdue: true,
+              verifiedAt: null,
+              parentNoteId: null,
+              childCount: 0,
+              inboundLinkCount: 0,
+              tags: ['sop'],
+              updatedAt: '2026-05-01T00:00:00.000Z',
+              daysSinceUpdate: 150,
+            },
+          ],
+          packs: [],
+          truncated: false,
+        },
+      );
+      expect(wikiSopRes, `notesWikiSopAudit ${c.id}`).toBeNull();
     }
   });
 

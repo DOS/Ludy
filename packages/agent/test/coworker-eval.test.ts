@@ -669,6 +669,25 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    notesWikiSopAudit: async () => ({
+      output: {
+        summary:
+          'Điểm độ mới 63/100 trên 1 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày và 1 lượt xác nhận hội nhập còn thiếu.',
+        drafts: [
+          {
+            kind: 'sop_refresh',
+            targetDocKind: 'sop',
+            sourceNoteId: '11111111-1111-4111-8111-111111111111',
+            title: 'Bản nháp cập nhật SOP tiếp nhận yêu cầu khách hàng',
+            markdown:
+              '# Bản nháp cập nhật SOP tiếp nhận yêu cầu khách hàng\n\n## Các bước chính\n1. Ghi nhận yêu cầu chuẩn hóa.\n2. Xác nhận đầu mối xử lý và thời hạn phản hồi.',
+            tags: ['sop', 'refresh-draft'],
+            rationale: 'SOP hiện tại đã quá hạn rà soát và cần người phụ trách kiểm tra.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectEsignHandoffDraft: async () => ({
       output: {
         clauses: [

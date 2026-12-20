@@ -34,6 +34,10 @@ import {
   zMeetingsHrLinksInput,
   zMeetingsHrLinksResult,
 } from './hr-minutes-copy.ts';
+import {
+  zNoteWikiSopAuditInput,
+  zNoteWikiSopAuditResult,
+} from './notes-wiki-sop-audit.ts';
 import { z } from 'zod';
 import { zBotConfirmNotice, zBotNoticeConfirmed, zBotStatus, zBotStop, zBotStopped } from './meeting-bot.ts';
 import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
@@ -639,6 +643,8 @@ export const notesContract = {
   standardizeSop: oc.input(zNoteStandardizeSopInput).output(zNoteStandardizeSopResult),
   // Wave 19B Slice 5 (#8782, Epic #8774, ADR-0037, ADR-0049): member-scoped @Vy Stale & Conflicting SOP/Wiki Auditor.
   auditWiki: oc.input(zNoteWikiAuditInput).output(zNoteWikiAuditResult),
+  // Wave 34D Slice 3 (Refs #10721, ADR-0037): metered @Vy Wiki Freshness Auditor & Client FAQ / SOP Drafter over shared ('org') pages & Onboarding SOP Packs.
+  wikiSopAudit: oc.input(zNoteWikiSopAuditInput).output(zNoteWikiSopAuditResult),
   // Wave 17C Slice 3 (#8351, ADR-0037, ADR-0049): member-scoped End-of-Day Shutdown Ritual & Vy daily review.
   dailyReview: oc.input(zDailyReviewInput).output(zDailyReviewResult),
   // Wave 29A Slice 3 (#9784, Epic #9780, ADR-0037, ADR-0049): metered @Vy weekly focus planner with deterministic AI-off fallback.
