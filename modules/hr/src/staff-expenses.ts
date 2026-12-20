@@ -1591,18 +1591,6 @@ export const selfStaffExpenseUpdateDraft = defineCommand({
     );
     const dup = dupMap.get(existing.id) ?? NO_DUPLICATE_INFO;
 
-    const branchManagerUserId = await loadActiveBranchManagerUserId(
-      ctx.trx,
-      ctx.orgId,
-      existing.work_location_id,
-    );
-    await ctx.emit('hr.approval.waiting', {
-      requestKind: 'staff_expense',
-      requestId: existing.id,
-      legalEntityId: existing.legal_entity_id,
-      ...(branchManagerUserId !== null ? { branchManagerUserId } : {}),
-    });
-
     ctx.audit({
       claimId: existing.id,
       employeeId: emp.id,
