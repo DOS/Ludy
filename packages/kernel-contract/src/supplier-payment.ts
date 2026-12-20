@@ -116,6 +116,10 @@ export type SupplierPaymentBankFileExport = z.infer<typeof zSupplierPaymentBankF
 // on the database clock, and unsealing the pinned bank account strictly scoped to (org_id, legal_entity_id, party_id).
 export const zSupplierPaymentVietQrQuery = z.strictObject({ paymentId: z.uuid(), reexport: z.boolean().optional() });
 export type SupplierPaymentVietQrQuery = z.infer<typeof zSupplierPaymentVietQrQuery>;
+export const zSupplierPaymentVietQrHandover = z.strictObject({ paymentId: z.uuid(), reexport: z.boolean().optional() });
+export type SupplierPaymentVietQrHandover = z.infer<typeof zSupplierPaymentVietQrHandover>;
+export const zSupplierPaymentVietQrHandoverResult = z.strictObject({ paymentId: z.uuid(), marked: z.literal(true) });
+export type SupplierPaymentVietQrHandoverResult = z.infer<typeof zSupplierPaymentVietQrHandoverResult>;
 export const zSupplierPaymentVietQr = z.strictObject({
   paymentId: z.uuid(),
   supplierName: z.string(),

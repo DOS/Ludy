@@ -222,7 +222,7 @@ export const supplierPaymentBankFileExport = defineCommand({
     const { rows } = await sql<{ id: string; before: number }>`
       WITH picked AS (
         SELECT p.id FROM ludy_finance.supplier_payment p
-         WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[]) AND p.status = 'approved' AND (${reexport}::boolean OR p.export_count = 0)
+         WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[]) AND p.status = 'approved' AND p.currency = ${input.currency} AND (${reexport}::boolean OR p.export_count = 0)
            AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
            AND EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id)
            AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
@@ -236,8 +236,8 @@ export const supplierPaymentBankFileExport = defineCommand({
       // Which rule stopped it, so the page says the true reason (the status is read as the refusal, not guessed).
       const why = missing
         ? (
-            await sql<{ status: string; export_count: number; ready: boolean; account_ok: boolean; voided: boolean }>`
-              SELECT p.status, p.export_count, (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
+            await sql<{ status: string; currency: string; export_count: number; ready: boolean; account_ok: boolean; voided: boolean }>`
+              SELECT p.status, p.currency, p.export_count, (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
                      EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id) AS account_ok,
                      EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id) AS voided
                 FROM ludy_finance.supplier_payment p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${missing}::uuid`.execute(ctx.trx)
@@ -245,6 +245,7 @@ export const supplierPaymentBankFileExport = defineCommand({
         : undefined;
       if (!why) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: missing });
       if (why.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Một khoản chi không còn ở trạng thái đã duyệt; không xuất được file', { paymentId: missing });
+      if (why.currency !== input.currency) throw new DomainError('SUPPLIER_PAYMENT_CURRENCY', 422, 'Loại tiền của khoản chi không khớp yêu cầu xuất', { paymentId: missing });
       if (why.export_count > 0 && !reexport) throw new DomainError('SUPPLIER_PAYMENT_ALREADY_EXPORTED', 409, 'Một khoản chi đã có file chuyển khoản; xác nhận xuất lại nếu thật sự cần', { paymentId: missing });
       if (!why.ready) throw new DomainError('SUPPLIER_PAYMENT_HELD', 409, 'Một khoản chi còn trong thời gian giữ 24 giờ; chưa xuất được file', { paymentId: missing });
       if (!why.account_ok) throw new DomainError('SUPPLIER_PAYMENT_ACCOUNT_CHANGED', 409, 'Tài khoản ngân hàng của một nhà cung cấp đã thay đổi từ lúc duyệt; hãy tạo đề xuất chi mới', { paymentId: missing });

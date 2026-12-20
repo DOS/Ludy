@@ -38,6 +38,7 @@ import { buildVoucherProposal, recordVoucherPayload } from './cash-voucher.ts';
 import { voucherTitle } from './domain/cash-voucher.ts';
 import { matchesAccountHash } from './supplier-bank-account.ts';
 import { matchesSupplierPaymentMemo } from './supplier-payment-vietqr.ts';
+import { normalizeTagSegment } from './domain/vietqr-collection.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const SETTLE_ACCOUNT = '331';
@@ -236,6 +237,7 @@ export const bankSupplierMatch = defineQuery({
     const wantedText = wanted.toFixed();
     if (!wanted.isInteger() || !WHOLE_VND.test(wantedText)) return none;
     if (((await bankLineStates(ctx, [line.id])).get(line.id)?.status ?? 'open') !== 'open') return none;
+    const normalizedDesc = normalizeTagSegment(line.description);
     const { rows } = await sql<{
       id: string;
       party_id: string;
@@ -260,7 +262,22 @@ export const bankSupplierMatch = defineQuery({
          AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
          AND NOT EXISTS (SELECT 1 FROM ludy_kernel.proposal q WHERE q.org_id = p.org_id AND q.command = ${SUPPLIER_PAYMENT_SETTLE_COMMAND} AND q.status = 'pending'
                            AND pg_catalog.lower(q.payload->'supplierPayment'->>'paymentId') = p.id::text)
-       ORDER BY p.exported_at DESC, p.id
+       ORDER BY (
+         (d.invoice_number IS NOT NULL AND d.invoice_number <> '' AND pg_catalog.strpos(pg_catalog.lower(${line.description}), pg_catalog.lower(d.invoice_number)) > 0)
+         OR (d.invoice_number IS NOT NULL AND ${normalizedDesc} <> ''
+             AND pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g') <> ''
+             AND pg_catalog.strpos(
+               ${normalizedDesc},
+               'TTHD' || pg_catalog.right(
+                 pg_catalog.regexp_replace(
+                   pg_catalog.regexp_replace(pg_catalog.upper(pg_catalog.translate(d.invoice_number, 'đĐ', 'dD')), '[^A-Z0-9]+', '', 'g'),
+                   '^0+(?=[0-9])',
+                   ''
+                 ),
+                 21
+               )
+             ) > 0)
+       ) DESC, p.exported_at DESC, p.id
        LIMIT ${SUPPLIER_MATCH_BATCH_ROWS}`.execute(ctx.trx);
     const matchedRows = rows.filter((r) => money(r.amount).equals(wanted));
     const ranked = matchedRows

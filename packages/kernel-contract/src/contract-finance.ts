@@ -330,6 +330,8 @@ import {
   zSupplierPaymentList,
   zSupplierPaymentListInput,
   zSupplierPaymentVietQr,
+  zSupplierPaymentVietQrHandover,
+  zSupplierPaymentVietQrHandoverResult,
   zSupplierPaymentVietQrQuery,
 } from './supplier-payment.ts';
 import {
@@ -879,6 +881,8 @@ export const financeContractParts = {
     cancel: oc.input(zSupplierPaymentCancel).output(zSupplierPayment),
     // MFA-gated VietQR scan-to-pay read for one approved VND supplier payment (#10711).
     vietqr: oc.input(zSupplierPaymentVietQrQuery).output(zSupplierPaymentVietQr),
+    // Explicit MFA-gated hand-over confirmation after paying via VietQR (#10711); stamps export_count/first_exported_at for settlement matching and double-payment protection.
+    confirmVietqrHandover: oc.input(zSupplierPaymentVietQrHandover).output(zSupplierPaymentVietQrHandoverResult),
   },
   paymentCollection: {
     createIntent: oc.input(zCreatePaymentCollectionIntentInput).output(zPaymentCollectionIntentView),
