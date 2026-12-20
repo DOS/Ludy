@@ -320,16 +320,22 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
   if (include3386) payrollPrefixes.push('3386');
 
   // Drive from per-prefix UNION branches on journal_line using leakproof COLLATE pg_catalog.ucs_basic bounds
-  // so PostgreSQL uses Index-Only Scans on journal_line_entity_acct_pat_idx under RLS, and exclude the inactive
-  // regime's 3385/3386 account before LIMIT 501.
+  // (Index-Only Scan on journal_line_entity_acct_pat_idx under RLS), joined to journal_entry inside each branch
+  // so entry_date bounds and opening-balance exclusion prune historical rows before UNION deduplication and LIMIT 501.
   const payrollEntriesUnion = sql.join(
     payrollPrefixes.map(
       (prefix) => sql`
-        SELECT p.entry_id
+        SELECT p.entry_id, je.entry_date
         FROM ludy_finance.journal_line p
+        INNER JOIN ludy_finance.journal_entry je
+          ON je.org_id = p.org_id AND je.id = p.entry_id AND je.legal_entity_id = p.legal_entity_id
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.legal_entity_id = ${entity}::uuid
-          AND ${prefixConditionSql(sql.ref('p.account_code'), prefix)}`,
+          AND ${prefixConditionSql(sql.ref('p.account_code'), prefix)}
+          AND je.reverses_entry_id IS NULL
+          AND je.source_type <> 'finance.opening_balance'
+          AND je.entry_date >= ${lookback}::date
+          AND je.entry_date <= ${today}::date`,
     ),
     sql` UNION `,
   );
@@ -347,10 +353,19 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
     ins_3386_net_credit: string;
   }>`
     WITH payroll_entries AS (
-      ${payrollEntriesUnion}
+      SELECT matched.entry_id, matched.entry_date
+      FROM (
+        ${payrollEntriesUnion}
+      ) AS matched
+      WHERE NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_entry r
+        WHERE r.org_id = ${ctx.orgId}::uuid AND r.reverses_entry_id = matched.entry_id
+      )
+      ORDER BY matched.entry_date DESC, matched.entry_id DESC
+      LIMIT ${PAYROLL_ROWS_MAX + 1}
     )
     SELECT
-      pg_catalog.to_char(je.entry_date, 'YYYY-MM-DD') AS entry_date,
+      pg_catalog.to_char(pe.entry_date, 'YYYY-MM-DD') AS entry_date,
       BOOL_OR((jl.account_code LIKE '111%' OR jl.account_code LIKE '112%') AND jl.credit > 0) AS is_cash_settlement,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.debit ELSE 0 END), 0)::text AS wages_debit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '334%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS wages_net_credit,
@@ -361,21 +376,10 @@ async function loadPayrollLedgerRows(ctx: QueryContext, entity: string, today: s
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.debit ELSE 0 END), 0)::text AS ins_3386_debit,
       COALESCE(SUM(CASE WHEN jl.account_code LIKE '3386%' THEN jl.credit - jl.debit ELSE 0 END), 0)::text AS ins_3386_net_credit
     FROM payroll_entries pe
-    INNER JOIN ludy_finance.journal_entry je
-      ON je.org_id = ${ctx.orgId}::uuid AND je.id = pe.entry_id AND je.legal_entity_id = ${entity}::uuid
     INNER JOIN ludy_finance.journal_line jl
-      ON jl.org_id = je.org_id AND jl.entry_id = je.id AND jl.legal_entity_id = je.legal_entity_id
-    WHERE je.reverses_entry_id IS NULL
-      AND je.source_type <> 'finance.opening_balance'
-      AND je.entry_date >= ${lookback}::date
-      AND je.entry_date <= ${today}::date
-      AND NOT EXISTS (
-        SELECT 1 FROM ludy_finance.journal_entry r
-        WHERE r.org_id = je.org_id AND r.reverses_entry_id = je.id
-      )
-    GROUP BY je.id, je.entry_date
-    ORDER BY je.entry_date DESC, je.id DESC
-    LIMIT ${PAYROLL_ROWS_MAX + 1}`.execute(ctx.trx);
+      ON jl.org_id = ${ctx.orgId}::uuid AND jl.entry_id = pe.entry_id AND jl.legal_entity_id = ${entity}::uuid
+    GROUP BY pe.entry_id, pe.entry_date
+    ORDER BY pe.entry_date DESC, pe.entry_id DESC`.execute(ctx.trx);
 
   const isTruncated = result.rows.length > PAYROLL_ROWS_MAX;
   return {

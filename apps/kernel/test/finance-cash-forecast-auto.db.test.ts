@@ -374,20 +374,20 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
 
   it('splits wages & insurance pay dates (P1-1), excludes opening_balance & inactive-regime 3385/3386 (P1-4), and skips executed payroll_bhxh templates (P1-3)', async () => {
     const o = await setupOrg();
-    await seedOpeningCash(o, o.entity, '2026-09-01', '200000000');
 
-    // Seed an opening-balance credit on TK 334 & TK 3383 (must be excluded by je.source_type <> 'finance.opening_balance').
+    // Seed ONE balanced opening-balance entry carrying both opening cash (112) and TK 334/3383 payables
+    // (one finance.opening_balance per entity; TK 334/3383 must be excluded by je.source_type <> 'finance.opening_balance').
     const obEntryId = randomUUID();
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2026-09-01', 'Số dư đầu kỳ 334/3383', 'finance.opening_balance', $2, $3)`,
+         VALUES ($1, $2, '2026-09-01', 'Số dư đầu kỳ tiền và 334/3383', 'finance.opening_balance', $2, $3)`,
         [o.orgId, obEntryId, o.entity],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '411', '99000000', 0, $3), ($1, $2, 2, '334', 0, '80000000', $3), ($1, $2, 3, '3383', 0, '19000000', $3)`,
+         VALUES ($1, $2, 1, '112', '200000000', 0, $3), ($1, $2, 2, '334', 0, '80000000', $3), ($1, $2, 3, '3383', 0, '19000000', $3), ($1, $2, 4, '411', 0, '101000000', $3)`,
         [o.orgId, obEntryId, o.entity],
       );
       await syncPeriodBalanceDelta(c, o.orgId, obEntryId);
@@ -570,8 +570,8 @@ suite('cash-flow forecast auto-populated recurring expenses & payroll (#10610)',
       const fxEntryId = randomUUID();
       await c.query(
         `INSERT INTO ludy_finance.purchase_document
-          (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
-         VALUES ($1, $2, $3, 'INV', 'USD-001', '2026-10-06', 'USD', '12500000', '0', '12500000', 'purchase', $4)`,
+          (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'INV', 'USD-001', '2026-10-06', 'USD', '25000', 'invoice', '500', '0', '500', '12500000', '0', '12500000', 'purchase', $4)`,
         [o.orgId, fxDocId, fxVendor, o.entity],
       );
       await c.query(

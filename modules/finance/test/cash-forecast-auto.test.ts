@@ -609,5 +609,26 @@ describe('buildCashForecast auto-population & 30-day cashDipAlert (#10610)', () 
     expect(f.recurringExpenses?.map((r) => r.period)).toEqual(['2026-11', '2026-12']);
     // payrollEstimate must NOT re-project 2026-10 (or any horizon month covered by the active payroll_bhxh template).
     expect(f.payrollEstimate?.occurrences).toEqual([]);
+
+    // Conversely, an UNEXECUTED past-due payroll_bhxh template (day 5 < today Oct 10) must NOT suppress unpaid Oct payroll on day 25.
+    const pastDueTpl: RecurringExpenseSchedule = { ...payrollTpl, dayOfMonth: 5 };
+    const fPastDue = buildCashForecast(
+      baseInput({
+        openingCash: '100000000',
+        recurringTemplates: [pastDueTpl],
+        payrollRows: [
+          {
+            entryDate: '2026-09-25',
+            isCashSettlement: true,
+            wagesDebit: '20000000',
+            wagesNetCredit: '-20000000',
+            insuranceDebit: '5000000',
+            insuranceNetCredit: '-5000000',
+          },
+        ],
+      }),
+    );
+    expect(fPastDue.recurringExpenses?.map((r) => r.period)).toEqual(['2026-11', '2026-12', '2027-01']);
+    expect(fPastDue.payrollEstimate?.occurrences.map((o) => [o.period, o.dueDate])).toEqual([['2026-10', '2026-10-25']]);
   });
 });

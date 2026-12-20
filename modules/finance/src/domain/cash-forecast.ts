@@ -801,21 +801,30 @@ export function buildCashForecast(input: CashForecastInput): CashForecast {
   }
 
   const recurringTemplates = input.recurringTemplates ?? [];
+  const recurringDedup = input.recurringDedup ?? EMPTY_DEDUP;
   const recurringExpenses = projectRecurringExpenses(
     recurringTemplates,
     today,
     input.entered,
-    input.recurringDedup ?? EMPTY_DEDUP,
+    recurringDedup,
     CASH_FORECAST_DAYS,
   );
   for (const rec of recurringExpenses) {
     items.push({ kind: 'recurring_expense', date: rec.dueDate, amount: rec.amount, estimated: true });
   }
 
+  // Periods covered by an active payroll_bhxh template (projected in window, deduplicated as paid in window, or executed via recurring generation).
+  // A past-due template (dueDate < today) with no execution record does NOT suppress an unpaid payroll estimate later in the same month.
   const coveredPayrollPeriods = new Set<string>();
-  if (recurringTemplates.some((t) => t.category === 'payroll_bhxh' && new Decimal(t.amount).greaterThan(0))) {
-    for (const period of horizonMonths(today, CASH_FORECAST_DAYS)) {
-      coveredPayrollPeriods.add(period);
+  const last = addDays(today, CASH_FORECAST_DAYS);
+  const months = horizonMonths(today, CASH_FORECAST_DAYS);
+  for (const tpl of recurringTemplates) {
+    if (tpl.category !== 'payroll_bhxh' || new Decimal(tpl.amount).lessThanOrEqualTo(0)) continue;
+    for (const period of months) {
+      const dueDate = clampDayToMonth(period, tpl.dayOfMonth);
+      if ((dueDate >= today && dueDate <= last) || recurringDedup.postedTemplatePeriods.has(`${tpl.id}:${period}`)) {
+        coveredPayrollPeriods.add(period);
+      }
     }
   }
 
