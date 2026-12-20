@@ -27,7 +27,13 @@ import {
   type ErrorStatus,
   type Runtime,
 } from '@ludy/kernel-runtime';
-import { cleanHeaderText, safeRenderedUrl, substituteFields } from '@ludy/mod-email';
+import {
+  cleanHeaderText,
+  extractEmailTemplateVariables,
+  marketingEligible,
+  safeRenderedUrl,
+  substituteFields,
+} from '@ludy/mod-email';
 import { isLocalUrl } from './config.ts';
 import { EMAIL_API_V1_TEMPLATE } from './email-api-v1-mail.ts';
 import type { SignBilling, SignTokenLimiterFn } from './sign-link.ts';
@@ -1123,4 +1129,320 @@ export async function runEmailApiV1SequenceEnroll(
   });
 
   return handleSlice2MutationRow(row, 'email:contacts', 'Unexpected email API sequence enroll response');
+}
+
+export interface EmailApiV1TemplateSummary {
+  id: string;
+  apiSlug: string;
+  name: string;
+  locale: EmailTemplateLocale;
+  publishedVersion: number;
+  subject: string;
+  preheader: string;
+  variables: string[];
+  publishedAt: string;
+  updatedAt: string;
+}
+
+export interface EmailApiV1TemplatesListResult {
+  templates: EmailApiV1TemplateSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface EmailApiV1TemplateDetail extends EmailApiV1TemplateSummary {
+  blocks: EmailBlock[];
+  textBody: string;
+  contentSha256: string;
+}
+
+export interface EmailApiV1DomainSummary {
+  id: string;
+  domain: string;
+  status: 'pending' | 'verified' | 'failing';
+  isDefault: boolean;
+  dkimSelector: string;
+  spfOk: boolean | null;
+  dkimOk: boolean | null;
+  dmarcPresent: boolean | null;
+  marketingReady: boolean;
+  verifiedAt: string | null;
+  checkedAt: string | null;
+}
+
+export interface EmailApiV1DomainsListResult {
+  domains: EmailApiV1DomainSummary[];
+  verifiedCount: number;
+  requireVerifiedDomain: boolean;
+}
+
+interface RawTemplatesListRow {
+  id: string;
+  apiSlug: string;
+  name: string;
+  locale: EmailTemplateLocale;
+  publishedVersion: number;
+  subject: string;
+  preheader: string;
+  blocks: unknown;
+  publishedAt: string;
+  updatedAt: string;
+}
+
+interface RawTemplatesListResult {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'ok';
+  templates?: RawTemplatesListRow[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+}
+
+interface RawTemplateGetRow extends RawTemplatesListRow {
+  textBody: string;
+  contentSha256: string;
+}
+
+interface RawTemplateGetResult {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'template_not_found' | 'ok';
+  template?: RawTemplateGetRow;
+}
+
+interface RawDomainRow {
+  id: string;
+  domain: string;
+  status: 'pending' | 'verified' | 'failing';
+  isDefault: boolean;
+  dkimSelector: string;
+  spfOk: boolean | null;
+  dkimOk: boolean | null;
+  dmarcPresent: boolean | null;
+  verifiedAt: string | null;
+  checkedAt: string | null;
+}
+
+interface RawDomainsListResult {
+  status: 'unauthorized' | 'not_found' | 'forbidden' | 'ok';
+  domains?: RawDomainRow[];
+  verifiedCount?: number;
+}
+
+function parseBoundedIntQuery(
+  raw: string | undefined,
+  name: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new DomainError('VALIDATION', 422, `${name} must be an integer between ${min} and ${max}`);
+  }
+  const value = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new DomainError('VALIDATION', 422, `${name} must be an integer between ${min} and ${max}`);
+  }
+  return value;
+}
+
+export async function runEmailApiV1TemplatesList(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  query: {
+    slug?: string | undefined;
+    locale?: string | undefined;
+    limit?: string | undefined;
+    offset?: string | undefined;
+  },
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1TemplatesListResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:read', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  let slug: string | null = null;
+  if (query.slug !== undefined && query.slug.trim() !== '') {
+    const parsedSlug = zEmailTemplateApiSlug.safeParse(query.slug.trim().toLowerCase());
+    if (!parsedSlug.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid slug filter');
+    }
+    slug = parsedSlug.data;
+  }
+
+  let locale: EmailTemplateLocale | null = null;
+  if (query.locale !== undefined && query.locale.trim() !== '') {
+    const parsedLocale = zEmailTemplateLocale.safeParse(query.locale.trim().toLowerCase());
+    if (!parsedLocale.success) {
+      throw new DomainError('VALIDATION', 422, 'locale must be "vi" or "en"');
+    }
+    locale = parsedLocale.data;
+  }
+
+  const limit = parseBoundedIntQuery(query.limit, 'limit', 1, 50, 25);
+  const offset = parseBoundedIntQuery(query.offset, 'offset', 0, 500, 0);
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawTemplatesListResult | null }>`
+      SELECT ludy_email.api_v1_templates_list(
+        ${auth.keySha256}::text,
+        ${slug}::text,
+        ${locale}::text,
+        ${limit}::integer,
+        ${offset}::integer
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!row || row.status === 'unauthorized') return { status: 'unauthorized' };
+  if (row.status === 'not_found') return { status: 'not_found' };
+  if (row.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:read' };
+  if (row.status !== 'ok') return { status: 'not_found' };
+
+  const templates: EmailApiV1TemplateSummary[] = (row.templates ?? []).map((item) => {
+    const parsedBlocks = zEmailBlocks.safeParse(item.blocks);
+    const variables = extractEmailTemplateVariables({
+      subject: item.subject,
+      preheader: item.preheader,
+      blocks: parsedBlocks.success ? parsedBlocks.data : [],
+    });
+    return {
+      id: item.id,
+      apiSlug: item.apiSlug,
+      name: item.name,
+      locale: item.locale,
+      publishedVersion: item.publishedVersion,
+      subject: item.subject,
+      preheader: item.preheader,
+      variables,
+      publishedAt: item.publishedAt,
+      updatedAt: item.updatedAt,
+    };
+  });
+
+  return {
+    status: 'ok',
+    data: {
+      templates,
+      total: Number(row.total ?? templates.length),
+      limit: Number(row.limit ?? limit),
+      offset: Number(row.offset ?? offset),
+    },
+  };
+}
+
+export async function runEmailApiV1TemplateGet(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  templateId: string,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<{ template: EmailApiV1TemplateDetail }>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:read', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  if (!UUID_RE.test(templateId)) return { status: 'not_found' };
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawTemplateGetResult | null }>`
+      SELECT ludy_email.api_v1_template_get(
+        ${auth.keySha256}::text,
+        ${templateId}::uuid
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!row || row.status === 'unauthorized') return { status: 'unauthorized' };
+  if (row.status === 'not_found' || row.status === 'template_not_found') return { status: 'not_found' };
+  if (row.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:read' };
+  if (row.status !== 'ok' || !row.template) return { status: 'not_found' };
+
+  const t = row.template;
+  const parsedBlocks = zEmailBlocks.safeParse(t.blocks);
+  const blocks = parsedBlocks.success ? parsedBlocks.data : [];
+  const variables = extractEmailTemplateVariables({
+    subject: t.subject,
+    preheader: t.preheader,
+    blocks,
+  });
+
+  return {
+    status: 'ok',
+    data: {
+      template: {
+        id: t.id,
+        apiSlug: t.apiSlug,
+        name: t.name,
+        locale: t.locale,
+        publishedVersion: t.publishedVersion,
+        subject: t.subject,
+        preheader: t.preheader,
+        blocks,
+        textBody: t.textBody,
+        variables,
+        contentSha256: t.contentSha256,
+        publishedAt: t.publishedAt,
+        updatedAt: t.updatedAt,
+      },
+    },
+  };
+}
+
+export async function runEmailApiV1DomainsList(
+  runtime: Runtime,
+  billing: SignBilling,
+  authHeader: string | undefined,
+  cfg: EmailApiV1RuntimeConfig,
+  limitKey?: SignTokenLimiterFn,
+  peekLimitKey?: SignTokenLimiterFn,
+): Promise<EmailApiV1Outcome<EmailApiV1DomainsListResult>> {
+  const auth = await authenticateEmailApiKey(runtime, billing, authHeader, 'email:read', limitKey, peekLimitKey);
+  if (auth.status !== 'ok') return auth;
+
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ res: RawDomainsListResult | null }>`
+      SELECT ludy_email.api_v1_domains_list(
+        ${auth.keySha256}::text
+      ) AS res
+    `.execute(db);
+    return rows[0]?.res ?? null;
+  });
+
+  if (!row || row.status === 'unauthorized') return { status: 'unauthorized' };
+  if (row.status === 'not_found') return { status: 'not_found' };
+  if (row.status === 'forbidden') return { status: 'forbidden', requiredScope: 'email:read' };
+  if (row.status !== 'ok') return { status: 'not_found' };
+
+  const requireVerifiedDomain = !isLocalUrl(cfg.publicUrl) || cfg.mailProvider !== 'smtp';
+  const domains: EmailApiV1DomainSummary[] = (row.domains ?? []).map((d) => ({
+    id: d.id,
+    domain: d.domain,
+    status: d.status,
+    isDefault: d.isDefault === true,
+    dkimSelector: d.dkimSelector,
+    spfOk: d.spfOk ?? null,
+    dkimOk: d.dkimOk ?? null,
+    dmarcPresent: d.dmarcPresent ?? null,
+    marketingReady: marketingEligible({
+      status: d.status,
+      spfOk: d.spfOk ?? null,
+      dkimOk: d.dkimOk ?? null,
+      dmarcPresent: d.dmarcPresent ?? null,
+    }),
+    verifiedAt: d.verifiedAt ?? null,
+    checkedAt: d.checkedAt ?? null,
+  }));
+
+  return {
+    status: 'ok',
+    data: {
+      domains,
+      verifiedCount: Number(row.verifiedCount ?? 0),
+      requireVerifiedDomain,
+    },
+  };
 }

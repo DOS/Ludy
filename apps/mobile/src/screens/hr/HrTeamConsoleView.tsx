@@ -49,6 +49,8 @@ import {
   type SalaryFreeBranchSummary,
 } from './branch-coverage-model.ts';
 import { HrKioskOfflineQueueSection } from './HrKioskOfflineQueueSection.tsx';
+import { HrStaffExpenseApprovalSection } from './HrStaffExpenseApprovalSection.tsx';
+import { purgeStaffExpenseApprovalQueries } from './staff-expense-model.ts';
 import { formatShiftBranchBadge } from './shifts-model.ts';
 import {
   loadHrTeamAiStatus,
@@ -334,6 +336,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('');
   const [branchWindow, setBranchWindow] = useState(() => currentBranchCoverageWindow());
   const [kioskOfflineRefreshSignal, setKioskOfflineRefreshSignal] = useState(0);
+  const [staffExpenseRefreshSignal, setStaffExpenseRefreshSignal] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<TeamQueueCategoryFilter>('all');
   const [readinessFilter, setReadinessFilter] = useState<TeamQueueReadinessFilter>('all');
   const [selectedCoverageDate, setSelectedCoverageDate] = useState<string | null>(null);
@@ -424,7 +427,14 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setAdviseError(null);
     setAdviseNeedsMfa(false);
     setAdviseResult(null);
-  }, [serverUrl, orgSlug, userId]);
+    purgeStaffExpenseApprovalQueries(qc);
+  }, [serverUrl, orgSlug, userId, qc]);
+
+  useEffect(() => {
+    if (!isActiveTab) {
+      purgeStaffExpenseApprovalQueries(qc);
+    }
+  }, [isActiveTab, qc]);
 
   const consoleQueryKey = useMemo(
     () => ['hr', 'team', serverUrl, orgSlug, userId ?? '', selectedDepartmentId] as const,
@@ -779,6 +789,7 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
     setMfaFeedback(null);
     setBranchWindow(currentBranchCoverageWindow());
     setKioskOfflineRefreshSignal((prev) => prev + 1);
+    setStaffExpenseRefreshSignal((prev) => prev + 1);
     void consoleQuery.refetch();
     void teamBranchSummaryQuery.refetch();
     void teamBranchGapsQuery.refetch();
@@ -1482,6 +1493,21 @@ export function HrTeamConsoleView(props: HrTeamConsoleViewProps) {
           refreshSignal={kioskOfflineRefreshSignal}
           onScopeRevoked={onScopeRevoked}
           onDecided={handleKioskOfflineDecided}
+        />
+      ) : null}
+
+      {!isReadOnly && !consoleErrorReason ? (
+        <HrStaffExpenseApprovalSection
+          serverUrl={serverUrl}
+          orgSlug={orgSlug}
+          userId={userId}
+          role={role}
+          locale={locale}
+          mode="branch"
+          isActive={isActiveTab}
+          isReadOnly={isReadOnly}
+          refreshSignal={staffExpenseRefreshSignal}
+          onScopeRevoked={onScopeRevoked}
         />
       ) : null}
 

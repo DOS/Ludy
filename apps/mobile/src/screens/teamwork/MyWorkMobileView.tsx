@@ -19,11 +19,17 @@ import {
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
 import { formatDateShort, formatDateTimeShort, type Locale } from '../approvals/format.ts';
-import type { CachedMyWorkSnapshot, CachedMyWorkTask, CachedMyWorkTodo } from './cache.ts';
+import type {
+  CachedMyWorkSnapshot,
+  CachedMyWorkTask,
+  CachedMyWorkTodo,
+  CachedOnboardingSopPack,
+} from './cache.ts';
 import {
   PRIMARY_MY_WORK_GROUPS,
   SECONDARY_MY_WORK_GROUPS,
   computeQuickRescheduleDates,
+  countPendingOnboardingSopItems,
   type GroupedMyWork,
   type MyWorkSectionBucket,
   type MyWorkSectionKey,
@@ -48,6 +54,7 @@ export interface MyWorkMobileViewProps {
   activeProjectFilterId: string | null;
   completingTodoId: string | null;
   reschedulingTodoId: string | null;
+  acknowledgingSopKey?: string | null | undefined;
   feedback: TeamworkFeedbackBanner | null;
   dailyBriefSlot?: ReactNode;
   onRefresh: () => void;
@@ -57,6 +64,7 @@ export interface MyWorkMobileViewProps {
   onClearProjectFilter: () => void;
   onCompleteTodo: (todo: CachedMyWorkTodo) => void;
   onRescheduleTodo: (todo: CachedMyWorkTodo, dueOn: string) => void;
+  onAcknowledgeSop?: ((item: { noteId: string; title: string; currentRevision: number }) => void) | undefined;
 }
 
 const SECTION_HEADING_KEYS: Record<MyWorkSectionKey, MessageKey> = {
@@ -86,6 +94,7 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
     activeProjectFilterId,
     completingTodoId,
     reschedulingTodoId,
+    acknowledgingSopKey = null,
     feedback,
     dailyBriefSlot,
     onRefresh,
@@ -95,10 +104,16 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
     onClearProjectFilter,
     onCompleteTodo,
     onRescheduleTodo,
+    onAcknowledgeSop,
   } = props;
   const palette = usePalette();
   const [expandedRescheduleId, setExpandedRescheduleId] = useState<string | null>(null);
   const quickDates = computeQuickRescheduleDates(todayIso);
+
+  const pendingOnboardingPacks: CachedOnboardingSopPack[] = (snapshot?.onboardingPacks ?? []).filter(
+    (pack) => pack.items.some((item) => item.status !== 'acknowledged'),
+  );
+  const pendingOnboardingCount = countPendingOnboardingSopItems(pendingOnboardingPacks);
 
   const visibleBuckets: MyWorkSectionBucket[] = [
     ...PRIMARY_MY_WORK_GROUPS.map((key) => grouped[key]),
@@ -468,6 +483,108 @@ export function MyWorkMobileView(props: MyWorkMobileViewProps) {
           </Text>
         </View>
       </View>
+
+      {pendingOnboardingCount > 0 ? (
+        <View style={{ gap: 10 }}>
+          <SectionHeading>
+            {t('teamwork.onboarding.heading', { count: String(pendingOnboardingCount) })}
+          </SectionHeading>
+          <Body tone="muted">{t('teamwork.onboarding.subtitle')}</Body>
+          {pendingOnboardingPacks.map((pack) => {
+            const pendingItems = pack.items.filter((item) => item.status !== 'acknowledged');
+            return (
+              <View
+                key={`sop-pack:${pack.assignmentId}`}
+                style={[
+                  styles.card,
+                  { backgroundColor: palette.surface, borderColor: palette.warning },
+                ]}
+              >
+                <View style={styles.row}>
+                  <Text style={[styles.cardTitle, { color: palette.text, flex: 1 }]}>
+                    {pack.title}
+                  </Text>
+                  {pack.roleLabel ? <Badge label={pack.roleLabel} tone="info" /> : null}
+                </View>
+                <View style={styles.row}>
+                  <Text style={[styles.meta, { color: palette.muted }]}>
+                    {t('teamwork.onboarding.progress', {
+                      done: String(pack.requiredAcknowledgedCount),
+                      total: String(pack.requiredItems),
+                    })}
+                  </Text>
+                  {pack.dueOn ? (
+                    <Text style={[styles.meta, { color: palette.muted }]}>
+                      {t('teamwork.onboarding.dueOn', {
+                        date: formatDateShort(pack.dueOn, locale),
+                      })}
+                    </Text>
+                  ) : null}
+                </View>
+                {pendingItems.map((item) => {
+                  const key = `${item.noteId}:${item.currentRevision}`;
+                  const isAcking = acknowledgingSopKey === key;
+                  return (
+                    <View
+                      key={`sop-item:${pack.packId}:${item.noteId}`}
+                      style={[
+                        styles.card,
+                        { backgroundColor: palette.background, borderColor: palette.border, padding: 10 },
+                      ]}
+                    >
+                      <View style={styles.actionsRow}>
+                        <Badge
+                          label={
+                            item.status === 'outdated'
+                              ? t('teamwork.onboarding.statusOutdated', {
+                                  rev: String(item.currentRevision),
+                                })
+                              : t('teamwork.onboarding.statusPending')
+                          }
+                          tone={item.status === 'outdated' ? 'warn' : 'info'}
+                        />
+                        <Badge
+                          label={
+                            item.required
+                              ? t('teamwork.onboarding.requiredBadge')
+                              : t('teamwork.onboarding.optionalBadge')
+                          }
+                          tone={item.required ? 'warn' : 'info'}
+                        />
+                      </View>
+                      <Text style={[styles.cardTitle, { color: palette.text }]}>{item.title}</Text>
+                      {onAcknowledgeSop ? (
+                        <PrimaryButton
+                          label={
+                            isAcking
+                              ? t('teamwork.onboarding.acking')
+                              : t('teamwork.onboarding.ackButton', {
+                                  rev: String(item.currentRevision),
+                                })
+                          }
+                          accessibilityLabel={t('teamwork.onboarding.ackA11y', {
+                            rev: String(item.currentRevision),
+                            title: item.title,
+                          })}
+                          busy={isAcking}
+                          disabled={isOfflineOrReadOnly || acknowledgingSopKey !== null}
+                          onPress={() =>
+                            onAcknowledgeSop({
+                              noteId: item.noteId,
+                              title: item.title,
+                              currentRevision: item.currentRevision,
+                            })
+                          }
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
 
       {grouped.totalOpenCount === 0 ? (
         <View

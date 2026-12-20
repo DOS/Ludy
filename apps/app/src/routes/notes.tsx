@@ -70,6 +70,7 @@ import {
 import type { NoteEmbedPickerTab } from '../components/notes/note-embed-picker.tsx';
 import { NoteSopBadge, NoteSopControlBar, type NoteSopUpdatePayload } from '../components/notes/note-sop-controls.tsx';
 import { NoteSopReadReceipt } from '../components/notes/note-sop-read-receipt.tsx';
+import { NoteWikiSopAdvisorTrigger } from '../components/notes/note-wiki-sop-advisor-dialog.tsx';
 import { NoteSlashMenu, NoteWikilinkMenu } from '../components/note-slash-menu.tsx';
 import {
   canRestoreNoteVersion,
@@ -3695,6 +3696,19 @@ export function NotesPage() {
             }}
             onCreateNote={writer ? () => create.mutate() : undefined}
             onSwitchToDocuments={() => go({ list: view })}
+            onboardingAdvisorSlot={
+              writer ? (
+                <NoteWikiSopAdvisorTrigger
+                  slug={slug}
+                  compact
+                  onOpenNote={(noteId) => go({ list: 'shared', note: noteId })}
+                  onDraftCreated={(noteId) => {
+                    setCreated(noteId);
+                    setFocusBodyNoteId(null);
+                  }}
+                />
+              ) : undefined
+            }
           />
         </Suspense>
       ) : (
@@ -4062,6 +4076,21 @@ export function NotesPage() {
                 selectedNotebook={search.notebook}
                 selectedStack={search.stack}
                 onSelectFilter={(filter) => go({ list: view, ...filter, ...(tag ? { tag } : {}) })}
+                advisorSlot={
+                  writer && selectedNotebookObj?.visibility === 'org' ? (
+                    <NoteWikiSopAdvisorTrigger
+                      slug={slug}
+                      notebookId={selectedNotebookObj.id}
+                      notebookName={selectedNotebookObj.name}
+                      compact
+                      onOpenNote={(noteId) => go({ list: 'shared', note: noteId })}
+                      onDraftCreated={(noteId) => {
+                        setCreated(noteId);
+                        setFocusBodyNoteId(null);
+                      }}
+                    />
+                  ) : undefined
+                }
               />
             )}
           </section>

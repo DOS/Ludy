@@ -21,6 +21,7 @@ import {
   teamworkBriefCache,
   teamworkCache,
   teamworkCaptureQueue,
+  teamworkPhotoController,
   teamworkProjectsCache,
   teamworkSopCache,
   teamworkTimeQueue,
@@ -152,6 +153,7 @@ export function AccountPrivacyScreen(props: AccountPrivacyScreenProps) {
           clearTeamworkProjectsCache: () => teamworkProjectsCache.clear(),
           clearTeamworkSopCache: () => teamworkSopCache.clear(),
           clearTeamworkCaptureQueue: () => teamworkCaptureQueue.clear(),
+          clearTeamworkPhotoQueue: () => teamworkPhotoController.clearAll(),
           clearTeamworkTimeQueue: () => teamworkTimeQueue.clear(),
           clearDeploymentAi: () => clearDeploymentAiCache(),
         });

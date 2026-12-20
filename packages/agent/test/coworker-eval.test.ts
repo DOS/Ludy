@@ -669,6 +669,25 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    notesWikiSopAudit: async () => ({
+      output: {
+        summary:
+          'Điểm độ mới 63/100 trên 1 trang dùng chung: 1 SOP quá hạn rà soát, 1 trang cũ trên 90 ngày và 1 lượt xác nhận hội nhập còn thiếu.',
+        drafts: [
+          {
+            kind: 'sop_refresh',
+            targetDocKind: 'sop',
+            sourceNoteId: '11111111-1111-4111-8111-111111111111',
+            title: 'Bản nháp cập nhật SOP tiếp nhận yêu cầu khách hàng',
+            markdown:
+              '# Bản nháp cập nhật SOP tiếp nhận yêu cầu khách hàng\n\n## Các bước chính\n1. Ghi nhận yêu cầu chuẩn hóa.\n2. Xác nhận đầu mối xử lý và thời hạn phản hồi.',
+            tags: ['sop', 'refresh-draft'],
+            rationale: 'SOP hiện tại đã quá hạn rà soát và cần người phụ trách kiểm tra.',
+          },
+        ],
+      },
+      usage: zeroUsage,
+    }),
     projectEsignHandoffDraft: async () => ({
       output: {
         clauses: [
@@ -1520,6 +1539,21 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    hrStaffExpenseBrief: async () => ({
+      output: {
+        summary:
+          'Tháng 2026-10: 4 khoản chi (2 chờ duyệt, 2 đã duyệt, 1 chưa thanh toán), phát hiện 1 cảnh báo trùng biên lai, 1 nhóm hạn mức chi phí tháng (1 vượt ngưỡng) và 1 khoản thiếu hóa đơn GTGT.',
+        highlights: [
+          'E1 tại B1 có khoản chi 350.000 đồng bị cảnh báo trùng biên lai.',
+          'B1 đã chi 5.500.000 đồng so với hạn mức 5.000.000 đồng (110,0%).',
+          'E2 tại B1 có khoản chi 450.000 đồng từ ngưỡng 200.000 đồng chưa kèm hóa đơn GTGT.',
+        ],
+        nextActions: [
+          'Quản lý và chủ doanh nghiệp kiểm tra lại chứng từ gốc trước khi phê duyệt và ghi nhận thanh toán.',
+        ],
+      },
+      usage: zeroUsage,
+    }),
   });
 
   return createCoworkerEvalRuntime(STUB_CONFIG, {
@@ -1618,6 +1652,15 @@ function createStubRuntime() {
         output: {
           explanation:
             'Khách hàng hay bấm và trả lời vào lúc 20:00 thứ Năm (12 lượt bấm, 3 phản hồi từ 45 email gửi thành công trong 90 ngày qua).',
+        },
+        usage: zeroUsage,
+      }),
+      async () => ({
+        output: {
+          overview: 'Chuỗi trong 30 ngày qua có 20 liên hệ tham gia, 12 hoàn tất (60%) và 45 thư tới hộp thư.',
+          takeaways: [
+            'Bước 1 tạo 3 phản hồi tích cực (15%); nên giữ nguyên cấu trúc câu hỏi mở ở bước này.',
+          ],
         },
         usage: zeroUsage,
       }),

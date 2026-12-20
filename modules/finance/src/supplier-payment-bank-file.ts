@@ -137,6 +137,7 @@ type Candidate = {
   status: string;
   currency: string;
   amount: string;
+  entity_allowed: boolean;
   // The checks the database answers, on its own clock and from its own rows.
   ready: boolean;
   account_ok: boolean;
@@ -164,6 +165,11 @@ export const supplierPaymentBankFileGet = defineQuery({
     // One read, as the caller (their row policies decide what they see), with the checks answered by the database: its clock for the hold, its rows for the pinned account and the void.
     const { rows } = await sql<Candidate>`
       SELECT p.id, p.party_id, p.status, p.currency, p.amount::text AS amount,
+             coalesce(
+               '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
+                 OR p.legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]),
+               false
+             ) AS entity_allowed,
              (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
              (a.id IS NOT NULL AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id AND a.party_id = p.party_id) AS account_ok,
              (v.document_id IS NOT NULL) AS voided,
@@ -175,7 +181,7 @@ export const supplierPaymentBankFileGet = defineQuery({
         LEFT JOIN ludy_finance.purchase_document_void v ON v.org_id = p.org_id AND v.document_id = p.purchase_document_id
         LEFT JOIN ludy_kernel.proposal q ON q.org_id = p.org_id AND q.id = p.proposal_id AND q.command = ${SUPPLIER_PAYMENT_COMMAND}
        WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[])`.execute(ctx.trx);
-    const byId = new Map(rows.map((r) => [r.id, r]));
+    const byId = new Map(rows.filter((r) => r.entity_allowed).map((r) => [r.id, r]));
     // The order the caller named the payments in is the file's order before it is sorted for the bank; a missing one is named.
     for (const id of ids) if (!byId.has(id)) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: id });
     const chosen = ids.map((id) => byId.get(id) as Candidate);
@@ -223,8 +229,13 @@ export const supplierPaymentBankFileExport = defineCommand({
       WITH picked AS (
         SELECT p.id FROM ludy_finance.supplier_payment p
          WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ANY (${ids}::uuid[]) AND p.status = 'approved' AND p.currency = ${input.currency} AND (${reexport}::boolean OR p.export_count = 0)
+           AND coalesce(
+             '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
+               OR p.legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]),
+             false
+           )
            AND (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now())
-           AND EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id)
+           AND EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.party_id = p.party_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id)
            AND NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id)
          ORDER BY p.id FOR UPDATE OF p)
       UPDATE ludy_finance.supplier_payment p SET exported_by = ${ctx.actor.userId}::uuid, export_count = p.export_count + 1
@@ -236,14 +247,20 @@ export const supplierPaymentBankFileExport = defineCommand({
       // Which rule stopped it, so the page says the true reason (the status is read as the refusal, not guessed).
       const why = missing
         ? (
-            await sql<{ status: string; currency: string; export_count: number; ready: boolean; account_ok: boolean; voided: boolean }>`
-              SELECT p.status, p.currency, p.export_count, (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
-                     EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id) AS account_ok,
+            await sql<{ status: string; currency: string; export_count: number; entity_allowed: boolean; ready: boolean; account_ok: boolean; voided: boolean }>`
+              SELECT p.status, p.currency, p.export_count,
+                     coalesce(
+                       '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
+                         OR p.legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]),
+                       false
+                     ) AS entity_allowed,
+                     (p.payable_after IS NULL OR p.payable_after <= pg_catalog.now()) AS ready,
+                     EXISTS (SELECT 1 FROM ludy_finance.supplier_bank_account a WHERE a.org_id = p.org_id AND a.id = p.bank_account_id AND a.party_id = p.party_id AND a.status = 'active' AND a.number_hash = p.number_hash AND a.hash_key_id = p.hash_key_id) AS account_ok,
                      EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = p.org_id AND v.document_id = p.purchase_document_id) AS voided
                 FROM ludy_finance.supplier_payment p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${missing}::uuid`.execute(ctx.trx)
           ).rows[0]
         : undefined;
-      if (!why) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: missing });
+      if (!why || !why.entity_allowed) throw new DomainError('SUPPLIER_PAYMENT_NOT_FOUND', 404, 'Không tìm thấy một khoản chi trong danh sách', { paymentId: missing });
       if (why.status !== 'approved') throw new DomainError('SUPPLIER_PAYMENT_NOT_APPROVED', 409, 'Một khoản chi không còn ở trạng thái đã duyệt; không xuất được file', { paymentId: missing });
       if (why.currency !== input.currency) throw new DomainError('SUPPLIER_PAYMENT_CURRENCY', 422, 'Loại tiền của khoản chi không khớp yêu cầu xuất', { paymentId: missing });
       if (why.export_count > 0 && !reexport) throw new DomainError('SUPPLIER_PAYMENT_ALREADY_EXPORTED', 409, 'Một khoản chi đã có file chuyển khoản; xác nhận xuất lại nếu thật sự cần', { paymentId: missing });

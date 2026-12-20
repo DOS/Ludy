@@ -345,3 +345,135 @@ export const zHrStaffExpenseActionResult = z.object({
   duplicateReasons: z.array(z.enum(HR_STAFF_EXPENSE_DUPLICATE_REASONS)).optional(),
 });
 export type HrStaffExpenseActionResult = z.infer<typeof zHrStaffExpenseActionResult>;
+
+// ============================================================================
+// Stage 39B Slice 2 (#10651): Payout Settlement, Formula-Safe XLSX, Ly Brief
+// ============================================================================
+
+export const HR_STAFF_EXPENSE_VOUCHER_TYPES = ['cash_payment', 'bank_debit'] as const;
+export type HrStaffExpenseVoucherType = (typeof HR_STAFF_EXPENSE_VOUCHER_TYPES)[number];
+
+export const zHrStaffExpenseSettlePayroll = z.strictObject({
+  claimId: zId,
+  settlementMonth: zHrMonth.optional(),
+});
+export type HrStaffExpenseSettlePayroll = z.input<typeof zHrStaffExpenseSettlePayroll>;
+
+export const zHrStaffExpenseSettlePayrollResult = z.object({
+  claimId: zId,
+  status: z.literal('approved'),
+  settlementMode: z.literal('payroll_reimbursement'),
+  settlementMonth: zHrMonth,
+  payrollRunId: zId.nullable(),
+  settledAt: z.string(),
+  payrollSynced: z.boolean(),
+  skippedByManualOverride: z.boolean(),
+});
+export type HrStaffExpenseSettlePayrollResult = z.infer<typeof zHrStaffExpenseSettlePayrollResult>;
+
+export const zHrStaffExpenseSettleVoucher = z.strictObject({
+  claimId: zId,
+  voucherType: z.enum(HR_STAFF_EXPENSE_VOUCHER_TYPES).default('bank_debit'),
+  voucherDate: zLocalDate.optional(),
+  cashAccount: z.string().trim().regex(/^[0-9]{3,8}$/, 'numeric account code').optional(),
+  expenseAccount: z.string().trim().regex(/^[0-9]{3,8}$/, 'numeric account code').optional(),
+});
+export type HrStaffExpenseSettleVoucher = z.input<typeof zHrStaffExpenseSettleVoucher>;
+
+export const zHrStaffExpenseSettleVoucherResult = z.object({
+  claimId: zId,
+  status: z.literal('approved'),
+  settlementMode: z.literal('finance_voucher'),
+  financeProposalId: zId,
+  settledAt: z.string(),
+  voucherType: z.enum(HR_STAFF_EXPENSE_VOUCHER_TYPES),
+  cashAccount: z.string(),
+  expenseAccount: z.string(),
+});
+export type HrStaffExpenseSettleVoucherResult = z.infer<typeof zHrStaffExpenseSettleVoucherResult>;
+
+export const zHrStaffExpenseExportXlsxAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  workLocationId: zId.optional(),
+  category: z.enum(HR_STAFF_EXPENSE_CATEGORY_VALUES).optional(),
+  status: z.enum(HR_STAFF_EXPENSE_STATUS_VALUES).optional(),
+  month: zHrMonth.optional(),
+  lang: z.enum(['vi', 'en']).default('vi'),
+});
+export type HrStaffExpenseExportXlsxAsk = z.input<typeof zHrStaffExpenseExportXlsxAsk>;
+
+export const zHrStaffExpenseExportXlsxResult = z.object({
+  filename: z.string(),
+  mimeType: z.literal('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+  base64: z.string(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  claimCount: z.number().int().min(0),
+  branchCount: z.number().int().min(0),
+  categoryCount: z.number().int().min(0),
+  totalApprovedVnd: z.string(),
+});
+export type HrStaffExpenseExportXlsxResult = z.infer<typeof zHrStaffExpenseExportXlsxResult>;
+
+export const HR_STAFF_EXPENSE_CHECK_CODES = [
+  'duplicate_receipt',
+  'monthly_soft_cap_alert',
+  'missing_vat_invoice',
+] as const;
+export type HrStaffExpenseCheckCode = (typeof HR_STAFF_EXPENSE_CHECK_CODES)[number];
+
+export const zHrStaffExpenseDeterministicCheck = z.object({
+  code: z.enum(HR_STAFF_EXPENSE_CHECK_CODES),
+  severity: z.enum(['info', 'warn']),
+  count: z.number().int().min(0),
+  llmCost: z.literal(0),
+  summaryVi: z.string(),
+  summaryEn: z.string(),
+});
+export type HrStaffExpenseDeterministicCheck = z.infer<typeof zHrStaffExpenseDeterministicCheck>;
+
+export const HR_STAFF_EXPENSE_BRIEF_AI_REASONS = [
+  'ok',
+  'off',
+  'budget',
+  'rate_limited',
+  'refused',
+  'unavailable',
+] as const;
+export type HrStaffExpenseBriefAiReason = (typeof HR_STAFF_EXPENSE_BRIEF_AI_REASONS)[number];
+
+export const zHrStaffExpenseBriefAsk = z.strictObject({
+  legalEntityId: zId.optional(),
+  workLocationId: zId.optional(),
+  month: zHrMonth.optional(),
+  lang: z.enum(['vi', 'en']).default('vi'),
+});
+export type HrStaffExpenseBriefAsk = z.input<typeof zHrStaffExpenseBriefAsk>;
+
+export const zHrStaffExpenseBriefResult = z.object({
+  legalEntityId: zId,
+  month: zHrMonth,
+  scope: z.enum(['org', 'branch']),
+  checks: z.array(zHrStaffExpenseDeterministicCheck),
+  summary: z.string(),
+  highlights: z.array(z.string()),
+  nextActions: z.array(z.string()),
+  ai: z.object({
+    ok: z.boolean(),
+    reason: z.enum(HR_STAFF_EXPENSE_BRIEF_AI_REASONS),
+  }),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+});
+export type HrStaffExpenseBriefResult = z.infer<typeof zHrStaffExpenseBriefResult>;
+
+export const zHrStaffExpenseBriefAiStatusAsk = z.strictObject({});
+export type HrStaffExpenseBriefAiStatusAsk = z.input<typeof zHrStaffExpenseBriefAiStatusAsk>;
+
+export const zHrStaffExpenseBriefAuditInput = z.strictObject({
+  legalEntityId: zId,
+  month: zHrMonth,
+  scope: z.enum(['org', 'branch']),
+  checkCount: z.number().int().min(0),
+  aiReason: z.enum(HR_STAFF_EXPENSE_BRIEF_AI_REASONS),
+});
+export type HrStaffExpenseBriefAuditInput = z.infer<typeof zHrStaffExpenseBriefAuditInput>;

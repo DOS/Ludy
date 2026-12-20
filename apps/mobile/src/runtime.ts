@@ -49,6 +49,14 @@ import {
   type TeamworkSopCache,
 } from './screens/teamwork/sop-cache.ts';
 import {
+  createTeamworkPhotoQueue,
+  type TeamworkPhotoQueue,
+} from './screens/teamwork/photo-queue.ts';
+import {
+  createTaskPhotoUploadController,
+  type TaskPhotoUploadController,
+} from './screens/teamwork/task-photo-uploader.ts';
+import {
   createTeamworkTimeQueue,
   type TeamworkTimeQueue,
 } from './screens/teamwork/time-queue.ts';
@@ -64,6 +72,7 @@ export const teamworkBriefCache: TeamworkBriefCache = createTeamworkBriefCache(s
 export const teamworkProjectsCache: TeamworkProjectsCache = createTeamworkProjectsCache(secureKeyValue);
 export const teamworkSopCache: TeamworkSopCache = createTeamworkSopCache(secureKeyValue);
 export const teamworkCaptureQueue: TeamworkCaptureQueue = createTeamworkCaptureQueue(secureKeyValue);
+export const teamworkPhotoQueue: TeamworkPhotoQueue = createTeamworkPhotoQueue(secureKeyValue);
 export const teamworkTimeQueue: TeamworkTimeQueue = createTeamworkTimeQueue(secureKeyValue);
 export const activeRecordingStore: ActiveRecordingStore = createActiveRecordingStore();
 export const heldRecordingStore: HeldRecordingStore = createHeldRecordingStore();
@@ -159,6 +168,31 @@ export const meetingRecordingController: MeetingRecordingController = createMeet
   blobPort: deviceReceiptBlobPort,
   deleteLocalFile: (uri) => deviceAudioRecorder.deleteLocalFile(uri),
   streamLocalFileInFormData: true,
+  fetchFn: (input, init) => fetch(input, init),
+  getAccessToken: () => session.accessToken(),
+  now: () => Date.now(),
+  onKernelError: (error) => {
+    void session.reportKernelError(error);
+  },
+  isScopeActive: (scope) => {
+    const cur = session.state();
+    if (cur.status !== 'active' || cur.serverUrl !== scope.serverUrl || cur.orgSlug !== scope.orgSlug) {
+      return false;
+    }
+    const bound = session.boundUserId();
+    return bound === null || bound === scope.userId;
+  },
+});
+
+export const teamworkPhotoController: TaskPhotoUploadController = createTaskPhotoUploadController({
+  store: teamworkPhotoQueue,
+  crypto: deviceCrypto,
+  createClient: (serverUrl, orgSlug, accessToken) =>
+    createLudyClient({
+      origin: serverUrl,
+      headers: () => requestHeaders(accessToken, orgSlug),
+    }),
+  blobPort: deviceReceiptBlobPort,
   fetchFn: (input, init) => fetch(input, init),
   getAccessToken: () => session.accessToken(),
   now: () => Date.now(),

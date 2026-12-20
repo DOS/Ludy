@@ -43,6 +43,7 @@ function renderFormattedSpan(text: string, keyPrefix: string, startIndex: number
             href={m[4]}
             target="_blank"
             rel="noopener noreferrer nofollow"
+            referrerPolicy="no-referrer"
             onClick={(e) => e.stopPropagation()}
             className="text-link underline"
           >

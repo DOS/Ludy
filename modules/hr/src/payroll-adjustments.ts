@@ -152,6 +152,7 @@ export const adjustmentApprove = defineCommand({
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_request', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'salary_advance_installment', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'business_trip_expense', ['payroll_run_id', 'updated_at']),
+    tableWrite(hrManifest.tables, 'ludy_hr', 'staff_expense_claim', ['payroll_run_id', 'updated_at']),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_line', [...LINE_UPDATE_COLUMNS]),
     tableWrite(hrManifest.tables, 'ludy_hr', 'payroll_run', ['updated_at']),
   ],

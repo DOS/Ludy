@@ -9,7 +9,7 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
-import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
+import { MEETING_SUMMARY_TEMPLATES, NOTES_BODY_MAX, WRITTEN_CONSENT_METHODS, type LiveConsentMethod, type MeetingLanguage, type BuiltInSummaryTemplate, type MeetingVisibility } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@ludy/ui/components/card';
@@ -55,6 +55,7 @@ import {
   getRecordingStartBlocker,
   insertScratchpadQuickTag,
   isConsentMethodNotAllowed,
+  sanitizeRecordingTitle,
   sanitizeScratchpadForCopy,
   type ScratchpadQuickTag,
 } from '../lib/meeting-record-workbench.ts';
@@ -656,7 +657,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
   const [consentAgreed, setConsentAgreed] = useState(false);
   // Default standard orgs start in 1 click without a consent box (#9908); strict orgs require an explicit written method and confirmation (#3160).
   const consentPolicy = useConsentPolicy();
-  const strictConsent = consentPolicy === 'strict';
+  const strictConsent = consentPolicy !== 'standard';
   const prevStrictRef = useRef(strictConsent);
   useEffect(() => {
     const enteringStrict = !prevStrictRef.current && strictConsent;
@@ -862,11 +863,14 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
     return () => clearInterval(timer);
   }, [phase]);
 
+  const cleanedTitle = sanitizeRecordingTitle(title);
   const effectiveConsentMethod: LiveConsentMethod | '' = strictConsent
-    ? (consentMethod === 'told_at_start' ? '' : consentMethod)
+    ? (WRITTEN_CONSENT_METHODS as readonly string[]).includes(consentMethod)
+      ? consentMethod
+      : ''
     : 'told_at_start';
   const effectiveConsentAgreed = strictConsent ? consentAgreed : true;
-  const blocker = startBlocker({ title, consentMethod: effectiveConsentMethod, consentAgreed: effectiveConsentAgreed });
+  const blocker = startBlocker({ title: cleanedTitle, consentMethod: effectiveConsentMethod, consentAgreed: effectiveConsentAgreed });
   const unsupported = typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia || !store;
 
   const start = async () => {
@@ -887,7 +891,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       store,
       scope,
       slug,
-      title,
+      title: cleanedTitle,
       language,
       visibility,
       summaryTemplate,
@@ -926,7 +930,7 @@ export function MeetingRecordPage({ nowMs }: { nowMs?: number } = {}) {
       const selectedContext = meetingContextPayload(context, contextData);
       if (!uploadedMeetingIdRef.current) {
         const made = await orpc.meetings.create.call({
-          title: title.trim(),
+          title: cleanedTitle,
           language,
           visibility,
           keepVideo: withVideo,

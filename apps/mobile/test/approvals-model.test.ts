@@ -501,6 +501,11 @@ describe('cross-app queue aggregation and AI coworker attribution', () => {
     expect(inferCoworkerKeyFromKind('email.campaign_schedule')).toBe('marketing');
     // The Email send ask is decided on the phone (#6556): its card carries the two warnings.
     expect(isSupportedMobileInboxKind('email.campaign_schedule')).toBe(true);
+    for (const kind of ['email.sequence_create', 'email.sequence_pause', 'email.campaign_pause'] as const) {
+      expect(inferCoworkerKeyFromKind(kind), kind).toBe('marketing');
+      expect(isEngageProposalKind(kind), kind).toBe(true);
+      expect(isSupportedMobileInboxKind(kind), kind).toBe(true);
+    }
     expect(todayCoworkerKeyForApp('conversations')).toBe('sales');
     expect(resolveCoworkerName({}, 'gm')).toBe('Vy');
     expect(isEngageProposalKind('ads.pause_all')).toBe(true);

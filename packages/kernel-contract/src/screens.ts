@@ -229,10 +229,12 @@ const CRM_SCREENS = {
 // My work (#1673): the member's own to-dos, the first tab of Việc beside the team's tasks (lean nav F4, #4794): not a menu item, and found with Ctrl K as "Việc của tôi".
 const NOTES_SCREENS = {
   routes: [{ path: 'notes' }, { path: 'my-work', app: 'teamwork', find: 'myWork' }],
-  // Public read-only shared org note links (#8344, Wave 17A Slice 2, ADR-0062): /-/note#<token> and /-/note/$token, no account.
+  // Public read-only shared org note links (#8344, Wave 17A Slice 2, ADR-0062) and multi-page wiki links (#10692, Wave 34D Slice 2): no account.
   outside: [
     { path: '/-/note', public: true },
     { path: '/-/note/$token', public: true },
+    { path: '/-/wiki', public: true },
+    { path: '/-/wiki/$token', public: true },
   ],
   nav: [{ app: 'teamwork', group: 'work', path: 'notes', label: 'notes' }],
 } as const satisfies ModuleScreens;

@@ -131,6 +131,7 @@ export * from './projects-sop-playbooks.ts';
 export * from './notes-share.ts';
 export * from './notes-wiki.ts';
 export * from './notes-onboarding-packs.ts';
+export * from './notes-wiki-sop-audit.ts';
 
 export const ORG_HEADER = 'x-ludy-org';
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;

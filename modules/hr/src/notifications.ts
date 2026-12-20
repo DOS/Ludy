@@ -132,7 +132,61 @@ export const hrNotificationDispatch = defineCommand({
     if (event.type === HR_APPROVAL_WAITING_EVENT) {
       const parsed = zHrApprovalWaitingEventPayload.safeParse(event.payload);
       if (!parsed.success) return { sent: 0 };
-      const { requestKind, requestId } = parsed.data;
+      const { requestKind, requestId, legalEntityId, branchManagerUserId } = parsed.data;
+
+      // Stage 39B S39B-2 (#10651): staff_expense recipient routing uses kernel membership + LE scope
+      // directly under ludy_worker (zero SQL migrations, zero user_account access, strictly content-free).
+      if (requestKind === 'staff_expense') {
+        const tenant = await ctx.trx
+          .selectFrom('ludy_kernel.tenant')
+          .select(['status', 'apps_off'])
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (!tenant || tenant.status !== 'active' || tenant.apps_off.includes('hr')) {
+          return { sent: 0 };
+        }
+
+        const { rows: recipientRows } = await sql<{ user_id: string }>`
+          SELECT m.user_id
+          FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = ${ctx.orgId}::uuid
+            AND (
+              m.role IN ('owner', 'admin')
+              OR (
+                ${branchManagerUserId ?? null}::uuid IS NOT NULL
+                AND m.user_id = ${branchManagerUserId ?? null}::uuid
+                AND m.role = 'member'
+              )
+            )
+            AND (
+              NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.role_assignment ra
+                WHERE ra.org_id = m.org_id AND ra.user_id = m.user_id
+              )
+              OR EXISTS (
+                SELECT 1 FROM ludy_kernel.role_assignment ra
+                WHERE ra.org_id = m.org_id
+                  AND ra.user_id = m.user_id
+                  AND (ra.legal_entity_id IS NULL OR ra.legal_entity_id = ${legalEntityId}::uuid)
+              )
+            )
+        `.execute(ctx.trx);
+
+        const users = recipientRows.map((r) => r.user_id);
+        if (users.length === 0) return { sent: 0 };
+
+        const sent = await notifyMembers(ctx, {
+          kind: HR_APPROVAL_WAITING_KIND,
+          users,
+          key: `hr_approval_waiting:staff_expense:${requestId}`,
+          subject: { type: 'hr.staff_expense_request', id: requestId },
+          legalEntityId,
+          detail: {},
+          eventId: event.id,
+          actor: event.actor,
+        });
+        return { sent };
+      }
 
       const { rows } = await sql<{ user_id: string; legal_entity_id: string }>`
         SELECT user_id, legal_entity_id
@@ -141,13 +195,13 @@ export const hrNotificationDispatch = defineCommand({
       if (rows.length === 0) return { sent: 0 };
 
       let sent = 0;
-      for (const [legalEntityId, users] of groupByLegalEntity(rows)) {
+      for (const [leId, users] of groupByLegalEntity(rows)) {
         sent += await notifyMembers(ctx, {
           kind: HR_APPROVAL_WAITING_KIND,
           users,
           key: `hr_approval_waiting:${requestKind}:${requestId}`,
           subject: { type: `hr.${requestKind}_request`, id: requestId },
-          legalEntityId,
+          legalEntityId: leId,
           detail: {},
           eventId: event.id,
           actor: event.actor,

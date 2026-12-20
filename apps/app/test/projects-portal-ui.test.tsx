@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { PORTAL_SESSION_HEADER, type ProjectPortalLinkListResult, type ProjectTaskCard } from '@ludy/kernel-contract';
+import { PORTAL_SESSION_HEADER, type NotebookSummary, type ProjectPortalLinkListResult, type ProjectTaskCard } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import type { PublicPortalState } from '../src/routes/portal.$token.tsx';
 
@@ -690,5 +690,72 @@ describe('Projects Client Portal public & internal UI (#5893, #5894)', () => {
     expect(errCreateTag).toContain('aria-invalid="true"');
     expect(errCreateTag).toContain('aria-describedby="portal-create-allowed-emails-error"');
     expect(errorHtml).toContain('id="portal-create-allowed-emails-error"');
+  });
+
+  it('renders ProjectPortalPanelView wiki guide selector with sharedNotebooks and unavailable fallback (#10692)', () => {
+    const sharedNotebook: NotebookSummary = {
+      id: '01950000-0000-7000-8000-000000000901',
+      authorUserId: '00000000-0000-4000-8000-000000000099',
+      mine: true,
+      editable: true,
+      visibility: 'org',
+      name: 'Client Handbook',
+      stackName: null,
+      pinned: false,
+      sortKey: 'a',
+      noteCount: 4,
+      revision: 1,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    const listData: ProjectPortalLinkListResult = {
+      projectId: PROJECT_1,
+      canWrite: true,
+      canManage: true,
+      links: [
+        {
+          id: LINK_1,
+          projectId: PROJECT_1,
+          label: 'Portal Wiki Guide Test',
+          brand: null,
+          wikiNotebookId: '01950000-0000-7000-8000-000000000999',
+          allowedEmails: null,
+          allowClientFeedback: false,
+          showDueDate: true,
+          state: 'live',
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          revokedAt: null,
+          createdBy: '00000000-0000-4000-8000-000000000099',
+          createdByName: 'Minh',
+          canManage: true,
+          approvalSummary: { total: 0, approved: 0, changesRequested: 0, pending: 0 },
+          tasks: [],
+          updates: [],
+          feedback: [],
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const html = renderWithIntl(
+      'en',
+      <ProjectPortalPanelView
+        projectId={PROJECT_1}
+        projectStatus="active"
+        data={listData}
+        isPending={false}
+        error={null}
+        tasks={[]}
+        initialCreateOpen
+        sharedNotebooks={[sharedNotebook]}
+        notesAvailable
+      />,
+    );
+    expect(html).toContain('data-testid="portal-wiki-guide-select"');
+    expect(html).toContain('data-testid="portal-create-wiki-guide"');
+    expect(html).toContain('Client Handbook');
+    expect(html).toContain('Attached notebook (unavailable)');
   });
 });

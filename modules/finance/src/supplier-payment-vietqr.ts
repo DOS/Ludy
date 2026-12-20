@@ -123,10 +123,10 @@ export function matchesSupplierPaymentMemo(
   const tokenPattern = new RegExp(`(?<![A-Z0-9])${memo}(?![A-Z0-9])`);
   if (tokenPattern.test(foldedDesc)) return true;
 
-  const rawInvoice = invoiceNumber?.trim() ?? '';
-  if (rawInvoice === '') return false;
-  const rawPattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rawInvoice)}(?![A-Za-z0-9])`, 'i');
-  return rawPattern.test(description);
+  const foldedInvoice = foldVietnamese(invoiceNumber ?? '').toUpperCase();
+  if (foldedInvoice === '' || !/[A-Z0-9]/.test(foldedInvoice)) return false;
+  const rawPattern = new RegExp(`(?<![A-Z0-9])${escapeRegExp(foldedInvoice)}(?![A-Z0-9])`);
+  return rawPattern.test(foldedDesc);
 }
 
 interface VietQrCandidate {
@@ -285,8 +285,8 @@ export const supplierPaymentVietQrGet = defineQuery({
 export const supplierPaymentVietQrConfirmHandover = defineCommand({
   name: 'finance.supplier_payment.vietqr.confirm_handover',
   input: zSupplierPaymentVietQrHandover,
-  risk: 'R0',
-  sideEffect: 'none',
+  risk: 'R3',
+  sideEffect: 'internal',
   access: MANAGERS,
   target: (input) => ({ type: 'finance.supplier_payment', id: input.paymentId.toLowerCase() }),
   handler: async (ctx, input): Promise<SupplierPaymentVietQrHandoverResult> => {

@@ -30,6 +30,7 @@ import { PortalChangeOrdersCard } from '../components/projects/portal-change-ord
 import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
 import { PortalDocumentRequestsChecklist } from '../components/projects/portal-document-requests-checklist.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
+import { PortalWikiGuideCard } from '../components/projects/portal-wiki-guide-card.tsx';
 import { SafeRoadmapMarkdown } from '../components/roadmap-markdown.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import type { Locale } from '../i18n/locale.ts';
@@ -579,6 +580,10 @@ export function PublicPortalView({
                     </CardContent>
                   </Card>
                 </section>
+              )}
+
+              {openView.wikiGuide && (
+                <PortalWikiGuideCard wikiGuide={openView.wikiGuide} />
               )}
 
               {documentRequests.length > 0 && (

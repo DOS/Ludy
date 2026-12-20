@@ -2457,7 +2457,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       env1.elements.upcomingRefresh.listeners.click?.[0]?.();
       expect(agendaRefreshCalls).toBe(2);
 
-      // Case 2: pushed state arrives before homeInit resolves -> homeInit does NOT overwrite state or steal focus to heading.
+      // Case 2: pushed state arrives before homeInit resolves -> initial heading focus runs once on pushed state, and late homeInit does NOT overwrite state or steal focus again (#10051/#10743).
       const env2 = createFakeEnv();
       const initDeferred2 = deferred<ReturnType<typeof buildHomeViewState> | null>();
       const pushed: { cb: ((state: ReturnType<typeof buildHomeViewState>) => void) | null } = { cb: null };
@@ -2484,10 +2484,11 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       const signedOutState = buildHomeViewState(describeTray(baseModel()));
       expect(pushed.cb).toBeTypeOf('function');
       pushed.cb?.(signedOutState);
+      expect(env2.elements.heading.focusedCount).toBe(1);
       initDeferred2.resolve(fullState);
       await flush();
       expect(env2.elements.dot.dataset.state).toBe('signed-out');
-      expect(env2.elements.heading.focusedCount).toBe(0);
+      expect(env2.elements.heading.focusedCount).toBe(1);
       env2.fakeWin.dispatch('beforeunload');
 
       // Case 3: beforeunload/pagehide disposes before homeInit resolves -> no applyState, no heading focus, no unhandled rejection.
@@ -3415,7 +3416,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       expect(env1.winListeners.pagehide).toHaveLength(0);
       expect(homeStateDisposed).toBe(1);
 
-      // 3. Throwing bridge.onHomeState rolls back all 6 click listeners, visibilitychange, and keydown without calling homeInit.
+      // 3. Throwing bridge.onHomeState fails safely (no uncaught throw) and rolls back all 6 click listeners, visibilitychange, and keydown without calling homeInit (#10302/#10743).
       const env2 = createEnv();
       let homeInitCalls = 0;
       env2.fakeWin.ludyDesktopBridge = {
@@ -3437,7 +3438,7 @@ describe('home window bundle allowlist and main.ts macOS activate wiring (#8280)
       };
       g.window = env2.fakeWin;
       g.document = env2.fakeDoc;
-      expect(() => bootHomeUi()).toThrow('bridge subscription failed');
+      expect(() => bootHomeUi()).not.toThrow();
 
       expect(env2.elements.upcomingToggle.listeners.click).toHaveLength(0);
       expect(env2.elements.recentToggle.listeners.click).toHaveLength(0);

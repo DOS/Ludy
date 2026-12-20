@@ -39,6 +39,7 @@ export interface CachedProjectPulseItem {
 
 export interface CachedProjectBoardTask {
   id: string;
+  projectTaskId?: string | null;
   taskKey: string | null;
   title: string;
   status: CachedTaskStatus;
@@ -275,6 +276,7 @@ function sanitizeBoardTask(raw: unknown): CachedProjectBoardTask | null {
   const stepsDone = Math.min(nonNegInt(task.stepsDone), stepsTotal);
   return {
     id: task.id.trim().slice(0, 128),
+    projectTaskId: isNonEmptyString(task.projectTaskId) ? task.projectTaskId.trim().slice(0, 128) : null,
     taskKey: isNonEmptyString(task.taskKey) ? task.taskKey.trim().slice(0, 32) : null,
     title: truncateText(task.title, MAX_TEXT_LEN),
     status: task.status as CachedTaskStatus,
