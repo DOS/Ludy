@@ -46219,6 +46219,8 @@ export const vi = {
       portfolio: {
         executive_brief_inputs: 'Đọc số liệu danh mục nhiều dự án cho bản tin điều hành đầu tuần của Vy',
         overview: 'Xem bảng tổng hợp danh mục và lộ trình nhiều dự án',
+        profitability: 'Xem báo cáo lợi nhuận và biên lãi theo dự án và khách hàng',
+        utilization: 'Xem báo cáo mức sử dụng công suất và tỷ lệ giờ tính phí của đội ngũ',
       },
       today: 'Xem việc dự án cần bạn hôm nay',
       triage: {

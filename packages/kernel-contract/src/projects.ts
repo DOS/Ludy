@@ -6285,3 +6285,279 @@ export const zProjectTimeBillingAuditResult = z.object({
   humanApprovalRequired: z.literal(true),
 });
 export type ProjectTimeBillingAuditResult = z.infer<typeof zProjectTimeBillingAuditResult>;
+
+// Wave 34B Slice 1 (#10621): Cross-Project Profitability, Client Margin & Team Utilization Engine.
+const PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS = 366;
+const PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS = 90;
+export const PROJECT_PORTFOLIO_UTILIZATION_MEMBER_LIMIT = 500;
+export const PROJECT_PORTFOLIO_UTILIZATION_BUCKET_LIMIT = 5000;
+
+const PROJECT_PORTFOLIO_PROFITABILITY_SORT_OPTIONS = [
+  'revenue_desc',
+  'profit_desc',
+  'margin_asc',
+  'margin_desc',
+  'name_asc',
+] as const;
+
+const PROJECT_PORTFOLIO_UTILIZATION_STATUSES = [
+  'no_capacity',
+  'underutilized',
+  'optimal',
+  'high',
+  'overloaded',
+] as const;
+
+const PROJECT_PORTFOLIO_UTILIZATION_SCOPES = [
+  'org',
+  'managed_and_self',
+  'self_only',
+  'none',
+] as const;
+export type ProjectPortfolioUtilizationScope = (typeof PROJECT_PORTFOLIO_UTILIZATION_SCOPES)[number];
+
+const zCalendarDate = zLocalDate.refine(isRealCalendarDate, 'Invalid calendar date');
+
+export const zProjectPortfolioProfitabilityInput = z
+  .strictObject({
+    fromOn: zCalendarDate.optional(),
+    toOn: zCalendarDate.optional(),
+    status: z.array(zProjectStatus).max(4).optional(),
+    includeArchived: z.boolean().optional(),
+    billingMode: zProjectBillingMode.optional(),
+    currency: zProjectBudgetCurrency.optional(),
+    clientPartyId: zId.optional(),
+    ownerUserId: zId.optional(),
+    search: z.string().trim().min(1).max(120).optional(),
+    sortBy: z.enum(PROJECT_PORTFOLIO_PROFITABILITY_SORT_OPTIONS).optional(),
+  })
+  .refine((v) => (v.fromOn === undefined) === (v.toOn === undefined), {
+    message: 'Provide both fromOn and toOn together, or omit both',
+    path: ['toOn'],
+  })
+  .refine((v) => v.fromOn === undefined || v.toOn === undefined || v.toOn >= v.fromOn, {
+    message: 'toOn must be on or after fromOn',
+    path: ['toOn'],
+  })
+  .refine(
+    (v) => {
+      if (v.fromOn === undefined || v.toOn === undefined) return true;
+      const calendarDays =
+        Math.round(
+          (Date.parse(`${v.toOn}T00:00:00Z`) - Date.parse(`${v.fromOn}T00:00:00Z`)) / 86_400_000,
+        ) + 1;
+      return calendarDays <= PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS;
+    },
+    {
+      message: `date range must be at most ${PROJECT_PORTFOLIO_PROFITABILITY_MAX_DAYS} calendar days`,
+      path: ['toOn'],
+    },
+  );
+export type ProjectPortfolioProfitabilityInput = z.input<typeof zProjectPortfolioProfitabilityInput>;
+
+const zProjectPortfolioProfitabilityRow = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  status: zProjectStatus,
+  visibility: zProjectVisibility,
+  billingMode: zProjectBillingMode.nullable(),
+  currency: zProjectBudgetCurrency,
+  contractBudgetAmount: z.string().nullable(),
+  retainerHoursCap: z.string().nullable(),
+  retainerHoursUsedRatio: z.string().nullable(),
+  clientPartyId: zId.nullable(),
+  clientPartyName: z.string().nullable(),
+  ownerUserId: zId.nullable(),
+  ownerName: z.string().nullable(),
+  hasBillableMilestones: z.boolean(),
+  billedMilestonesAmount: z.string(),
+  unbilledMilestonesAmount: z.string(),
+  billedTimeAmount: z.string(),
+  unbilledTimeAmount: z.string(),
+  billedExpenseAmount: z.string(),
+  unbilledExpenseAmount: z.string(),
+  billedRevenueAmount: z.string(),
+  unbilledWipAmount: z.string(),
+  recognizedRevenueAmount: z.string(),
+  laborCostAmount: z.string(),
+  directExpenseAmount: z.string(),
+  totalCostAmount: z.string(),
+  netProfitAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+  totalLoggedMinutes: z.number().int().nonnegative(),
+  billableLoggedMinutes: z.number().int().nonnegative(),
+  nonBillableLoggedMinutes: z.number().int().nonnegative(),
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  effectiveHourlyRate: z.string().nullable(),
+});
+
+const zProjectPortfolioProfitabilityCurrencyBucket = z.object({
+  currency: zProjectBudgetCurrency,
+  projectCount: z.number().int().nonnegative(),
+  healthyCount: z.number().int().nonnegative(),
+  thinCount: z.number().int().nonnegative(),
+  negativeCount: z.number().int().nonnegative(),
+  noneCount: z.number().int().nonnegative(),
+  billedRevenueAmount: z.string(),
+  unbilledWipAmount: z.string(),
+  recognizedRevenueAmount: z.string(),
+  laborCostAmount: z.string(),
+  directExpenseAmount: z.string(),
+  totalCostAmount: z.string(),
+  netProfitAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+  totalLoggedMinutes: z.number().int().nonnegative(),
+  billableLoggedMinutes: z.number().int().nonnegative(),
+  nonBillableLoggedMinutes: z.number().int().nonnegative(),
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  effectiveHourlyRate: z.string().nullable(),
+});
+
+const zProjectPortfolioProfitabilityClientRollup = z.object({
+  clientPartyId: zId.nullable(),
+  clientPartyName: z.string().nullable(),
+  currency: zProjectBudgetCurrency,
+  projectCount: z.number().int().nonnegative(),
+  billedRevenueAmount: z.string(),
+  unbilledWipAmount: z.string(),
+  recognizedRevenueAmount: z.string(),
+  laborCostAmount: z.string(),
+  directExpenseAmount: z.string(),
+  totalCostAmount: z.string(),
+  netProfitAmount: z.string(),
+  netMarginPct: z.string().nullable(),
+  marginHealth: zProjectMarginStatus,
+  totalLoggedMinutes: z.number().int().nonnegative(),
+  billableLoggedMinutes: z.number().int().nonnegative(),
+  nonBillableLoggedMinutes: z.number().int().nonnegative(),
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  effectiveHourlyRate: z.string().nullable(),
+});
+
+export const zProjectPortfolioProfitabilityResult = z.object({
+  asOfDate: zLocalDate,
+  fromOn: zLocalDate.nullable(),
+  toOn: zLocalDate.nullable(),
+  canViewFinancials: z.boolean(),
+  totalsByCurrency: z.array(zProjectPortfolioProfitabilityCurrencyBucket),
+  clients: z.array(zProjectPortfolioProfitabilityClientRollup),
+  projects: z.array(zProjectPortfolioProfitabilityRow),
+  truncated: z.boolean(),
+});
+export type ProjectPortfolioProfitabilityResult = z.infer<typeof zProjectPortfolioProfitabilityResult>;
+
+export const zProjectPortfolioUtilizationInput = z
+  .strictObject({
+    fromOn: zCalendarDate.optional(),
+    toOn: zCalendarDate.optional(),
+    projectId: zId.optional(),
+    status: z.array(zProjectStatus).max(4).optional(),
+    includeArchived: z.boolean().optional(),
+  })
+  .refine((v) => (v.fromOn === undefined) === (v.toOn === undefined), {
+    message: 'Provide both fromOn and toOn together, or omit both',
+    path: ['toOn'],
+  })
+  .refine((v) => v.fromOn === undefined || v.toOn === undefined || v.toOn >= v.fromOn, {
+    message: 'toOn must be on or after fromOn',
+    path: ['toOn'],
+  })
+  .refine(
+    (v) => {
+      if (v.fromOn === undefined || v.toOn === undefined) return true;
+      const calendarDays =
+        Math.round(
+          (Date.parse(`${v.toOn}T00:00:00Z`) - Date.parse(`${v.fromOn}T00:00:00Z`)) / 86_400_000,
+        ) + 1;
+      return calendarDays <= PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS;
+    },
+    {
+      message: `date range must be at most ${PROJECT_PORTFOLIO_UTILIZATION_MAX_DAYS} calendar days`,
+      path: ['toOn'],
+    },
+  );
+
+const zProjectPortfolioUtilizationProjectBreakdown = z.object({
+  projectId: zId,
+  projectName: z.string(),
+  totalMinutes: z.number().int().nonnegative(),
+  billableMinutes: z.number().int().nonnegative(),
+  nonBillableMinutes: z.number().int().nonnegative(),
+  totalHours: z.string(),
+  billableHours: z.string(),
+});
+
+const zProjectPortfolioUtilizationMemberRow = z.object({
+  userId: zId,
+  role: zRole,
+  displayName: z.string().nullable(),
+  email: z.string().nullable(),
+  weeklyCapacityMinutes: z.number().int().nonnegative(),
+  hasCapacityOverride: z.boolean(),
+  workingDaysInRange: z.number().int().nonnegative(),
+  leaveDays: z.string(),
+  leaveDates: z.array(zLocalDate),
+  availableWorkingDays: z.string(),
+  grossCapacityMinutes: z.number().int().nonnegative(),
+  availableCapacityMinutes: z.number().int().nonnegative(),
+  grossCapacityHours: z.string(),
+  availableCapacityHours: z.string(),
+  totalLoggedMinutes: z.number().int().nonnegative(),
+  billableLoggedMinutes: z.number().int().nonnegative(),
+  nonBillableLoggedMinutes: z.number().int().nonnegative(),
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  billableUtilizationPct: z.string().nullable(),
+  totalUtilizationPct: z.string().nullable(),
+  billableRatioPct: z.string().nullable(),
+  status: z.enum(PROJECT_PORTFOLIO_UTILIZATION_STATUSES),
+  projectBreakdown: z.array(zProjectPortfolioUtilizationProjectBreakdown),
+});
+
+const zProjectPortfolioUtilizationTeamTotals = z.object({
+  memberCount: z.number().int().nonnegative(),
+  grossCapacityMinutes: z.number().int().nonnegative(),
+  availableCapacityMinutes: z.number().int().nonnegative(),
+  grossCapacityHours: z.string(),
+  availableCapacityHours: z.string(),
+  totalLoggedMinutes: z.number().int().nonnegative(),
+  billableLoggedMinutes: z.number().int().nonnegative(),
+  nonBillableLoggedMinutes: z.number().int().nonnegative(),
+  totalLoggedHours: z.string(),
+  billableLoggedHours: z.string(),
+  nonBillableLoggedHours: z.string(),
+  billableUtilizationPct: z.string().nullable(),
+  totalUtilizationPct: z.string().nullable(),
+  billableRatioPct: z.string().nullable(),
+  status: z.enum(PROJECT_PORTFOLIO_UTILIZATION_STATUSES),
+  overloadedCount: z.number().int().nonnegative(),
+  highCount: z.number().int().nonnegative(),
+  optimalCount: z.number().int().nonnegative(),
+  underutilizedCount: z.number().int().nonnegative(),
+  noCapacityCount: z.number().int().nonnegative(),
+});
+
+export const zProjectPortfolioUtilizationResult = z.object({
+  asOfDate: zLocalDate,
+  fromOn: zLocalDate,
+  toOn: zLocalDate,
+  canViewUtilization: z.boolean(),
+  scope: z.enum(PROJECT_PORTFOLIO_UTILIZATION_SCOPES),
+  hrSyncStatus: z.enum(PROJECT_WORKLOAD_HR_SYNC_STATUSES),
+  workingDaysInRange: z.number().int().nonnegative(),
+  holidayDays: z.number().int().nonnegative(),
+  holidays: z.array(zProjectWorkloadHoliday),
+  teamTotals: zProjectPortfolioUtilizationTeamTotals,
+  members: z.array(zProjectPortfolioUtilizationMemberRow),
+  truncated: z.boolean(),
+});
+export type ProjectPortfolioUtilizationResult = z.infer<typeof zProjectPortfolioUtilizationResult>;

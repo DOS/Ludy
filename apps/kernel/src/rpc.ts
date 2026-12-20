@@ -11950,6 +11950,8 @@ export function createRpcHandler(
     projects: {
       list: os.projects.list.handler(projectsQuery('projects.project.list')),
       portfolioOverview: os.projects.portfolioOverview.handler(projectsQuery('projects.portfolio.overview')),
+      portfolioProfitability: os.projects.portfolioProfitability.handler(projectsQuery('projects.portfolio.profitability')),
+      portfolioUtilization: os.projects.portfolioUtilization.handler(projectsQuery('projects.portfolio.utilization')),
       portfolioExecutiveBrief: os.projects.portfolioExecutiveBrief.handler(({ context, input }) =>
         inProjects(context, async (orgId, actor) => {
           const source = await runtime.query<ProjectPortfolioExecutiveBriefInputs>(

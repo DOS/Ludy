@@ -49,6 +49,7 @@ import {
   type ProjectCashGapBriefInputs,
   type ProjectPortfolioExecutiveBriefInputs,
 } from './portfolio.ts';
+import { projectPortfolioProfitabilityQueries } from './profitability.ts';
 import {
   projectsOkrLinkedProjects,
   projectsOkrRiskBriefInputs,
@@ -1095,6 +1096,7 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   projectsCashGapBriefInputs,
   projectsPortfolioExecutiveBriefInputs,
   projectsPortfolioOverview,
+  ...projectPortfolioProfitabilityQueries,
   projectWeeklyStatusSource,
   tasksFromNoteStatus,
   tasksFromNoteSeats,
