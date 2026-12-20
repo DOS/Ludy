@@ -454,6 +454,10 @@ describe('which definitions an MCP grant can reach (#2975)', () => {
     'kernel.party.fill_contact_approved': 'ludy.engage.write',
     // #9795 (Step 0): proposal-only twin that sends one fixed approved WhatsApp Business outbound template notice (booking_confirmation, booking_reminder, order_confirmation, payment_receipt) within the monthly VND cap and proven PDPL consent; runs only from an approved proposal, as the approver.
     'crm.whatsapp.template_send_approved': 'ludy.engage.write',
+    // #10763 (Step 0): proposal-only twins for Uy and external AI agents to propose a new draft drip sequence (status = draft, ai_drafted = true, approved_content_hash = NULL) or an emergency pause of an active sequence or scheduled/sending campaign; runs only from an approved proposal, as the approver.
+    'email.sequence.create_approved': 'ludy.engage.write',
+    'email.sequence.pause_approved': 'ludy.engage.write',
+    'email.campaign.pause_approved': 'ludy.engage.write',
   };
   it('has only the proposal-only twins of the Engage commands (E4) as commands a grant reaches as a proposal, each R2, access proposal, under its scope', () => {
     const proposing = commands.filter((c) => (c as { mcp?: { mode?: string } }).mcp?.mode === 'proposal');
