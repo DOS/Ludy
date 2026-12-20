@@ -16,6 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { SessionState } from '../../auth/session.ts';
 import { createSharePort, type SharePort } from '../../platform/share.ts';
 import { clientFor, meetingsCache, session, t } from '../../runtime.ts';
 import {
@@ -89,6 +90,159 @@ type QueryReasonError = Error & {
   reason?: MeetingActionFailureReason;
   retryAfterSeconds?: number | null;
 };
+
+export interface OpenActionsQueryScope {
+  openActionsPrefix: readonly ['meetings', 'open-actions', string, string, string];
+  prepPrefix: readonly ['meetings', 'prep', string, string, string];
+  digestPrefix: readonly ['meetings', 'digest', string, string, string];
+  detailKey: (meetingId: string) => readonly ['meetings', 'detail', string, string, string, string];
+}
+
+export function isOpenActionsRevocationReason(
+  reason: MeetingActionFailureReason | undefined,
+): reason is 'module-disabled' | 'auth' {
+  return reason === 'module-disabled' || reason === 'auth';
+}
+
+/**
+ * Fail-closed user binding: rejects missing/blank userId or an unbound session (`boundUserId === null`).
+ */
+export function isOpenActionsBoundUser(boundUserId: string | null, userId: string | null): boolean {
+  return (
+    typeof userId === 'string' &&
+    userId.trim().length > 0 &&
+    typeof boundUserId === 'string' &&
+    boundUserId === userId
+  );
+}
+
+/**
+ * Fail-closed tenant-session binding check for OpenActionsView (#10526).
+ */
+export function isOpenActionsSessionBound(input: {
+  sessionState: SessionState;
+  boundUserId: string | null;
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+}): boolean {
+  return (
+    typeof input.serverUrl === 'string' &&
+    input.serverUrl.trim().length > 0 &&
+    typeof input.orgSlug === 'string' &&
+    input.orgSlug.trim().length > 0 &&
+    input.sessionState.status === 'active' &&
+    !input.sessionState.readOnly &&
+    input.sessionState.serverUrl === input.serverUrl &&
+    input.sessionState.orgSlug === input.orgSlug &&
+    isOpenActionsBoundUser(input.boundUserId, input.userId)
+  );
+}
+
+/**
+ * Gates OpenActions list fetches on active tab, non-viewer role, online mode, and bound tenant session.
+ */
+export function isOpenActionsQueryEnabled(input: {
+  isReadOnly: boolean;
+  isActiveTab: boolean;
+  role: OrgRole;
+  sessionBound: boolean;
+}): boolean {
+  return !input.isReadOnly && input.isActiveTab && input.role !== 'viewer' && input.sessionBound;
+}
+
+/**
+ * Fences `onKernelError` forwarding so late 401/403 responses from an unmounted view or superseded
+ * epoch/org/account cannot log out or poison the active session (#10526).
+ */
+export function shouldReportOpenActionsKernelError(input: {
+  mounted: boolean;
+  currentEpoch: number;
+  startEpoch: number;
+  currentScope?: string;
+  activeScope?: string;
+  sessionState: SessionState;
+  boundUserId: string | null;
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+}): boolean {
+  if (!input.mounted || input.currentEpoch !== input.startEpoch) {
+    return false;
+  }
+  if (
+    input.currentScope !== undefined &&
+    input.activeScope !== undefined &&
+    input.currentScope !== input.activeScope
+  ) {
+    return false;
+  }
+  return isOpenActionsSessionBound({
+    sessionState: input.sessionState,
+    boundUserId: input.boundUserId,
+    serverUrl: input.serverUrl,
+    orgSlug: input.orgSlug,
+    userId: input.userId,
+  });
+}
+
+/**
+ * Builds tenant-and-user-scoped React Query keys for row invalidation; returns null when unbound.
+ */
+export function buildOpenActionsQueryScope(input: {
+  serverUrl: string;
+  orgSlug: string;
+  userId: string | null;
+}): OpenActionsQueryScope | null {
+  if (
+    typeof input.serverUrl !== 'string' ||
+    input.serverUrl.trim().length === 0 ||
+    typeof input.orgSlug !== 'string' ||
+    input.orgSlug.trim().length === 0 ||
+    typeof input.userId !== 'string' ||
+    input.userId.trim().length === 0
+  ) {
+    return null;
+  }
+  const server = input.serverUrl;
+  const org = input.orgSlug;
+  const user = input.userId;
+  return {
+    openActionsPrefix: ['meetings', 'open-actions', server, org, user] as const,
+    prepPrefix: ['meetings', 'prep', server, org, user] as const,
+    digestPrefix: ['meetings', 'digest', server, org, user] as const,
+    detailKey: (meetingId: string) => ['meetings', 'detail', server, org, user, meetingId] as const,
+  };
+}
+
+/**
+ * Fences debounced search timer callbacks so a late timer after unmount, scope change, or cache epoch
+ * bump cannot overwrite `debouncedQuery` for a newer session (#10526).
+ */
+export function shouldCommitOpenActionsDebouncedQuery(input: {
+  mounted: boolean;
+  currentScope: string;
+  activeScope: string;
+  currentEpoch: number;
+  startEpoch: number;
+}): boolean {
+  return (
+    input.mounted &&
+    input.currentScope === input.activeScope &&
+    input.currentEpoch === input.startEpoch
+  );
+}
+
+export function shouldClearOpenFocusAnswerOnFailure(reason: MeetingActionFailureReason): boolean {
+  return (
+    reason === 'ai-budget' ||
+    reason === 'ai-stopped' ||
+    reason === 'open-focus-off' ||
+    reason === 'vy-not-allowed' ||
+    reason === 'module-disabled' ||
+    reason === 'auth'
+  );
+}
 
 function RowSeparator() {
   return <View style={{ height: 12 }} />;
@@ -447,32 +601,46 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const [focusAnswer, setFocusAnswer] = useState<OpenFocusAnswer | null>(null);
   const [focusError, setFocusError] = useState<string | null>(null);
   const [sharingChecklist, setSharingChecklist] = useState(false);
+  // Session state is not reactive: re-render on session updates so `sessionBound` and `actionsQuery.enabled`
+  // stay synchronized when user binding completes after initial mount or gets revoked (#10526).
+  const [, setSessionTick] = useState(0);
 
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const mountedRef = useRef(true);
   const actingItemRef = useRef<string | null>(null);
+  const actingSeqRef = useRef(0);
   const focusSeqRef = useRef(0);
+  const focusBusyRef = useRef(false);
   const shareSeqRef = useRef(0);
+  const sharingChecklistRef = useRef(false);
+  const dismissAlertOpenRef = useRef(false);
+  const dismissAlertSeqRef = useRef(0);
+  const refreshingRef = useRef(false);
+  const refreshSeqRef = useRef(0);
   const scopeRef = useRef(currentScope);
   const revokedErrRef = useRef<Error | null>(null);
   const debouncerRef = useRef(createMeetingSearchDebouncer(MEETING_SEARCH_DEBOUNCE_MS));
 
-  useEffect(() => {
-    mountedRef.current = true;
-    const debouncer = debouncerRef.current;
-    return () => {
-      mountedRef.current = false;
-      debouncer.cancel();
-    };
+  const resetFocusState = useCallback(() => {
+    focusSeqRef.current += 1;
+    focusBusyRef.current = false;
+    setFocusBusy(false);
+    setFocusAnswer(null);
+    setFocusError(null);
   }, []);
 
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  const wipeViewLocalState = useCallback(() => {
     debouncerRef.current.cancel();
+    actingSeqRef.current += 1;
     actingItemRef.current = null;
     focusSeqRef.current += 1;
+    focusBusyRef.current = false;
     shareSeqRef.current += 1;
-    revokedErrRef.current = null;
+    sharingChecklistRef.current = false;
+    dismissAlertSeqRef.current += 1;
+    dismissAlertOpenRef.current = false;
+    refreshSeqRef.current += 1;
+    refreshingRef.current = false;
     setOwnerScope('all');
     setOverdueOnly(false);
     setRawQuery('');
@@ -482,59 +650,108 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     setSelectedProjectId(null);
     setGroupBy('flat');
     setActingItem(null);
-    setAcceptedIds({});
-    setDismissedIds({});
-    setItemFeedback({});
+    setAcceptedIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setDismissedIds((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setItemFeedback((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setBannerNotice(null);
     setFocusBusy(false);
     setFocusAnswer(null);
     setFocusError(null);
     setSharingChecklist(false);
-  }, [currentScope]);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const debouncer = debouncerRef.current;
+    return () => {
+      mountedRef.current = false;
+      debouncer.cancel();
+      actingSeqRef.current += 1;
+      actingItemRef.current = null;
+      focusSeqRef.current += 1;
+      focusBusyRef.current = false;
+      shareSeqRef.current += 1;
+      sharingChecklistRef.current = false;
+      dismissAlertSeqRef.current += 1;
+      dismissAlertOpenRef.current = false;
+      refreshSeqRef.current += 1;
+      refreshingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    revokedErrRef.current = null;
+    wipeViewLocalState();
+  }, [currentScope, wipeViewLocalState]);
 
   useEffect(() => {
     return session.subscribe(() => {
-      const cur = session.state();
-      const bound = session.boundUserId();
-      const stillValid =
-        cur.status === 'active' &&
-        !cur.readOnly &&
-        cur.serverUrl === serverUrl &&
-        cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        focusSeqRef.current += 1;
-        setFocusBusy(false);
-        setFocusAnswer(null);
-        setFocusError(null);
+      if (!mountedRef.current) return;
+      setSessionTick((n) => n + 1);
+      const stillValid = isOpenActionsSessionBound({
+        sessionState: session.state(),
+        boundUserId: session.boundUserId(),
+        serverUrl,
+        orgSlug,
+        userId,
+      });
+      if (!stillValid) {
+        revokedErrRef.current = null;
+        wipeViewLocalState();
       }
     });
-  }, [serverUrl, orgSlug, userId]);
+  }, [serverUrl, orgSlug, userId, wipeViewLocalState]);
 
   // Clear stale on-demand focus picks whenever query filters change so picks never outlive their filter scope.
   useEffect(() => {
-    focusSeqRef.current += 1;
-    setFocusBusy(false);
-    setFocusAnswer(null);
-    setFocusError(null);
-  }, [ownerScope, overdueOnly, debouncedQuery, selectedPartyId, selectedDealId, selectedProjectId]);
+    resetFocusState();
+  }, [ownerScope, overdueOnly, debouncedQuery, selectedPartyId, selectedDealId, selectedProjectId, resetFocusState]);
+
+  function isActiveBoundSession(): boolean {
+    return isOpenActionsSessionBound({
+      sessionState: session.state(),
+      boundUserId: session.boundUserId(),
+      serverUrl,
+      orgSlug,
+      userId,
+    });
+  }
 
   function isSameTenantSessionEpoch(startEpoch: number): boolean {
-    const cur = session.state();
-    const bound = session.boundUserId();
-    return (
-      meetingsCache.epoch() === startEpoch &&
-      cur.status === 'active' &&
-      !cur.readOnly &&
-      cur.serverUrl === serverUrl &&
-      cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
-    );
+    return meetingsCache.epoch() === startEpoch && isActiveBoundSession();
   }
 
   function isSameTenantEpoch(activeScope: string, startEpoch: number): boolean {
     return mountedRef.current && scopeRef.current === activeScope && isSameTenantSessionEpoch(startEpoch);
   }
+
+  function reportFencedKernelError(activeScope: string, startEpoch: number, err: unknown): void {
+    if (
+      !shouldReportOpenActionsKernelError({
+        mounted: mountedRef.current,
+        currentEpoch: meetingsCache.epoch(),
+        startEpoch,
+        currentScope: scopeRef.current,
+        activeScope,
+        sessionState: session.state(),
+        boundUserId: session.boundUserId(),
+        serverUrl,
+        orgSlug,
+        userId,
+      })
+    ) {
+      return;
+    }
+    void session.reportKernelError(err);
+  }
+
+  function clearRevokedScopeCacheAndQueries(): void {
+    void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => undefined);
+    clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+  }
+
+  const sessionBound = isActiveBoundSession();
 
   const openActionsQueryKey = useMemo(
     () =>
@@ -576,11 +793,15 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadOpenActionItems(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
         },
         {
           role,
@@ -596,7 +817,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !isSameTenantEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
 
@@ -615,7 +836,12 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         .reduce((sum, page) => sum + page.result.rows.length, 0);
       return nextOpenActionsOffset(currentOffset, lastPage.result);
     },
-    enabled: !isReadOnly && isActiveTab && role !== 'viewer',
+    enabled: isOpenActionsQueryEnabled({
+      isReadOnly,
+      isActiveTab,
+      role,
+      sessionBound,
+    }),
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -623,10 +849,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
   useEffect(() => {
     const err = actionsQuery.error;
-    if (err && (err.reason === 'module-disabled' || err.reason === 'auth')) {
+    if (err && isOpenActionsRevocationReason(err.reason)) {
       if (revokedErrRef.current !== err) {
         revokedErrRef.current = err;
-        void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
+        wipeViewLocalState();
+        void Promise.resolve(meetingsCache.clearScope({ serverUrl, orgSlug, userId })).catch(() => undefined);
         clearRevokedMeetingsQueries(qc, {
           serverUrl,
           orgSlug,
@@ -637,7 +864,13 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     } else if (!err) {
       revokedErrRef.current = null;
     }
-  }, [actionsQuery.error, serverUrl, orgSlug, userId, qc, openActionsQueryKey, onScopeRevoked]);
+  }, [actionsQuery.error, serverUrl, orgSlug, userId, qc, openActionsQueryKey, onScopeRevoked, wipeViewLocalState]);
+
+  const errorReason = actionsQuery.isError ? (actionsQuery.error.reason ?? null) : null;
+  const isViewer = role === 'viewer' || errorReason === 'viewer';
+  const isModuleDisabled = errorReason === 'module-disabled';
+  const isForbidden = errorReason === 'auth';
+  const isOffline = isReadOnly || errorReason === 'offline';
 
   const firstPageResult = actionsQuery.data?.pages[0]?.result ?? null;
   const chartPositions = actionsQuery.data?.pages[0]?.chartPositions ?? [];
@@ -670,7 +903,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   const wordsCount = useMemo(() => countOpenActionsSearchWords(rawQuery), [rawQuery]);
 
   useEffect(() => {
-    if (role === 'viewer') {
+    if (role === 'viewer' || !sessionBound) {
       onAllCountChange?.(null);
       return;
     }
@@ -685,7 +918,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     if (firstPageResult) {
       onAllCountChange?.(firstPageResult.totalOpen);
     }
-  }, [role, hasQueryFilters, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
+  }, [role, sessionBound, hasQueryFilters, actionsQuery.isError, actionsQuery.error, firstPageResult, onAllCountChange]);
 
   function formatOutcomeError(outcome: { reason: MeetingActionFailureReason; retryAfterSeconds?: number | null }): string {
     return outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
@@ -694,21 +927,34 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   async function invalidateRowQueries(targetMeetingId: string) {
+    const queryScope = buildOpenActionsQueryScope({ serverUrl, orgSlug, userId });
+    if (!queryScope) return;
     await Promise.all([
-      qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: queryScope.openActionsPrefix }),
       qc.invalidateQueries({
-        queryKey: ['meetings', 'detail', serverUrl, orgSlug, userId ?? '', targetMeetingId],
+        queryKey: queryScope.detailKey(targetMeetingId),
         exact: true,
       }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'prep', serverUrl, orgSlug] }),
-      qc.invalidateQueries({ queryKey: ['meetings', 'digest', serverUrl, orgSlug] }),
+      qc.invalidateQueries({ queryKey: queryScope.prepPrefix }),
+      qc.invalidateQueries({ queryKey: queryScope.digestPrefix }),
     ]);
   }
 
   async function handleAcceptRow(row: OpenActionItemRow, positionId: string | null) {
-    if (!mountedRef.current || actingItemRef.current !== null || isReadOnly || role === 'viewer') return;
+    if (
+      !mountedRef.current ||
+      actingItemRef.current !== null ||
+      isReadOnly ||
+      isModuleDisabled ||
+      isForbidden ||
+      role === 'viewer'
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++actingSeqRef.current;
     actingItemRef.current = row.id;
     setActingItem({ id: row.id, mode: 'accept' });
     setBannerNotice(null);
@@ -723,7 +969,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
         },
         {
           row,
@@ -733,11 +979,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!isSameTenantSessionEpoch(startEpoch)) {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
+        if (isOpenActionsRevocationReason(outcome.reason)) {
+          wipeViewLocalState();
+          clearRevokedScopeCacheAndQueries();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
         if (isSameTenantEpoch(activeScope, startEpoch)) {
           setItemFeedback((prev) => ({
             ...prev,
@@ -749,16 +1001,16 @@ export function OpenActionsView(props: OpenActionsViewProps) {
           outcome.reason === 'already-dismissed' ||
           outcome.reason === 'stale'
         ) {
-          await qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] });
+          const queryScope = buildOpenActionsQueryScope({ serverUrl, orgSlug, userId });
+          if (queryScope) {
+            await qc.invalidateQueries({ queryKey: queryScope.openActionsPrefix });
+          }
         }
         return;
       }
 
       if (isSameTenantEpoch(activeScope, startEpoch)) {
-        focusSeqRef.current += 1;
-        setFocusBusy(false);
-        setFocusAnswer(null);
-        setFocusError(null);
+        resetFocusState();
         setAcceptedIds((prev) => ({ ...prev, [row.id]: true }));
         setItemFeedback((prev) => ({
           ...prev,
@@ -783,7 +1035,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
 
       await invalidateRowQueries(row.meetingId);
     } finally {
-      if (actingItemRef.current === row.id) {
+      if (actingSeqRef.current === seq && actingItemRef.current === row.id) {
         actingItemRef.current = null;
         if (mountedRef.current && scopeRef.current === activeScope) {
           setActingItem(null);
@@ -793,11 +1045,20 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   async function handleExecuteDismiss(row: OpenActionItemRow) {
-    if (!mountedRef.current || actingItemRef.current !== null || isReadOnly || !canDismissOpenAction(row, role)) {
+    if (
+      !mountedRef.current ||
+      actingItemRef.current !== null ||
+      isReadOnly ||
+      isModuleDisabled ||
+      isForbidden ||
+      !canDismissOpenAction(row, role)
+    ) {
       return;
     }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
+    const seq = ++actingSeqRef.current;
     actingItemRef.current = row.id;
     setActingItem({ id: row.id, mode: 'dismiss' });
     setBannerNotice(null);
@@ -812,7 +1073,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
         },
         {
           row,
@@ -821,11 +1082,17 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!isSameTenantSessionEpoch(startEpoch)) {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
+        if (isOpenActionsRevocationReason(outcome.reason)) {
+          wipeViewLocalState();
+          clearRevokedScopeCacheAndQueries();
+          onScopeRevoked?.(outcome.reason);
+          return;
+        }
         if (isSameTenantEpoch(activeScope, startEpoch)) {
           setItemFeedback((prev) => ({
             ...prev,
@@ -837,23 +1104,23 @@ export function OpenActionsView(props: OpenActionsViewProps) {
           outcome.reason === 'already-accepted' ||
           outcome.reason === 'stale'
         ) {
-          await qc.invalidateQueries({ queryKey: ['meetings', 'open-actions', serverUrl, orgSlug] });
+          const queryScope = buildOpenActionsQueryScope({ serverUrl, orgSlug, userId });
+          if (queryScope) {
+            await qc.invalidateQueries({ queryKey: queryScope.openActionsPrefix });
+          }
         }
         return;
       }
 
       if (isSameTenantEpoch(activeScope, startEpoch)) {
-        focusSeqRef.current += 1;
-        setFocusBusy(false);
-        setFocusAnswer(null);
-        setFocusError(null);
+        resetFocusState();
         setDismissedIds((prev) => ({ ...prev, [row.id]: true }));
         setBannerNotice({ tone: 'info', text: t('meetings.openActions.dismissedSuccess') });
       }
 
       await invalidateRowQueries(row.meetingId);
     } finally {
-      if (actingItemRef.current === row.id) {
+      if (actingSeqRef.current === seq && actingItemRef.current === row.id) {
         actingItemRef.current = null;
         if (mountedRef.current && scopeRef.current === activeScope) {
           setActingItem(null);
@@ -863,32 +1130,68 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   function handleConfirmDismiss(row: OpenActionItemRow) {
-    if (!mountedRef.current || isReadOnly || !canDismissOpenAction(row, role) || actingItemRef.current !== null) return;
+    if (
+      !mountedRef.current ||
+      isReadOnly ||
+      isModuleDisabled ||
+      isForbidden ||
+      !canDismissOpenAction(row, role) ||
+      actingItemRef.current !== null ||
+      dismissAlertOpenRef.current
+    ) {
+      return;
+    }
     const targetScope = scopeRef.current;
     const startEpoch = meetingsCache.epoch();
-    Alert.alert(
-      t('meetings.openActions.dismissConfirmTitle'),
-      t('meetings.openActions.dismissConfirmBody', { title: row.title }),
-      [
-        { text: t('meetings.openActions.dismissCancel'), style: 'cancel' },
+    if (!isSameTenantSessionEpoch(startEpoch)) return;
+    dismissAlertOpenRef.current = true;
+    const alertSeq = ++dismissAlertSeqRef.current;
+    let handled = false;
+    const releaseAlertGuard = () => {
+      if (dismissAlertSeqRef.current === alertSeq) {
+        dismissAlertOpenRef.current = false;
+      }
+    };
+    try {
+      Alert.alert(
+        t('meetings.openActions.dismissConfirmTitle'),
+        t('meetings.openActions.dismissConfirmBody', { title: row.title }),
+        [
+          {
+            text: t('meetings.openActions.dismissCancel'),
+            style: 'cancel',
+            onPress: () => {
+              handled = true;
+              releaseAlertGuard();
+            },
+          },
+          {
+            text: t('meetings.openActions.dismissConfirmAction'),
+            style: 'destructive',
+            onPress: () => {
+              if (handled) return;
+              handled = true;
+              const stillCurrentAlert = dismissAlertSeqRef.current === alertSeq;
+              releaseAlertGuard();
+              if (!stillCurrentAlert || !isSameTenantEpoch(targetScope, startEpoch)) {
+                return;
+              }
+              void handleExecuteDismiss(row);
+            },
+          },
+        ],
         {
-          text: t('meetings.openActions.dismissConfirmAction'),
-          onPress: () => {
-            if (!mountedRef.current || scopeRef.current !== targetScope || meetingsCache.epoch() !== startEpoch) {
-              return;
-            }
-            void handleExecuteDismiss(row);
+          cancelable: true,
+          onDismiss: () => {
+            handled = true;
+            releaseAlertGuard();
           },
         },
-      ],
-    );
+      );
+    } catch {
+      releaseAlertGuard();
+    }
   }
-
-  const errorReason = actionsQuery.isError ? (actionsQuery.error.reason ?? null) : null;
-  const isViewer = role === 'viewer' || errorReason === 'viewer';
-  const isModuleDisabled = errorReason === 'module-disabled';
-  const isForbidden = errorReason === 'auth';
-  const isOffline = isReadOnly || errorReason === 'offline';
 
   const mergedRows = useMemo(
     () =>
@@ -901,7 +1204,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     () => mergedRows.filter((row) => !dismissedIds[row.id]),
     [mergedRows, dismissedIds],
   );
-  const blockedList = isViewer || isModuleDisabled || isForbidden || isOffline;
+  const blockedList = isViewer || isModuleDisabled || isForbidden || isOffline || !sessionBound;
 
   const unassignedGroupLabel = t('meetings.openActions.unassignedGroupLabel');
   const listEntries = useMemo<OpenActionsListEntry[]>(
@@ -913,8 +1216,21 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   );
 
   const handleQueryChange = useCallback((next: string) => {
+    const activeScope = scopeRef.current;
+    const startEpoch = meetingsCache.epoch();
     setRawQuery(next);
     debouncerRef.current.schedule(next, (value) => {
+      if (
+        !shouldCommitOpenActionsDebouncedQuery({
+          mounted: mountedRef.current,
+          currentScope: scopeRef.current,
+          activeScope,
+          currentEpoch: meetingsCache.epoch(),
+          startEpoch,
+        })
+      ) {
+        return;
+      }
       setDebouncedQuery(normalizeOpenActionsSearchQuery(value));
     });
   }, []);
@@ -936,11 +1252,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     setSelectedProjectId(null);
     setGroupBy('flat');
     setBannerNotice(null);
-    focusSeqRef.current += 1;
-    setFocusBusy(false);
-    setFocusAnswer(null);
-    setFocusError(null);
-  }, []);
+    resetFocusState();
+  }, [resetFocusState]);
 
   function handleChangeScope(nextScope: OpenActionOwnerScope) {
     if (ownerScope === nextScope) return;
@@ -949,17 +1262,56 @@ export function OpenActionsView(props: OpenActionsViewProps) {
   }
 
   function handleRefresh() {
-    if (isViewer || isReadOnly) return;
+    if (
+      !mountedRef.current ||
+      isViewer ||
+      isReadOnly ||
+      isModuleDisabled ||
+      isForbidden ||
+      !isActiveBoundSession() ||
+      actionsQuery.isFetching ||
+      refreshingRef.current
+    ) {
+      return;
+    }
+    const seq = ++refreshSeqRef.current;
+    refreshingRef.current = true;
     setBannerNotice(null);
-    void actionsQuery.refetch();
+    try {
+      void Promise.resolve(actionsQuery.refetch())
+        .catch(() => undefined)
+        .finally(() => {
+          if (refreshSeqRef.current === seq) {
+            refreshingRef.current = false;
+          }
+        });
+    } catch {
+      if (refreshSeqRef.current === seq) {
+        refreshingRef.current = false;
+      }
+    }
   }
 
   async function handleRunOpenFocus() {
-    if (!mountedRef.current || isOffline || isViewer || focusBusy) return;
+    if (
+      !mountedRef.current ||
+      isOffline ||
+      isViewer ||
+      isModuleDisabled ||
+      isForbidden ||
+      actingItemRef.current !== null ||
+      focusBusyRef.current ||
+      focusBusy
+    ) {
+      return;
+    }
     const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
+    if (!isSameTenantEpoch(activeScope, startEpoch)) return;
     const seq = ++focusSeqRef.current;
+    focusBusyRef.current = true;
     setFocusBusy(true);
+    setFocusAnswer(null);
     setFocusError(null);
 
     try {
@@ -967,7 +1319,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         {
           client,
           isOffline,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: (err) => reportFencedKernelError(activeScope, startEpoch, err),
         },
         {
           role,
@@ -980,22 +1332,21 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         },
       );
 
-      if (!isSameTenantSessionEpoch(startEpoch)) {
+      if (!isSameTenantEpoch(activeScope, startEpoch)) {
         return;
       }
 
       if (!outcome.ok) {
-        if (outcome.reason === 'module-disabled' || outcome.reason === 'auth') {
-          if (isSameTenantEpoch(activeScope, startEpoch)) {
-            setFocusAnswer(null);
-            setFocusError(null);
-          }
-          void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
-          clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
+        if (isOpenActionsRevocationReason(outcome.reason)) {
+          wipeViewLocalState();
+          clearRevokedScopeCacheAndQueries();
           onScopeRevoked?.(outcome.reason);
           return;
         }
         if (isSameTenantEpoch(activeScope, startEpoch) && focusSeqRef.current === seq) {
+          if (shouldClearOpenFocusAnswerOnFailure(outcome.reason)) {
+            setFocusAnswer(null);
+          }
           setFocusError(
             outcome.reason === 'rate-limited' && outcome.retryAfterSeconds
               ? t('meetings.detail.error.rateLimitedWait', { seconds: String(outcome.retryAfterSeconds) })
@@ -1016,14 +1367,27 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         setFocusAnswer(outcome.value);
       }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && focusSeqRef.current === seq) {
-        setFocusBusy(false);
+      if (focusSeqRef.current === seq) {
+        focusBusyRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setFocusBusy(false);
+        }
       }
     }
   }
 
   async function handleShareChecklist() {
-    if (!mountedRef.current || sharingChecklist || blockedList || visibleRows.length === 0) return;
+    if (
+      !mountedRef.current ||
+      sharingChecklistRef.current ||
+      sharingChecklist ||
+      blockedList ||
+      visibleRows.length === 0
+    ) {
+      return;
+    }
+    const startEpoch = meetingsCache.epoch();
+    if (!isSameTenantSessionEpoch(startEpoch)) return;
     const text = formatOpenActionsChecklistForShare({
       rows: visibleRows,
       groupBy,
@@ -1031,9 +1395,9 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     });
     if (!text) return;
 
-    const startEpoch = meetingsCache.epoch();
     const activeScope = currentScope;
     const seq = ++shareSeqRef.current;
+    sharingChecklistRef.current = true;
     setSharingChecklist(true);
     setBannerNotice(null);
 
@@ -1053,9 +1417,16 @@ export function OpenActionsView(props: OpenActionsViewProps) {
       } else if (outcome === 'unavailable') {
         setBannerNotice({ tone: 'danger', text: t('meetings.openActions.shareUnavailable') });
       }
+    } catch {
+      if (isSameTenantEpoch(activeScope, startEpoch) && shareSeqRef.current === seq) {
+        setBannerNotice({ tone: 'danger', text: t('meetings.openActions.shareUnavailable') });
+      }
     } finally {
-      if (mountedRef.current && scopeRef.current === activeScope && shareSeqRef.current === seq) {
-        setSharingChecklist(false);
+      if (shareSeqRef.current === seq) {
+        sharingChecklistRef.current = false;
+        if (mountedRef.current && scopeRef.current === activeScope) {
+          setSharingChecklist(false);
+        }
       }
     }
   }
@@ -1256,6 +1627,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                     <SecondaryButton
                       label={t('meetings.refresh')}
                       busy={actionsQuery.isFetching && !actionsQuery.isPending}
+                      disabled={actionsQuery.isFetching}
                       onPress={handleRefresh}
                     />
                   ) : null}
@@ -1307,7 +1679,7 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                   />
                 ) : null}
 
-                {firstPageResult && !isOffline && !actionsQuery.isError ? (
+                {firstPageResult && !blockedList && !actionsQuery.isError ? (
                   <View style={styles.actionsRow}>
                     <Badge
                       label={t('meetings.openActions.totalCount', { count: String(firstPageResult.totalOpen) })}
@@ -1385,7 +1757,11 @@ export function OpenActionsView(props: OpenActionsViewProps) {
                     : t('meetings.openActions.loadMore')
                 }
                 busy={actionsQuery.isFetchingNextPage}
-                onPress={() => void actionsQuery.fetchNextPage()}
+                disabled={actionsQuery.isFetchingNextPage}
+                onPress={() => {
+                  if (actionsQuery.isFetchingNextPage || !isActiveBoundSession()) return;
+                  void actionsQuery.fetchNextPage();
+                }}
               />
             </View>
           ) : undefined
