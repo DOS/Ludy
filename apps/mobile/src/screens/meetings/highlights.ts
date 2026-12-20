@@ -49,6 +49,104 @@ export interface MeetingHighlightRemoved {
   highlightId: string;
 }
 
+function isAllowedHighlightRole(role: unknown): boolean {
+  return role === 'owner' || role === 'admin' || role === 'member';
+}
+
+function normalizeUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const canonical = value.trim().toLowerCase();
+  return isValidUuid(canonical) ? canonical : null;
+}
+
+function isWhitespaceControl(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0b ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x85 ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+function isStrippedInvisibleOrControl(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x00ad ||
+    code === 0x034f ||
+    code === 0x061c ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    (code >= 0x180b && code <= 0x180e) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2060 && code <= 0x206f) ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
+    code === 0xfeff ||
+    code === 0xffa0 ||
+    (code >= 0xfff9 && code <= 0xfffb)
+  );
+}
+
+function isStrippedSurrogatePair(high: number, low: number): boolean {
+  // Unicode Tags (U+E0000..U+E007F), Variation Selectors Supplement (U+E0100..U+E01EF),
+  // Musical Symbol format controls (U+1D173..U+1D17A), and Shorthand format controls (U+1BCA0..U+1BCA3).
+  if (high === 0xdb40) {
+    return (low >= 0xdc00 && low <= 0xdc7f) || (low >= 0xdd00 && low <= 0xddef);
+  }
+  if (high === 0xd834) {
+    return low >= 0xdd73 && low <= 0xdd7a;
+  }
+  return high === 0xd82f && low >= 0xdca0 && low <= 0xdca3;
+}
+
+/**
+ * Strips lone UTF-16 surrogates, Unicode tags, bidi/invisible/format chars, and C0/C1 controls
+ * using a Hermes-safe UTF-16 code-unit loop (no lookbehind regexes), then NFC-normalizes and
+ * collapses all whitespace/newlines into single spaces.
+ */
+function sanitizeInlineText(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (!isStrippedSurrogatePair(code, next)) {
+            out += value.slice(i, i + 2);
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isWhitespaceControl(code)) {
+      out += ' ';
+      continue;
+    }
+    if (isStrippedInvisibleOrControl(code)) {
+      continue;
+    }
+    out += value.charAt(i);
+  }
+  return out
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .normalize('NFC')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
 /** True when `value` is a valid highlight anchor second (integer in [0, HIGHLIGHT_SECOND_MAX]). */
 export function isValidHighlightSecond(value: unknown): value is number {
   return (
@@ -59,28 +157,49 @@ export function isValidHighlightSecond(value: unknown): value is number {
   );
 }
 
-/** The whole second a line is marked at, clamped to >= 0 for invalid values. */
+/** The whole second a line is marked at, clamped to [0, HIGHLIGHT_SECOND_MAX] (0 for non-finite/negative). */
 export function secondOf(startSeconds: number): number {
-  if (typeof startSeconds !== 'number' || !Number.isFinite(startSeconds) || startSeconds < 0) {
+  if (typeof startSeconds !== 'number' || !Number.isFinite(startSeconds) || startSeconds <= 0) {
     return 0;
   }
-  return Math.floor(startSeconds);
+  return Math.min(HIGHLIGHT_SECOND_MAX, Math.floor(startSeconds));
 }
 
-/** Ordered whole-second range between two line start seconds. */
+/** Ordered whole-second range between two line start seconds, bounded to [0, HIGHLIGHT_SECOND_MAX]. */
 export function rangeBetween(a: number, b: number): HighlightRange {
   const x = secondOf(a);
   const y = secondOf(b);
   return { startSeconds: Math.min(x, y), endSeconds: Math.max(x, y) };
 }
 
-/** True when a line starting at `startSeconds` falls inside `range` (both ends inclusive). */
+/** True when a line starting at `startSeconds` falls inside a valid bounded `range` (both ends inclusive). */
 export function covers(range: HighlightRange, startSeconds: number): boolean {
+  if (!range || typeof range !== 'object') {
+    return false;
+  }
+  if (
+    typeof range.startSeconds !== 'number' ||
+    !Number.isFinite(range.startSeconds) ||
+    range.startSeconds < 0 ||
+    range.startSeconds > HIGHLIGHT_SECOND_MAX ||
+    typeof range.endSeconds !== 'number' ||
+    !Number.isFinite(range.endSeconds) ||
+    range.endSeconds < 0 ||
+    range.endSeconds > HIGHLIGHT_SECOND_MAX ||
+    range.startSeconds > range.endSeconds
+  ) {
+    return false;
+  }
   if (typeof startSeconds !== 'number' || !Number.isFinite(startSeconds) || startSeconds < 0) {
     return false;
   }
   const second = Math.floor(startSeconds);
-  return second >= range.startSeconds && second <= range.endSeconds;
+  if (second > HIGHLIGHT_SECOND_MAX) {
+    return false;
+  }
+  const rangeStart = Math.floor(range.startSeconds);
+  const rangeEnd = Math.floor(range.endSeconds);
+  return second >= rangeStart && second <= rangeEnd;
 }
 
 /** Lines of the transcript covered by `range`, ordered by `startSeconds` ascending. */
@@ -88,8 +207,15 @@ export function linesOf<T extends { startSeconds: number }>(
   range: HighlightRange,
   lines: readonly T[],
 ): T[] {
+  if (!Array.isArray(lines)) return [];
   return lines
-    .filter((l) => Boolean(l) && typeof l.startSeconds === 'number' && covers(range, l.startSeconds))
+    .filter(
+      (l) =>
+        Boolean(l) &&
+        typeof l === 'object' &&
+        typeof l.startSeconds === 'number' &&
+        covers(range, l.startSeconds),
+    )
     .sort((a, b) => a.startSeconds - b.startSeconds);
 }
 
@@ -98,40 +224,75 @@ export function ownSingleAt<T extends HighlightRange & { mine: boolean }>(
   highlights: readonly T[],
   startSeconds: number,
 ): T | undefined {
+  if (!Array.isArray(highlights)) return undefined;
   if (typeof startSeconds !== 'number' || !Number.isFinite(startSeconds) || startSeconds < 0) {
     return undefined;
   }
-  const second = Math.floor(startSeconds);
-  return highlights.find((h) => h.mine && h.startSeconds === second && h.endSeconds === second);
+  const second = startSeconds === 0 ? 0 : Math.floor(startSeconds);
+  if (second > HIGHLIGHT_SECOND_MAX) return undefined;
+  return highlights.find(
+    (h) =>
+      Boolean(h) &&
+      typeof h === 'object' &&
+      h.mine === true &&
+      isValidHighlightSecond(h.startSeconds) &&
+      isValidHighlightSecond(h.endSeconds) &&
+      h.startSeconds === second &&
+      h.endSeconds === second,
+  );
 }
 
 /** Formats a highlight anchor as "mm:ss" (single second) or "mm:ss - mm:ss" (range), using hh:mm:ss from 1 hour. */
 export function formatHighlightRangeLabel(range: HighlightRange): string {
-  const start = formatQuoteTimestamp(range.startSeconds);
-  if (range.endSeconds > range.startSeconds) {
-    return `${start} - ${formatQuoteTimestamp(range.endSeconds)}`;
+  if (!range || typeof range !== 'object') {
+    return formatQuoteTimestamp(0);
+  }
+  const startFinite = typeof range.startSeconds === 'number' && Number.isFinite(range.startSeconds);
+  const endFinite = typeof range.endSeconds === 'number' && Number.isFinite(range.endSeconds);
+  if (!startFinite && !endFinite) {
+    return formatQuoteTimestamp(0);
+  }
+  if (!startFinite) {
+    return formatQuoteTimestamp(secondOf(range.endSeconds));
+  }
+  if (!endFinite) {
+    return formatQuoteTimestamp(secondOf(range.startSeconds));
+  }
+  const a = secondOf(range.startSeconds);
+  const b = secondOf(range.endSeconds);
+  const startSec = Math.min(a, b);
+  const endSec = Math.max(a, b);
+  const start = formatQuoteTimestamp(startSec);
+  if (endSec > startSec) {
+    return `${start} - ${formatQuoteTimestamp(endSec)}`;
   }
   return start;
 }
 
-/** Formats covered highlight lines as plain text "[mm:ss] Speaker: text", one line per segment. */
+/** Formats covered highlight lines as safe plain text "[mm:ss] Speaker: text", one line per non-empty segment. */
 export function copyHighlightText(
   lines: readonly HighlightedLine[],
   clock: (seconds: number) => string = formatQuoteTimestamp,
 ): string {
-  return lines
-    .map((l) => {
-      const time = clock(l.startSeconds);
-      const speaker = typeof l.speakerLabel === 'string' ? l.speakerLabel.trim() : '';
-      const text = typeof l.text === 'string' ? l.text.trim() : '';
-      return speaker !== '' ? `[${time}] ${speaker}: ${text}` : `[${time}] ${text}`;
-    })
-    .join('\n');
+  if (!Array.isArray(lines)) return '';
+  const formatClock = typeof clock === 'function' ? clock : formatQuoteTimestamp;
+  const rows: string[] = [];
+  for (const line of lines) {
+    if (!line || typeof line !== 'object') continue;
+    const text = sanitizeInlineText(line.text);
+    if (text === '') continue;
+    const speaker = sanitizeInlineText(line.speakerLabel);
+    const sec = secondOf(line.startSeconds);
+    const time = sanitizeInlineText(formatClock(sec)) || formatQuoteTimestamp(sec);
+    rows.push(speaker !== '' ? `[${time}] ${speaker}: ${text}` : `[${time}] ${text}`);
+  }
+  return rows.join('\n');
 }
 
-/** Matches kernel `ROLES` (`['owner', 'admin', 'member']`): viewers cannot read or mutate highlights. */
+/** Matches kernel `ROLES` (`['owner', 'admin', 'member']`): fail-closed for viewers and unknown/missing roles. */
 export function canViewMeetingHighlights(input: { role: OrgRole }): boolean {
-  return input.role !== 'viewer';
+  if (!input || typeof input !== 'object') return false;
+  return isAllowedHighlightRole(input.role);
 }
 
 /**
@@ -145,7 +306,10 @@ export function canMarkTranscriptLine(input: {
   isReadOnly: boolean;
   accessRevoked?: boolean;
 }): boolean {
-  if (input.role === 'viewer' || input.isReadOnly || input.accessRevoked) return false;
+  if (!input || typeof input !== 'object') return false;
+  if (!isAllowedHighlightRole(input.role)) return false;
+  if (input.isReadOnly !== false) return false;
+  if (input.accessRevoked !== undefined && input.accessRevoked !== false) return false;
   if (input.segmentStage !== 'published') return false;
   if (typeof input.startSeconds !== 'number' || !Number.isFinite(input.startSeconds) || input.startSeconds < 0) {
     return false;
@@ -153,22 +317,39 @@ export function canMarkTranscriptLine(input: {
   return Math.floor(input.startSeconds) <= HIGHLIGHT_SECOND_MAX;
 }
 
-/** Matches kernel `highlightRemove`: author may remove own mark, recorder may remove any mark; viewers never. */
+/** Matches kernel `highlightRemove`: author may remove own mark, recorder may remove any mark; viewers/revoked never. */
 export function canRemoveMeetingHighlight(input: {
   role: OrgRole;
   isRecorder: boolean;
   mine: boolean;
   isReadOnly?: boolean;
+  accessRevoked?: boolean;
 }): boolean {
-  if (input.role === 'viewer' || input.isReadOnly) return false;
-  return input.mine || input.isRecorder;
+  if (!input || typeof input !== 'object') return false;
+  if (!isAllowedHighlightRole(input.role)) return false;
+  if (input.isReadOnly !== undefined && input.isReadOnly !== false) return false;
+  if (input.accessRevoked !== undefined && input.accessRevoked !== false) return false;
+  return input.mine === true || input.isRecorder === true;
 }
 
-/** Counts how many highlights in the list belong to the current member (for 50/member cap feedback). */
-export function countOwnHighlights(highlights: readonly Pick<MeetingHighlight, 'mine'>[]): number {
+/** Counts distinct highlights in the list belonging to the current member (for 50/member cap feedback). */
+export function countOwnHighlights(
+  highlights: readonly (Pick<MeetingHighlight, 'mine'> & { id?: string })[],
+): number {
+  if (!Array.isArray(highlights)) return 0;
+  const seenIds = new Set<string>();
   let count = 0;
   for (const h of highlights) {
-    if (h?.mine) count += 1;
+    if (!h || typeof h !== 'object' || h.mine !== true) continue;
+    if (typeof h.id === 'string') {
+      const trimmed = h.id.trim();
+      if (trimmed !== '') {
+        const key = isValidUuid(trimmed) ? trimmed.toLowerCase() : trimmed;
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+      }
+    }
+    count += 1;
   }
   return count;
 }
@@ -185,7 +366,11 @@ export function buildHighlightAddPayload(input: {
   startSeconds: number;
   endSeconds: number;
 }): { ok: true; payload: HighlightAddPayload } | { ok: false; reason: 'invalid-input' } {
-  if (!isValidUuid(input.meetingId)) {
+  if (!input || typeof input !== 'object') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const meetingId = normalizeUuid(input.meetingId);
+  if (meetingId === null) {
     return { ok: false, reason: 'invalid-input' };
   }
   if (!isValidHighlightSecond(input.startSeconds) || !isValidHighlightSecond(input.endSeconds)) {
@@ -197,9 +382,9 @@ export function buildHighlightAddPayload(input: {
   return {
     ok: true,
     payload: {
-      meetingId: input.meetingId,
-      startSeconds: input.startSeconds,
-      endSeconds: input.endSeconds,
+      meetingId,
+      startSeconds: input.startSeconds === 0 ? 0 : input.startSeconds,
+      endSeconds: input.endSeconds === 0 ? 0 : input.endSeconds,
     },
   };
 }
@@ -214,14 +399,19 @@ export function buildHighlightRemovePayload(input: {
   meetingId: string;
   highlightId: string;
 }): { ok: true; payload: HighlightRemovePayload } | { ok: false; reason: 'invalid-input' } {
-  if (!isValidUuid(input.meetingId) || !isValidUuid(input.highlightId)) {
+  if (!input || typeof input !== 'object') {
+    return { ok: false, reason: 'invalid-input' };
+  }
+  const meetingId = normalizeUuid(input.meetingId);
+  const highlightId = normalizeUuid(input.highlightId);
+  if (meetingId === null || highlightId === null) {
     return { ok: false, reason: 'invalid-input' };
   }
   return {
     ok: true,
     payload: {
-      meetingId: input.meetingId,
-      highlightId: input.highlightId,
+      meetingId,
+      highlightId,
     },
   };
 }
