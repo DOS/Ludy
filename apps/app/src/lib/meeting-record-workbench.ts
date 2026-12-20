@@ -262,8 +262,14 @@ export function insertScratchpadQuickTag(
     typeof rawMax === 'number' && Number.isFinite(rawMax)
       ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(rawMax)))
       : NOTES_BODY_MAX;
-  const start = normalizeSelectionIndex(safeText, options.selectionStart, safeText.length);
-  const end = normalizeSelectionIndex(safeText, options.selectionEnd, start);
+  const hasFiniteStart = typeof options.selectionStart === 'number' && Number.isFinite(options.selectionStart);
+  const hasFiniteEnd = typeof options.selectionEnd === 'number' && Number.isFinite(options.selectionEnd);
+  const start = hasFiniteStart
+    ? normalizeSelectionIndex(safeText, options.selectionStart, safeText.length)
+    : hasFiniteEnd
+      ? normalizeSelectionIndex(safeText, options.selectionEnd, safeText.length)
+      : safeText.length;
+  const end = hasFiniteEnd ? normalizeSelectionIndex(safeText, options.selectionEnd, start) : start;
   const from = Math.min(start, end);
   const to = Math.max(start, end);
   const before = safeText.slice(0, from);
@@ -362,7 +368,7 @@ function lineMatchesTerms(text: string, cleanedQuery: string, terms: readonly st
 export function matchesLiveLineQuery(line: Pick<LiveLine, 'text'>, query: string): boolean {
   const cleaned = cleanInlineText(query);
   if (cleaned === '') return true;
-  return lineMatchesTerms(line.text, cleaned, parseSearchTerms(cleaned));
+  return lineMatchesTerms(line?.text ?? '', cleaned, parseSearchTerms(cleaned));
 }
 
 /** Client-side diacritic-insensitive filter over polled live transcript lines (always returns a fresh array). */
@@ -370,18 +376,21 @@ export function filterLiveTranscriptLines<T extends Pick<LiveLine, 'text'>>(
   lines: readonly T[],
   query: string,
 ): T[] {
+  if (!Array.isArray(lines)) return [];
   const cleaned = cleanInlineText(query);
   if (cleaned === '') return [...lines];
   const terms = parseSearchTerms(cleaned);
-  return lines.filter((line) => lineMatchesTerms(line.text, cleaned, terms));
+  return lines.filter((line) => lineMatchesTerms(line?.text ?? '', cleaned, terms));
 }
 
 /** Formats live transcript preview lines as sanitized plain text `[mm:ss] text` for 1-click copy. */
 export function formatLiveTranscriptPlainText(
   lines: readonly Pick<LiveLine, 'startSeconds' | 'text'>[],
 ): string {
+  if (!Array.isArray(lines)) return '';
   const out: string[] = [];
   for (const line of lines) {
+    if (!line) continue;
     const clean = cleanInlineText(line.text);
     if (clean === '') continue;
     out.push(`[${formatLiveClock(line.startSeconds)}] ${clean}`);
@@ -395,8 +404,9 @@ export function extractRunningVyNotes(
 ): RunningVyNotesSnapshot | null {
   if (!results) return null;
   const summary = results.draft?.summary ?? '';
-  const decisions = results.draft?.decisions ?? [];
-  const draftItems = results.items.filter((item) => item.stage === 'draft' && item.status !== 'dismissed');
+  const decisions = Array.isArray(results.draft?.decisions) ? results.draft.decisions : [];
+  const items = Array.isArray(results.items) ? results.items : [];
+  const draftItems = items.filter((item) => item.stage === 'draft' && item.status !== 'dismissed');
   const hasSummary = cleanMultilineText(summary) !== '';
   const hasDecisions = decisions.some((d) => cleanInlineText(d) !== '');
   const hasItems = draftItems.some((item) => cleanInlineText(item.title) !== '');
@@ -412,9 +422,11 @@ export function formatRunningVyNotesPlainText(
   if (!notes) return '';
   const safeLocale = normalizeLocale(locale);
   const summary = cleanMultilineText(notes.summary);
-  const decisions = notes.decisions.map(cleanInlineText).filter((d) => d !== '');
+  const decisions = (Array.isArray(notes.decisions) ? notes.decisions : [])
+    .map(cleanInlineText)
+    .filter((d) => d !== '');
   const duePrefix = safeLocale === 'en' ? 'Due' : 'Hạn';
-  const actionLines = (notes.items ?? [])
+  const actionLines = (Array.isArray(notes.items) ? notes.items : [])
     .filter((item) => item.stage === 'draft' && item.status !== 'dismissed')
     .flatMap((item) => {
       const title = cleanInlineText(item.title);

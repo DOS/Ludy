@@ -254,6 +254,21 @@ describe('meeting-record-workbench hardening (#10799)', () => {
         cursor: 12,
       });
 
+      // Symmetric guard: NaN selectionStart with finite selectionEnd collapses to selectionEnd without wiping trailing text.
+      expect(
+        insertScratchpadQuickTag('Ghi chú quan trọng', {
+          elapsedMs: 15_000,
+          tag: null,
+          locale: 'vi',
+          selectionStart: Number.NaN,
+          selectionEnd: 3,
+        }),
+      ).toEqual({
+        ok: true,
+        value: 'Ghi [00:15]  chú quan trọng',
+        cursor: 12,
+      });
+
       // Fractional and out-of-range indices floor and clamp cleanly.
       expect(
         insertScratchpadQuickTag('abc', {
