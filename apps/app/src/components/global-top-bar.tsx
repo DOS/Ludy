@@ -108,13 +108,13 @@ export function GlobalTopBar({
       data-testid="global-top-bar"
       className="hidden h-12 shrink-0 items-center justify-between gap-3 border-b bg-sidebar px-3 md:flex print:hidden"
     >
-      {/* Left slot: persistent Logo -> /overview + optional `[` secondary menu toggle */}
+      {/* Left slot: persistent Logo -> /vy + optional `[` secondary menu toggle */}
       <div className="flex shrink-0 items-center gap-1.5">
         <Tooltip>
           <TooltipTrigger
             render={
               <Link
-                to="/$slug/overview"
+                to="/$slug/vy"
                 params={{ slug }}
                 data-testid="topbar-home-link"
                 className="inline-flex h-8 items-center rounded-lg px-2 hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
@@ -122,9 +122,9 @@ export function GlobalTopBar({
             }
           >
             <Logo />
-            <span className="sr-only">, {t('overview')}</span>
+            <span className="sr-only">, {gmName}</span>
           </TooltipTrigger>
-          <TooltipContent>{t('overview')}</TooltipContent>
+          <TooltipContent>{gmName}</TooltipContent>
         </Tooltip>
         {hasSecondary && onToggleSecondary && (
           <Tooltip>

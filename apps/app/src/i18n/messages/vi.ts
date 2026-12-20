@@ -56218,10 +56218,41 @@ export const vi = {
   },
   vyWorkspace: {
     title: 'Không gian làm việc {name}',
-    activeStatus: '{name} (AI-Native Workspace) đang hoạt động.',
     today: 'Hôm nay',
+    briefCard: {
+      greeting: {
+        morning: 'Chào buổi sáng',
+        morningNamed: 'Chào buổi sáng, {name}',
+        afternoon: 'Chào buổi chiều',
+        afternoonNamed: 'Chào buổi chiều, {name}',
+        evening: 'Chào buổi tối',
+        eveningNamed: 'Chào buổi tối, {name}',
+      },
+      detailedDashboard: 'Bảng chi tiết',
+      collapse: 'Thu gọn tóm tắt hôm nay',
+      expand: 'Mở rộng tóm tắt hôm nay',
+      loading: 'Đang tải tóm tắt hôm nay',
+      day1Empty: 'Chưa có mục chờ xử lý hôm nay.',
+      day1GuideLink: 'Xem hướng dẫn bắt đầu',
+      day1TasksLink: 'Tạo việc đầu tiên',
+      clearTodayWithTasks: 'Hôm nay không có mục chờ xử lý mới. Bạn còn {count} việc đang mở.',
+      deterministicSummary: 'Hôm nay có {count} mục cần bạn xem và xử lý.',
+    },
     tasksRail: {
       title: 'Công việc & Hoạt động',
+      filterLabel: 'Lọc công việc và hoạt động',
+      tabs: {
+        all: 'Tất cả',
+        important: 'Quan trọng',
+        suggested: 'Gợi ý',
+        inProgress: 'Đang làm',
+      },
+      sections: {
+        important: 'Quan trọng',
+        inProgress: 'Đang làm',
+        suggested: 'Gợi ý',
+        tracking: 'Theo dõi',
+      },
       filters: {
         all: 'Tất cả',
         needsInput: 'Cần ý kiến',

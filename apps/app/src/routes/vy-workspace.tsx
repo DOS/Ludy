@@ -1,34 +1,49 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useTranslations } from 'use-intl';
-import { useCoworkerNames } from '../lib/coworker-names.ts';
-import { useState } from 'react';
+// Full-page Vy home workspace (/$slug/vy) with Claude-Duet layout (#10889):
+// calm collapsible Today Brief card + CoworkerChatPanel in main stream, upgraded Tasks rail on the right.
+// Core Today Brief and Tasks rail work 100% deterministically when AI is off or canUseVy === false.
+import { useCallback, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { PageHeader } from '../components/ui.tsx';
+import { useTranslations } from 'use-intl';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
+import { COWORKER_ROSTER, type TodayCoworkers, type TodayItem } from '@ludy/kernel-contract';
 import { orpc } from '../lib/api.ts';
 import { OPEN_TASK_STATUSES } from '../lib/agents.ts';
+import { useCoworkerNames } from '../lib/coworker-names.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
-
-import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
-import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
-import { CoworkerChatPanel, type CoworkerChatStarterPrompt } from '../components/coworker-chat-drawer.tsx';
+import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { useFormat } from '../i18n/provider.tsx';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { todayPath } from '../lib/today.ts';
 import { getVyDockSuggestions } from '../lib/vy-floating-dock.ts';
 import { HR_WATCH_ID_PREFIX, hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
+import {
+  buildVyRailItems,
+  safeTodayHref,
+  type VyRailFilter,
+  type VyRailItem,
+} from '../lib/vy-today.ts';
+import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
+import { VyTaskDetailDialog } from '../components/vy/vy-task-detail-dialog.tsx';
+import { VyTodayBriefCard } from '../components/vy/vy-today-brief-card.tsx';
+import { ScreenTitle } from '../components/ui.tsx';
+import { CoworkerChatPanel, type CoworkerChatStarterPrompt } from '../components/coworker-chat-drawer.tsx';
+
+const EMPTY_TODAY_ITEMS: readonly TodayItem[] = [];
 
 function mapTaskStatus(status: string): TaskStatus {
   if (status === 'in_review') return 'readyForReview';
   if (status === 'waiting') return 'tracking';
   if (status === 'todo') return 'needsInput';
   if (status === 'in_progress') return 'inProgress';
-  return 'all'; // Fallback
+  return 'all';
 }
 
 export function VyWorkspacePage() {
   const t = useTranslations('vyWorkspace');
+  const tToday = useTranslations('today');
+  const tTodayItems = useTranslations('today.items');
   const tDock = useTranslations('nav.vyDock');
   const coworkerNames = useCoworkerNames();
   const gmName = coworkerNames.gm;
@@ -36,34 +51,58 @@ export function VyWorkspacePage() {
   const tHr = useTranslations('vyWorkspace.hrWatches');
   const navigate = useNavigate();
   const f = useFormat();
+  const live = useStreamLive();
+  const every = pollEvery(live, 60_000, SAFETY_POLL_MS);
   const { slug } = useParams({ strict: false }) as { slug: string };
   const me = useQuery(orpc.me.get.queryOptions());
   const orgEntry = me.data?.orgs.find((o) => o.slug === slug);
   const orgId = orgEntry?.orgId ?? '';
   const roleHere = orgEntry?.role;
-  
+
   const { orgDetail, canUseVy } = useOrgPermissions(Boolean(orgId));
   const permissionsLoaded = orgDetail.isSuccess;
-  
-  const aiMeter = useQuery({ ...orpc.ai.meter.queryOptions({ input: {} }), enabled: Boolean(orgId) });
-  
-  const [filter, setFilter] = useState<TaskStatus>('all');
+
+  const aiMeter = useQuery({
+    ...orpc.ai.meter.queryOptions({ input: {} }),
+    enabled: Boolean(orgId),
+    refetchInterval: every,
+  });
+
+  const [filter, setFilter] = useState<VyRailFilter>('all');
   const [selectedTask, setSelectedTask] = useState<TaskItem | null>(null);
 
-  const tasksQuery = useQuery({
-    ...orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }),
-    refetchInterval: 60000,
+  // Strict cross-org state isolation when slug changes.
+  const [prevSlug, setPrevSlug] = useState(slug);
+  if (slug !== prevSlug) {
+    setPrevSlug(slug);
+    setFilter('all');
+    setSelectedTask(null);
+  }
+
+  const todayQuery = useQuery({
+    ...orpc.today.list.queryOptions(),
+    refetchInterval: every,
     enabled: Boolean(orgId),
   });
 
-  const realTasks: TaskItem[] = (tasksQuery.data ?? []).map(task => ({
-    id: task.id,
-    title: task.title,
-    status: mapTaskStatus(task.status),
-    timestamp: task.createdAt ? f.dateTime(task.createdAt) : t('today'),
-    sourceRecords: [],
-    planSteps: task.checklist ? task.checklist.map(c => c.text) : [],
-  }));
+  const tasksQuery = useQuery({
+    ...orpc.tasks.list.queryOptions({ input: { mine: true, status: [...OPEN_TASK_STATUSES] } }),
+    refetchInterval: every,
+    enabled: Boolean(orgId),
+  });
+
+  const realTasks: TaskItem[] = useMemo(
+    () =>
+      (tasksQuery.data ?? []).map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: mapTaskStatus(task.status),
+        timestamp: task.createdAt ? f.dateTime(task.createdAt) : t('today'),
+        sourceRecords: [],
+        planSteps: task.checklist ? task.checklist.map((c) => c.text) : [],
+      })),
+    [tasksQuery.data, f, t],
+  );
 
   // Ly's HR watches (#9729): deterministic, zero model calls, scoped by the server to owners, admins and L1 managers.
   useModulesVersion();
@@ -74,6 +113,8 @@ export function VyWorkspacePage() {
     modules = [];
   }
   const hrInstalled = modules.includes('hr');
+  const financeOn = modules.includes('finance');
+
   const starterPrompts: readonly CoworkerChatStarterPrompt[] = getVyDockSuggestions({
     pathname: `/${slug}/vy`,
     appId: null,
@@ -84,53 +125,100 @@ export function VyWorkspacePage() {
     label: tDock(item.labelKey as never),
     prompt: tDock(item.promptKey as never),
   }));
+
   const hrFeedQuery = useQuery({
     ...orpc.hr.today.actionFeed.queryOptions({ input: { windowDays: 30 } }),
     enabled: Boolean(orgId) && hrInstalled,
     refetchInterval: 5 * 60 * 1000,
     retry: false,
   });
-  const hrTasks: TaskItem[] =
-    hrInstalled && hrFeedQuery.data
-      ? hrWatchesToTasks(hrFeedQuery.data.items, {
-          ownerName: coworkerNames.finance,
-          title: (id) => tFeed(`items.${id}`),
-          count: (count) => tFeed('itemCount', { count }),
-          due: (date) => tHr('due', { date: f.date(date) }),
-          noDue: tHr('noDue'),
-          sourceType: tHr('sourceType'),
-          openStep: tHr('openStep'),
-        })
-      : [];
 
-  const allTasks = [...realTasks, ...hrTasks];
-  const filteredTasks = filter === 'all'
-    ? allTasks
-    : allTasks.filter(t => t.status === filter);
+  const hrTasks: TaskItem[] = useMemo(
+    () =>
+      hrInstalled && hrFeedQuery.data
+        ? hrWatchesToTasks(hrFeedQuery.data.items, {
+            ownerName: coworkerNames.finance,
+            title: (id) => tFeed(`items.${id}`),
+            count: (count) => tFeed('itemCount', { count }),
+            due: (date) => tHr('due', { date: f.date(date) }),
+            noDue: tHr('noDue'),
+            sourceType: tHr('sourceType'),
+            openStep: tHr('openStep'),
+          })
+        : [],
+    [hrInstalled, hrFeedQuery.data, coworkerNames.finance, tFeed, tHr, f],
+  );
 
-  // Strict cross-org state isolation
-  const [prevSlug, setPrevSlug] = useState(slug);
-  if (slug !== prevSlug) {
-    setPrevSlug(slug);
-    setFilter('all');
-    setSelectedTask(null);
-  }
+  const resolveTodayTitle = useCallback(
+    (item: TodayItem): string => {
+      const params = item.title.params ?? {};
+      const translate = tTodayItems as unknown as {
+        raw: (key: string) => unknown;
+        (key: string, values: Record<string, string | number>): string;
+      };
+      try {
+        if (typeof translate.raw(item.title.key) === 'string') {
+          const text = translate(item.title.key, params);
+          if (!text.endsWith(item.title.key)) return text;
+        }
+      } catch {
+        // Not a message of the catalog.
+      }
+      return tToday(`fallback.${item.kind}`);
+    },
+    [tToday, tTodayItems],
+  );
 
-  // Opens a rail item: an HR watch goes to its validated in-app HR screen in this org, anything else to its task.
+  const todayItems = todayQuery.data?.items ?? EMPTY_TODAY_ITEMS;
+  const coworkers: TodayCoworkers = useMemo(
+    () =>
+      todayQuery.data?.coworkers ?? {
+        gm: gmName || COWORKER_ROSTER.gm,
+        finance: coworkerNames.finance || COWORKER_ROSTER.finance,
+        sales: coworkerNames.sales || COWORKER_ROSTER.sales,
+        marketing: coworkerNames.marketing || COWORKER_ROSTER.marketing,
+      },
+    [todayQuery.data?.coworkers, gmName, coworkerNames.finance, coworkerNames.sales, coworkerNames.marketing],
+  );
+
+  const railItems = useMemo(
+    () =>
+      buildVyRailItems({
+        slug,
+        todayItems,
+        coworkers,
+        tasks: realTasks,
+        hrWatches: hrTasks,
+        resolveTodayTitle,
+        formatMoney: (amount, currency) => f.money(amount, currency),
+        formatDate: (iso) => f.date(iso),
+        formatDateTime: (iso) => f.dateTime(iso),
+        todayLabel: t('today'),
+        dueLabel: (when) => tToday('due', { when }),
+      }),
+    [slug, todayItems, coworkers, realTasks, hrTasks, resolveTodayTitle, f, t, tToday],
+  );
+
   const openTask = (id: string) => {
     const isHrWatch = id.startsWith(HR_WATCH_ID_PREFIX);
-    const hrTask = isHrWatch ? (hrTasks.find((task) => task.id === id) ?? (selectedTask?.id === id ? selectedTask : undefined)) : undefined;
+    const hrTask = isHrWatch
+      ? (hrTasks.find((task) => task.id === id) ?? (selectedTask?.id === id ? selectedTask : undefined))
+      : undefined;
     const hrHref = hrTask?.href ? safeHrHref(hrTask.href) : null;
     const go = () => {
       setSelectedTask(null);
-      // An HR watch never falls through to the task route, even when a refetch dropped it.
       if (isHrWatch) {
         if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
         return;
       }
       void navigate({ to: '/$slug/tasks/$id', params: { slug, id } });
     };
-    if (typeof window !== 'undefined' && typeof document !== 'undefined' && 'startViewTransition' in document && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (
+      typeof window !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      'startViewTransition' in document &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
       document.startViewTransition(() => {
         flushSync(go);
       });
@@ -139,36 +227,50 @@ export function VyWorkspacePage() {
     }
   };
 
-  // One click on an HR watch opens its HR screen (the rail already runs the view transition); other items open their detail.
-  const openRailItem = (task: TaskItem) => {
-    if (!task.id.startsWith(HR_WATCH_ID_PREFIX)) {
-      setSelectedTask(task);
+  // One click on a Today item or HR watch navigates to its validated in-app screen; user tasks open their detail dialog.
+  const openRailItem = (item: VyRailItem) => {
+    if (item.source === 'today' || item.source === 'hrWatch') {
+      if (item.href && safeTodayHref(item.href) !== null) {
+        void navigate({ href: item.href });
+      }
       return;
     }
-    const hrHref = task.href ? safeHrHref(task.href) : null;
-    if (hrHref !== null) void navigate({ href: todayPath(slug, hrHref) });
+    if (item.task) {
+      setSelectedTask(item.task);
+    }
   };
 
-  const handleApprove = openTask;
-  const handleStart = openTask;
+  const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
 
   return (
     <div
       data-testid="vy-workspace-page"
       className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden bg-background md:h-[calc(100dvh-3rem)] lg:flex-row"
     >
-      {/* Main chat / stream area */}
+      <ScreenTitle name={t('title', { name: gmName })} />
+      {/* Main Duet canvas: calm Today Brief card + CoworkerChatPanel */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="shrink-0 border-b border-border/80 px-4 pt-4 md:px-6">
+        <div className="shrink-0 px-4 pt-4 md:px-6">
           <div className="mx-auto w-full max-w-4xl">
-            <PageHeader
-              title={t('title', { name: gmName })}
-              subtitle={t('activeStatus', { name: gmName })}
+            <VyTodayBriefCard
+              key={orgId || slug}
+              slug={slug}
+              userName={me.data?.displayName ?? undefined}
+              orgName={orgEntry?.name}
+              gmName={coworkers.gm}
+              canUseVy={canUseVy}
+              aiOn={aiOn}
+              todayItems={todayItems}
+              coworkers={coworkers}
+              todayPending={Boolean(orgId) && todayQuery.isPending}
+              openTaskCount={realTasks.length}
+              financeOn={financeOn}
+              resolveTodayTitle={resolveTodayTitle}
             />
           </div>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 md:px-6">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-3 md:px-6">
           <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col">
             {orgId ? (
               <CoworkerChatPanel
@@ -189,20 +291,21 @@ export function VyWorkspacePage() {
         </div>
       </div>
 
-      {/* Unified Right-hand Rail */}
+      {/* Unified Right-hand Tasks Rail */}
       <VyTasksRail
+        key={orgId || slug}
         filter={filter}
         onFilterChange={setFilter}
-        tasks={filteredTasks}
-        onSelectTask={openRailItem}
+        items={railItems}
+        onSelectItem={openRailItem}
       />
 
       <VyTaskDetailDialog
         open={!!selectedTask}
         onOpenChange={(open) => !open && setSelectedTask(null)}
         task={selectedTask}
-        onApprove={handleApprove}
-        onStart={handleStart}
+        onApprove={openTask}
+        onStart={openTask}
       />
     </div>
   );

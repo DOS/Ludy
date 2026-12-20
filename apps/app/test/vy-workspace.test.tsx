@@ -71,7 +71,27 @@ vi.mock('../src/lib/api.ts', async () => {
         if (prop === 'queryOptions') {
           return () => {
             if (path[0] === 'me' && path[1] === 'get') {
-              return { queryKey: path, queryFn: () => Promise.resolve({ orgs: [{ slug: 'test-org', orgId: 'org-1' }] }) };
+              return {
+                queryKey: path,
+                queryFn: () =>
+                  Promise.resolve({
+                    displayName: 'Lan',
+                    orgs: [{ slug: 'test-org', orgId: 'org-1', name: 'Test Org' }],
+                  }),
+              };
+            }
+            if (path[0] === 'today' && path[1] === 'list') {
+              return {
+                queryKey: path,
+                queryFn: () =>
+                  Promise.resolve({
+                    items: [],
+                    coworkers: { gm: 'Vy', finance: 'Ly', sales: 'Dy', marketing: 'Uy' },
+                    dropped: 0,
+                    truncated: 0,
+                    failed: 0,
+                  }),
+              };
             }
             if (path[0] === 'ai' && path[1] === 'meter') {
               return {
@@ -171,12 +191,14 @@ describe('VyWorkspacePage', () => {
     return container;
   }
 
-  it('renders key landmarks, Tasks rail, and prompt composer in Vietnamese', async () => {
+  it('renders Duet brief card, upgraded Tasks rail, and prompt composer in Vietnamese without filler copy', async () => {
     const container = await mountPage('vi');
     const text = container.textContent || '';
 
-    expect(text).toContain('Không gian làm việc Vy');
-    expect(text).toContain('Vy (AI-Native Workspace) đang hoạt động.');
+    expect(container.querySelector('[data-testid="vy-today-brief-card"]')).not.toBeNull();
+    expect(text).toContain('Lan');
+    expect(text).toContain('Bảng chi tiết');
+    expect(text).not.toContain('Vy (AI-Native Workspace) đang hoạt động.');
 
     // Check that we have a textarea for input
     const textarea = container.querySelector('textarea');
@@ -184,6 +206,11 @@ describe('VyWorkspacePage', () => {
     expect(textarea?.getAttribute('placeholder')).toContain('Nhập câu hỏi cho Vy');
 
     expect(text).toContain('Công việc & Hoạt động');
+    expect(container.querySelector('[data-testid="vy-rail-filter-tabs"]')).not.toBeNull();
+    expect(text).toContain('Tất cả');
+    expect(text).toContain('Quan trọng');
+    expect(text).toContain('Gợi ý');
+    expect(text).toContain('Đang làm');
 
     expect(text).not.toContain('Ask Ly');
     expect(text).not.toContain('Hỏi Ly');
@@ -195,12 +222,13 @@ describe('VyWorkspacePage', () => {
     expect(text).not.toContain('Ty');
   });
 
-  it('renders in English when locale is en', async () => {
+  it('renders in English when locale is en without filler copy', async () => {
     const container = await mountPage('en');
     const text = container.textContent || '';
 
-    expect(text).toContain('Vy Workspace');
-    expect(text).toContain('Vy (AI-Native Workspace) is active.');
+    expect(container.querySelector('[data-testid="vy-today-brief-card"]')).not.toBeNull();
+    expect(text).toContain('Detailed dashboard');
+    expect(text).not.toContain('Vy (AI-Native Workspace) is active.');
     expect(text).toContain('Tasks & Activity');
 
     const textarea = container.querySelector('textarea');
@@ -208,25 +236,26 @@ describe('VyWorkspacePage', () => {
     expect(textarea?.getAttribute('placeholder')).toContain('Ask Vy anything');
   });
 
-  it('gates AI correctly when canUseVy is false', async () => {
+  it('gates AI chat while keeping Today Brief and Tasks rail deterministic when canUseVy is false', async () => {
     state.canUseVy = false;
     const container = await mountPage('vi');
     const text = container.textContent || '';
 
     expect(text).toContain('Vai trò của bạn chưa được bật quyền làm việc với Vy');
     expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-today-brief-card"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
+    expect(text).toContain('Task 1');
   });
 
-  it('renders tasks and maps status correctly', async () => {
+  it('renders tasks grouped into Duet rail sections', async () => {
     const container = await mountPage('vi');
     const text = container.textContent || '';
 
     expect(text).toContain('Task 1');
     expect(text).toContain('Task 2');
-    // Task 1 (in_progress) should map to inProgress and show the corresponding badge text (Đang làm or equivalent)
-    expect(text).toContain('Đang làm');
-    // Task 2 (todo) should map to needsInput and show Cần ý kiến (or equivalent)
-    expect(text).toContain('Cần ý kiến');
+    expect(container.querySelector('[data-testid="vy-rail-section-inProgress"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-rail-section-important"]')).not.toBeNull();
   });
 
   it('renders full-height workspace layout with starter prompt chips when thread is empty (#10720)', async () => {

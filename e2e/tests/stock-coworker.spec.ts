@@ -74,7 +74,7 @@ test('with AI off the coworker says so, the line is assigned by hand, and nothin
   });
 
   await test.step('Home has no running-low item either', async () => {
-    await openApp(page, 'Tổng quan');
+    await openApp(page, 'Vy');
     await expect(page.getByText('sắp hết, nên đặt thêm')).toHaveCount(0);
   });
 });
@@ -160,7 +160,7 @@ test('an item that sells faster than it lasts shows as running low, with the sup
   });
 
   await test.step('Home counts the item for the people who can act', async () => {
-    await openApp(page, 'Tổng quan');
+    await openApp(page, 'Vy');
     await expect(page.getByText('1 mặt hàng sắp hết, nên đặt thêm')).toBeVisible();
   });
 });
