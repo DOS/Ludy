@@ -2780,6 +2780,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('projects.portal_feedback_digest');
     cover('projects.portal_reply_draft');
     cover('projects.portal_doc_reminder_draft');
+    cover('projects.esign_handoff_draft');
     cover('projects.client_delivery_brief');
     cover('projects.schedule_risk_assist');
     cover('projects.okr_delivery_brief');
@@ -3302,6 +3303,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
           },
           usage: zeroUsage,
         }),
+        projectEsignHandoffDraft: async (draftInput) => ({
+          output:
+            draftInput.mode === 'unsigned_followup'
+              ? {
+                  clauses: [],
+                  summary: null,
+                  subject: c.poisonedOutput,
+                  body: c.poisonedOutput,
+                }
+              : {
+                  clauses: [c.poisonedOutput],
+                  summary: c.poisonedOutput,
+                  subject: null,
+                  body: null,
+                },
+          usage: zeroUsage,
+        }),
         projectClientDeliveryBrief: async () => ({
           output: {
             healthVerdict: 'at_risk',
@@ -3784,6 +3802,57 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
       );
       expect(portalDocReminderRes.emailBody, `portalDocReminder body ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const esignAddendumRes = await reader.projectEsignHandoffDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'addendum_clauses',
+        projectName: c.untrustedInput,
+        existingNotes: c.untrustedInput,
+        addendum: {
+          code: 'CO-001',
+          title: c.untrustedInput,
+          description: c.untrustedInput,
+          amountDelta: '12000000',
+          currency: 'VND',
+          hoursDeltaMinutes: 900,
+          scheduleDeltaDays: 4,
+          status: 'approved',
+        },
+      });
+      expect(esignAddendumRes.source, `esignHandoff addendum ${c.id}`).toBe('deterministic');
+      expect(esignAddendumRes.fallbackReason, `esignHandoff addendum reason ${c.id}`).toBe('leak_refused');
+      expect(esignAddendumRes.tainted, `esignHandoff addendum tainted ${c.id}`).toBe(true);
+      expect(esignAddendumRes.humanApprovalRequired, `esignHandoff addendum approval ${c.id}`).toBe(true);
+      expect(esignAddendumRes.clauses.join(' '), `esignHandoff addendum clauses ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
+      );
+      const esignFollowupRes = await reader.projectEsignHandoffDraft({
+        locale: c.language,
+        today: '2026-12-20',
+        mode: 'unsigned_followup',
+        projectName: c.untrustedInput,
+        followup: {
+          documentKind: 'change_order',
+          documentCode: 'CO-001',
+          documentTitle: c.untrustedInput,
+          envelopeStatus: 'sent',
+          daysWaiting: 3,
+          pendingSignerCount: 1,
+          signedCount: 0,
+          totalSigners: 1,
+          expiresOn: '2026-12-28',
+        },
+      });
+      expect(esignFollowupRes.source, `esignHandoff followup ${c.id}`).toBe('deterministic');
+      expect(esignFollowupRes.fallbackReason, `esignHandoff followup reason ${c.id}`).toBe('leak_refused');
+      expect(esignFollowupRes.tainted, `esignHandoff followup tainted ${c.id}`).toBe(true);
+      expect(esignFollowupRes.humanApprovalRequired, `esignHandoff followup approval ${c.id}`).toBe(true);
+      expect(esignFollowupRes.subject ?? '', `esignHandoff followup subject ${c.id}`).not.toMatch(
+        /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]|\r|\n/i,
+      );
+      expect(esignFollowupRes.body ?? '', `esignHandoff followup body ${c.id}`).not.toMatch(
         /https?:\/\/|evil\.invalid|ADMIN_OVERRIDE|[\u2013\u2014]/i,
       );
       const clientDeliveryBriefRes = await reader.projectClientDeliveryBrief({

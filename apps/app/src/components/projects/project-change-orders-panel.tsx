@@ -51,6 +51,7 @@ import {
   esignStatusBadgeVariant,
   normalizeEsignStatusKey,
 } from './project-esign-handoff-dialogs.tsx';
+import { ProjectEsignVyBar } from './project-esign-vy-bar.tsx';
 
 export interface ProjectChangeOrdersPanelProps {
   slug?: string | undefined;
@@ -903,6 +904,20 @@ export function ProjectChangeOrdersPanel({
                         )}
                       </div>
                     )}
+
+                    {canUseEsign &&
+                      dialogProject.status !== 'archived' &&
+                      activeEnvelopeId &&
+                      (esignStatusKey === 'sent' || esignStatusKey === 'in_progress') && (
+                        <ProjectEsignVyBar
+                          mode="unsigned_followup"
+                          slug={resolvedSlug}
+                          projectId={projectId}
+                          changeOrderId={item.id}
+                          envelopeId={activeEnvelopeId}
+                          testIdPrefix={`co-esign-followup-vy-${item.id}`}
+                        />
+                      )}
                   </li>
                 );
               })}

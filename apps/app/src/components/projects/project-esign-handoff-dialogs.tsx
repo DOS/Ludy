@@ -53,6 +53,11 @@ import {
   formatSignedDaysDelta,
   formatSignedHoursDelta,
 } from './portal-change-orders-card.tsx';
+import {
+  PROJECT_ESIGN_DIALOG_NOTE_MAX,
+  ProjectEsignVyBar,
+  mergeInsertedClausesNote,
+} from './project-esign-vy-bar.tsx';
 
 const zValidEmail = z.email().max(254);
 
@@ -744,8 +749,24 @@ export function ProjectChangeOrderEsignDialog({
             </div>
           )}
 
-          {vySlot && (
-            <div data-testid="co-esign-vy-slot">{vySlot}</div>
+          {(vySlot !== undefined ||
+            (project.visibility !== 'private' && project.status !== 'archived')) && (
+            <div data-testid="co-esign-vy-slot">
+              {vySlot !== undefined ? (
+                vySlot
+              ) : (
+                <ProjectEsignVyBar
+                  mode="addendum_clauses"
+                  slug={slug}
+                  projectId={project.id}
+                  changeOrderId={changeOrder.id}
+                  existingNotes={legalNote}
+                  disabled={submitting || pdfLocked}
+                  onInsertClauses={(text) => setLegalNote((prev) => mergeInsertedClausesNote(prev, text))}
+                  testIdPrefix="co-esign-vy"
+                />
+              )}
+            </div>
           )}
 
           <div className="space-y-1">
@@ -755,7 +776,7 @@ export function ProjectChangeOrderEsignDialog({
               rows={3}
               value={legalNote}
               disabled={submitting || pdfLocked}
-              maxLength={2000}
+              maxLength={PROJECT_ESIGN_DIALOG_NOTE_MAX}
               placeholder={t('legalNotePlaceholder')}
               onChange={(e) => setLegalNote(e.target.value)}
               data-testid="co-esign-legal-note-input"
@@ -1307,8 +1328,24 @@ export function ProjectHandoverEsignDialog({
             </div>
           )}
 
-          {vySlot && (
-            <div data-testid="handover-esign-vy-slot">{vySlot}</div>
+          {(vySlot !== undefined ||
+            (project.visibility !== 'private' && project.status !== 'archived')) && (
+            <div data-testid="handover-esign-vy-slot">
+              {vySlot !== undefined ? (
+                vySlot
+              ) : (
+                <ProjectEsignVyBar
+                  mode="handover_clauses"
+                  slug={slug}
+                  projectId={project.id}
+                  packId={pack.id}
+                  existingNotes={warrantyNote}
+                  disabled={submitting || pdfLocked}
+                  onInsertClauses={(text) => setWarrantyNote((prev) => mergeInsertedClausesNote(prev, text))}
+                  testIdPrefix="handover-esign-vy"
+                />
+              )}
+            </div>
           )}
 
           <div className="space-y-1">
@@ -1318,7 +1355,7 @@ export function ProjectHandoverEsignDialog({
               rows={3}
               value={warrantyNote}
               disabled={submitting || pdfLocked}
-              maxLength={2000}
+              maxLength={PROJECT_ESIGN_DIALOG_NOTE_MAX}
               placeholder={t('warrantyNotePlaceholder')}
               onChange={(e) => setWarrantyNote(e.target.value)}
               data-testid="handover-esign-warranty-note-input"

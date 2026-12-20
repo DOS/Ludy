@@ -86,6 +86,7 @@ import {
   handoverEsignPollMs,
   normalizeEsignStatusKey,
 } from './project-esign-handoff-dialogs.tsx';
+import { ProjectEsignVyBar } from './project-esign-vy-bar.tsx';
 
 const ZERO = money('0');
 
@@ -614,6 +615,7 @@ function HandoverPackEsignCard({
   pack,
   project,
   slug,
+  canManage,
   isArchived,
   providerDefaultName,
   esignVySlot,
@@ -622,6 +624,7 @@ function HandoverPackEsignCard({
   pack: ProjectHandoverPack;
   project: HandoverPackDrawerProject;
   slug: string;
+  canManage: boolean;
   isArchived: boolean;
   providerDefaultName?: string | null | undefined;
   esignVySlot?: ReactNode | undefined;
@@ -825,6 +828,20 @@ function HandoverPackEsignCard({
             </Link>
           )}
         </div>
+
+        {canManage &&
+          !isArchived &&
+          activeEnvelopeId &&
+          (statusKey === 'sent' || statusKey === 'in_progress') && (
+            <ProjectEsignVyBar
+              mode="unsigned_followup"
+              slug={slug}
+              projectId={project.id}
+              packId={pack.id}
+              envelopeId={activeEnvelopeId}
+              testIdPrefix="handover-esign-followup-vy"
+            />
+          )}
 
         {dialogOpen && (
           <ProjectHandoverEsignDialog
@@ -1397,6 +1414,7 @@ function ClientHandoverTabPanel({
           pack={pack}
           project={project}
           slug={slug}
+          canManage={canManage}
           isArchived={isArchived}
           providerDefaultName={providerDefaultName}
           esignVySlot={esignVySlot}

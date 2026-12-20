@@ -669,6 +669,18 @@ function createStubRuntime() {
       },
       usage: zeroUsage,
     }),
+    projectEsignHandoffDraft: async () => ({
+      output: {
+        clauses: [
+          'Điều 1. Phạm vi điều chỉnh: Phụ lục CO-001 bổ sung mô-đun thanh toán trả góp cho Dự án Triển khai Website Bán hàng.',
+          'Điều 2. Giá trị điều chỉnh: Tổng giá trị điều chỉnh tăng 15.000.000 VND, tăng 20 giờ công và thêm 5 ngày tiến độ theo hợp đồng chính.',
+        ],
+        summary: 'Phụ lục CO-001 điều chỉnh tăng 15.000.000 VND và chờ hai bên rà soát trước khi ký.',
+        subject: null,
+        body: null,
+      },
+      usage: zeroUsage,
+    }),
     teamworkMobileDailyBrief: async () => ({
       output: {
         bullets: [

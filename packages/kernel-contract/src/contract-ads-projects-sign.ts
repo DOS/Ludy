@@ -35,6 +35,10 @@ import {
   zProjectChangeOrderVyDraftResult,
 } from './projects-change-orders.ts';
 import {
+  zProjectEsignHandoffVyDraftInput,
+  zProjectEsignHandoffVyDraftResult,
+} from './projects-esign-handoff.ts';
+import {
   zProjectCommsAttachmentDeleteInput,
   zProjectCommsAttachmentDeleteResult,
   zProjectCommsAttachmentListInput,
@@ -1957,6 +1961,11 @@ export const projectsContract = {
     esignStatus: oc
       .input(zProjectChangeOrderEsignStatusInput)
       .output(zProjectChangeOrderEsignStatusResult),
+  },
+  esignHandoff: {
+    vyDraft: oc
+      .input(zProjectEsignHandoffVyDraftInput)
+      .output(zProjectEsignHandoffVyDraftResult),
   },
 };
 
