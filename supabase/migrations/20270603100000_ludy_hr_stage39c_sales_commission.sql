@@ -523,6 +523,8 @@ DECLARE
   v_src_status text;
   v_sole_owner boolean;
   v_is_dept_mgr boolean;
+  v_has_other_l1_approver boolean;
+  v_has_other_l1_rejecter boolean;
 BEGIN
   IF v_actor IS NULL THEN
     RETURN NEW;
@@ -746,6 +748,23 @@ BEGIN
     IF v_emp_status = 'active' AND v_user = v_emp_user_id AND NOT v_sole_owner THEN
       RAISE EXCEPTION 'HR_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
+    IF OLD.line_kind = 'commission' AND v_emp_status = 'active' AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.commission_statement_line later
+       WHERE later.org_id = OLD.org_id
+         AND later.legal_entity_id = OLD.legal_entity_id
+         AND later.employee_id = OLD.employee_id
+         AND later.period_month = OLD.period_month
+         AND later.line_kind = 'commission'
+         AND later.status IN ('draft', 'approved')
+         AND later.id <> OLD.id
+         AND (
+           later.created_at > OLD.created_at
+           OR (later.created_at = OLD.created_at AND later.id > OLD.id)
+         )
+    ) THEN
+      RAISE EXCEPTION 'HR_COMMISSION_LATER_LINE_EXISTS' USING ERRCODE = '23514';
+    END IF;
     IF NEW.plan_id IS DISTINCT FROM OLD.plan_id
        OR NEW.source_order_number IS DISTINCT FROM OLD.source_order_number
        OR NEW.order_date IS DISTINCT FROM OLD.order_date
@@ -771,7 +790,43 @@ BEGIN
     AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
     AND ludy_hr.is_active_dept_manager(v_org, v_emp_dept_id);
 
-  -- Draft -> approved: owner/admin OR active L1 department manager; anti-self-approval except sole-owner OPC.
+  v_has_other_l1_approver := OLD.department_id IS NOT NULL
+    AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
+    AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.department d
+        JOIN ludy_kernel.tenant_member m
+          ON m.org_id = d.org_id
+         AND m.user_id = d.manager_user_id
+       WHERE d.org_id = v_org
+         AND d.id = OLD.department_id
+         AND d.archived_at IS NULL
+         AND d.manager_user_id IS NOT NULL
+         AND d.manager_user_id <> v_user
+         AND d.manager_user_id IS DISTINCT FROM v_emp_user_id
+         AND d.manager_user_id IS DISTINCT FROM OLD.created_by
+         AND m.role IN ('owner', 'admin', 'member')
+    );
+
+  v_has_other_l1_rejecter := OLD.department_id IS NOT NULL
+    AND v_emp_dept_id IS NOT DISTINCT FROM OLD.department_id
+    AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.department d
+        JOIN ludy_kernel.tenant_member m
+          ON m.org_id = d.org_id
+         AND m.user_id = d.manager_user_id
+       WHERE d.org_id = v_org
+         AND d.id = OLD.department_id
+         AND d.archived_at IS NULL
+         AND d.manager_user_id IS NOT NULL
+         AND d.manager_user_id <> v_user
+         AND d.manager_user_id IS DISTINCT FROM v_emp_user_id
+         AND m.role IN ('owner', 'admin', 'member')
+    );
+
+  -- Draft -> approved: owner/admin OR active L1 department manager; anti-self-approval except
+  -- when no other eligible approver (owner/admin or L1 department manager) exists.
   IF OLD.status = 'draft' AND NEW.status = 'approved' THEN
     IF v_role NOT IN ('owner', 'admin') AND NOT v_is_dept_mgr THEN
       RAISE EXCEPTION 'HR_COMMISSION_APPROVE_FORBIDDEN' USING ERRCODE = '42501';
@@ -779,7 +834,8 @@ BEGIN
     IF v_emp_status IS DISTINCT FROM 'active' THEN
       RAISE EXCEPTION 'HR_COMMISSION_EMPLOYEE_INACTIVE' USING ERRCODE = '42501';
     END IF;
-    IF (v_user = v_emp_user_id OR OLD.created_by IS NULL OR v_user = OLD.created_by) AND NOT v_sole_owner THEN
+    IF (v_user = v_emp_user_id OR OLD.created_by IS NULL OR v_user = OLD.created_by)
+       AND NOT (v_sole_owner AND NOT v_has_other_l1_approver) THEN
       RAISE EXCEPTION 'HR_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
     IF NEW.plan_id IS DISTINCT FROM OLD.plan_id
@@ -804,13 +860,31 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Draft -> rejected: owner/admin OR active L1 department manager; beneficiary cannot self-reject except sole-owner OPC.
+  -- Draft -> rejected: owner/admin OR active L1 department manager; beneficiary cannot self-reject
+  -- when another eligible approver exists; reverse-order guard runs across all departments.
   IF OLD.status = 'draft' AND NEW.status = 'rejected' THEN
     IF v_role NOT IN ('owner', 'admin') AND NOT v_is_dept_mgr THEN
       RAISE EXCEPTION 'HR_COMMISSION_REJECT_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
-    IF v_user = v_emp_user_id AND NOT v_sole_owner THEN
+    IF v_user = v_emp_user_id AND NOT (v_sole_owner AND NOT v_has_other_l1_rejecter) THEN
       RAISE EXCEPTION 'HR_COMMISSION_SELF_APPROVAL_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+    IF OLD.line_kind = 'commission' AND v_emp_status = 'active' AND EXISTS (
+      SELECT 1
+        FROM ludy_hr.commission_statement_line later
+       WHERE later.org_id = OLD.org_id
+         AND later.legal_entity_id = OLD.legal_entity_id
+         AND later.employee_id = OLD.employee_id
+         AND later.period_month = OLD.period_month
+         AND later.line_kind = 'commission'
+         AND later.status IN ('draft', 'approved')
+         AND later.id <> OLD.id
+         AND (
+           later.created_at > OLD.created_at
+           OR (later.created_at = OLD.created_at AND later.id > OLD.id)
+         )
+    ) THEN
+      RAISE EXCEPTION 'HR_COMMISSION_LATER_LINE_EXISTS' USING ERRCODE = '23514';
     END IF;
     IF NEW.plan_id IS DISTINCT FROM OLD.plan_id
        OR NEW.source_order_number IS DISTINCT FROM OLD.source_order_number

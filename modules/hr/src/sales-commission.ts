@@ -319,11 +319,21 @@ function toLineView(
   };
 }
 
-function computeStatementSummary(
-  rows: readonly Pick<
-    RawCommissionLineRow,
-    'employee_id' | 'period_month' | 'status' | 'payroll_run_id' | 'commission_amount_vnd'
-  >[],
+type StatementSummaryBucketRow = {
+  employee_id: string;
+  period_month: string;
+  draft_count: number;
+  approved_count: number;
+  rejected_count: number;
+  cancelled_count: number;
+  synced_count: number;
+  unsynced_approved_count: number;
+  approved_pos_vnd: string;
+  approved_neg_vnd: string;
+};
+
+function computeStatementSummaryFromBuckets(
+  buckets: readonly StatementSummaryBucketRow[],
 ): HrCommissionStatementSummary {
   let draftCount = 0;
   let approvedCount = 0;
@@ -331,24 +341,6 @@ function computeStatementSummary(
   let cancelledCount = 0;
   let syncedCount = 0;
   let unsyncedApprovedCount = 0;
-  // Vietnam Labor Code Art. 102 zero-VND floor applies strictly per (employee_id, period_month)
-  // so one rep's excess clawback never offsets another rep's or another period's commission.
-  const buckets = new Map<string, Array<{ commissionAmountVnd: string }>>();
-
-  for (const row of rows) {
-    if (row.status === 'draft') draftCount += 1;
-    else if (row.status === 'approved') {
-      approvedCount += 1;
-      const key = `${row.employee_id}:${row.period_month}`;
-      const list = buckets.get(key);
-      if (list) list.push({ commissionAmountVnd: row.commission_amount_vnd });
-      else buckets.set(key, [{ commissionAmountVnd: row.commission_amount_vnd }]);
-      if (row.payroll_run_id !== null) syncedCount += 1;
-      else unsyncedApprovedCount += 1;
-    } else if (row.status === 'rejected') rejectedCount += 1;
-    else if (row.status === 'cancelled') cancelledCount += 1;
-  }
-
   let grossCommission = ZERO;
   let totalClawback = ZERO;
   let rawNet = ZERO;
@@ -356,14 +348,33 @@ function computeStatementSummary(
   let carryoverClawback = ZERO;
   let art102FloorApplied = false;
 
-  for (const bucketLines of buckets.values()) {
-    const net = calculateNetPayrollCommission(bucketLines);
-    grossCommission = grossCommission.plus(money(net.grossCommissionVnd));
-    totalClawback = totalClawback.plus(money(net.totalClawbackVnd));
-    rawNet = rawNet.plus(money(net.rawNetVnd));
-    payableCommission = payableCommission.plus(money(net.payableCommissionVnd));
-    carryoverClawback = carryoverClawback.plus(money(net.carryoverClawbackVnd));
-    if (net.art102FloorApplied) art102FloorApplied = true;
+  // Vietnam Labor Code Art. 102 zero-VND floor applies strictly per (employee_id, period_month)
+  // across ALL matching rows (before pagination limit) so one rep's excess clawback never
+  // offsets another rep's or another period's commission.
+  for (const b of buckets) {
+    draftCount += b.draft_count;
+    approvedCount += b.approved_count;
+    rejectedCount += b.rejected_count;
+    cancelledCount += b.cancelled_count;
+    syncedCount += b.synced_count;
+    unsyncedApprovedCount += b.unsynced_approved_count;
+
+    if (b.approved_count > 0) {
+      const bucketLines: Array<{ commissionAmountVnd: string }> = [];
+      if (!money(b.approved_pos_vnd).isZero()) {
+        bucketLines.push({ commissionAmountVnd: b.approved_pos_vnd });
+      }
+      if (!money(b.approved_neg_vnd).isZero()) {
+        bucketLines.push({ commissionAmountVnd: b.approved_neg_vnd });
+      }
+      const net = calculateNetPayrollCommission(bucketLines);
+      grossCommission = grossCommission.plus(money(net.grossCommissionVnd));
+      totalClawback = totalClawback.plus(money(net.totalClawbackVnd));
+      rawNet = rawNet.plus(money(net.rawNetVnd));
+      payableCommission = payableCommission.plus(money(net.payableCommissionVnd));
+      carryoverClawback = carryoverClawback.plus(money(net.carryoverClawbackVnd));
+      if (net.art102FloorApplied) art102FloorApplied = true;
+    }
   }
 
   const fmtInt = (d: ReturnType<typeof money>): string => (d.isZero() ? '0' : d.toFixed(0));
@@ -382,6 +393,48 @@ function computeStatementSummary(
     carryoverClawbackVnd: fmtInt(carryoverClawback),
     art102FloorApplied,
   };
+}
+
+function isPgLaterLineError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes('HR_COMMISSION_LATER_LINE_EXISTS');
+}
+
+async function hasOtherEligibleL1Reviewer(
+  trx: Trx,
+  orgId: string,
+  departmentId: string | null,
+  employeeId: string,
+  createdByForApprove: string | null,
+  callerUserId: string,
+): Promise<boolean> {
+  if (!departmentId) return false;
+  const emp = await trx
+    .selectFrom('ludy_hr.payroll_employee')
+    .select(['user_id', 'department_id'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', employeeId)
+    .executeTakeFirst();
+  if (!emp || emp.department_id !== departmentId) return false;
+
+  const dept = await trx
+    .selectFrom('ludy_hr.department')
+    .select(['manager_user_id', 'archived_at'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', departmentId)
+    .executeTakeFirst();
+  if (!dept || dept.archived_at !== null || !dept.manager_user_id) return false;
+  if (dept.manager_user_id === callerUserId) return false;
+  if (emp.user_id !== null && dept.manager_user_id === emp.user_id) return false;
+  if (createdByForApprove !== null && dept.manager_user_id === createdByForApprove) return false;
+
+  const member = await trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('role')
+    .where('org_id', '=', orgId)
+    .where('user_id', '=', dept.manager_user_id)
+    .where('role', 'in', ['owner', 'admin', 'member'])
+    .executeTakeFirst();
+  return Boolean(member);
 }
 
 async function loadEmployeeDisplayNamesForCaller(
@@ -1060,38 +1113,63 @@ export const commissionStatementList = defineQuery({
       legalEntityId = deptRow.legal_entity_id;
     }
 
-    let query = ctx.trx
+    let baseQuery = ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
-      .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', legalEntityId)
       .where(legalEntityScopeSql());
 
     if (!isOwnerOrAdmin) {
-      query = query.where('department_id', 'in', [...managedDeptIds]);
+      baseQuery = baseQuery.where('department_id', 'in', [...managedDeptIds]);
     }
     if (input.periodMonth) {
-      query = query.where('period_month', '=', input.periodMonth);
+      baseQuery = baseQuery.where('period_month', '=', input.periodMonth);
     }
     if (input.employeeId) {
-      query = query.where('employee_id', '=', input.employeeId);
+      baseQuery = baseQuery.where('employee_id', '=', input.employeeId);
     }
     if (input.departmentId) {
-      query = query.where('department_id', '=', input.departmentId);
+      baseQuery = baseQuery.where('department_id', '=', input.departmentId);
     }
     if (input.status) {
-      query = query.where('status', '=', input.status);
+      baseQuery = baseQuery.where('status', '=', input.status);
     }
     if (input.lineKind) {
-      query = query.where('line_kind', '=', input.lineKind);
+      baseQuery = baseQuery.where('line_kind', '=', input.lineKind);
     }
 
-    const rows = await query
-      .orderBy('period_month', 'desc')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(input.limit)
-      .execute();
+    const [rows, summaryBuckets] = await Promise.all([
+      baseQuery
+        .selectAll()
+        .orderBy('period_month', 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(input.limit)
+        .execute(),
+      baseQuery
+        .select([
+          'employee_id',
+          'period_month',
+          sql<number>`COUNT(*) FILTER (WHERE status = 'draft')::int`.as('draft_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'approved')::int`.as('approved_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'rejected')::int`.as('rejected_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'cancelled')::int`.as('cancelled_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NOT NULL)::int`.as(
+            'synced_count',
+          ),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
+            'unsynced_approved_count',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
+            'approved_pos_vnd',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd < 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
+            'approved_neg_vnd',
+          ),
+        ])
+        .groupBy(['employee_id', 'period_month'])
+        .execute(),
+    ]);
 
     const empIds = [...new Set(rows.map((r) => r.employee_id))];
     const deptIds = [
@@ -1116,7 +1194,7 @@ export const commissionStatementList = defineQuery({
     return {
       legalEntityId,
       periodMonth: input.periodMonth ?? null,
-      summary: computeStatementSummary(rows),
+      summary: computeStatementSummaryFromBuckets(summaryBuckets),
       items: rows.map((r) => toLineView(r, empNames, deptNames, planNames)),
     };
   },
@@ -1500,6 +1578,17 @@ export const commissionStatementApprove = defineCommand({
       isOwnerOrAdmin,
     );
 
+    const allowSoleOwnerApprove =
+      isOwnerOrAdmin &&
+      !(await hasOtherEligibleL1Reviewer(
+        ctx.trx,
+        ctx.orgId,
+        existing.department_id,
+        existing.employee_id,
+        existing.created_by,
+        callerUserId,
+      ));
+
     const selfApproved = await assertStage6bNotSelfApprover(
       ctx.trx,
       ctx.orgId,
@@ -1507,7 +1596,7 @@ export const commissionStatementApprove = defineCommand({
       role,
       existing.employee_id,
       existing.created_by,
-      true,
+      allowSoleOwnerApprove,
     );
 
     const updated = await ctx.trx
@@ -1618,7 +1707,17 @@ export const commissionStatementReject = defineCommand({
     }
 
     // Beneficiary cannot self-reject their own draft line (e.g. an L1 manager rejecting a
-    // negative clawback created against themselves) unless sole-owner OPC.
+    // negative clawback created against themselves) unless no other eligible reviewer exists.
+    const allowSoleOwnerReject =
+      isOwnerOrAdmin &&
+      !(await hasOtherEligibleL1Reviewer(
+        ctx.trx,
+        ctx.orgId,
+        existing.department_id,
+        existing.employee_id,
+        null,
+        callerUserId,
+      ));
     await assertStage6bNotSelfApprover(
       ctx.trx,
       ctx.orgId,
@@ -1626,7 +1725,7 @@ export const commissionStatementReject = defineCommand({
       role,
       existing.employee_id,
       null,
-      true,
+      allowSoleOwnerReject,
     );
 
     if (existing.line_kind === 'commission') {
@@ -1634,27 +1733,43 @@ export const commissionStatementReject = defineCommand({
       await assertNoLaterCommissionLine(ctx.trx, ctx.orgId, existing.legal_entity_id, existing);
     }
 
-    const updated = await ctx.trx
-      .updateTable('ludy_hr.commission_statement_line')
-      .set({
-        status: 'rejected',
-        decision_note: input.decisionNote,
-        reviewed_by: callerUserId,
-        reviewed_at: ctx.now,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.id)
-      .returning([
-        'id',
-        'period_month',
-        'employee_id',
-        'line_kind',
-        'status',
-        'commission_amount_vnd',
-        'effective_rate_pct',
-      ])
-      .executeTakeFirstOrThrow();
+    let updated: {
+      id: string;
+      period_month: string;
+      employee_id: string;
+      line_kind: string;
+      status: string;
+      commission_amount_vnd: string;
+      effective_rate_pct: string;
+    };
+    try {
+      updated = await ctx.trx
+        .updateTable('ludy_hr.commission_statement_line')
+        .set({
+          status: 'rejected',
+          decision_note: input.decisionNote,
+          reviewed_by: callerUserId,
+          reviewed_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returning([
+          'id',
+          'period_month',
+          'employee_id',
+          'line_kind',
+          'status',
+          'commission_amount_vnd',
+          'effective_rate_pct',
+        ])
+        .executeTakeFirstOrThrow();
+    } catch (err) {
+      if (isPgLaterLineError(err)) {
+        throw laterLineExists();
+      }
+      throw err;
+    }
 
     ctx.audit({
       lineId: updated.id,
@@ -1730,21 +1845,37 @@ export const commissionStatementCancel = defineCommand({
       await assertNoLaterCommissionLine(ctx.trx, ctx.orgId, existing.legal_entity_id, existing);
     }
 
-    const updated = await ctx.trx
-      .updateTable('ludy_hr.commission_statement_line')
-      .set({ status: 'cancelled', updated_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.id)
-      .returning([
-        'id',
-        'period_month',
-        'employee_id',
-        'line_kind',
-        'status',
-        'commission_amount_vnd',
-        'effective_rate_pct',
-      ])
-      .executeTakeFirstOrThrow();
+    let updated: {
+      id: string;
+      period_month: string;
+      employee_id: string;
+      line_kind: string;
+      status: string;
+      commission_amount_vnd: string;
+      effective_rate_pct: string;
+    };
+    try {
+      updated = await ctx.trx
+        .updateTable('ludy_hr.commission_statement_line')
+        .set({ status: 'cancelled', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returning([
+          'id',
+          'period_month',
+          'employee_id',
+          'line_kind',
+          'status',
+          'commission_amount_vnd',
+          'effective_rate_pct',
+        ])
+        .executeTakeFirstOrThrow();
+    } catch (err) {
+      if (isPgLaterLineError(err)) {
+        throw laterLineExists();
+      }
+      throw err;
+    }
 
     ctx.audit({
       lineId: updated.id,
@@ -1780,25 +1911,50 @@ export const selfCommissionStatementList = defineQuery({
     const emp = await resolveSelfEmployee(ctx.trx, ctx.orgId, callerUserId);
     if (!emp) throw selfNotLinked();
 
-    let query = ctx.trx
+    let baseQuery = ctx.trx
       .selectFrom('ludy_hr.commission_statement_line')
-      .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', emp.id);
 
     if (input.periodMonth) {
-      query = query.where('period_month', '=', input.periodMonth);
+      baseQuery = baseQuery.where('period_month', '=', input.periodMonth);
     }
     if (input.status) {
-      query = query.where('status', '=', input.status);
+      baseQuery = baseQuery.where('status', '=', input.status);
     }
 
-    const rows = await query
-      .orderBy('period_month', 'desc')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(input.limit)
-      .execute();
+    const [rows, summaryBuckets] = await Promise.all([
+      baseQuery
+        .selectAll()
+        .orderBy('period_month', 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(input.limit)
+        .execute(),
+      baseQuery
+        .select([
+          'employee_id',
+          'period_month',
+          sql<number>`COUNT(*) FILTER (WHERE status = 'draft')::int`.as('draft_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'approved')::int`.as('approved_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'rejected')::int`.as('rejected_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'cancelled')::int`.as('cancelled_count'),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NOT NULL)::int`.as(
+            'synced_count',
+          ),
+          sql<number>`COUNT(*) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL)::int`.as(
+            'unsynced_approved_count',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd > 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
+            'approved_pos_vnd',
+          ),
+          sql<string>`COALESCE(SUM(CASE WHEN status = 'approved' AND commission_amount_vnd < 0 THEN commission_amount_vnd ELSE 0 END), 0)::text`.as(
+            'approved_neg_vnd',
+          ),
+        ])
+        .groupBy(['employee_id', 'period_month'])
+        .execute(),
+    ]);
 
     const refDate = input.periodMonth ? `${input.periodMonth}-01` : iso(new Date());
     const activePlanRow = await resolveApplicableActivePlan(
@@ -1837,7 +1993,7 @@ export const selfCommissionStatementList = defineQuery({
       employeeId: emp.id,
       periodMonth: input.periodMonth ?? null,
       activePlan: activePlanRow ? toPlanView(activePlanRow, deptNames, selfNameMap) : null,
-      summary: computeStatementSummary(rows),
+      summary: computeStatementSummaryFromBuckets(summaryBuckets),
       items: rows.map((r) => toLineView(r, selfNameMap, deptNames, planNames)),
     };
   },

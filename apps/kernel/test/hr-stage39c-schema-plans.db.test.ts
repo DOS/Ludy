@@ -708,6 +708,15 @@ suite('HR Stage 39C S39C-1 sales commission schema, plans, statements, PDPL & or
     expect(orgList.summary.carryoverClawbackVnd).toBe('1200000');
     expect(orgList.summary.art102FloorApplied).toBe(true);
 
+    // Pagination limit only trims items; summary still aggregates ALL matching lines
+    const orgListLimited = await o.query<HrCommissionStatementListResult>(
+      o.owner,
+      'hr.commission.statement.list',
+      { periodMonth: '2026-11', limit: 1 },
+    );
+    expect(orgListLimited.items).toHaveLength(1);
+    expect(orgListLimited.summary).toEqual(orgList.summary);
+
     // Unlinked member gets 403 HR_SELF_NOT_LINKED
     await expect(
       o.query(o.plainMember, 'hr.self.commission.statement.list', {}),

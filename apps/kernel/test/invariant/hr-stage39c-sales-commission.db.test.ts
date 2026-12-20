@@ -647,12 +647,30 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
     );
     expect(cb.commissionAmountVnd).toBe('-500000.00');
 
+    // Seed a second approved line for 2026-09 to test single-shot sync onto a matching draft run
+    // while keeping 2026-10 for the same-month frozen-run refusal check.
+    const syncableLineId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.commission_statement_line (
+         org_id, id, legal_entity_id, period_month, employee_id, plan_id, department_id,
+         line_kind, source_kind, source_order_id, source_order_number, settlement_state,
+         split_pct, eligible_revenue_vnd, effective_rate_pct, commission_amount_vnd,
+         status, reviewed_by, reviewed_at, created_by
+       ) VALUES (
+         $1, $2, $3, '2026-09', $4, $5, $6,
+         'commission', 'crm_sales_order', $7, 'SO-INV-9000', 'paid',
+         100.000, 50000000.00, 4.000, 2000000.00,
+         'approved', $8, now(), $9
+       )`,
+      [o.orgId, syncableLineId, o.leDefault, o.empAId, plan.planId, o.deptAId, randomUUID(), o.admin, o.owner],
+    );
+
     const draftRunId = randomUUID();
     const wrongMonthDraftRunId = randomUUID();
     const frozenRunId = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at)
-       VALUES ($1, $2, $3, '2026-10', 'draft', 22, NULL, NULL),
+       VALUES ($1, $2, $3, '2026-09', 'draft', 22, NULL, NULL),
               ($1, $4, $3, '2026-11', 'draft', 22, NULL, NULL),
               ($1, $5, $3, '2026-10', 'draft', 22, NULL, NULL)`,
       [o.orgId, draftRunId, o.leDefault, wrongMonthDraftRunId, frozenRunId],
@@ -699,7 +717,7 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
           'duplicate active clawback',
         );
 
-        // Cannot sync onto frozen (approved) run or wrong-month draft run
+        // Cannot sync onto same-month frozen (approved) run or wrong-month draft run
         await expectSqlRejects(
           client,
           `UPDATE ludy_hr.commission_statement_line
@@ -724,14 +742,14 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
           `UPDATE ludy_hr.commission_statement_line
               SET payroll_run_id = $1, synced_at = now()
             WHERE org_id = $2 AND id = $3`,
-          [draftRunId, o.orgId, crmLineId],
+          [draftRunId, o.orgId, syncableLineId],
         );
         await expectSqlRejects(
           client,
           `UPDATE ludy_hr.commission_statement_line
               SET payroll_run_id = $1, synced_at = now() + interval '1 second'
             WHERE org_id = $2 AND id = $3`,
-          [draftRunId, o.orgId, crmLineId],
+          [draftRunId, o.orgId, syncableLineId],
           { message: /HR_COMMISSION_SYNC_IMMUTABLE/ },
           're-sync blocked',
         );
@@ -740,7 +758,7 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
           `UPDATE ludy_hr.commission_statement_line
               SET commission_amount_vnd = '9999999'
             WHERE org_id = $1 AND id = $2`,
-          [o.orgId, crmLineId],
+          [o.orgId, syncableLineId],
           { message: /HR_COMMISSION_APPROVED_IMMUTABLE/ },
           'approved amount mutation blocked',
         );
@@ -848,10 +866,52 @@ suite('HR Stage 39C S39C-1 Sales Commission Security Invariants (#10855)', () =>
     expect(mgrAIds).toContain(lineA.lineId);
     expect(mgrAIds).not.toContain(lineB.lineId);
 
-    // Dept A manager cannot approve Dept B's line
+    // Single-owner org WITH another eligible L1 department manager must NOT allow owner self-approval
+    const singleOwnerWithL1 = await setupOrg('owner-l1', { soleOwnerOpc: true });
+    const l1Mgr = await upsertIdentity(createDb(appPool), {
+      issuer: 'hr39c1-inv',
+      subject: `l1mgr-${randomUUID().slice(0, 8)}`,
+      email: `l1mgr-${randomUUID().slice(0, 8)}@hr39c1-inv.test`,
+      name: 'Truong Phong L1 Doc Lap',
+    });
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [singleOwnerWithL1.orgId, l1Mgr],
+    );
+    const salesDept = await singleOwnerWithL1.exec<HrDepartmentWritten>(
+      singleOwnerWithL1.owner,
+      'hr.department.add',
+      { name: 'Phong Sales L1', code: 'SALES-L1', payFunction: 'sales' },
+    );
+    await singleOwnerWithL1.exec(singleOwnerWithL1.owner, 'hr.department.set_manager', {
+      departmentId: salesDept.departmentId,
+      managerUserId: l1Mgr,
+    });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET department_id = $3, updated_at = now() WHERE org_id = $1 AND id = $2`,
+      [singleOwnerWithL1.orgId, singleOwnerWithL1.empOwnerId, salesDept.departmentId],
+    );
+    const ownerWithL1Line = await singleOwnerWithL1.exec<HrCommissionStatementActionResult>(
+      singleOwnerWithL1.owner,
+      'hr.commission.statement.create_manual',
+      { periodMonth: '2026-11', employeeId: singleOwnerWithL1.empOwnerId, grossRevenueVnd: '20000000' },
+    );
+    await expect(
+      singleOwnerWithL1.exec(singleOwnerWithL1.owner, 'hr.commission.statement.approve', {
+        lineId: ownerWithL1Line.lineId,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    const l1Approved = await singleOwnerWithL1.exec<HrCommissionStatementActionResult>(
+      l1Mgr,
+      'hr.commission.statement.approve',
+      { lineId: ownerWithL1Line.lineId },
+    );
+    expect(l1Approved.status).toBe('approved');
+
+    // Dept A manager cannot see or approve Dept B's line (RLS hides it cleanly -> 404)
     await expect(
       o.exec(o.deptMgrA, 'hr.commission.statement.approve', { lineId: lineB.lineId }),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 404, code: 'HR_COMMISSION_LINE_NOT_FOUND' });
 
     // Strict salary isolation: Dept A manager reads 0 rows from payroll_employment and payroll_line
     await withTenantCtx(
