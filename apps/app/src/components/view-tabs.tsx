@@ -100,6 +100,7 @@ export function ViewTabs({
   filterViews,
   activeViewId,
   onActiveViewChange,
+  appliedViewRef,
 }: {
   scope: string;
   filters: FilterAst;
@@ -117,6 +118,9 @@ export function ViewTabs({
   // Optional controlled active view ID for URL `?view=` and localStorage persistence across navigations.
   activeViewId?: string | null | undefined;
   onActiveViewChange?: ((viewId: string | null) => void) | undefined;
+  // Optional caller-owned ref tracking the last applied view ID so remounting ViewTabs after an in-page tab switch
+  // (e.g. Deals Board <-> Reports) never overwrites dirty filters back to the saved view.
+  appliedViewRef?: { current: string | null } | undefined;
 }) {
   const t = useTranslations('savedViews');
   const common = useTranslations('common');
@@ -135,10 +139,12 @@ export function ViewTabs({
     onActiveViewChange?.(next);
   };
   const selectionSeqRef = useRef(0);
-  const appliedRestoredIdRef = useRef<string | null>(null);
+  const internalAppliedRef = useRef<string | null>(null);
+  const appliedRestoredIdRef = appliedViewRef ?? internalAppliedRef;
   const activePreset = presets?.find((p) => p.id === currentActiveId) ?? null;
   const active = activePreset ? null : (list.find((v) => v.id === currentActiveId) ?? null);
   const [mode, setMode] = useState<'none' | 'create' | 'rename'>('none');
+  const [dialogKind, setDialogKind] = useState<'create' | 'rename'>('create');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [name, setName] = useState('');
   const [shared, setShared] = useState(false);
@@ -169,6 +175,7 @@ export function ViewTabs({
     selectionSeqRef.current += 1;
     appliedRestoredIdRef.current = null;
     setActiveView(null);
+    setMode((m) => (m === 'rename' ? 'none' : m));
     setDeleteOpen(false);
     onApply({ filters: NO_FILTER, sort: null });
     // onApply is the screen's setter pair; the effect runs once per disappearance.
@@ -372,6 +379,7 @@ export function ViewTabs({
                   setNotice(null);
                   setShared(false);
                   setName('');
+                  setDialogKind('create');
                   setMode('create');
                 }}
               >
@@ -396,6 +404,7 @@ export function ViewTabs({
                       resetErrors();
                       setNotice(null);
                       setName(active.name);
+                      setDialogKind('rename');
                       setMode('rename');
                     }}
                   >
@@ -440,10 +449,10 @@ export function ViewTabs({
       >
         <DialogContent closeLabel={common('close')} data-testid="view-tabs-dialog">
           <DialogHeader>
-            <DialogTitle>{mode === 'create' ? t('save') : t('rename')}</DialogTitle>
+            <DialogTitle>{dialogKind === 'create' ? t('save') : t('rename')}</DialogTitle>
           </DialogHeader>
           <form
-            aria-label={mode === 'create' ? t('save') : t('rename')}
+            aria-label={dialogKind === 'create' ? t('save') : t('rename')}
             className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
@@ -492,7 +501,7 @@ export function ViewTabs({
                 {t('cancel')}
               </Button>
               <Button type="submit" size="sm" className={PHONE_TARGET} disabled={busy || !name.trim()}>
-                {mode === 'create' ? t('create') : t('renameDo')}
+                {dialogKind === 'create' ? t('create') : t('renameDo')}
               </Button>
             </DialogFooter>
           </form>

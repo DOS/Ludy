@@ -44,6 +44,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import {
   isPartyViewVisibleForKind,
+  normalizeCrmViewId,
   readCrmViewParam,
   resolveInitialCrmView,
   syncCrmViewUrl,
@@ -134,8 +135,9 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const [sort, setSort] = useState<SavedViewSort | null>(null);
   const [viewClear, setViewClear] = useState(0);
   const scopeKey = `${slug}:${screen}`;
+  const routeViewId = normalizeCrmViewId(routeSearch?.view);
   const readInitialView = () => {
-    if (routeSearch?.view) return routeSearch.view;
+    if (routeViewId) return routeViewId;
     try {
       return resolveInitialCrmView(typeof window !== 'undefined' ? window.location.search : '', slug, screen);
     } catch {
@@ -156,15 +158,15 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     setViewSelection({ key: scopeKey, id: readInitialView() });
     // Re-initialize view selection when switching org or Contacts <-> Companies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey, slug, screen, routeSearch?.view]);
-  const prevRouteViewRef = useRef(routeSearch?.view);
+  }, [scopeKey, slug, screen, routeViewId]);
+  const prevRouteViewRef = useRef(routeViewId);
   useEffect(() => {
-    if (prevRouteViewRef.current === routeSearch?.view) return;
-    prevRouteViewRef.current = routeSearch?.view;
-    if (routeSearch?.view) {
-      setViewSelection({ key: scopeKey, id: routeSearch.view });
+    if (prevRouteViewRef.current === routeViewId) return;
+    prevRouteViewRef.current = routeViewId;
+    if (routeViewId) {
+      setViewSelection({ key: scopeKey, id: routeViewId });
     }
-  }, [scopeKey, routeSearch?.view]);
+  }, [scopeKey, routeViewId]);
   useEffect(() => {
     if (!activeViewId) return;
     writeStoredCrmView(slug, screen, activeViewId);
@@ -349,6 +351,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
             onClearAll={() => {
               setBar(EMPTY_CONTACT_FILTER);
               setSort(null);
+              handleActiveViewChange(null);
               setViewClear((n) => n + 1);
             }}
             clearLabel={t('filters.clear')}

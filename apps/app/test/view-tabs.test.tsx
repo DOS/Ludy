@@ -541,7 +541,28 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     };
     expect(applyImplicitCondition(eightConds, kindCond).all).toHaveLength(8);
 
-    // Render presets with 0 custom saved views.
+    // Render presets with 0 custom saved views: the pill bar still renders "Tất cả" + preset(s).
+    const presets = [
+      { id: 'preset:has-open-deal', label: 'Có cơ hội đang mở', filters: { v: 1 as const, all: [{ field: 'has_open_deal', op: 'is', value: true }] } },
+    ];
+    const emptyQc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } });
+    prevClient = client.current;
+    hasPrevClient = true;
+    client.current = emptyQc;
+    emptyQc.setQueryData(['org', 'get', null], { role: 'member' });
+    emptyQc.setQueryData(['savedViews', 'list', { scope: 'crm.party' }], []);
+    const zeroSavedHtml = renderToStaticMarkup(
+      <QueryClientProvider client={emptyQc}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <ViewTabs scope="crm.party" filters={none} sort={null} onApply={() => undefined} presets={presets} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(zeroSavedHtml).toContain('data-testid="view-tabs"');
+    expect(zeroSavedHtml).toContain(viMessages.savedViews.all);
+    expect(zeroSavedHtml).toContain('data-testid="view-preset-preset:has-open-deal"');
+
+    // Mount with saved views to verify Contacts/Companies isolation, dirty suppression, and persistence.
     hookDriver.active = false;
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -549,8 +570,6 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     const root = createRoot(container as unknown as Element);
     domHarness.setMountedRoot(root);
 
-    prevClient = client.current;
-    hasPrevClient = true;
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } });
     client.current = qc;
     qc.setQueryData(['org', 'get', null], { role: 'member' });
@@ -580,9 +599,6 @@ describe('ViewTabs mounted DOM interactions and useEffect lifecycle (#3457)', ()
     };
     qc.setQueryData(['savedViews', 'list', { scope: 'crm.party' }], [personView, orgView]);
 
-    const presets = [
-      { id: 'preset:has-open-deal', label: 'Có cơ hội đang mở', filters: { v: 1 as const, all: [{ field: 'has_open_deal', op: 'is', value: true }] } },
-    ];
     const activeChanges: Array<string | null> = [];
     function ContactsHost() {
       const [filters, setFilters] = useState<FilterAst>(none);

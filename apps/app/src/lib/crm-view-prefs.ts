@@ -21,7 +21,7 @@ export function normalizeCrmViewId(value: unknown): string | null {
 }
 
 export function crmViewStorageKey(slug: string, screen: CrmViewScreen): string {
-  const safeSlug = slug.trim();
+  const safeSlug = typeof slug === 'string' ? slug.trim() : '';
   return safeSlug ? `${STORAGE_PREFIX}${safeSlug}:${screen}` : '';
 }
 

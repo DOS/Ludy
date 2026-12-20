@@ -31,7 +31,7 @@ import { DataTable, Empty, ErrorText, Field, LoadError, MoneyText, ScreenTitle, 
 import { ViewTabs, type ViewPreset, type ViewState } from '../components/view-tabs.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
-import { readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
+import { normalizeCrmViewId, readCrmViewParam, resolveInitialCrmView, syncCrmViewUrl, writeStoredCrmView } from '../lib/crm-view-prefs.ts';
 import { DEAL_SOON_DAYS, EMPTY_DEAL_FILTER, astToDealFilter, dealFilterToAst, type DealFilterState } from '../lib/deal-filter.ts';
 import { isDealOverdue, isEmptyBoard, readDealTarget, readDealView, showAllClosed, withDealView, type DealView } from '../lib/deal-board.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
@@ -260,8 +260,10 @@ export function DealsPage() {
   // Bumped when the screen sets the filter itself ("Xem tất cả" of a closed column): the saved-view tabs drop the picked view (#3489).
   const [viewClear, setViewClear] = useState(0);
   const scopeKey = `deals:${slug}`;
+  const routeViewId = normalizeCrmViewId(routeSearch?.view);
+  const appliedViewRef = useRef<string | null>(null);
   const readInitialView = () => {
-    if (routeSearch?.view) return routeSearch.view;
+    if (routeViewId) return routeViewId;
     try {
       return resolveInitialCrmView(typeof window !== 'undefined' ? window.location.search : '', slug, 'deals');
     } catch {
@@ -277,20 +279,21 @@ export function DealsPage() {
   useEffect(() => {
     if (prevSlugRef.current === slug) return;
     prevSlugRef.current = slug;
+    appliedViewRef.current = null;
     setBar(EMPTY_DEAL_FILTER);
     setSort(null);
     setViewSelection({ key: scopeKey, id: readInitialView() });
     // Re-initialize view selection when switching org.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey, slug, routeSearch?.view]);
-  const prevRouteViewRef = useRef(routeSearch?.view);
+  }, [scopeKey, slug, routeViewId]);
+  const prevRouteViewRef = useRef(routeViewId);
   useEffect(() => {
-    if (prevRouteViewRef.current === routeSearch?.view) return;
-    prevRouteViewRef.current = routeSearch?.view;
-    if (routeSearch?.view) {
-      setViewSelection({ key: scopeKey, id: routeSearch.view });
+    if (prevRouteViewRef.current === routeViewId) return;
+    prevRouteViewRef.current = routeViewId;
+    if (routeViewId) {
+      setViewSelection({ key: scopeKey, id: routeViewId });
     }
-  }, [scopeKey, routeSearch?.view]);
+  }, [scopeKey, routeViewId]);
   useEffect(() => {
     if (!activeViewId) return;
     writeStoredCrmView(slug, 'deals', activeViewId);
@@ -354,7 +357,8 @@ export function DealsPage() {
     if (!plainBoard.data) return undefined;
     const counts = new Map<string, number>();
     for (const col of plainBoard.data.columns) {
-      counts.set(col.stage.id, col.count);
+      // Closed columns on the board only cover the last 30 days, while open columns hold exact active counts.
+      if (col.stage.kind === 'open') counts.set(col.stage.id, col.count);
     }
     return counts;
   }, [plainBoard.data]);
@@ -423,12 +427,16 @@ export function DealsPage() {
   const openStatusKpi = (status: 'open' | 'won' | 'lost') => {
     setBar({ ...EMPTY_DEAL_FILTER, status });
     setSort(null);
+    appliedViewRef.current = null;
+    handleActiveViewChange(null);
     setViewClear((n) => n + 1);
     setView(wideScreen() ? 'board' : 'list');
   };
   const openOverdueKpi = () => {
     setBar({ ...EMPTY_DEAL_FILTER, close: 'overdue' });
     setSort(null);
+    appliedViewRef.current = null;
+    handleActiveViewChange(null);
     setViewClear((n) => n + 1);
     setView(wideScreen() ? 'board' : 'list');
   };
@@ -547,6 +555,13 @@ export function DealsPage() {
               stages={stageList}
               members={members}
               view={view === 'board' ? 'board' : 'list'}
+              onClearAll={() => {
+                setBar(EMPTY_DEAL_FILTER);
+                setSort(null);
+                appliedViewRef.current = null;
+                handleActiveViewChange(null);
+                setViewClear((n) => n + 1);
+              }}
               leading={
                 <div className="min-w-0 max-w-full [&>div]:mb-0">
                   <ViewTabs
@@ -559,6 +574,7 @@ export function DealsPage() {
                     presets={dealPresets}
                     activeViewId={activeViewId}
                     onActiveViewChange={handleActiveViewChange}
+                    appliedViewRef={appliedViewRef}
                   />
                 </div>
               }
@@ -575,6 +591,8 @@ export function DealsPage() {
               onShowAll={(kind) => {
                 setBar(showAllClosed(kind));
                 setSort(null);
+                appliedViewRef.current = null;
+                handleActiveViewChange(null);
                 setViewClear((n) => n + 1);
                 setView('list');
               }}

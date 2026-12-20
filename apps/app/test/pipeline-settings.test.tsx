@@ -260,6 +260,25 @@ describe('PipelineSettings & PipelineStagesDialog (#10660)', () => {
     expect(state.reorderCalls).toEqual([{ stageIds: ['s-quote', 's-new', 's-neg'] }]);
   });
 
+  it('disables deleting the last open stage via ConfirmDialog trigger disabled prop', () => {
+    const singleOpenStages: PipelineStage[] = [
+      { id: 's-only', name: 'Mới', kind: 'open', position: 1, winProbability: 20 },
+      { id: 's-won', name: 'Thắng', kind: 'won', position: 2, winProbability: 100 },
+      { id: 's-lost', name: 'Thua', kind: 'lost', position: 3, winProbability: 0 },
+    ];
+    state.client.setQueryData(['crm', 'pipeline', 'stages', {}], singleOpenStages);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={state.client}>
+        <I18nProvider>
+          <PipelineSettings />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(html).toContain('aria-label="Xóa giai đoạn Mới"');
+    expect(html).toMatch(/disabled=""[^>]*aria-label="Xóa giai đoạn Mới"|aria-label="Xóa giai đoạn Mới"[^>]*disabled=""/);
+  });
+
   it('renders PipelineStagesDialog with PipelineSettings and footer link to /$slug/settings/sales#sales-process', () => {
     const counts = new Map<string, number>([['s-new', 4]]);
     const html = renderToStaticMarkup(

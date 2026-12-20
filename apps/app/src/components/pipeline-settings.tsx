@@ -75,7 +75,7 @@ function StageRow({
   onReorder: (stageIds: string[]) => void;
   onDragStart: (e: DragEvent<HTMLElement>) => void;
   onDragOver: (e: DragEvent<HTMLLIElement>) => void;
-  onDragLeave: () => void;
+  onDragLeave: (e: DragEvent<HTMLLIElement>) => void;
   onDrop: (e: DragEvent<HTMLLIElement>) => void;
   onDragEnd: () => void;
   onChange: (stages: PipelineStage[]) => void;
@@ -182,6 +182,7 @@ function StageRow({
           <Input
             className="h-8 min-w-32 flex-1"
             aria-label={nameAriaLabel}
+            aria-invalid={trimmedName === '' || undefined}
             maxLength={PIPELINE_STAGE_NAME_MAX}
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -267,6 +268,7 @@ function StageRow({
               </Button>
             ) : (
               <ConfirmDialog
+                disabled={open.length <= 1 || busy || remove.isPending}
                 render={
                   <Button
                     type="button"
@@ -386,8 +388,10 @@ export function PipelineSettings({ dealCountsByStage, showHeader = true }: Pipel
                 if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                 setDragOverId(s.id);
               }}
-              onDragLeave={() => {
-                if (dragOverId === s.id) setDragOverId(null);
+              onDragLeave={(e) => {
+                if (dragOverId === s.id && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDragOverId(null);
+                }
               }}
               onDrop={(e) => {
                 e.preventDefault();
