@@ -501,13 +501,13 @@ describe('MeetingInsightsView resilience (#10030)', () => {
       MESSAGES.vi['meetings.insights.trackers.added'].replace('{term}', 'Đối thủ X'),
     );
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ['meetings', 'tracker-list', SERVER, ORG_A],
+      queryKey: ['meetings', 'tracker-list', SERVER, ORG_A, USER_1],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ['meetings', 'tracker-week', SERVER, ORG_A],
+      queryKey: ['meetings', 'tracker-week', SERVER, ORG_A, USER_1],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ['meetings', 'tracker-hits', SERVER, ORG_A],
+      queryKey: ['meetings', 'tracker-hits', SERVER, ORG_A, USER_1],
     });
 
     // Lock is released in finally: a subsequent submission works normally.

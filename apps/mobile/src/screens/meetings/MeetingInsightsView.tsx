@@ -98,6 +98,20 @@ type QueryReasonError = Error & {
   retryAfterSeconds?: number | null;
 };
 
+const TRACKER_INPUT_MAX_RAW_UNITS = 1024;
+const TRACKER_INPUT_MAX_CODE_POINTS = TRACKER_TERM_MAX_LENGTH * 3;
+
+export function normalizeTrackerInput(raw: string): string {
+  const boundedRaw =
+    raw.length > TRACKER_INPUT_MAX_RAW_UNITS
+      ? Array.from(raw).slice(0, TRACKER_INPUT_MAX_RAW_UNITS).join('')
+      : raw;
+  const nfc = boundedRaw.normalize('NFC');
+  const codePoints = Array.from(nfc);
+  if (codePoints.length <= TRACKER_INPUT_MAX_CODE_POINTS) return nfc;
+  return codePoints.slice(0, TRACKER_INPUT_MAX_CODE_POINTS).join('');
+}
+
 function formatWeekOffsetLabel(weeksBack: number): string {
   if (weeksBack <= 0) return t('meetings.insights.thisWeek');
   if (weeksBack === 1) return t('meetings.insights.lastWeek');
@@ -203,6 +217,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   const currentScope = `${serverUrl}:${orgSlug}:${userId ?? ''}`;
   const mountedRef = useRef(true);
   const scopeRef = useRef(currentScope);
+  const prevReadOnlyRef = useRef(isReadOnly);
   const termActionSeqRef = useRef(0);
   const alertActionSeqRef = useRef(0);
   const trackerShareSeqRef = useRef(0);
@@ -213,15 +228,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   const loadShareInFlightRef = useRef(false);
   const revokedErrRef = useRef<Error | null>(null);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = currentScope;
+  function resetActionGuards() {
     termActionSeqRef.current += 1;
     alertActionSeqRef.current += 1;
     trackerShareSeqRef.current += 1;
@@ -230,22 +237,52 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     alertActionInFlightRef.current = false;
     trackerShareInFlightRef.current = false;
     loadShareInFlightRef.current = false;
-    revokedErrRef.current = null;
-    setTrackerWeeksBack(0);
-    setTermFilter('');
-    setNewTerm('');
+  }
+
+  function resetBusyState() {
     setAddingTerm(false);
     setRemovingTermId(null);
-    setTermFeedback(null);
     setSavingAlert(false);
-    setAlertFeedback(null);
     setTrackerShareBusy(false);
+    setLoadShareBusy(false);
+  }
+
+  function clearDraftsAndFeedback() {
+    setTermFilter('');
+    setNewTerm('');
+    setTermFeedback(null);
+    setAlertFeedback(null);
     setTrackerShareFeedback(null);
+    setLoadShareFeedback(null);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      resetActionGuards();
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeRef.current = currentScope;
+    resetActionGuards();
+    revokedErrRef.current = null;
+    setTrackerWeeksBack(0);
     setLoadWeeksBack(0);
     setLoadSortBy('minutes');
-    setLoadShareBusy(false);
-    setLoadShareFeedback(null);
+    resetBusyState();
+    clearDraftsAndFeedback();
   }, [currentScope]);
+
+  useEffect(() => {
+    const readOnlyActivated = isReadOnly && !prevReadOnlyRef.current;
+    prevReadOnlyRef.current = isReadOnly;
+    if (readOnlyActivated) {
+      resetActionGuards();
+      resetBusyState();
+    }
+  }, [isReadOnly]);
 
   useEffect(() => {
     return session.subscribe(() => {
@@ -256,21 +293,26 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         !cur.readOnly &&
         cur.serverUrl === serverUrl &&
         cur.orgSlug === orgSlug &&
-        (bound === null || bound === userId);
-      if (!stillValid && mountedRef.current) {
-        termActionSeqRef.current += 1;
-        alertActionSeqRef.current += 1;
-        trackerShareSeqRef.current += 1;
-        loadShareSeqRef.current += 1;
-        termActionInFlightRef.current = false;
-        alertActionInFlightRef.current = false;
-        trackerShareInFlightRef.current = false;
-        loadShareInFlightRef.current = false;
-        setAddingTerm(false);
-        setRemovingTermId(null);
-        setSavingAlert(false);
-        setTrackerShareBusy(false);
-        setLoadShareBusy(false);
+        userId !== null &&
+        bound !== null &&
+        bound === userId &&
+        userId.length > 0;
+      if (!stillValid) {
+        resetActionGuards();
+        if (mountedRef.current) {
+          resetBusyState();
+          const isRevokedOrSwitched =
+            cur.status !== 'active' ||
+            cur.serverUrl !== serverUrl ||
+            cur.orgSlug !== orgSlug ||
+            userId === null ||
+            userId.length === 0 ||
+            bound === null ||
+            bound !== userId;
+          if (isRevokedOrSwitched) {
+            clearDraftsAndFeedback();
+          }
+        }
       }
     });
   }, [serverUrl, orgSlug, userId]);
@@ -288,7 +330,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       !cur.readOnly &&
       cur.serverUrl === serverUrl &&
       cur.orgSlug === orgSlug &&
-      (bound === null || bound === userId)
+      userId !== null &&
+      bound !== null &&
+      bound === userId &&
+      userId.length > 0
     );
   }
 
@@ -297,6 +342,28 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       mountedRef.current &&
       scopeRef.current === activeScope &&
       isSameTenantSessionEpoch(startEpoch)
+    );
+  }
+
+  function makeFencedKernelError(
+    startEpoch: number,
+    activeScope = currentScope,
+    signal?: AbortSignal,
+  ): (err: unknown) => void {
+    return (err: unknown) => {
+      if (signal?.aborted) return;
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch)) return;
+      void session.reportKernelError(err);
+    };
+  }
+
+  function canIssueLiveRead(): boolean {
+    return (
+      canViewInsights &&
+      !isReadOnly &&
+      isActiveTab &&
+      Boolean(userId) &&
+      isSameTenantMountedEpoch(currentScope, meetingsCache.epoch())
     );
   }
 
@@ -326,15 +393,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     queryKey: trackerWeekQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingTrackerWeek(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope, signal),
         },
         { weeksBack: trackerWeeksBack, role },
       );
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -345,7 +416,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       }
       return outcome.value;
     },
-    enabled: canViewInsights && !isReadOnly && isActiveTab,
+    enabled: canViewInsights && !isReadOnly && isActiveTab && Boolean(userId),
     retry: false,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -355,15 +426,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     queryKey: trackerListQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingTrackerTerms(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope, signal),
         },
         { role },
       );
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -374,7 +449,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       }
       return outcome.value;
     },
-    enabled: canViewInsights && !isReadOnly && isActiveTab,
+    enabled: canViewInsights && !isReadOnly && isActiveTab && Boolean(userId),
     retry: false,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
@@ -384,15 +459,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     queryKey: trackerAlertQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingTrackerAlert(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope, signal),
         },
         { role },
       );
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -403,7 +482,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       }
       return outcome.value;
     },
-    enabled: canViewInsights && !isReadOnly && isActiveTab,
+    enabled: canViewInsights && !isReadOnly && isActiveTab && Boolean(userId),
     retry: false,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -414,15 +493,19 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     queryKey: loadWeekQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const outcome = await loadMeetingLoadWeek(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope, signal),
         },
         { weeksBack: loadWeeksBack, role },
       );
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
       if (!outcome.ok) {
@@ -433,7 +516,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       }
       return outcome.value;
     },
-    enabled: canViewLoad && !isReadOnly && isActiveTab,
+    enabled: canViewLoad && !isReadOnly && isActiveTab && Boolean(userId),
     retry: false,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -443,20 +526,24 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     queryKey: membersQueryKey,
     queryFn: async ({ signal }) => {
       const startEpoch = meetingsCache.epoch();
+      const activeScope = currentScope;
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
+        throw new Error('stale-session');
+      }
       const members = await loadMeetingOrgMembers(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope, signal),
         },
         { role, isRecorder: false, includeNonRecorder: true },
       );
-      if (signal.aborted || !isSameTenantSessionEpoch(startEpoch)) {
+      if (signal.aborted || !isSameTenantMountedEpoch(activeScope, startEpoch)) {
         throw new Error('stale-session');
       }
       return members;
     },
-    enabled: canViewLoad && !isReadOnly && isActiveTab,
+    enabled: canViewLoad && !isReadOnly && isActiveTab && Boolean(userId),
     retry: false,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -464,16 +551,22 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
 
   // Revoke Meetings caches immediately on tenant/module revocation across member-level reads.
   useEffect(() => {
-    const revokingErr =
-      [trackerWeekQuery.error, trackerListQuery.error, trackerAlertQuery.error].find(
-        (err): err is QueryReasonError =>
-          Boolean(err && (err.reason === 'module-disabled' || err.reason === 'auth')),
-      ) ??
-      (loadWeekQuery.error?.reason === 'module-disabled' ? loadWeekQuery.error : null);
+    const revokingErr = [
+      trackerWeekQuery.error,
+      trackerListQuery.error,
+      trackerAlertQuery.error,
+      loadWeekQuery.error,
+    ].find(
+      (err): err is QueryReasonError =>
+        Boolean(err && (err.reason === 'module-disabled' || err.reason === 'auth')),
+    );
 
     if (revokingErr && (revokingErr.reason === 'module-disabled' || revokingErr.reason === 'auth')) {
       if (revokedErrRef.current !== revokingErr) {
         revokedErrRef.current = revokingErr;
+        resetActionGuards();
+        resetBusyState();
+        clearDraftsAndFeedback();
         const preserveKey =
           trackerWeekQuery.error === revokingErr
             ? trackerWeekQueryKey
@@ -541,7 +634,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     (canViewLoad && loadWeekQuery.isFetching && !loadWeekQuery.isPending);
 
   function handleRefreshAll() {
-    if (!canViewInsights || isReadOnly) return;
+    if (!canIssueLiveRead()) return;
     setTermFeedback(null);
     setAlertFeedback(null);
     setTrackerShareFeedback(null);
@@ -556,18 +649,27 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   }
 
   function triggerScopeRevocation(reason: 'module-disabled' | 'auth') {
+    resetActionGuards();
+    if (mountedRef.current) {
+      resetBusyState();
+      clearDraftsAndFeedback();
+    }
     void meetingsCache.clearScope({ serverUrl, orgSlug, userId });
     clearRevokedMeetingsQueries(qc, { serverUrl, orgSlug });
     onScopeRevoked?.(reason);
   }
 
   async function handleAddTerm() {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
     if (
       !canManageTrackers ||
       effectiveOffline ||
+      !userId ||
       termActionInFlightRef.current ||
       addingTerm ||
-      removingTermId !== null
+      removingTermId !== null ||
+      !isSameTenantMountedEpoch(activeScope, startEpoch)
     ) {
       return;
     }
@@ -580,15 +682,13 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
 
     termActionInFlightRef.current = true;
     const seq = ++termActionSeqRef.current;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
     setAddingTerm(true);
     try {
       const outcome = await addMeetingTrackerTerm(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope),
         },
         { term: validation.term, role },
       );
@@ -607,10 +707,11 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         tone: 'info',
         text: t('meetings.insights.trackers.added', { term: validation.term }),
       });
+      const userScope = userId ?? '';
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug, userScope] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug, userScope] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug, userScope] }),
       ]);
     } finally {
       if (scopeRef.current === activeScope && termActionSeqRef.current === seq) {
@@ -623,27 +724,29 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   }
 
   async function handleRemoveTerm(termId: string, termLabel: string) {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
     if (
       !canManageTrackers ||
       effectiveOffline ||
+      !userId ||
       termActionInFlightRef.current ||
       removingTermId !== null ||
-      addingTerm
+      addingTerm ||
+      !isSameTenantMountedEpoch(activeScope, startEpoch)
     ) {
       return;
     }
     termActionInFlightRef.current = true;
     setTermFeedback(null);
     const seq = ++termActionSeqRef.current;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
     setRemovingTermId(termId);
     try {
       const outcome = await removeMeetingTrackerTerm(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope),
         },
         { termId, role },
       );
@@ -656,9 +759,14 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         }
         setTermFeedback({ tone: 'danger', text: formatOutcomeError(outcome) });
         if (outcome.reason === 'tracker-term-not-found') {
+          const userScope = userId ?? '';
           await Promise.all([
-            qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
-            qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
+            qc.invalidateQueries({
+              queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug, userScope],
+            }),
+            qc.invalidateQueries({
+              queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug, userScope],
+            }),
           ]);
         }
         return;
@@ -667,10 +775,11 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         tone: 'info',
         text: t('meetings.insights.trackers.removed', { term: termLabel }),
       });
+      const userScope = userId ?? '';
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug] }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug] }),
-        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-list', serverUrl, orgSlug, userScope] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-week', serverUrl, orgSlug, userScope] }),
+        qc.invalidateQueries({ queryKey: ['meetings', 'tracker-hits', serverUrl, orgSlug, userScope] }),
       ]);
     } finally {
       if (scopeRef.current === activeScope && termActionSeqRef.current === seq) {
@@ -683,12 +792,16 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   }
 
   async function handleToggleAlert() {
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
     if (
       !canViewInsights ||
       effectiveOffline ||
+      !userId ||
       alertActionInFlightRef.current ||
       savingAlert ||
-      !trackerAlertQuery.data
+      !trackerAlertQuery.data ||
+      !isSameTenantMountedEpoch(activeScope, startEpoch)
     ) {
       return;
     }
@@ -696,15 +809,13 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
     const nextOn = !trackerAlertQuery.data.on;
     setAlertFeedback(null);
     const seq = ++alertActionSeqRef.current;
-    const startEpoch = meetingsCache.epoch();
-    const activeScope = scopeRef.current;
     setSavingAlert(true);
     try {
       const outcome = await setMeetingTrackerAlert(
         {
           client,
           isOffline: isReadOnly,
-          onKernelError: (err) => void session.reportKernelError(err),
+          onKernelError: makeFencedKernelError(startEpoch, activeScope),
         },
         { on: nextOn, language: locale, role },
       );
@@ -746,7 +857,18 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   }
 
   async function handleCopyOrShareTrackerReport(mode: 'copy' | 'share') {
-    if (!trackerWeek || trackerShareInFlightRef.current || trackerShareBusy) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (
+      !trackerWeek ||
+      isReadOnly ||
+      !userId ||
+      trackerShareInFlightRef.current ||
+      trackerShareBusy ||
+      !isSameTenantMountedEpoch(activeScope, startEpoch)
+    ) {
+      return;
+    }
     const plainText = formatWeeklyTrackerReportPlainText(trackerWeek, {
       locale,
       filteredTerms: filteredWeekTerms,
@@ -756,7 +878,6 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
 
     trackerShareInFlightRef.current = true;
     const seq = ++trackerShareSeqRef.current;
-    const activeScope = scopeRef.current;
     setTrackerShareBusy(true);
     setTrackerShareFeedback(null);
     try {
@@ -765,7 +886,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         mode === 'copy'
           ? await copyOrShareQuoteText(plainText, activeSharePort, title)
           : await activeSharePort.shareText({ message: plainText, title });
-      if (!mountedRef.current || scopeRef.current !== activeScope || trackerShareSeqRef.current !== seq) {
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || trackerShareSeqRef.current !== seq) {
         return;
       }
       if (result === 'copied') {
@@ -785,7 +906,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         });
       }
     } catch {
-      if (mountedRef.current && scopeRef.current === activeScope && trackerShareSeqRef.current === seq) {
+      if (isSameTenantMountedEpoch(activeScope, startEpoch) && trackerShareSeqRef.current === seq) {
         setTrackerShareFeedback({
           tone: 'danger',
           text: t('meetings.insights.trackers.reportUnavailable'),
@@ -802,7 +923,18 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
   }
 
   async function handleCopyOrShareLoadSummary(mode: 'copy' | 'share') {
-    if (!loadWeek || loadShareInFlightRef.current || loadShareBusy) return;
+    const startEpoch = meetingsCache.epoch();
+    const activeScope = currentScope;
+    if (
+      !loadWeek ||
+      isReadOnly ||
+      !userId ||
+      loadShareInFlightRef.current ||
+      loadShareBusy ||
+      !isSameTenantMountedEpoch(activeScope, startEpoch)
+    ) {
+      return;
+    }
     const plainText = formatWeeklyLoadSummaryPlainText(loadWeek, {
       locale,
       orgMembers,
@@ -812,7 +944,6 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
 
     loadShareInFlightRef.current = true;
     const seq = ++loadShareSeqRef.current;
-    const activeScope = scopeRef.current;
     setLoadShareBusy(true);
     setLoadShareFeedback(null);
     try {
@@ -821,7 +952,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         mode === 'copy'
           ? await copyOrShareQuoteText(plainText, activeSharePort, title)
           : await activeSharePort.shareText({ message: plainText, title });
-      if (!mountedRef.current || scopeRef.current !== activeScope || loadShareSeqRef.current !== seq) {
+      if (!isSameTenantMountedEpoch(activeScope, startEpoch) || loadShareSeqRef.current !== seq) {
         return;
       }
       if (result === 'copied') {
@@ -841,7 +972,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
         });
       }
     } catch {
-      if (mountedRef.current && scopeRef.current === activeScope && loadShareSeqRef.current === seq) {
+      if (isSameTenantMountedEpoch(activeScope, startEpoch) && loadShareSeqRef.current === seq) {
         setLoadShareFeedback({
           tone: 'danger',
           text: t('meetings.insights.load.summaryUnavailable'),
@@ -886,13 +1017,27 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
       {headerContent}
 
       {!canViewInsights ? (
-        <Banner tone="info">
-          <Body tone="muted">{t('meetings.insights.viewerReadOnly')}</Body>
-        </Banner>
+        <View accessibilityLiveRegion="polite">
+          <Banner tone="info">
+            <Body tone="muted">{t('meetings.insights.viewerReadOnly')}</Body>
+          </Banner>
+        </View>
       ) : effectiveOffline ? (
-        <Banner tone="warn">
-          <Body tone="warning">{t('meetings.insights.offline')}</Body>
-        </Banner>
+        <View style={{ gap: 8 }}>
+          <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+            <Banner tone="warn">
+              <Body tone="warning">{t('meetings.insights.offline')}</Body>
+            </Banner>
+          </View>
+          {!isReadOnly ? (
+            <SecondaryButton
+              label={t('meetings.insights.retry')}
+              disabled={isRefreshing || !userId}
+              busy={isRefreshing}
+              onPress={handleRefreshAll}
+            />
+          ) : null}
+        </View>
       ) : (
         <View style={{ gap: 16 }}>
           {/* 1. Weekly Keyword Trackers */}
@@ -934,20 +1079,26 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
               </View>
             ) : trackerWeekQuery.isError ? (
               <View style={{ gap: 8 }}>
-                <Banner tone="danger">
-                  <Body tone="danger">
-                    {trackerWeekQuery.error.reason === 'rate-limited' ||
-                    trackerWeekQuery.error.reason === 'kernel-step-up'
-                      ? formatOutcomeError({
-                          reason: trackerWeekQuery.error.reason,
-                          retryAfterSeconds: trackerWeekQuery.error.retryAfterSeconds,
-                        })
-                      : t('meetings.insights.error')}
-                  </Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
+                    <Body tone="danger">
+                      {trackerWeekQuery.error.reason === 'rate-limited' ||
+                      trackerWeekQuery.error.reason === 'kernel-step-up'
+                        ? formatOutcomeError({
+                            reason: trackerWeekQuery.error.reason,
+                            retryAfterSeconds: trackerWeekQuery.error.retryAfterSeconds,
+                          })
+                        : t('meetings.insights.error')}
+                    </Body>
+                  </Banner>
+                </View>
                 <SecondaryButton
                   label={t('meetings.insights.retry')}
-                  onPress={() => void trackerWeekQuery.refetch()}
+                  onPress={() => {
+                    if (canIssueLiveRead()) {
+                      void trackerWeekQuery.refetch();
+                    }
+                  }}
                 />
               </View>
             ) : trackerWeek ? (
@@ -968,8 +1119,7 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                       <TextInput
                         accessibilityLabel={t('meetings.insights.trackers.filterLabel')}
                         value={termFilter}
-                        onChangeText={setTermFilter}
-                        maxLength={TRACKER_TERM_MAX_LENGTH}
+                        onChangeText={(val) => setTermFilter(normalizeTrackerInput(val))}
                         placeholder={t('meetings.insights.trackers.filterPlaceholder')}
                         placeholderTextColor={palette.muted}
                         autoCorrect={false}
@@ -1091,15 +1241,22 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                         </View>
 
                         {trackerShareFeedback ? (
-                          <Banner tone={trackerShareFeedback.tone}>
-                            <Body
-                              tone={
-                                trackerShareFeedback.tone === 'danger' ? 'danger' : 'normal'
-                              }
-                            >
-                              {trackerShareFeedback.text}
-                            </Body>
-                          </Banner>
+                          <View
+                            accessibilityLiveRegion="polite"
+                            {...(trackerShareFeedback.tone === 'danger'
+                              ? { accessibilityRole: 'alert' as const }
+                              : {})}
+                          >
+                            <Banner tone={trackerShareFeedback.tone}>
+                              <Body
+                                tone={
+                                  trackerShareFeedback.tone === 'danger' ? 'danger' : 'normal'
+                                }
+                              >
+                                {trackerShareFeedback.text}
+                              </Body>
+                            </Banner>
+                          </View>
                         ) : null}
                       </View>
                     )}
@@ -1139,12 +1296,18 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
               </View>
             ) : trackerListQuery.isError ? (
               <View style={{ gap: 8 }}>
-                <Banner tone="danger">
-                  <Body tone="danger">{t('meetings.insights.error')}</Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
+                    <Body tone="danger">{t('meetings.insights.error')}</Body>
+                  </Banner>
+                </View>
                 <SecondaryButton
                   label={t('meetings.insights.retry')}
-                  onPress={() => void trackerListQuery.refetch()}
+                  onPress={() => {
+                    if (canIssueLiveRead()) {
+                      void trackerListQuery.refetch();
+                    }
+                  }}
                 />
               </View>
             ) : trackedTerms.length === 0 ? (
@@ -1192,11 +1355,10 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                   accessibilityLabel={t('meetings.insights.trackers.addLabel')}
                   value={newTerm}
                   onChangeText={(val) => {
-                    setNewTerm(val);
+                    setNewTerm(normalizeTrackerInput(val));
                     if (termFeedback) setTermFeedback(null);
                   }}
                   onSubmitEditing={() => void handleAddTerm()}
-                  maxLength={TRACKER_TERM_MAX_LENGTH}
                   placeholder={t('meetings.insights.trackers.addPlaceholder')}
                   placeholderTextColor={palette.muted}
                   autoCorrect={false}
@@ -1225,11 +1387,16 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
             ) : null}
 
             {termFeedback ? (
-              <Banner tone={termFeedback.tone}>
-                <Body tone={termFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                  {termFeedback.text}
-                </Body>
-              </Banner>
+              <View
+                accessibilityLiveRegion="polite"
+                {...(termFeedback.tone === 'danger' ? { accessibilityRole: 'alert' as const } : {})}
+              >
+                <Banner tone={termFeedback.tone}>
+                  <Body tone={termFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                    {termFeedback.text}
+                  </Body>
+                </Banner>
+              </View>
             ) : null}
           </View>
 
@@ -1248,12 +1415,18 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
               </View>
             ) : trackerAlertQuery.isError ? (
               <View style={{ gap: 8 }}>
-                <Banner tone="danger">
-                  <Body tone="danger">{t('meetings.insights.alert.error')}</Body>
-                </Banner>
+                <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                  <Banner tone="danger">
+                    <Body tone="danger">{t('meetings.insights.alert.error')}</Body>
+                  </Banner>
+                </View>
                 <SecondaryButton
                   label={t('meetings.insights.retry')}
-                  onPress={() => void trackerAlertQuery.refetch()}
+                  onPress={() => {
+                    if (canIssueLiveRead()) {
+                      void trackerAlertQuery.refetch();
+                    }
+                  }}
                 />
               </View>
             ) : trackerAlertQuery.data ? (
@@ -1271,11 +1444,18 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
             ) : null}
 
             {alertFeedback ? (
-              <Banner tone={alertFeedback.tone}>
-                <Body tone={alertFeedback.tone === 'danger' ? 'danger' : 'normal'}>
-                  {alertFeedback.text}
-                </Body>
-              </Banner>
+              <View
+                accessibilityLiveRegion="polite"
+                {...(alertFeedback.tone === 'danger'
+                  ? { accessibilityRole: 'alert' as const }
+                  : {})}
+              >
+                <Banner tone={alertFeedback.tone}>
+                  <Body tone={alertFeedback.tone === 'danger' ? 'danger' : 'normal'}>
+                    {alertFeedback.text}
+                  </Body>
+                </Banner>
+              </View>
             ) : null}
           </View>
 
@@ -1319,21 +1499,27 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                 </View>
               ) : loadWeekQuery.isError ? (
                 <View style={{ gap: 8 }}>
-                  <Banner tone="danger">
-                    <Body tone="danger">
-                      {loadWeekQuery.error.reason === 'auth' ||
-                      loadWeekQuery.error.reason === 'rate-limited' ||
-                      loadWeekQuery.error.reason === 'kernel-step-up'
-                        ? formatOutcomeError({
-                            reason: loadWeekQuery.error.reason,
-                            retryAfterSeconds: loadWeekQuery.error.retryAfterSeconds,
-                          })
-                        : t('meetings.insights.error')}
-                    </Body>
-                  </Banner>
+                  <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+                    <Banner tone="danger">
+                      <Body tone="danger">
+                        {loadWeekQuery.error.reason === 'auth' ||
+                        loadWeekQuery.error.reason === 'rate-limited' ||
+                        loadWeekQuery.error.reason === 'kernel-step-up'
+                          ? formatOutcomeError({
+                              reason: loadWeekQuery.error.reason,
+                              retryAfterSeconds: loadWeekQuery.error.retryAfterSeconds,
+                            })
+                          : t('meetings.insights.error')}
+                      </Body>
+                    </Banner>
+                  </View>
                   <SecondaryButton
                     label={t('meetings.insights.retry')}
-                    onPress={() => void loadWeekQuery.refetch()}
+                    onPress={() => {
+                      if (canIssueLiveRead() && canViewLoad) {
+                        void loadWeekQuery.refetch();
+                      }
+                    }}
                   />
                 </View>
               ) : loadWeek ? (
@@ -1514,13 +1700,20 @@ export function MeetingInsightsView(props: MeetingInsightsViewProps) {
                         />
                       </View>
                       {loadShareFeedback ? (
-                        <Banner tone={loadShareFeedback.tone}>
-                          <Body
-                            tone={loadShareFeedback.tone === 'danger' ? 'danger' : 'normal'}
-                          >
-                            {loadShareFeedback.text}
-                          </Body>
-                        </Banner>
+                        <View
+                          accessibilityLiveRegion="polite"
+                          {...(loadShareFeedback.tone === 'danger'
+                            ? { accessibilityRole: 'alert' as const }
+                            : {})}
+                        >
+                          <Banner tone={loadShareFeedback.tone}>
+                            <Body
+                              tone={loadShareFeedback.tone === 'danger' ? 'danger' : 'normal'}
+                            >
+                              {loadShareFeedback.text}
+                            </Body>
+                          </Banner>
+                        </View>
                       ) : null}
                     </View>
                   ) : null}
