@@ -4753,6 +4753,8 @@ export function ProjectDetailView({
               projectId={project.id}
               projectStatus={project.status}
               slug={slug}
+              isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
+              projectBillingMode={project.billingMode ?? null}
               tasks={resolveTimeTabTasks({
                 boardFiltered,
                 boardTasks: board.tasks,

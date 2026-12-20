@@ -64,6 +64,7 @@ export const MANAGER_ONLY_PROJECT_TODAY_KEYS: ReadonlySet<string> = new Set([
   'projects.timeUnbilledStale',
   'projects.changeOrdersPendingClient',
   'projects.esignUnsignedOverdue',
+  'projects.portalCsatRecoveryNeeded',
 ]);
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -79,6 +80,7 @@ const PROJECT_TODAY_PORTAL_DOC_LIMIT = 500;
 const PROJECT_TODAY_TIMESHEET_LIMIT = 200;
 const PROJECT_TODAY_CHANGE_ORDER_LIMIT = 200;
 const PROJECT_TODAY_ESIGN_LINK_LIMIT = 200;
+const PROJECT_TODAY_PORTAL_CSAT_LIMIT = 200;
 const ACCEPTED_UNBILLED_STALE_DAYS = 7;
 export const EXPENSE_MISSING_VOUCHER_STALE_DAYS = 7;
 export const TIMESHEET_PENDING_APPROVAL_STALE_DAYS = 3;
@@ -88,6 +90,14 @@ export const ESIGN_UNSIGNED_OVERDUE_DAYS = 3;
 const TODAY_AMOUNT_RE = /^-?\d{1,16}(\.\d{1,8})?$/;
 export const STUCK_WAITING_DAYS = 3;
 
+
+export interface ProjectTodayPortalCsatRow {
+  ratingId: string;
+  projectId: string;
+  ownerUserId: string | null;
+  rating: number;
+  recoveryStatus: string;
+}
 
 export interface ProjectTodayTimesheetRow {
   entryId: string;
@@ -286,6 +296,7 @@ export function projectsTodayItemsOf(
     timesheetRows?: readonly ProjectTodayTimesheetRow[] | undefined;
     changeOrderRows?: readonly ProjectTodayChangeOrderRow[] | undefined;
     esignUnsignedRows?: readonly ProjectTodayEsignRow[] | undefined;
+    portalCsatRows?: readonly ProjectTodayPortalCsatRow[] | undefined;
     triageNotifyRows?: readonly ProjectTodayTriageNotifyRow[] | undefined;
     triageReadyToNotifyCount?: number | undefined;
     financeActive?: boolean | undefined;
@@ -1081,6 +1092,41 @@ export function projectsTodayItemsOf(
     }
   }
 
+  // Deterministic 0-LLM PII-free low-CSAT recovery alert (Wave 35A Slice 2, #10870).
+  // Manager-only (org owner/admin or project owner); emits numeric count only (zero client names, notes, or email hashes).
+  {
+    const seenRatingIds = new Set<string>();
+    const recoveryProjectIds = new Set<string>();
+    for (const csatRow of options.portalCsatRows ?? []) {
+      if (!canManageProject(role, userId, csatRow.ownerUserId)) continue;
+      if (csatRow.rating > 3 || csatRow.recoveryStatus !== 'needs_recovery') continue;
+      if (seenRatingIds.has(csatRow.ratingId)) continue;
+      seenRatingIds.add(csatRow.ratingId);
+      recoveryProjectIds.add(csatRow.projectId);
+    }
+
+    if (seenRatingIds.size > 0) {
+      const singleProjectId =
+        recoveryProjectIds.size === 1 ? ([...recoveryProjectIds][0] ?? null) : null;
+      prioritized.push({
+        priority: 1,
+        sortMs: -seenRatingIds.size,
+        dedupeKey: 'portal-csat-recovery-needed',
+        taskId: '',
+        projectId: singleProjectId ?? '',
+        item: {
+          kind: 'flag',
+          app: 'projects',
+          id: 'portal-csat-recovery-needed',
+          title: { key: 'projects.portalCsatRecoveryNeeded', params: { count: seenRatingIds.size } },
+          count: seenRatingIds.size,
+          severity: 'warn',
+          href: singleProjectId ? `/projects/${singleProjectId}?view=portal` : '/projects?view=portfolio',
+        },
+      });
+    }
+  }
+
   const triageReadyToNotifyCount =
     options.triageReadyToNotifyCount !== undefined
       ? Math.max(0, Math.trunc(options.triageReadyToNotifyCount))
@@ -1372,6 +1418,7 @@ export const projectsToday = defineQuery({
       changeOrderRes,
       profitabilityRes,
       linkedEsignRes,
+      portalCsatRes,
       triageReadyToNotifyCount,
     ] = await Promise.all([
       base
@@ -1986,6 +2033,34 @@ export const projectsToday = defineQuery({
         : Promise.resolve({
             rows: [] as Array<{ envelope_id: string; project_id: string; owner_user_id: string | null }>,
           }),
+      // Strictly caller ludy_tenant RLS & manager-only visibility (Wave 35A Slice 2, #10870).
+      // Uses portal_csat_rating_project_recovery_idx; bounded to LIMIT 200; excludes archived/template projects.
+      sql<{
+        rating_id: string;
+        project_id: string;
+        owner_user_id: string | null;
+        rating: number;
+        recovery_status: string;
+      }>`
+        SELECT
+          r.id AS rating_id,
+          r.project_id,
+          p.owner_user_id,
+          r.rating::int AS rating,
+          r.recovery_status
+        FROM ludy_projects.portal_csat_rating r
+        JOIN ludy_projects.project p
+          ON p.org_id = r.org_id
+         AND p.id = r.project_id
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND p.org_id = ${ctx.orgId}::uuid
+          AND NOT p.is_template
+          AND p.status <> 'archived'
+          AND r.rating <= 3
+          AND r.recovery_status = 'needs_recovery'
+          AND ${isBudgetManagerExpr}
+        ORDER BY r.created_at DESC, r.id ASC
+        LIMIT ${PROJECT_TODAY_PORTAL_CSAT_LIMIT}`.execute(ctx.trx),
       loadTriageReadyToNotifyCount(ctx.trx, ctx.orgId, userId, ctx.role),
     ]);
 
@@ -2195,6 +2270,14 @@ export const projectsToday = defineQuery({
       }
     }
 
+    const portalCsatRows: ProjectTodayPortalCsatRow[] = portalCsatRes.rows.map((r) => ({
+      ratingId: r.rating_id,
+      projectId: r.project_id,
+      ownerUserId: r.owner_user_id,
+      rating: Number(r.rating),
+      recoveryStatus: r.recovery_status,
+    }));
+
     return projectsTodayItemsOf(rows, {
       userId,
       role: ctx.role,
@@ -2209,6 +2292,7 @@ export const projectsToday = defineQuery({
       timesheetRows,
       changeOrderRows,
       esignUnsignedRows,
+      portalCsatRows,
       triageReadyToNotifyCount,
       financeActive,
       ...(totalCount === undefined ? {} : { totalCount }),

@@ -16,6 +16,7 @@ import {
   type ProjectTodayChangeOrderRow,
   type ProjectTodayEsignRow,
   type ProjectTodayExpenseRow,
+  type ProjectTodayPortalCsatRow,
   type ProjectTodayPortalDocRequestRow,
   type ProjectTodayProfitabilityRow,
   type ProjectTodayRow,
@@ -1162,6 +1163,86 @@ describe('projects.today pure projection (#2596)', () => {
         role: 'viewer',
         now: NOW,
         triageNotifyRows: [triRow({ triageItemId: taskId(957), ownerUserId: ME, triagedBy: ME, assigneeHolderUserId: ME })],
+      }),
+    ).toEqual([]);
+  });
+
+  it('emits manager-only PII-free portalCsatRecoveryNeeded for <= 3-star needs_recovery ratings (#10870)', () => {
+    expect(MANAGER_ONLY_PROJECT_TODAY_KEYS.has('projects.portalCsatRecoveryNeeded')).toBe(true);
+
+    const csatRow = (overrides: Partial<ProjectTodayPortalCsatRow> = {}): ProjectTodayPortalCsatRow => ({
+      ratingId: overrides.ratingId ?? taskId(961),
+      projectId: overrides.projectId ?? PROJECT_ID,
+      ownerUserId: overrides.ownerUserId === undefined ? ME : overrides.ownerUserId,
+      rating: overrides.rating ?? 2,
+      recoveryStatus: overrides.recoveryStatus ?? 'needs_recovery',
+    });
+
+    // Single managed project with 2 open <= 3-star ratings (plus duplicate, resolved, acknowledged, and 4-star rows excluded)
+    const singleProject = projectsTodayItemsOf([], {
+      userId: ME,
+      role: 'member',
+      now: NOW,
+      portalCsatRows: [
+        csatRow({ ratingId: taskId(961), rating: 1, recoveryStatus: 'needs_recovery' }),
+        csatRow({ ratingId: taskId(961), rating: 1, recoveryStatus: 'needs_recovery' }),
+        csatRow({ ratingId: taskId(962), rating: 3, recoveryStatus: 'needs_recovery' }),
+        csatRow({ ratingId: taskId(963), rating: 2, recoveryStatus: 'acknowledged' }),
+        csatRow({ ratingId: taskId(964), rating: 2, recoveryStatus: 'resolved' }),
+        csatRow({ ratingId: taskId(965), rating: 4, recoveryStatus: 'none' }),
+        csatRow({ ratingId: taskId(966), projectId: PROJECT_2, ownerUserId: OTHER, rating: 1, recoveryStatus: 'needs_recovery' }),
+      ],
+    });
+    expect(zTodayItems.safeParse(singleProject).success).toBe(true);
+    expect(singleProject).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'portal-csat-recovery-needed',
+        title: { key: 'projects.portalCsatRecoveryNeeded', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: `/projects/${PROJECT_ID}?view=portal`,
+      },
+    ]);
+
+    // Org owner/admin across multiple projects links to /projects?view=portfolio.
+    const multiProject = projectsTodayItemsOf([], {
+      userId: AGENT,
+      role: 'admin',
+      now: NOW,
+      portalCsatRows: [
+        csatRow({ ratingId: taskId(967), projectId: PROJECT_ID, ownerUserId: ME, rating: 2 }),
+        csatRow({ ratingId: taskId(968), projectId: PROJECT_2, ownerUserId: OTHER, rating: 3 }),
+      ],
+    });
+    expect(multiProject).toEqual([
+      {
+        kind: 'flag',
+        app: 'projects',
+        id: 'portal-csat-recovery-needed',
+        title: { key: 'projects.portalCsatRecoveryNeeded', params: { count: 2 } },
+        count: 2,
+        severity: 'warn',
+        href: '/projects?view=portfolio',
+      },
+    ]);
+
+    // Non-managing member and viewer never receive portalCsatRecoveryNeeded.
+    expect(
+      projectsTodayItemsOf([], {
+        userId: ME,
+        role: 'member',
+        now: NOW,
+        portalCsatRows: [csatRow({ ratingId: taskId(969), ownerUserId: OTHER, rating: 1 })],
+      }),
+    ).toEqual([]);
+    expect(
+      projectsTodayItemsOf([], {
+        userId: ME,
+        role: 'viewer',
+        now: NOW,
+        portalCsatRows: [csatRow({ ratingId: taskId(970), ownerUserId: ME, rating: 1 })],
       }),
     ).toEqual([]);
   });
