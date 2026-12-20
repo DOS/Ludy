@@ -40616,6 +40616,7 @@ export const vi = {
       FX_PARTY_MISMATCH: 'Đối tượng trên chứng từ không khớp với đối tượng của hóa đơn ngoại tệ',
       FX_PAID_AMOUNT_MISMATCH: 'Số tiền VND không khớp số tiền ngoại tệ nhân tỷ giá thanh toán',
       FX_SETTLEMENT_EXISTS: 'Hóa đơn ngoại tệ này đã có chứng từ thanh toán ghi sổ; hãy đảo chứng từ thanh toán đó trước khi đảo hóa đơn',
+      FEE_SETTLEMENT_EXISTS: 'Hóa đơn này đã được tất toán kèm phí ngân hàng; hãy đảo chứng từ tất toán trước khi đảo hóa đơn',
       PERSONAL_DATA_QUERY: 'Hãy nhập một địa chỉ email, một số điện thoại, hoặc một mã số thuế hay số căn cước',
       PERSONAL_DATA_BUSY: 'Một cuộc họp đang được sửa hoặc đang gửi thư cùng lúc. Chưa có gì bị thay đổi; hãy thử lại sau ít phút.',
       PERSONAL_DATA_NOTICE_TOO_MANY: 'Có quá nhiều ghi chú riêng và việc nhắc đến giá trị này để báo một lần. Hãy liên hệ bộ phận hỗ trợ.',

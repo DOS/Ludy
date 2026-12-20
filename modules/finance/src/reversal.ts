@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { zJournalReversal, type DocumentDirection, type JournalReversal } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { assertUsableAccounts } from './accounts.ts';
+import { activeFeeSettlementVoucherId } from './bank-fee-settlement.ts';
 import { booksOn, dayAfter, lockBooks, type BooksOn } from './books.ts';
 import { OPENING_BALANCE_SOURCE } from './domain/opening-balance.ts';
 import { REVERSAL_SOURCE_TYPE } from './domain/ledger.ts';
@@ -164,6 +165,20 @@ async function refuseFxSettledDocumentReversal(ctx: QueryContext, entry: { sourc
   }
 }
 
+// A VND invoice settled by a net-of-fee bank voucher cannot be voided while that fee-settlement voucher stands (#10569).
+async function refuseFeeSettledDocumentReversal(ctx: QueryContext, entry: { source_type: string; source_id: string }, reversalDate: string): Promise<void> {
+  if (entry.source_type !== PURCHASE_SOURCE) return;
+  const voucherId = await activeFeeSettlementVoucherId(ctx, entry.source_id, reversalDate);
+  if (voucherId) {
+    throw new DomainError(
+      'FEE_SETTLEMENT_EXISTS',
+      409,
+      'Hóa đơn này đã được tất toán kèm phí ngân hàng; hãy đảo chứng từ tất toán trước khi đảo hóa đơn',
+      { voucherId },
+    );
+  }
+}
+
 // Refuse reversing journal entries owned by active TK 141 employee advances or expense claims (#10238):
 // (a) a purchase_document entry linked to a non-cancelled/non-rejected expense_claim_line;
 // (b) an employee_advance payout entry while status is disbursed / partially_settled / settled;
@@ -275,6 +290,7 @@ export const prepareReversal = defineCommand({
     await refuseSupplierPaymentReversal(ctx, entry);
     await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
     await refuseFxSettledDocumentReversal(ctx, entry, request.entryDate);
+    await refuseFeeSettledDocumentReversal(ctx, entry, request.entryDate);
     // The proposal belongs to the entry's legal entity (#1538), which the payload does not name.
     return {
       kind: REVERSAL_KIND,
@@ -327,6 +343,7 @@ export async function postReversal(
     await lockFxDocument(ctx, entry.source_id);
   }
   await refuseFxSettledDocumentReversal(ctx, entry, entryDate);
+  await refuseFeeSettledDocumentReversal(ctx, entry, entryDate);
   await refuseEmployeeAdvanceOrClaimReversal(ctx, entry);
   const lines = await ctx.trx
     .selectFrom('ludy_finance.journal_line')

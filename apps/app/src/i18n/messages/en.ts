@@ -40592,6 +40592,7 @@ export const en = {
       FX_PARTY_MISMATCH: 'The voucher party does not match the foreign-currency invoice party.',
       FX_PAID_AMOUNT_MISMATCH: 'The VND line amount does not match the foreign amount multiplied by the settlement exchange rate.',
       FX_SETTLEMENT_EXISTS: 'This foreign-currency invoice already has a posted payment settlement; reverse the settlement voucher before reversing the invoice.',
+      FEE_SETTLEMENT_EXISTS: 'This invoice already has a posted net-of-fee bank settlement; reverse the settlement voucher before reversing the invoice.',
       PERSONAL_DATA_QUERY: 'Enter an email address, a phone number, or a tax code or national ID.',
       PERSONAL_DATA_BUSY: 'A meeting was being edited or mailed at the same time. Nothing was changed; try again in a few minutes.',
       PERSONAL_DATA_NOTICE_TOO_MANY: 'Too many private notes and to-dos mention this value for one notice. Contact support.',
