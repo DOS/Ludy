@@ -73,7 +73,7 @@ function foldSafeText(value: unknown): string {
 
 function safeFormatDate(formatDate: unknown, heldAt: unknown): string {
   const fallback = typeof heldAt === 'string' ? sanitizeRollupText(heldAt) : '';
-  if (fallback === '') return '';
+  if (fallback === '' || INVALID_DATE_OUTPUT_PATTERN.test(fallback)) return '';
   if (typeof formatDate !== 'function') return fallback;
   try {
     const raw = (formatDate as (iso: string) => unknown)(fallback);
@@ -179,7 +179,7 @@ export function filterCustomerVoiceTermRows(
             ),
         );
   const words = queryWordsOf(query);
-  if (words.length === 0) return [...scoped];
+  if (words.length === 0) return scoped;
   return scoped.filter((row) => {
     const hitTerms = Array.isArray(row.hits)
       ? row.hits.map((hit) => (hit && typeof hit === 'object' ? foldSafeText(hit.term) : '')).join(' ')
@@ -304,14 +304,22 @@ export function formatCustomerVoiceReport(
   return sections.join('\n\n');
 }
 
+function countValidTexts(texts: unknown): number {
+  if (!Array.isArray(texts)) return 0;
+  let count = 0;
+  for (const text of texts) {
+    if (typeof text === 'string') count += 1;
+  }
+  return count;
+}
+
 /** Counts total items in Project Status code-only rows (shown texts plus `more` overflow). */
 export function countProjectStatusRowItems(rows: readonly ProjectStatusRow[]): number {
   if (!Array.isArray(rows)) return 0;
   let total = 0;
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const textCount = Array.isArray(row.texts) ? row.texts.length : 0;
-    total = safeAddNonNegInt(total, textCount);
+    total = safeAddNonNegInt(total, countValidTexts(row.texts));
     total = safeAddNonNegInt(total, row.more);
   }
   return total;
@@ -322,8 +330,7 @@ function countSearchableRows(rows: unknown): number {
   let total = 0;
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const textCount = Array.isArray(row.texts) ? row.texts.length : 0;
-    total = safeAddNonNegInt(total, Math.max(1, textCount));
+    total = safeAddNonNegInt(total, Math.max(1, countValidTexts(row.texts)));
   }
   return total;
 }

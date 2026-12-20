@@ -275,6 +275,18 @@ describe('meeting-rollups-workbench counts & report formatters resilience (#1070
             hits: [{ term: 'hợp đồng', count: 2.7 }],
           },
           {
+            ...meetingRef(MEETING_2, 'Họp khách D', 'nan-output'),
+            hits: [{ term: 'hợp đồng', count: 1 }],
+          },
+          {
+            ...meetingRef(MEETING_3, 'Họp khách E', 'Invalid Date'),
+            hits: [{ term: 'bảo hành', count: 1 }],
+          },
+          {
+            ...meetingRef(MEETING_3, 'Họp khách F', 'NaN'),
+            hits: [{ term: 'chiết khấu', count: 1 }],
+          },
+          {
             ...meetingRef(MEETING_3, 'Họp khách C', `(${LEAK_UUID})\u202E`),
             hits: [{ term: 'giao hàng', count: 1 }],
           },
@@ -285,7 +297,11 @@ describe('meeting-rollups-workbench counts & report formatters resilience (#1070
     );
     expect(rulesReport).toContain('- Họp khách A (bad-date): giá: 0 lần; tiến độ: 0 lần');
     expect(rulesReport).toContain('- Họp khách B (invalid-output): hợp đồng: 2 lần');
+    expect(rulesReport).toContain('- Họp khách D (nan-output): hợp đồng: 1 lần');
+    expect(rulesReport).toContain('- Họp khách E: bảo hành: 1 lần');
+    expect(rulesReport).toContain('- Họp khách F: chiết khấu: 1 lần');
     expect(rulesReport).toContain('- Họp khách C: giao hàng: 1 lần');
+    expect(rulesReport).not.toContain('Invalid Date');
     expect(rulesReport).not.toContain('NaN');
     expect(rulesReport).not.toContain('Infinity');
     expect(rulesReport).not.toContain(LEAK_UUID);
@@ -415,8 +431,9 @@ describe('meeting-rollups-workbench counts & report formatters resilience (#1070
       countProjectStatusRowItems([
         null as unknown as ProjectStatusRow,
         { ...meetingRef(MEETING_1, 'Họp'), texts: null as unknown as string[], more: 2 },
+        { ...meetingRef(MEETING_2, 'Họp 2'), texts: [null as unknown as string, 'Gửi hợp đồng'], more: 1 },
       ]),
-    ).toBe(2);
+    ).toBe(4);
 
     expect(projectStatusSearchableCount(null as unknown as ProjectStatusAnswer)).toBe(0);
     expect(
@@ -474,22 +491,48 @@ describe('meeting-rollups-workbench counts & report formatters resilience (#1070
     ).toBe('');
 
     expect(
-      formatProjectStatusReport(
-        { by: 'rules', cut: false, dropped: 0 },
+      formatCustomerVoiceReport(
+        { by: 'vy', cut: false, dropped: 0 },
         {
-          visibleDecided: badArray,
-          visibleRisks: badArray,
-          visibleTimeline: badArray,
-          visibleOpen: badArray,
-          formatDate: undefined as unknown as (iso: string) => string,
-          labels: {
-            ...basePsLabels,
-            more: (() => {
-              throw new Error('label failed');
-            }) as unknown as (count: number) => string,
-          },
+          visibleThemes: [{ text: 'Giá', meetings: [], count: 1 }],
+          visibleTerms: [],
+          formatDate: (iso) => iso,
+          labels: null as unknown as typeof baseCvLabels,
         },
       ),
     ).toBe('');
+
+    expect(
+      formatProjectStatusReport(
+        { by: 'rules', cut: false, dropped: 0 },
+        {
+          visibleDecided: [],
+          visibleRisks: [],
+          visibleTimeline: [],
+          visibleOpen: [{ ...meetingRef(MEETING_1, 'Họp'), texts: ['Việc 1'], more: 1 }],
+          formatDate: (iso) => iso,
+          labels: null as unknown as typeof basePsLabels,
+        },
+      ),
+    ).toBe('');
+
+    const recoveredProjectReport = formatProjectStatusReport(
+      { by: 'rules', cut: false, dropped: 0 },
+      {
+        visibleDecided: badArray,
+        visibleRisks: badArray,
+        visibleTimeline: badArray,
+        visibleOpen: [{ ...meetingRef(MEETING_1, 'Họp mở'), texts: ['Gửi báo giá'], more: 2 }],
+        formatDate: undefined as unknown as (iso: string) => string,
+        labels: {
+          ...basePsLabels,
+          more: (() => {
+            throw new Error('label failed');
+          }) as unknown as (count: number) => string,
+        },
+      },
+    );
+    expect(recoveredProjectReport).toContain('- Họp mở (2026-12-12T02:00:00.000Z)\n  * Gửi báo giá');
+    expect(recoveredProjectReport).not.toContain('label failed');
   });
 });
