@@ -691,6 +691,8 @@ export function OpenActionsView(props: OpenActionsViewProps) {
     return session.subscribe(() => {
       if (!mountedRef.current) return;
       setSessionTick((n) => n + 1);
+      revokedKeyRef.current = null;
+      setRevokedReason(null);
       const stillValid = isOpenActionsSessionBound({
         sessionState: session.state(),
         boundUserId: session.boundUserId(),
@@ -699,8 +701,6 @@ export function OpenActionsView(props: OpenActionsViewProps) {
         userId,
       });
       if (!stillValid) {
-        revokedKeyRef.current = null;
-        setRevokedReason(null);
         wipeViewLocalState();
       }
     });

@@ -865,10 +865,10 @@ describe('OpenActionsView pure guard helpers (#10526)', () => {
 
     expect(isOpenActionsRevocationReason('module-disabled')).toBe(true);
     expect(isOpenActionsRevocationReason('auth')).toBe(true);
-    expect(isOpenActionsRevocationReason('network')).toBe(false);
+    expect(isOpenActionsRevocationReason('rate-limited')).toBe(false);
     expect(shouldClearOpenFocusAnswerOnFailure('ai-budget')).toBe(true);
     expect(shouldClearOpenFocusAnswerOnFailure('ai-stopped')).toBe(true);
-    expect(shouldClearOpenFocusAnswerOnFailure('network')).toBe(false);
+    expect(shouldClearOpenFocusAnswerOnFailure('rate-limited')).toBe(false);
   });
 });
 
@@ -1160,6 +1160,12 @@ describe('OpenActionsView behavioral hardening (#10526)', () => {
           ? t('meetings.moduleDisabled')
           : t('meetings.detail.error.forbidden'),
       );
+
+      // Re-authenticating / emitting a fresh active session clears revokedReason and re-enables queries
+      runtimeHarness.emitSessionChange();
+      const recoveredTree = driver.flush();
+      expect(queryHarness.registeredQuery?.enabled).toBe(true);
+      expect(getFlatListProps(recoveredTree).data.length).toBe(1);
       driver.unmount();
     }
 
