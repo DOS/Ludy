@@ -235,7 +235,7 @@ const defaultMeeting = (over: Partial<MockMeetingRow> = {}): MockMeetingRow => (
   text_day: '2026-12-31',
   title: 'Hop giao ban tuan',
   language: 'vi',
-  visibility: 'private',
+  visibility: 'attendees',
   started_at: new Date('2026-12-19T02:00:00.000Z'),
   created_at: new Date('2026-12-19T01:30:00.000Z'),
   ended_at: new Date('2026-12-19T03:00:00.000Z'),
@@ -365,12 +365,55 @@ describe('minutes-docx hardening (#10585)', () => {
       expect(itemSql).toContain('limit');
       expect(itemSql).not.toContain('dismissed');
       expect(itemQuery?.parameters).toContain('published');
-      expect(itemQuery?.parameters).toContain(DOCX_ACTION_ITEMS_MAX);
+      expect(itemQuery?.parameters).toContain(DOCX_ACTION_ITEMS_MAX + 1);
 
       const readerQuery = h.queries.find((q) => q.sql.toLowerCase().includes('from "ludy_meetings"."meeting_reader"'));
       expect(readerQuery).toBeDefined();
       expect((readerQuery?.sql ?? '').toLowerCase()).toContain('limit');
-      expect(readerQuery?.parameters).toContain(DOCX_READERS_MAX);
+      expect(readerQuery?.parameters).toContain(DOCX_READERS_MAX + 1);
+    });
+
+    it('fails closed with 409 MINUTES_TOO_LARGE when published action items exceed DOCX_ACTION_ITEMS_MAX', async () => {
+      const overCapItems: MockActionItemRow[] = [];
+      for (let i = 1; i <= DOCX_ACTION_ITEMS_MAX + 1; i += 1) {
+        overCapItems.push({ id: makeUuid(10_000 + i), title: `Action ${i}`, who_parsed: null, when_parsed: null });
+      }
+      const h = createHarness({
+        meeting: defaultMeeting(),
+        result: defaultResult(),
+        items: overCapItems,
+      });
+
+      const err = await catchDomainError(() => minutesDocxDownload.handler(h.queryCtx, { meetingId: MEETING_ID, place: '' }));
+      expect(err.code).toBe('MINUTES_TOO_LARGE');
+      expect(err.status).toBe(409);
+    });
+
+    it('caps readers at DOCX_READERS_MAX and sets otherAttendees when more than 500 reader rows exist', async () => {
+      const readers: Array<{ user_id: string }> = [];
+      const profiles: Array<{ user_id: string; display_name: string | null }> = [
+        { user_id: RECORDER_ID, display_name: 'Recorder' },
+      ];
+      for (let i = 1; i <= DOCX_READERS_MAX + 1; i += 1) {
+        const id = makeUuid(20_000 + i);
+        readers.push({ user_id: id });
+        profiles.push({ user_id: id, display_name: `Reader ${i}` });
+      }
+      const h = createHarness({
+        meeting: defaultMeeting({ visibility: 'attendees' }),
+        result: defaultResult(),
+        items: [],
+        readers,
+        profiles,
+      });
+
+      const out = await minutesDocxDownload.handler(h.queryCtx, { meetingId: MEETING_ID, place: '' });
+      const xml = unzipDocumentXml(out.contentBase64);
+      expect(xml).toContain('Reader 500');
+      expect(xml).not.toContain('Reader 501');
+      expect(xml).toContain('Thành phần khác');
+      // 1 recorder + 500 bounded readers = 501 unique IDs -> 3 batches of 200, 200, 101.
+      expect(h.profileChunks.map((c) => c.length)).toEqual([200, 200, 101]);
     });
 
     it('deduplicates people case-insensitively while preserving recorder-first order and org-wide otherAttendees flag', async () => {
@@ -551,6 +594,33 @@ describe('minutes-docx hardening (#10585)', () => {
       expect(xml).toContain('Decision three.');
       expect(xml).not.toContain('Orphan blank decision.');
       expect(xml).toContain('Send quote to customer');
+    });
+
+    it('renders single-language translated export end-to-end and ignores orphan summary when original summary is blank', async () => {
+      const h = createHarness({
+        meeting: defaultMeeting({ language: 'vi' }),
+        result: { summary: '   ', decisions: ['Quyet dinh mot.'] },
+        items: defaultItems(),
+        version: {
+          language: 'en',
+          body: [
+            { key: 'summary', text: 'Orphan EN summary.' },
+            { key: 'decision:0', text: 'Decision one EN.' },
+            { key: `item:${ITEM_1_ID}`, text: 'Send quote EN' },
+          ],
+        },
+        profiles: [
+          { user_id: RECORDER_ID, display_name: 'Recorder' },
+          { user_id: OWNER_C_ID, display_name: 'Owner C' },
+        ],
+      });
+
+      const out = await minutesDocxDownload.handler(h.queryCtx, { meetingId: MEETING_ID, place: '', language: 'en' });
+      const xml = unzipDocumentXml(out.contentBase64);
+      expect(xml).toContain('MEETING MINUTES');
+      expect(xml).not.toContain('Orphan EN summary.');
+      expect(xml).toContain('Decision one EN.');
+      expect(xml).toContain('Send quote EN');
     });
   });
 

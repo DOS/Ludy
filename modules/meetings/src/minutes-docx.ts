@@ -274,8 +274,15 @@ export const minutesDocxDownload = defineQuery({
       .orderBy('transcript_seconds')
       .orderBy('created_at')
       .orderBy('id')
-      .limit(DOCX_ACTION_ITEMS_MAX)
+      .limit(DOCX_ACTION_ITEMS_MAX + 1)
       .execute();
+    if (items.length > DOCX_ACTION_ITEMS_MAX) {
+      throw new DomainError(
+        'MINUTES_TOO_LARGE',
+        409,
+        `The published minutes exceed the ${DOCX_ACTION_ITEMS_MAX} action-item limit for Word export`,
+      );
+    }
     if (!result && items.length === 0) throw new DomainError('MINUTES_NOT_PUBLISHED', 409, 'The recorder has not shared the minutes yet');
 
     const originalLang: MeetingLanguage = meeting.language;
@@ -304,15 +311,17 @@ export const minutesDocxDownload = defineQuery({
     }
 
     // The people: the recorder first, then the readers, and the owner of each item, by display name.
-    const readers = await ctx.trx
+    const rawReaders = await ctx.trx
       .selectFrom('ludy_meetings.meeting_reader')
       .select('user_id')
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
       .orderBy('created_at')
       .orderBy('id')
-      .limit(DOCX_READERS_MAX)
+      .limit(DOCX_READERS_MAX + 1)
       .execute();
+    const readersTruncated = rawReaders.length > DOCX_READERS_MAX;
+    const readers = readersTruncated ? rawReaders.slice(0, DOCX_READERS_MAX) : rawReaders;
     const people = dedupeUserIds(meeting.recorder_user_id, readers.map((r) => r.user_id));
     const names = await loadMemberDisplayNames(ctx.trx, [
       ...people,
@@ -347,8 +356,9 @@ export const minutesDocxDownload = defineQuery({
     const originalDecisions = rawDecisions.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
     const originalActions = items.map((i) => ({ title: i.title, owner: i.who_parsed ? nameOf(i.who_parsed) : null, due: dueText(i.when_parsed) }));
 
+    const hasOriginalSummary = typeof result?.summary === 'string' && result.summary.trim() !== '';
     const singleMap = !bilingual ? versionSegments : null;
-    const sections = buildSections(singleMap ? (singleMap.get('summary') ?? '') : (result?.summary ?? ''), targetLang);
+    const sections = buildSections(singleMap ? (hasOriginalSummary ? (singleMap.get('summary') ?? '') : '') : (result?.summary ?? ''), targetLang);
     const conclusions = singleMap ? translatedDecisions(singleMap) : originalDecisions;
     const actions = singleMap
       ? items.flatMap((i) => {
@@ -363,7 +373,7 @@ export const minutesDocxDownload = defineQuery({
       biMap !== null
         ? {
             language: otherLang,
-            sections: buildSections(biMap.get('summary') ?? '', otherLang),
+            sections: buildSections(hasOriginalSummary ? (biMap.get('summary') ?? '') : '', otherLang),
             conclusions: translatedDecisions(biMap),
             actionTitles: items.map((i) => biMap.get(`item:${i.id}`)?.trim() ?? ''),
           }
@@ -378,8 +388,8 @@ export const minutesDocxDownload = defineQuery({
       to,
       place: input.place,
       attendees: people.map(nameOf),
-      // An org-wide meeting with no reader rows: only the recorder is known, so the sheet leaves a line for the other attendees (#7421).
-      ...(meeting.visibility === 'org' && people.length === 1 ? { otherAttendees: true } : {}),
+      // An org-wide meeting with no reader rows, or a meeting whose reader list exceeds DOCX_READERS_MAX: leave a line for the other attendees (#7421).
+      ...(readersTruncated || (meeting.visibility === 'org' && people.length === 1) ? { otherAttendees: true } : {}),
       sections,
       conclusions,
       actions,
