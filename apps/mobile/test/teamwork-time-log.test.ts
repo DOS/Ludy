@@ -24,6 +24,7 @@ import {
   formatHoursLabel,
   isTimerNotRunningOrNotFoundError,
   isValidIsoCalendarDate,
+  loadActiveTimerFromServer,
   loadWeeklyTimesheetFromServer,
   logProjectTimeOnServer,
   minutesToDecimalHours,
@@ -33,6 +34,7 @@ import {
   summarizeWeeklyTimesheetPulse,
   validateTimeNote,
   type ProjectTimeEntryApiItem,
+  type ProjectTimeLogApiResult,
   type ProjectTimeWeeklyGridApiResult,
   type TimeTrackingClient,
 } from '../src/screens/teamwork/time-model.ts';
@@ -424,7 +426,7 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
     }
 
     // Verify every persisted SecureStore chunk stays within Keychain-safe UTF-8 byte budget.
-    const chunkValues = [...store.map.entries()].filter(([k]) => k.startsWith('ludy.teamwork.time.v1.'));
+    const chunkValues = [...store.data.entries()].filter(([k]) => k.startsWith('ludy.teamwork.time.v1.'));
     expect(chunkValues.length).toBeGreaterThan(1);
     for (const [k, v] of chunkValues) {
       expect(encoder.encode(v).byteLength, `chunk ${k}`).toBeLessThanOrEqual(
@@ -614,7 +616,7 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
     const slowClient = makeClient({
       logTime: vi.fn(
         () =>
-          new Promise((resolve) => {
+          new Promise<ProjectTimeLogApiResult>((resolve) => {
             releaseRpc = () => resolve({ entry: makeEntry() });
           }),
       ),
@@ -799,6 +801,152 @@ describe('Encrypted offline time queue & single-flight FIFO flush (#10649)', () 
       endedAt: '2026-12-20T02:45:00.000Z',
       durationMinutes: 45,
       idempotencyKey: enq.item.adjustIdempotencyKey,
+    });
+  });
+
+  it('handles ambiguous lost-response startTime stop via stopTime first and idempotent logTime fallback only on TIME_ENTRY_NOT_RUNNING, plus drains ops enqueued mid-flush', async () => {
+    const store = memoryStore();
+    const queue = createTeamworkTimeQueue(store);
+    const crypto = counterCrypto();
+
+    // Case 1: ambiguous startTime never reached server -> stopTime returns 409 -> fallback logTime runs once with immutable key.
+    const enqFallback = await queue.enqueueStopTimer(
+      SCOPE_A,
+      {
+        entryId: null,
+        projectId: PROJECT_1_ID,
+        projectName: 'Q4 Retail Rollout',
+        startedAt: '2026-12-20T02:00:00.000Z',
+        stoppedAt: '2026-12-20T02:30:00.000Z',
+        estimatedMinutes: 30,
+        billable: true,
+        note: 'Ambiguous start',
+        clearActiveTimer: true,
+        fallbackLogOnNotRunning: true,
+      },
+      { crypto },
+    );
+    expect(enqFallback.ok).toBe(true);
+    if (!enqFallback.ok) return;
+    expect(enqFallback.item.fallbackLogOnNotRunning).toBe(true);
+    expect(enqFallback.item.fallbackLogIdempotencyKey).toMatch(UUID_V4_RE);
+
+    const logSpy = vi.fn(async () => ({ entry: makeEntry({ durationMinutes: 30 }) }));
+    const stopNotRunningClient = makeClient({
+      stopTime: vi.fn(async () => {
+        throw Object.assign(new Error('Not running'), {
+          status: 409,
+          code: 'TIME_ENTRY_NOT_RUNNING',
+        });
+      }),
+      logTime: logSpy,
+    });
+    const res1 = await flushTeamworkTimeQueue({
+      queue,
+      scope: SCOPE_A,
+      client: stopNotRunningClient,
+    });
+    expect(res1.syncedCount).toBe(1);
+    expect(res1.syncedLogCount).toBe(1);
+    expect(res1.remainingCount).toBe(0);
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: PROJECT_1_ID,
+        durationMinutes: 30,
+        idempotencyKey: enqFallback.item.fallbackLogIdempotencyKey,
+      }),
+    );
+
+    // Case 2: op enqueued while an active flush is in flight is picked up in the next pass without stalling.
+    await queue.enqueueLogTime(
+      SCOPE_A,
+      {
+        projectId: PROJECT_1_ID,
+        projectName: 'Project 1',
+        startedAt: '2026-12-20T04:00:00.000Z',
+        durationMinutes: 15,
+      },
+      { crypto },
+    );
+    let callNum = 0;
+    const midFlushClient = makeClient({
+      logTime: vi.fn(async () => {
+        callNum += 1;
+        if (callNum === 1) {
+          await queue.enqueueLogTime(
+            SCOPE_A,
+            {
+              projectId: PROJECT_2_ID,
+              projectName: 'Project 2',
+              startedAt: '2026-12-20T05:00:00.000Z',
+              durationMinutes: 20,
+            },
+            { crypto },
+          );
+        }
+        return { entry: makeEntry() };
+      }),
+    });
+    const res2 = await flushTeamworkTimeQueue({ queue, scope: SCOPE_A, client: midFlushClient });
+    expect(res2.syncedCount).toBe(2);
+    expect(res2.remainingCount).toBe(0);
+
+    // Case 3: cross-week active timer discovery via loadActiveTimerFromServer (projects.timeSummary).
+    const crossWeekClient = makeClient({
+      timeSummary: vi.fn(async () => ({
+        projectId: PROJECT_1_ID,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        canWrite: true,
+        canManageProject: true,
+        activeTimer: {
+          entry: makeEntry({
+            id: ENTRY_2_ID,
+            projectId: PROJECT_2_ID,
+            startedAt: '2026-12-13T23:00:00.000Z',
+            endedAt: null,
+            durationMinutes: null,
+            running: true,
+          }),
+          projectName: 'Prior Week Project',
+        },
+        totals: {
+          entryCount: 1,
+          totalMinutes: 0,
+          billableMinutes: 0,
+          nonBillableMinutes: 0,
+          totalHours: '0.00',
+          billableHours: '0.00',
+          nonBillableHours: '0.00',
+          billableAmount: '0',
+          unbilledBillableMinutes: 0,
+          unbilledBillableAmount: '0',
+        },
+        byTask: [],
+        byMember: [],
+        entries: [],
+        totalEntries: 0,
+        hasMore: false,
+      })),
+    });
+    const probed = await loadActiveTimerFromServer({
+      client: crossWeekClient,
+      role: 'member',
+      projectId: PROJECT_1_ID,
+      timeZone: 'Asia/Ho_Chi_Minh',
+    });
+    expect(probed).toEqual({
+      ok: true,
+      value: {
+        serverEntryId: ENTRY_2_ID,
+        projectId: PROJECT_2_ID,
+        projectName: 'Prior Week Project',
+        taskId: TASK_1_ID,
+        taskTitle: 'Confirm storefront delivery',
+        startedAt: '2026-12-13T23:00:00.000Z',
+        billable: true,
+        note: 'Sprint planning and review',
+      },
     });
   });
 

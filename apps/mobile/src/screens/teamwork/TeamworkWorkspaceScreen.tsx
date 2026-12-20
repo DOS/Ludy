@@ -26,7 +26,7 @@ import {
   Title,
 } from '../../ui/parts.tsx';
 import { styles, usePalette } from '../../ui/theme.ts';
-import { formatDateShort, type Locale } from '../approvals/format.ts';
+import { createIdempotencyKey, formatDateShort, type Locale } from '../approvals/format.ts';
 import type { OrgRole } from '../conversations/model.ts';
 import type {
   CachedMyWorkSnapshot,
@@ -100,6 +100,7 @@ import {
   computeWeekStartIso,
   extractActiveTimerFromWeeklyGrid,
   formatHoursLabel,
+  loadActiveTimerFromServer,
   loadWeeklyTimesheetFromServer,
   startProjectTimerOnServer,
   stopProjectTimerOnServer,
@@ -665,12 +666,72 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     onPendingCountChangeRef.current?.(totalPendingSyncCount);
   }, [totalPendingSyncCount]);
 
-  // Reconcile server running timer from weeklyGrid without clobbering offline-started timers or pending offline stops.
+  // Cross-week active timer probe: only runs when current week's weeklyGrid reports runningCount === 0
+  // and we know an accessible projectId to query `projects.timeSummary` (limit 1).
+  const activeTimerProbeProjectId = useMemo(() => {
+    if (activeTimer?.projectId) return activeTimer.projectId;
+    const firstProject = projectsSnapshot?.projects[0]?.id;
+    if (firstProject) return firstProject;
+    const firstBoard = projectsSnapshot?.boards[0]?.projectId;
+    if (firstBoard) return firstBoard;
+    const firstTaskProject = cachedSnapshot?.tasks.find((task) => task.projectId)?.projectId;
+    return firstTaskProject ?? null;
+  }, [activeTimer?.projectId, projectsSnapshot, cachedSnapshot]);
+
+  const activeTimerProbeQueryKey = useMemo(
+    () => [
+      'teamwork-active-timer-probe',
+      serverUrl,
+      orgSlug,
+      userId,
+      activeTimerProbeProjectId,
+      timeZone,
+    ] as const,
+    [serverUrl, orgSlug, userId, activeTimerProbeProjectId, timeZone],
+  );
+
+  const shouldProbePriorWeekTimer = Boolean(
+    allowed &&
+      !isReadOnly &&
+      isActiveTab &&
+      activeTimerProbeProjectId &&
+      weeklyTimesheetQuery.data?.ok &&
+      weeklyTimesheetQuery.data.value.totals.runningCount === 0,
+  );
+
+  const activeTimerProbeQuery = useQuery({
+    queryKey: activeTimerProbeQueryKey,
+    enabled: shouldProbePriorWeekTimer,
+    staleTime: 30_000,
+    queryFn: async () =>
+      loadActiveTimerFromServer({
+        client,
+        role,
+        projectId: activeTimerProbeProjectId!,
+        timeZone,
+        onKernelError: (err) => void session.reportKernelError(err),
+      }),
+  });
+
+  const activePendingStopSignature = useMemo(
+    () =>
+      queuedTimeOps
+        .filter((op) => op.kind === 'stop-timer' && op.status !== 'failed')
+        .map((op) => `${op.id}:${op.entryId ?? op.projectId}`)
+        .join('|'),
+    [queuedTimeOps],
+  );
+
+  // Reconcile server running timer from weeklyGrid (and cross-week timeSummary probe) without clobbering
+  // pure offline-started timers or active pending stops.
   useEffect(() => {
     const outcome = weeklyTimesheetQuery.data;
     if (!outcome || !outcome.ok || !queueScope || hydratingLocal || !isScopeStillActive()) return;
     const grid = outcome.value;
-    const serverTimer = extractActiveTimerFromWeeklyGrid(grid);
+    const gridTimer = extractActiveTimerFromWeeklyGrid(grid);
+    const probeOutcome = activeTimerProbeQuery.data;
+    const probeTimer = probeOutcome && probeOutcome.ok ? probeOutcome.value : null;
+    const serverTimer = gridTimer ?? probeTimer;
     const localTimer = activeTimerRef.current;
     const startEpoch = teamworkTimeQueue.epoch();
 
@@ -678,11 +739,15 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       const hasPendingStop = queuedTimeOpsRef.current.some(
         (op) =>
           op.kind === 'stop-timer' &&
+          op.status !== 'failed' &&
           (op.entryId === serverTimer.serverEntryId ||
             (!op.entryId && op.projectId === serverTimer.projectId)),
       );
       if (hasPendingStop) return;
-      if (localTimer && localTimer.origin === 'offline') return;
+      // Preserve a pure offline timer (started while read-only); promote an ambiguous lost-response startTime timer.
+      if (localTimer && localTimer.origin === 'offline' && !localTimer.pendingStartIdempotencyKey) {
+        return;
+      }
       const alreadyMatches =
         localTimer &&
         localTimer.origin === 'server' &&
@@ -708,14 +773,21 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         .catch(() => undefined);
     } else if (grid.totals.runningCount === 0 && localTimer?.origin === 'server') {
       const parsedStartMs = Date.parse(localTimer.startedAt);
-      const gridUpdatedAt = weeklyTimesheetQuery.dataUpdatedAt;
+      const gridUpdatedAt = Math.max(
+        weeklyTimesheetQuery.dataUpdatedAt,
+        probeOutcome?.ok ? activeTimerProbeQuery.dataUpdatedAt : 0,
+      );
       if (Number.isFinite(parsedStartMs) && gridUpdatedAt > 0 && parsedStartMs >= gridUpdatedAt) {
         return;
       }
       const localStartYmd = Number.isFinite(parsedStartMs)
         ? todayIsoInTimeZone(timeZone, parsedStartMs)
         : '';
-      if (localStartYmd >= grid.weekStartOn && localStartYmd <= grid.weekEndOn) {
+      const confirmedStoppedAcrossWeeks = Boolean(probeOutcome && probeOutcome.ok && probeTimer === null);
+      if (
+        confirmedStoppedAcrossWeeks ||
+        (localStartYmd >= grid.weekStartOn && localStartYmd <= grid.weekEndOn)
+      ) {
         setActiveTimer(null);
         void teamworkTimeQueue
           .setActiveTimer(queueScope, null, { expectedEpoch: startEpoch, isScopeStillActive })
@@ -725,6 +797,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
   }, [
     weeklyTimesheetQuery.data,
     weeklyTimesheetQuery.dataUpdatedAt,
+    activeTimerProbeQuery.data,
+    activeTimerProbeQuery.dataUpdatedAt,
+    activePendingStopSignature,
     queueScope,
     hydratingLocal,
     isScopeStillActive,
@@ -1493,7 +1568,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     const startEpoch = teamworkTimeQueue.epoch();
 
     try {
-      const startOfflineLocal = async (): Promise<boolean> => {
+      const startOfflineLocal = async (
+        pendingStartIdempotencyKey: string | null = null,
+      ): Promise<boolean> => {
         if (options?.stopExisting) {
           setTimeFeedback({ tone: 'warn', text: t('teamwork.action.networkRequired') });
           return false;
@@ -1505,6 +1582,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         const offlineTimer: PersistedActiveTimer = {
           origin: 'offline',
           serverEntryId: null,
+          ...(pendingStartIdempotencyKey ? { pendingStartIdempotencyKey } : {}),
           projectId: draft.projectId,
           projectName: draft.projectName,
           taskId: draft.taskId,
@@ -1533,9 +1611,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
       };
 
       if (isReadOnly) {
-        return await startOfflineLocal();
+        return await startOfflineLocal(null);
       }
 
+      const startKey = createIdempotencyKey(deviceCrypto);
       const outcome = await startProjectTimerOnServer({
         client,
         role,
@@ -1545,6 +1624,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         note: draft.note,
         stopExisting: options?.stopExisting === true,
         crypto: deviceCrypto,
+        idempotencyKey: startKey,
         onKernelError: (err) => void session.reportKernelError(err),
       });
       if (!isScopeStillActive()) return false;
@@ -1575,6 +1655,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             : t('teamwork.time.feedback.started', { project: draft.projectName }),
         });
         void qc.cancelQueries({ queryKey: weeklyTimesheetQueryKey });
+        void qc.cancelQueries({ queryKey: activeTimerProbeQueryKey });
         void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
         return true;
       }
@@ -1588,7 +1669,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return false;
       }
       if (outcome.kind === 'offline') {
-        return await startOfflineLocal();
+        return await startOfflineLocal(startKey);
       }
       if (outcome.kind === 'mfa') {
         setTimeFeedback({ tone: 'danger', text: t('teamwork.error.mfa') });
@@ -1632,7 +1713,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     };
 
     try {
-      if (current.origin === 'offline') {
+      const isAmbiguousStartTimer =
+        current.origin === 'offline' && Boolean(current.pendingStartIdempotencyKey);
+      if (current.origin === 'offline' && !isAmbiguousStartTimer) {
         const enqueued = await teamworkTimeQueue.enqueueLogTime(
           queueScope,
           {
@@ -1739,7 +1822,9 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
         return true;
       }
 
-      // Server-origin active timer: write-ahead enqueue stop-timer with immutable idempotencyKey + atomic clearActiveTimer.
+      // Server-origin active timer (or ambiguous lost-response startTime): write-ahead enqueue stop-timer
+      // with immutable idempotencyKey + atomic clearActiveTimer. If startTime response was lost, enable
+      // fallbackLogOnNotRunning so flush stops any running server timer first and only calls logTime if none exists.
       const enqueued = await teamworkTimeQueue.enqueueStopTimer(
         queueScope,
         {
@@ -1754,6 +1839,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
           billable: current.billable,
           note: current.note,
           clearActiveTimer: true,
+          ...(isAmbiguousStartTimer ? { fallbackLogOnNotRunning: true } : {}),
         },
         { crypto: deviceCrypto, now: () => stoppedAtMs },
         { expectedEpoch: startEpoch, isScopeStillActive },
@@ -1880,7 +1966,17 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
             flushed.state.items.some((op) => op.id === enqueued.item.id && op.status === 'failed')
           ) {
             // Non-retryable stop failure: server timer may still be running, so restore local state and alert user.
+            if (current.origin === 'server') {
+              const restored = await teamworkTimeQueue.setActiveTimer(queueScope, current, {
+                expectedEpoch: startEpoch,
+                isScopeStillActive,
+              });
+              if (isScopeStillActive() && restored.saved) {
+                setActiveTimer(restored.state.activeTimer);
+              }
+            }
             void qc.invalidateQueries({ queryKey: weeklyTimesheetQueryKey });
+            void qc.invalidateQueries({ queryKey: activeTimerProbeQueryKey });
             publishFeedback({ tone: 'danger', text: t('teamwork.time.feedback.actionFailed') });
           } else {
             publishFeedback({
@@ -2020,6 +2116,7 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
 
   async function handleDiscardQueuedTimeOp(opId: string) {
     if (!queueScope) return;
+    const discardedOp = queuedTimeOpsRef.current.find((op) => op.id === opId);
     const startEpoch = teamworkTimeQueue.epoch();
     const nextState = await teamworkTimeQueue.removeOp(queueScope, opId, {
       expectedEpoch: startEpoch,
@@ -2028,6 +2125,10 @@ export function TeamworkWorkspaceScreen(props: TeamworkWorkspaceScreenProps) {
     if (!isScopeStillActive()) return;
     setActiveTimer(nextState.activeTimer);
     setQueuedTimeOps(nextState.items);
+    if (discardedOp?.kind === 'stop-timer' && !isReadOnly) {
+      void weeklyTimesheetQuery.refetch();
+      void activeTimerProbeQuery.refetch();
+    }
   }
 
   async function handleRetryQueuedTimeOp(opId: string) {

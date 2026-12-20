@@ -41,6 +41,7 @@ export interface TimeTrackingClient {
     stopTime: LudyClient['projects']['stopTime'];
     logTime: LudyClient['projects']['logTime'];
     updateTimeEntry?: LudyClient['projects']['updateTimeEntry'];
+    timeSummary?: LudyClient['projects']['timeSummary'];
     timesheet: Pick<LudyClient['projects']['timesheet'], 'weeklyGrid'>;
   };
 }
@@ -690,6 +691,54 @@ export async function loadWeeklyTimesheetFromServer(params: {
   } catch (error) {
     return normalizeTimeRpcError(error, {
       treatNotFoundAsModuleDisabled: true,
+      ...(params.onKernelError ? { onKernelError: params.onKernelError } : {}),
+    });
+  }
+}
+
+/**
+ * Queries `projects.timeSummary` (limit 1) to discover any active org-scoped timer for the caller,
+ * including timers started in a previous ISO week that do not appear in the current week's `weeklyGrid`.
+ */
+export async function loadActiveTimerFromServer(params: {
+  client: Pick<TimeTrackingClient, 'projects'>;
+  role: string | null | undefined;
+  projectId: string;
+  timeZone: string;
+  onKernelError?: (error: unknown) => void;
+}): Promise<TeamworkActionOutcome<ServerActiveTimerInfo | null>> {
+  if (!canUseTeamwork(params.role)) {
+    return { ok: false, kind: 'forbidden', code: 'FORBIDDEN', message: null };
+  }
+  if (!params.client.projects.timeSummary) {
+    return { ok: true, value: null };
+  }
+  try {
+    const summary = await params.client.projects.timeSummary({
+      projectId: params.projectId,
+      timeZone: params.timeZone,
+      limit: 1,
+    });
+    if (!summary.activeTimer) {
+      return { ok: true, value: null };
+    }
+    const { entry, projectName } = summary.activeTimer;
+    return {
+      ok: true,
+      value: {
+        serverEntryId: entry.id,
+        projectId: entry.projectId,
+        projectName,
+        taskId: entry.taskId,
+        taskTitle: entry.taskTitle,
+        startedAt: entry.startedAt,
+        billable: entry.billable,
+        note: entry.note ?? '',
+      },
+    };
+  } catch (error) {
+    return normalizeTimeRpcError(error, {
+      treatNotFoundAsModuleDisabled: false,
       ...(params.onKernelError ? { onKernelError: params.onKernelError } : {}),
     });
   }

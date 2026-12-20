@@ -48,6 +48,8 @@ export interface TeamworkTimeScope {
 export interface PersistedActiveTimer {
   origin: PersistedTimerOrigin;
   serverEntryId: string | null;
+  /** Set when an online startTime RPC lost its network response so reconcile/stop can verify server state before logging independently. */
+  pendingStartIdempotencyKey?: string | null;
   projectId: string;
   projectName: string;
   taskId: string | null;
@@ -91,6 +93,9 @@ export interface QueuedStopTimerOp extends QueuedTimeOpBase {
   estimatedMinutes: number;
   /** Immutable RFC 4122 v4 UUID used to adjust endedAt/durationMinutes after a deferred offline stop. */
   adjustIdempotencyKey: string;
+  /** When true (ambiguous lost-response startTime), fall back to idempotent logTime if stopTime finds no running server timer. */
+  fallbackLogOnNotRunning?: boolean;
+  fallbackLogIdempotencyKey?: string | null;
 }
 
 export type QueuedTimeOperation = QueuedLogTimeOp | QueuedStopTimerOp;
@@ -130,6 +135,7 @@ export interface EnqueueStopTimerInput {
   billable?: boolean;
   note?: string;
   clearActiveTimer?: boolean;
+  fallbackLogOnNotRunning?: boolean;
 }
 
 export type EnqueueTimeOpResult<T extends QueuedTimeOperation = QueuedTimeOperation> =
@@ -318,9 +324,15 @@ function parseActiveTimer(raw: unknown): PersistedActiveTimer | null {
   ) {
     return null;
   }
+  const rawPendingStartKey =
+    typeof t.pendingStartIdempotencyKey === 'string' &&
+    UUID_RE.test(t.pendingStartIdempotencyKey.trim())
+      ? t.pendingStartIdempotencyKey.trim().toLowerCase()
+      : null;
   return {
     origin: t.origin,
     serverEntryId: isNonEmptyString(t.serverEntryId) ? t.serverEntryId.trim().slice(0, 128) : null,
+    ...(rawPendingStartKey ? { pendingStartIdempotencyKey: rawPendingStartKey } : {}),
     projectId: t.projectId.trim().slice(0, 128),
     projectName: t.projectName.trim().slice(0, 200),
     taskId: isNonEmptyString(t.taskId) ? t.taskId.trim().slice(0, 128) : null,
@@ -395,6 +407,11 @@ function parseQueuedTimeOp(raw: unknown): QueuedTimeOperation | null {
       typeof op.adjustIdempotencyKey === 'string' && UUID_RE.test(op.adjustIdempotencyKey.trim())
         ? op.adjustIdempotencyKey.trim().toLowerCase()
         : base.id;
+    const rawFallbackLogKey =
+      typeof op.fallbackLogIdempotencyKey === 'string' &&
+      UUID_RE.test(op.fallbackLogIdempotencyKey.trim())
+        ? op.fallbackLogIdempotencyKey.trim().toLowerCase()
+        : null;
     return {
       ...base,
       kind: 'stop-timer',
@@ -402,6 +419,12 @@ function parseQueuedTimeOp(raw: unknown): QueuedTimeOperation | null {
       stoppedAt: op.stoppedAt.trim(),
       estimatedMinutes,
       adjustIdempotencyKey: rawAdjustKey,
+      ...(op.fallbackLogOnNotRunning === true
+        ? {
+            fallbackLogOnNotRunning: true,
+            fallbackLogIdempotencyKey: rawFallbackLogKey ?? rawAdjustKey,
+          }
+        : {}),
     };
   }
 
@@ -766,6 +789,12 @@ export function createTeamworkTimeQueue(store: KeyValue): TeamworkTimeQueue {
             id: createIdempotencyKey(deps.crypto),
             idempotencyKey: createIdempotencyKey(deps.crypto),
             adjustIdempotencyKey: createIdempotencyKey(deps.crypto),
+            ...(input.fallbackLogOnNotRunning
+              ? {
+                  fallbackLogOnNotRunning: true,
+                  fallbackLogIdempotencyKey: createIdempotencyKey(deps.crypto),
+                }
+              : {}),
             kind: 'stop-timer',
             entryId: isNonEmptyString(input.entryId) ? input.entryId.trim().slice(0, 128) : null,
             projectId: input.projectId.trim().slice(0, 128),
@@ -961,25 +990,34 @@ export async function flushTeamworkTimeQueue(
       current = recovered.state;
     }
 
-    const candidates = [...current.items]
-      .reverse()
-      .filter((item) => isDueForTimeSync(item, now(), forceRetry));
+    const attemptedIds = new Set<string>();
+    let passes = 0;
 
-    if (candidates.length === 0) {
-      return {
-        syncedCount: 0,
-        syncedLogCount: 0,
-        syncedStopCount: 0,
-        resolvedAlreadyStoppedCount: 0,
-        clampedCount: 0,
-        remainingCount: current.items.length,
-        stoppedReason: current.items.length === 0 ? 'empty' : 'done',
-        state: current,
-      };
-    }
+    while (passes < MAX_OFFLINE_TIME_OPS + 2) {
+      passes += 1;
+      const candidates = [...current.items]
+        .reverse()
+        .filter((item) => !attemptedIds.has(item.id) && isDueForTimeSync(item, now(), forceRetry));
 
-    for (const candidate of candidates) {
-      if (isStale()) {
+      if (candidates.length === 0) {
+        if (passes === 1) {
+          return {
+            syncedCount: 0,
+            syncedLogCount: 0,
+            syncedStopCount: 0,
+            resolvedAlreadyStoppedCount: 0,
+            clampedCount: 0,
+            remainingCount: current.items.length,
+            stoppedReason: current.items.length === 0 ? 'empty' : 'done',
+            state: current,
+          };
+        }
+        break;
+      }
+
+      for (const candidate of candidates) {
+        attemptedIds.add(candidate.id);
+        if (isStale()) {
         return {
           syncedCount,
           syncedLogCount,
@@ -1025,6 +1063,7 @@ export async function flushTeamworkTimeQueue(
       current = markSyncing.state;
 
       let resolvedAlreadyStopped = false;
+      let resolvedViaFallbackLog = false;
       try {
         if (candidate.kind === 'log-time') {
           await client.projects.logTime({
@@ -1037,45 +1076,85 @@ export async function flushTeamworkTimeQueue(
             idempotencyKey: candidate.idempotencyKey,
           });
         } else {
-          const stopped = await client.projects.stopTime({
-            ...(candidate.entryId ? { entryId: candidate.entryId } : {}),
-            projectId: candidate.projectId,
-            billable: candidate.billable,
-            ...(candidate.note ? { note: candidate.note } : {}),
-            idempotencyKey: candidate.idempotencyKey,
-          });
-          // If the stop was deferred offline (> 60s before server stop time), trim the stopped draft
-          // back to the user's actual offline stop timestamp & duration so offline time never inflates billable hours.
-          const serverEndedMs = stopped.entry.endedAt ? Date.parse(stopped.entry.endedAt) : NaN;
-          const offlineStoppedMs = Date.parse(candidate.stoppedAt);
-          const entryStartedMs = Date.parse(stopped.entry.startedAt);
-          const wasDeferredOfflineStop =
-            Number.isFinite(serverEndedMs) &&
-            Number.isFinite(offlineStoppedMs) &&
-            serverEndedMs - offlineStoppedMs > 60_000;
-          const validAdjustRange =
-            Number.isFinite(entryStartedMs) &&
-            Number.isFinite(offlineStoppedMs) &&
-            offlineStoppedMs >= entryStartedMs;
-
-          let finalClamped = stopped.clampedToMax;
-          if (
-            wasDeferredOfflineStop &&
-            validAdjustRange &&
-            stopped.entry.durationMinutes !== candidate.estimatedMinutes &&
-            client.projects.updateTimeEntry
-          ) {
-            await client.projects.updateTimeEntry({
+          let stopped: Awaited<ReturnType<TimeTrackingClient['projects']['stopTime']>> | null =
+            null;
+          try {
+            stopped = await client.projects.stopTime({
+              ...(candidate.entryId ? { entryId: candidate.entryId } : {}),
               projectId: candidate.projectId,
-              entryId: stopped.entry.id,
-              endedAt: candidate.stoppedAt,
-              durationMinutes: candidate.estimatedMinutes,
-              idempotencyKey: candidate.adjustIdempotencyKey,
+              billable: candidate.billable,
+              ...(candidate.note ? { note: candidate.note } : {}),
+              idempotencyKey: candidate.idempotencyKey,
             });
-            finalClamped = candidate.estimatedMinutes >= PROJECT_TIME_DURATION_MAX;
+          } catch (stopError) {
+            if (candidate.fallbackLogOnNotRunning && isTimerNotRunningOrNotFoundError(stopError)) {
+              // Ambiguous lost-response startTime never reached the server; log the offline session idempotently.
+              await client.projects.logTime({
+                projectId: candidate.projectId,
+                ...(candidate.taskId ? { taskId: candidate.taskId } : {}),
+                startedAt: candidate.startedAt,
+                durationMinutes: candidate.estimatedMinutes,
+                billable: candidate.billable,
+                ...(candidate.note ? { note: candidate.note } : {}),
+                idempotencyKey: candidate.fallbackLogIdempotencyKey ?? candidate.adjustIdempotencyKey,
+              });
+              resolvedViaFallbackLog = true;
+            } else {
+              throw stopError;
+            }
           }
-          if (finalClamped) {
-            clampedCount += 1;
+
+          if (stopped) {
+            // If the stop was deferred offline (> 60s before server stop time), trim the stopped draft
+            // back to the user's actual offline stop timestamp & duration so offline time never inflates billable hours.
+            const serverEndedMs = stopped.entry.endedAt ? Date.parse(stopped.entry.endedAt) : NaN;
+            const offlineStoppedMs = Date.parse(candidate.stoppedAt);
+            const entryStartedMs = Date.parse(stopped.entry.startedAt);
+            const wasDeferredOfflineStop =
+              Number.isFinite(serverEndedMs) &&
+              Number.isFinite(offlineStoppedMs) &&
+              serverEndedMs - offlineStoppedMs > 60_000;
+            const validAdjustRange =
+              Number.isFinite(entryStartedMs) &&
+              Number.isFinite(offlineStoppedMs) &&
+              offlineStoppedMs >= entryStartedMs;
+
+            let finalClamped = stopped.clampedToMax;
+            if (
+              wasDeferredOfflineStop &&
+              validAdjustRange &&
+              stopped.entry.durationMinutes !== candidate.estimatedMinutes &&
+              client.projects.updateTimeEntry
+            ) {
+              try {
+                await client.projects.updateTimeEntry({
+                  projectId: candidate.projectId,
+                  entryId: stopped.entry.id,
+                  endedAt: candidate.stoppedAt,
+                  durationMinutes: candidate.estimatedMinutes,
+                  idempotencyKey: candidate.adjustIdempotencyKey,
+                });
+                finalClamped = candidate.estimatedMinutes >= PROJECT_TIME_DURATION_MAX;
+              } catch (adjustError) {
+                // Server timer is already stopped; retry transient/auth/MFA adjust errors, but do not fail the whole stop on permanent 4xx.
+                const { status: adjustStatus } = readErrorCodeAndStatus(adjustError);
+                const isPermanentAdjust4xx =
+                  typeof adjustStatus === 'number' &&
+                  adjustStatus >= 400 &&
+                  adjustStatus < 500 &&
+                  adjustStatus !== 408 &&
+                  adjustStatus !== 429 &&
+                  !isMfaRequired(adjustError) &&
+                  !isStepUpRequired(adjustError) &&
+                  !isUnauthenticated(adjustError);
+                if (!isPermanentAdjust4xx) {
+                  throw adjustError;
+                }
+              }
+            }
+            if (finalClamped) {
+              clampedCount += 1;
+            }
           }
         }
       } catch (error) {
@@ -1092,7 +1171,11 @@ export async function flushTeamworkTimeQueue(
           };
         }
 
-        if (candidate.kind === 'stop-timer' && isTimerNotRunningOrNotFoundError(error)) {
+        if (
+          candidate.kind === 'stop-timer' &&
+          !candidate.fallbackLogOnNotRunning &&
+          isTimerNotRunningOrNotFoundError(error)
+        ) {
           // Server timer was already stopped elsewhere; resolve cleanly without duplicating via logTime.
           resolvedAlreadyStopped = true;
         } else {
@@ -1278,11 +1361,15 @@ export async function flushTeamworkTimeQueue(
       syncedCount += 1;
       if (resolvedAlreadyStopped) {
         resolvedAlreadyStoppedCount += 1;
-      } else if (candidate.kind === 'log-time') {
+      } else if (candidate.kind === 'log-time' || resolvedViaFallbackLog) {
         syncedLogCount += 1;
       } else {
         syncedStopCount += 1;
       }
+      }
+
+      // Reload queue to pick up any new ops enqueued while the previous pass was in flight.
+      current = await queue.load(scope);
     }
 
     return {
