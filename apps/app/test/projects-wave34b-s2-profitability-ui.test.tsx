@@ -692,18 +692,24 @@ describe('Wave 34B Slice 2: pure profitability helpers & formula-safe CSV (#1064
       marginHealthLabels: { healthy: 'Healthy', thin: 'Thin', negative: 'Negative', none: 'No data' },
     };
 
-    const projCsv = buildProjectsProfitabilityCsv([evilProject], profLabels);
+    const projCsv = buildProjectsProfitabilityCsv([evilProject, sample.projects[2]!], profLabels);
     expect(projCsv.startsWith(CSV_UTF8_BOM)).toBe(true);
     expect(projCsv).toContain(`"'  =HYPERLINK(""http://evil.example"",""Click"")"`);
     expect(projCsv).toContain(`"'+CMD|"" /C calc""!A0"`);
     expect(projCsv).toContain(`'@SUM(A1:A2)`);
+    // Negative numeric money and margin cells export as plain numeric literals (no leading apostrophe).
+    expect(projCsv).toContain(',-1000.00,-25.0,');
+    expect(projCsv).not.toContain("'-1000.00");
+    expect(projCsv).not.toContain("'-25.0");
 
     const clientCsv = buildClientsProfitabilityCsv(
-      [{ ...sample.clients[0]!, clientPartyName: '\t=1+1' }],
+      [{ ...sample.clients[0]!, clientPartyName: '\t=1+1' }, sample.clients[1]!],
       profLabels,
     );
     expect(clientCsv.startsWith(CSV_UTF8_BOM)).toBe(true);
     expect(clientCsv).toContain(`'\t=1+1`);
+    expect(clientCsv).toContain(',-1000.00,-25.0,');
+    expect(clientCsv).not.toContain("'-1000.00");
 
     const utilLabels: UtilizationCsvLabels = {
       headers: {

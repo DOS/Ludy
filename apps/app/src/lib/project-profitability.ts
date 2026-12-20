@@ -423,6 +423,19 @@ export interface ProfitabilityCsvLabels {
   marginHealthLabels: Readonly<Record<ProjectMarginStatus, string>>;
 }
 
+const SAFE_CSV_NUMBER_RE = /^-?\d+(\.\d+)?$/;
+
+/**
+ * Formats strictly finite numeric literals (including negative money/margin values like `-1000.00`
+ * or `-25.0`) as unprefixed numeric CSV cells so Excel and Google Sheets can sum and sort them,
+ * while falling back to `sanitizeCsvCell` for any unexpected non-numeric value.
+ */
+function formatCsvNumericCell(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (SAFE_CSV_NUMBER_RE.test(raw)) return raw;
+  return sanitizeCsvCell(raw);
+}
+
 export function buildProjectsProfitabilityCsv(
   projects: readonly ProfitabilityProjectRow[],
   labels: ProfitabilityCsvLabels,
@@ -451,27 +464,27 @@ export function buildProjectsProfitabilityCsv(
   const lines: string[] = [header.map(sanitizeCsvCell).join(',')];
   for (const row of projects) {
     const cells = [
-      row.projectName,
-      row.clientPartyName ?? labels.unassignedClient,
-      labels.statusLabels[row.status] ?? row.status,
-      row.billingMode ? (labels.billingModeLabels[row.billingMode] ?? row.billingMode) : '',
-      row.currency,
-      row.billedRevenueAmount,
-      row.unbilledWipAmount,
-      row.recognizedRevenueAmount,
-      row.laborCostAmount,
-      row.directExpenseAmount,
-      row.totalCostAmount,
-      row.netProfitAmount,
-      row.netMarginPct ?? '',
-      labels.marginHealthLabels[row.marginHealth],
-      row.billableLoggedHours,
-      row.nonBillableLoggedHours,
-      row.totalLoggedHours,
-      row.effectiveHourlyRate ?? '',
-      row.ownerName ?? '',
+      sanitizeCsvCell(row.projectName),
+      sanitizeCsvCell(row.clientPartyName ?? labels.unassignedClient),
+      sanitizeCsvCell(labels.statusLabels[row.status] ?? row.status),
+      sanitizeCsvCell(row.billingMode ? (labels.billingModeLabels[row.billingMode] ?? row.billingMode) : ''),
+      sanitizeCsvCell(row.currency),
+      formatCsvNumericCell(row.billedRevenueAmount),
+      formatCsvNumericCell(row.unbilledWipAmount),
+      formatCsvNumericCell(row.recognizedRevenueAmount),
+      formatCsvNumericCell(row.laborCostAmount),
+      formatCsvNumericCell(row.directExpenseAmount),
+      formatCsvNumericCell(row.totalCostAmount),
+      formatCsvNumericCell(row.netProfitAmount),
+      formatCsvNumericCell(row.netMarginPct),
+      sanitizeCsvCell(labels.marginHealthLabels[row.marginHealth]),
+      formatCsvNumericCell(row.billableLoggedHours),
+      formatCsvNumericCell(row.nonBillableLoggedHours),
+      formatCsvNumericCell(row.totalLoggedHours),
+      formatCsvNumericCell(row.effectiveHourlyRate),
+      sanitizeCsvCell(row.ownerName ?? ''),
     ];
-    lines.push(cells.map(sanitizeCsvCell).join(','));
+    lines.push(cells.join(','));
   }
   return `${CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
 }
@@ -501,24 +514,24 @@ export function buildClientsProfitabilityCsv(
   const lines: string[] = [header.map(sanitizeCsvCell).join(',')];
   for (const row of clients) {
     const cells = [
-      row.clientPartyName ?? labels.unassignedClient,
-      String(row.projectCount),
-      row.currency,
-      row.billedRevenueAmount,
-      row.unbilledWipAmount,
-      row.recognizedRevenueAmount,
-      row.laborCostAmount,
-      row.directExpenseAmount,
-      row.totalCostAmount,
-      row.netProfitAmount,
-      row.netMarginPct ?? '',
-      labels.marginHealthLabels[row.marginHealth],
-      row.billableLoggedHours,
-      row.nonBillableLoggedHours,
-      row.totalLoggedHours,
-      row.effectiveHourlyRate ?? '',
+      sanitizeCsvCell(row.clientPartyName ?? labels.unassignedClient),
+      formatCsvNumericCell(String(row.projectCount)),
+      sanitizeCsvCell(row.currency),
+      formatCsvNumericCell(row.billedRevenueAmount),
+      formatCsvNumericCell(row.unbilledWipAmount),
+      formatCsvNumericCell(row.recognizedRevenueAmount),
+      formatCsvNumericCell(row.laborCostAmount),
+      formatCsvNumericCell(row.directExpenseAmount),
+      formatCsvNumericCell(row.totalCostAmount),
+      formatCsvNumericCell(row.netProfitAmount),
+      formatCsvNumericCell(row.netMarginPct),
+      sanitizeCsvCell(labels.marginHealthLabels[row.marginHealth]),
+      formatCsvNumericCell(row.billableLoggedHours),
+      formatCsvNumericCell(row.nonBillableLoggedHours),
+      formatCsvNumericCell(row.totalLoggedHours),
+      formatCsvNumericCell(row.effectiveHourlyRate),
     ];
-    lines.push(cells.map(sanitizeCsvCell).join(','));
+    lines.push(cells.join(','));
   }
   return `${CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
 }
@@ -561,19 +574,19 @@ export function buildUtilizationCsv(
   for (const member of members) {
     const name = member.displayName?.trim() || member.email?.trim() || member.userId.slice(0, 8);
     const cells = [
-      name,
-      member.email ?? '',
-      member.availableCapacityHours,
-      member.leaveDays,
-      member.billableLoggedHours,
-      member.nonBillableLoggedHours,
-      member.totalLoggedHours,
-      member.billableUtilizationPct ?? '',
-      member.totalUtilizationPct ?? '',
-      member.billableRatioPct ?? '',
-      labels.statusLabels[member.status],
+      sanitizeCsvCell(name),
+      sanitizeCsvCell(member.email ?? ''),
+      formatCsvNumericCell(member.availableCapacityHours),
+      formatCsvNumericCell(member.leaveDays),
+      formatCsvNumericCell(member.billableLoggedHours),
+      formatCsvNumericCell(member.nonBillableLoggedHours),
+      formatCsvNumericCell(member.totalLoggedHours),
+      formatCsvNumericCell(member.billableUtilizationPct),
+      formatCsvNumericCell(member.totalUtilizationPct),
+      formatCsvNumericCell(member.billableRatioPct),
+      sanitizeCsvCell(labels.statusLabels[member.status]),
     ];
-    lines.push(cells.map(sanitizeCsvCell).join(','));
+    lines.push(cells.join(','));
   }
   return `${CSV_UTF8_BOM}${lines.join('\r\n')}\r\n`;
 }
