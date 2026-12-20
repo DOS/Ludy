@@ -154,6 +154,16 @@ export {
   projectChangeOrderUpdate,
 };
 import {
+  projectChangeOrderDraftQueries,
+  projectChangeOrderDraftSource,
+  type ProjectChangeOrderDraftSource,
+} from './change-order-draft.ts';
+export {
+  projectChangeOrderDraftQueries,
+  projectChangeOrderDraftSource,
+  type ProjectChangeOrderDraftSource,
+};
+import {
   projectHandoverPackApprove,
   projectHandoverPackCommands,
   projectHandoverPackGenerateDraft,
@@ -1139,5 +1149,6 @@ export const projectsQueries: QueryDef<unknown, unknown>[] = [
   ...projectMessengerThreadActionsQueries,
   ...projectPartySummaryQueries,
   ...projectChangeOrderQueries,
+  ...projectChangeOrderDraftQueries,
   ...projectClientDeliveryBriefQueries,
 ] as unknown as QueryDef<unknown, unknown>[];
