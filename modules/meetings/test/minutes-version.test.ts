@@ -217,7 +217,9 @@ describe('stripInvisibleForGuard and invisible evasion hardening (#10638)', () =
     expect(versionTextProblem(original, 'Call 0912\u034f345\u034f678')).toBe('INVENTED_NUMBER');
     expect(versionTextProblem(original, 'Call 0912\u202e345\u202c678')).toBe('INVENTED_NUMBER');
     expect(versionTextProblem(original, 'Call 0912\u2060345\u2060678')).toBe('INVENTED_NUMBER');
-    expect(versionTextProblem(original, 'Call 0912\ufeff345\ufeff678')).toBe('INVENTED_NUMBER');
+    // Single U+FEFF is already in SEPARATORS (caught in pass 1 as CONTACT_ADDED); 4+ U+FEFF exceeds the 3-separator gap and is caught by pass 3.
+    expect(versionTextProblem(original, 'Call 0912\ufeff345\ufeff678')).toBe('CONTACT_ADDED');
+    expect(versionTextProblem(original, 'Call 0912\ufeff\ufeff\ufeff\ufeff345\ufeff\ufeff\ufeff\ufeff678')).toBe('INVENTED_NUMBER');
     expect(versionTextProblem(original, 'Call 0912\u{e0041}345\u{e0042}678')).toBe('INVENTED_NUMBER');
     // Spaced runs split by zero-width marks are joined after stripping and caught as CONTACT_ADDED.
     expect(versionTextProblem(original, 'Call 0912\u200b 345\u200b 678')).toBe('CONTACT_ADDED');
