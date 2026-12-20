@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Snippet builder, SSR WCAG 2.2 AA accessibility, pure-React safe preview, safe test-send,
 // and webhook ping + MFA step-up interactive tests for EmailApiPlaygroundCard (#10764).
+import { createHmac } from 'node:crypto';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -483,6 +484,162 @@ describe('EmailApiPlaygroundCard (#10764)', () => {
       expect(recordedMutations.some((m) => m.path.join('.') === 'email.webhooks.ping')).toBe(true);
       expect(container.querySelector('[data-testid="email-api-webhook-step-up"]')).not.toBeNull();
     } finally {
+      setActiveLocale('vi');
+      await domHarness.teardownScopedDom();
+    }
+  });
+
+  it('live-updates snippets from Target Base URL with inline validation and verifies single/dual-secret HMAC client-side with zero network calls (#10874)', async () => {
+    const domHarness = createScopedDomHarness();
+    const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    try {
+      client.onQuery = async (path) => {
+        const key = path.join('.');
+        if (key === 'email.templates') return { templates: [makeTemplate()], builtins: [] };
+        if (key === 'email.template') return { template: makeTemplate(), versions: [], allowedFields: [] };
+        if (key === 'email.domains') return { domains: [makeDomain()] };
+        if (key === 'email.webhooks.list') return { items: [makeWebhook()], brokerAvailable: true };
+        if (key === 'email.webhooks.deliveries') return { items: [] };
+        return {};
+      };
+
+      const body = domHarness.installScopedDom();
+      (globalThis.document as unknown as Record<string, unknown>).oninput = null;
+      (globalThis.document as unknown as Record<string, unknown>).onchange = null;
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      setActiveLocale('en');
+
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
+                <EmailApiPlaygroundCard orgSlug="acme" apiOrigin="https://selfhost.acme.example" />
+              </IntlProvider>
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+
+      // Edit Target Base URL -> live-updates Send, Status, Discovery, and Contacts snippets in cURL and TypeScript.
+      const baseUrlInput = container.querySelector('[data-testid="email-api-playground-base-url"]')!;
+      await act(async () => {
+        valueSetter.call(baseUrlInput, 'https://custom-mail.acme.example:9443/');
+        baseUrlInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+
+      const codeBox = () => container.querySelector('[data-testid="email-api-playground-snippet-code"]')!.textContent;
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/send');
+      expect(container.querySelector('[data-testid="email-api-playground-base-url-error"]')).toBeNull();
+
+      // Switch to Contacts & Automation + TypeScript -> reflects custom Target Base URL.
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-playground-workflow-contacts"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        container
+          .querySelector('[data-testid="email-api-playground-snippet-ts"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/contacts/upsert');
+      expect(codeBox()).toContain('/api/v1/email/subscriptions');
+      expect(codeBox()).toContain('/api/v1/email/audiences/');
+      expect(codeBox()).toContain('/api/v1/email/sequences/');
+
+      // Switch to Message Status workflow.
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-playground-workflow-status"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443/api/v1/email/messages/');
+
+      // Enter invalid non-local http:// URL -> shows inline alert error and keeps last valid origin in snippet.
+      await act(async () => {
+        valueSetter.call(baseUrlInput, 'http://remote.acme.example');
+        baseUrlInput.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      const baseUrlError = container.querySelector('[data-testid="email-api-playground-base-url-error"]');
+      expect(baseUrlError).not.toBeNull();
+      expect(baseUrlError!.getAttribute('role')).toBe('alert');
+      expect(codeBox()).not.toContain('http://remote.acme.example');
+      expect(codeBox()).toContain('https://custom-mail.acme.example:9443');
+
+      // Switch Webhook HMAC code tab to Web Crypto.
+      await act(async () => {
+        container
+          .querySelector('[data-testid="email-api-webhook-hmac-webcrypto"]')!
+          .dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-testid="email-api-webhook-hmac-code"]')!.textContent).toContain(
+        'crypto.subtle.importKey',
+      );
+
+      // Interactive client-side HMAC Verifier: verify dual-secret signature with zero network requests.
+      const nowSec = String(Math.floor(Date.now() / 1000));
+      const payloadJson = '{"eventId":"01950000-0000-7000-8000-000000000901","eventType":"email.delivered"}';
+      const testSecret = 'local-test-secret-for-card';
+      const validDigest = createHmac('sha256', testSecret).update(`${nowSec}.${payloadJson}`).digest('hex');
+      const otherDigest = 'f'.repeat(64);
+
+      const payloadField = container.querySelector('[data-testid="email-api-webhook-verifier-payload"]')!;
+      const tsField = container.querySelector('[data-testid="email-api-webhook-verifier-timestamp"]')!;
+      const sigField = container.querySelector('[data-testid="email-api-webhook-verifier-signature"]')!;
+      const secretField = container.querySelector('[data-testid="email-api-webhook-verifier-secret"]')!;
+      const verifyBtn = container.querySelector('[data-testid="email-api-webhook-verifier-submit"]')!;
+
+      await act(async () => {
+        valueSetter.call(payloadField, payloadJson);
+        payloadField.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        valueSetter.call(tsField, nowSec);
+        tsField.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        valueSetter.call(sigField, `v1=${otherDigest}, v1=${validDigest}`);
+        sigField.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        valueSetter.call(secretField, testSecret);
+        secretField.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        verifyBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+
+      await vi.waitFor(() => {
+        const statusBadge = container.querySelector('[data-testid="email-api-webhook-verifier-status-badge"]');
+        expect(statusBadge?.textContent).toBe('Verified');
+      });
+      expect(container.querySelector('[data-testid="email-api-webhook-verifier-digest"]')!.textContent).toBe(
+        validDigest,
+      );
+
+      // Tamper payload -> rejects signature.
+      await act(async () => {
+        valueSetter.call(payloadField, `${payloadJson} `);
+        payloadField.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        verifyBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="email-api-webhook-verifier-status-badge"]')?.textContent).toBe(
+          'Signature mismatch',
+        );
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
       setActiveLocale('vi');
       await domHarness.teardownScopedDom();
     }

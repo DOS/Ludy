@@ -47,11 +47,53 @@ import {
   type MeetingsAttendeeHashesOutput,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { vnDay, vnDayStart } from './retention.ts';
-import { ROLES, openMeeting, userOf } from './transcript.ts';
+import { dayText, vnDay, vnDayStart } from './retention.ts';
+import { ROLES, userOf } from './transcript.ts';
 
 type Trx = QueryContext['trx'];
 const DAY_MS = 86_400_000;
+const MIN_VALID_DATE_MS = Date.parse('0001-01-01T00:00:00Z');
+// Keep the +7h Vietnam offset inside 9999-12-31 so vnDay never throws RangeError or leaves 4-digit YYYY-MM-DD.
+const MAX_VALID_DATE_MS = Date.parse('9999-12-31T16:59:59.999Z');
+const ERROR_CAUSE_MAX_DEPTH = 8;
+const UNIQUE_VIOLATION_PG_CODES = new Set(['23505']);
+
+function isValidDate(value: Date): boolean {
+  if (!(value instanceof Date)) return false;
+  const ms = value.getTime();
+  return Number.isFinite(ms) && ms >= MIN_VALID_DATE_MS && ms <= MAX_VALID_DATE_MS;
+}
+
+/** Deterministic clock helper compatible with both CommandContext and QueryContext callers. */
+export function clockNow(ctx: Pick<QueryContext, 'trx' | 'orgId'> & { now?: Date | undefined }): Date {
+  return ctx.now instanceof Date && isValidDate(ctx.now) ? ctx.now : new Date();
+}
+
+function isMeetingTextExpired(textDay: string | null, now: Date): boolean {
+  return textDay !== null && dayText(textDay) <= vnDay(now);
+}
+
+/** Formats a linked task due timestamp into a Vietnam calendar day, returning null on empty, unparseable, or out-of-range dates. */
+export function formatTaskDueDay(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (!isValidDate(parsed)) return null;
+  return vnDay(parsed);
+}
+
+function hasPgErrorCode(error: unknown, codes: ReadonlySet<string>): boolean {
+  let current: unknown = error;
+  const visited = new Set<object>();
+  for (let depth = 0; depth <= ERROR_CAUSE_MAX_DEPTH; depth += 1) {
+    if (typeof current !== 'object' || current === null) return false;
+    if (visited.has(current)) return false;
+    visited.add(current);
+    const candidate = current as { code?: unknown; cause?: unknown };
+    if (typeof candidate.code === 'string' && codes.has(candidate.code)) return true;
+    current = candidate.cause;
+  }
+  return false;
+}
 
 interface AgendaRow {
   id: string;
@@ -164,10 +206,12 @@ export const agendaList = defineQuery({
   name: 'meetings.agenda.list',
   input: zAgendaListInput,
   access: ROLES,
-  handler: async (ctx, input): Promise<AgendaList> =>
-    input.range === 'upcoming'
-      ? upcomingAgenda(ctx.trx, ctx.orgId, userOf(ctx.actor))
-      : todaysAgenda(ctx.trx, ctx.orgId, userOf(ctx.actor)),
+  handler: async (ctx, input): Promise<AgendaList> => {
+    const now = clockNow(ctx);
+    return input.range === 'upcoming'
+      ? upcomingAgenda(ctx.trx, ctx.orgId, userOf(ctx.actor), now)
+      : todaysAgenda(ctx.trx, ctx.orgId, userOf(ctx.actor), { now });
+  },
 });
 
 /**
@@ -178,7 +222,13 @@ export function dedupeCachedEvents<T extends { external_id: string; starts_at: D
   const at = new Map<string, number>();
   const out: T[] = [];
   for (const row of rows) {
-    const key = `${row.external_id}\0${row.starts_at.getTime()}`;
+    const externalId = row.external_id.trim().normalize('NFC');
+    const startMs = row.starts_at instanceof Date ? row.starts_at.getTime() : Number.NaN;
+    if (externalId === '' || !Number.isFinite(startMs)) {
+      out.push(row);
+      continue;
+    }
+    const key = `${externalId}\0${startMs}`;
     const seen = at.get(key);
     if (seen === undefined) {
       at.set(key, out.length);
@@ -198,7 +248,8 @@ export function dedupeCachedEvents<T extends { external_id: string; starts_at: D
  */
 export async function todaysAgenda(trx: Trx, orgId: string, userId: string, opts: { meetingsOnly?: boolean; now?: Date } = {}): Promise<AgendaList> {
   if (!(await hasReadableCalendar(trx, orgId, userId))) return zAgendaList.parse({ enabled: false, events: [] });
-  const start = new Date(vnDayStart(vnDay(opts.now ?? new Date())));
+  const now = opts.now instanceof Date && isValidDate(opts.now) ? opts.now : new Date();
+  const start = new Date(vnDayStart(vnDay(now)));
   const end = new Date(start.getTime() + DAY_MS);
   let query = agendaOf(trx, orgId, userId)
     .where('a.starts_at', '<', end)
@@ -217,14 +268,14 @@ export async function todaysAgenda(trx: Trx, orgId: string, userId: string, opts
 }
 
 // In-progress and upcoming meetings over the next AGENDA_UPCOMING_DAYS rolling 24h window (#4477).
-export async function upcomingAgenda(trx: Trx, orgId: string, userId: string): Promise<AgendaList> {
+export async function upcomingAgenda(trx: Trx, orgId: string, userId: string, now: Date = new Date()): Promise<AgendaList> {
   if (!(await hasReadableCalendar(trx, orgId, userId))) return zAgendaList.parse({ enabled: false, events: [] });
-  const now = new Date();
+  const clock = now instanceof Date && isValidDate(now) ? now : new Date();
   // Same twin-calendar deduplication and truncation rule as todaysAgenda: room for every event on two connections plus one more.
   const room = AGENDA_LIST_MAX * 2 + 1;
   const rows = await agendaOf(trx, orgId, userId)
-    .where('a.starts_at', '<', new Date(now.getTime() + AGENDA_UPCOMING_DAYS * DAY_MS))
-    .where('a.ends_at', '>', now)
+    .where('a.starts_at', '<', new Date(clock.getTime() + AGENDA_UPCOMING_DAYS * DAY_MS))
+    .where('a.ends_at', '>', clock)
     .orderBy('a.starts_at')
     .orderBy('a.id')
     .limit(room)
@@ -235,10 +286,13 @@ export async function upcomingAgenda(trx: Trx, orgId: string, userId: string): P
 }
 
 // The host of a join address (meet.google.com, zoom.us, teams.microsoft.com): all the extension is told of it, so a stolen token learns no meeting link.
-function hostOf(url: string | null): string | null {
+export function hostOf(url: string | null): string | null {
   if (!url) return null;
   try {
-    return new URL(url).hostname.toLowerCase().slice(0, 100);
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '').slice(0, 100).replace(/\.+$/, '');
+    return host === '' ? null : host;
   } catch {
     return null;
   }
@@ -247,6 +301,8 @@ function hostOf(url: string | null): string | null {
 const AGENDA_PREP_FALLBACK_TITLE = 'Cuộc họp trước';
 // Per-meeting scan cap for agendaPrep action items: leaves headroom for titles scrubbed empty while bounding total rows across AGENDA_NEXT_MAX meetings.
 const AGENDA_PREP_ACTIONS_SCAN_MAX = 20;
+// Explicit upper bound on published meeting_result rows read by agendaPrep across AGENDA_NEXT_MAX meetings.
+export const AGENDA_PREP_RESULTS_SCAN_MAX = AGENDA_NEXT_MAX * 4;
 
 // The calling member's own active upcoming calendar events within the 30-minute window (shared by meetings.agenda.next and meetings.agenda.prep).
 async function readNextAgendaRows(trx: Trx, orgId: string, userId: string, now: Date) {
@@ -279,7 +335,7 @@ export const agendaNext = defineQuery({
   handler: async (ctx): Promise<AgendaNext> => {
     const userId = userOf(ctx.actor);
     if (!(await hasReadableCalendar(ctx.trx, ctx.orgId, userId))) return zAgendaNext.parse({ enabled: false, events: [] });
-    const events = await readNextAgendaRows(ctx.trx, ctx.orgId, userId, new Date());
+    const events = await readNextAgendaRows(ctx.trx, ctx.orgId, userId, clockNow(ctx));
     return zAgendaNext.parse({
       enabled: true,
       events: events.map((r) => ({
@@ -305,7 +361,7 @@ export const agendaPrep = defineQuery({
   handler: async (ctx): Promise<AgendaPrep> => {
     const userId = userOf(ctx.actor);
     if (!(await hasReadableCalendar(ctx.trx, ctx.orgId, userId))) return zAgendaPrep.parse({ enabled: false, items: [] });
-    const now = new Date();
+    const now = clockNow(ctx);
     const upcoming = await readNextAgendaRows(ctx.trx, ctx.orgId, userId, now);
     const withSeries = upcoming.filter((r): r is typeof r & { series_id: string } => r.series_id !== null);
     if (withSeries.length === 0) return zAgendaPrep.parse({ enabled: true, items: [] });
@@ -358,6 +414,10 @@ export const agendaPrep = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('stage', '=', 'published')
       .where('meeting_id', 'in', prevMeetingIds)
+      .orderBy('meeting_id')
+      .orderBy('updated_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(AGENDA_PREP_RESULTS_SCAN_MAX)
       .execute();
 
     const decisionsByMeeting = new Map<string, string[]>();
@@ -415,7 +475,7 @@ export const agendaPrep = defineQuery({
       const scrubbedTitle = scrubContactDetails(row.title, AGENDA_PREP_LINE_MAX);
       if (scrubbedTitle === '') continue;
       // Once a readable linked task exists, its own due date (null when cleared) wins over the spoken date, matching open-action-items.ts and series.ts.
-      const dueDate = row.task_id !== null ? (row.task_due ? vnDay(new Date(row.task_due)) : null) : (row.when_parsed ?? null);
+      const dueDate = row.task_id !== null ? formatTaskDueDay(row.task_due) : (row.when_parsed ?? null);
       bucket.push({ title: scrubbedTitle, dueDate });
       actionsByMeeting.set(row.meeting_id, bucket);
     }
@@ -448,14 +508,21 @@ export const agendaSuggest = defineQuery({
   access: ROLES,
   handler: async (ctx, input): Promise<AgendaSuggestion> => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select(['recorder_user_id', 'started_at', 'ended_at', 'length_seconds'])
+      .select(['recorder_user_id', 'started_at', 'ended_at', 'length_seconds', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.meetingId)
       .executeTakeFirst();
-    if (!meeting || meeting.recorder_user_id !== userId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    const linked = await agendaOf(ctx.trx, ctx.orgId, userId).where('a.meeting_id', '=', input.meetingId).executeTakeFirst();
+    if (!meeting || meeting.recorder_user_id !== userId || isMeetingTextExpired(meeting.text_day, now)) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
+    const linked = await agendaOf(ctx.trx, ctx.orgId, userId)
+      .where('a.meeting_id', '=', input.meetingId)
+      .orderBy('a.starts_at')
+      .orderBy('a.id')
+      .executeTakeFirst();
     if (linked) return zAgendaSuggestion.parse({ meetingId: input.meetingId, linked: toEvent(linked), suggestion: null });
     const startedAt = meeting.started_at;
     if (!startedAt) return zAgendaSuggestion.parse({ meetingId: input.meetingId, linked: null, suggestion: null });
@@ -529,19 +596,32 @@ export const agendaLink = defineCommand({
   access: ROLES,
   handler: async (ctx, input) => {
     const userId = userOf(ctx.actor);
+    const now = clockNow(ctx);
+    if (input.meetingId !== null) {
+      // Lock the parent meeting row FOR NO KEY UPDATE before calendar_agenda (meeting -> child order) so concurrent
+      // meeting deletes or series updates cannot AB-BA deadlock with calendar_agenda FK cascades/updates.
+      // Under meeting_update RLS only the recorder matches; unreadable, non-recorder, missing, or expired meetings
+      // all fail closed with 404 MEETING_NOT_FOUND (no existence oracle).
+      const meeting = await ctx.trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['recorder_user_id', sql<string | null>`text_retention_date::text`.as('text_day')])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.meetingId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
+      if (!meeting || meeting.recorder_user_id !== userId || isMeetingTextExpired(meeting.text_day, now)) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+      }
+    }
     // Lock only the calendar_agenda row (never calendar_connection, which has its own lock order and RLS) so concurrent links to the same event serialize before checking meeting_id.
     const row = await agendaOf(ctx.trx, ctx.orgId, userId).where('a.id', '=', input.agendaId).forUpdate('a').executeTakeFirst();
     if (!row) throw new DomainError('AGENDA_NOT_FOUND', 404, 'That calendar event is not in your calendar any more');
     // An event linked to another meeting is not taken over silently (a stale address or a second tab): the member removes the old link first.
     if (input.meetingId !== null && row.meeting_id !== null && row.meeting_id !== input.meetingId) throw new DomainError('AGENDA_EVENT_LINKED', 409, 'This calendar event is already linked to another meeting');
-    if (input.meetingId !== null) {
-      const meeting = await ctx.trx.selectFrom('ludy_meetings.meeting').select('recorder_user_id').where('org_id', '=', ctx.orgId).where('id', '=', input.meetingId).executeTakeFirst();
-      if (!meeting || meeting.recorder_user_id !== userId) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
-    }
     try {
       await ctx.trx.updateTable('ludy_meetings.calendar_agenda').set({ meeting_id: input.meetingId }).where('org_id', '=', ctx.orgId).where('id', '=', input.agendaId).execute();
     } catch (error: unknown) {
-      if ((error as { code?: string }).code === '23505') throw new DomainError('AGENDA_MEETING_LINKED', 409, 'This meeting is already linked to a calendar event');
+      if (hasPgErrorCode(error, UNIQUE_VIOLATION_PG_CODES)) throw new DomainError('AGENDA_MEETING_LINKED', 409, 'This meeting is already linked to a calendar event');
       throw error;
     }
     // The event is an occurrence of a recurring one: the meeting joins that series (#3542), unless the recorder already put it in another (a manual choice is not overwritten). Unlinking
@@ -612,7 +692,7 @@ export const agendaAttendeeHashes = defineQuery({
 
     const meeting = await ctx.trx
       .selectFrom('ludy_meetings.meeting')
-      .select('id')
+      .select(['id', sql<string | null>`text_retention_date::text`.as('text_day')])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.targetId)
       .executeTakeFirst();
@@ -626,12 +706,15 @@ export const agendaAttendeeHashes = defineQuery({
         linkedDealIds: [],
       });
     }
-    await openMeeting(ctx.trx, ctx.orgId, input.targetId);
+    if (isMeetingTextExpired(meeting.text_day, clockNow(ctx))) {
+      throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
+    }
 
     const agendaRows = await agendaOf(ctx.trx, ctx.orgId, userId)
       .select('a.attendee_email_hashes')
       .where('a.meeting_id', '=', input.targetId)
       .orderBy('a.starts_at', 'desc')
+      .orderBy('a.id', 'desc')
       .limit(5)
       .execute();
 

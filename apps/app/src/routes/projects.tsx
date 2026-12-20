@@ -587,6 +587,28 @@ export function ProjectsPage() {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap' ? tab : 'projects';
   });
+  const [triageNotifyPending, setTriageNotifyPending] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.location) return false;
+    return new URLSearchParams(window.location.search).get('notify') === 'pending';
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (!window.location) return;
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      setWorkspaceTab(
+        tab === 'inbox' || tab === 'goals' || tab === 'workload' || tab === 'triage' || tab === 'roadmap'
+          ? tab
+          : 'projects',
+      );
+      setTriageNotifyPending(params.get('notify') === 'pending');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
   const [projectsViewMode, setProjectsViewMode] = useState<
     'cards' | 'portfolio' | 'gantt' | 'profitability' | 'retainers'
   >(() => {
@@ -820,6 +842,12 @@ export function ProjectsPage() {
               } else {
                 url.searchParams.set('tab', nextTab);
               }
+              if (nextTab !== 'triage') {
+                url.searchParams.delete('notify');
+                setTriageNotifyPending(false);
+              } else if (triageNotifyPending) {
+                url.searchParams.set('notify', 'pending');
+              }
               window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
             } catch {
               // Ignore invalid synthetic test URLs.
@@ -874,7 +902,24 @@ export function ProjectsPage() {
         </Suspense>
       ) : workspaceTab === 'triage' ? (
         <Suspense fallback={<ListSkeleton />}>
-          <LazyProjectTriagePanel orgSlug={slug} />
+          <LazyProjectTriagePanel
+            orgSlug={slug}
+            initialNotifyPending={triageNotifyPending}
+            onNotifyPendingChange={(next) => {
+              setTriageNotifyPending(next);
+              if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function' && window.location?.href) {
+                try {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('tab', 'triage');
+                  if (next) url.searchParams.set('notify', 'pending');
+                  else url.searchParams.delete('notify');
+                  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+                } catch {
+                  // Ignore invalid synthetic test URLs.
+                }
+              }
+            }}
+          />
         </Suspense>
       ) : workspaceTab === 'roadmap' ? (
         <Suspense fallback={<ListSkeleton />}>
@@ -1562,6 +1607,20 @@ export function ProjectDetailView({
   });
   const [commsMessageFocusKey, setCommsMessageFocusKey] = useState(0);
   const [pendingOpenTaskId, setPendingOpenTaskId] = useState<string | null>(null);
+  const initialUrlTaskIdRef = useRef<string | null>(
+    (() => {
+      if (typeof window === 'undefined' || !window.location) return null;
+      const taskParam = new URLSearchParams(window.location.search).get('task') ?? '';
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskParam)
+        ? taskParam.toLowerCase()
+        : null;
+    })(),
+  );
+  const initialUrlTaskHandledRef = useRef<string | null>(null);
+  const [detailTriageNotifyPending, setDetailTriageNotifyPending] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.location) return false;
+    return new URLSearchParams(window.location.search).get('notify') === 'pending';
+  });
   const pendingOpenTaskIdRef = useRef<string | null>(null);
   useEffect(() => () => {
     pendingOpenTaskIdRef.current = null;
@@ -2747,6 +2806,7 @@ export function ProjectDetailView({
       if (nextMessageId) {
         setCommsMessageFocusKey((k) => k + 1);
       }
+      setDetailTriageNotifyPending(params.get('notify') === 'pending');
     };
     window.addEventListener(PROJECT_VIEW_SELECT_EVENT, onSelect);
     window.addEventListener('popstate', onPopState);
@@ -2858,6 +2918,17 @@ export function ProjectDetailView({
       }
     })();
   };
+
+  const handleOpenProjectTaskByIdRef = useRef(handleOpenProjectTaskById);
+  handleOpenProjectTaskByIdRef.current = handleOpenProjectTaskById;
+
+  useEffect(() => {
+    if (!boardQuery.data || boardQuery.isPlaceholderData) return;
+    const urlTaskId = initialUrlTaskIdRef.current;
+    if (!urlTaskId || initialUrlTaskHandledRef.current === urlTaskId) return;
+    initialUrlTaskHandledRef.current = urlTaskId;
+    handleOpenProjectTaskByIdRef.current(urlTaskId);
+  }, [boardQuery.data, boardQuery.isPlaceholderData]);
 
   const handleToggleTaskSelect = (
     taskId: string,
@@ -4753,6 +4824,8 @@ export function ProjectDetailView({
               projectId={project.id}
               projectStatus={project.status}
               slug={slug}
+              isOrgAdmin={currentOrgRole === 'owner' || currentOrgRole === 'admin'}
+              projectBillingMode={project.billingMode ?? null}
               tasks={resolveTimeTabTasks({
                 boardFiltered,
                 boardTasks: board.tasks,
@@ -4786,7 +4859,33 @@ export function ProjectDetailView({
         </div>
       ) : view === 'triage' ? (
         <Suspense fallback={<ListSkeleton rows={4} />}>
-          <LazyProjectTriagePanel key={project.id} orgSlug={slug} projectId={project.id} />
+          <LazyProjectTriagePanel
+            key={project.id}
+            orgSlug={slug}
+            projectId={project.id}
+            initialNotifyPending={detailTriageNotifyPending}
+            onOpenTask={(taskId) => handleOpenProjectTaskById(taskId, { fallbackNavigate: true })}
+            onNotifyPendingChange={(next) => {
+              setDetailTriageNotifyPending(next);
+              if (
+                typeof window !== 'undefined' &&
+                typeof window.history?.replaceState === 'function' &&
+                window.location?.href
+              ) {
+                try {
+                  const url = new URL(window.location.href);
+                  if (next) {
+                    url.searchParams.set('notify', 'pending');
+                  } else {
+                    url.searchParams.delete('notify');
+                  }
+                  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+                } catch {
+                  // Ignore invalid synthetic test URLs.
+                }
+              }
+            }}
+          />
         </Suspense>
       ) : view === 'analytics' ? (
         <Suspense fallback={<ListSkeleton rows={4} />}>

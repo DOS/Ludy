@@ -392,6 +392,8 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(vyTopBarHtml).not.toContain('data-testid="topbar-vy-btn"');
+    expect(vyTopBarHtml).toContain('href="/acme/vy"');
+    expect(vyTopBarHtml).toContain('data-testid="topbar-home-link"');
     expect(vyTopBarHtml).toContain('data-testid="topbar-notifications-link"');
     expect(vyTopBarHtml).toContain('data-testid="account-menu-trigger"');
 
@@ -409,6 +411,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(hiddenPhoneHtml).not.toContain('data-testid="phone-vy-btn"');
+    expect(hiddenPhoneHtml).toContain('href="/acme/vy"');
 
     const visiblePhoneHtml = render(
       'vi',

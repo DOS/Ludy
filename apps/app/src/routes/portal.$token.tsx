@@ -12,6 +12,7 @@ import {
   vietnamToday,
   type ProjectPortalFeedbackVerdict,
   type ProjectPortalPublicChangeOrder,
+  type ProjectPortalPublicCsatRating,
   type ProjectPortalPublicDeliverable,
   type ProjectPortalPublicDocumentRequest,
   type ProjectPortalPublicFeedback,
@@ -29,7 +30,10 @@ import { PortalBrandHeader } from '../components/projects/portal-brand-header.ts
 import { PortalChangeOrdersCard } from '../components/projects/portal-change-orders-card.tsx';
 import { PortalDeliverableCard } from '../components/projects/portal-deliverable-card.tsx';
 import { PortalDocumentRequestsChecklist } from '../components/projects/portal-document-requests-checklist.tsx';
+import { PortalHandoverCsatCard } from '../components/projects/portal-handover-csat-card.tsx';
 import { PortalMilestoneProgressStrip } from '../components/projects/portal-milestone-progress-strip.tsx';
+import { PortalPaymentStripCard } from '../components/projects/portal-payment-strip-card.tsx';
+import { PortalRetainerStatementCard } from '../components/projects/portal-retainer-statement-card.tsx';
 import { PortalWikiGuideCard } from '../components/projects/portal-wiki-guide-card.tsx';
 import { SafeRoadmapMarkdown } from '../components/roadmap-markdown.tsx';
 import { Empty, ErrorText, PageSkeleton, ScreenTitle } from '../components/ui.tsx';
@@ -86,6 +90,7 @@ export function PublicPortalView({
   onFeedbackSubmitted,
   onDocumentRequestUploaded,
   onChangeOrderDecided,
+  onCsatSubmitted,
   initialApprovalFilter = 'all',
   initialTab = 'overview',
 }: {
@@ -96,6 +101,7 @@ export function PublicPortalView({
   onFeedbackSubmitted?: ((feedback: ProjectPortalPublicFeedback) => void) | undefined;
   onDocumentRequestUploaded?: ((docRequest: ProjectPortalPublicDocumentRequest) => void) | undefined;
   onChangeOrderDecided?: ((changeOrder: ProjectPortalPublicChangeOrder) => void) | undefined;
+  onCsatSubmitted?: ((rating: ProjectPortalPublicCsatRating) => void) | undefined;
   initialApprovalFilter?: PortalDeliverableApprovalFilter | undefined;
   initialTab?: 'overview' | 'request' | undefined;
 }) {
@@ -582,6 +588,14 @@ export function PublicPortalView({
                 </section>
               )}
 
+              {openView.paymentStrip && (
+                <PortalPaymentStripCard paymentStrip={openView.paymentStrip} />
+              )}
+
+              {openView.retainerStatement && (
+                <PortalRetainerStatementCard retainerStatement={openView.retainerStatement} />
+              )}
+
               {openView.wikiGuide && (
                 <PortalWikiGuideCard wikiGuide={openView.wikiGuide} />
               )}
@@ -863,6 +877,22 @@ export function PublicPortalView({
             </section>
           )}
 
+          {openView.csat && (
+            <PortalHandoverCsatCard
+              csat={openView.csat}
+              milestones={milestones}
+              paymentMilestones={openView.paymentStrip?.milestones}
+              retainerCycles={openView.retainerStatement?.cycles}
+              token={token}
+              defaultAuthorName={feedbackAuthor}
+              onAuthorNameChange={setFeedbackAuthor}
+              onSubmitted={onCsatSubmitted}
+              onOtpRequired={onRetry}
+              onInvalidLink={onRetry}
+              onRefresh={onRetry}
+            />
+          )}
+
           {(openView.allowClientFeedback || generalFeedback.length > 0) && (
             <section className="space-y-4" aria-label={t('feedbackSection')} data-testid="client-portal-feedback-section">
               <div className="flex items-center justify-between gap-2">
@@ -1129,6 +1159,27 @@ export function PublicPortalPage({ token }: { token: string }) {
               view: {
                 ...prev.view,
                 changeOrders: nextList,
+              },
+            };
+          },
+        );
+        void query.refetch();
+      }}
+      onCsatSubmitted={(rating) => {
+        queryClient.setQueryData(
+          ['projects.portal.public.view', token],
+          (prev: Awaited<ReturnType<typeof loadProjectPortalView>> | undefined) => {
+            if (!prev || prev.kind !== 'ok' || prev.view.requiresEmailOtp || !prev.view.csat) return prev;
+            const current = prev.view.csat.ratings ?? [];
+            if (current.some((item) => item.id === rating.id)) return prev;
+            return {
+              kind: 'ok' as const,
+              view: {
+                ...prev.view,
+                csat: {
+                  ...prev.view.csat,
+                  ratings: [rating, ...current],
+                },
               },
             };
           },

@@ -100,7 +100,7 @@ export async function createOrg(page: Page, name: string, kind: 'solo' | 'team' 
   await page.getByLabel('Tên công ty hoặc hộ kinh doanh').fill(name);
   await page.getByRole('radio', { name: kind === 'team' ? /^Có nhân viên/ : /^Một mình tôi/ }).check();
   await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
-  await expect(page).toHaveURL(/\/[^/]+\/overview$/);
+  await expect(page).toHaveURL(/\/[^/]+\/vy$/);
   return new URL(page.url()).pathname.split('/')[1] ?? '';
 }
 

@@ -833,12 +833,24 @@ describe('Wave 29B Slice 2: Interactive Client Portal, Branded Intake & Triage P
       ['orpc', 'projects', 'triage', 'list', { projectId: PROJECT_1, statuses: ['pending'], limit: 100 }],
       data,
     );
+    qc.setQueryData(
+      [
+        'orpc',
+        'projects',
+        'triage',
+        'list',
+        { projectId: PROJECT_1, statuses: ['pending'], sourceChannels: ['portal'], limit: 100 },
+      ],
+      {
+        ...data,
+        items: data.items.filter((item) => item.sourceChannel === 'portal'),
+      },
+    );
 
     const allHtml = renderWithIntl('vi', <ProjectTriagePanel orgSlug="demo-org" projectId={PROJECT_1} />, qc);
-    expect(allHtml).toContain('triage-source-filter-pills');
-    expect(allHtml).toContain('triage-source-filter-intake');
-    expect(allHtml).toContain('Biểu mẫu tiếp nhận');
-    expect(allHtml).toContain('triage-source-intake-count');
+    expect(allHtml).toContain('triage-channel-filter-chips');
+    expect(allHtml).toContain('triage-channel-filter-portal');
+    expect(allHtml).toContain('Cổng khách hàng');
     expect(allHtml).toContain(`triage-item-row-${TRIAGE_INTAKE}`);
     expect(allHtml).toContain(`triage-item-row-${TRIAGE_MANUAL}`);
 

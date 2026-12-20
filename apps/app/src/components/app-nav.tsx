@@ -1869,10 +1869,10 @@ function MoreGroup({ id, className, label, containsCurrent, hasBadge, children }
 
 type ShellOrg = ShellNavProps['orgs'][number];
 
-// Picking an org in the org menu: the phone drawer closes first, then the org's overview opens, as the native select did.
-export function switchOrg(navigate: (to: { to: '/$slug/overview'; params: { slug: string } }) => unknown, onNavigate: (() => void) | undefined, slug: string): void {
+// Picking an org in the org menu: the phone drawer closes first, then the org's Vy home opens (#10889).
+export function switchOrg(navigate: (to: { to: '/$slug/vy'; params: { slug: string } }) => unknown, onNavigate: (() => void) | undefined, slug: string): void {
   onNavigate?.();
-  void navigate({ to: '/$slug/overview', params: { slug } });
+  void navigate({ to: '/$slug/vy', params: { slug } });
 }
 
 // The org switch (#3579): a button with the current org's name opens a menu of every org the caller belongs to, the

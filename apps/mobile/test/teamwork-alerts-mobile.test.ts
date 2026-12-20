@@ -893,6 +893,7 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
       'projects.timeUnbilledStale',
       'projects.changeOrdersPendingClient',
       'projects.esignUnsignedOverdue',
+      'projects.portalCsatRecoveryNeeded',
       'projects.triageReadyToNotify',
       'projects.more',
     ];
@@ -917,6 +918,7 @@ describe('Mobile Project Alerts 1-tap Approvals wiring, i18n parity, and zero em
     expect(isManagerOnlyProjectTodayKey('projects.changeOrdersPendingClient')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.marginThin')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.esignUnsignedOverdue')).toBe(true);
+    expect(isManagerOnlyProjectTodayKey('projects.portalCsatRecoveryNeeded')).toBe(true);
     expect(isManagerOnlyProjectTodayKey('projects.triageReadyToNotify')).toBe(false);
 
     const viKeys = Object.keys(TEAMWORK_MESSAGES_VI).sort();
