@@ -52,7 +52,7 @@ function render(mode: 'people' | 'companies', contact: Contact, locale: 'vi' | '
 describe('a row of the contacts lists', () => {
   it("makes the name the open control, and the phone and the email links, with the person's open deals", () => {
     const html = render('people', person);
-    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-label="Mở Nguyễn Văn Khách"[^>]*>Nguyễn Văn Khách<\/button>/);
+    expect(html).toMatch(/<a[^>]*aria-label="Mở Nguyễn Văn Khách"[^>]*data-testid="contact-row-open"[^>]*>Nguyễn Văn Khách<\/a>/);
     expect(html).toContain('href="tel:0901234567"');
     expect(html).toContain('>0901 234 567</a>');
     expect(html).toContain('href="mailto:khach@example.test"');

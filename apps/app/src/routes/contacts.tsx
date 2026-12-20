@@ -45,8 +45,9 @@ import { CrmEnrichmentPanel } from '../components/crm-enrichment-panel.tsx';
 import { DealActivityTimeline } from '../components/deal-activity-timeline.tsx';
 import { LinkedMeetings, meetingsInstalled } from '../components/linked-meetings.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
+import { ContactConversations, ContactTimeline } from '../components/party-detail-workspace.tsx';
 import { EditParty } from '../components/party-edit.tsx';
-import { DataTable, Empty, ErrorText, LoadError, PageHeader, RowsSkeleton, TableSkeleton } from '../components/ui.tsx';
+import { DataTable, Empty, ErrorText, LoadError, PageHeader, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { ConditionChips } from '../components/condition-chips.tsx';
 import { ViewTabs, type ViewState } from '../components/view-tabs.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -79,78 +80,7 @@ const SORT_LABELS: Record<string, 'sort.name_asc' | 'sort.name_desc' | 'sort.cre
   'updated:desc': 'sort.updated_desc',
 };
 
-// The conversations linked to this contact (#2333): the channel, kind, status and last message time, with a link to the
-// Inbox thread. Message bodies stay in the Inbox and are never read or copied here.
-function ContactConversations({ partyId }: { partyId: string }) {
-  const t = useTranslations('contacts');
-  const tc = useTranslations('conversations');
-  const f = useFormat();
-  const { slug } = useParams({ strict: false }) as { slug: string };
-  const conversations = useQuery(orpc.crm.contacts.conversations.queryOptions({ input: { partyId } }));
-  return (
-    <div data-testid="contact-conversations" className="mt-3">
-      <p className="mb-2 text-sm font-medium text-muted-foreground">{t('conversations.title')}</p>
-      {conversations.isLoading ? (
-        <RowsSkeleton rows={2} />
-      ) : conversations.error ? (
-        <LoadError error={conversations.error} refetch={conversations.refetch} isFetching={conversations.isFetching} />
-      ) : (conversations.data?.length ?? 0) === 0 ? (
-        <Empty compact title={t('conversations.empty')} />
-      ) : (
-        <ul className="space-y-1 text-sm">
-          {conversations.data?.map((c) => (
-            <li key={c.id} className="flex flex-wrap items-center gap-x-2">
-              <Link to="/$slug/social/inbox" params={{ slug }} search={{ c: c.id }} className="font-medium text-link underline">
-                {c.channel.displayName}
-              </Link>
-              <span className="text-xs text-muted-foreground">{tc(`kind.${c.kind}`)}</span>
-              <Badge variant="outline">{tc(`status.${c.status}`)}</Badge>
-              {c.lastMessageAt && (
-                <time dateTime={c.lastMessageAt} className="text-xs text-subtle-foreground">
-                  {f.dateTime(c.lastMessageAt)}
-                </time>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-// A contact's own timeline: what happened to it, oldest first, in fixed words.
-function ContactTimeline({ partyId }: { partyId: string }) {
-  const t = useTranslations('contacts');
-  const f = useFormat();
-  const timeline = useQuery(orpc.parties.timeline.queryOptions({ input: { partyId } }));
-  return (
-    <div data-testid="contact-timeline">
-      <p className="mb-2 text-sm font-medium text-muted-foreground">{t('timeline')}</p>
-      {timeline.isLoading ? (
-        <RowsSkeleton rows={3} />
-      ) : timeline.error ? (
-        <LoadError error={timeline.error} refetch={timeline.refetch} isFetching={timeline.isFetching} />
-      ) : (timeline.data?.items.length ?? 0) === 0 ? (
-        <Empty compact title={t('timelineEmpty')} />
-      ) : (
-        <ol className="space-y-1 text-sm">
-          {timeline.data?.items.map((e) => (
-            <li key={e.id} className="flex flex-wrap gap-x-2">
-              <time dateTime={e.at} className="text-xs text-subtle-foreground">
-                {f.dateTime(e.at)}
-              </time>
-              <span className="text-foreground">{e.summary}</span>
-              {e.actorName && <span className="text-xs text-subtle-foreground">{e.actorName}</span>}
-              <AiWrittenBadge actorOrigin={e.actorOrigin} />
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
-  );
-}
-
-// The right-side Sheet for a contact (#7072, matching DealSheet): 3 tabs for Overview, Deals & Conversations, Notes & History.
+// The right-side Sheet for a company (#7072, kept for mode === 'companies' until #10566): 3 tabs for Overview, Deals & Conversations, Notes & History.
 function ContactSheet({ contact, canEdit, onClose }: { contact: Contact; canEdit: boolean; onClose: () => void }) {
   const t = useTranslations('contacts');
   const tn = useTranslations('notes');
@@ -306,7 +236,8 @@ const TRI: Tri[] = ['', 'yes', 'no'];
 const CONTACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function readContactTarget(search: string): string | null {
-  const raw = new URLSearchParams(search).get('c');
+  const params = new URLSearchParams(search);
+  const raw = params.get('c') ?? params.get('contact');
   return raw && CONTACT_UUID_RE.test(raw) ? raw.toLowerCase() : null;
 }
 
@@ -314,7 +245,7 @@ function readContactTarget(search: string): string | null {
 export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies' }) {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const navigate = useNavigate();
-  const routeSearch = useSearch({ strict: false }) as { c?: string } | undefined;
+  const routeSearch = useSearch({ strict: false }) as { c?: string; contact?: string } | undefined;
   const fallbackContactId = (() => {
     try {
       return readContactTarget(window.location.search);
@@ -322,20 +253,30 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
       return null;
     }
   })();
-  const deepContactId = routeSearch?.c ?? fallbackContactId ?? null;
+  const deepContactId = routeSearch?.c ?? routeSearch?.contact ?? fallbackContactId ?? null;
   const [dismissedDeepId, setDismissedDeepId] = useState<string | null>(null);
   useEffect(() => {
     if (deepContactId === null) setDismissedDeepId(null);
   }, [deepContactId]);
+  // Legacy ?c=<uuid> and ?contact=<uuid> links on /contacts redirect to the dedicated Contact Detail page (#10565).
+  useEffect(() => {
+    if (mode !== 'people' || deepContactId === null) return;
+    void navigate({
+      to: '/$slug/contacts/$contactId',
+      params: { slug, contactId: deepContactId },
+      search: {},
+      replace: true,
+    }).catch(() => {});
+  }, [mode, deepContactId, navigate, slug]);
   const deepContactQuery = useQuery({
     ...orpc.crm.contacts.get.queryOptions({
       input: { partyId: deepContactId ?? '00000000-0000-0000-0000-000000000000' },
     }),
-    enabled: deepContactId !== null && dismissedDeepId !== deepContactId,
+    enabled: mode === 'companies' && deepContactId !== null && dismissedDeepId !== deepContactId,
     retry: false,
   });
   const deepContact =
-    deepContactQuery.data && deepContactId !== null && dismissedDeepId !== deepContactId
+    mode === 'companies' && deepContactQuery.data && deepContactId !== null && dismissedDeepId !== deepContactId
       ? deepContactQuery.data
       : null;
   const kind = mode === 'companies' ? ('organization' as const) : ('person' as const);
@@ -404,7 +345,18 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     (bar.lifecycleStage !== '' ? 1 : 0) +
     (bar.targetTier !== '' ? 1 : 0) +
     (sort !== null ? 1 : 0);
+  const openContactDetail = (id: string) => {
+    void navigate({
+      to: '/$slug/contacts/$contactId',
+      params: { slug, contactId: id },
+      search: {},
+    }).catch(() => {});
+  };
   const toggleContact = (id: string) => {
+    if (mode === 'people') {
+      openContactDetail(id);
+      return;
+    }
     const next = activeOpenId === id ? null : id;
     setOpenId(next);
     if (deepContactId !== null) clearDeepContact();
@@ -469,10 +421,18 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
   const saved = (added: { partyId: string; name: string }, another: boolean) => {
     if (another) return;
     setAdding(false);
+    if (mode === 'people') {
+      openContactDetail(added.partyId);
+      return;
+    }
     reveal(added.partyId, added.name);
   };
   const showContact = (hit: { id: string; name: string }) => {
     setAdding(false);
+    if (mode === 'people') {
+      openContactDetail(hit.id);
+      return;
+    }
     reveal(hit.id, hit.name);
   };
   const apply = ({ filters: next, sort: nextSort }: ViewState) => {
@@ -497,19 +457,8 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
     </div>
   );
 
-  return (
+  const mainContent = (
     <>
-      <PageHeader
-        title={mode === 'companies' ? t('companiesTitle') : t('title')}
-        subtitle={mode === 'companies' ? t('companiesSubtitle') : t('subtitle')}
-        actions={
-          canEdit ? (
-            <Link to="/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
-              {t('importFile')}
-            </Link>
-          ) : undefined
-        }
-      />
       {canEdit && <AddContactPanel kind={kind} open={adding} onOpenChange={setAdding} onSaved={saved} onOpenExisting={showContact} />}
       <Tabs
         value={section}
@@ -519,14 +468,35 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           if (next === 'enrichment') setEnrichmentMounted(true);
         }}
       >
-        <TabsList aria-label={t('views.tabsLabel')} className="mb-3 w-fit">
-          <TabsTrigger value="list" data-testid="contacts-view-list">
-            {t('views.list')}
-          </TabsTrigger>
-          <TabsTrigger value="enrichment" data-testid="contacts-view-enrichment">
-            {t('views.enrichment')}
-          </TabsTrigger>
-        </TabsList>
+        {mode === 'people' ? (
+          <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-3">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">{t('title')}</h1>
+              <TabsList aria-label={t('views.tabsLabel')} className="scroll-fade-x max-w-full justify-start overflow-x-auto">
+                <TabsTrigger value="list" className={PHONE_TARGET} data-testid="contacts-view-list">
+                  {t('views.list')}
+                </TabsTrigger>
+                <TabsTrigger value="enrichment" className={PHONE_TARGET} data-testid="contacts-view-enrichment">
+                  {t('views.enrichment')}
+                </TabsTrigger>
+              </TabsList>
+            </div>
+            {canEdit && (
+              <Link to="/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+                {t('importFile')}
+              </Link>
+            )}
+          </header>
+        ) : (
+          <TabsList aria-label={t('views.tabsLabel')} className="mb-3 w-fit">
+            <TabsTrigger value="list" data-testid="contacts-view-list">
+              {t('views.list')}
+            </TabsTrigger>
+            <TabsTrigger value="enrichment" data-testid="contacts-view-enrichment">
+              {t('views.enrichment')}
+            </TabsTrigger>
+          </TabsList>
+        )}
         <TabsContent value="enrichment" keepMounted>
           {(enrichmentMounted || section === 'enrichment') && (
             <CrmEnrichmentPanel
@@ -538,63 +508,40 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           )}
         </TabsContent>
         <TabsContent value="list" keepMounted>
-      {kpi.total > 0 && (
-        <StatStrip columns={4} className="mb-4" data-testid={mode === 'companies' ? 'companies-stat-strip' : 'contacts-stat-strip'}>
+      {mode === 'companies' && kpi.total > 0 && (
+        <StatStrip columns={4} className="mb-4" data-testid="companies-stat-strip">
           <StatCard
             density="compact"
-            data-testid={mode === 'companies' ? 'companies-stat-all' : 'contacts-stat-all'}
-            label={mode === 'companies' ? t('stats.allCompanies') : t('stats.allPeople')}
+            data-testid="companies-stat-all"
+            label={t('stats.allCompanies')}
             value={kpiHasMore ? `${f.number(kpi.total)}+` : f.number(kpi.total)}
             active={!filtered}
             onClick={clearKpiFilter}
           />
           <StatCard
             density="compact"
-            data-testid={mode === 'companies' ? 'companies-stat-open-deals' : 'contacts-stat-open-deals'}
+            data-testid="companies-stat-open-deals"
             label={t('stats.withOpenDeals')}
             value={f.number(kpi.withOpenDeals)}
             active={hasOpenDealFilter}
             onClick={toggleOpenDealsKpi}
           />
-          {mode === 'companies' ? (
-            <>
-              <StatCard
-                density="compact"
-                data-testid="companies-stat-with-tax-code"
-                label={t('stats.withTaxCode')}
-                value={f.number(kpi.withTaxCode)}
-                active={bar.taxCode === 'yes' && !hasOpenDealFilter}
-                onClick={() => toggleTriKpi('taxCode', 'yes')}
-              />
-              <StatCard
-                density="compact"
-                data-testid="companies-stat-missing-tax-code"
-                label={t('stats.missingTaxCode')}
-                value={f.number(kpi.missingTaxCode)}
-                active={bar.taxCode === 'no' && !hasOpenDealFilter}
-                onClick={() => toggleTriKpi('taxCode', 'no')}
-              />
-            </>
-          ) : (
-            <>
-              <StatCard
-                density="compact"
-                data-testid="contacts-stat-with-phone"
-                label={t('stats.withPhone')}
-                value={f.number(kpi.withPhone)}
-                active={bar.phone === 'yes' && !hasOpenDealFilter}
-                onClick={() => toggleTriKpi('phone', 'yes')}
-              />
-              <StatCard
-                density="compact"
-                data-testid="contacts-stat-with-email"
-                label={t('stats.withEmail')}
-                value={f.number(kpi.withEmail)}
-                active={bar.email === 'yes' && !hasOpenDealFilter}
-                onClick={() => toggleTriKpi('email', 'yes')}
-              />
-            </>
-          )}
+          <StatCard
+            density="compact"
+            data-testid="companies-stat-with-tax-code"
+            label={t('stats.withTaxCode')}
+            value={f.number(kpi.withTaxCode)}
+            active={bar.taxCode === 'yes' && !hasOpenDealFilter}
+            onClick={() => toggleTriKpi('taxCode', 'yes')}
+          />
+          <StatCard
+            density="compact"
+            data-testid="companies-stat-missing-tax-code"
+            label={t('stats.missingTaxCode')}
+            value={f.number(kpi.missingTaxCode)}
+            active={bar.taxCode === 'no' && !hasOpenDealFilter}
+            onClick={() => toggleTriKpi('taxCode', 'no')}
+          />
         </StatStrip>
       )}
       <FilterBar
@@ -753,7 +700,7 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           );
         })}
       </div>
-      {deepContactId !== null && dismissedDeepId !== deepContactId && deepContactQuery.isError && (
+      {mode === 'companies' && deepContactId !== null && dismissedDeepId !== deepContactId && deepContactQuery.isError && (
         <div className="mb-3">
           <ErrorText>{errorMessage(deepContactQuery.error)}</ErrorText>
         </div>
@@ -793,9 +740,35 @@ export function ContactsPage({ mode = 'people' }: { mode?: 'people' | 'companies
           )}
         </>
       )}
-      {openContact && <ContactSheet key={openContact.id} contact={openContact} canEdit={canEdit} onClose={closeContact} />}
+      {mode === 'companies' && openContact && <ContactSheet key={openContact.id} contact={openContact} canEdit={canEdit} onClose={closeContact} />}
         </TabsContent>
       </Tabs>
+    </>
+  );
+
+  if (mode === 'people') {
+    return (
+      <div className="px-4 py-3 md:px-6" data-testid="contacts-workspace">
+        <ScreenTitle name={t('title')} />
+        {mainContent}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <PageHeader
+        title={t('companiesTitle')}
+        subtitle={t('companiesSubtitle')}
+        actions={
+          canEdit ? (
+            <Link to="/$slug/contacts/import" params={{ slug }} className={`inline-flex items-center text-sm text-link underline ${PHONE_TARGET}`}>
+              {t('importFile')}
+            </Link>
+          ) : undefined
+        }
+      />
+      {mainContent}
     </>
   );
 }
@@ -808,6 +781,7 @@ export function CompaniesPage() {
 export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 'people' | 'companies'; contact: Contact; hygiene?: CrmHygieneBatchItem | null; open: boolean; onToggle: () => void }) {
   const t = useTranslations('contacts');
   const f = useFormat();
+  const { slug } = useParams({ strict: false }) as { slug: string };
   return (
     <TableRow
       className="cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_none_auto_48px] max-sm:[contain-intrinsic-size:auto_none_auto_160px] not-supports-[content-visibility:auto]:[contain:layout_style_paint]"
@@ -817,7 +791,7 @@ export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 
       }}
     >
       <TableCell className="min-w-48">
-        {/* The name opens the contact in the right-side Sheet (#3649, #7072). */}
+        {/* People open on their dedicated detail page (#10565); companies keep the right-side Sheet until #10566. */}
         {mode === 'companies' ? (
           <div className="flex flex-wrap items-center gap-2">
             <CompanyAvatar name={contact.name} size="sm" />
@@ -830,9 +804,16 @@ export function ContactRows({ mode, contact, hygiene, open, onToggle }: { mode: 
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
-            <button type="button" onClick={onToggle} aria-expanded={open} aria-label={t('openOf', { name: contact.name })} className={`rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}>
+            <Link
+              to="/$slug/contacts/$contactId"
+              params={{ slug, contactId: contact.id }}
+              search={{}}
+              aria-label={t('openOf', { name: contact.name })}
+              data-testid="contact-row-open"
+              className={`inline-flex items-center rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
+            >
               {contact.name}
-            </button>
+            </Link>
             <AiWrittenBadge actorOrigin={contact.actorOrigin} tainted={contact.tainted} />
             <ContactLifecycleBadges profile={contact.profile} />
             {hygiene && <ContactHygieneBadges emailRisk={hygiene.emailRisk} mstRisk={hygiene.mstRisk} />}

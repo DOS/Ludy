@@ -45,7 +45,7 @@ const state = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
   currentOrg: 'acme' as string | null,
   routeSlug: 'acme',
-  routeSearch: {} as { c?: string },
+  routeSearch: {} as { c?: string; tab?: string },
   modules: ['crm', 'projects', 'email', 'social'] as string[],
   orgApps: [
     { id: 'crm', deployment: true, entitled: true, enabled: true, effective: true },
@@ -112,6 +112,7 @@ vi.mock('../src/components/contact-deals.tsx', () => ({
 }));
 
 vi.mock('../src/components/add-contact-panel.tsx', () => ({ AddContactPanel: () => null }));
+vi.mock('../src/components/deal-create-dialog.tsx', () => ({ CreateDealDialog: () => null }));
 vi.mock('../src/components/view-tabs.tsx', () => ({ ViewTabs: () => null }));
 vi.mock('../src/components/company-link.tsx', () => ({ CompanyPeople: () => null, PersonCompany: () => null }));
 vi.mock('../src/components/contact-attention.tsx', () => ({ ContactAttention: () => null }));
@@ -142,7 +143,7 @@ vi.mock('../src/components/projects/project-handover-vy-bar.tsx', () => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
-  useParams: () => ({ slug: state.routeSlug }),
+  useParams: () => ({ slug: state.routeSlug, contactId: PARTY_ID }),
   useSearch: () => state.routeSearch,
   useNavigate: () => () => Promise.resolve(),
   Link: ({
@@ -404,7 +405,8 @@ const { ProjectHandoverPackDrawer } = await import(
   '../src/components/projects/project-handover-pack-drawer.tsx'
 );
 const { ContactPanel } = await import('../src/components/conversation-contact-panel.tsx');
-const { ContactsPage, CompaniesPage } = await import('../src/routes/contacts.tsx');
+const { CompaniesPage } = await import('../src/routes/contacts.tsx');
+const { ContactDetailPage } = await import('../src/routes/contact-detail.tsx');
 
 function makeProjectItem(over: Partial<ProjectByPartyItem> = {}): ProjectByPartyItem {
   return {
@@ -927,8 +929,8 @@ describe('Wave 33A Slice 2 ContactProjectsStrip (#10441)', () => {
       inboxHtml.indexOf('contact-projects-strip'),
     );
 
-    // CRM Contact sheet (person)
-    state.routeSearch = { c: PARTY_ID };
+    // CRM Contact Detail page (person, Deals & Quotes tab)
+    state.routeSearch = { tab: 'deals' };
     state.queryClient.setQueryData(
       ['crm', 'contacts', 'get', { partyId: PARTY_ID }],
       makeContact('person', PARTY_ID),
@@ -937,7 +939,7 @@ describe('Wave 33A Slice 2 ContactProjectsStrip (#10441)', () => {
       ['projects', 'byParty', { partyId: PARTY_ID, limit: 10, includeArchived: false }, 'acme'],
       makeByPartyResult(PARTY_ID, [makeProjectItem({ name: 'Dự án Cá nhân CRM' })]),
     );
-    const personHtml = renderToStaticMarkup(wrapI18n('vi', <ContactsPage />));
+    const personHtml = renderToStaticMarkup(wrapI18n('vi', <ContactDetailPage />));
     expect(personHtml).toContain('data-testid="contact-projects-strip"');
     expect(personHtml).toContain('Dự án Cá nhân CRM');
 

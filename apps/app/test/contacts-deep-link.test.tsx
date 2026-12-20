@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SSR deep-link tests for /contacts?c=<partyId> and /companies?c=<partyId> (#4994 SG2).
-// Verifies ContactPanel opens for both person and organization targets loaded via crm.contacts.get
-// (even when absent from paginated list), handles error state cleanly, and keeps >= 44 px phone targets.
+// SSR deep-link tests for /contacts/$contactId (redirected from /contacts?c=<partyId>) and /companies?c=<partyId> (#4994 SG2, #10565).
+// Verifies ContactDetailPage opens for both person and organization targets loaded via crm.contacts.get,
+// handles error state cleanly, guards unsafe website URLs, keeps >= 44 px phone targets, and CompaniesPage keeps ContactSheet until #10566.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,7 +12,8 @@ import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
 const qcState = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
-const searchState = vi.hoisted(() => ({ current: {} as { c?: string } }));
+const searchState = vi.hoisted(() => ({ current: {} as { c?: string; contact?: string; tab?: string } }));
+const paramsState = vi.hoisted(() => ({ current: { slug: 'acme' } as { slug: string; contactId?: string } }));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
@@ -45,15 +46,20 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement } = await import('react');
   return {
     ...(await importOriginal<object>()),
-    useParams: () => ({ slug: 'acme' }),
+    useParams: () => paramsState.current,
     useSearch: () => searchState.current,
     useNavigate: () => () => Promise.resolve(),
-    Link: ({ children, to, params, className }: { children?: ReactNode; to: string; params?: { slug: string }; className?: string }) =>
-      createElement('a', { href: to.replace('$slug', params?.slug ?? 'acme'), className }, children),
+    Link: ({ children, to, params, className }: { children?: ReactNode; to: string; params?: { slug: string; contactId?: string }; className?: string }) =>
+      createElement(
+        'a',
+        { href: to.replace('$slug', params?.slug ?? 'acme').replace('$contactId', params?.contactId ?? ''), className },
+        children,
+      ),
   };
 });
 
 vi.mock('../src/components/add-contact-panel.tsx', () => ({ AddContactPanel: () => null }));
+vi.mock('../src/components/deal-create-dialog.tsx', () => ({ CreateDealDialog: () => null }));
 vi.mock('../src/components/view-tabs.tsx', () => ({ ViewTabs: () => null }));
 vi.mock('../src/components/company-link.tsx', () => ({ CompanyPeople: () => null, PersonCompany: () => null }));
 vi.mock('../src/components/contact-attention.tsx', () => ({
@@ -90,6 +96,7 @@ vi.mock('@ludy/ui/components/sheet', async () => {
 });
 
 const { ContactsPage, CompaniesPage } = await import('../src/routes/contacts.tsx');
+const { ContactDetailPage } = await import('../src/routes/contact-detail.tsx');
 
 const PERSON_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ORG_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -119,6 +126,7 @@ async function renderContacts(opts: { mode?: 'people' | 'companies'; target?: Co
   const qc = qcState.current;
   qc.clear();
   qc.setQueryData(['org', 'get', {}], { role: 'member' });
+  paramsState.current = { slug: 'acme' };
   const askedKind = opts.mode === 'companies' ? 'organization' : 'person';
   qc.setQueryData(
     ['crm', 'contacts', 'list', 'infinite', { filters: { v: 1, all: [{ field: 'kind', op: 'is', value: askedKind }] } }, 'acme'],
@@ -151,58 +159,99 @@ async function renderContacts(opts: { mode?: 'people' | 'companies'; target?: Co
   );
 }
 
+async function renderContactDetail(opts: { target?: Contact; errorTargetId?: string; tab?: string }): Promise<string> {
+  const qc = qcState.current;
+  qc.clear();
+  qc.setQueryData(['org', 'get', {}], { role: 'member', members: [] });
+  searchState.current = opts.tab ? { tab: opts.tab } : {};
+  if (opts.target) {
+    paramsState.current = { slug: 'acme', contactId: opts.target.id };
+    qc.setQueryData(['crm', 'contacts', 'get', { partyId: opts.target.id }], opts.target);
+  } else if (opts.errorTargetId) {
+    paramsState.current = { slug: 'acme', contactId: opts.errorTargetId };
+    await qc
+      .fetchQuery({
+        queryKey: ['crm', 'contacts', 'get', { partyId: opts.errorTargetId }],
+        queryFn: () => Promise.reject(new Error('Không tìm thấy liên hệ')),
+        retry: false,
+      })
+      .catch(() => undefined);
+  } else {
+    paramsState.current = { slug: 'acme', contactId: PERSON_ID };
+  }
+  setActiveLocale('vi');
+  return renderToStaticMarkup(
+    <I18nProvider>
+      <QueryClientProvider client={qc}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <ContactDetailPage />
+        </IntlProvider>
+      </QueryClientProvider>
+    </I18nProvider>,
+  );
+}
+
 beforeEach(() => {
   searchState.current = {};
+  paramsState.current = { slug: 'acme' };
   qcState.current.clear();
 });
 
-describe('Contacts & Companies ?c=<partyId> deep-link (#4994 SG2)', () => {
-  it('opens a deep-linked person on /contacts even when absent from paginated list, keeping 44 px phone targets', async () => {
+describe('Contacts detail route & Companies ?c=<partyId> deep-link (#4994 SG2, #10565)', () => {
+  it('opens a person on dedicated /contacts/$contactId with Apollo 6 tabs and 44 px phone targets, while /contacts keeps enrichment lazy', async () => {
     const person = mkContact({ id: PERSON_ID, name: 'Trần Thị B' });
-    const html = await renderContacts({ target: person, listItems: [] });
-    expect(html).toContain('Trần Thị B');
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('data-testid="contact-sheet"');
-    expect(html).toContain('Tổng quan');
-    expect(html).toContain('Deals &amp; Hội thoại');
-    expect(html).toContain('Ghi chú &amp; Lịch sử');
-    expect(html).toContain(`data-testid="contact-attention-stub" data-party="${PERSON_ID}"`);
-    expect(html).toContain('max-md:min-h-11');
-    // ContactsPage keeps enrichment panel unmounted until opened and ContactSheet keeps tab panels mounted with horizontal scroll fade (#9225).
-    expect(html).toContain('data-testid="contacts-view-list"');
-    expect(html).toContain('data-testid="contacts-view-enrichment"');
-    expect(html).not.toContain('data-testid="crm-enrichment-panel"');
-    expect(html).toContain('scroll-fade-x');
-    expect(html).toContain('data-testid="contact-conversations"');
-    expect(html).toContain('data-testid="contact-timeline"');
-    expect(html).toContain('data-slot="skeleton"');
+    const detailHtml = await renderContactDetail({ target: person });
+    expect(detailHtml).toContain('Trần Thị B');
+    expect(detailHtml).toContain('data-testid="contact-detail-page"');
+    expect(detailHtml).toContain('data-testid="party-tab-all"');
+    expect(detailHtml).toContain('data-testid="party-tab-tasks"');
+    expect(detailHtml).toContain('data-testid="party-tab-notes"');
+    expect(detailHtml).toContain('data-testid="party-tab-email"');
+    expect(detailHtml).toContain('data-testid="party-tab-calls"');
+    expect(detailHtml).toContain('data-testid="party-tab-deals"');
+    expect(detailHtml).toContain(`data-testid="contact-attention-stub" data-party="${PERSON_ID}"`);
+    expect(detailHtml).toContain('max-md:min-h-11');
+    expect(detailHtml).toContain('scroll-fade-x');
+    expect(detailHtml).toContain('data-testid="contact-timeline"');
+
+    const listHtml = await renderContacts({ mode: 'people', listItems: [person] });
+    expect(listHtml).toContain('data-testid="contacts-view-list"');
+    expect(listHtml).toContain('data-testid="contacts-view-enrichment"');
+    expect(listHtml).not.toContain('data-testid="crm-enrichment-panel"');
+    expect(listHtml).not.toContain('data-testid="contacts-stat-strip"');
   });
 
-  it('opens an organization linked from Home onto /contacts?c=<orgId> and supports /companies?c=<orgId>', async () => {
+  it('opens an organization on /contacts/$contactId (legacy Home link) and supports /companies?c=<orgId>', async () => {
     const org = mkContact({ id: ORG_ID, kind: 'organization', name: 'Công ty Ánh Dương', taxCode: '0301234567', peopleCount: 3 });
-    const onContacts = await renderContacts({ mode: 'people', target: org, listItems: [] });
-    expect(onContacts).toContain('Công ty Ánh Dương');
-    expect(onContacts).toContain(`data-party="${ORG_ID}"`);
+    const onContactDetail = await renderContactDetail({ target: org });
+    expect(onContactDetail).toContain('Công ty Ánh Dương');
+    expect(onContactDetail).toContain(`data-party="${ORG_ID}"`);
+    expect(onContactDetail).toContain('0301234567');
 
     const onCompanies = await renderContacts({ mode: 'companies', target: org, listItems: [org] });
     expect(onCompanies).toContain('Công ty Ánh Dương');
     expect(onCompanies).toContain('0301234567');
+    expect(onCompanies).toContain('data-testid="contact-sheet"');
   });
 
-  it('shows the deep-link lookup error without crashing when ?c=<id> does not exist', async () => {
+  it('shows lookup error without crashing when contact does not exist on /contacts/$contactId or /companies?c=<id>', async () => {
     const missingId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-    const html = await renderContacts({ errorTargetId: missingId, listItems: [mkContact()] });
-    expect(html).toContain('Không tìm thấy liên hệ');
-    expect(html).toContain('Nguyễn Văn A');
+    const detailErr = await renderContactDetail({ errorTargetId: missingId });
+    expect(detailErr).toContain('Không tìm thấy liên hệ');
+    expect(detailErr).toContain('data-testid="contact-detail-error"');
+
+    const companyErr = await renderContacts({ mode: 'companies', errorTargetId: missingId, listItems: [mkContact({ kind: 'organization', name: 'Công ty X' })] });
+    expect(companyErr).toContain('Không tìm thấy liên hệ');
+    expect(companyErr).toContain('Công ty X');
   });
 
-  it('renders jobTitle and safe https website link in ContactPanel, falling back to plain text for unsafe URLs (#6495)', async () => {
+  it('renders jobTitle and safe https website link on ContactDetailPage, falling back to plain text for unsafe URLs (#6495, #10565)', async () => {
     const safeContact = mkContact({
       id: PERSON_ID,
       jobTitle: 'Giám đốc điều hành',
       website: 'https://congty.vn/gioi-thieu',
     });
-    const safeHtml = await renderContacts({ target: safeContact, listItems: [safeContact] });
+    const safeHtml = await renderContactDetail({ target: safeContact });
     expect(safeHtml).toContain('Giám đốc điều hành');
     expect(safeHtml).toContain('href="https://congty.vn/gioi-thieu"');
     expect(safeHtml).toContain('rel="noopener noreferrer"');
@@ -212,7 +261,7 @@ describe('Contacts & Companies ?c=<partyId> deep-link (#4994 SG2)', () => {
       jobTitle: 'Trưởng phòng',
       website: 'javascript:alert(1)',
     });
-    const unsafeHtml = await renderContacts({ target: unsafeContact, listItems: [unsafeContact] });
+    const unsafeHtml = await renderContactDetail({ target: unsafeContact });
     expect(unsafeHtml).toContain('Trưởng phòng');
     expect(unsafeHtml).toContain('javascript:alert(1)');
     expect(unsafeHtml).not.toContain('href="javascript:alert(1)"');

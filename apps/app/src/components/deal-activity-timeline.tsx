@@ -44,12 +44,18 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { Empty, ErrorText, LoadError, MoneyText, RowsSkeleton } from './ui.tsx';
 
 export type TimelineFilterPill = CrmTimelineFilter | 'tasks';
+export type PartyActivityFilterPill = 'all' | 'tasks' | 'note' | 'call' | 'meeting';
 
 export const DEAL_TIMELINE_FILTER_PILLS: readonly TimelineFilterPill[] = [...CRM_TIMELINE_FILTERS, 'tasks'];
+export const PARTY_TIMELINE_FILTER_PILLS: readonly PartyActivityFilterPill[] = ['all', 'tasks', 'note', 'call', 'meeting'];
+
+export function isTaskPartyActivityItem(item: CrmActivityItem): boolean {
+  return item.linkedTaskId !== null || !!item.nextStepText;
+}
 
 export function isTaskTimelineItem(item: CrmDealTimelineItem): boolean {
   if (item.source === 'activity') {
-    return item.activity.linkedTaskId !== null || !!item.activity.nextStepText;
+    return isTaskPartyActivityItem(item.activity);
   }
   if (item.source === 'deal_event') {
     return item.eventKind === 'deal.next_step_raised' || item.eventKind === 'deal.next_step_resolved';
@@ -58,6 +64,55 @@ export function isTaskTimelineItem(item: CrmDealTimelineItem): boolean {
     return item.openItems > 0;
   }
   return false;
+}
+
+function PartyFilterIcon({ pill }: { pill: PartyActivityFilterPill }) {
+  const cls = 'size-3.5 shrink-0';
+  if (pill === 'all') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <line x1="8" y1="6" x2="21" y2="6" />
+        <line x1="8" y1="12" x2="21" y2="12" />
+        <line x1="8" y1="18" x2="21" y2="18" />
+        <line x1="3" y1="6" x2="3.01" y2="6" />
+        <line x1="3" y1="12" x2="3.01" y2="12" />
+        <line x1="3" y1="18" x2="3.01" y2="18" />
+      </svg>
+    );
+  }
+  if (pill === 'tasks') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <polyline points="9 11 12 14 22 4" />
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+      </svg>
+    );
+  }
+  if (pill === 'note') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <polyline points="14 2 14 8 20 8" />
+        <line x1="16" y1="13" x2="8" y2="13" />
+        <line x1="16" y1="17" x2="8" y2="17" />
+      </svg>
+    );
+  }
+  if (pill === 'call') {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={cls}>
+      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+      <line x1="16" y1="2" x2="16" y2="6" />
+      <line x1="8" y1="2" x2="8" y2="6" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+    </svg>
+  );
 }
 
 function TimelineFilterIcon({ pill }: { pill: TimelineFilterPill }) {
@@ -128,7 +183,17 @@ export type DealActivityTimelineProps =
       hideFilters?: boolean | undefined;
       onViewAll?: (() => void) | undefined;
     }
-  | { mode: 'party'; partyId: string; partyName: string; canEdit: boolean };
+  | {
+      mode: 'party';
+      partyId: string;
+      partyName: string;
+      canEdit: boolean;
+      composerRequest?: { kind: CrmActivityKind; seq: number } | null | undefined;
+      filterMode?: PartyActivityFilterPill | undefined;
+      maxItems?: number | undefined;
+      hideFilters?: boolean | undefined;
+      onViewAll?: (() => void) | undefined;
+    };
 
 interface ComposerState {
   editingId: string | null;
@@ -789,7 +854,13 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const { slug } = useParams({ strict: false }) as { slug: string };
   const [filterPill, setFilterPill] = useState<TimelineFilterPill>('all');
   const serverFilter: CrmTimelineFilter = filterPill === 'tasks' ? 'all' : filterPill;
-  const [partyKind, setPartyKind] = useState<CrmActivityKind | ''>('');
+  const controlledPartyFilter = props.mode === 'party' ? props.filterMode : undefined;
+  const [partyFilter, setPartyFilter] = useState<PartyActivityFilterPill>(controlledPartyFilter ?? 'all');
+  const activePartyFilter: PartyActivityFilterPill = controlledPartyFilter ?? partyFilter;
+  const partyKind: CrmActivityKind | '' =
+    activePartyFilter === 'note' || activePartyFilter === 'call' || activePartyFilter === 'meeting'
+      ? activePartyFilter
+      : '';
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [composerKey, setComposerKey] = useState('new');
   const [autoFocusComposer, setAutoFocusComposer] = useState(false);
@@ -811,7 +882,7 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   const handledComposerSeqRef = useRef<number>(0);
 
   const dealId = props.mode === 'deal' ? props.dealId : null;
-  const composerRequest = props.mode === 'deal' ? (props.composerRequest ?? null) : null;
+  const composerRequest = props.composerRequest ?? null;
 
   useEffect(() => {
     setComposer(null);
@@ -887,10 +958,14 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
   });
 
   const openNewComposer = () => {
+    const defaultKind: CrmActivityKind =
+      props.mode === 'party' && (activePartyFilter === 'note' || activePartyFilter === 'call' || activePartyFilter === 'meeting')
+        ? activePartyFilter
+        : 'meeting';
     setEditingLinkedTaskId(null);
     setComposerKey('new');
     setAutoFocusComposer(true);
-    setComposer(emptyComposer('meeting'));
+    setComposer(emptyComposer(defaultKind));
   };
 
   const openEditComposer = (item: CrmActivityItem) => {
@@ -1099,13 +1174,25 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
 
   const partyPage = partyActivityQuery.data as CrmPartyActivityPage | undefined;
   const seenPartyIds = new Set<string>();
-  const partyItems: CrmActivityItem[] = [];
+  const rawPartyItems: CrmActivityItem[] = [];
   for (const item of [...(partyPage?.items ?? []), ...extraPartyPages]) {
     if (seenPartyIds.has(item.id)) continue;
     seenPartyIds.add(item.id);
-    partyItems.push(item);
+    rawPartyItems.push(item);
   }
+  const filteredPartyItems =
+    activePartyFilter === 'tasks' ? rawPartyItems.filter(isTaskPartyActivityItem) : rawPartyItems;
   const nextPartyCursor = partyPaged ? partyCursor : (partyPage?.nextCursor ?? null);
+  const visiblePartyItems = props.maxItems ? filteredPartyItems.slice(0, props.maxItems) : filteredPartyItems;
+  const showPartyViewAll = Boolean(
+    props.maxItems && props.onViewAll && (filteredPartyItems.length > props.maxItems || nextPartyCursor !== null),
+  );
+
+  const partyPillLabel = (pill: PartyActivityFilterPill): string => {
+    if (pill === 'all') return t('filters.all');
+    if (pill === 'tasks') return t('filters.tasks');
+    return t(`kinds.${pill}`);
+  };
 
   return (
     <section aria-label={t('partyHeading')} className="space-y-3" data-testid="party-activity-log">
@@ -1127,48 +1214,53 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
 
       {composer && props.canEdit && (
         <ActivityComposer
-          key={composer.editingId ?? 'new-party'}
+          key={composer.editingId ?? composerKey}
           initial={composer}
           dealId={null}
           partyId={props.partyId}
           existingLinkedTaskId={editingLinkedTaskId}
+          autoFocusTitle={autoFocusComposer}
           onDone={() => {
             setComposer(null);
             setEditingLinkedTaskId(null);
+            setAutoFocusComposer(false);
             resetPartyPaging();
           }}
           onCancel={() => {
             setComposer(null);
             setEditingLinkedTaskId(null);
+            setAutoFocusComposer(false);
           }}
         />
       )}
 
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('partyFilterLabel')}>
-        <Button
-          type="button"
-          size="sm"
-          variant={partyKind === '' ? 'default' : 'outline'}
-          aria-pressed={partyKind === ''}
-          className={PHONE_TARGET}
-          onClick={() => setPartyKind('')}
+      {!props.hideFilters && (
+        <div
+          className="flex flex-wrap gap-1.5"
+          role="group"
+          aria-label={t('partyFilterLabel')}
+          data-testid="party-timeline-filters"
         >
-          {t('partyAllKinds')}
-        </Button>
-        {CRM_ACTIVITY_KINDS.map((k) => (
-          <Button
-            key={k}
-            type="button"
-            size="sm"
-            variant={partyKind === k ? 'default' : 'outline'}
-            aria-pressed={partyKind === k}
-            className={PHONE_TARGET}
-            onClick={() => setPartyKind(k)}
-          >
-            {t(`kinds.${k}`)}
-          </Button>
-        ))}
-      </div>
+          {PARTY_TIMELINE_FILTER_PILLS.map((pill) => {
+            const active = activePartyFilter === pill;
+            return (
+              <Button
+                key={pill}
+                type="button"
+                size="sm"
+                variant={active ? 'default' : 'outline'}
+                aria-pressed={active}
+                className={`gap-1.5 rounded-full ${PHONE_TARGET}`}
+                onClick={() => setPartyFilter(pill)}
+                data-testid={`party-timeline-filter-${pill}`}
+              >
+                <PartyFilterIcon pill={pill} />
+                <span>{partyPillLabel(pill)}</span>
+              </Button>
+            );
+          })}
+        </div>
+      )}
 
       {deleteError && <ErrorText>{deleteError}</ErrorText>}
 
@@ -1176,11 +1268,27 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
         <RowsSkeleton rows={2} />
       ) : partyActivityQuery.error ? (
         <LoadError error={partyActivityQuery.error} refetch={partyActivityQuery.refetch} isFetching={partyActivityQuery.isFetching} />
-      ) : partyItems.length === 0 ? (
-        <Empty compact title={t('partyEmpty')} />
+      ) : visiblePartyItems.length === 0 ? (
+        <div className="space-y-2">
+          <Empty compact title={t('partyEmpty')} />
+          {loadMorePartyError && <ErrorText>{loadMorePartyError}</ErrorText>}
+          {!props.maxItems && nextPartyCursor !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              disabled={loadingMoreParty}
+              onClick={() => void loadMorePartyActivities()}
+              data-testid="party-activity-load-more"
+            >
+              {t('loadMore')}
+            </Button>
+          )}
+        </div>
       ) : (
         <div className="space-y-2" data-testid="party-activity-items">
-          {partyItems.map((item) => (
+          {visiblePartyItems.map((item) => (
             <ActivityEntryCard
               key={item.id}
               item={item}
@@ -1195,7 +1303,19 @@ export function DealActivityTimeline(props: DealActivityTimelineProps) {
             />
           ))}
           {loadMorePartyError && <ErrorText>{loadMorePartyError}</ErrorText>}
-          {nextPartyCursor !== null && (
+          {showPartyViewAll && props.onViewAll && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={PHONE_TARGET}
+              onClick={props.onViewAll}
+              data-testid="party-activity-view-all"
+            >
+              {t('viewAll')}
+            </Button>
+          )}
+          {!props.maxItems && nextPartyCursor !== null && (
             <Button
               type="button"
               variant="outline"
