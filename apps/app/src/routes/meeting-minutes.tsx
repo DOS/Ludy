@@ -878,6 +878,7 @@ export function MeetingMinutesPage() {
           {model.published && (
             <MinutesDocxButton
               meetingId={id}
+              orgSlug={slug}
               place={normalizedPlace}
               originalLanguage={originalLanguage}
               availableLanguages={availableDocxLanguages}
