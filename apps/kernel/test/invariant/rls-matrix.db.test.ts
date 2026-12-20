@@ -263,8 +263,7 @@ const PENDING_TABLES = new Set<string>([
   // #10092 Step 0 (#10110) -> Slice 1: ludy_projects.sop_playbook and ludy_projects.sop_playbook_run graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed.
   // #10250 Step 0 (#10264) -> Slice 1 (Wave 32B): ludy_projects.portal_document_request graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
   // #10401 Step 0 (#10407) -> Slice 1 (Wave 33B): ludy_projects.project_change_order graduated to active RLS checks under #2604 project_visibility + user/system read + project_owner_write_allowed + briefing_sealed_closed + tainted = true.
-  // #10803 (Projects Wave 35A Slice 1, Step 0): Client Portal handover/milestone CSAT ratings under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true. Lands before its table.
-  'ludy_projects.portal_csat_rating',
+  // #10803 Step 0 (#10807) -> Slice 1 (Wave 35A): ludy_projects.portal_csat_rating graduated to active RLS checks under #2604 project_visibility + user/system read + briefing_sealed_closed + tainted = true.
   // #6296 (eSign Slice 8a, step 1 of 2): bulk send batch header and per-recipient fan-out rows for bulk send from one template. Lands before their tables.
   'ludy_sign.bulk_send',
   'ludy_sign.bulk_send_recipient',
@@ -497,7 +496,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_notes.todo_filter', () => 'false'], // Author-only saved smart filters on My Work (#8350, ADR-0037); owner-only in user context, agent contexts read none.
   ['ludy_notes.todo_list', () => 'false'], // A personal to-do list is its owner's alone (ADR-0037).
   ['ludy_projects.member_capacity', () => 'false'], // Per-member weekly capacity overrides (#5460 / #5461, ADR-0061); read in user and system (export) contexts only, agent contexts read none.
-  ['ludy_projects.portal_csat_rating', () => 'false'], // Projects Client Portal Handover CSAT (#10803, Wave 35A Slice 1 Step 0); read in user and system contexts only, agent contexts read none.
+  ['ludy_projects.portal_csat_rating', () => 'false'], // Projects Client Portal Handover CSAT (#10803, Wave 35A Slice 1); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_document_request', () => 'false'], // Projects Client Portal Document Requests (#10250, Wave 32B Slice 1); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_feedback', () => 'false'], // Projects Client Portals (#5892 / #5894, ADR-0062); read in user and system contexts only, agent contexts read none.
   ['ludy_projects.portal_link', () => 'false'], // Projects Client Portals (#5892 / #5893, ADR-0062); read in user and system contexts only, agent contexts read none.
@@ -8863,7 +8862,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       },
     }),
   },
-  // Projects Client Portal Handover CSAT (#10803, Wave 35A Slice 1 Step 0): tainted client CSAT ratings bound to a portal link and project under #2604 project_visibility + user/system read + briefing_sealed_closed; lands in PENDING_TABLES before its migration.
+  // Projects Client Portal Handover CSAT (#10803, Wave 35A Slice 1): tainted client CSAT ratings bound to a portal link and project under #2604 project_visibility + user/system read + briefing_sealed_closed.
   'ludy_projects.portal_csat_rating': {
     update: { set: 'recovery_status = recovery_status', blindSet: "recovery_status = 'none'" },
     make: (o) => {

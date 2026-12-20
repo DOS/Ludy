@@ -3553,6 +3553,20 @@ export type ProjectsPortalFeedbackTable = Refine<
   }
 >;
 
+export const PORTAL_CSAT_TARGET_KINDS = ['project', 'milestone', 'handover_pack'] as const;
+export type PortalCsatTargetKind = (typeof PORTAL_CSAT_TARGET_KINDS)[number];
+
+export const PORTAL_CSAT_RECOVERY_STATUSES = ['none', 'needs_recovery', 'acknowledged', 'resolved'] as const;
+export type PortalCsatRecoveryStatus = (typeof PORTAL_CSAT_RECOVERY_STATUSES)[number];
+
+export type ProjectsPortalCsatRatingTable = Refine<
+  G.ProjectsPortalCsatRatingTable,
+  {
+    target_kind: PortalCsatTargetKind;
+    recovery_status: Generated<PortalCsatRecoveryStatus>;
+  }
+>;
+
 export const PORTAL_DOCUMENT_REQUEST_STATUSES = ['requested', 'uploaded', 'accepted', 'reupload_requested'] as const;
 export type PortalDocumentRequestStatus = (typeof PORTAL_DOCUMENT_REQUEST_STATUSES)[number];
 
@@ -4493,6 +4507,7 @@ type Refined = Tables<{
   'ludy_projects.github_project_binding': ProjectsGithubProjectBindingTable;
   'ludy_projects.github_project_repo': ProjectsGithubProjectRepoTable;
   'ludy_projects.github_task_link': ProjectsGithubTaskLinkTable;
+  'ludy_projects.portal_csat_rating': ProjectsPortalCsatRatingTable;
   'ludy_projects.portal_document_request': ProjectsPortalDocumentRequestTable;
   'ludy_projects.portal_feedback': ProjectsPortalFeedbackTable;
   'ludy_projects.portal_update': ProjectsPortalUpdateTable;

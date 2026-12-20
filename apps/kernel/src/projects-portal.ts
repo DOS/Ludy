@@ -10,10 +10,22 @@ import {
   PROJECT_PORTAL_DOC_REQUEST_ALLOWED_MIMES,
   PROJECT_PORTAL_DOC_REQUEST_MAX_BYTES,
   PROJECT_PORTAL_DOC_REQUEST_UPLOADER_NAME_MAX,
+  PROJECT_PORTAL_MILESTONE_BILLING_STATUSES,
+  PROJECT_PORTAL_PAYMENT_BILLING_STATUSES,
+  PROJECT_PORTAL_PAYMENT_INTENT_STATUSES,
+  PROJECT_PORTAL_PAYMENT_MILESTONES_MAX,
+  PROJECT_PORTAL_RETAINER_CADENCES,
+  PROJECT_PORTAL_RETAINER_CYCLES_MAX,
+  PROJECT_PORTAL_RETAINER_ROLLOVER_MODES,
   PROJECT_PORTAL_TOKEN_PATTERN,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  isSafeHttpsUrl,
+  zId,
+  zLocalDate,
   zProjectPortalChangeOrderDecideInput,
   zProjectPortalChangeOrderDecideResult,
+  zProjectPortalCsatSubmitInput,
+  zProjectPortalCsatSubmitResult,
   zProjectPortalDeliverableDownloadInput,
   zProjectPortalDocumentRequestUploadResult,
   zProjectPortalFeedbackSubmitInput,
@@ -22,13 +34,30 @@ import {
   zProjectPortalOtpVerifyInput,
   zProjectPortalPublicView,
   type ProjectPortalChangeOrderDecideResult,
+  type ProjectPortalCsatSubmitResult,
   type ProjectPortalDocRequestDownloadMetaResult,
   type ProjectPortalDocumentRequestUploadResult,
   type ProjectPortalFeedbackSubmitResult,
   type ProjectPortalOtpRequestResult,
   type ProjectPortalOtpVerifyResult,
+  type ProjectPortalPublicPaymentBankAccount,
+  type ProjectPortalPublicPaymentIntent,
+  type ProjectPortalPublicPaymentMilestone,
+  type ProjectPortalPublicPaymentStrip,
+  type ProjectPortalPublicRetainerCycle,
+  type ProjectPortalPublicRetainerStatement,
   type ProjectPortalPublicView,
 } from '@ludy/kernel-contract';
+import {
+  Decimal,
+  VIETQR_MEMO_PATTERN,
+  bankByCode,
+  computeRetainerCycleBurnSummary,
+  money,
+  toMoney,
+  vietQrBinOf,
+  vietQrForBank,
+} from '@ludy/l10n-vn';
 import {
   BlobNotFoundError,
   DomainError,
@@ -62,6 +91,8 @@ export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_MAX_CONCURRENT = 16;
 export const PORTAL_PUBLIC_DOC_REQUEST_UPLOAD_PER_IP_CONCURRENT = 2;
 export const PORTAL_PUBLIC_CHANGE_ORDER_DECIDES_PER_MINUTE = 10;
 export const PORTAL_PUBLIC_CHANGE_ORDER_TOKEN_DECIDES_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_CSAT_SUBMITS_PER_MINUTE = 10;
+export const PORTAL_PUBLIC_CSAT_TOKEN_SUBMITS_PER_MINUTE = 10;
 
 export const PORTAL_SESSION_COOKIE_NAME = 'ludy_portal_session';
 export const PORTAL_SESSION_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
@@ -234,6 +265,236 @@ export function formatClearPortalSessionCookie(secure: boolean): string {
   return `${PORTAL_SESSION_COOKIE_NAME}=; Path=/api/projects/portal; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
+const zRawPortalPaymentIntent = z.strictObject({
+  status: z.enum(PROJECT_PORTAL_PAYMENT_INTENT_STATUSES),
+  amount: z.string().max(40),
+  paidAmount: z.string().max(40),
+  currency: z.string().max(16),
+  paymentUrl: z.string().max(2048).nullable(),
+  qrData: z.string().max(1024).nullable(),
+  virtualAccountNumber: z.string().max(64).nullable(),
+  bankCode: z.string().max(32).nullable(),
+  expiresAt: z.string().nullable(),
+});
+
+const zRawPortalPaymentStrip = z.strictObject({
+  currency: z.string().max(16),
+  bankAccount: z
+    .strictObject({
+      bankCode: z.string().max(32).nullable(),
+      accountNumber: z.string().min(1).max(64),
+    })
+    .nullable(),
+  milestones: z
+    .array(
+      z.strictObject({
+        milestoneId: zId,
+        name: z.string().max(120),
+        billingStatus: z.enum(PROJECT_PORTAL_PAYMENT_BILLING_STATUSES),
+        dueOn: zLocalDate.nullable(),
+        currency: z.string().max(16),
+        billedAmount: z.string().max(40),
+        collectedAmount: z.string().max(40),
+        invoiceRef: z.string().max(120).nullable(),
+        paymentIntent: zRawPortalPaymentIntent.nullable(),
+      }),
+    )
+    .max(PROJECT_PORTAL_PAYMENT_MILESTONES_MAX),
+});
+
+const zRawPortalRetainerStatement = z.strictObject({
+  cadence: z.enum(PROJECT_PORTAL_RETAINER_CADENCES).nullable(),
+  hoursCap: z.string().max(32).nullable(),
+  rolloverMode: z.enum(PROJECT_PORTAL_RETAINER_ROLLOVER_MODES).nullable(),
+  rolloverCapHours: z.string().max(32).nullable(),
+  renewalOn: zLocalDate.nullable(),
+  todayVn: zLocalDate,
+  cycles: z
+    .array(
+      z.strictObject({
+        milestoneId: zId,
+        name: z.string().max(120),
+        periodKey: z.string().max(32),
+        startOn: zLocalDate.nullable(),
+        endOn: zLocalDate.nullable(),
+        billingStatus: z.enum(PROJECT_PORTAL_MILESTONE_BILLING_STATUSES),
+        hoursCap: z.string().max(32).nullable(),
+        carryInHours: z.string().max(32),
+        billableMinutes: z.number().int().nonnegative(),
+      }),
+    )
+    .max(PROJECT_PORTAL_RETAINER_CYCLES_MAX),
+});
+
+/**
+ * Builds a bank-safe ASCII alphanumeric VietQR transfer memo (<= 25 chars, VIETQR_MEMO_PATTERN)
+ * from an invoice reference or milestone UUID. Pure and deterministic.
+ */
+export function buildPortalVietQrMemo(invoiceRef: string | null, milestoneId: string): string {
+  const refCleaned = (invoiceRef ?? '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (refCleaned.length > 0) {
+    const candidate = refCleaned.startsWith('LDY') ? refCleaned.slice(0, 25) : `LDY${refCleaned.slice(0, 22)}`;
+    if (VIETQR_MEMO_PATTERN.test(candidate)) return candidate;
+  }
+  const idPart = milestoneId.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
+  return `LDY${idPart || 'PAY'}`;
+}
+
+function enrichPortalPaymentStrip(
+  rawStrip: unknown,
+  financeEntitled: boolean,
+): ProjectPortalPublicPaymentStrip | null {
+  const parsed = zRawPortalPaymentStrip.safeParse(rawStrip);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+
+  let bankAccount: ProjectPortalPublicPaymentBankAccount | null = null;
+  if (financeEntitled && data.bankAccount) {
+    const normalizedCode =
+      data.bankAccount.bankCode && data.bankAccount.bankCode.trim().length > 0
+        ? data.bankAccount.bankCode.trim().toUpperCase()
+        : null;
+    const vnBank = normalizedCode ? bankByCode(normalizedCode) : undefined;
+    bankAccount = {
+      bankCode: normalizedCode,
+      bankName: vnBank?.shortName ?? null,
+      accountNumber: data.bankAccount.accountNumber,
+      vietQrSupported: normalizedCode !== null && vietQrBinOf(normalizedCode) !== undefined,
+    };
+  }
+
+  let totalBilled = new Decimal(0);
+  let totalCollected = new Decimal(0);
+  let totalRemaining = new Decimal(0);
+  const stripCurrency = data.currency.trim().toUpperCase();
+
+  const milestones: ProjectPortalPublicPaymentMilestone[] = data.milestones.map((m) => {
+    const billedDec = money(m.billedAmount);
+    const collectedDec = money(m.collectedAmount);
+    const diff = billedDec.minus(collectedDec);
+    const remainingDec = diff.gt(0) ? diff : new Decimal(0);
+    const mCurrency = m.currency.trim().toUpperCase();
+
+    if (mCurrency === stripCurrency) {
+      totalBilled = totalBilled.plus(billedDec);
+      totalCollected = totalCollected.plus(collectedDec);
+      totalRemaining = totalRemaining.plus(remainingDec);
+    }
+
+    let paymentIntent: ProjectPortalPublicPaymentIntent | null = null;
+    if (financeEntitled && m.paymentIntent) {
+      const safeUrl =
+        m.paymentIntent.paymentUrl && isSafeHttpsUrl(m.paymentIntent.paymentUrl)
+          ? m.paymentIntent.paymentUrl.trim()
+          : null;
+      paymentIntent = {
+        status: m.paymentIntent.status,
+        amount: toMoney(money(m.paymentIntent.amount)),
+        paidAmount: toMoney(money(m.paymentIntent.paidAmount)),
+        currency: m.paymentIntent.currency,
+        paymentUrl: safeUrl,
+        qrData: m.paymentIntent.qrData,
+        virtualAccountNumber: m.paymentIntent.virtualAccountNumber,
+        bankCode: m.paymentIntent.bankCode,
+        expiresAt: m.paymentIntent.expiresAt,
+      };
+    }
+
+    let vietQrMemo: string | null = null;
+    let vietQrPayload: string | null = null;
+    if (financeEntitled && bankAccount && remainingDec.gt(0)) {
+      const memo = buildPortalVietQrMemo(m.invoiceRef, m.milestoneId);
+      vietQrMemo = memo;
+      if (bankAccount.bankCode && mCurrency === 'VND' && remainingDec.isInteger()) {
+        vietQrPayload = vietQrForBank(bankAccount.bankCode, {
+          accountNumber: bankAccount.accountNumber,
+          amount: remainingDec.toFixed(0),
+          memo,
+        });
+      }
+    }
+
+    return {
+      milestoneId: m.milestoneId,
+      name: m.name,
+      billingStatus: m.billingStatus,
+      dueOn: m.dueOn,
+      currency: m.currency,
+      billedAmount: toMoney(billedDec),
+      collectedAmount: toMoney(collectedDec),
+      remainingAmount: toMoney(remainingDec),
+      invoiceRef: m.invoiceRef,
+      vietQrPayload,
+      vietQrMemo,
+      paymentUrl: paymentIntent?.paymentUrl ?? null,
+      paymentIntent,
+    };
+  });
+
+  return {
+    currency: data.currency,
+    totalBilledAmount: toMoney(totalBilled),
+    totalCollectedAmount: toMoney(totalCollected),
+    totalRemainingAmount: toMoney(totalRemaining),
+    bankAccount,
+    milestones,
+  };
+}
+
+function enrichPortalRetainerStatement(rawStatement: unknown): ProjectPortalPublicRetainerStatement | null {
+  const parsed = zRawPortalRetainerStatement.safeParse(rawStatement);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+
+  const renewalSummary = computeRetainerCycleBurnSummary({
+    hoursCap: data.hoursCap,
+    carryInHours: '0',
+    billableMinutes: 0,
+    nonBillableMinutes: 0,
+    renewalOn: data.renewalOn,
+    todayVn: data.todayVn,
+  });
+
+  const cycles: ProjectPortalPublicRetainerCycle[] = data.cycles.map((c) => {
+    const burn = computeRetainerCycleBurnSummary({
+      hoursCap: c.hoursCap,
+      carryInHours: c.carryInHours,
+      billableMinutes: c.billableMinutes,
+      nonBillableMinutes: 0,
+      renewalOn: null,
+      todayVn: data.todayVn,
+    });
+    return {
+      milestoneId: c.milestoneId,
+      name: c.name,
+      periodKey: c.periodKey,
+      startOn: c.startOn,
+      endOn: c.endOn,
+      billingStatus: c.billingStatus,
+      hoursCap: burn.hoursCap,
+      carryInHours: burn.carryInHours,
+      effectiveCapHours: burn.effectiveCapHours,
+      billableMinutes: burn.billableMinutes,
+      usedBillableHours: burn.usedBillableHours,
+      remainingHours: burn.remainingHours,
+      overageHours: burn.overageHours,
+      burnPct: burn.burnPct,
+      burnStatus: burn.burnStatus,
+    };
+  });
+
+  return {
+    cadence: data.cadence,
+    hoursCap: data.hoursCap,
+    rolloverMode: data.rolloverMode,
+    rolloverCapHours: data.rolloverCapHours,
+    renewalOn: renewalSummary.renewalOn,
+    daysUntilRenewal: renewalSummary.daysUntilRenewal,
+    renewalStatus: renewalSummary.renewalStatus,
+    cycles,
+  };
+}
+
 export async function portalView(
   runtime: Runtime,
   body: unknown,
@@ -241,7 +502,8 @@ export async function portalView(
 ): Promise<ProjectPortalPublicView | null> {
   const input = zPortalViewInput.safeParse(body);
   if (!input.success) return null;
-  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token))) {
+  const orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
+  if (!orgId) {
     return null;
   }
   const tokenHash = sha256Hex(input.data.token);
@@ -253,16 +515,26 @@ export async function portalView(
           SELECT page FROM ludy_projects.portal_link_view_v2(${tokenHash})`.execute(db);
     return rows[0]?.page ?? null;
   });
-  if (page === null) return null;
-  const parsed = zProjectPortalPublicView.safeParse(page);
-  if (!parsed.success) return null;
-  if (!parsed.data.requiresEmailOtp && parsed.data.wikiGuide) {
-    const orgId = await publicPageAllowedOrg(runtime, { module: 'projects', kind: 'portal_link' }, input.data.token);
-    if (!orgId || !(await runtime.appEntitled(orgId, 'notes'))) {
-      return { ...parsed.data, wikiGuide: null };
+  if (page === null || typeof page !== 'object') return null;
+
+  const raw = { ...(page as Record<string, unknown>) };
+  if (raw.requiresEmailOtp === false) {
+    if (raw.wikiGuide !== null && raw.wikiGuide !== undefined) {
+      if (!(await runtime.appEntitled(orgId, 'notes'))) {
+        raw.wikiGuide = null;
+      }
+    }
+    if (raw.paymentStrip !== null && raw.paymentStrip !== undefined) {
+      const financeEntitled = await runtime.appEntitled(orgId, 'finance');
+      raw.paymentStrip = enrichPortalPaymentStrip(raw.paymentStrip, financeEntitled);
+    }
+    if (raw.retainerStatement !== null && raw.retainerStatement !== undefined) {
+      raw.retainerStatement = enrichPortalRetainerStatement(raw.retainerStatement);
     }
   }
-  return parsed.data;
+
+  const parsed = zProjectPortalPublicView.safeParse(raw);
+  return parsed.success ? parsed.data : null;
 }
 
 export async function portalViewLegacyV1(
@@ -934,6 +1206,88 @@ export async function portalChangeOrderDecide(
   const parsed = zProjectPortalChangeOrderDecideResult.parse({
     changeOrder: res.changeOrder,
   });
+  return { status: 'ok', result: parsed };
+}
+
+type SqlCsatSubmitRow =
+  | { orgId: string; status: 'ok'; rating: unknown }
+  | SqlErrorPayload
+  | null;
+
+export async function portalCsatSubmit(
+  runtime: Runtime,
+  token: string,
+  body: unknown,
+  cookieHeader: string | undefined,
+  sessionKey: Buffer,
+  sessionHeader?: string | undefined,
+): Promise<
+  | { status: 'not_found' }
+  | { status: 'otp_required'; message: string }
+  | { status: 'forbidden'; code: string; message: string }
+  | { status: 'conflict'; code: string; message: string }
+  | { status: 'limit_reached'; code: string; message: string }
+  | { status: 'validation_error'; message: string }
+  | { status: 'ok'; result: ProjectPortalCsatSubmitResult }
+> {
+  if (!PROJECT_PORTAL_TOKEN_PATTERN.test(token)) {
+    return { status: 'not_found' };
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'projects', kind: 'portal_link' }, token))) {
+    return { status: 'not_found' };
+  }
+  const input = zProjectPortalCsatSubmitInput.safeParse(body);
+  if (!input.success) {
+    return {
+      status: 'validation_error',
+      message: input.error.issues[0]?.message ?? 'Thông tin đánh giá không hợp lệ',
+    };
+  }
+
+  const tokenHash = sha256Hex(token);
+  const verified =
+    (sessionHeader !== undefined && sessionHeader.trim().length > 0
+      ? verifyPortalSessionToken(sessionHeader, sessionKey, tokenHash)
+      : null) ?? verifyPortalSessionCookie(cookieHeader, sessionKey, tokenHash);
+
+  const submitterEmailHash = verified
+    ? createHmac('sha256', sessionKey)
+        .update(`csat:${verified.portalLinkId}:${verified.emailHash}`, 'utf8')
+        .digest('hex')
+    : null;
+
+  const trimmedNote =
+    input.data.note !== undefined && input.data.note !== null && input.data.note.trim().length > 0
+      ? input.data.note.trim()
+      : null;
+
+  const res = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ result: SqlCsatSubmitRow }>`
+      SELECT ludy_projects.portal_csat_submit(
+        ${tokenHash},
+        ${input.data.targetKind},
+        ${input.data.targetId}::uuid,
+        ${input.data.rating}::smallint,
+        ${input.data.authorName},
+        ${trimmedNote},
+        ${input.data.allowTestimonialUse}::boolean,
+        ${verified?.emailHash ?? null},
+        ${submitterEmailHash}
+      ) AS result`.execute(db);
+    return rows[0]?.result ?? null;
+  });
+
+  if (!res) return { status: 'not_found' };
+  if (res.status === 'error') {
+    const msg = res.message ?? 'Không thể ghi nhận đánh giá';
+    if (res.code === 'PORTAL_OTP_REQUIRED') return { status: 'otp_required', message: msg };
+    if (res.code === 'PORTAL_CSAT_DISABLED') return { status: 'forbidden', code: res.code, message: msg };
+    if (res.code === 'CSAT_ALREADY_SUBMITTED') return { status: 'conflict', code: res.code, message: msg };
+    if (res.code === 'CSAT_LIMIT_REACHED') return { status: 'limit_reached', code: res.code, message: msg };
+    return { status: 'validation_error', message: msg };
+  }
+
+  const parsed = zProjectPortalCsatSubmitResult.parse({ rating: res.rating });
   return { status: 'ok', result: parsed };
 }
 
