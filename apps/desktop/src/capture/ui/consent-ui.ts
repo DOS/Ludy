@@ -134,22 +134,24 @@ function escapeRegExp(raw: string): string {
 
 function stripLoneSurrogates(raw: string): string {
   let out = '';
+  let start = 0;
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
       const next = i + 1 < raw.length ? raw.charCodeAt(i + 1) : 0;
       if (next >= 0xdc00 && next <= 0xdfff) {
-        out += raw[i]! + raw[i + 1]!;
         i += 1;
+        continue;
       }
-      continue;
+      if (i > start) out += raw.slice(start, i);
+      start = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      if (i > start) out += raw.slice(start, i);
+      start = i + 1;
     }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      continue;
-    }
-    out += raw[i]!;
   }
-  return out;
+  if (start === 0) return raw;
+  return start < raw.length ? out + raw.slice(start) : out;
 }
 
 function capCodePoints(text: string, maxChars: number): string {
@@ -192,8 +194,9 @@ function cleanMultilineNotice(raw: string): string {
 
 function parseStrictIsoMs(raw: unknown): number | null {
   if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > ISO_TIMESTAMP_MAX_CHARS) return null;
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > ISO_TIMESTAMP_MAX_CHARS) return null;
+  if (trimmed.length === 0) return null;
   const match = ISO_TIMESTAMP_RE.exec(trimmed);
   if (!match) return null;
 

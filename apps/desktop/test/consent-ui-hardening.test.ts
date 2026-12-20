@@ -1053,6 +1053,7 @@ describe('consent-ui hardening (#10527)', () => {
       '2026-12-18T24:00:00Z',
       '2026-12-18T10:60:00Z',
       '2026-12-18T10:00:00+25:00',
+      '2026-12-18T10:00:00',
       '2026-12-18',
     ]) {
       expect(formatConsentAgendaCountdown(badIso, validEnd, refNow)).toBeNull();
@@ -1281,6 +1282,16 @@ describe('consent-ui hardening (#10527)', () => {
       harness.pushRawState(makeDefaultState({ noticeText: inheritedOnly }));
       expect(noticeEl.textContent).toBe('Dòng 1\nDòng 2\nBiên bản');
 
+      // Default VI and EN recording notices render verbatim without truncation.
+      harness.pushRawState(makeDefaultState());
+      expect(noticeEl.textContent).toBe(RECORDING_NOTICE.text.vi);
+      langToggle.dispatch('click');
+      expect(noticeEl.textContent).toBe(RECORDING_NOTICE.text.en);
+      langToggle.dispatch('click');
+      expect(noticeEl.textContent).toBe(RECORDING_NOTICE.text.vi);
+
+      // Re-push ownNotice, then delete own `en` key to prove renderNotice never falls through to prototype `en`.
+      harness.pushRawState(makeDefaultState({ noticeText: ownNotice as { vi: string; en: string } }));
       delete ownNotice.en;
       langToggle.dispatch('click');
       expect(noticeEl.textContent).toBe('');
